@@ -183,6 +183,7 @@ import {
   type FailedTurnSend,
 } from "@/lib/cowork/failed-turn"
 import { readStoredQueue } from "@/lib/cowork/message-queue-storage"
+import { shouldMarkUndeliveredFirstMessage } from "@/lib/cowork/undelivered-first-message"
 import { markConversationSeen } from "@/stores/conversation-seen-store"
 import {
   clearDraftCreateTicket,
@@ -409,6 +410,9 @@ const ConversationTabView = memo(function ConversationTabView({
   )
   const upsertFolder = useAppWorkspaceStore((s) => s.upsertFolder)
   const setBranch = useAppWorkspaceStore((s) => s.setBranch)
+  const updateConversationLocal = useAppWorkspaceStore(
+    (s) => s.updateConversationLocal
+  )
   // Subscribe to ONLY this tab's own row (identified by `tabId`), not the whole
   // `tabs` array — so a sibling tab changing, or a tab-switch (isActive rides in
   // as a prop), never re-renders this keep-alive panel. `find` returns the same
@@ -1449,6 +1453,42 @@ const ConversationTabView = memo(function ConversationTabView({
     if (msgQueue.length === 0 || queueHeadFailed) return
     mqFailHead("send_failed")
   }, [agentUnavailable, msgQueue.length, queueHeadFailed, mqFailHead])
+
+  // Cowork 加的（#1651）：新会话建行时先标成「待复查」（markConversationNotRunning），
+  // 第一条消息没送到后端、队首标成发送失败时，这个标记没人再改，侧栏和团队档
+  // 就把它当成「回复完、待查看」。改成「本轮未完成」：侧栏红叉、算未读，团队档
+  // 算已结束；重试发出去后后端照常写回「进行中」。
+  const rowMessageCount = useAppWorkspaceStore((s) =>
+    dbConversationId == null
+      ? null
+      : (s.conversations.find((c) => c.id === dbConversationId)
+          ?.message_count ?? null)
+  )
+  const loadedTurnCount = detail?.turns_total ?? detail?.turns.length ?? 0
+  useEffect(() => {
+    if (dbConversationId == null) return
+    if (
+      !shouldMarkUndeliveredFirstMessage({
+        queueHeadFailed,
+        rowStatus,
+        rowMessageCount,
+        loadedTurnCount,
+      })
+    )
+      return
+    const id = dbConversationId
+    updateConversationLocal(id, { status: "cancelled" })
+    updateConversationStatus(id, "cancelled").catch((err) => {
+      console.error("[conversation] mark undelivered first message:", err)
+    })
+  }, [
+    dbConversationId,
+    queueHeadFailed,
+    rowStatus,
+    rowMessageCount,
+    loadedTurnCount,
+    updateConversationLocal,
+  ])
 
   // Cowork fork（#792）：连上了、但连的还是别的目录 / 智能体（刚用完上一个
   // 会话就新建聊天），这种「没就绪」不算不可用，上面那条不管；换目录的重连

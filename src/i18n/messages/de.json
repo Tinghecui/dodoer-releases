@@ -5738,6 +5738,8 @@
     "exportConfirmBody": "Die exportierte Datei enthält die API-Schlüssel Ihrer Modellanbieter im Klartext. Wer die Datei hat, kann sie verwenden – teilen Sie sie also nicht und legen Sie sie nicht öffentlich ab.",
     "exportOmitSecrets": "API-Schlüssel nicht exportieren",
     "exportConfirmAction": "Exportieren",
+    "portalExportDisabled": "Export ist im Portalmodus nicht verfügbar: Die Datei würde API-Schlüssel im Klartext enthalten.",
+    "portalUploadDisabled": "Hochladen zu WebDAV ist im Portalmodus nicht verfügbar: Der Snapshot würde API-Schlüssel im Klartext enthalten.",
     "importConfirmTitle": "Konfiguration importieren?",
     "importConfirmBody": "Einträge aus der Datei werden auf diesem Gerät hinzugefügt oder aktualisiert. Vorhandene Einträge, die in der Datei nicht vorkommen, bleiben erhalten.",
     "restartHint": "Einige Änderungen – Darstellung, Sprache und die Anbieterliste – werden erst nach einem Neustart von dodoer wirksam.",

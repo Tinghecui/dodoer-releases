@@ -5738,6 +5738,8 @@
     "exportConfirmBody": "匯出的檔案裡有模型服務商的 API 金鑰明文，拿到檔案的人就能使用這些金鑰，請勿隨意傳給他人或放到公開的地方。",
     "exportOmitSecrets": "不匯出 API 金鑰",
     "exportConfirmAction": "匯出",
+    "portalExportDisabled": "入口網站模式下不能匯出，檔案裡會有 API 金鑰明文。",
+    "portalUploadDisabled": "入口網站模式下不能上傳到 WebDAV，快照裡會有 API 金鑰明文。",
     "importConfirmTitle": "匯入設定？",
     "importConfirmBody": "檔案中的項目將在本機新增或更新，檔案未涉及的本機項目會保留。",
     "restartHint": "部分變更（外觀、語言、服務商列表）需要重新啟動 dodoer 後才會生效。",

@@ -5738,6 +5738,8 @@
     "exportConfirmBody": "Le fichier exporté contient en clair les clés API de vos fournisseurs de modèles. Toute personne qui obtient le fichier peut les utiliser : ne le partagez pas et ne le placez pas dans un endroit public.",
     "exportOmitSecrets": "Ne pas exporter les clés API",
     "exportConfirmAction": "Exporter",
+    "portalExportDisabled": "L’exportation n’est pas disponible en mode portail : le fichier contiendrait les clés API en clair.",
+    "portalUploadDisabled": "L’envoi vers WebDAV n’est pas disponible en mode portail : l’instantané contiendrait les clés API en clair.",
     "importConfirmTitle": "Importer la configuration ?",
     "importConfirmBody": "Les entrées du fichier seront ajoutées ou mises à jour sur cette machine. Les entrées existantes absentes du fichier sont conservées.",
     "restartHint": "Certains changements (apparence, langue et liste des fournisseurs) prennent effet après le redémarrage de dodoer.",

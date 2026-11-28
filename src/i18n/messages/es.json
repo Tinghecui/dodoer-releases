@@ -5738,6 +5738,8 @@
     "exportConfirmBody": "El archivo exportado contiene en texto plano las claves API de tus proveedores de modelos. Quien tenga el archivo podrá usarlas, así que no lo compartas ni lo dejes en un lugar público.",
     "exportOmitSecrets": "No exportar las claves API",
     "exportConfirmAction": "Exportar",
+    "portalExportDisabled": "La exportación no está disponible en modo portal: el archivo contendría las claves API en texto plano.",
+    "portalUploadDisabled": "La subida a WebDAV no está disponible en modo portal: la instantánea contendría las claves API en texto plano.",
     "importConfirmTitle": "¿Importar la configuración?",
     "importConfirmBody": "Las entradas del archivo se añadirán o actualizarán en este equipo. Las entradas existentes que el archivo no menciona se conservan.",
     "restartHint": "Algunos cambios (apariencia, idioma y la lista de proveedores) se aplican al reiniciar dodoer.",

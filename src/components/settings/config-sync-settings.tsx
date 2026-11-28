@@ -54,6 +54,7 @@ import {
   toLocalizedErrorMessage,
   type AppErrorTranslator,
 } from "@/lib/app-error"
+import { useCoworkInfo } from "@/lib/cowork/info"
 import {
   applyConfigRollback,
   downloadAndApplyConfig,
@@ -146,6 +147,17 @@ export function ConfigSyncSettings() {
     (err: unknown) =>
       toLocalizedErrorMessage(err, tRoot as unknown as AppErrorTranslator),
     [tRoot]
+  )
+  // 门户模式下服务器拒绝导出和上传（会带走 API 密钥明文，见
+  // cowork::ensure_not_portal）：按钮置灰并写明原因，不让用户点了没反应。
+  const portal = useCoworkInfo()?.portal === true
+  /** 被拒（permission_denied）时说中文原因，而不是服务器的英文原文。 */
+  const localizeBlocked = useCallback(
+    (err: unknown, key: "portalExportDisabled" | "portalUploadDisabled") =>
+      extractAppCommandError(err)?.code === "permission_denied"
+        ? t(key)
+        : localize(err),
+    [localize, t]
   )
   /** The note under an apply's toast: what to restart, and — when an
    *  assistant here already had a name the file used — that some were
@@ -445,13 +457,13 @@ export function ConfigSyncSettings() {
       setLastError(null)
       toast.success(t("uploaded"))
     } catch (err) {
-      const message = localize(err)
+      const message = localizeBlocked(err, "portalUploadDisabled")
       if (mounted.current) setLastError(message)
       toast.error(message)
     } finally {
       if (mounted.current) setBusy(null)
     }
-  }, [localize, t])
+  }, [localizeBlocked, t])
 
   /** Look before overwriting: the confirmation names the machine and time the
    *  remote snapshot came from. */
@@ -510,11 +522,11 @@ export function ConfigSyncSettings() {
       // `null` = the user dismissed the save dialog, which is not an error.
       if (summary && mounted.current) toast.success(t("exported"))
     } catch (err) {
-      toast.error(localize(err))
+      toast.error(localizeBlocked(err, "portalExportDisabled"))
     } finally {
       if (mounted.current) setBusy(null)
     }
-  }, [exportOmitSecrets, localize, t])
+  }, [exportOmitSecrets, localizeBlocked, t])
 
   /**
    * Deliberately outside the `busy` gate, unlike every other action here.
@@ -664,7 +676,7 @@ export function ConfigSyncSettings() {
             variant="outline"
             size="sm"
             onClick={handleRequestExport}
-            disabled={busy !== null}
+            disabled={busy !== null || portal}
           >
             {busy === "export" ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -757,6 +769,9 @@ export function ConfigSyncSettings() {
             </Popover>
           ) : null}
         </div>
+        {portal ? (
+          <p className="text-2xs text-amber-600">{t("portalExportDisabled")}</p>
+        ) : null}
         <p className="text-2xs text-muted-foreground">{t("fileHint")}</p>
       </div>
 
@@ -1019,6 +1034,11 @@ export function ConfigSyncSettings() {
                 {t("credentialsMissingHint")}
               </p>
             ) : null}
+            {portal ? (
+              <p className="text-2xs text-amber-600">
+                {t("portalUploadDisabled")}
+              </p>
+            ) : null}
             <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
@@ -1045,7 +1065,7 @@ export function ConfigSyncSettings() {
                 variant="outline"
                 size="sm"
                 onClick={handleUpload}
-                disabled={busy !== null || credentialsIncomplete}
+                disabled={busy !== null || credentialsIncomplete || portal}
               >
                 {busy === "upload" ? (
                   <Loader2 className="h-4 w-4 animate-spin" />

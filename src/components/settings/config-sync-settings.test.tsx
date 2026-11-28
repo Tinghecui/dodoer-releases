@@ -10,6 +10,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const env = vi.hoisted(() => ({
   desktop: true,
   remoteId: null as string | null,
+  portal: false,
+}))
+
+// 门户模式由 Cowork 信息里的 portal 决定（#1648）。
+vi.mock("@/lib/cowork/info", () => ({
+  useCoworkInfo: () =>
+    env.portal
+      ? {
+          product: "Cowork",
+          projectsRoot: null,
+          portal: true,
+          updateDisabled: false,
+        }
+      : null,
 }))
 
 vi.mock("@/lib/platform", () => ({
@@ -78,6 +92,7 @@ import {
   pickConfigFileToImport,
   testConfigSyncConnection,
   updateConfigSyncSettings,
+  uploadConfigNow,
 } from "@/lib/config-sync"
 
 const t = enMessages.ConfigSyncSettings
@@ -140,6 +155,7 @@ beforeEach(() => {
   statusHandler = null
   env.desktop = true
   env.remoteId = null
+  env.portal = false
   vi.mocked(getConfigSyncSettings).mockResolvedValue({ ...SAVED })
   vi.mocked(getConfigSyncState).mockResolvedValue({
     lastUploadedSha256: null,
@@ -803,5 +819,61 @@ describe("ConfigSyncSettings — export warns about API keys first", () => {
       expect(screen.queryByText(t.exportConfirmTitle)).not.toBeInTheDocument()
     )
     expect(exportConfigToFile).not.toHaveBeenCalled()
+  })
+})
+
+describe("ConfigSyncSettings — portal mode blocks export and upload", () => {
+  // 门户模式下服务器拒绝导出和上传（会带走 API 密钥明文）：按钮置灰、
+  // 写明原因，而不是点了以后什么都没发生（#1648）。
+  it("greys out export and upload and says why", async () => {
+    env.portal = true
+    await renderLoaded()
+
+    const exportButton = screen.getByRole("button", { name: t.exportButton })
+    expect(exportButton).toBeDisabled()
+    expect(screen.getByText(t.portalExportDisabled)).toBeInTheDocument()
+    fireEvent.click(exportButton)
+    expect(screen.queryByText(t.exportConfirmTitle)).not.toBeInTheDocument()
+
+    expect(screen.getByRole("button", { name: t.uploadButton })).toBeDisabled()
+    expect(screen.getByText(t.portalUploadDisabled)).toBeInTheDocument()
+  })
+
+  it("keeps export and upload enabled outside the portal", async () => {
+    await renderLoaded()
+    expect(screen.getByRole("button", { name: t.exportButton })).toBeEnabled()
+    expect(screen.getByRole("button", { name: t.uploadButton })).toBeEnabled()
+    expect(screen.queryByText(t.portalExportDisabled)).not.toBeInTheDocument()
+  })
+
+  it("explains a permission_denied export instead of echoing the server", async () => {
+    vi.mocked(exportConfigToFile).mockRejectedValue({
+      code: "permission_denied",
+      message:
+        "Config export is disabled behind the Cowork portal: it would export the stored API keys",
+    })
+    await renderLoaded()
+
+    fireEvent.click(screen.getByRole("button", { name: t.exportButton }))
+    fireEvent.click(
+      await screen.findByRole("button", { name: t.exportConfirmAction })
+    )
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(t.portalExportDisabled)
+    )
+  })
+
+  it("explains a permission_denied upload instead of echoing the server", async () => {
+    vi.mocked(uploadConfigNow).mockRejectedValue({
+      code: "permission_denied",
+      message:
+        "Config sync upload is disabled behind the Cowork portal: it would export the stored API keys",
+    })
+    await renderLoaded()
+
+    fireEvent.click(screen.getByRole("button", { name: t.uploadButton }))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(t.portalUploadDisabled)
+    )
   })
 })

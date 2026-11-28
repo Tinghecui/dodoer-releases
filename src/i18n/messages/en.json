@@ -5738,6 +5738,8 @@
     "exportConfirmBody": "The exported file contains your model providers' API keys in plain text. Anyone who gets the file can use them, so don't share it or put it somewhere public.",
     "exportOmitSecrets": "Don't export API keys",
     "exportConfirmAction": "Export",
+    "portalExportDisabled": "Export is unavailable in portal mode: the file would contain API keys in plain text.",
+    "portalUploadDisabled": "Uploading to WebDAV is unavailable in portal mode: the snapshot would contain API keys in plain text.",
     "importConfirmTitle": "Import configuration?",
     "importConfirmBody": "Entries from this file will be added or updated on this machine. Existing entries that the file does not mention are kept.",
     "restartHint": "Some changes — appearance, language, and the provider list — take effect after restarting dodoer.",

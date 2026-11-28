@@ -5738,6 +5738,8 @@
     "exportConfirmBody": "エクスポートしたファイルにはモデルプロバイダーの API キーが平文で含まれます。ファイルを入手した人はキーを使えるため、他人に送ったり公開の場所に置いたりしないでください。",
     "exportOmitSecrets": "API キーをエクスポートしない",
     "exportConfirmAction": "エクスポート",
+    "portalExportDisabled": "ポータルモードではエクスポートできません。ファイルに API キーが平文で含まれるためです。",
+    "portalUploadDisabled": "ポータルモードでは WebDAV にアップロードできません。スナップショットに API キーが平文で含まれるためです。",
     "importConfirmTitle": "設定を読み込みますか？",
     "importConfirmBody": "ファイルの項目がこのマシンに追加・更新されます。ファイルにない既存項目はそのまま残ります。",
     "restartHint": "外観・言語・プロバイダー一覧などの一部の変更は、dodoer を再起動すると反映されます。",

@@ -1,0 +1,29 @@
+// Cowork 加的（#1651）：新会话建行后先标成「待复查」（见会话详情面板的
+// markConversationNotRunning），等消息真发出去时后端再标回「进行中」。
+// 第一条消息根本没送到后端（没凭据、连不上，排队区队首标成发送失败）时，
+// 这个标记没人再改，侧栏和团队档就把它当成「回复完、待查看」。
+// 这里判断这种会话要不要改成「本轮未完成」（cancelled）：侧栏红叉、算未读，
+// 团队档算已结束；重试发出去后后端照常写回「进行中」。
+
+export interface UndeliveredFirstMessageInput {
+  /** 排队区队首是不是发送失败 */
+  queueHeadFailed: boolean
+  /** 侧栏那张表里这行的状态；没有这一行时为 null */
+  rowStatus: string | null
+  /** 这行记的消息条数（会话文件解析出来的） */
+  rowMessageCount: number | null
+  /** 详情里已经加载到的轮次数 */
+  loadedTurnCount: number
+}
+
+export function shouldMarkUndeliveredFirstMessage(
+  input: UndeliveredFirstMessageInput
+): boolean {
+  if (!input.queueHeadFailed) return false
+  // 只改建行时标的「待复查」；进行中、已完成、已经是未完成的都不动
+  if (input.rowStatus !== "pending_review") return false
+  // 已经有过一轮的老会话：「待复查」是上一轮回完留下的，不动
+  if (input.rowMessageCount == null || input.rowMessageCount > 0) return false
+  if (input.loadedTurnCount > 0) return false
+  return true
+}

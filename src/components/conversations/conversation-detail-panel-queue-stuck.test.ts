@@ -798,3 +798,17 @@ describe("a send that got no answer but reached the server", () => {
     expect(snapshot).not.toContain("mqRemove(uncertainCopy")
   })
 })
+
+// #1651：新会话第一条消息没送达（队首发送失败），建行时标的「待复查」改成
+// 「本轮未完成」，侧栏、团队档不再当成待查看。判断见 undelivered-first-message。
+describe("undelivered first message ends the turn as not finished", () => {
+  it("writes cancelled to the row and the local list when the head fails", () => {
+    const effect = between("shouldMarkUndeliveredFirstMessage({", "}, [\n")
+    expect(effect).toContain("queueHeadFailed")
+    expect(effect).toContain("rowStatus")
+    expect(effect).toContain('updateConversationStatus(id, "cancelled")')
+    expect(effect).toContain(
+      'updateConversationLocal(id, { status: "cancelled" })'
+    )
+  })
+})

@@ -5982,23 +5982,46 @@ pub async fn save_file_copy(
             .map(|value| value.to_string_lossy().to_string())
             .ok_or_else(|| AppCommandError::invalid_input("Cannot determine source file name"))?;
 
-        let mut created_path: Option<PathBuf> = None;
+        // 副本本来就是新文件，直接 create_new 写目标路径，不走「临时文件 + 改名」：
+        // 监视器忽略 .codeg-edit-*.tmp，改名过来只剩一个改名事件，会被当成
+        // 「修改」而不刷新文件树（#1679）。create_new 遇到已存在就试下一个序号，
+        // 也免了先查 exists 再创建之间被别人抢先的竞态。
+        let mut created: Option<(PathBuf, std::fs::File)> = None;
         for attempt in 1..=9_999 {
             let candidate_name = build_local_copy_file_name(&source_name, attempt);
             let candidate_path = parent.join(candidate_name);
-            if candidate_path.exists() {
-                continue;
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate_path)
+            {
+                Ok(file) => {
+                    created = Some((candidate_path, file));
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(AppCommandError::io(err)),
             }
-            created_path = Some(candidate_path);
-            break;
         }
 
-        let created_path = created_path.ok_or_else(|| {
+        let (created_path, mut file) = created.ok_or_else(|| {
             AppCommandError::already_exists(
                 "Unable to create copy file: too many existing local copies",
             )
         })?;
-        atomic_write_text(&created_path, content.as_bytes())?;
+        let write_result = (|| -> Result<(), AppCommandError> {
+            file.write_all(content.as_bytes())
+                .map_err(AppCommandError::io)?;
+            file.sync_all().map_err(AppCommandError::io)?;
+            sync_directory(&parent)?;
+            Ok(())
+        })();
+        drop(file);
+        if let Err(err) = write_result {
+            // 写了一半的副本删掉，不留残缺文件
+            let _ = std::fs::remove_file(&created_path);
+            return Err(err);
+        }
 
         let metadata = std::fs::metadata(&created_path).map_err(AppCommandError::io)?;
         let etag = compute_etag(content.as_bytes(), &metadata);
@@ -7484,6 +7507,86 @@ mod tests {
         assert!(matches!(err.code, AppErrorCode::InvalidInput), "{err:?}");
         let err = list_directory_with_files(missing).await.unwrap_err();
         assert!(matches!(err.code, AppErrorCode::NotFound), "{err:?}");
+    }
+
+    /// #1679：「另存为副本」建的是新文件，监视器要收到这个文件的 Create，
+    /// 文件树才会刷新。以前先写 `.codeg-edit-*.tmp` 再改名，监视器忽略临时
+    /// 文件，只剩一个改名事件，被当成「修改」，树里一直看不到副本。
+    #[tokio::test]
+    async fn save_file_copy_creates_the_copy_without_temp_rename() {
+        use notify::{EventKind, RecursiveMode, Watcher};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(dir.path()).expect("canonical");
+        std::fs::write(root.join("README.md"), b"old").expect("write");
+
+        let (tx, rx) = std::sync::mpsc::channel::<notify::Event>();
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(event) = res {
+                let _ = tx.send(event);
+            }
+        })
+        .expect("watcher");
+        watcher
+            .watch(&root, RecursiveMode::Recursive)
+            .expect("watch");
+
+        let root_str = root.to_string_lossy().to_string();
+        let first = save_file_copy(root_str.clone(), "README.md".into(), "draft".into())
+            .await
+            .expect("save copy");
+        assert_eq!(first.path, "README.local.md");
+        assert_eq!(
+            std::fs::read_to_string(root.join("README.local.md")).expect("read"),
+            "draft"
+        );
+
+        let copy_path = root.join("README.local.md");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut saw_create = false;
+        let mut saw_temp = false;
+        while std::time::Instant::now() < deadline {
+            let Ok(event) = rx.recv_timeout(std::time::Duration::from_millis(200)) else {
+                if saw_create {
+                    break;
+                }
+                continue;
+            };
+            if event
+                .paths
+                .iter()
+                .any(|p| p.to_string_lossy().contains(".codeg-edit-"))
+            {
+                saw_temp = true;
+            }
+            if matches!(event.kind, EventKind::Create(_)) && event.paths.contains(&copy_path) {
+                saw_create = true;
+            }
+        }
+        drop(watcher);
+        assert!(saw_create, "副本要产生自己的 Create 事件");
+        assert!(!saw_temp, "不该经过 .codeg-edit 临时文件");
+
+        // 已经有 README.local.md 时建 README.local.2.md，不覆盖原来的副本
+        let second = save_file_copy(root_str, "README.md".into(), "again".into())
+            .await
+            .expect("save second copy");
+        assert_eq!(second.path, "README.local.2.md");
+        assert_eq!(
+            std::fs::read_to_string(root.join("README.local.md")).expect("read"),
+            "draft"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("README.local.2.md")).expect("read"),
+            "again"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with(".codeg-edit-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     fn git_in(dir: &Path, args: &[&str]) {

@@ -8560,6 +8560,7 @@
     "commentFormer": "(former member)",
     "commentAddFailed": "Couldn't send: {message}",
     "commentDeleteFailed": "Couldn't delete: {message}",
+    "commentReplyTargetGone": "The comment you were replying to was deleted. It's now a regular comment — press Send again.",
     "errorNotFound": "It's no longer there — the share may have been withdrawn or deleted",
     "errorForbidden": "You don't have permission to do this",
     "errorSharingDisabled": "Your admin has turned off conversation sharing",

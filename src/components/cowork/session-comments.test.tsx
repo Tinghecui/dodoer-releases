@@ -384,6 +384,105 @@ describe("comments in the read-only view", () => {
     expect(api.teamComments).toHaveBeenCalledTimes(2)
   })
 
+  it("#1669：删掉正在回复的那条留言，「回复 某某」条跟着消失，字直接当普通留言发", async () => {
+    api.teamComments.mockResolvedValueOnce(
+      commentsPage([comment({ id: "c1", canDelete: true, mine: true })])
+    )
+    api.teamComments.mockResolvedValue(commentsPage([]))
+    api.teamCommentDelete.mockResolvedValue({ id: "c1", replies: 0 })
+    api.teamCommentAdd.mockResolvedValue(comment({ id: "c9" }))
+    await openView()
+    fireEvent.change(composer(), { target: { value: "draft" } })
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }))
+    expect(document.querySelector("[data-comment-target]")).not.toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    await flush()
+    expect(document.querySelector("[data-comment-target]")).toBeNull()
+    expect(composer().value).toBe("draft")
+    fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    await flush()
+    expect(api.teamCommentAdd).toHaveBeenCalledWith(
+      "member-a",
+      "42",
+      "draft",
+      {}
+    )
+  })
+
+  it("#1669：删的是别的留言，回复目标留着", async () => {
+    api.teamComments.mockResolvedValueOnce(
+      commentsPage([
+        comment({ id: "c1" }),
+        comment({ id: "c2", canDelete: true, mine: true }),
+      ])
+    )
+    api.teamComments.mockResolvedValue(commentsPage([comment({ id: "c1" })]))
+    api.teamCommentDelete.mockResolvedValue({ id: "c2", replies: 0 })
+    await openView()
+    const c1 = document.querySelector('[data-comment-id="c1"]')!
+    fireEvent.click(
+      Array.from(c1.querySelectorAll("button")).find(
+        (b) => b.textContent === "Reply"
+      )!
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    await flush()
+    expect(document.querySelector("[data-comment-target]")?.textContent).toBe(
+      "Replying to Li"
+    )
+  })
+
+  it("#1669：重拉的留言里没有正在回复的那条（别处删的），回复目标被清掉", async () => {
+    api.teamComments.mockResolvedValueOnce(
+      commentsPage([comment({ id: "c1" })])
+    )
+    api.teamComments.mockResolvedValue(commentsPage([]))
+    await openView()
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }))
+    expect(document.querySelector("[data-comment-target]")).not.toBeNull()
+    setSummary([{ id: "42", count: 1, mine: false }])
+    await flush()
+    expect(api.teamComments).toHaveBeenCalledTimes(2)
+    expect(document.querySelector("[data-comment-target]")).toBeNull()
+  })
+
+  it("#1669：回复的留言已经删了，发送时说清楚、改成普通留言，字留着，再发不带 replyTo", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const { CoworkTeamError } = await import("@/lib/cowork/team")
+    api.teamComments.mockResolvedValue(commentsPage([comment({ id: "c1" })]))
+    api.teamCommentAdd.mockRejectedValueOnce(
+      new CoworkTeamError("not_found", "comment not found")
+    )
+    api.teamCommentAdd.mockResolvedValue(comment({ id: "c9" }))
+    await openView()
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }))
+    fireEvent.change(composer(), { target: { value: "thanks" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    await flush()
+    expect(api.teamCommentAdd).toHaveBeenLastCalledWith(
+      "member-a",
+      "42",
+      "thanks",
+      { replyTo: "c1" }
+    )
+    expect(
+      screen.getByText(
+        "The comment you were replying to was deleted. It's now a regular comment — press Send again."
+      )
+    ).toBeTruthy()
+    expect(document.querySelector("[data-comment-target]")).toBeNull()
+    expect(composer().value).toBe("thanks")
+    fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    await flush()
+    expect(api.teamCommentAdd).toHaveBeenLastCalledWith(
+      "member-a",
+      "42",
+      "thanks",
+      {}
+    )
+    warn.mockRestore()
+  })
+
   it("keeps the text and says what went wrong in plain words when sending fails", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     const { CoworkTeamError } = await import("@/lib/cowork/team")

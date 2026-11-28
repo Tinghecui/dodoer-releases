@@ -8560,6 +8560,7 @@
     "commentFormer": "（退出済み）",
     "commentAddFailed": "送信できませんでした：{message}",
     "commentDeleteFailed": "削除できませんでした：{message}",
+    "commentReplyTargetGone": "返信先のコメントは削除されました。通常のコメントに切り替えたので、もう一度送信してください",
     "errorNotFound": "見つかりません。共有が取り消されたか、削除された可能性があります",
     "errorForbidden": "この操作を行う権限がありません",
     "errorSharingDisabled": "管理者が会話の共有をオフにしています",

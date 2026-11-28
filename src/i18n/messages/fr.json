@@ -8560,6 +8560,7 @@
     "commentFormer": "(ancien membre)",
     "commentAddFailed": "Envoi impossible : {message}",
     "commentDeleteFailed": "Suppression impossible : {message}",
+    "commentReplyTargetGone": "Le commentaire auquel vous répondiez a été supprimé. C'est maintenant un commentaire normal — appuyez à nouveau sur Envoyer.",
     "errorNotFound": "Introuvable : le partage a peut-être été retiré ou supprimé",
     "errorForbidden": "Vous n'avez pas l'autorisation de faire cela",
     "errorSharingDisabled": "Votre administrateur a désactivé le partage des conversations",

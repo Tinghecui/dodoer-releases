@@ -8560,6 +8560,7 @@
     "commentFormer": "（已離開）",
     "commentAddFailed": "沒有送出：{message}",
     "commentDeleteFailed": "沒有刪掉：{message}",
+    "commentReplyTargetGone": "你回覆的那則留言已經刪除，已改成一般留言，再按傳送即可",
     "errorNotFound": "找不到了，可能已經取消分享或被刪除",
     "errorForbidden": "你沒有權限做這件事",
     "errorSharingDisabled": "管理員關閉了會話分享",

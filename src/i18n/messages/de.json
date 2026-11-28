@@ -8560,6 +8560,7 @@
     "commentFormer": "(ehemaliges Mitglied)",
     "commentAddFailed": "Senden fehlgeschlagen: {message}",
     "commentDeleteFailed": "Löschen fehlgeschlagen: {message}",
+    "commentReplyTargetGone": "Der Kommentar, auf den du geantwortet hast, wurde gelöscht. Es ist jetzt ein normaler Kommentar – tippe erneut auf Senden.",
     "errorNotFound": "Nicht mehr vorhanden – die Freigabe wurde vielleicht aufgehoben oder gelöscht",
     "errorForbidden": "Dafür hast du keine Berechtigung",
     "errorSharingDisabled": "Dein Admin hat das Teilen von Unterhaltungen deaktiviert",

@@ -150,7 +150,8 @@ export type CommentTarget =
 
 /** 发送或删除留言失败：哪一种、错误码（显示时按它写人话）。 */
 interface CommentActionError {
-  kind: "add" | "delete"
+  /** `replyGone`：回复的那条留言已经删了，目标已改成普通留言（#1669）。 */
+  kind: "add" | "delete" | "replyGone"
   code: string
 }
 
@@ -237,6 +238,15 @@ export function useSessionComments(
         if (!current) return
         setPage(next)
         setError(null)
+        // 正在回复的那条留言已经不在了（别人删的、另一个窗口删的）：回复条
+        // 跟着去掉，框里的字当普通留言发（#1669）。
+        const cur = targetRef.current
+        if (
+          cur?.kind === "reply" &&
+          !next.comments.some((c) => c.id === cur.commentId)
+        ) {
+          setTarget(null)
+        }
         teamCommentsSeen(owner, id).then(
           () => {
             if (mine) clearOwnUnread(id)
@@ -255,7 +265,7 @@ export function useSessionComments(
       current = false
     }
     // reloadKey：自己发删之后、轮询到新留言时重新拉（只更新留言栏和提示）。
-  }, [owner, id, mine, reloadKey])
+  }, [owner, id, mine, reloadKey, setTarget])
 
   const add = useCallback(
     async (body: string) => {
@@ -277,7 +287,15 @@ export function useSessionComments(
       } catch (err) {
         if (alive.current) {
           const e = toCoworkTeamError(err)
-          setAddError({ kind: "add", code: noteTeamError("comment_add", e) })
+          const code = noteTeamError("comment_add", e)
+          if (sentTarget?.kind === "reply" && code === "not_found") {
+            // 回复的那条留言删了：不说笼统的「找不到了」（像整个会话没了），
+            // 改成普通留言，字留着，再点发送就行（#1669）。
+            if (targetRef.current === sentTarget) setTarget(null)
+            setAddError({ kind: "replyGone", code })
+          } else {
+            setAddError({ kind: "add", code })
+          }
         }
         return false
       } finally {
@@ -291,7 +309,13 @@ export function useSessionComments(
     (commentId: string) => {
       teamCommentDelete(owner, id, commentId).then(
         () => {
-          if (alive.current) setReloadKey((k) => k + 1)
+          if (!alive.current) return
+          // 删的正是在回复的那条：回复条跟着去掉（#1669）。
+          const cur = targetRef.current
+          if (cur?.kind === "reply" && cur.commentId === commentId) {
+            setTarget(null)
+          }
+          setReloadKey((k) => k + 1)
         },
         (err: unknown) => {
           if (!alive.current) return
@@ -303,7 +327,7 @@ export function useSessionComments(
         }
       )
     },
-    [owner, id]
+    [owner, id, setTarget]
   )
 
   const viewerName = useCoworkTeamStore((s) => s.status?.me.name ?? "")
@@ -648,12 +672,14 @@ export function CommentComposer({
       </div>
       {api.addError !== null && (
         <p className="break-words text-[0.75rem] text-destructive">
-          {t(
-            api.addError.kind === "delete"
-              ? "commentDeleteFailed"
-              : "commentAddFailed",
-            { message: teamErrorText(api.addError.code, t) }
-          )}
+          {api.addError.kind === "replyGone"
+            ? t("commentReplyTargetGone")
+            : t(
+                api.addError.kind === "delete"
+                  ? "commentDeleteFailed"
+                  : "commentAddFailed",
+                { message: teamErrorText(api.addError.code, t) }
+              )}
         </p>
       )}
     </div>

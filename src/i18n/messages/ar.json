@@ -8560,6 +8560,7 @@
     "commentFormer": "(عضو سابق)",
     "commentAddFailed": "تعذر الإرسال: {message}",
     "commentDeleteFailed": "تعذر الحذف: {message}",
+    "commentReplyTargetGone": "تم حذف التعليق الذي كنت ترد عليه. أصبح الآن تعليقًا عاديًا — اضغط إرسال مرة أخرى.",
     "errorNotFound": "لم يعد موجودًا، ربما أُلغيت المشاركة أو حُذف",
     "errorForbidden": "ليست لديك صلاحية للقيام بذلك",
     "errorSharingDisabled": "أوقف المسؤول مشاركة المحادثات",

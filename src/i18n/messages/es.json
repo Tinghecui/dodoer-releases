@@ -8560,6 +8560,7 @@
     "commentFormer": "(antiguo miembro)",
     "commentAddFailed": "No se pudo enviar: {message}",
     "commentDeleteFailed": "No se pudo eliminar: {message}",
+    "commentReplyTargetGone": "El comentario al que respondías se eliminó. Ahora es un comentario normal: pulsa Enviar de nuevo.",
     "errorNotFound": "Ya no está disponible: puede que se haya dejado de compartir o se haya eliminado",
     "errorForbidden": "No tienes permiso para hacer esto",
     "errorSharingDisabled": "Tu administrador desactivó el uso compartido de conversaciones",

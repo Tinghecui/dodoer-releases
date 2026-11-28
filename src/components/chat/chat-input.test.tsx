@@ -420,6 +420,70 @@ describe("ChatInput automatic collapse", () => {
     expect(document.activeElement).toBe(editor)
   })
 
+  // #1670：手指点收起条，浏览器在 touchend 之后还会补发一次 mousedown，
+  // 落在展开后编辑区旁边不能聚焦的地方，默认动作把光标从编辑区拿走，落到 BODY。
+  it("keeps the caret in the editor through the compat mousedown after a tap", () => {
+    const { container } = setup()
+    const bar = container.querySelector<HTMLElement>(
+      "[data-composer-collapsed-bar]"
+    )!
+    pointerDown(bar, "touch")
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    const editor = screen.getByTestId("editor")
+    expect(document.activeElement).toBe(editor)
+    // 补发的 mousedown 落在展开体里不能聚焦的空白处
+    const blank = screen.getByTestId("composer-card")
+    const mousedown = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    fireEvent(blank, mousedown)
+    expect(mousedown.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(editor)
+  })
+
+  it("puts the caret back in the editor when the finger lifts", () => {
+    const { container } = setup()
+    const bar = container.querySelector<HTMLElement>(
+      "[data-composer-collapsed-bar]"
+    )!
+    const editor = screen.getByTestId("editor")
+    const realFocus = editor.focus.bind(editor)
+    // 手指还按着时编辑区一直聚焦不了（还在展开的过渡里）
+    let focusable = false
+    editor.focus = () => {
+      if (focusable) realFocus()
+    }
+    pointerDown(bar, "touch")
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    expect(document.activeElement).toBe(document.body)
+    focusable = true
+    const up = new MouseEvent("pointerup", { bubbles: true, cancelable: true })
+    Object.defineProperty(up, "pointerType", { value: "touch" })
+    fireEvent(screen.getByTestId("composer-card"), up)
+    expect(document.activeElement).toBe(editor)
+  })
+
+  it("does not block a mouse press after the caret is placed", () => {
+    const { container } = setup()
+    fireEvent.mouseEnter(container)
+    const card = screen.getByTestId("composer-card")
+    pointerDown(card, "mouse")
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    const mousedown = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    fireEvent(card, mousedown)
+    expect(mousedown.defaultPrevented).toBe(false)
+  })
+
   // #1652：展开时编辑区不能等 visibility 的过渡延迟才变得可聚焦。
   it("makes the opened body focusable at once, without a delayed visibility", () => {
     const { container } = setup()

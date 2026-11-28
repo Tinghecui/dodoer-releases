@@ -153,6 +153,9 @@ interface ChatInputProps {
   tall?: boolean
 }
 
+// 触摸按下以后，浏览器补发兼容 mousedown 的最长间隔（#1670）。
+const TOUCH_COMPAT_MOUSE_MS = 800
+
 // 卡片里自己接管按下的元素：按在这些上面，焦点归它们，不抢到编辑区。
 const COMPOSER_OWN_PRESS_SELECTOR =
   'button, a[href], input, textarea, select, label, [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"]), [role="button"], [role="combobox"], [role="menuitem"], [role="option"], [role="listbox"], [role="slider"], [role="checkbox"], [role="switch"], [role="tab"]'
@@ -398,7 +401,8 @@ export const ChatInput = memo(function ChatInput({
     }
   }, [])
   useEffect(() => cancelFocusRetry, [cancelFocusRetry])
-  const expandAndFocus = () => {
+  // immediate：先同步试一次（手势里直接 focus，手机才弹软键盘），不行再按帧重试。
+  const expandAndFocus = (immediate = false) => {
     setFocused(true)
     cancelFocusRetry()
     let framesLeft = Math.ceil(COMPOSER_EXPAND_MS / 16) + 4
@@ -418,8 +422,15 @@ export const ChatInput = memo(function ChatInput({
       framesLeft -= 1
       if (framesLeft > 0) focusFrameRef.current = requestAnimationFrame(attempt)
     }
-    focusFrameRef.current = requestAnimationFrame(attempt)
+    if (immediate) attempt()
+    else focusFrameRef.current = requestAnimationFrame(attempt)
   }
+
+  // #1670：手指点一下，浏览器在 pointerup/touchend 之后还会补发一次兼容的
+  // mousedown/click。那时收起条已经 pointer-events-none，补发的 mousedown 落在
+  // 展开后编辑区以外不能聚焦的地方，默认动作会把光标从编辑区拿走，落到 BODY。
+  // 所以记下这次触摸按下的时间，挡掉紧跟着补发的那一下 mousedown。
+  const touchPressAtRef = useRef<number | null>(null)
 
   // Active/historical conversations dock the composer at the very bottom of the
   // message list. The attached folder/branch selector row now sits at the
@@ -471,10 +482,32 @@ export const ChatInput = memo(function ChatInput({
         // #1038：鼠标移上去时输入框就已经展开，按下时 collapsed 早是 false。
         // 所以不看 collapsed，看编辑区有没有焦点：没有、且按的不是卡片里的
         // 某个控件（收起条除外），就把光标放进编辑区，不然接着打的字会丢。
-        if (shouldFocusEditorOnPress(containerRef.current, event.target))
-          expandAndFocus()
+        const focusEditor = shouldFocusEditorOnPress(
+          containerRef.current,
+          event.target
+        )
+        if (focusEditor) expandAndFocus()
         else setFocused(true)
+        touchPressAtRef.current =
+          focusEditor && event.pointerType !== "mouse" ? Date.now() : null
         if (event.pointerType !== "mouse") event.stopPropagation()
+      }}
+      onPointerUp={(event) => {
+        // 手指抬起时还在手势里，直接 focus 一次，手机上才弹得出软键盘；
+        // 光标已经在编辑区时 expandAndFocus 什么也不做。
+        if (event.pointerType !== "mouse" && touchPressAtRef.current != null)
+          expandAndFocus(true)
+      }}
+      onMouseDown={(event) => {
+        const pressedAt = touchPressAtRef.current
+        if (pressedAt == null) return
+        touchPressAtRef.current = null
+        if (Date.now() - pressedAt > TOUCH_COMPAT_MOUSE_MS) return
+        const target = event.target
+        if (!(target instanceof Element)) return
+        const own = target.closest(COMPOSER_OWN_PRESS_SELECTOR)
+        if (own && own !== collapsedBarRef.current) return
+        event.preventDefault()
       }}
     >
       {/* The outline: sized for the bar while collapsed, for the body while
@@ -505,7 +538,7 @@ export const ChatInput = memo(function ChatInput({
           aria-label={t("sendMessage")}
           aria-hidden={!collapsed}
           tabIndex={collapsed ? 0 : -1}
-          onClick={expandAndFocus}
+          onClick={() => expandAndFocus()}
           style={{ visibility: collapsed ? undefined : "hidden" }}
           className={cn(
             // jenny fork: collapsed, the composer is the same card as when

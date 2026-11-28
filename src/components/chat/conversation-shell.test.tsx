@@ -225,3 +225,25 @@ describe("ConversationShell OS drop zone", () => {
     expect(screen.queryByText("dropFilesToAttach")).toBeNull()
   })
 })
+
+describe("ConversationShell side panel (#1649)", () => {
+  it("puts the side panel beside the conversation column, not over it", () => {
+    renderShell({ sidePanel: <aside data-testid="side" /> })
+    const shell = shellRoot()
+    const side = screen.getByTestId("side")
+    // 不在对话区里面叠着：和对话区在同一个 flex 行里并排，对话区收窄让位。
+    expect(shell).not.toContainElement(side)
+    const column = shell.parentElement!
+    expect(column).toHaveClass("min-w-0", "flex-1")
+    const row = column.parentElement!
+    expect(row).toHaveAttribute("data-conversation-row")
+    expect(row).toHaveClass("flex")
+    expect(row).toContainElement(side)
+    expect(side.parentElement).toBe(row)
+  })
+
+  it("has no row wrapper without a side panel", () => {
+    const { container } = renderShell()
+    expect(container.querySelector("[data-conversation-row]")).toBeNull()
+  })
+})

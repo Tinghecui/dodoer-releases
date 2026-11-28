@@ -177,6 +177,9 @@ interface ConversationShellProps {
    *  handles' layout maths would be off by the zoom factor, and a card has no
    *  window edge to keep clear. */
   resizableWidth?: boolean
+  /** Cowork (#1649)：对话右边并排的一栏（自己会话的留言栏）。给了就把对话区
+   *  和它放进同一个 flex 行，对话区收窄让位，不再被叠在上面的浮层盖住。 */
+  sidePanel?: ReactNode
 }
 
 export function ConversationShell({
@@ -247,6 +250,7 @@ export function ConversationShell({
   injectContent,
   onInjectConsumed,
   resizableWidth = false,
+  sidePanel,
 }: ConversationShellProps) {
   const shellRef = useRef<HTMLDivElement>(null)
   const dockRef = useRef<HTMLDivElement>(null)
@@ -434,7 +438,14 @@ export function ConversationShell({
 
   return (
     <ComposerDropZoneProvider value={dropZone.value}>
-      {shell}
+      {sidePanel === undefined ? (
+        shell
+      ) : (
+        <div data-conversation-row="" className="flex h-full min-h-0">
+          <div className="h-full min-h-0 min-w-0 flex-1">{shell}</div>
+          {sidePanel}
+        </div>
+      )}
     </ComposerDropZoneProvider>
   )
 }

@@ -80,6 +80,17 @@ vi.mock("@/components/ai-elements/message", () => ({
   ),
 }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
+// 右侧辅助面板：留言栏窄屏时会把它先收起来（#1649），这里用一个能看的替身。
+const aux = vi.hoisted(() => ({
+  isOpen: false,
+  setOpen: vi.fn<(open: boolean) => void>(),
+}))
+vi.mock("@/contexts/aux-panel-context", () => ({
+  useOptionalAuxPanelContext: () => ({
+    isOpen: aux.isOpen,
+    setOpen: aux.setOpen,
+  }),
+}))
 // 顶栏给窗口角上的浮层留位置要读侧栏、辅助面板这些布局状态，这里不测它。
 vi.mock("@/components/layout/conversation-corner-reserve", () => ({
   ConversationCornerReserve: () => null,
@@ -1037,5 +1048,101 @@ describe("own conversation comments", () => {
     expect(document.querySelectorAll("[data-comment-id]")).toHaveLength(2)
     expect(queueItems()).toHaveLength(1)
     expect(api.teamCommentForwarded).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ─── #1649：留言栏和对话并排，窄屏时先收起右侧辅助面板 ─────────────────────
+
+describe("own conversation comments panel layout (#1649)", () => {
+  let rowWidth = 0
+  beforeEach(() => {
+    aux.isOpen = false
+    aux.setOpen.mockReset()
+    aux.setOpen.mockImplementation((open) => {
+      aux.isOpen = open
+    })
+    rowWidth = 0
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        const w = this.hasAttribute("data-testid") ? rowWidth : 0
+        return {
+          width: w,
+          height: 600,
+          top: 0,
+          left: 0,
+          right: w,
+          bottom: 600,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect
+      }
+    )
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  /** 一行：对话列加留言栏，量的是这一行的宽度。 */
+  function Row() {
+    return (
+      <div data-testid="row">
+        <div />
+        <OwnSessionComments conversationId={7} isActive onForward={() => {}} />
+      </div>
+    )
+  }
+
+  async function openPanel() {
+    makeAvailable()
+    wrap(<Row />)
+    act(() => {
+      useOwnCommentsStore.getState().open("7")
+    })
+    await flush()
+    return document.querySelector<HTMLElement>("[data-comments-sidebar]")!
+  }
+
+  it("is a column in the row, not an overlay over the conversation and its top bar", async () => {
+    const aside = await openPanel()
+    expect(aside).not.toBeNull()
+    expect(aside.className).not.toMatch(/(^|\s)absolute(\s|$)/)
+    expect(aside.className).not.toMatch(/(^|\s)z-\d/)
+    // 从顶栏下面开始，顶栏那一段不画留言栏的底色（不挡「分享」）。
+    expect(aside.className).not.toMatch(/(^|\s)pt-\[var\(--glass-top-inset/)
+    expect(aside.className).toMatch(/mt-\[var\(--glass-top-inset/)
+  })
+
+  it("wide enough: leaves the aux panel alone", async () => {
+    aux.isOpen = true
+    rowWidth = 1000
+    await openPanel()
+    expect(aux.setOpen).not.toHaveBeenCalled()
+  })
+
+  it("too narrow: closes the aux panel while open, and reopens it when the panel closes", async () => {
+    aux.isOpen = true
+    rowWidth = 600
+    await openPanel()
+    expect(aux.setOpen).toHaveBeenCalledWith(false)
+    expect(aux.setOpen).toHaveBeenCalledTimes(1)
+    act(() => {
+      useOwnCommentsStore.getState().close()
+    })
+    await flush()
+    expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+    expect(aux.setOpen).toHaveBeenLastCalledWith(true)
+    expect(aux.setOpen).toHaveBeenCalledTimes(2)
+  })
+
+  it("too narrow but the aux panel was already closed: nothing to reopen", async () => {
+    aux.isOpen = false
+    rowWidth = 600
+    await openPanel()
+    act(() => {
+      useOwnCommentsStore.getState().close()
+    })
+    await flush()
+    expect(aux.setOpen).not.toHaveBeenCalled()
   })
 })

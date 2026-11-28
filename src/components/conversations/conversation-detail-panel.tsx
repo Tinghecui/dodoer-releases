@@ -3736,6 +3736,16 @@ const ConversationTabView = memo(function ConversationTabView({
   const shell = (
     <ConversationShell
       resizableWidth
+      // Cowork (#1235): the comments panel on my own conversation; "give to
+      // my agent" uses the same queue entry as the live-feedback resend.
+      // #1649：放在对话右边并排的一栏，不叠在对话和顶栏上。
+      sidePanel={
+        <OwnSessionComments
+          conversationId={dbConversationId}
+          isActive={isActive}
+          onForward={resendFeedbackAsPrompt}
+        />
+      }
       hasMessages={hasMessages || hasSentMessage}
       getSentHistory={getSentHistory}
       topBanner={
@@ -4033,13 +4043,6 @@ const ConversationTabView = memo(function ConversationTabView({
         open={composerDiagnosticsOpen}
         onOpenChange={setComposerDiagnosticsOpen}
         agentType={selectedAgent}
-      />
-      {/* Cowork (#1235): the comments panel on my own conversation; "give to
-          my agent" uses the same queue entry as the live-feedback resend. */}
-      <OwnSessionComments
-        conversationId={dbConversationId}
-        isActive={isActive}
-        onForward={resendFeedbackAsPrompt}
       />
     </ConversationShell>
   )

@@ -20,6 +20,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react"
 import {
   Bot,
@@ -33,6 +34,7 @@ import { useTranslations } from "next-intl"
 import { create } from "zustand"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
+import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
   TEAM_SIGNED_OUT_CODE,
@@ -776,6 +778,48 @@ export function OwnSessionComments({
   return <OwnSessionCommentsPanel owner={me} id={id} onForward={onForward} />
 }
 
+/** 留言栏的宽度（`w-72`），和对话列并排时从这一行里分走这么多。 */
+const COMMENTS_PANEL_PX = 288
+/** 对话列至少留这么宽，标题、消息、输入框才放得下；不够就先收起辅助面板。 */
+const MIN_CONVERSATION_PX = 420
+
+/**
+ * #1649：留言栏和对话并排。这一行（留言栏的父元素）分给对话列的宽度不到
+ * `MIN_CONVERSATION_PX`、右侧辅助面板又开着时，留言栏开着期间先把辅助面板收起，
+ * 关掉留言栏（或切走会话）时再打开。一次打开只收一次：之后用户自己再打开辅助
+ * 面板，不跟用户抢。
+ */
+function useRoomForComments(asideRef: RefObject<HTMLElement | null>) {
+  const aux = useOptionalAuxPanelContext()
+  const auxRef = useRef(aux)
+  useEffect(() => {
+    auxRef.current = aux
+  })
+  useEffect(() => {
+    const row = asideRef.current?.parentElement
+    if (!row) return
+    let collapsed = false
+    const check = () => {
+      const current = auxRef.current
+      if (collapsed || !current?.isOpen) return
+      const width = row.getBoundingClientRect().width
+      // 0 是还没排版（或量不到），不当成窄屏。
+      if (width > 0 && width - COMMENTS_PANEL_PX < MIN_CONVERSATION_PX) {
+        collapsed = true
+        current.setOpen(false)
+      }
+    }
+    check()
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check)
+    observer?.observe(row)
+    return () => {
+      observer?.disconnect()
+      if (collapsed) auxRef.current?.setOpen(true)
+    }
+  }, [asideRef])
+}
+
 function OwnSessionCommentsPanel({
   owner,
   id,
@@ -789,6 +833,8 @@ function OwnSessionCommentsPanel({
   const api = useSessionComments(owner, id, true)
   const forwarded = useOwnCommentsStore((s) => s.forwarded)
   const isOwner = api.page?.isOwner === true
+  const asideRef = useRef<HTMLElement>(null)
+  useRoomForComments(asideRef)
 
   const forward = useCallback(
     (comment: TeamComment) => {
@@ -835,7 +881,10 @@ function OwnSessionCommentsPanel({
       placeholder={t("commentPlaceholderOwn")}
       renderForward={renderForward}
       onClose={() => useOwnCommentsStore.getState().close()}
-      className="absolute inset-y-0 end-0 z-30 pt-[var(--glass-top-inset,3.25rem)]"
+      asideRef={asideRef}
+      // 和对话列并排（#1649），从顶栏下面开始：用外边距不用内边距，顶栏那一段
+      // 不画留言栏的底色，顶栏的「分享」等按钮不被挡住。
+      className="mt-[var(--glass-top-inset,3.25rem)]"
     />
   )
 }
@@ -847,16 +896,19 @@ export function CommentsSidebar({
   renderForward,
   onClose,
   className,
+  asideRef,
 }: {
   api: SessionCommentsApi
   placeholder?: string
   renderForward?: (comment: TeamComment) => ReactNode
   onClose?: () => void
   className?: string
+  asideRef?: RefObject<HTMLElement | null>
 }) {
   const t = useTranslations("CoworkTeam")
   return (
     <aside
+      ref={asideRef}
       data-comments-sidebar=""
       aria-label={t("commentsTitle")}
       className={cn(

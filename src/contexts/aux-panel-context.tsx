@@ -71,6 +71,12 @@ export function useAuxPanelContext() {
   return ctx
 }
 
+/** 不在 `AuxPanelProvider` 里时给 `null`（不报错）：给只是顺带碰一下辅助面板的
+ *  地方用，比如留言栏窄屏时先把它收起来（#1649）。 */
+export function useOptionalAuxPanelContext(): AuxPanelContextValue | null {
+  return useContext(AuxPanelContext)
+}
+
 function clampWidth(width: number, minWidth: number) {
   return Math.max(minWidth, Math.min(MAX_WIDTH, width))
 }

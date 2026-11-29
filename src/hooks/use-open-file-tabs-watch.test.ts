@@ -63,6 +63,7 @@ function setup(tabs: FileWorkspaceTab[], activeId: string | null) {
   const notifyExternalReadFailed = vi.fn()
   const markTabsStaleBatch = vi.fn()
   const openFilePreview = vi.fn(async () => null)
+  const rejectFileTab = vi.fn()
   const activeFileTabIdRef = { current: activeId }
   renderHook(() =>
     useOpenFileTabsWatch({
@@ -76,7 +77,7 @@ function setup(tabs: FileWorkspaceTab[], activeId: string | null) {
       applyExternalReload: vi.fn(async () => {}),
       markTabsStale,
       markTabsStaleBatch,
-      rejectFileTab: vi.fn(),
+      rejectFileTab,
       enqueueExternalConflict: vi.fn(),
       consumeSelfWriteEcho: () => false,
       refreshWorkingTreeDiffTab,
@@ -89,6 +90,7 @@ function setup(tabs: FileWorkspaceTab[], activeId: string | null) {
     openFilePreview,
     markTabsStale,
     notifyExternalReadFailed,
+    rejectFileTab,
   }
 }
 
@@ -194,5 +196,61 @@ describe("useOpenFileTabsWatch：外部改了但读不到（#1511）", () => {
     emit({ kind: "meta", changed_paths: ["README.md"] })
     await waitFor(() => expect(markTabsStale).toHaveBeenCalledTimes(2))
     expect(notifyExternalReadFailed).toHaveBeenCalledTimes(1)
+  })
+})
+
+function cleanFileTab(path: string): FileWorkspaceTab {
+  return {
+    id: buildFileTabId({ kind: "file", path }),
+    kind: "file",
+    title: path.split("/").pop() ?? path,
+    description: path,
+    path,
+    language: "plaintext",
+    content: "del me",
+    savedContent: "del me",
+    etag: "e1",
+    isDirty: false,
+    loading: false,
+  } as FileWorkspaceTab
+}
+
+describe("useOpenFileTabsWatch：开着的文件被外部删掉（#1703）", () => {
+  beforeEach(async () => {
+    listenersByRoot.clear()
+    const api = await import("@/lib/api")
+    vi.mocked(api.readFileForEdit).mockReset()
+  })
+
+  it("读回 not_found 时告诉 rejectFileTab 是文件不在了", async () => {
+    const api = await import("@/lib/api")
+    vi.mocked(api.readFileForEdit).mockRejectedValue(
+      new Error(
+        JSON.stringify({ code: "not_found", message: "File does not exist" })
+      )
+    )
+    const path = `${ROOT}/qa-del.txt`
+    const tab = cleanFileTab(path)
+    const { rejectFileTab } = setup([tab], tab.id)
+    emit({ kind: "meta", changed_paths: ["qa-del.txt"] })
+    await waitFor(() => expect(rejectFileTab).toHaveBeenCalled())
+    expect(rejectFileTab).toHaveBeenCalledWith(path, expect.any(String), true)
+  })
+
+  it("别的读取错误照旧按通用失败处理", async () => {
+    const api = await import("@/lib/api")
+    vi.mocked(api.readFileForEdit).mockRejectedValue(
+      new Error("simulated read failure")
+    )
+    const path = `${ROOT}/qa-del.txt`
+    const tab = cleanFileTab(path)
+    const { rejectFileTab } = setup([tab], tab.id)
+    emit({ kind: "meta", changed_paths: ["qa-del.txt"] })
+    await waitFor(() => expect(rejectFileTab).toHaveBeenCalled())
+    expect(rejectFileTab).toHaveBeenCalledWith(
+      path,
+      "simulated read failure",
+      false
+    )
   })
 })

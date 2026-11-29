@@ -2011,6 +2011,11 @@ function RejectFileTabProbe({
       <button onClick={() => rejectFileTab("/repo/missing.ts", "irrelevant")}>
         reject-missing
       </button>
+      <button
+        onClick={() => rejectFileTab("/repo/a.ts", "File does not exist", true)}
+      >
+        reject-a-not-found
+      </button>
     </div>
   )
 }
@@ -2058,6 +2063,37 @@ describe("rejectFileTab missing-on-disk semantics", () => {
     // shown a buffer that no longer matches disk.
     expect(tabA?.content).not.toBe("fresh")
     expect(tabA?.content.length).toBeGreaterThan(0)
+  })
+
+  it("an externally deleted file says it was deleted or moved, not the backend text (#1703)", async () => {
+    mockedApi.readFileForEdit.mockResolvedValueOnce({
+      path: "a.ts",
+      content: "fresh",
+      etag: "ea1",
+      mtime_ms: 1,
+      readonly: false,
+      line_ending: "lf",
+    })
+
+    let snap: RejectFileTabSnapshot = { activeId: null, tabs: [] }
+    render(
+      <WorkspaceProvider>
+        <RejectFileTabProbe onCapture={(s) => (snap = s)} />
+      </WorkspaceProvider>
+    )
+
+    await act(async () => {
+      screen.getByText("open-a").click()
+    })
+    await act(async () => {
+      screen.getByText("reject-a-not-found").click()
+    })
+
+    const tabA = snap.tabs.find((t) => t.id === fileTabId("/repo/a.ts"))
+    expect(tabA?.saveState).toBe("error")
+    expect(tabA?.saveError).toBe("fileNoLongerExists")
+    expect(tabA?.content).toContain("fileNoLongerExists")
+    expect(tabA?.content).not.toContain("File does not exist")
   })
 
   it("refuses to touch a dirty tab so unsaved edits survive an external delete", async () => {

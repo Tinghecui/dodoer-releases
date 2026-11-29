@@ -27,7 +27,7 @@
 //     an autosave doesn't flash a pointless reload.
 import { useEffect, useMemo, useRef, type RefObject } from "react"
 import { readFileForEdit } from "@/lib/api"
-import { toErrorMessage } from "@/lib/app-error"
+import { isNotFoundError, toErrorMessage } from "@/lib/app-error"
 import {
   findOwningFolder,
   isPathUnderRoot,
@@ -68,7 +68,13 @@ type FileChangeDecision =
       unsavedContent: string
       signature: string
     }
-  | { kind: "missing"; path: string; error: string }
+  | {
+      kind: "missing"
+      path: string
+      error: string
+      // 后端回的是 not_found：文件被删或挪走了，标签上给一句人话（#1703）
+      notFound: boolean
+    }
 
 // The backend read pair for one file: `(directory, file name)` — every
 // read goes through the backend's root+relative contract regardless of
@@ -115,7 +121,12 @@ async function resolveFileChangeDecision(
     // silently shown a buffer that no longer matches disk.
     const latestTab = stillSameTab()
     if (!latestTab) return { kind: "none" }
-    return { kind: "missing", path, error: toErrorMessage(error) }
+    return {
+      kind: "missing",
+      path,
+      error: toErrorMessage(error),
+      notFound: isNotFoundError(error),
+    }
   }
   // Malformed transport response (no payload): treat as inconclusive
   // rather than fabricating a divergence from a missing etag.
@@ -223,7 +234,11 @@ export interface UseOpenFileTabsWatchParams {
   applyExternalReload: (path: string, fetched: FileEditContent) => Promise<void>
   markTabsStale: (path: string) => void
   markTabsStaleBatch: (paths: string[]) => void
-  rejectFileTab: (path: string, errorMessage: string) => void
+  rejectFileTab: (
+    path: string,
+    errorMessage: string,
+    notFound?: boolean
+  ) => void
   enqueueExternalConflict: (conflict: WorkspaceExternalConflict) => void
   // One-shot save-echo suppression (owned by the provider's saveFileTab).
   consumeSelfWriteEcho: (path: string) => boolean
@@ -429,7 +444,7 @@ export function useOpenFileTabsWatch({
                 markTabsStale
               )
             } else {
-              rejectFileTab(decision.path, decision.error)
+              rejectFileTab(decision.path, decision.error, decision.notFound)
             }
             continue
           }
@@ -614,7 +629,7 @@ export function useOpenFileTabsWatch({
             markTabsStale
           )
         } else {
-          rejectFileTab(decision.path, decision.error)
+          rejectFileTab(decision.path, decision.error, decision.notFound)
         }
       }
     })()

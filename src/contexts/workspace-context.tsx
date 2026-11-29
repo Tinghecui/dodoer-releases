@@ -320,7 +320,11 @@ export interface WorkspaceActionsValue {
   // event reports a path whose disk read fails (external delete, locked,
   // permission revoked, …), so the user is never shown a stale buffer that
   // no longer corresponds to disk.
-  rejectFileTab: (path: string, errorMessage: string) => void
+  rejectFileTab: (
+    path: string,
+    errorMessage: string,
+    notFound?: boolean
+  ) => void
   consumePendingFileReveal: (requestId: number) => void
   openWorkingTreeDiff: (
     path?: string,
@@ -2179,7 +2183,9 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   // external delete). Dirty tabs are deliberately not touched here — the
   // watcher routes them to markTabsStale so unsaved edits are preserved.
   const rejectFileTab = useCallback(
-    (rawPath: string, errorMessage: string) => {
+    (rawPath: string, rawErrorMessage: string, notFound?: boolean) => {
+      // 文件被外部删掉或挪走：和第一次打开时一样给一句人话，不用后端原文（#1703）
+      const errorMessage = notFound ? t("fileNoLongerExists") : rawErrorMessage
       const tabId = buildFileTabId({
         kind: "file",
         path: normalizeAbsPath(rawPath),

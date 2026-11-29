@@ -644,6 +644,7 @@ async fn run_watch(
     // Cowork fork: the last `background_turn_running` reported as
     // `AcpEvent::BackgroundTurn`.
     let mut reported_background_turn = false;
+    let mut reported_background_turns_started = 0u64;
     // A wire title the notification loop holds for this watch wakes it, so the
     // title is settled within a tick of arriving (`publish_tick_titles`).
     let wire_title_wake = Arc::clone(&state.read().await.wire_title_wake);
@@ -723,6 +724,8 @@ async fn run_watch(
                 // the watch for the rest of the connection's life.
                 tracing::warn!("[bg-watch] tick panicked, re-arming: {e}");
                 ws = WatchState::new();
+                // 新的 WatchState 从 0 数起，不然它要先追上旧的计数才会再补报。
+                reported_background_turns_started = 0;
                 continue;
             }
         };
@@ -773,21 +776,22 @@ async fn run_watch(
         // Cowork fork: after the activity, so a client rendering the turn
         // has its records before the row says it ended.
         let background_turn = ws.background_turn_running();
-        if background_turn != reported_background_turn {
-            reported_background_turn = background_turn;
+        let background_turns_started = ws.background_turns_started();
+        let reports = background_turn_reports(
+            reported_background_turn,
+            reported_background_turns_started,
+            background_turn,
+            background_turns_started,
+        );
+        reported_background_turn = background_turn;
+        reported_background_turns_started = background_turns_started;
+        for running in reports {
             tracing::info!(
                 "[bg-watch] background turn connection={} running={}",
                 conn_id,
-                background_turn
+                running
             );
-            emit_with_state(
-                &state,
-                &emitter,
-                AcpEvent::BackgroundTurn {
-                    running: background_turn,
-                },
-            )
-            .await;
+            emit_with_state(&state, &emitter, AcpEvent::BackgroundTurn { running }).await;
         }
     }
 }
@@ -1024,6 +1028,11 @@ pub(crate) struct WatchState {
     /// `AcpEvent::BackgroundTurn`, which the lifecycle worker writes onto the
     /// conversation row.
     background_turn_running: bool,
+    /// Cowork 加的（#1592）：[`Self::background_turn_running`] 从没在跑变成在跑的
+    /// 次数。醒来的一轮很短时，开始和结束落在同一次轮询里，轮询结束时看到的
+    /// 还是没在跑；`run_watch` 靠这个计数知道中间跑过一轮
+    /// （[`background_turn_reports`]）。
+    background_turns_started: u64,
 }
 
 impl WatchState {
@@ -1062,6 +1071,7 @@ impl WatchState {
             read_failed: false,
             rolled_over_id: None,
             background_turn_running: false,
+            background_turns_started: 0,
         }
     }
 
@@ -1069,6 +1079,11 @@ impl WatchState {
     /// field).
     pub(crate) fn background_turn_running(&self) -> bool {
         self.background_turn_running
+    }
+
+    /// How many out-of-turn turns this watch has seen start (see the field).
+    pub(crate) fn background_turns_started(&self) -> u64 {
+        self.background_turns_started
     }
 
     /// The session's name as this watch currently understands it: the user's
@@ -1130,7 +1145,10 @@ impl WatchState {
         let tasks = std::mem::take(&mut self.tasks);
         let task_identities = std::mem::take(&mut self.task_identities);
         let settled_ids = std::mem::take(&mut self.settled_ids);
+        let background_turns_started = self.background_turns_started;
         *self = Self::new();
+        // Cowork 加的（#1592）：计数接着数，`run_watch` 记着的已报次数才对得上。
+        self.background_turns_started = background_turns_started;
         // Keep the accounting across a fork/resume of the same CLI process —
         // the background work is still running in it; the max-age valve and
         // future notifications (same task-id) still resolve these entries.
@@ -1160,7 +1178,10 @@ impl WatchState {
         let tasks = std::mem::take(&mut self.tasks);
         let task_identities = std::mem::take(&mut self.task_identities);
         let settled_ids = std::mem::take(&mut self.settled_ids);
+        let background_turns_started = self.background_turns_started;
         *self = Self::new();
+        // Cowork 加的（#1592）：同 `rearm`，计数接着数。
+        self.background_turns_started = background_turns_started;
         self.session_id = session_id;
         self.tasks = tasks;
         self.task_identities = task_identities;
@@ -2128,6 +2149,9 @@ impl WatchState {
                 episode.acc.feed_value(value.clone());
             }
             if let Some(running) = background_turn_edge(value) {
+                if running && !self.background_turn_running {
+                    self.background_turns_started += 1;
+                }
                 self.background_turn_running = running;
             }
         }
@@ -2266,6 +2290,26 @@ fn turn_initiator_text(value: &serde_json::Value) -> Option<TurnInitiatorText> {
         return None;
     }
     Some(TurnInitiatorText::Verbatim(text))
+}
+
+/// Cowork 加的（#1592）：`run_watch` 这次轮询该发的 `AcpEvent::BackgroundTurn`，
+/// 按顺序。`reported_*` 是上次报过的状态和 [`WatchState::background_turns_started`]，
+/// 另两个是这次的。一般就是状态变了发一个；两次轮询之间整轮跑完（醒来回一句就结束），
+/// 前后都是没在跑，但计数涨了，补发开始和结束，会话行照样走
+/// 进行中 → 待查看、更新时间跟着改。
+fn background_turn_reports(
+    reported_running: bool,
+    reported_started: u64,
+    running: bool,
+    started: u64,
+) -> Vec<bool> {
+    if running != reported_running {
+        vec![running]
+    } else if !running && started > reported_started {
+        vec![true, false]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Cowork fork: what a record of an out-of-turn episode says about whether the
@@ -6406,6 +6450,101 @@ mod tests {
         );
         let _ = tick_now(&mut ws, &ledger);
         assert!(!ws.background_turn_running(), "interrupted");
+    }
+
+    /// Cowork 加的（#1592）：醒来的一轮很短，开始和结束落在同一次轮询里，
+    /// 前后都是「没在跑」，也要记一次开始，`run_watch` 才能补报这一轮。
+    #[test]
+    fn a_whole_background_turn_inside_one_tick_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        write_lines(&path, &[]);
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::with_file_for_test("s1", path.clone());
+        let _ = tick_now(&mut ws, &ledger);
+        assert_eq!(ws.background_turns_started(), 0);
+
+        write_lines(
+            &path,
+            &[
+                &notification("bash1", "completed"),
+                &assistant_stopped("a-1", "end_turn"),
+            ],
+        );
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(!ws.background_turn_running(), "the turn already ended");
+        assert_eq!(ws.background_turns_started(), 1, "but it did run");
+
+        // 同一轮里的工具调用不算新的一轮。
+        write_lines(
+            &path,
+            &[
+                &notification("bash2", "completed"),
+                &assistant_stopped("a-2", "tool_use"),
+                &tool_result("u-2"),
+                &assistant_stopped("a-3", "end_turn"),
+            ],
+        );
+        let _ = tick_now(&mut ws, &ledger);
+        assert_eq!(ws.background_turns_started(), 2);
+    }
+
+    /// Cowork 加的（#1592）：`run_watch` 该发哪些 `BackgroundTurn`。
+    #[test]
+    fn background_turn_reports_fill_in_a_turn_missed_between_polls() {
+        // 两次轮询之间整轮跑完：补发开始和结束，会话的更新时间才会跟着改。
+        assert_eq!(
+            background_turn_reports(false, 0, false, 1),
+            vec![true, false]
+        );
+        // 普通的边沿照旧只发一个。
+        assert_eq!(background_turn_reports(false, 0, true, 1), vec![true]);
+        assert_eq!(background_turn_reports(true, 1, false, 1), vec![false]);
+        // 上次报的是在跑、这次已经结束（中间又开了一轮也一样）：发结束就够。
+        assert_eq!(background_turn_reports(true, 1, false, 2), vec![false]);
+        // 没变化不发。
+        assert!(background_turn_reports(false, 1, false, 1).is_empty());
+        assert!(background_turn_reports(true, 1, true, 1).is_empty());
+    }
+
+    /// Cowork 加的（#1592）：会话重绑（fork/resume）、`/clear` 换 transcript 时
+    /// 计数要接着数。归零的话，`run_watch` 记着的已报次数比它大，新会话里
+    /// 两次轮询之间整轮跑完的那一轮就补报不出来。
+    #[test]
+    fn background_turns_started_survives_rearm_and_rollover() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        let mut ws = WatchState::with_file_for_test("s1", path.clone());
+        ws.background_turns_started = 3;
+
+        ws.rearm("s2".into(), std::time::SystemTime::now());
+        assert_eq!(ws.background_turns_started(), 3, "rearm");
+        let reported = ws.background_turns_started();
+
+        ws.adopt_rollover("s3".into(), path.clone());
+        assert_eq!(ws.background_turns_started(), 3, "rollover");
+
+        // 换了 transcript 以后整轮跑完一轮，照样补报。
+        let ledger = PromptLedger::shared();
+        write_lines(&path, &[]);
+        let _ = tick_now(&mut ws, &ledger);
+        write_lines(
+            &path,
+            &[
+                &notification("bash1", "completed"),
+                &assistant_stopped("a-1", "end_turn"),
+            ],
+        );
+        let _ = tick_now(&mut ws, &ledger);
+        assert_eq!(
+            background_turn_reports(
+                false,
+                reported,
+                ws.background_turn_running(),
+                ws.background_turns_started()
+            ),
+            vec![true, false]
+        );
     }
 
     /// Cowork fork: records that start no model work leave the state alone —

@@ -870,6 +870,7 @@ export function CanvasConversationSurface({
           claudeApiRetry={conn.claudeApiRetry}
           sessionFailures={conn.sessionFailures}
           onSessionFailureDismiss={handleSessionFailureDismiss}
+          connectionId={conn.connectionId}
           remoteControl={connIsForOtherAgent ? null : conn.remoteControl}
           onRemoteControlOff={
             conn.connectionId !== null && !conn.isViewer

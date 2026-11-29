@@ -67,6 +67,8 @@ use crate::web::event_bridge::{
 use crate::work_task::compact;
 use crate::work_task::git as task_git;
 
+mod resume_hold;
+
 /// Reconcile sweep cadence.
 const RECONCILE_INTERVAL_SECS: u64 = 30;
 
@@ -276,6 +278,8 @@ pub struct TaskEngine {
     /// Agent error and prompt-time diff for the connection's current turn.
     /// See [`TurnSignal`].
     turn_signals: Arc<Mutex<HashMap<String, TurnSignal>>>,
+    /// Runs held while auto-resume continues their turn (#1192).
+    resume_holds: resume_hold::Holds,
     /// Tasks whose merge/delivery is executing in THIS process — the reconcile
     /// tick must not run crash recovery against them. A merge only needs it
     /// for the dispatch window (a live agent connection covers the rest); a
@@ -349,6 +353,7 @@ pub fn build_task_engine(
         compacting: Arc::new(Mutex::new(HashMap::new())),
         compaction_turns: Arc::new(Mutex::new(HashMap::new())),
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
+        resume_holds: Default::default(),
         merging: Arc::new(Mutex::new(HashMap::new())),
         in_flight_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         forge: Arc::new(crate::forge::deliver::ForgeDelivery),
@@ -411,6 +416,7 @@ fn test_engine_full(
         compacting: Arc::new(Mutex::new(HashMap::new())),
         compaction_turns: Arc::new(Mutex::new(HashMap::new())),
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
+        resume_holds: Default::default(),
         merging: Arc::new(Mutex::new(HashMap::new())),
         in_flight_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         forge,
@@ -3267,6 +3273,12 @@ impl TaskEngine {
         let Some((task_id, run_seq)) = entry else {
             return; // not a task run
         };
+        if self
+            .on_resumable_turn_end(conn_id, task_id, run_seq, stop_reason)
+            .await
+        {
+            return;
+        }
 
         let summary = self.capture_summary(conn_id).await;
         // Taken before retire, which drops the same entry.
@@ -6497,6 +6509,7 @@ impl TaskEngine {
     // ── reconcile ───────────────────────────────────────────────────────────
 
     async fn reconcile_once(self: &Arc<Self>) {
+        self.sweep_resume_holds().await;
         // running / awaiting_input whose worker died without a TurnComplete.
         let active = work_task_service::list_by_status(
             &self.db.conn,

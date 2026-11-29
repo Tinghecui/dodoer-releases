@@ -4598,6 +4598,12 @@
         "cardFinishedWithStatus": "背景任務已結束（{status}）",
         "cardResultPending": "結果尚未返回"
       },
+      "autoResume": {
+        "countdown": "服務暫時無法使用，{seconds} 秒後自動繼續（第 {attempt} 次）",
+        "sending": "服務暫時無法使用，正在自動繼續（第 {attempt} 次）",
+        "hint": "{failure} · 自動繼續第 {attempt} 次，最多 {max} 次",
+        "cancel": "取消自動繼續"
+      },
       "asyncTasks": {
         "title": "背景任務",
         "openOutput": "輸出",

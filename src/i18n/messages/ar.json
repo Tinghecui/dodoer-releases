@@ -4598,6 +4598,12 @@
         "cardFinishedWithStatus": "انتهت مهمة الخلفية ({status})",
         "cardResultPending": "لم تصل النتيجة بعد"
       },
+      "autoResume": {
+        "countdown": "الخدمة غير متاحة مؤقتًا، ستتم المتابعة تلقائيًا خلال {seconds} ث (المحاولة {attempt})",
+        "sending": "الخدمة غير متاحة مؤقتًا، تجري المتابعة تلقائيًا الآن (المحاولة {attempt})",
+        "hint": "{failure} · المتابعة التلقائية {attempt} من {max}",
+        "cancel": "إلغاء المتابعة التلقائية"
+      },
       "asyncTasks": {
         "title": "مهام الخلفية",
         "openOutput": "المخرجات",

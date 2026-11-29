@@ -1827,6 +1827,23 @@ pub fn build_router_with_proxy_auth(
             "/list_provider_models",
             post(handlers::model_provider::list_provider_models),
         )
+        // ─── Auto-resume (#1192) ───
+        .route(
+            "/get_auto_resume_settings",
+            post(handlers::auto_resume::get_auto_resume_settings),
+        )
+        .route(
+            "/update_auto_resume_settings",
+            post(handlers::auto_resume::update_auto_resume_settings),
+        )
+        .route(
+            "/auto_resume_cancel",
+            post(handlers::auto_resume::auto_resume_cancel),
+        )
+        .route(
+            "/auto_resume_pending",
+            post(handlers::auto_resume::auto_resume_pending),
+        )
         // ─── Quick Messages ───
         .route(
             "/quick_messages_list",

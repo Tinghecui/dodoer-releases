@@ -4598,6 +4598,12 @@
         "cardFinishedWithStatus": "Hintergrundaufgabe beendet ({status})",
         "cardResultPending": "Ergebnis steht noch aus"
       },
+      "autoResume": {
+        "countdown": "Dienst vorübergehend nicht verfügbar, automatische Fortsetzung in {seconds} s (Versuch {attempt})",
+        "sending": "Dienst vorübergehend nicht verfügbar, wird jetzt automatisch fortgesetzt (Versuch {attempt})",
+        "hint": "{failure} · automatische Fortsetzung {attempt} von {max}",
+        "cancel": "Automatische Fortsetzung abbrechen"
+      },
       "asyncTasks": {
         "title": "Hintergrundaufgaben",
         "openOutput": "Ausgabe",

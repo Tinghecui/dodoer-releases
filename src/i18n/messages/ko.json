@@ -4598,6 +4598,12 @@
         "cardFinishedWithStatus": "백그라운드 작업 종료 ({status})",
         "cardResultPending": "결과가 아직 반환되지 않았습니다"
       },
+      "autoResume": {
+        "countdown": "서비스를 일시적으로 사용할 수 없습니다. {seconds}초 후 자동으로 계속합니다({attempt}번째)",
+        "sending": "서비스를 일시적으로 사용할 수 없습니다. 자동으로 계속하는 중입니다({attempt}번째)",
+        "hint": "{failure} · 자동 계속 {attempt}번째(최대 {max}회)",
+        "cancel": "자동 계속 취소"
+      },
       "asyncTasks": {
         "title": "백그라운드 작업",
         "openOutput": "출력",

@@ -57,6 +57,8 @@ const SCHEDULER_INTERVAL_SECS: u64 = 30;
 const PRUNE_INTERVAL_SECS: u64 = 6 * 60 * 60;
 const RUN_RETENTION_DAYS: i64 = 30;
 
+mod resume_hold;
+
 static ENGINE: OnceLock<Arc<AutomationEngine>> = OnceLock::new();
 
 /// The summary of a run that queued work task `id`; the task's id has no
@@ -94,6 +96,8 @@ pub struct AutomationEngine {
     automation_locks: Arc<Mutex<HashMap<i32, Arc<Mutex<()>>>>>,
     /// Serializes git checkout for `shared_in_root` runs on the same root folder.
     root_locks: Arc<Mutex<HashMap<i32, Arc<Mutex<()>>>>>,
+    /// Runs held while auto-resume continues their turn (#1192).
+    resume_holds: resume_hold::Holds,
     /// Held for the engine's lifetime: an exclusive advisory lock on the DB's
     /// sidecar lock file. The engine is only ever built while holding this lock
     /// (see [`build_engine`]), so its mere existence proves this process is the
@@ -157,6 +161,7 @@ pub fn build_engine(
         index: Arc::new(Mutex::new(HashMap::new())),
         automation_locks: Arc::new(Mutex::new(HashMap::new())),
         root_locks: Arc::new(Mutex::new(HashMap::new())),
+        resume_holds: Default::default(),
         _engine_lock: engine_lock,
     });
     let _ = ENGINE.set(engine.clone());
@@ -761,14 +766,12 @@ impl AutomationEngine {
         let Some((run_id, automation_id)) = entry else {
             return; // not an automation run
         };
+        if self.hold_for_resume(&conn_id, run_id, stop_reason).await {
+            return;
+        }
 
-        let (status, status_str) = classify_stop_reason(stop_reason);
+        let (status, status_str, error) = self.turn_outcome(&conn_id, stop_reason).await;
         let summary = self.capture_summary(&conn_id).await;
-        let error = if status == AutomationRunStatus::Failed {
-            Some(format!("agent stopped: {stop_reason}"))
-        } else {
-            None
-        };
 
         let settled = automation_service::settle_run(
             &self.db.conn,
@@ -828,6 +831,13 @@ impl AutomationEngine {
 
         for run in active {
             if let Some(conn_id) = owned.get(&run.id) {
+                // Held for auto-resume (#1192), or failed here once it gave up.
+                if self
+                    .check_resume_hold(conn_id, run.id, run.automation_id)
+                    .await
+                {
+                    continue;
+                }
                 // We own this run; `on_event` settles it authoritatively (with the
                 // real stop_reason). Leave it alone while its connection is live —
                 // settling here from coarse conversation status would race on_event
@@ -989,6 +999,7 @@ impl AutomationEngine {
         if let Some(conn_id) = conn_id {
             let _ = self.manager.cancel(&self.db.conn, &conn_id).await;
             self.index.lock().await.remove(&conn_id);
+            self.resume_holds.lock().await.remove(&conn_id);
             let _ = self.manager.disconnect(&conn_id).await;
         }
 

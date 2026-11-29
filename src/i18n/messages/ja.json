@@ -4598,6 +4598,12 @@
         "cardFinishedWithStatus": "バックグラウンドタスクが終了しました（{status}）",
         "cardResultPending": "結果はまだ返っていません"
       },
+      "autoResume": {
+        "countdown": "サービスが一時的に利用できません。{seconds} 秒後に自動で続行します（{attempt} 回目）",
+        "sending": "サービスが一時的に利用できません。自動で続行しています（{attempt} 回目）",
+        "hint": "{failure} · 自動続行 {attempt} 回目（最大 {max} 回）",
+        "cancel": "自動続行をキャンセル"
+      },
       "asyncTasks": {
         "title": "バックグラウンドタスク",
         "openOutput": "出力",

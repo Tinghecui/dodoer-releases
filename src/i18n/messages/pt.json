@@ -4598,6 +4598,12 @@
         "cardFinishedWithStatus": "Tarefa em segundo plano encerrada ({status})",
         "cardResultPending": "Resultado ainda não retornou"
       },
+      "autoResume": {
+        "countdown": "Serviço temporariamente indisponível, continuando automaticamente em {seconds} s (tentativa {attempt})",
+        "sending": "Serviço temporariamente indisponível, continuando automaticamente agora (tentativa {attempt})",
+        "hint": "{failure} · continuação automática {attempt} de {max}",
+        "cancel": "Cancelar continuação automática"
+      },
       "asyncTasks": {
         "title": "Tarefas em segundo plano",
         "openOutput": "Saída",

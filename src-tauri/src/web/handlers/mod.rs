@@ -1,6 +1,7 @@
 pub mod acp;
 pub mod app_update;
 pub mod assistants;
+pub mod auto_resume;
 pub mod automation;
 pub mod canvas;
 pub mod cli_access;

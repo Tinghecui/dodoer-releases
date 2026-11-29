@@ -2,6 +2,8 @@ pub mod acp;
 #[cfg(feature = "tauri-runtime")]
 pub mod app_update;
 pub mod assistants;
+/// Auto-resume after temporary API failures (both runtimes, #1192).
+pub mod auto_resume;
 pub mod automation;
 pub mod background;
 pub mod backup;

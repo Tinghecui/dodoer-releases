@@ -7,7 +7,10 @@
  *   1. the retry line — `claudeApiRetry`: the cause, the HTTP status, attempt
  *      N of M and when the next one goes;
  *   2. the AIR retry incidents and their short "recovered" confirmation
- *      (`SessionFailureBanner`).
+ *      (`SessionFailureBanner`);
+ *   3. the auto-continue countdown (`AutoResumeStrip`, #1192): the turn ended
+ *      on a temporary service failure and a "continue" goes out after the
+ *      wait, unless the user cancels or sends a message first.
  *
  * A retry updates in place and clears itself, which is what a strip docked
  * under the composer is for. As a notification it would pop a toast per
@@ -32,6 +35,7 @@ import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { Loader2 } from "lucide-react"
 
+import { AutoResumeStrip } from "@/components/chat/auto-resume-strip"
 import { ComposerDockStrip } from "@/components/chat/composer-dock-strip"
 import { SessionFailureBanner } from "@/components/chat/session-failure-banner"
 import type { ClaudeApiRetryState } from "@/contexts/acp-connections-context"
@@ -45,6 +49,9 @@ export interface ComposerStatusStripsProps {
   claudeApiRetry: ClaudeApiRetryState | null
   sessionFailures?: SessionFailureRecord[]
   onSessionFailureDismiss?: (ids: string[]) => void
+  /** The live connection, for the auto-continue countdown; omit/`null`
+   *  renders none. */
+  connectionId?: string | null
 }
 
 export function ComposerStatusStrips({
@@ -52,6 +59,7 @@ export function ComposerStatusStrips({
   claudeApiRetry,
   sessionFailures = NO_FAILURES,
   onSessionFailureDismiss,
+  connectionId = null,
 }: ComposerStatusStripsProps) {
   const retryLineText = useRetryLineText(claudeApiRetry)
   return (
@@ -74,6 +82,8 @@ export function ComposerStatusStrips({
           title={retryLineText}
         />
       )}
+
+      <AutoResumeStrip connectionId={connectionId} />
     </>
   )
 }

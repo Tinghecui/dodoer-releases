@@ -247,6 +247,58 @@ async fn feedback_settings_round_trip_defaults_off() {
     assert_eq!(resp.json::<Value>()["enabled"], true);
 }
 
+// Auto-resume (#1192): its settings round-trip; with no service running in
+// the test server nothing waits and a cancel stops nothing.
+#[tokio::test]
+async fn auto_resume_settings_round_trip_and_no_waits() {
+    let (server, _data, _static) = build_test_server().await;
+    let call = |route: &'static str, body: Value| {
+        server
+            .post(route)
+            .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+            .json(&body)
+    };
+    let resp = call("/api/get_auto_resume_settings", json!({})).await;
+    assert_eq!(resp.status_code(), 200);
+    let read: Value = resp.json();
+    assert_eq!(read["enabled"], true);
+    assert_eq!(read["max_attempts"], 20);
+
+    let wanted = json!({
+        "enabled": true,
+        "max_attempts": 3,
+        "max_total_minutes": 30,
+        "initial_delay_seconds": 10,
+        "max_delay_seconds": 60,
+    });
+    let resp = call(
+        "/api/update_auto_resume_settings",
+        json!({ "settings": wanted }),
+    )
+    .await;
+    assert_eq!(resp.status_code(), 200);
+    assert_eq!(resp.json::<Value>(), wanted);
+    let resp = call("/api/get_auto_resume_settings", json!({})).await;
+    assert_eq!(resp.json::<Value>(), wanted);
+
+    // Out of range is refused.
+    let mut bad = wanted.clone();
+    bad["max_attempts"] = json!(0);
+    let resp = call(
+        "/api/update_auto_resume_settings",
+        json!({ "settings": bad }),
+    )
+    .await;
+    assert_ne!(resp.status_code(), 200);
+
+    let resp = call("/api/auto_resume_pending", json!({})).await;
+    assert_eq!(resp.status_code(), 200);
+    assert_eq!(resp.json::<Value>(), json!([]));
+    let resp = call("/api/auto_resume_cancel", json!({ "connectionId": "c" })).await;
+    assert_eq!(resp.status_code(), 200);
+    assert_eq!(resp.json::<Value>(), json!(false));
+}
+
 // The submit gate is per-connection (the agent's actual `check_user_feedback`
 // capability), unit-tested in `ConnectionManager::submit_feedback`
 // (`submit_feedback_rejected_when_tool_unavailable`), not via the global setting.

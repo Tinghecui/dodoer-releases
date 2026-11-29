@@ -4598,6 +4598,12 @@
         "cardFinishedWithStatus": "Tâche en arrière-plan terminée ({status})",
         "cardResultPending": "Résultat pas encore reçu"
       },
+      "autoResume": {
+        "countdown": "Service temporairement indisponible, reprise automatique dans {seconds} s (tentative {attempt})",
+        "sending": "Service temporairement indisponible, reprise automatique en cours (tentative {attempt})",
+        "hint": "{failure} · reprise automatique {attempt} sur {max}",
+        "cancel": "Annuler la reprise automatique"
+      },
       "asyncTasks": {
         "title": "Tâches en arrière-plan",
         "openOutput": "Sortie",

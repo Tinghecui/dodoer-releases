@@ -60,6 +60,9 @@ interface ConversationShellProps {
    *  every surface with a live store — dismissing is client-local, so viewers
    *  get it too. */
   onSessionFailureDismiss?: (ids: string[]) => void
+  /** The live connection, for the auto-continue countdown
+   *  (`AutoResumeStrip`, #1192). Omit/`null` renders none. */
+  connectionId?: string | null
   /** Claude Code's Remote Control while it is on; its strip shows the
    *  session's link and QR code. Omit/`null` renders nothing. */
   remoteControl?: RemoteControlInfo | null
@@ -191,6 +194,7 @@ export function ConversationShell({
   claudeApiRetry,
   sessionFailures,
   onSessionFailureDismiss,
+  connectionId = null,
   remoteControl,
   onRemoteControlOff,
   pendingPermission,
@@ -374,6 +378,7 @@ export function ConversationShell({
             claudeApiRetry={claudeApiRetry}
             sessionFailures={sessionFailures}
             onSessionFailureDismiss={onSessionFailureDismiss}
+            connectionId={connectionId}
           />
         </div>
 

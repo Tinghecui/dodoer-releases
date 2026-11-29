@@ -818,6 +818,9 @@ pub struct SessionState {
     /// `ConnectionManager::submit_feedback_native`, which re-checks it across
     /// attachment hydration so a steered note cannot ride into the next turn.
     pub turns_completed: u64,
+    /// When `turns_completed` last moved: auto-resume counts its time cap
+    /// from here, not from when it reads the turn end.
+    pub turn_ended_at: Option<DateTime<Utc>>,
 
     /// Auto-preview work scheduled by `apply_event` for the files the running
     /// turn's tool calls name (see `crate::agent_turn_files`). `apply_event`
@@ -1030,6 +1033,7 @@ impl SessionState {
             last_turn_prompt_started_at: None,
             agent_initiated_turn: false,
             turns_completed: 0,
+            turn_ended_at: None,
             turn_file_jobs: Vec::new(),
             last_turn_ended_abnormally: false,
             config_stale: false,
@@ -1728,6 +1732,7 @@ impl SessionState {
                 // admitted against" can now see that it is gone, even if a new
                 // turn sets `turn_in_flight` again before they look.
                 self.turns_completed = self.turns_completed.saturating_add(1);
+                self.turn_ended_at = Some(Utc::now());
                 // NOTE: `active_delegations` is intentionally NOT cleared here.
                 // A running delegation's child runs in the background long after
                 // the parent's `delegate_to_agent` tool call returns and this

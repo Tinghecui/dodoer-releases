@@ -4598,6 +4598,12 @@
         "cardFinishedWithStatus": "后台任务已结束（{status}）",
         "cardResultPending": "结果尚未返回"
       },
+      "autoResume": {
+        "countdown": "服务暂时不可用，{seconds} 秒后自动继续（第 {attempt} 次）",
+        "sending": "服务暂时不可用，正在自动继续（第 {attempt} 次）",
+        "hint": "{failure} · 自动继续第 {attempt} 次，最多 {max} 次",
+        "cancel": "取消自动继续"
+      },
       "asyncTasks": {
         "title": "后台任务",
         "openOutput": "输出",

@@ -1341,6 +1341,7 @@ impl ConnectionManager {
         mut blocks: Vec<PromptInputBlock>,
         user_message: Option<(String, Vec<crate::acp::UserMessageBlock>)>,
         internal_suffix: Vec<PromptInputBlock>,
+        expect: Option<&auto_resume_send::Expect>,
     ) -> Result<(), AcpError> {
         // Reject an empty prompt BEFORE touching the concurrency gate. An empty
         // prompt produces no turn — and thus no `TurnComplete` to clear the gate
@@ -1379,9 +1380,8 @@ impl ConnectionManager {
         // silently dropped by the loop's in-turn handler (`_ => {}`) while the
         // caller saw success. `send_prompt` callers (e.g. the chat channel)
         // rely on this gate alone (no `prompt_lock`).
-        let permit = cmd_tx
-            .reserve()
-            .await
+        let permit = auto_resume_send::wait_unless_stopped(expect, cmd_tx.reserve())
+            .await?
             .map_err(|_| AcpError::ProcessExited)?;
         {
             let mut s = state_arc.write().await;
@@ -1396,6 +1396,8 @@ impl ConnectionManager {
                 );
                 return Err(AcpError::TurnInProgress);
             }
+            // auto-resume (#1192): last checks, then commit
+            expect.map(|e| e.admit(&s)).transpose()?;
             s.turn_in_flight = true;
             // #1645：记下这一轮 prompt 开始的时间（毫秒精度，和解析出来的
             // 用户消息时间比）。存失败时用它认出失败属于哪一轮。
@@ -1431,7 +1433,7 @@ impl ConnectionManager {
     ) -> Result<(), AcpError> {
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
         let _guard = prompt_lock.lock_owned().await;
-        self.send_prompt_inner(conn_id, blocks, None, Vec::new())
+        self.send_prompt_inner(conn_id, blocks, None, Vec::new(), None)
             .await
     }
 
@@ -1502,6 +1504,7 @@ impl ConnectionManager {
             delegation,
             client_message_id,
             Vec::new(),
+            None,
         )
         .await
     }
@@ -1531,6 +1534,7 @@ impl ConnectionManager {
             delegation,
             None,
             internal_suffix,
+            None,
         )
         .await
     }
@@ -1546,6 +1550,7 @@ impl ConnectionManager {
         delegation: Option<crate::acp::delegation::spawner::DelegationLink>,
         client_message_id: Option<String>,
         internal_suffix: Vec<PromptInputBlock>,
+        expect: Option<auto_resume_send::Expect>,
     ) -> Result<Option<i32>, AcpError> {
         // Reject an empty prompt up front, BEFORE any side effects: linking /
         // creating the conversation row, flipping it to InProgress, or emitting
@@ -1591,7 +1596,9 @@ impl ConnectionManager {
         // observes `already_linked == true` after the first commits, so
         // it can't double-create a conversation row.
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
-        let _prompt_guard = prompt_lock.lock_owned().await;
+        let _prompt_guard =
+            auto_resume_send::wait_unless_stopped(expect.as_ref(), prompt_lock.lock_owned())
+                .await?;
 
         // Snapshot what we need from the connection map under one short lock.
         // The conversation-linked check happens INSIDE the prompt lock so
@@ -1601,7 +1608,7 @@ impl ConnectionManager {
             emitter,
             agent_type,
             already_linked,
-            turn_in_flight,
+            (turn_in_flight, early_check),
             bound_conversation_id,
             launch_dir,
         ) = {
@@ -1611,7 +1618,8 @@ impl ConnectionManager {
                 .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
             let (bound, in_flight, launch_dir) = {
                 let s = conn.state.read().await;
-                (s.conversation_id, s.turn_in_flight, s.working_dir.clone())
+                let in_flight = (s.turn_in_flight, expect.as_ref().map(|e| e.check(&s)));
+                (s.conversation_id, in_flight, s.working_dir.clone())
             };
             (
                 conn.state.clone(),
@@ -1641,6 +1649,9 @@ impl ConnectionManager {
             );
             return Err(AcpError::TurnInProgress);
         }
+        // A send meant to follow one turn (auto-resume, #1192): no newer turn,
+        // not past its cap.
+        early_check.transpose()?;
 
         // A conversation the user moved to another folder must not run a turn
         // on a connection started in the folder it left — on the already-linked
@@ -1934,6 +1945,10 @@ impl ConnectionManager {
         // the same status value, so re-writing `InProgress` is a benign no-op
         // on the row (touches `updated_at` only).
         let conversation_id_for_status = state_arc.read().await.conversation_id;
+        // An auto-resume (#1192) that never goes out puts the row back as the
+        // failed turn left it, not Cancelled.
+        let status_before =
+            send_status::status_before(db, conversation_id_for_status, expect.is_some()).await?;
         if let Some(cid) = conversation_id_for_status {
             conversation_service::update_status(&db.conn, cid, ConversationStatus::InProgress)
                 .await
@@ -2027,7 +2042,13 @@ impl ConnectionManager {
         // lifecycle subscriber's PendingReview write also never fires and the
         // row would be stuck until a follow-up `send_prompt_linked` re-flipped it.
         match self
-            .send_prompt_inner(conn_id, blocks, user_message, internal_suffix)
+            .send_prompt_inner(
+                conn_id,
+                blocks,
+                user_message,
+                internal_suffix,
+                expect.as_ref(),
+            )
             .await
         {
             Ok(()) => {
@@ -2081,33 +2102,8 @@ impl ConnectionManager {
             }
             Err(send_err) => {
                 if let Some(cid) = conversation_id_for_status {
-                    match conversation_service::update_status(
-                        &db.conn,
-                        cid,
-                        ConversationStatus::Cancelled,
-                    )
-                    .await
-                    {
-                        Ok(_) => {
-                            emit_with_state(
-                                &state_arc,
-                                &emitter,
-                                AcpEvent::ConversationStatusChanged {
-                                    conversation_id: cid,
-                                    status: ConversationStatus::Cancelled,
-                                },
-                            )
-                            .await;
-                        }
-                        Err(rollback_err) => {
-                            // Best-effort: original send error is the load-bearing
-                            // signal; rollback failure is logged but not surfaced.
-                            tracing::error!(
-                                "[ACP][ERROR] failed to mark conversation {cid} cancelled \
-                                 after send failure (original={send_err}): {rollback_err}"
-                            );
-                        }
-                    }
+                    send_status::roll_back(db, &state_arc, &emitter, cid, status_before, &send_err)
+                        .await;
                 }
                 Err(send_err)
             }
@@ -5891,6 +5887,9 @@ fn report_agent_chosen_values(
     }
 }
 
+pub mod auto_resume_send;
+mod send_status;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8620,6 +8619,7 @@ mod tests {
             }],
             None,
             Vec::new(),
+            None,
         );
         let res = tokio::time::timeout(std::time::Duration::from_millis(50), fut).await;
         assert!(
@@ -8649,6 +8649,7 @@ mod tests {
             vec![PromptInputBlock::Text { text: "hi".into() }],
             None,
             Vec::new(),
+            None,
         )
         .await
         .unwrap();

@@ -453,6 +453,18 @@ pub fn spawn_daemon_services(daemon: &Daemon<'_>, options: &DaemonOptions) -> Da
         }
     }
 
+    // Auto-resume after temporary API failures (#1192): a turn that ended on
+    // a 5xx, an overload or a rate limit is continued in the same
+    // conversation after a backoff. One per process.
+    if let Some(task) = crate::auto_resume::start(
+        daemon.connection_manager.clone_ref(),
+        daemon.db(),
+        daemon.emitter.clone(),
+        daemon.bus.clone(),
+    ) {
+        tokio::spawn(task);
+    }
+
     // Sleeps a minute, then compares the configuration's hash every interval
     // and uploads only when it changed; reads its settings every tick, so
     // toggling sync takes effect without a restart. Does nothing at all until

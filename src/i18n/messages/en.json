@@ -4598,6 +4598,12 @@
         "cardFinishedWithStatus": "Background task finished ({status})",
         "cardResultPending": "Result not returned yet"
       },
+      "autoResume": {
+        "countdown": "Service temporarily unavailable, continuing automatically in {seconds} s (attempt {attempt})",
+        "sending": "Service temporarily unavailable, continuing automatically now (attempt {attempt})",
+        "hint": "{failure} · auto-continue {attempt} of {max}",
+        "cancel": "Cancel auto-continue"
+      },
       "asyncTasks": {
         "title": "Background tasks",
         "openOutput": "Output",

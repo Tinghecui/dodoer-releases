@@ -34,6 +34,7 @@ mod app_error;
 mod app_menu;
 pub mod app_state;
 pub mod appimage_env;
+pub mod auto_resume;
 pub mod automation;
 pub mod backgrounds;
 pub mod boot;
@@ -2339,6 +2340,10 @@ mod tauri_app {
                 quick_messages_commands::quick_messages_update,
                 quick_messages_commands::quick_messages_delete,
                 quick_messages_commands::quick_messages_reorder,
+                crate::commands::auto_resume::get_auto_resume_settings,
+                crate::commands::auto_resume::update_auto_resume_settings,
+                crate::commands::auto_resume::auto_resume_cancel,
+                crate::commands::auto_resume::auto_resume_pending,
                 automation_commands::automation_list,
                 automation_commands::automation_get,
                 automation_commands::automation_runs,

@@ -41,6 +41,7 @@ jobs:
       install: ${{ steps.filter.outputs.install }}
       editions: ${{ steps.filter.outputs.editions }}
       workflows: ${{ steps.filter.outputs.workflows }}
+      ios_shell: ${{ steps.filter.outputs.ios_shell }}
       # main 上和哪个提交比（PR 上是空的）；Rust fmt 只查这之后改了的行
       base: ${{ steps.base.outputs.base }}
     steps:
@@ -100,6 +101,11 @@ jobs:
               - "src-tauri/**"
               - "scripts/cowork-desktop-build.sh"
               - "scripts/check-desktop-editions.mjs"
+              - ".github/workflows/test.yml"
+            ios_shell:
+              - "mobile/ios-shell/**"
+              - "rust-toolchain.toml"
+              - "pnpm-lock.yaml"
               - ".github/workflows/test.yml"
             install:
               - "install.sh"
@@ -339,6 +345,58 @@ jobs:
             echo "::error::Web handlers must call commands/*_core, not services directly."
             exit 1
           fi
+
+  # iOS 壳（mobile/ios-shell/，独立的小 Tauri 应用，自己一个 workspace）：上面的 Rust 格和根目录的 vitest 都不收它（#1363 #1446）。
+  # 壳的 Rust 在主机平台就能编（只是 iOS 的入口不一样），Linux 上要 webkit 的开发包；crate 小，cargo test 不用像 src-tauri 那样限并行。
+  # 真的 iOS 包、Xcode 工程、真机验收在 Mac 上做，不在这里
+  ios-shell:
+    name: iOS shell
+    needs: changes
+    if: needs.changes.outputs.ios_shell == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - name: 壳的前端测试（启动页、新窗口脚本）
+        run: pnpm exec vitest run --root mobile/ios-shell
+      - name: Rust 版本（读 rust-toolchain.toml）
+        id: toolchain
+        shell: bash
+        run: |
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml 2>/dev/null || true)
+          [[ -n "$channel" ]] || { channel=stable; echo "::warning::没读到 rust-toolchain.toml 的 channel，用 stable"; }
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: clippy
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./mobile/ios-shell -> target"
+          shared-key: test-ubuntu-22.04-ios-shell
+          cache-on-failure: true
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev
+      - name: cargo test
+        id: test
+        working-directory: mobile/ios-shell
+        run: cargo test --all-targets
+      - name: cargo clippy
+        if: ${{ success() || steps.test.outcome == 'failure' }}
+        working-directory: mobile/ios-shell
+        run: cargo clippy --all-targets -- -D warnings
 
   # 桌面包（只有一种，完整版）的 Tauri 配置叠法：externalBin、updater、identifier，以及去掉的纯客户端版没有留下 feature / 配置。
   # 不编译，几秒。编出来的包在 desktop-macos.yml 核对：tag、每晚的 main、PR 打 macos-build 标签

@@ -327,7 +327,11 @@ pub fn commit_files(
         }
         let name = staged[i].0.name.clone();
         let backup = format!("{TXN_PREFIX}{txn}-{name}.bak");
+        // A private file's backup holds the key it is about to lose: owner-only
+        // too, whatever the live file allowed.
+        let keep = private.contains(&name);
         let copied = std::fs::copy(home.join(&name), home.join(&backup)).and_then(|_| {
+            super::bound_key::owner_only(&home.join(&backup), keep)?;
             std::fs::OpenOptions::new()
                 .write(true)
                 .open(home.join(&backup))?

@@ -33,7 +33,7 @@ export interface ContinueDrainState {
   folderId: number
 }
 
-/** 预填的话里写的会话引用：`登录名/会话号`，cowork-context team-read 认这个。 */
+/** 预填的话里写的会话引用：`登录名/会话号`，cowork-context shared-read 和 team-read 都认这个。 */
 export function continueSessionRef(owner: string, id: string): string {
   return `${owner}/${id}`
 }

@@ -886,7 +886,7 @@ describe("SharedSessionHost", () => {
       expect(
         consumeContinuePrompt("draft-1", { agentType: "codex", folderId: 7 })
       ).toBe(
-        "First use cowork-context team-read to read Wang's session member-a/42, " +
+        "First use cowork-context shared-read to read Wang's session member-a/42, " +
           "work out how far they got and what's left, then continue here with me:"
       )
       // 排队区是空的：什么都没有发出去，也没有排着等发。
@@ -919,6 +919,105 @@ describe("SharedSessionHost", () => {
         "请先用 cowork-context team-read 读小王的会话 member-a/42，弄清 TA 做到哪了、还剩什么，然后在我这里接着做："
       )
     })
+
+    // #1721：预填的命令按我怎么看到这个会话来选。
+    const prompt = () =>
+      consumeContinuePrompt("draft-1", { agentType: "codex", folderId: 7 }) ??
+      ""
+    const clickContinue = () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: "Let my agent continue" })
+      )
+
+    it("uses shared-read when the session is shared with me directly", async () => {
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      renderHost()
+      await open({ ...TARGET, sharedVia: [{ type: "user" }] })
+      await flush()
+      clickContinue()
+      const text = prompt()
+      expect(text).toContain("cowork-context shared-read ")
+      expect(text).toContain("member-a/42")
+      expect(text).not.toContain("team-read")
+    })
+
+    it("uses shared-read when the session is shared with my group", async () => {
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      renderHost()
+      await open({
+        ...TARGET,
+        sharedVia: [{ type: "group", id: "3", name: "Infra" }],
+      })
+      await flush()
+      clickContinue()
+      const text = prompt()
+      expect(text).toContain("cowork-context shared-read ")
+      expect(text).toContain("member-a/42")
+      expect(text).not.toContain("team-read")
+    })
+
+    it("uses team-read when I only see it as the owner's group leader", async () => {
+      makeAvailable(null, [{ id: "1", name: "Backend" }])
+      api.teamEntries.mockResolvedValue(page([]))
+      api.teamShared.mockResolvedValue([])
+      renderHost()
+      await open({ ...TARGET, via: { kind: "leader", groupName: "Backend" } })
+      await flush()
+      await flush()
+      clickContinue()
+      const text = prompt()
+      expect(text).toContain("cowork-context team-read ")
+      expect(text).toContain("member-a/42")
+      expect(text).not.toContain("shared-read")
+    })
+
+    it.each([
+      ["directly", [{ type: "user" as const }], "Shared by Wang"],
+      [
+        "with my group",
+        [{ type: "group" as const, id: "3", name: "Infra" }],
+        "Shared with Infra",
+      ],
+    ])(
+      "prefers shared-read when opened as leader but also shared %s",
+      async (_label, via, reason) => {
+        makeAvailable(null, [{ id: "1", name: "Backend" }])
+        api.teamEntries.mockResolvedValue(page([]))
+        api.teamShared.mockResolvedValue([
+          {
+            owner: "member-a",
+            ownerLabel: "Wang",
+            id: "42",
+            title: "Fix login",
+            state: "running",
+            updatedAt: "2026-11-23T09:57:00Z",
+            note: "",
+            sharedAt: "2026-11-23T09:00:00Z",
+            isNew: false,
+            summary: null,
+            via,
+          },
+        ])
+        renderHost()
+        await open({
+          ...TARGET,
+          via: { kind: "leader", groupName: "Backend" },
+        })
+        await flush()
+        await flush()
+        // 等只读条写出分享原因（异步查到的）再点。
+        expect(
+          document.querySelector("[data-shared-session-bar]")?.textContent
+        ).toContain(reason)
+        clickContinue()
+        const text = prompt()
+        expect(text).toContain("cowork-context shared-read ")
+        expect(text).toContain("member-a/42")
+        expect(text).not.toContain("team-read")
+      }
+    )
 
     it("falls back to a folderless chat draft when no project is open", async () => {
       useAppWorkspaceStore.setState({ activeFolderId: null, allFolders: [] })

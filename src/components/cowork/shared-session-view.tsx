@@ -17,7 +17,8 @@
 // 输入框的位置是留言输入（第 5 行），右侧一栏是这个会话的留言线程；每条记录
 // 旁边能「对这条留言」。留言不会发给对方的智能体。
 // 「让我的智能体接着做」（第 7 行）在我自己的工作环境里开一个草稿，只预填
-// 输入框（叫我的智能体先用 cowork-context team-read 读这个会话），不发送；
+// 输入框（叫我的智能体先读这个会话：分享给我或我所在的组的用 cowork-context
+// shared-read，只因为我是组长才看得到的用 team-read，#1721），不发送；
 // 碰不到对方的智能体和文件。
 // 正文：提问、回复、思考、工具记录四种块都走现成的 markdown 渲染（带净化），
 // 别人会话里的 HTML 不会原样插进页面。
@@ -245,6 +246,18 @@ export function sharedViewReasonsText(
   return parts.join(" · ")
 }
 
+/**
+ * 「让我的智能体接着做」预填哪条读会话的命令（#1721）：直接分享给我或分享给了
+ * 我所在的组 → shared-read；只因为我是组长才看得到 → team-read；两种都成立时
+ * 用 shared-read。三项都空（不该出现）按分享写，和只读条的老规矩一致。
+ */
+export function continuePromptKind(
+  reasons: SharedViewReasons
+): "shared" | "leader" {
+  if (reasons.direct || reasons.groups.length > 0) return "shared"
+  return reasons.leaderOf.length > 0 ? "leader" : "shared"
+}
+
 function viaReasons(
   via: TeamSharedVia[]
 ): Pick<SharedViewReasons, "direct" | "groups"> {
@@ -447,14 +460,15 @@ function SharedSessionView({
     })
   }, [link])
 
+  // 用点击那一刻的可见原因（组长、分享原因是异步补上的，reasons 在依赖里）。
   const handleContinue = useCallback(() => {
+    const params = { owner: ownerLabel, ref: continueSessionRef(owner, id) }
     openContinueDraft(
-      t("sharedViewContinuePrompt", {
-        owner: ownerLabel,
-        ref: continueSessionRef(owner, id),
-      })
+      continuePromptKind(reasons) === "leader"
+        ? t("sharedViewContinuePromptLeader", params)
+        : t("sharedViewContinuePromptShared", params)
     )
-  }, [id, owner, ownerLabel, t])
+  }, [id, owner, ownerLabel, reasons, t])
 
   return (
     <div

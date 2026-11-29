@@ -37,6 +37,8 @@ const CHECK_USER_FEEDBACK_SUFFIX_RE = /[^a-z0-9]check_user_feedback$/
  */
 const CODEG_MCP_WORKBENCH_NAMES: ReadonlySet<string> = new Set([
   "get_session_info",
+  "list_sessions",
+  "list_projects",
   "task_progress",
   "task_complete",
   "create_automation",
@@ -45,6 +47,10 @@ const CODEG_MCP_WORKBENCH_NAMES: ReadonlySet<string> = new Set([
 ])
 const CODEG_MCP_WORKBENCH_SUFFIX_RE =
   /[^a-z0-9](?:get_session_info|task_progress|task_complete|create_automation|create_work_task|resume_delegation)$/
+// list_sessions / list_projects 名字太常见，别的 MCP 服务器也会有：带前缀时
+// 服务器段必须是 codeg-mcp / codeg 自己，和 tool-call-normalization.ts 一致。
+const CODEG_MCP_SCOPED_WORKBENCH_RE =
+  /^(?:mcp[^a-z0-9]+)?codeg(?:[^a-z0-9]+mcp)?[^a-z0-9]+(?:list_sessions|list_projects)$/
 
 export function isAgentLikeToolName(toolName: string): boolean {
   const name = toolName.toLowerCase().trim()
@@ -91,6 +97,7 @@ export function isAgentLikeToolName(toolName: string): boolean {
   if (CHECK_USER_FEEDBACK_SUFFIX_RE.test(name)) return true
   if (CODEG_MCP_WORKBENCH_NAMES.has(name)) return true
   if (CODEG_MCP_WORKBENCH_SUFFIX_RE.test(name)) return true
+  if (CODEG_MCP_SCOPED_WORKBENCH_RE.test(name)) return true
   return false
 }
 

@@ -4483,6 +4483,9 @@
       "codegMcpTool": {
         "getSessionInfo": "Leyendo la sesión {session}",
         "getSessionInfoNoId": "Leyendo una sesión",
+        "listSessions": "Listando sesiones · {filter}",
+        "listSessionsNoFilter": "Listando sesiones",
+        "listProjects": "Listando proyectos",
         "taskProgress": "Progreso: {message}",
         "taskProgressNoMessage": "Informando el progreso de la tarea",
         "taskComplete": "Tarea finalizada · {verdict}",
@@ -5916,7 +5919,7 @@
     "sessions": {
       "label": "Obtener información de sesión",
       "short": "Consulta sesiones pasadas y sus resultados.",
-      "hint": "Permite que los agentes consulten una sesión que mencionas en tu mensaje (una insignia de sesión) para leer su título, agente, estado, espacio de trabajo, uso de tokens y mensajes recientes."
+      "hint": "Permite a los agentes leer una sesión que mencionas en tu mensaje (una insignia de sesión) —título, agente, estado, espacio de trabajo, uso de tokens y mensajes recientes—, listar y buscar todas tus sesiones con su estado en vivo (en curso, esperando tu respuesta) y listar tus proyectos. Son tres herramientas de solo lectura; ninguna modifica una sesión."
     },
     "browser": {
       "label": "Leer y manejar el navegador integrado",

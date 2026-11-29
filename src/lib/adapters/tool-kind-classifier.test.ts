@@ -60,6 +60,8 @@ describe("isAgentLikeToolName", () => {
       "create_automation",
       "create_work_task",
       "resume_delegation",
+      "list_sessions",
+      "list_projects",
     ]) {
       expect(isAgentLikeToolName(tool)).toBe(true)
       expect(isAgentLikeToolName(`mcp__codeg-mcp__${tool}`)).toBe(true)
@@ -67,6 +69,13 @@ describe("isAgentLikeToolName", () => {
       expect(isAgentLikeToolName(`codeg-mcp/${tool}`)).toBe(true)
       expect(isAgentLikeToolName(`codeg-mcp.${tool}`)).toBe(true)
       expect(isAgentLikeToolName(`codeg-mcp:${tool}`)).toBe(true)
+    }
+    // 别的 MCP 服务器的同名 list_sessions / list_projects 不算工作台工具。
+    for (const tool of ["list_sessions", "list_projects"]) {
+      expect(isAgentLikeToolName(`mcp__github__${tool}`)).toBe(false)
+      expect(isAgentLikeToolName(`mcp__other-codeg-mcp__${tool}`)).toBe(false)
+      expect(isAgentLikeToolName(`linear/${tool}`)).toBe(false)
+      expect(isAgentLikeToolName(`jira.${tool}`)).toBe(false)
     }
     // …without dragging the generic task tools along with them.
     expect(isAgentLikeToolName("task")).toBe(false)

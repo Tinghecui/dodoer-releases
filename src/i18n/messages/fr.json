@@ -4483,6 +4483,9 @@
       "codegMcpTool": {
         "getSessionInfo": "Lecture de la session {session}",
         "getSessionInfoNoId": "Lecture d’une session",
+        "listSessions": "Liste des sessions · {filter}",
+        "listSessionsNoFilter": "Liste des sessions",
+        "listProjects": "Liste des projets",
         "taskProgress": "Progression : {message}",
         "taskProgressNoMessage": "Signalement de la progression",
         "taskComplete": "Tâche terminée · {verdict}",
@@ -5916,7 +5919,7 @@
     "sessions": {
       "label": "Obtenir les infos de session",
       "short": "Consulte les sessions passées et leurs résultats.",
-      "hint": "Permet aux agents de consulter une session que vous mentionnez dans votre message (un badge de session) pour lire son titre, son agent, son statut, son espace de travail, sa consommation de jetons et ses messages récents."
+      "hint": "Permet aux agents de lire une session que vous mentionnez dans votre message (un badge de session) — titre, agent, statut, espace de travail, consommation de jetons et messages récents —, de lister et rechercher toutes vos sessions avec leur état en direct (en cours, en attente de votre réponse) et de lister vos projets. Trois outils en lecture seule ; aucun ne modifie une session."
     },
     "browser": {
       "label": "Lire et piloter le navigateur intégré",

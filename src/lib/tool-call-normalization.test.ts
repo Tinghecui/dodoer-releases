@@ -1558,6 +1558,8 @@ describe("normalizeToolName collapses the codeg-mcp workbench companions", () =>
     "task_complete",
     "create_automation",
     "create_work_task",
+    "list_sessions",
+    "list_projects",
   ] as const
 
   it.each(TOOLS)("collapses every host spelling of %s", (tool) => {
@@ -1572,6 +1574,24 @@ describe("normalizeToolName collapses the codeg-mcp workbench companions", () =>
       expect(normalizeToolName(spelling)).toBe(tool)
     }
   })
+
+  it.each(["list_sessions", "list_projects"])(
+    "leaves a third-party server's %s alone",
+    (tool) => {
+      // 名字太常见，别的 MCP 服务器也会有同名工具：只有 codeg-mcp 自己的
+      // 才收成规范名，别人的保持原名，走通用工具外壳、参数照样看得到。
+      for (const spelling of [
+        `mcp__github__${tool}`,
+        `mcp__other-codeg-mcp__${tool}`,
+        `mcp__codeg-mcp-x__${tool}`,
+        `linear/${tool}`,
+        `jira.${tool}`,
+        `notes:${tool}`,
+      ]) {
+        expect(normalizeToolName(spelling)).not.toBe(tool)
+      }
+    }
+  )
 
   it("keeps task_progress/task_complete out of the generic 'task' tool", () => {
     // Regression: the freeform `^task(\b|[_\s:-])` rule used to swallow both,

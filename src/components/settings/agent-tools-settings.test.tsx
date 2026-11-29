@@ -49,6 +49,7 @@ vi.mock("@/hooks/use-feedback-enabled", () => ({
 
 import { AgentToolsSettingsSection } from "./agent-tools-settings"
 import enMessages from "@/i18n/messages/en.json"
+import zhCNMessages from "@/i18n/messages/zh-CN.json"
 import {
   getBrowserToolsSettings,
   getChatAuthoringSettings,
@@ -215,6 +216,25 @@ describe("AgentToolsSettingsSection", () => {
       "data-state",
       "checked"
     )
+  })
+
+  it("says the read-sessions switch covers all three session tools", async () => {
+    primeBackend()
+
+    renderWithIntl()
+    await loaded()
+
+    const hint = enMessages.AgentTools.sessions.hint
+    expect(hint).toMatch(/list and search/i)
+    expect(hint).toMatch(/list your projects/i)
+    expect(screen.getByText(hint)).toBeInTheDocument()
+  })
+
+  it("says the same in Simplified Chinese", () => {
+    const hint = zhCNMessages.AgentTools.sessions.hint
+    expect(hint).toContain("列出和搜索")
+    expect(hint).toContain("列出项目")
+    expect(hint).toContain("三个工具")
   })
 
   it("saves only the group the user changed", async () => {

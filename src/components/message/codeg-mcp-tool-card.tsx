@@ -2,7 +2,7 @@
 
 /**
  * Inline card for the codeg-mcp *workbench* companion tools — `get_session_info`,
- * `task_progress`, `task_complete`, `create_automation`, `create_work_task` and
+ * `list_sessions`, `list_projects`, `task_progress`, `task_complete`, `create_automation`, `create_work_task` and
  * `resume_delegation`.
  *
  * One collapsed line framed around what the agent was actually doing ("读取会话
@@ -28,6 +28,8 @@ import {
   CircleAlert,
   CircleCheckBig,
   ClipboardList,
+  FolderTree,
+  ListTree,
   RotateCcw,
   Signpost,
 } from "lucide-react"
@@ -67,6 +69,8 @@ export const CODEG_MCP_TOOL_ICONS: Record<
   typeof BookOpen
 > = {
   get_session_info: BookOpen,
+  list_sessions: ListTree,
+  list_projects: FolderTree,
   task_progress: Signpost,
   task_complete: CircleCheckBig,
   create_automation: CalendarClock,
@@ -138,6 +142,12 @@ export function CodegMcpToolCard({
         return model.detail
           ? t("getSessionInfo", { session: `#${model.detail}` })
           : t("getSessionInfoNoId")
+      case "list_sessions":
+        return model.detail
+          ? t("listSessions", { filter: model.detail })
+          : t("listSessionsNoFilter")
+      case "list_projects":
+        return t("listProjects")
       case "task_progress":
         return model.detail
           ? t("taskProgress", { message: model.detail })

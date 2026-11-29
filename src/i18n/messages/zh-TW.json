@@ -4483,6 +4483,9 @@
       "codegMcpTool": {
         "getSessionInfo": "讀取會話 {session}",
         "getSessionInfoNoId": "讀取會話",
+        "listSessions": "列出工作階段 {filter}",
+        "listSessionsNoFilter": "列出工作階段",
+        "listProjects": "列出專案",
         "taskProgress": "進度：{message}",
         "taskProgressNoMessage": "回報任務進度",
         "taskComplete": "任務結束 · {verdict}",
@@ -5916,7 +5919,7 @@
     "sessions": {
       "label": "取得工作階段資訊",
       "short": "查詢歷史工作階段及其結果。",
-      "hint": "允許智慧代理查詢你在訊息中提及的工作階段（工作階段徽章），讀取其標題、代理、狀態、工作區、Token 用量與最近訊息。"
+      "hint": "這個開關管三個工具：讀取你在訊息中提及的工作階段（工作階段徽章），查看其標題、代理、狀態、工作區、Token 用量與最近訊息；列出和搜尋你的全部工作階段，並看到每個工作階段在執行、在等你回答還是閒置；列出專案。三個工具都唯讀，不會變更任何工作階段。"
     },
     "browser": {
       "label": "讀取和操作內建瀏覽器",

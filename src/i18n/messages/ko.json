@@ -4483,6 +4483,9 @@
       "codegMcpTool": {
         "getSessionInfo": "세션 {session} 읽는 중",
         "getSessionInfoNoId": "세션 읽는 중",
+        "listSessions": "세션 목록 {filter}",
+        "listSessionsNoFilter": "세션 목록",
+        "listProjects": "프로젝트 목록",
         "taskProgress": "진행: {message}",
         "taskProgressNoMessage": "작업 진행 상황 보고",
         "taskComplete": "작업 종료 · {verdict}",
@@ -5916,7 +5919,7 @@
     "sessions": {
       "label": "세션 정보 가져오기",
       "short": "지난 세션과 결과를 조회합니다.",
-      "hint": "메시지에서 참조한 세션(세션 배지)을 에이전트가 조회하여 제목, 에이전트, 상태, 작업 공간, 토큰 사용량, 최근 메시지를 읽을 수 있도록 합니다."
+      "hint": "이 스위치는 세 가지 도구를 관리합니다: 메시지에서 참조한 세션(세션 배지)을 읽어 제목, 에이전트, 상태, 작업 공간, 토큰 사용량, 최근 메시지를 확인하기 / 모든 세션을 나열·검색하고 각 세션이 실행 중인지, 답변을 기다리는지, 유휴 상태인지 확인하기 / 프로젝트 나열하기. 세 도구 모두 읽기 전용이며 세션을 변경하지 않습니다."
     },
     "browser": {
       "label": "내장 브라우저 읽기 및 조작",

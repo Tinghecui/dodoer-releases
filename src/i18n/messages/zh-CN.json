@@ -4483,6 +4483,9 @@
       "codegMcpTool": {
         "getSessionInfo": "读取会话 {session}",
         "getSessionInfoNoId": "读取会话",
+        "listSessions": "列出会话 {filter}",
+        "listSessionsNoFilter": "列出会话",
+        "listProjects": "列出项目",
         "taskProgress": "进度：{message}",
         "taskProgressNoMessage": "上报任务进度",
         "taskComplete": "任务结束 · {verdict}",
@@ -5916,7 +5919,7 @@
     "sessions": {
       "label": "获取会话信息",
       "short": "查询历史会话及其结果。",
-      "hint": "允许智能体查询你在消息中提及的会话（会话徽章），读取其标题、智能体、状态、工作区、Token 用量和最近消息。"
+      "hint": "这个开关管三个工具：读取你在消息里提及的会话（会话徽章），看它的标题、智能体、状态、工作区、Token 用量和最近消息；列出和搜索你的全部会话，并看到每个会话在跑、在等你回答还是闲着；列出项目。三个工具都只读，不会改动任何会话。"
     },
     "browser": {
       "label": "读取和操作内置浏览器",

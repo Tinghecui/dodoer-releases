@@ -4483,6 +4483,9 @@
       "codegMcpTool": {
         "getSessionInfo": "Sitzung {session} wird gelesen",
         "getSessionInfoNoId": "Sitzung wird gelesen",
+        "listSessions": "Sitzungen auflisten · {filter}",
+        "listSessionsNoFilter": "Sitzungen auflisten",
+        "listProjects": "Projekte auflisten",
         "taskProgress": "Fortschritt: {message}",
         "taskProgressNoMessage": "Aufgabenfortschritt wird gemeldet",
         "taskComplete": "Aufgabe beendet · {verdict}",
@@ -5916,7 +5919,7 @@
     "sessions": {
       "label": "Sitzungsinformationen abrufen",
       "short": "Schlägt frühere Sitzungen und Ergebnisse nach.",
-      "hint": "Erlaubt Agenten, eine in deiner Nachricht referenzierte Sitzung (ein Sitzungs-Badge) nachzuschlagen, um Titel, Agent, Status, Arbeitsbereich, Token-Verbrauch und letzte Nachrichten zu lesen."
+      "hint": "Erlaubt Agenten, eine in deiner Nachricht referenzierte Sitzung (ein Sitzungs-Badge) zu lesen – Titel, Agent, Status, Arbeitsbereich, Token-Verbrauch und letzte Nachrichten –, alle deine Sitzungen mit ihrem Live-Status (läuft, wartet auf dich) aufzulisten und zu durchsuchen sowie deine Projekte aufzulisten. Drei reine Lesewerkzeuge; keines verändert eine Sitzung."
     },
     "browser": {
       "label": "Integrierten Browser lesen und steuern",

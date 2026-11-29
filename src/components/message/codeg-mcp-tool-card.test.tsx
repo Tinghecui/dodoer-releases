@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { CodegMcpToolCard } from "./codeg-mcp-tool-card"
 import enMessages from "@/i18n/messages/en.json"
+import zhCNMessages from "@/i18n/messages/zh-CN.json"
 
 // MessageResponse (Streamdown) drags in the link-safety hook and async Shiki
 // highlighting — too heavy for a unit test. Stub it so we can still assert the
@@ -32,7 +33,84 @@ function envelope(text: string, structured: Record<string, unknown>): string {
   })
 }
 
+function renderZh(ui: ReactElement) {
+  return render(
+    <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+      {ui}
+    </NextIntlClientProvider>
+  )
+}
+
 describe("CodegMcpToolCard", () => {
+  it("names a bare list_sessions call 列出会话", () => {
+    renderZh(
+      <CodegMcpToolCard
+        tool="list_sessions"
+        input={JSON.stringify({})}
+        state="output-available"
+      />
+    )
+    expect(screen.getByText("列出会话")).toBeInTheDocument()
+  })
+
+  it("appends the project and query a list_sessions call filters on", () => {
+    renderZh(
+      <CodegMcpToolCard
+        tool="list_sessions"
+        input={JSON.stringify({ project: "work", query: "团队", limit: 10 })}
+        state="output-available"
+      />
+    )
+    expect(screen.getByText("列出会话 work · 团队")).toBeInTheDocument()
+  })
+
+  it("appends a lone query or project too", () => {
+    const { unmount } = renderZh(
+      <CodegMcpToolCard
+        tool="list_sessions"
+        input={JSON.stringify({ query: "登录" })}
+        state="output-available"
+      />
+    )
+    expect(screen.getByText("列出会话 登录")).toBeInTheDocument()
+    unmount()
+    renderZh(
+      <CodegMcpToolCard
+        tool="list_sessions"
+        input={JSON.stringify({ project: "demo-app", state: "running" })}
+        state="output-available"
+      />
+    )
+    expect(screen.getByText("列出会话 demo-app")).toBeInTheDocument()
+  })
+
+  it("names a list_projects call 列出项目", () => {
+    renderZh(
+      <CodegMcpToolCard
+        tool="list_projects"
+        input={JSON.stringify({})}
+        state="input-available"
+      />
+    )
+    expect(screen.getByText("列出项目")).toBeInTheDocument()
+  })
+
+  it("labels both listing tools in English as well", () => {
+    const { unmount } = renderWithIntl(
+      <CodegMcpToolCard
+        tool="list_sessions"
+        input={JSON.stringify({ project: "work" })}
+        state="output-available"
+      />
+    )
+    expect(screen.getByText("Listing sessions · work")).toBeInTheDocument()
+    unmount()
+    renderWithIntl(
+      <CodegMcpToolCard tool="list_projects" state="output-available" />
+    )
+    expect(screen.getByText("Listing projects")).toBeInTheDocument()
+  })
+
   it("states which session a get_session_info call is reading", () => {
     const { container } = renderWithIntl(
       <CodegMcpToolCard

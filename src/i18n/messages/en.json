@@ -4483,6 +4483,9 @@
       "codegMcpTool": {
         "getSessionInfo": "Reading session {session}",
         "getSessionInfoNoId": "Reading a session",
+        "listSessions": "Listing sessions · {filter}",
+        "listSessionsNoFilter": "Listing sessions",
+        "listProjects": "Listing projects",
         "taskProgress": "Progress: {message}",
         "taskProgressNoMessage": "Reporting task progress",
         "taskComplete": "Task finished · {verdict}",
@@ -5916,7 +5919,7 @@
     "sessions": {
       "label": "Get session info",
       "short": "Look up past sessions and their results.",
-      "hint": "Let agents look up a session you reference in your message (a session badge) to read its title, agent, status, workspace, token usage, and recent messages."
+      "hint": "Let agents read a session you reference in your message (a session badge) — its title, agent, status, workspace, token usage and recent messages — list and search all your sessions with their live state (running, waiting for you), and list your projects. Three read-only tools; none of them changes a session."
     },
     "browser": {
       "label": "Read and drive the built-in browser",

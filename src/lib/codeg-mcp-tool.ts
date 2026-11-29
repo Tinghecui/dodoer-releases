@@ -1,8 +1,9 @@
 /**
  * Parsing helpers for the codeg-mcp *workbench* companion tools — the ones that
  * report back into codeg itself rather than driving a sub-agent:
- * `get_session_info`, `task_progress`, `task_complete`, `create_automation` and
- * `create_work_task` — plus `resume_delegation`.
+ * `get_session_info`, `list_sessions`, `list_projects`, `task_progress`,
+ * `task_complete`, `create_automation` and `create_work_task` — plus
+ * `resume_delegation`.
  *
  * `resume_delegation` is the odd one out: it revives a sub-agent, so its
  * primary renderer is the timeline's `DelegationResumeRow`, which states
@@ -48,6 +49,8 @@ export const CODEG_MCP_WORKBENCH_TOOLS = [
   "create_automation",
   "create_work_task",
   "resume_delegation",
+  "list_sessions",
+  "list_projects",
 ] as const
 
 export type CodegMcpWorkbenchTool = (typeof CODEG_MCP_WORKBENCH_TOOLS)[number]
@@ -249,6 +252,22 @@ const ARG_SPECS: Record<
       if (typeof raw === "string" && raw.trim()) return raw.trim()
       return null
     },
+  },
+  list_sessions: {
+    // 每个参数都是可选的，不带参数的调用（`{}`）也要认得出：detail 为空时
+    // 卡片显示「列出会话」，带 project / query 时把它们接在后面。
+    fields: ["project", "query", "state", "limit", "updated_within_days"],
+    detail: (args) => {
+      const parts = [str(args, "project"), str(args, "query")].filter(
+        (part): part is string => part !== null
+      )
+      return parts.length > 0 ? parts.join(" · ") : null
+    },
+  },
+  list_projects: {
+    // 不带参数，卡片上只有工具名。
+    fields: [],
+    detail: () => null,
   },
   task_progress: {
     fields: ["message"],

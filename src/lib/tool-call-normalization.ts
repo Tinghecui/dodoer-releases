@@ -148,6 +148,8 @@ const EXACT_TOOL_NAME_ALIASES: Record<string, string> = {
   // generic "task" tool and strand them on the generic tool shell. The suffix
   // rules in `normalizeToolName` cover the `mcp__<server>__…` forms.
   get_session_info: "get_session_info",
+  list_sessions: "list_sessions",
+  list_projects: "list_projects",
   task_progress: "task_progress",
   task_complete: "task_complete",
   create_automation: "create_automation",
@@ -597,6 +599,18 @@ const normalizedNames = new Map<string, string>()
 const NORMALIZED_NAMES_MAX = 512
 const NORMALIZED_NAME_MAX_LENGTH = 160
 
+// codeg-mcp 自己的服务器前缀（已经过 canonicalizeToolName：`-`、`.` 都成了 `_`）：
+// 可选的 `mcp` 段、`codeg`、可选的 `mcp` 段，后面接分隔符。整个前缀从头锚定，
+// `mcp__other_codeg_mcp__…`、`mcp__codeg_mcp_x__…` 都不算。
+const CODEG_MCP_SERVER_PREFIX =
+  "^(?:mcp[^a-z0-9]+)?codeg(?:[^a-z0-9]+mcp)?[^a-z0-9]+"
+const CODEG_MCP_LIST_SESSIONS_RE = new RegExp(
+  `${CODEG_MCP_SERVER_PREFIX}list_sessions$`
+)
+const CODEG_MCP_LIST_PROJECTS_RE = new RegExp(
+  `${CODEG_MCP_SERVER_PREFIX}list_projects$`
+)
+
 export function normalizeToolName(toolName: string): string {
   if (toolName.length > NORMALIZED_NAME_MAX_LENGTH) {
     return normalizeUncached(toolName)
@@ -657,6 +671,11 @@ function normalizeUncached(toolName: string): string {
   // codeg-mcp workbench companions — same host-prefix story as the delegation
   // tools above (`mcp__<server>__get_session_info`, `<server>/task_progress`, …).
   if (/[^a-z0-9]get_session_info$/.test(canonical)) return "get_session_info"
+  // list_sessions / list_projects 名字太常见，别的 MCP 服务器也会有同名工具，
+  // 只按后缀认会把别人的调用画成 CoTeam 的卡片、藏掉它的参数。带前缀时
+  // 服务器段必须是 codeg-mcp / codeg 自己（`mcp__codeg-mcp__…`、`codeg-mcp/…`）。
+  if (CODEG_MCP_LIST_SESSIONS_RE.test(canonical)) return "list_sessions"
+  if (CODEG_MCP_LIST_PROJECTS_RE.test(canonical)) return "list_projects"
   if (/[^a-z0-9]task_progress$/.test(canonical)) return "task_progress"
   if (/[^a-z0-9]task_complete$/.test(canonical)) return "task_complete"
   if (/[^a-z0-9]create_automation$/.test(canonical)) return "create_automation"

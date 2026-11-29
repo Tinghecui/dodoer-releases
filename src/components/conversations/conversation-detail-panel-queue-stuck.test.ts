@@ -630,7 +630,7 @@ describe("a connection bound to another target does not hold the queue forever",
     expect(effect).toContain("headFailed: queueHeadFailed")
     expect(effect).toContain("isReady: () => connectionReadyRef.current")
     expect(effect).toContain("retargetConnection()")
-    expect(effect).toContain('mqFailHead("send_failed")')
+    expect(effect).toContain('mqFailHead("not_ready")')
   })
 })
 
@@ -660,7 +660,7 @@ describe("a session that never finishes initializing does not hold the queue for
     expect(onTimeout).toContain("if (!connectionReadyRef.current)")
     expect(onTimeout).toContain("retargetConnection()")
     expect(onTimeout).toContain("void forceReconnect()")
-    expect(onTimeout).toContain('mqFailHead("send_failed")')
+    expect(onTimeout).toContain('mqFailHead("not_ready")')
   })
 
   // 审查打回：发完就切到别的标签，后台标签到点也要重连，只看能不能连。
@@ -703,7 +703,7 @@ describe("a queue waiting on a connection nobody is starting", () => {
     )
     const onTimeout = effect.slice(effect.indexOf("onTimeout:"))
     expect(onTimeout).toContain("handleFocus()")
-    expect(onTimeout).toContain('mqFailHead("send_failed")')
+    expect(onTimeout).toContain('mqFailHead("not_ready")')
   })
 
   it("does not tell the user the message will send by itself while nothing connects", () => {
@@ -712,6 +712,27 @@ describe("a queue waiting on a connection nobody is starting", () => {
       "const queueSlowWaitSeconds ="
     )
     expect(waiting).toContain("!queueIdleDisconnected")
+  })
+})
+
+// #1539：服务重启后智能体要先读回被打断的那一轮，超过 15 秒才就绪，排队的
+// 「继续」被标成失败、没有原因，就绪以后也不自动发。到点标成 not_ready，
+// 就绪后自动重试一次（计时和只重试一次由各自的 hook 测试跑），提示里写原因。
+describe("a message that timed out waiting for the agent to be ready", () => {
+  it("retries a not_ready head once the connection is ready", () => {
+    const wiring = between("useNotReadyAutoRetry({", "// Cowork fork（#1006）")
+    expect(wiring).toContain("head: msgQueue[0] ?? null")
+    expect(wiring).toContain("ready: connectionReady && !selectorsLoading")
+    expect(wiring).toContain("retry: mqRetry")
+  })
+
+  it("says why the head failed", () => {
+    const notice = between(
+      "const queueFailedHeadNotice = useMemo",
+      "// Click-to-insert for a queued row"
+    )
+    expect(notice).toContain('queueHeadFailure === "not_ready"')
+    expect(notice).toContain('coworkT("queueNotReadyReason"')
   })
 })
 

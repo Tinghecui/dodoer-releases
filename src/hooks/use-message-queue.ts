@@ -69,6 +69,10 @@ export interface QueuedMessage {
    * would not come up, a worktree that could not be created, #1640): the
    * queue's own row already says it failed, so the panel adds nothing, and
    * reading it back from storage keeps it this kind, not `restored`.
+   * `not_ready` — it never went out: it waited for the agent to become ready
+   * longer than STALE_TARGET_FAIL_MS (#1539). The panel says why and retries
+   * it once by itself when the connection does become ready; read back from
+   * storage it becomes `send_failed`, so it is not resent on its own again.
    * Only ever set together with `failed`; retry clears both.
    */
   failure?: QueueFailureKind
@@ -94,6 +98,7 @@ export type QueueFailureKind =
   | "restored"
   | "turn_failed"
   | "send_failed"
+  | "not_ready"
 
 export interface UseMessageQueueReturn {
   queue: QueuedMessage[]

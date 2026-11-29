@@ -330,6 +330,47 @@ describe("AutomationEditor — 报告改没改过（#1456）", () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(false)
   })
 
+  // #1547：存着模式和配置（模型、思考强度）的自动化，换走智能体再换回来，
+  // 存着的配置要恢复，不算改过、也不留草稿。
+  it("存着配置的自动化：换走智能体再换回来不算改过，草稿报 null", () => {
+    mockNextRun.mockResolvedValue("2026-06-02T09:00:00Z")
+    const onDirtyChange = vi.fn()
+    const onDraftChange = vi.fn()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <AutomationEditor
+          automation={{
+            ...draft,
+            config: {
+              ...draft.config,
+              mode_id: "auto",
+              config_values: { model: "haiku", effort: "medium" },
+            },
+          }}
+          onSubmit={vi.fn()}
+          onCancel={() => {}}
+          onDirtyChange={onDirtyChange}
+          onDraftChange={onDraftChange}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+    fireEvent.click(screen.getByRole("button", { name: "pick-codex" }))
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    expect(onDraftChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agentType: "codex",
+        modeId: null,
+        configValues: {},
+      })
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "pick-claude" }))
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    expect(onDraftChange).toHaveBeenLastCalledWith(null)
+  })
+
   it("新建时没给文件夹：手动选了别的文件夹算改过，选回来不算", () => {
     useAppWorkspaceStore.setState({
       folders: [

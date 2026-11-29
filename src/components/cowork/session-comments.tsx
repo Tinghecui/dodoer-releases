@@ -169,7 +169,12 @@ interface SessionCommentsApi {
   addError: CommentActionError | null
   sending: boolean
   remove: (commentId: string) => void
+  /** 马上重新拉一次留言（读取失败时的「重试」）。 */
+  retry: () => void
 }
+
+/** 读取留言失败、还一条都没拉到时，隔多久自动再拉一次（#1591）。 */
+export const COMMENTS_RETRY_MS = 5000
 
 /** 留言草稿属于哪个团队账号：门户地址 + 我的账号名。 */
 export interface CommentDraftViewer {
@@ -332,6 +337,35 @@ export function useSessionComments(
     [owner, id, setTarget]
   )
 
+  const retry = useCallback(() => setReloadKey((k) => k + 1), [])
+
+  // 读取失败、还没拉到过留言：正文那边每 3 秒自己会重读，留言栏也要跟着
+  // 恢复，不然故障好了以后一直停在「读取失败」（#1591）。页面藏起来时不拉，
+  // 等切回来再拉；拉到了 error 清空，这个 effect 就不再排下一次。
+  const failed = error !== null && page === null
+  useEffect(() => {
+    if (!failed) return
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const onVisible = () => {
+      if (document.hidden) return
+      document.removeEventListener("visibilitychange", onVisible)
+      retry()
+    }
+    timer = setTimeout(() => {
+      timer = null
+      if (document.hidden) {
+        document.addEventListener("visibilitychange", onVisible)
+      } else {
+        retry()
+      }
+    }, COMMENTS_RETRY_MS)
+    return () => {
+      if (timer !== null) clearTimeout(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
+    // reloadKey：每重试一次还失败，就再排下一次。
+  }, [failed, reloadKey, retry])
+
   const viewerName = useCoworkTeamStore((s) => s.status?.me.name ?? "")
   const viewerPortal = useCoworkTeamStore((s) => s.status?.portalUrl ?? null)
   const draftKey = commentDraftKey(
@@ -349,6 +383,7 @@ export function useSessionComments(
     addError,
     sending,
     remove,
+    retry,
   }
 }
 
@@ -458,9 +493,18 @@ export function CommentThreadList({
   )
   if (api.error !== null && api.page === null) {
     return (
-      <p className="break-words text-[0.75rem] text-destructive">
-        {t("sharedLoadFailed", { message: teamErrorText(api.error, t) })}
-      </p>
+      <div className="flex flex-col items-start gap-1">
+        <p className="break-words text-[0.75rem] text-destructive">
+          {t("sharedLoadFailed", { message: teamErrorText(api.error, t) })}
+        </p>
+        <button
+          type="button"
+          onClick={api.retry}
+          className="inline-flex h-6 items-center rounded-md px-1.5 text-[0.6875rem] text-muted-foreground hover:bg-[var(--g-hover)] hover:text-foreground"
+        >
+          {t("retry")}
+        </button>
+      </div>
     )
   }
   if (api.page === null) {

@@ -212,3 +212,50 @@ describe("taking a notification back", () => {
     expect(h.resolveAlert).toHaveBeenCalledWith("acp-connect:tab")
   })
 })
+
+describe("raising a notification again right after taking it back (#1604)", () => {
+  const errorId = (call: number) =>
+    (h.error.mock.calls[call][1] as { id: string }).id
+
+  it("gives the new toast its own id, so the old one's exit cannot take it along", () => {
+    const key = "acp-connect:retry-tab"
+    notify({ level: "error", key, title: "Claude Code 连接失败" })
+    expect(errorId(0)).toBe(key)
+
+    // 点「重试」：新的一次连接开始，先把旧弹窗收掉……
+    resolveNotification(key)
+    expect(h.dismiss).toHaveBeenLastCalledWith(key)
+    // ……紧接着又失败，同一个 key 再弹一次。
+    notify({ level: "error", key, title: "Claude Code 连接失败" })
+    const second = errorId(1)
+    expect(second).not.toBe(key)
+    // 告警列表还是按 key 记，不会多出一条。
+    expect(h.recordAlert).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key })
+    )
+
+    // 再收一次，收的是屏幕上现在那条。
+    resolveNotification(key)
+    expect(h.dismiss).toHaveBeenLastCalledWith(second)
+    expect(h.resolveAlert).toHaveBeenLastCalledWith(key)
+
+    // 连点第三次也一样：每次都是一条新的、没被收过的弹窗。
+    notify({ level: "error", key, title: "Claude Code 连接失败" })
+    const third = errorId(2)
+    expect(third).not.toBe(key)
+    expect(third).not.toBe(second)
+  })
+
+  it("keeps updating the same toast while it has not been taken back", () => {
+    const key = "acp-connect:update-tab"
+    notify({ level: "error", key, title: "a" })
+    notify({ level: "error", key, title: "b" })
+    expect(errorId(0)).toBe(errorId(1))
+    dismissNotification(key)
+    notify({ level: "warning", key, title: "c" })
+    const after = (h.warning.mock.calls[0][1] as { id: string }).id
+    expect(after).not.toBe(key)
+    notify({ level: "warning", key, title: "d" })
+    expect((h.warning.mock.calls[1][1] as { id: string }).id).toBe(after)
+  })
+})

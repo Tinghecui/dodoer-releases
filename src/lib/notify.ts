@@ -61,6 +61,31 @@ const DESCRIPTION_CLASS = "line-clamp-6 whitespace-pre-line break-words"
  *  不限的话弹窗比屏幕还高，关闭按钮跑到屏幕外。 */
 const TITLE_CLASS = "line-clamp-3 break-words"
 
+/** Cowork（#1604）：key → 屏幕上那条弹窗现在用的 id。收掉（dismiss）以后，
+ *  sonner 会在下一帧把旧弹窗标成删除、播退场动画；这期间同 id 再弹一次，
+ *  只会合并进那条正在被删的弹窗，跟着一起消失（点「重试」后立刻又连接失败
+ *  就是这样，弹窗没了，像是成功了）。所以收过的 key 下次换一个新 id 弹，
+ *  告警列表照旧按 key 记。 */
+const toastIds = new Map<string, string>()
+/** 当前那条弹窗已经被收掉、下次要换新 id 的 key。 */
+const takenBack = new Set<string>()
+let toastSeq = 0
+
+function toastIdFor(key: string): string {
+  if (takenBack.delete(key)) {
+    toastSeq += 1
+    const id = `${key}#${toastSeq}`
+    toastIds.set(key, id)
+    return id
+  }
+  return toastIds.get(key) ?? key
+}
+
+function dismissToast(key: string): void {
+  toast.dismiss(toastIds.get(key) ?? key)
+  takenBack.add(key)
+}
+
 export function notify(input: NotifyInput): void {
   const description = input.description?.trim() || undefined
   const evidence = input.evidence?.trim() || undefined
@@ -84,7 +109,7 @@ export function notify(input: NotifyInput): void {
     // on screen UPDATES it, and sonner merges the update into the old props —
     // an omitted button or line would survive from the previous message.
     show(input.title, {
-      id: input.key,
+      id: toastIdFor(input.key),
       description,
       classNames: {
         title: TITLE_CLASS,
@@ -117,13 +142,13 @@ export function notify(input: NotifyInput): void {
  *  toast that stopped being true: the failure it reports is over, or its
  *  buttons would act on a moment that has passed. */
 export function dismissNotification(key: string): void {
-  toast.dismiss(key)
+  dismissToast(key)
 }
 
 /** The thing a notification reported is over (a failed connect retired, its
  *  block lifted): take the toast off the screen and its entry out of the
  *  alert list, so the list only counts what is still wrong. */
 export function resolveNotification(key: string): void {
-  toast.dismiss(key)
+  dismissToast(key)
   resolveAlert(key)
 }

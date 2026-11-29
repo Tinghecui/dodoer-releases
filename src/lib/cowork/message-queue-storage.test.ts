@@ -113,6 +113,14 @@ describe("read / write", () => {
     ])
   })
 
+  // #1539：等就绪超时的那条读回成 send_failed：没发出去过，但不再自动重发。
+  it("reads a message that timed out waiting for the agent as send_failed", () => {
+    writeStoredQueue(KEY, [item("a", { failed: true, failure: "not_ready" })])
+    expect(readStoredQueue(KEY)).toEqual([
+      { ...item("a"), failed: true, failure: "send_failed" },
+    ])
+  })
+
   it("still reads an untyped failure from older data as restored", () => {
     writeStoredQueue(KEY, [item("a", { failed: true })])
     expect(readStoredQueue(KEY)).toEqual([

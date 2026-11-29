@@ -238,6 +238,7 @@ import { getAgentLabel } from "@/lib/custom-agents"
 import { saveModePreference } from "@/lib/selector-prefs-storage"
 import { useDebouncedValue } from "@/hooks/use-debounced-value"
 import { useStaleTargetFail } from "@/hooks/use-stale-target-fail"
+import { useNotReadyAutoRetry } from "@/hooks/use-not-ready-auto-retry"
 import { useSlowConnectWait } from "@/hooks/use-slow-connect-wait"
 import { draftAgentSettled } from "@/lib/draft-auto-connect"
 import {
@@ -1517,7 +1518,7 @@ const ConversationTabView = memo(function ConversationTabView({
     onTimeout: () => {
       if (!connectionReadyRef.current) retargetConnection()
       else if (canForceReconnectRef.current) void forceReconnect()
-      mqFailHead("send_failed")
+      mqFailHead("not_ready")
     },
   })
 
@@ -1538,8 +1539,17 @@ const ConversationTabView = memo(function ConversationTabView({
     isReady: () => !queueWaitsOnIdleConnection(composerConnStatus),
     onTimeout: () => {
       handleFocus()
-      mqFailHead("send_failed")
+      mqFailHead("not_ready")
     },
+  })
+
+  // Cowork 加的（#1539）：上面两条到点标的是 not_ready（只是等就绪等太久，
+  // 消息还没发出去过）。服务重启后智能体要先读回被打断的那一轮，常常超过
+  // 15 秒才就绪；就绪以后自动重试一次，由排队区照常发出。再超时就留着失败。
+  useNotReadyAutoRetry({
+    head: msgQueue[0] ?? null,
+    ready: connectionReady && !selectorsLoading,
+    retry: mqRetry,
   })
 
   // Cowork fork（#1006）：连接还没起来（智能体在启动、握手，状态是连接中 /
@@ -3664,6 +3674,15 @@ const ConversationTabView = memo(function ConversationTabView({
     // Sent, then the turn failed before any answer (#424).
     if (queueHeadFailure === "turn_failed") {
       return { reason: coworkT("queueTurnFailedReason") }
+    }
+    // Waited too long for the agent to be ready (#1539): it is retried once
+    // by itself when the connection is ready.
+    if (queueHeadFailure === "not_ready") {
+      return {
+        reason: coworkT("queueNotReadyReason", {
+          agent: getAgentLabel(selectedAgent),
+        }),
+      }
     }
     return null
   }, [

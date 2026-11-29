@@ -19,6 +19,7 @@ import {
 } from "@/stores/cowork-team-store"
 import { SharedSessionHost } from "./shared-session-view"
 import {
+  COMMENTS_RETRY_MS,
   OwnSessionComments,
   SessionCommentsButton,
   forwardedCommentText,
@@ -574,6 +575,63 @@ describe("comments in the read-only view", () => {
       document.querySelector("[data-comments-sidebar]")?.textContent
     ).toContain("读取失败：出了点问题，稍后再试")
     expect(screen.queryByText(/要是整数/)).toBeNull()
+    warn.mockRestore()
+  })
+
+  it("#1591：读取留言失败后几秒内自动重读，故障好了就显示留言", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    })
+    try {
+      const { CoworkTeamError } = await import("@/lib/cowork/team")
+      api.teamComments.mockRejectedValueOnce(
+        new CoworkTeamError("internal", "boom")
+      )
+      api.teamComments.mockResolvedValue(
+        commentsPage([comment({ id: "c1", body: "back again" })])
+      )
+      await openView()
+      const sidebar = () => document.querySelector("[data-comments-sidebar]")
+      expect(sidebar()?.textContent).toContain("Couldn't load")
+      expect(api.teamComments).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        vi.advanceTimersByTime(COMMENTS_RETRY_MS)
+      })
+      await flush()
+      expect(api.teamComments).toHaveBeenCalledTimes(2)
+      expect(sidebar()?.textContent).toContain("back again")
+      expect(sidebar()?.textContent).not.toContain("Couldn't load")
+      // 恢复以后不再定时重读。
+      await act(async () => {
+        vi.advanceTimersByTime(COMMENTS_RETRY_MS * 3)
+      })
+      await flush()
+      expect(api.teamComments).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+      warn.mockRestore()
+    }
+  })
+
+  it("#1591：读取留言失败时有「重试」按钮，点了马上重读", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const { CoworkTeamError } = await import("@/lib/cowork/team")
+    api.teamComments.mockRejectedValueOnce(
+      new CoworkTeamError("internal", "boom")
+    )
+    await openView()
+    const sidebar = document.querySelector("[data-comments-sidebar]")!
+    const retry = Array.from(sidebar.querySelectorAll("button")).find(
+      (b) => b.textContent === "Retry"
+    )
+    expect(retry).toBeTruthy()
+    fireEvent.click(retry!)
+    await flush()
+    expect(api.teamComments).toHaveBeenCalledTimes(2)
+    expect(
+      document.querySelector("[data-comments-sidebar]")?.textContent
+    ).toContain("No comments yet")
     warn.mockRestore()
   })
 

@@ -472,10 +472,16 @@ export function AutomationEditor({
           defaultAgentType={agentType}
           onSelect={(a) => {
             // Switching agents changes the option universe — reset overrides.
+            // 选回打开时的智能体：恢复这个自动化存着的模式和配置，不算改过（#1547）。
             userChoseAgentRef.current = true
             setAgentType(a)
-            setModeId(null)
-            setConfigValues({})
+            if (a === agentBaseline) {
+              setModeId(initial.modeId)
+              setConfigValues(JSON.parse(initial.configValues))
+            } else {
+              setModeId(null)
+              setConfigValues({})
+            }
           }}
           // A system substitution (saved agent unavailable) updates the type but
           // must NOT be treated as a user choice that wipes the saved config.

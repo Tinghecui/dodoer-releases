@@ -61,6 +61,10 @@ import type {
   UserMessageBlock,
 } from "@/lib/types"
 
+/** 弹窗 id 去掉收过以后换新时加的「#序号」（#1604），剩下的就是告警的 key。
+ *  这份记录跨测试保留，同一个 key 在前面的测试里被收过，这里的 id 就带序号。 */
+const toastKey = (id: unknown) => String(id).replace(/#\d+$/, "")
+
 // Shared spies + a stub EventStream. `vi.hoisted` runs before the mock
 // factories so they can close over this state. Mocking `getEventStream` to a
 // non-null stub forces the "web / attach" transport path: the mount listener
@@ -9801,7 +9805,9 @@ describe("connect failures land on the surface that asked", () => {
     expect(h.store!.getConnection(TAB)?.connectionId).toBe("spawned-conn")
     // The toast that reported it no longer says what is true, and the alert
     // list stops counting it (#141).
-    expect(h.toastDismiss).toHaveBeenCalledWith(`acp-connect:${TAB}`)
+    expect(h.toastDismiss.mock.calls.map(([id]) => toastKey(id))).toContain(
+      `acp-connect:${TAB}`
+    )
     expect(h.resolveAlert).toHaveBeenCalledWith(`acp-connect:${TAB}`)
   })
 
@@ -9955,6 +9961,26 @@ describe("connect failures land on the surface that asked", () => {
       )
     }
 
+    // #1604：弹窗还在时点重试，新的一次先收掉旧弹窗、紧接着又失败。再弹的
+    // 那条要换一个没被收过的 id：同 id 会合并进正在退场的旧弹窗、一起消失。
+    it("keeps a toast on screen when a retry fails again right away", async () => {
+      await failDisabled()
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        h.toastError.mockClear()
+        h.toastDismiss.mockClear()
+        await act(async () => {
+          await expect(
+            h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+          ).rejects.toThrow()
+        })
+        expect(h.toastDismiss).toHaveBeenCalled()
+        expect(h.toastError).toHaveBeenCalledTimes(1)
+        const shown = toastOptions(h.toastError.mock.calls[0]).id
+        expect(toastKey(shown)).toBe(`acp-connect:${TAB}`)
+        expect(h.toastDismiss).not.toHaveBeenCalledWith(shown)
+      }
+    })
+
     it("retires the failure and its alert once the agent is enabled", async () => {
       await failDisabled()
       h.acpGetAgentStatus.mockResolvedValue(ENABLED)
@@ -9962,7 +9988,9 @@ describe("connect failures land on the surface that asked", () => {
         agentsUpdated()({ reason: "preferences_updated" })
       })
       expect(h.store!.getConnectError(TAB)).toBeUndefined()
-      expect(h.toastDismiss).toHaveBeenCalledWith(`acp-connect:${TAB}`)
+      expect(h.toastDismiss.mock.calls.map(([id]) => toastKey(id))).toContain(
+        `acp-connect:${TAB}`
+      )
       expect(h.resolveAlert).toHaveBeenCalledWith(`acp-connect:${TAB}`)
       // Nothing reconnects by itself.
       expect(h.acpConnect).not.toHaveBeenCalled()
@@ -10316,7 +10344,7 @@ describe("AIR session failures are told as notifications", () => {
       message: string
       evidence?: string
     }
-    expect(merged.key).toBe(options.id)
+    expect(merged.key).toBe(toastKey(options.id))
     expect(merged.message).toBe(title)
     expect(merged.evidence).toContain("The connection to Claude was lost.")
     expect(merged.evidence).toContain("Process exited with signal: 9")
@@ -10418,7 +10446,7 @@ describe("AIR session failures are told as notifications", () => {
 
     // One toast: the typed account, with its button.
     expect(h.toastError).toHaveBeenCalledTimes(1)
-    const key = toastOptions(h.toastError.mock.calls[0]).id
+    const key = toastKey(toastOptions(h.toastError.mock.calls[0]).id)
     // One entry: the verdict only lends it its evidence.
     const alerts = h.recordAlert.mock.calls.map(([alert]) => alert)
     expect(alerts.map((alert) => alert.key)).toEqual([key, key])
@@ -10458,7 +10486,7 @@ describe("AIR session failures are told as notifications", () => {
     // …and replaces the list entry, keeping the verdict's evidence.
     const last = h.recordAlert.mock.calls[1][0]
     expect(last).toMatchObject({
-      key: toastOptions(first).id,
+      key: toastKey(toastOptions(first).id),
       message: "noticeTitle",
       evidence: "stderr tail",
     })

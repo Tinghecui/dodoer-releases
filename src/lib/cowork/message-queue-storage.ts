@@ -221,12 +221,17 @@ export function readStoredQueue(key: string): QueuedMessage[] {
       // connect that timed out) was already failed before it was stored, so
       // switching away and back must not call it "not sent before a reload"
       // (#1640). Anything else says it was read back after a reload.
+      // One that timed out waiting for the agent to be ready (#1539) never
+      // went out either; it reads back as `send_failed`, so it is only ever
+      // retried by itself in the panel that marked it.
       failure:
         e.failure === "auth" ||
         e.failure === "turn_failed" ||
         e.failure === "send_failed"
           ? e.failure
-          : "restored",
+          : e.failure === "not_ready"
+            ? "send_failed"
+            : "restored",
     })
   }
   return items

@@ -3045,17 +3045,15 @@ pub(crate) async fn git_commit_core(
         }
     }
 
-    // The files that add brought into the index, untracked until now, with
-    // what it staged for each.
-    let added: Option<HashMap<String, String>> = match indexed_before {
-        Some(before) => index_entries(path, &add_specs).await.map(|after| {
-            after
-                .into_iter()
-                .filter(|(file, _)| !before.contains_key(file))
-                .collect()
-        }),
+    // 这次 add 之后暂存区里这些路径的样子，提交被拒时和 add 之前的比对着还原。
+    let staged_by_add: Option<(IndexEntries, IndexEntries)> = match indexed_before {
+        Some(before) => index_entries(path, &add_specs)
+            .await
+            .map(|after| (before, after)),
         None => None,
     };
+    // 提交前的 HEAD：被拒后到还原之间有别的提交进来时，已跟踪文件不再还原。
+    let head_before_commit = head_commit(path).await;
 
     // Resolve commit author from matching account (e.g. GitHub username)
     let author_override = crate::git_credential::resolve_commit_author(path, conn).await;
@@ -3072,11 +3070,19 @@ pub(crate) async fn git_commit_core(
     let commit_output = commit_cmd.output().await.map_err(AppCommandError::io)?;
 
     if !commit_output.status.success() {
-        match added {
-            Some(added) => unstage_added_files(path, &added).await,
-            None if !add_specs.is_empty() => tracing::warn!(
-                "[folders] can't tell which new files a refused commit staged in {path}"
-            ),
+        match staged_by_add {
+            Some((before, after)) => {
+                restore_index_after_refused_commit(
+                    path,
+                    &before,
+                    &after,
+                    head_before_commit.as_deref(),
+                )
+                .await
+            }
+            None if !add_specs.is_empty() => {
+                tracing::warn!("[folders] can't tell what a refused commit staged in {path}")
+            }
             None => {}
         }
         return Err(git_commit_error(&commit_output.stderr));
@@ -3198,9 +3204,15 @@ async fn commit_only_pathspecs(path: &str, files: &[String]) -> Option<Vec<Strin
     Some(specs)
 }
 
-/// The index entries `pathspecs` match, as repository-relative path → staged
-/// object id; `None` when git can't tell.
-async fn index_entries(path: &str, pathspecs: &[String]) -> Option<HashMap<String, String>> {
+/// 暂存区条目：仓库根起的路径 → 它的每个条目 `<mode> <object> <stage>`
+/// （`git ls-files --stage` 的原样，也正是 `git update-index --index-info` 认的
+/// 写法）。没冲突的路径只有一条 stage 0；合并冲突没解决的有 stage 1～3 几条，
+/// 按 git 列出的顺序。
+type IndexEntries = HashMap<String, Vec<String>>;
+
+/// The index entries `pathspecs` match, as repository-relative path →
+/// its `<mode> <object> <stage>` entries; `None` when git can't tell.
+async fn index_entries(path: &str, pathspecs: &[String]) -> Option<IndexEntries> {
     let output = crate::process::tokio_command("git")
         .args(["ls-files", "--stage", "--full-name", "-z", "--"])
         .args(pathspecs)
@@ -3209,17 +3221,153 @@ async fn index_entries(path: &str, pathspecs: &[String]) -> Option<HashMap<Strin
         .await
         .ok()
         .filter(|output| output.status.success())?;
-    Some(
-        String::from_utf8_lossy(&output.stdout)
-            .split('\0')
-            .filter_map(|record| {
-                // `<mode> <object> <stage>\t<path>`
-                let (meta, file) = record.split_once('\t')?;
-                let object = meta.split(' ').nth(1)?;
-                Some((file.to_string(), object.to_string()))
-            })
-            .collect(),
-    )
+    let mut entries = IndexEntries::new();
+    for record in String::from_utf8_lossy(&output.stdout).split('\0') {
+        // `<mode> <object> <stage>\t<path>`
+        let Some((meta, file)) = record.split_once('\t') else {
+            continue;
+        };
+        entries
+            .entry(file.to_string())
+            .or_default()
+            .push(meta.to_string());
+    }
+    Some(entries)
+}
+
+/// 提交被拒（钩子拒绝、缺 Git 身份）以后，把这次 `git add` 对暂存区做的改动
+/// 退回去，工作区和暂存区回到提交前的样子（#1680）：新文件照旧退出暂存区；
+/// 已跟踪文件（改动、工作区里的删除）把 add 之前的暂存条目原样写回去，原来
+/// 就暂存了一部分的文件也回到那一版，不是一律退回 HEAD。
+/// `before` / `after` 是 add 前后这些路径的暂存条目。
+async fn restore_index_after_refused_commit(
+    path: &str,
+    before: &IndexEntries,
+    after: &IndexEntries,
+    head_before_commit: Option<&str>,
+) {
+    let added: IndexEntries = after
+        .iter()
+        .filter(|(file, _)| !before.contains_key(*file))
+        .map(|(file, entry)| (file.clone(), entry.clone()))
+        .collect();
+    unstage_added_files(path, &added).await;
+    restore_tracked_entries(path, before, after, head_before_commit).await;
+}
+
+/// 把 add 改过的已跟踪文件的暂存条目写回 add 之前的样子。只在暂存区里还是
+/// 这次 add 写进去的、工作区也还和它一致时才动：之后被钩子或智能体重新暂存、
+/// 改过的照旧不动，免得丢掉它们的内容。被拒以后又有提交进来的，也不动。
+/// 尽力而为：失败时暂存区留着被拒的提交暂存的内容。
+async fn restore_tracked_entries(
+    path: &str,
+    before: &IndexEntries,
+    after: &IndexEntries,
+    head_before_commit: Option<&str>,
+) {
+    // 合并冲突没解决的文件也算：add 把它的几个冲突条目合成了一个（#1680）。
+    let touched: Vec<&String> = before
+        .iter()
+        .filter(|(file, entries)| after.get(*file) != Some(*entries))
+        .map(|(file, _)| file)
+        .collect();
+    if touched.is_empty() {
+        return;
+    }
+    if head_commit(path).await.as_deref() != head_before_commit {
+        tracing::warn!("[folders] a commit landed after a refused one in {path}; index kept");
+        return;
+    }
+    let specs: Vec<String> = touched
+        .iter()
+        .map(|file| format!(":(top,literal){file}"))
+        .collect();
+    let (Some(now), Some(edited), Some(top)) = (
+        index_entries(path, &specs).await,
+        edited_since_staged(path, &specs).await,
+        repo_toplevel(path).await,
+    ) else {
+        tracing::warn!("[folders] can't tell what a refused commit left staged in {path}");
+        return;
+    };
+    let mut info = String::new();
+    for file in touched {
+        let ours = match after.get(file) {
+            // 改动：暂存区还是 add 写的那一版，工作区也没再改。
+            Some(staged) => now.get(file) == Some(staged) && !edited.contains(file),
+            // 删除：暂存区里还没有它，工作区里也还是删掉的。
+            None => {
+                !now.contains_key(file)
+                    && std::fs::symlink_metadata(std::path::Path::new(&top).join(file)).is_err()
+            }
+        };
+        if ours {
+            push_index_info(&mut info, file, &before[file]);
+        }
+    }
+    if info.is_empty() {
+        return;
+    }
+    if !update_index_info(&top, &info).await {
+        tracing::warn!("[folders] a refused commit left tracked changes staged in {path}");
+    }
+}
+
+/// 把 `file` 写回 `entries` 这几个暂存条目的 `--index-info` 输入接到 `info`
+/// 后面，每条按 NUL 结尾（`-z`）：路径里可以有换行。冲突条目（stage 1～3）
+/// 要先用一条 mode 为 0 的输入把路径现在的条目去掉，才能写进去。
+fn push_index_info(info: &mut String, file: &str, entries: &[String]) {
+    let conflicted = entries.iter().any(|entry| !entry.ends_with(" 0"));
+    if conflicted {
+        // 全零的对象名，长度跟仓库的哈希（SHA-1 / SHA-256）一致。
+        let oid_len = entries
+            .first()
+            .and_then(|entry| entry.split(' ').nth(1))
+            .map_or(40, str::len);
+        info.push_str(&format!("0 {}\t{file}\0", "0".repeat(oid_len)));
+    }
+    for entry in entries {
+        info.push_str(&format!("{entry}\t{file}\0"));
+    }
+}
+
+/// 仓库根目录；git 说不出来时 `None`。
+async fn repo_toplevel(path: &str) -> Option<String> {
+    let output = crate::process::tokio_command("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(path)
+        .output()
+        .await
+        .ok()
+        .filter(|output| output.status.success())?;
+    let top = String::from_utf8_lossy(&output.stdout)
+        .trim_end_matches(['\n', '\r'])
+        .to_string();
+    (!top.is_empty()).then_some(top)
+}
+
+/// 在仓库根 `top` 用 `git update-index -z --index-info` 写入 `info`
+/// （每条 `<mode> <object> <stage>\t<路径>`，以 NUL 结尾）；返回 git 是否成功。
+async fn update_index_info(top: &str, info: &str) -> bool {
+    use tokio::io::AsyncWriteExt;
+    let Ok(mut child) = crate::process::tokio_command("git")
+        .args(["update-index", "-z", "--index-info"])
+        .current_dir(top)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        if stdin.write_all(info.as_bytes()).await.is_err() {
+            let _ = child.kill().await;
+            return false;
+        }
+        drop(stdin);
+    }
+    child.wait().await.is_ok_and(|status| status.success())
 }
 
 /// After a refused commit (a pre-commit hook, say), take the files its
@@ -3231,7 +3379,7 @@ async fn index_entries(path: &str, pathspecs: &[String]) -> Option<HashMap<Strin
 /// puts back what HEAD holds, so a file another commit has taken in since
 /// stays as committed. Best effort: on a failure the index keeps what the
 /// refused commit staged.
-async fn unstage_added_files(path: &str, added: &HashMap<String, String>) {
+async fn unstage_added_files(path: &str, added: &IndexEntries) {
     if added.is_empty() {
         return;
     }
@@ -8322,8 +8470,8 @@ mod tests {
         assert!(lines.contains(&"A  restaged.txt"), "{status}");
         assert!(lines.contains(&"AM edited.txt"), "{status}");
         assert!(lines.contains(&"A  staged.txt"), "{status}");
-        // A tracked file is never taken out of the index, only re-staged.
-        assert!(lines.contains(&"M  tracked.txt"), "{status}");
+        // 已跟踪文件的改动也退出暂存区，回到提交前的样子（#1680）。
+        assert!(lines.contains(&" M tracked.txt"), "{status}");
     }
 
     /// A file another process committed between the refusal and the clean-up
@@ -10653,6 +10801,167 @@ branch refs/heads/main";
         assert_eq!(
             git_capture(root, &["status", "--porcelain=v1", "-uall"]),
             "?? new.txt"
+        );
+    }
+
+    /// 一个有一次提交、但仓库配置把姓名和邮箱设成空的仓库：git 拒绝提交。
+    fn tracked_repo_without_identity(root: &std::path::Path) {
+        git_run(root, &["init", "-q", "-b", "main"]);
+        git_run(root, &["config", "user.name", "t"]);
+        git_run(root, &["config", "user.email", "t@example.com"]);
+        std::fs::write(root.join("README.md"), "a\n").unwrap();
+        std::fs::write(root.join("gone.txt"), "g\n").unwrap();
+        git_run(root, &["add", "-A"]);
+        git_run(root, &["commit", "-q", "-m", "base"]);
+        git_run(root, &["config", "user.name", ""]);
+        git_run(root, &["config", "user.email", ""]);
+    }
+
+    async fn commit_refused_for_identity(root: &std::path::Path, files: &[&str]) {
+        let db = fresh_in_memory_db().await;
+        let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+        let err = git_commit_core(
+            &EventEmitter::Noop,
+            None,
+            &db.conn,
+            root.to_str().unwrap(),
+            "feat: no identity",
+            &files,
+        )
+        .await
+        .expect_err("git refuses a commit without an author");
+        assert_eq!(err.i18n_key.as_deref(), Some("errors.gitIdentityMissing"));
+    }
+
+    /// 没有 Git 身份时提交一个已跟踪文件的改动，提交被拒后它不留在暂存区，
+    /// 工作区的改动还在（#1680）。
+    #[tokio::test]
+    async fn a_refused_commit_unstages_a_picked_tracked_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        tracked_repo_without_identity(root);
+        std::fs::write(root.join("README.md"), "a\nmore\n").unwrap();
+
+        commit_refused_for_identity(root, &["README.md"]).await;
+
+        assert_eq!(git_capture(root, &["diff", "--cached", "--name-only"]), "");
+        assert_eq!(
+            git_capture(root, &["status", "--porcelain=v1", "-uall"]),
+            "M README.md"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("README.md")).unwrap(),
+            "a\nmore\n"
+        );
+    }
+
+    /// 原来就暂存了一个版本、工作区又改过的文件，提交被拒后暂存区还是原来那个
+    /// 版本，不是退回 HEAD（#1680）。
+    #[tokio::test]
+    async fn a_refused_commit_puts_back_a_partly_staged_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        tracked_repo_without_identity(root);
+        std::fs::write(root.join("README.md"), "a\nstaged\n").unwrap();
+        git_run(root, &["add", "README.md"]);
+        let staged = git_capture(root, &["rev-parse", ":README.md"]);
+        std::fs::write(root.join("README.md"), "a\nstaged\nworking\n").unwrap();
+
+        commit_refused_for_identity(root, &["README.md"]).await;
+
+        assert_eq!(git_capture(root, &["rev-parse", ":README.md"]), staged);
+        assert_eq!(
+            git_capture(root, &["status", "--porcelain=v1", "-uall"]),
+            "MM README.md"
+        );
+    }
+
+    /// 工作区里删掉、还没暂存的已跟踪文件，提交被拒后删除也不留在暂存区（#1680）。
+    #[tokio::test]
+    async fn a_refused_commit_unstages_a_picked_deletion() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        tracked_repo_without_identity(root);
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+
+        commit_refused_for_identity(root, &["gone.txt"]).await;
+
+        assert_eq!(
+            git_capture(root, &["status", "--porcelain=v1", "-uall"]),
+            "D gone.txt"
+        );
+    }
+
+    /// 文件名里带换行的已跟踪文件，提交被拒后也退出暂存区：写回暂存区的输入
+    /// 按 NUL 分隔，路径不会被换行拆开（#1680）。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_commit_unstages_a_tracked_file_with_a_newline_in_its_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        tracked_repo_without_identity(root);
+        let name = "two\nlines.txt";
+        std::fs::write(root.join(name), "x\n").unwrap();
+        git_run(root, &["config", "user.name", "t"]);
+        git_run(root, &["config", "user.email", "t@example.com"]);
+        git_run(root, &["add", "--", name]);
+        git_run(root, &["commit", "-q", "-m", "newline name"]);
+        git_run(root, &["config", "user.name", ""]);
+        git_run(root, &["config", "user.email", ""]);
+        std::fs::write(root.join(name), "x\nmore\n").unwrap();
+
+        commit_refused_for_identity(root, &[name]).await;
+
+        assert_eq!(
+            git_capture(root, &["diff", "--cached", "--name-only", "-z"]),
+            ""
+        );
+        assert_eq!(
+            git_capture(root, &["diff", "--name-only", "-z"]),
+            format!("{name}\0")
+        );
+    }
+
+    /// 合并冲突还没解决时勾选冲突文件提交：add 把三个冲突条目合成了一个，
+    /// 提交被拒后暂存区回到原来的冲突状态，工作区改好的内容还在（#1680）。
+    #[tokio::test]
+    async fn a_refused_commit_puts_back_a_merge_conflict() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        tracked_repo_without_identity(root);
+        git_run(root, &["config", "user.name", "t"]);
+        git_run(root, &["config", "user.email", "t@example.com"]);
+        git_run(root, &["checkout", "-q", "-b", "side"]);
+        std::fs::write(root.join("README.md"), "side\n").unwrap();
+        git_run(root, &["commit", "-q", "-am", "side"]);
+        git_run(root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("README.md"), "main\n").unwrap();
+        git_run(root, &["commit", "-q", "-am", "main"]);
+        let merge = std::process::Command::new("git")
+            .args(["merge", "-q", "side"])
+            .current_dir(root)
+            .output()
+            .expect("git merge");
+        assert!(!merge.status.success(), "the merge should conflict");
+        git_run(root, &["config", "user.name", ""]);
+        git_run(root, &["config", "user.email", ""]);
+        let conflicted = git_capture(root, &["ls-files", "--stage", "--", "README.md"]);
+        assert_eq!(conflicted.lines().count(), 3, "{conflicted}");
+        std::fs::write(root.join("README.md"), "resolved\n").unwrap();
+
+        commit_refused_for_identity(root, &["README.md"]).await;
+
+        assert_eq!(
+            git_capture(root, &["ls-files", "--stage", "--", "README.md"]),
+            conflicted
+        );
+        assert_eq!(
+            git_capture(root, &["status", "--porcelain=v1", "-uall"]),
+            "UU README.md"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("README.md")).unwrap(),
+            "resolved\n"
         );
     }
 

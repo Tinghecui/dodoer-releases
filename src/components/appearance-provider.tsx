@@ -100,18 +100,18 @@ import {
   type WorkspaceBgFillMode,
 } from "@/lib/workspace-background"
 import { downloadWorkspaceBgMarket } from "@/lib/workspace-background-market"
+import { isDesktop } from "@/lib/transport"
 
+// 只在桌面版里调桌面命令：iOS 壳也有 Tauri 的注入对象，但按网页版运行（#1342）
 function syncTrafficLightPosition(zoom: number) {
-  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
-    return
+  if (!isDesktop()) return
   import("@/lib/tauri").then((t) =>
     t.updateTrafficLightPosition(zoom).catch(() => {})
   )
 }
 
-function syncAppearanceMode(mode: string) {
-  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window))
-    return
+export function syncAppearanceMode(mode: string) {
+  if (!isDesktop()) return
   import("@/lib/tauri").then((t) =>
     t.updateAppearanceMode(mode).catch(() => {})
   )

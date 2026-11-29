@@ -10,7 +10,17 @@ import {
   type MockInstance,
 } from "vitest"
 
-import { AppearanceProvider } from "./appearance-provider"
+// 桩在最底层的 invoke 上：所有桌面命令都从这里出去
+const core = vi.hoisted(() => ({
+  invoke: vi.fn<(cmd: string, args?: unknown) => Promise<void>>(() =>
+    Promise.resolve()
+  ),
+}))
+vi.mock("@tauri-apps/api/core", () => core)
+// 先把 @/lib/tauri 载进缓存，组件里的动态 import 才能在 settle 之内跑完
+await import("@/lib/tauri")
+
+import { AppearanceProvider, syncAppearanceMode } from "./appearance-provider"
 import {
   useChatAnimationsEnabled,
   useChatAnimationsSetting,
@@ -472,5 +482,58 @@ describe("the timeline's accent", () => {
     document.documentElement.style.setProperty("--activity-accent", "red")
     renderProbe()
     expect(accent()).toBe("")
+  })
+})
+
+// iOS 壳也注入 __TAURI_INTERNALS__，但按网页版运行：一个桌面命令都不调（#1342）
+describe("desktop commands", () => {
+  type ShellWindow = Window & {
+    __TAURI_INTERNALS__?: unknown
+    __CODEG_SHELL__?: string
+  }
+  const w = window as ShellWindow
+
+  beforeEach(() => {
+    vi.useRealTimers()
+    core.invoke.mockClear()
+    w.__TAURI_INTERNALS__ = {}
+  })
+
+  afterEach(() => {
+    delete w.__TAURI_INTERNALS__
+    delete w.__CODEG_SHELL__
+  })
+
+  // 让动态 import("@/lib/tauri") 跑完
+  const settle = () => new Promise((r) => setTimeout(r, 50))
+  const commands = () => core.invoke.mock.calls.map((c) => c[0])
+
+  it("does not sync traffic lights or appearance mode inside the iOS shell", async () => {
+    w.__CODEG_SHELL__ = "ios"
+    // 挂载时会同步一次红绿灯位置和外观模式
+    renderProbe()
+    await settle()
+    expect(commands()).toEqual([])
+    // 设置页切外观走的也是这个函数
+    syncAppearanceMode("dark")
+    await settle()
+    expect(commands()).toEqual([])
+  })
+
+  it("still syncs them in the desktop app", async () => {
+    renderProbe()
+    await settle()
+    expect(commands()).toEqual(
+      expect.arrayContaining([
+        "update_traffic_light_position",
+        "update_appearance_mode",
+      ])
+    )
+    core.invoke.mockClear()
+    syncAppearanceMode("dark")
+    await settle()
+    expect(core.invoke).toHaveBeenCalledWith("update_appearance_mode", {
+      mode: "dark",
+    })
   })
 })

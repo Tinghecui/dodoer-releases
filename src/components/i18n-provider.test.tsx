@@ -8,6 +8,16 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/api", () => api)
 
+// 桩在最底层的 invoke 上：所有桌面命令都从这里出去
+const core = vi.hoisted(() => ({
+  invoke: vi.fn<(cmd: string, args?: unknown) => Promise<void>>(() =>
+    Promise.resolve()
+  ),
+}))
+vi.mock("@tauri-apps/api/core", () => core)
+// 先把 @/lib/tauri 载进缓存，组件里的动态 import 才能在 settle 之内跑完
+await import("@/lib/tauri")
+
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AppI18nProvider } from "./i18n-provider"
 
@@ -54,5 +64,50 @@ describe("AppI18nProvider direction", () => {
     renderTabs()
     await waitFor(() => expect(tabsRoot()).toHaveAttribute("dir", "ltr"))
     expect(document.documentElement.dir).toBe("ltr")
+  })
+})
+
+// iOS 壳也注入 __TAURI_INTERNALS__，但按网页版运行：不去刷新托盘语言（#1342）
+describe("AppI18nProvider tray locale", () => {
+  type ShellWindow = Window & {
+    __TAURI_INTERNALS__?: unknown
+    __CODEG_SHELL__?: string
+  }
+  const w = window as ShellWindow
+
+  afterEach(() => {
+    delete w.__TAURI_INTERNALS__
+    delete w.__CODEG_SHELL__
+    core.invoke.mockClear()
+    window.localStorage.clear()
+  })
+
+  const settle = () => new Promise((r) => setTimeout(r, 50))
+
+  it("does not push the locale to the tray inside the iOS shell", async () => {
+    w.__TAURI_INTERNALS__ = {}
+    w.__CODEG_SHELL__ = "ios"
+    api.getSystemLanguageSettings.mockResolvedValue({
+      mode: "manual",
+      language: "ja",
+    })
+    renderTabs()
+    await waitFor(() => expect(screen.getByText("Body")).toBeInTheDocument())
+    await settle()
+    expect(core.invoke).not.toHaveBeenCalled()
+  })
+
+  it("still pushes it in the desktop app", async () => {
+    w.__TAURI_INTERNALS__ = {}
+    api.getSystemLanguageSettings.mockResolvedValue({
+      mode: "manual",
+      language: "ja",
+    })
+    renderTabs()
+    await waitFor(() =>
+      expect(core.invoke).toHaveBeenCalledWith("set_tray_locale", {
+        locale: "ja",
+      })
+    )
   })
 })

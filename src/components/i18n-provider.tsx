@@ -25,6 +25,7 @@ import {
 } from "@/lib/i18n"
 import { getSystemLanguageSettings } from "@/lib/api"
 import { disposeTauriListener } from "@/lib/tauri-listener"
+import { isDesktop } from "@/lib/transport"
 import { AppBootLoading } from "@/components/layout/app-boot-loading"
 import type { AppLocale, SystemLanguageSettings } from "@/lib/types"
 
@@ -215,9 +216,9 @@ export function AppI18nProvider({
   // Push the resolved locale to the system tray menu (Tauri only). The
   // tray was built once at app startup with whatever was persisted then,
   // so without this it would stay stale after a language change.
+  // iOS 壳里有 Tauri 的注入对象，但按网页版运行，不调桌面命令（#1342）。
   useEffect(() => {
-    if (typeof window === "undefined") return
-    if (!("__TAURI_INTERNALS__" in window)) return
+    if (!isDesktop()) return
     void import("@/lib/tauri")
       .then((t) => t.setTrayLocale(appLocale))
       .catch(() => {

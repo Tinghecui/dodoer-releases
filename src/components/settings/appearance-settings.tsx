@@ -36,7 +36,10 @@ import {
   CHAT_CONTENT_MIN,
   chatContentWidthCeiling,
 } from "@/lib/chat-content-width"
-import type { GlassStyle } from "@/components/appearance-provider"
+import {
+  syncAppearanceMode,
+  type GlassStyle,
+} from "@/components/appearance-provider"
 import { cn } from "@/lib/utils"
 import {
   DEFAULT_ZOOM_LEVEL,
@@ -116,14 +119,7 @@ export function AppearanceSettings() {
               value={theme ?? "system"}
               onValueChange={(value) => {
                 setTheme(value as ThemeMode)
-                if (
-                  typeof window !== "undefined" &&
-                  "__TAURI_INTERNALS__" in window
-                ) {
-                  import("@/lib/tauri").then((t) =>
-                    t.updateAppearanceMode(value).catch(() => {})
-                  )
-                }
+                syncAppearanceMode(value)
               }}
             >
               <SelectTrigger className="w-56">

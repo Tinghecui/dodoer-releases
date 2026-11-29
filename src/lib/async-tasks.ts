@@ -241,3 +241,87 @@ export function stopLiveAsyncTasks(
     isAsyncTaskTerminal(t) ? t : { ...t, state: "stopped" }
   )
 }
+
+/** A schedule the session set for itself (Claude Code `CronCreate` /
+ *  `ScheduleWakeup`, Grok scheduled tasks, Antigravity `schedule`), recorded
+ *  by the backend's `acp/session_schedules.rs` (upstream #1176). */
+export const SCHEDULE_TASK_TYPE = "schedule"
+
+/** How long past a one-shot schedule's fire time it still counts as pending:
+ *  the backend's `ONE_SHOT_GRACE_MINUTES` (`acp/session_schedules.rs`). */
+const ONE_SHOT_GRACE_MS = 5 * 60_000
+
+/** When a schedule row stops counting as pending, in epoch ms: a one-shot (no
+ *  recurring rule in `phase`, its fire time in `summary`) at its fire time
+ *  plus the grace. `null` for anything else. Mirrors the backend's
+ *  `session_schedules::deadline`. */
+export function asyncTaskDeadline(task: AsyncTaskRecord): number | null {
+  if (task.task_type !== SCHEDULE_TASK_TYPE || task.phase) return null
+  const at = task.summary ? parseRfc3339(task.summary.trim()) : NaN
+  return Number.isNaN(at) ? null : at + ONE_SHOT_GRACE_MS
+}
+
+/** A full RFC 3339 timestamp (date, time and offset), as chrono's
+ *  `parse_from_rfc3339` reads it. */
+const RFC3339 =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/
+
+/** Epoch ms of an RFC 3339 timestamp, `NaN` for anything else: the backend
+ *  keeps a schedule whose time it cannot parse, so a looser `Date.parse`
+ *  (which reads a zone-less time as local, and rolls 2026-02-30 over into
+ *  March) must not drop it here. Each field is checked against the calendar
+ *  as chrono checks it; a leap second (:60) ends where the next minute
+ *  starts. */
+export function parseRfc3339(text: string): number {
+  const m = RFC3339.exec(text)
+  if (!m) return NaN
+  const [year, month, day, hour, minute, second, offHour, offMinute] = [
+    m[1],
+    m[2],
+    m[3],
+    m[4],
+    m[5],
+    m[6],
+    m[9] ?? "0",
+    m[10] ?? "0",
+  ].map(Number)
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const monthDays = [
+    31,
+    leapYear ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ]
+  if (month < 1 || month > 12 || day < 1 || day > monthDays[month - 1]) {
+    return NaN
+  }
+  if (hour > 23 || minute > 59 || second > 60) return NaN
+  if (offHour > 23 || offMinute > 59) return NaN
+  // Through `setUTCFullYear`: `Date.UTC` reads years 0–99 as 1900–1999.
+  const at = new Date(0)
+  at.setUTCFullYear(year, month - 1, day)
+  at.setUTCHours(hour, minute, second, Math.floor(Number(m[7] ?? 0) * 1000))
+  const offset = (m[8] === "-" ? -1 : 1) * (offHour * 60 + offMinute) * 60_000
+  return at.getTime() - offset
+}
+
+/** The rows that still keep the agent from being done — the backend's
+ *  `session_schedules::is_pending`: unsettled, and not a one-shot schedule
+ *  whose time has passed (it stays `scheduled` after firing). */
+export function pendingAsyncTasks(
+  tasks: AsyncTaskRecord[],
+  now: number
+): AsyncTaskRecord[] {
+  return liveAsyncTasks(tasks).filter((t) => {
+    const end = asyncTaskDeadline(t)
+    return end == null || now < end
+  })
+}

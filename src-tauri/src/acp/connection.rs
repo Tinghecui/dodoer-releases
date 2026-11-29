@@ -22158,7 +22158,8 @@ fn map_grok_ext_notification(
             meta: Some(grok_failed_compaction_meta(update)),
             images: None,
         }),
-        _ => None,
+        // In-session schedules (`scheduled_task_*`, upstream #1176).
+        other => crate::acp::session_schedules::grok_schedule_event(other, update),
     }
 }
 

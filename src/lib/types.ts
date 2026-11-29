@@ -901,6 +901,11 @@ export type BackgroundUncertainReason =
 export interface BackgroundPendingTask {
   task_id: string
   name: string
+  /** upstream #1176：会话自己设的定时任务（`session_schedules`），到点前不算在跑。
+   *  老服务器不带。 */
+  scheduled?: boolean
+  /** 定时任务下次运行的时间（RFC 3339），后端知道时才有。 */
+  next_fire_at?: string | null
 }
 
 export const BACKGROUND_PENDING_EVENT = "conversation://background"

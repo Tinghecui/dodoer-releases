@@ -1150,10 +1150,17 @@ pub enum BackgroundUncertainReason {
 }
 
 /// Cowork 加的：一个还没完的后台任务，给「?」的悬停写任务名。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackgroundPendingTask {
     pub task_id: String,
     pub name: String,
+    /// 会话自己设的定时任务（upstream #1176，`session_schedules`）：到点前不算在跑，
+    /// 只剩它们时侧栏和任务条显示「定时守候中」。老客户端不认识这个字段，照旧当后台任务。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled: bool,
+    /// 定时任务下次运行的时间（RFC 3339），知道时才有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_fire_at: Option<String>,
 }
 
 /// [`BackgroundPendingEntry::tasks`] 最多带几个。
@@ -3075,6 +3082,7 @@ mod background_pending_entry_tests {
             vec![BackgroundPendingTask {
                 task_id: "b1".into(),
                 name: "Watch CI".into(),
+                ..Default::default()
             }],
         );
         let wire = serde_json::to_value(&entry).unwrap();

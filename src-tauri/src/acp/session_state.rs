@@ -2075,13 +2075,25 @@ impl SessionState {
     /// watcher's outstanding count observe overlapping work, so the larger of
     /// the two, never the sum. Labels come from the async tasks, else from the
     /// watcher's own task list; there may be fewer of them than `count`.
+    ///
+    /// A schedule the session set for itself counts while it will still fire
+    /// (`session_schedules::is_pending`): a one-shot past its time does not.
+    /// Schedules are only on the AIR side (the watcher never sees them), so
+    /// they add to the larger of the two rather than hide behind it — the same
+    /// reading as the frontend's `backgroundPendingOf`.
     pub fn background_pending(&self) -> (u32, Vec<String>) {
+        use crate::acp::session_schedules::{is_pending, SCHEDULE_TASK_TYPE};
+        let now = Utc::now();
         let live: Vec<_> = self
             .async_tasks
             .values()
-            .filter(|t| !crate::acp::types::async_task_state_is_terminal(&t.state))
+            .filter(|t| is_pending(t, now))
             .collect();
-        let count = (live.len() as u32).max(self.background_outstanding);
+        let schedules = live
+            .iter()
+            .filter(|t| t.task_type == SCHEDULE_TASK_TYPE)
+            .count() as u32;
+        let count = (live.len() as u32 - schedules).max(self.background_outstanding) + schedules;
         if count == 0 {
             return (0, Vec::new());
         }
@@ -2111,19 +2123,32 @@ impl SessionState {
     /// 有活着的 AIR async task 就用它们（`name`，空的用 `description`），没有就用 watcher
     /// 的任务（`description`，空的用 `task_id`）。按 `task_id` 排，最多
     /// [`crate::acp::types::BACKGROUND_PENDING_TASKS_MAX`] 个。
+    ///
+    /// 定时任务（upstream #1176）带上 `scheduled` 和下次运行的时间，侧栏和任务条按它显示
+    /// 「定时守候中 · 下次 HH:MM」。
     pub fn background_pending_tasks(&self) -> Vec<crate::acp::types::BackgroundPendingTask> {
+        use crate::acp::session_schedules::{is_pending, next_fire, SCHEDULE_TASK_TYPE};
         use crate::acp::types::BackgroundPendingTask;
+        let now = Utc::now();
         let mut tasks: Vec<BackgroundPendingTask> = self
             .async_tasks
             .values()
-            .filter(|t| !crate::acp::types::async_task_state_is_terminal(&t.state))
-            .map(|t| BackgroundPendingTask {
-                task_id: t.task_id.clone(),
-                name: if t.name.is_empty() {
-                    t.description.clone()
-                } else {
-                    t.name.clone()
-                },
+            .filter(|t| is_pending(t, now))
+            .map(|t| {
+                let scheduled = t.task_type == SCHEDULE_TASK_TYPE;
+                BackgroundPendingTask {
+                    task_id: t.task_id.clone(),
+                    name: if t.name.is_empty() {
+                        t.description.clone()
+                    } else {
+                        t.name.clone()
+                    },
+                    scheduled,
+                    next_fire_at: scheduled
+                        .then(|| next_fire(t, now))
+                        .flatten()
+                        .map(|at| at.to_rfc3339()),
+                }
             })
             .collect();
         if tasks.is_empty() {
@@ -2137,6 +2162,7 @@ impl SessionState {
                         .clone()
                         .filter(|d| !d.is_empty())
                         .unwrap_or_else(|| t.task_id.clone()),
+                    ..Default::default()
                 })
                 .collect();
         }
@@ -2157,6 +2183,21 @@ impl SessionState {
                 state: t.state.clone(),
             })
             .collect()
+    }
+
+    /// 判「?」时用（upstream #1176 PR3）：这一轮已经结束，等的只有会话自己设的定时任务
+    /// （transcript watcher 没有在数的后台任务）。定时任务到点前本来就不出声，安静不算「?」。
+    pub(crate) fn waits_on_schedules_only(&self) -> bool {
+        let now = Utc::now();
+        let mut pending = self
+            .async_tasks
+            .values()
+            .filter(|t| crate::acp::session_schedules::is_pending(t, now))
+            .peekable();
+        !self.watch_running()
+            && self.background_outstanding == 0
+            && pending.peek().is_some()
+            && pending.all(|t| t.task_type == crate::acp::session_schedules::SCHEDULE_TASK_TYPE)
     }
 
     /// Cowork 加的：判「?」时算「在跑」：连接是 `Prompting`，或者这条连接上最后一次
@@ -2241,12 +2282,14 @@ impl SessionState {
     /// terminal had no exemption whatsoever, and inventing a refresh here would
     /// mean pinning a connection open on a liveness claim nothing re-verifies —
     /// the exact failure this age bound exists to prevent.
+    ///
+    /// Schedule rows are left out: they hold the connection on their own terms
+    /// (`ConnectionBusy::Scheduled`), with no progress window.
     pub fn has_live_async_task(&self, now: DateTime<Utc>) -> bool {
-        if !self
-            .async_tasks
-            .values()
-            .any(|t| !crate::acp::types::async_task_state_is_terminal(&t.state))
-        {
+        if !self.async_tasks.values().any(|t| {
+            t.task_type != crate::acp::session_schedules::SCHEDULE_TASK_TYPE
+                && !crate::acp::types::async_task_state_is_terminal(&t.state)
+        }) {
             return false;
         }
         match self.async_task_activity_at {
@@ -4042,6 +4085,7 @@ mod tests {
         let task = |id: &str, name: &str| BackgroundPendingTask {
             task_id: id.into(),
             name: name.into(),
+            ..Default::default()
         };
         assert_eq!(
             s.background_pending_tasks(),

@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  CalendarClock,
   CircleHelp,
   CirclePause,
   Hourglass,
@@ -11,9 +12,10 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import type { AwaitingUserKind } from "@/stores/awaiting-user-store"
 import type { BackgroundUncertainReason } from "@/lib/types"
+import { formatNextFire, type ScheduleWatch } from "@/lib/schedule-watch"
 import { cn } from "@/lib/utils"
 import { UNREAD_LABEL_KEYS } from "./sidebar-unread-badge"
 
@@ -57,7 +59,9 @@ const UNCERTAIN_REASON: Record<
  * more (Cowork fork, #386), a spinner while it runs, an
  * hourglass while its turn has ended but background work it launched (a
  * background shell, a monitor) is still out — the agent will wake up again —
- * a red cross when the turn did not finish, otherwise its relative time
+ * a calendar and the next time while only timers it set for itself keep it
+ * going (upstream #1176), a red cross when the turn did not finish, otherwise
+ * its relative time
  * ("5m", "2d"). Shared by the sidebar rows and the mind map's conversation
  * nodes, so both read alike.
  *
@@ -73,6 +77,7 @@ export function ConversationActivityBadge({
   uncertain,
   running,
   waiting,
+  scheduled,
   cancelled,
   interrupted = false,
   unread = false,
@@ -95,6 +100,10 @@ export function ConversationActivityBadge({
   /** Outstanding background work after the turn ended (see
    *  `useBackgroundPending`); ignored while `running`. */
   waiting?: { count: number; names: string[] } | null
+  /** upstream #1176: `waiting` on nothing but the session's own timers (see
+   *  `useScheduleWatch`): drawn instead of the hourglass, with the next fire
+   *  time. */
+  scheduled?: ScheduleWatch | null
   cancelled: boolean
   /** 这次取消是程序停机、崩溃打断的（`isInterruptedTurn`，#369）：只和
    *  `cancelled` 一起用，画暂停圈不画红叉；排在 awaiting / running / waiting
@@ -115,6 +124,7 @@ export function ConversationActivityBadge({
   timeClassName?: string
 }) {
   const t = useTranslations("Folder.sidebar")
+  const locale = useLocale()
   if (awaiting) {
     const { icon: Icon, label } = AWAITING[awaiting]
     const title = t(label)
@@ -178,6 +188,37 @@ export function ConversationActivityBadge({
           <Loader2 className="h-3.5 w-3.5 text-[var(--st-run)]" />
         </span>
         <span className="sr-only">{t("statusRunningBadge")}</span>
+      </span>
+    )
+  }
+  if (waiting && scheduled) {
+    const time = scheduled.nextFireAt
+      ? formatNextFire(scheduled.nextFireAt, locale)
+      : null
+    const label = time
+      ? t("statusScheduledNext", { time })
+      : t("statusScheduledBadge")
+    const title =
+      waiting.names.length > 0 ? `${label}\n${waiting.names.join(", ")}` : label
+    return (
+      <span
+        className="relative inline-flex shrink-0 items-center justify-center gap-0.5"
+        title={title}
+        data-schedule-watch=""
+      >
+        <CalendarClock
+          className="h-3.5 w-3.5 text-[var(--st-run)]"
+          aria-hidden
+        />
+        {time ? (
+          <span
+            className="tabular-nums text-[0.71875rem] text-muted-foreground/70"
+            aria-hidden
+          >
+            {time}
+          </span>
+        ) : null}
+        <span className="sr-only">{title}</span>
       </span>
     )
   }

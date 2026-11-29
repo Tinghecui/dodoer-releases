@@ -21,8 +21,8 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react"
-import { useTranslations } from "next-intl"
-import { Activity, Bot } from "lucide-react"
+import { useLocale, useTranslations } from "next-intl"
+import { Activity, Bot, CalendarClock } from "lucide-react"
 
 import { AsyncTaskRow, RUN_ROW_BOX } from "@/components/chat/async-task-row"
 import {
@@ -46,6 +46,7 @@ import {
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
 import { blockingPrompts } from "@/lib/blocking-prompts"
 import { formatElapsedLabel } from "@/lib/format-elapsed"
+import { formatNextFire, type ScheduleWatch } from "@/lib/schedule-watch"
 import type {
   LiveDelegationRun,
   LiveRuns,
@@ -65,6 +66,10 @@ export interface LiveRunsChipProps {
   onStopAsyncTask?: (taskId: string) => Promise<boolean>
   /** The agent's display name, for the row of a turn it started on its own. */
   agentName?: string
+  /** upstream #1176: the turn is over and only live timers keep the session
+   *  (`useScheduleWatch`, which also knows a cron rule's next match from the
+   *  server); null when it is not just waiting on them. */
+  scheduleWatch?: ScheduleWatch | null
 }
 
 const NO_IDS: ReadonlySet<string> = new Set()
@@ -74,8 +79,10 @@ export function LiveRunsChip({
   interactive,
   onStopAsyncTask,
   agentName,
+  scheduleWatch = null,
 }: LiveRunsChipProps) {
   const t = useTranslations("Folder.chat.liveRuns")
+  const locale = useLocale()
   const [open, setOpen] = useState(false)
   // The tasks with a stop on its way. Held here, not by their rows: a row
   // unmounts with the list when it closes, and back in view before the adapter
@@ -102,7 +109,23 @@ export function LiveRunsChip({
     [onStopAsyncTask]
   )
   const awaiting = useDelegationsAwaitingUser(runs.delegations)
-  const label = t("count", { count: runs.count })
+  // upstream #1176: nothing runs but the session's own timers, which only
+  // wait for their time — "on schedule · next HH:MM", not "1 running". The
+  // store decides (a turn still going, or a one-shot past its time, is no
+  // watch); the rows must agree, as they can be a beat ahead of it.
+  const onlySchedules =
+    scheduleWatch != null &&
+    runs.count > 0 &&
+    runs.count === runs.tasks.length &&
+    runs.tasks.every((task) => task.task_type === "schedule")
+  const label = !onlySchedules
+    ? t("count", { count: runs.count })
+    : scheduleWatch?.nextFireAt
+      ? t("scheduledNext", {
+          time: formatNextFire(scheduleWatch.nextFireAt, locale),
+        })
+      : t("scheduled")
+  const ChipIcon = onlySchedules ? CalendarClock : Activity
 
   return (
     <Popover open={open && interactive} onOpenChange={setOpen}>
@@ -113,7 +136,7 @@ export function LiveRunsChip({
           className="group/runs inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm leading-none text-foreground/80 outline-none transition-colors hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=open]:text-foreground"
           aria-label={awaiting ? `${label} · ${t("awaiting")}` : label}
         >
-          <Activity
+          <ChipIcon
             aria-hidden="true"
             className="size-3 shrink-0 text-primary"
           />

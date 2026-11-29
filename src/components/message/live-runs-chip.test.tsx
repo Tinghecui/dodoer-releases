@@ -211,3 +211,77 @@ describe("LiveRunsChip", () => {
     expect(screen.getByRole("button", { name: "3 running" })).toBeDisabled()
   })
 })
+
+describe("LiveRunsChip with only the session's own timers (#1176)", () => {
+  const timer = task({
+    task_id: "claude-cron:a1b2c3d4",
+    name: "patrol",
+    task_type: "schedule",
+    state: "scheduled",
+    phase: "0 */2 * * *",
+  })
+  const timersOnly = runs({ tasks: [timer], subagents: [], delegations: [] })
+
+  it("says it is on schedule and when it fires next", () => {
+    const next = new Date()
+    next.setHours(23, 45, 0, 0)
+    renderChip(
+      <LiveRunsChip
+        runs={timersOnly}
+        interactive
+        scheduleWatch={{ nextFireAt: next }}
+      />
+    )
+    expect(
+      screen.getByRole("button", { name: "On schedule · next 23:45" })
+    ).toBeVisible()
+  })
+
+  it("still says it is on schedule without a time", () => {
+    renderChip(
+      <LiveRunsChip
+        runs={timersOnly}
+        interactive
+        scheduleWatch={{ nextFireAt: null }}
+      />
+    )
+    expect(screen.getByRole("button", { name: "On schedule" })).toBeVisible()
+  })
+
+  it("counts as usual while the backend sees no watch", () => {
+    // A turn still going, or a one-shot past its time the row still shows.
+    renderChip(<LiveRunsChip runs={timersOnly} interactive />)
+    expect(screen.getByRole("button", { name: "1 running" })).toBeVisible()
+  })
+
+  it("counts as usual once anything else runs too", () => {
+    renderChip(
+      <LiveRunsChip
+        runs={runs({ tasks: [timer, task()], subagents: [], delegations: [] })}
+        interactive
+        scheduleWatch={{ nextFireAt: null }}
+      />
+    )
+    expect(screen.getByRole("button", { name: "2 running" })).toBeVisible()
+  })
+
+  it("offers a stop holding on the timer's row that explains what it does", async () => {
+    const onStop = vi.fn(async () => true)
+    renderChip(
+      <LiveRunsChip
+        runs={timersOnly}
+        interactive
+        onStopAsyncTask={onStop}
+        scheduleWatch={{ nextFireAt: null }}
+      />
+    )
+    await userEvent.click(screen.getByRole("button", { name: "On schedule" }))
+    const list = await screen.findByRole("dialog")
+    const stop = within(list).getByRole("button", {
+      name: m.asyncTasks.stopSchedule,
+    })
+    expect(stop).toHaveAttribute("title", m.asyncTasks.stopScheduleHint)
+    await userEvent.click(stop)
+    expect(onStop).toHaveBeenCalledWith("claude-cron:a1b2c3d4")
+  })
+})

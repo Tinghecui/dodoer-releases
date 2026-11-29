@@ -22,6 +22,15 @@
  * Claude Code's transcript file, which cannot say whether the turn is still
  * running; this row can, and its stop interrupts the turn.
  *
+ * `taskType: "schedule"` rows are timers the session set for itself (Grok
+ * `scheduled_task_*`, Claude `CronCreate` / `ScheduleWakeup`, Antigravity
+ * `schedule`; see `session_schedules.rs`, upstream #1176). Nothing runs until
+ * one fires, so they get a calendar glyph and no shimmer, and show the rule
+ * and the next fire time. Their stop is codeg's own and is named "stop
+ * holding": it stops holding the connection for the timer, which is not
+ * deleted — it can still fire while the connection stays, and ends with the
+ * agent once idle.
+ *
  * Only non-terminal tasks get a row (`liveAsyncTasks`). A settled task leaves
  * at once — its outcome belongs to the transcript. Terminal rows stay in the
  * reducer table as the ids later corrections revise; see `lib/async-tasks.ts`.
@@ -32,6 +41,7 @@ import { useLocale, useTranslations } from "next-intl"
 import {
   Activity,
   Bot,
+  CalendarClock,
   FileText,
   Loader2,
   PauseCircle,
@@ -50,6 +60,7 @@ import {
   autonomousTurnCause,
 } from "@/lib/async-tasks"
 import type { AsyncTaskRecord } from "@/lib/types"
+import { ScheduleLabel } from "@/components/automations/schedule-label"
 
 /** A line of the running list: 2rem tall whether it carries buttons or not. */
 export const RUN_ROW_BOX = "flex min-h-8 items-center gap-2 px-3 py-1 text-xs"
@@ -61,6 +72,23 @@ const TASK_ICONS: Record<string, typeof TerminalIcon> = {
   workflow: Workflow,
   monitor: Activity,
   [AUTONOMOUS_TURN_TASK_TYPE]: Bot,
+  schedule: CalendarClock,
+}
+
+const FIVE_FIELD_CRON = /^\S+(\s+\S+){4}$/
+
+/** "Next 14:05" from an ISO time, or the text as sent when it isn't one. */
+function nextFireLabel(value: string | null | undefined): string | null {
+  if (!value) return null
+  const ts = Date.parse(value)
+  return Number.isNaN(ts)
+    ? value
+    : new Date(ts).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      })
 }
 
 export function AsyncTaskRow({
@@ -80,7 +108,9 @@ export function AsyncTaskRow({
   const locale = useLocale()
   // 手机布局下进文件抽屉（#1335），电脑上照旧开文件标签。
   const openFilePreview = useOpenFilePreviewTarget()
-  const paused = task.state === "paused"
+  const schedule = task.task_type === "schedule"
+  // A timer isn't working, so it doesn't shimmer either.
+  const paused = task.state === "paused" || schedule
   const Icon = TASK_ICONS[task.task_type] ?? Activity
   // A turn the agent runs with no prompt open (see AUTONOMOUS_TURN_TASK_TYPE):
   // the row says who is working and why, in the user's language, and its stop
@@ -133,11 +163,12 @@ export function AsyncTaskRow({
   // multi-step task is (a workflow's phase, then the agent it is running), the
   // tool it last ran, then its cost. All absent until the adapter reports them.
   // A turn's is what started it.
+  const nextFire = schedule ? nextFireLabel(task.summary) : null
   const meta = (
     isTurn
       ? [turnCause]
       : [
-          task.phase,
+          schedule ? null : task.phase,
           task.current_agent,
           task.last_tool_name,
           task.usage
@@ -150,7 +181,12 @@ export function AsyncTaskRow({
 
   return (
     <div className={RUN_ROW_BOX}>
-      {paused ? (
+      {schedule ? (
+        <CalendarClock
+          aria-hidden="true"
+          className="size-3.5 shrink-0 text-primary"
+        />
+      ) : paused ? (
         <PauseCircle
           aria-hidden="true"
           className="size-3.5 shrink-0 text-muted-foreground"
@@ -170,6 +206,22 @@ export function AsyncTaskRow({
           </Shimmer>
         )}
       </span>
+      {schedule && (
+        <span className="min-w-0 truncate text-muted-foreground/70 tabular-nums">
+          {t("schedule")}
+          {task.phase ? (
+            <>
+              {" · "}
+              {FIVE_FIELD_CRON.test(task.phase.trim()) ? (
+                <ScheduleLabel cron={task.phase.trim()} />
+              ) : (
+                task.phase
+              )}
+            </>
+          ) : null}
+          {nextFire ? <> · {t("nextFire", { time: nextFire })}</> : null}
+        </span>
+      )}
       {meta.length > 0 && (
         <span className="min-w-0 flex-1 basis-0 truncate text-muted-foreground/70 tabular-nums">
           {meta.join(" · ")}
@@ -194,6 +246,7 @@ export function AsyncTaskRow({
             variant="ghost"
             size="sm"
             disabled={stopping}
+            title={schedule ? t("stopScheduleHint") : undefined}
             className={cn(
               "h-6 gap-1 px-2 text-xs",
               "text-muted-foreground hover:text-destructive"
@@ -205,7 +258,7 @@ export function AsyncTaskRow({
             ) : (
               <Square aria-hidden="true" className="size-3" />
             )}
-            {t("stop")}
+            {schedule ? t("stopSchedule") : t("stop")}
           </Button>
         )}
       </span>

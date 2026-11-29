@@ -458,6 +458,10 @@ pub(crate) struct WatchInput {
     pub last_progress_at: DateTime<Utc>,
     pub now: DateTime<Utc>,
     pub silence: chrono::Duration,
+    /// 这一轮已经结束，等的只有会话自己设的定时任务（upstream #1176 PR3，
+    /// [`crate::acp::SessionState::waits_on_schedules_only`]）：到点前不出声是常态，
+    /// 安静多久都不算「?」。
+    pub schedules_only: bool,
 }
 
 /// 判「?」（纯函数）：原因按 `agent_exited`（含 Claude 连接里转接进程下面的 Claude
@@ -512,7 +516,8 @@ pub(crate) fn judge(
     {
         return Some(BackgroundUncertainReason::BackgroundProcessExited);
     }
-    let quiet = input.now.signed_duration_since(input.last_progress_at) >= input.silence;
+    let quiet = !input.schedules_only
+        && input.now.signed_duration_since(input.last_progress_at) >= input.silence;
     if quiet && agent_alive == Some(true) && sample.has_children == Some(false) {
         return Some(BackgroundUncertainReason::SilentWithoutChildren);
     }
@@ -890,6 +895,7 @@ mod tests {
             last_progress_at: t0(),
             now: t0() + chrono::Duration::minutes(1),
             silence: chrono::Duration::seconds(DEFAULT_SILENCE_TIMEOUT_SECS),
+            schedules_only: false,
         }
     }
 
@@ -953,6 +959,37 @@ mod tests {
             ..lonely.clone()
         };
         assert_eq!(judge(&watched(), &quiet_for(120), &unknown_agent), None);
+    }
+
+    /// upstream #1176 PR3：这一轮结束了、只剩定时任务时，安静多久都不标；智能体或后台进程
+    /// 没了照样标。
+    #[test]
+    fn a_schedule_only_wait_is_never_marked_silent() {
+        let lonely = WatchSample {
+            has_children: Some(false),
+            ..healthy()
+        };
+        let schedules = WatchInput {
+            running: false,
+            waiting: true,
+            schedules_only: true,
+            ..quiet_for(240)
+        };
+        assert_eq!(judge(&watched(), &schedules, &lonely), None);
+        // 旁边还有别的后台任务（或者这一轮还在跑）：照旧判。
+        let mixed = WatchInput {
+            schedules_only: false,
+            ..schedules
+        };
+        assert_eq!(
+            judge(&watched(), &mixed, &lonely),
+            Some(SilentWithoutChildren)
+        );
+        let gone = WatchSample {
+            agent: ProcessProbe::Gone,
+            ..lonely
+        };
+        assert_eq!(judge(&watched(), &schedules, &gone), Some(AgentExited));
     }
 
     #[test]

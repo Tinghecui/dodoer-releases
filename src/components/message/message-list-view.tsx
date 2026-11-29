@@ -156,6 +156,8 @@ import {
   useAwaitingUser,
   type AwaitingUserKind,
 } from "@/stores/awaiting-user-store"
+import { useScheduleWatch } from "@/stores/background-pending-store"
+import type { ScheduleWatch } from "@/lib/schedule-watch"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { HOVER_NONE_REVEAL, TOUCH_GAP_1 } from "@/lib/touch-target"
 
@@ -1512,12 +1514,15 @@ function HeldLiveActivityBar({
   onStopAsyncTask,
   agentName,
   awaitingUser,
+  scheduleWatch,
 }: LiveActivityContent & {
   show: boolean
   onStopAsyncTask?: (taskId: string) => Promise<boolean>
   agentName?: string
   /** Cowork: see `LiveTurnStats`. Live only — not part of what is held. */
   awaitingUser?: AwaitingUserKind | null
+  /** upstream #1176: see `LiveRunsChip`. */
+  scheduleWatch?: ScheduleWatch | null
 }) {
   const [held, setHeld] = useState<LiveActivityContent>(() => ({
     message,
@@ -1541,6 +1546,7 @@ function HeldLiveActivityBar({
             interactive={show}
             onStopAsyncTask={onStopAsyncTask}
             agentName={agentName}
+            scheduleWatch={scheduleWatch}
           />
         ) : null
       }
@@ -2409,6 +2415,11 @@ export function MessageListView({
     ]
   )
   const activityShown = turnLive || liveRunList.count > 0
+  const scheduleWatch = useScheduleWatch(
+    session?.externalId,
+    session?.dbConversationId ?? (conversationId > 0 ? conversationId : null),
+    turnLive || connStatus === "prompting"
+  )
   // Shown over the composer while a turn runs or work runs past one. Drawn
   // under the loading and load-error states too: what runs is the
   // connection's, not the transcript's, and its stop must not wait on the
@@ -2428,6 +2439,7 @@ export function MessageListView({
       onStopAsyncTask={liveRuns?.onStopAsyncTask}
       agentName={liveRuns?.agentName}
       awaitingUser={awaitingUser}
+      scheduleWatch={scheduleWatch}
     />
   ) : null
 

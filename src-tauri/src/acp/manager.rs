@@ -604,6 +604,10 @@ pub enum ConnectionBusy {
     DelegatedChild,
     /// A goal loop is open and driving work the agent starts on its own.
     Goal,
+    /// A schedule the session set for itself (a cron job, a `/loop` wakeup)
+    /// that will still fire; ending the connection ends the agent and the
+    /// schedule with it (`session_schedules::holds_connection`).
+    Scheduled,
 }
 
 /// The work a connection is carrying that its teardown would kill — the
@@ -612,7 +616,7 @@ pub enum ConnectionBusy {
 /// either. `child_live` answers whether a delegated child connection is still
 /// in the connection map: an entry whose terminal frame never arrived must not
 /// pin the parent forever.
-fn teardown_blocker(
+pub(crate) fn teardown_blocker(
     state: &crate::acp::session_state::SessionState,
     now: chrono::DateTime<chrono::Utc>,
     child_live: impl Fn(&str) -> bool,
@@ -641,6 +645,12 @@ fn teardown_blocker(
         .any(|child| child_live(child))
     {
         return Some(ConnectionBusy::DelegatedChild);
+    }
+    // A schedule the session set for itself. It says nothing until it fires,
+    // so unlike background work it has no progress window: it holds until it
+    // is deleted, a one-shot has fired, or the user stops holding it.
+    if crate::acp::session_schedules::holds_connection(state, now) {
+        return Some(ConnectionBusy::Scheduled);
     }
     None
 }
@@ -1190,7 +1200,8 @@ impl ConnectionManager {
     /// shell — disconnecting kills the agent CLI and the background work with
     /// it), no Claude Remote Control (it runs in the same CLI), no codeg
     /// delegation whose child is still running (ending the parent cancels it),
-    /// and no activity (no events, no commands) for at least
+    /// no schedule it set for itself that will still fire (ending the agent
+    /// ends the schedule), and no activity (no events, no commands) for at least
     /// `idle_timeout`. `Prompting` connections are always preserved (a turn is
     /// in flight). Returns the number of connections that were disconnected.
     pub async fn sweep_idle(&self, idle_timeout: Duration) -> usize {
@@ -2321,14 +2332,24 @@ impl ConnectionManager {
     /// only ever be staler than the adapter's — it would turn a race into a
     /// silent no-op rather than the `false` the caller can report.
     pub async fn stop_async_task(&self, conn_id: &str, task_id: &str) -> Result<bool, AcpError> {
-        let cmd_tx = {
+        let (cmd_tx, state, emitter) = {
             let connections = self.connections.lock().await;
-            connections
+            let conn = connections
                 .get(conn_id)
-                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?
-                .cmd_tx
-                .clone()
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+            (
+                conn.cmd_tx.clone(),
+                conn.state.clone(),
+                conn.emitter.clone(),
+            )
         };
+        // A schedule row is codeg's own hold, not an adapter task: stopping it
+        // stops holding the connection for the timer (upstream #1176 PR3).
+        if crate::acp::session_schedules::is_schedule_row(&*state.read().await, task_id) {
+            use crate::web::event_bridge::emit_with_state_built;
+            let release = |s: &mut _| crate::acp::session_schedules::release(s, task_id);
+            return Ok(emit_with_state_built(&state, &emitter, release).await);
+        }
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         cmd_tx
             .send(ConnectionCommand::StopAsyncTask {
@@ -3841,6 +3862,7 @@ impl ConnectionManager {
                     last_progress_at: s.last_progress_at,
                     now,
                     silence,
+                    schedules_only: s.waits_on_schedules_only(),
                 };
                 // #1452：上一次还在等后台、这次计数归零了，再看一次（见 `process_watch::judge`）。
                 let settling = !running && !waiting && s.process_watch.was_waiting;

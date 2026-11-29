@@ -55,3 +55,55 @@ describe("ConversationActivityBadge cancelled cross", () => {
     )
   })
 })
+
+// upstream #1176：只剩会话自己设的定时任务时，沙漏换成日历和下次时间。
+describe("ConversationActivityBadge schedule watch", () => {
+  function renderWatch(ui: ReactElement): HTMLElement | null {
+    const { container } = render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        {ui}
+      </NextIntlClientProvider>
+    )
+    return container.querySelector("[data-schedule-watch]")
+  }
+
+  it("says it is on schedule and when it fires next, naming the timers", () => {
+    const next = new Date()
+    next.setHours(23, 45, 0, 0)
+    const mark = renderWatch(
+      <ConversationActivityBadge
+        running={false}
+        cancelled={false}
+        waiting={{ count: 1, names: ["patrol"] }}
+        scheduled={{ nextFireAt: next }}
+      />
+    )
+    expect(mark).not.toBeNull()
+    expect(mark!.getAttribute("title")).toBe("定时守候中 · 下次 23:45\npatrol")
+    expect(mark!.textContent).toContain("23:45")
+  })
+
+  it("says it is on schedule without a time, and keeps the hourglass otherwise", () => {
+    const mark = renderWatch(
+      <ConversationActivityBadge
+        running={false}
+        cancelled={false}
+        waiting={{ count: 1, names: [] }}
+        scheduled={{ nextFireAt: null }}
+      />
+    )
+    expect(mark!.getAttribute("title")).toBe("定时守候中")
+    cleanup()
+    const { container } = render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        <ConversationActivityBadge
+          running={false}
+          cancelled={false}
+          waiting={{ count: 1, names: [] }}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(container.querySelector("[data-schedule-watch]")).toBeNull()
+    expect(container.querySelector("[data-background-pending]")).not.toBeNull()
+  })
+})

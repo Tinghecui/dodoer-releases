@@ -1,8 +1,13 @@
-import { useEffect } from "react"
+import { useEffect, useMemo } from "react"
 import { create } from "zustand"
 import { useShallow } from "zustand/react/shallow"
 import { acpListBackgroundPending } from "@/lib/api"
-import { liveAsyncTasks } from "@/lib/async-tasks"
+import {
+  SCHEDULE_TASK_TYPE,
+  asyncTaskDeadline,
+  parseRfc3339,
+  pendingAsyncTasks,
+} from "@/lib/async-tasks"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import {
   BACKGROUND_PENDING_EVENT,
@@ -46,6 +51,11 @@ export interface BackgroundPending {
   state?: "uncertain" | "abandoned"
   /** Why it is a「?」(with `state` only). */
   reason?: BackgroundUncertainReason | null
+  /** upstream #1176: everything still out is a timer the session set for
+   *  itself (`session_schedules.rs`), so it is "on schedule", not waiting on
+   *  background work. `nextFireAt` (epoch ms) is the earliest next fire this
+   *  source knows of, `null` when it knows none. Absent otherwise. */
+  schedule?: { nextFireAt: number | null }
 }
 
 interface BackgroundPendingState {
@@ -59,18 +69,48 @@ export const useBackgroundPendingStore = create<BackgroundPendingState>(() => ({
   byConversation: new Map(),
 }))
 
-/** What one connection contributes; `null` when it has nothing live. */
-export function backgroundPendingOf(conn: {
-  asyncTasks: AsyncTaskRecord[]
-  backgroundOutstanding: number
-}): BackgroundPending | null {
-  const live = liveAsyncTasks(conn.asyncTasks)
+/** What one connection contributes; `null` when it has nothing live. A
+ *  one-shot schedule past its fire time no longer counts, as on the backend
+ *  (`session_schedules::is_pending`). */
+export function backgroundPendingOf(
+  conn: {
+    asyncTasks: AsyncTaskRecord[]
+    backgroundOutstanding: number
+  },
+  now: number = Date.now()
+): BackgroundPending | null {
+  const live = pendingAsyncTasks(conn.asyncTasks, now)
+  const schedules = live.filter((t) => t.task_type === SCHEDULE_TASK_TYPE)
   // The two sources observe overlapping work (an AIR async task is also a
-  // transcript launch), so take the larger count rather than the sum.
-  const count = Math.max(live.length, conn.backgroundOutstanding)
+  // transcript launch), so take the larger count rather than the sum. The
+  // session's own timers are only on the AIR side (the watcher never sees
+  // them), so they add — as the backend's `background_pending` counts them.
+  const count =
+    Math.max(live.length - schedules.length, conn.backgroundOutstanding) +
+    schedules.length
   if (count <= 0) return null
   const names = live.map((t) => t.name || t.description).filter(Boolean)
+  if (schedules.length === count) {
+    return { count, names, schedule: { nextFireAt: statedNextFire(live, now) } }
+  }
   return { count, names }
+}
+
+/** The earliest fire time the rows state that is still ahead (a one-shot's,
+ *  or a Grok timer's next one); a Claude cron's rule alone states none — the
+ *  server works that out (`BackgroundPendingTask.next_fire_at`). */
+function statedNextFire(
+  tasks: readonly AsyncTaskRecord[],
+  now: number
+): number | null {
+  let next: number | null = null
+  for (const task of tasks) {
+    const at = task.summary ? parseRfc3339(task.summary.trim()) : NaN
+    if (!Number.isNaN(at) && at > now && (next == null || at < next)) {
+      next = at
+    }
+  }
+  return next
 }
 
 /** Cowork fork (#529): whether a connection in this window still reports its
@@ -92,9 +132,15 @@ function samePending(a: BackgroundPending, b: BackgroundPending): boolean {
     a.state === b.state &&
     (a.reason ?? null) === (b.reason ?? null) &&
     a.names.length === b.names.length &&
-    a.names.every((n, i) => n === b.names[i])
+    a.names.every((n, i) => n === b.names[i]) &&
+    (a.schedule == null) === (b.schedule == null) &&
+    a.schedule?.nextFireAt === b.schedule?.nextFireAt
   )
 }
+
+/** Re-publishes when the next one-shot schedule stops counting: nothing on
+ *  the connection changes then, so no dispatch would (upstream #1185). */
+let expiryTimer: ReturnType<typeof setTimeout> | null = null
 
 /**
  * Replace the whole map from the current connections. Several connections can
@@ -111,14 +157,30 @@ export function publishBackgroundPending(
     status?: ConnectionStatus | null
   }>
 ): void {
+  const list = [...connections]
+  const now = Date.now()
+  if (expiryTimer != null) {
+    clearTimeout(expiryTimer)
+    expiryTimer = null
+  }
+  let nextExpiry = Infinity
   const next = new Map<string, BackgroundPending>()
-  for (const conn of connections) {
+  for (const conn of list) {
     if (!conn.sessionId) continue
     if (!reportsBackgroundPending(conn.status)) continue
-    const pending = backgroundPendingOf(conn)
+    const pending = backgroundPendingOf(conn, now)
     if (!pending) continue
+    for (const t of pendingAsyncTasks(conn.asyncTasks, now)) {
+      const end = asyncTaskDeadline(t)
+      if (end != null) nextExpiry = Math.min(nextExpiry, end)
+    }
     const have = next.get(conn.sessionId)
     if (!have || pending.count > have.count) next.set(conn.sessionId, pending)
+  }
+  if (nextExpiry !== Infinity) {
+    // setTimeout overflows past ~24.8 days; an early wake just re-arms.
+    const delay = Math.min(nextExpiry - now, 2 ** 31 - 1)
+    expiryTimer = setTimeout(() => publishBackgroundPending(list), delay)
   }
   const prev = useBackgroundPendingStore.getState().bySession
   if (prev.size === next.size) {
@@ -158,7 +220,22 @@ function pendingOfEntry(
     }
   }
   if (entry.state === "idle" || entry.count <= 0) return null
-  return { count: entry.count, names: entry.names ?? [] }
+  const pending: BackgroundPending = {
+    count: entry.count,
+    names: entry.names ?? [],
+  }
+  // upstream #1176: every piece still out is a timer the session set for
+  // itself. An older server sends no `scheduled`, and reads as before.
+  const tasks = entry.tasks ?? []
+  if (tasks.length === entry.count && tasks.every((t) => t.scheduled)) {
+    let next: number | null = null
+    for (const task of tasks) {
+      const at = task.next_fire_at ? parseRfc3339(task.next_fire_at) : NaN
+      if (!Number.isNaN(at) && (next == null || at < next)) next = at
+    }
+    pending.schedule = { nextFireAt: next }
+  }
+  return pending
 }
 
 /** Cowork fork: replace the server source from a full listing
@@ -270,6 +347,51 @@ export function backgroundMarkFor(
   return backgroundMarkOf(
     conv.status,
     backgroundPendingFor(state, conv.external_id, conv.id)
+  )
+}
+
+/**
+ * upstream #1176: when the session's own timers are all that keep a
+ * conversation going once its turn is over — "on schedule · next HH:MM"
+ * instead of the hourglass — as epoch ms of the next fire, `0` when no time
+ * is known, `-1` when it is no such watch (a turn running, other background
+ * work out, a「?」). A primitive, so a store selector re-renders only on a
+ * change. The time comes from this window's connection when it states one,
+ * else from the server, which also works out a cron rule's next match; a time
+ * already past says nothing.
+ */
+export function scheduleWatchKey(
+  state: BackgroundPendingState,
+  externalId: string | null | undefined,
+  conversationId: number | null | undefined,
+  running: boolean,
+  now: number = Date.now()
+): number {
+  if (running) return -1
+  const pending = backgroundPendingFor(state, externalId, conversationId)
+  if (!pending?.schedule || pending.state != null) return -1
+  const server =
+    conversationId != null
+      ? state.byConversation.get(conversationId)?.schedule
+      : undefined
+  const ahead = (at: number | null | undefined) =>
+    at != null && at > now ? at : null
+  return ahead(pending.schedule.nextFireAt) ?? ahead(server?.nextFireAt) ?? 0
+}
+
+/** {@link scheduleWatchKey} as a hook: `null` when it is no watch, else the
+ *  next fire time, `null` when unknown. */
+export function useScheduleWatch(
+  externalId: string | null | undefined,
+  conversationId: number | null | undefined,
+  running: boolean
+): { nextFireAt: Date | null } | null {
+  const key = useBackgroundPendingStore((s) =>
+    scheduleWatchKey(s, externalId, conversationId, running)
+  )
+  return useMemo(
+    () => (key < 0 ? null : { nextFireAt: key === 0 ? null : new Date(key) }),
+    [key]
   )
 }
 

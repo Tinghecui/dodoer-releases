@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type {
   AsyncTaskRecord,
@@ -17,6 +17,7 @@ import {
   publishBackgroundPending,
   replaceServerBackgroundPending,
   reportsBackgroundPending,
+  scheduleWatchKey,
   useBackgroundPending,
   useBackgroundPendingStore,
   useBackgroundPendingSync,
@@ -548,5 +549,195 @@ describe("cancelled rows with a stale live reading (#1043)", () => {
     })
     expect(countsAsRunning(state, conv)).toBe(false)
     expect(isConversationActive(state, conv)).toBe(false)
+  })
+})
+
+/** A one-shot schedule set for `at`, as `session_schedules` records it. */
+function oneShot(id: string, at: string): AsyncTaskRecord {
+  return {
+    ...task(id, "scheduled", "wake up"),
+    task_type: "schedule",
+    summary: at,
+    phase: null,
+  }
+}
+
+describe("backgroundPendingOf one-shot schedules (upstream #1185)", () => {
+  const at = "2026-11-26T10:00:00Z"
+  const fire = Date.parse(at)
+
+  it("counts a one-shot until its fire time plus the grace, like the backend", () => {
+    const c = conn("s", [oneShot("w", at)])
+    expect(backgroundPendingOf(c, fire + 4 * 60_000)?.count).toBe(1)
+    expect(backgroundPendingOf(c, fire + 5 * 60_000)).toBeNull()
+  })
+
+  it("drops only the expired one-shot from the rows", () => {
+    const c = conn("s", [oneShot("w", at), task("1", "running")])
+    expect(backgroundPendingOf(c, fire + 10 * 60_000)).toEqual({
+      count: 1,
+      names: ["task 1"],
+    })
+  })
+
+  it.each([
+    "2026-11-26T10:00:00",
+    "2026-11-26",
+    "Nov 26 2026 10:00 UTC",
+    // RFC 3339 in shape, not on the calendar: `Date.parse` would roll these
+    // over, chrono refuses them.
+    "2026-02-30T10:00:00Z",
+    "2026-11-31T10:00:00Z",
+    "2026-11-26T24:00:00Z",
+    "2026-11-26T10:60:00Z",
+    "2026-11-26T10:00:00+24:00",
+  ])(
+    "keeps a one-shot whose time is not RFC 3339 (%s), like the backend",
+    (summary) => {
+      const c = conn("s", [oneShot("w", summary)])
+      expect(backgroundPendingOf(c, fire + 24 * 3600_000)?.count).toBe(1)
+    }
+  )
+
+  it("reads the RFC 3339 forms chrono accepts", () => {
+    for (const summary of [
+      "2026-11-26 18:00:00+08:00",
+      "2026-11-26t10:00:00z",
+      "2026-11-26T05:00:00.000-05:00",
+    ]) {
+      const c = conn("s", [oneShot("w", summary)])
+      expect(backgroundPendingOf(c, fire + 4 * 60_000)?.count).toBe(1)
+      expect(backgroundPendingOf(c, fire + 5 * 60_000)).toBeNull()
+    }
+  })
+
+  it("reads a February 29th only in a leap year", () => {
+    const leap = conn("s", [oneShot("w", "2028-02-29T10:00:00Z")])
+    expect(
+      backgroundPendingOf(leap, Date.parse("2028-02-29T10:05:00Z"))
+    ).toBeNull()
+    const plain = conn("s", [oneShot("w", "2027-02-29T10:00:00Z")])
+    expect(
+      backgroundPendingOf(plain, Date.parse("2027-03-02T10:05:00Z"))?.count
+    ).toBe(1)
+  })
+
+  it("keeps a recurring schedule past its next fire time", () => {
+    const c = conn("s", [{ ...oneShot("w", at), phase: "*/5 * * * *" }])
+    expect(backgroundPendingOf(c, fire + 60 * 60_000)?.count).toBe(1)
+  })
+})
+
+describe("publishBackgroundPending and one-shot schedules (upstream #1185)", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("re-publishes when a one-shot schedule expires, with no dispatch", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse("2026-11-26T10:00:00Z"))
+    publishBackgroundPending([
+      conn("a", [oneShot("w", "2026-11-26T10:01:00Z")]),
+    ])
+    expect(useBackgroundPendingStore.getState().bySession.size).toBe(1)
+    vi.advanceTimersByTime(5 * 60_000)
+    expect(useBackgroundPendingStore.getState().bySession.size).toBe(1)
+    vi.advanceTimersByTime(60_000)
+    expect(useBackgroundPendingStore.getState().bySession.size).toBe(0)
+  })
+})
+
+describe("schedule watch (upstream #1176)", () => {
+  const now = Date.parse("2026-11-26T08:00:00Z")
+  const cron: AsyncTaskRecord = {
+    ...task("claude-cron:a1", "scheduled", "patrol"),
+    task_type: "schedule",
+    phase: "0 */2 * * *",
+  }
+  const scheduled = (id: string, next?: string) => ({
+    task_id: id,
+    name: id,
+    scheduled: true,
+    next_fire_at: next ?? null,
+  })
+
+  it("marks a connection that waits on nothing but its own timers", () => {
+    expect(
+      backgroundPendingOf(
+        conn("s", [cron, oneShot("w", "2026-11-26T09:30:00Z")]),
+        now
+      )
+    ).toEqual({
+      count: 2,
+      names: ["patrol", "wake up"],
+      schedule: { nextFireAt: Date.parse("2026-11-26T09:30:00Z") },
+    })
+    // A rule alone states no time; the server works that out.
+    expect(backgroundPendingOf(conn("s", [cron]), now)?.schedule).toEqual({
+      nextFireAt: null,
+    })
+  })
+
+  it("is no watch beside other background work", () => {
+    const mixed = backgroundPendingOf(
+      conn("s", [cron, task("1", "running")]),
+      now
+    )
+    expect(mixed).toEqual({ count: 2, names: ["patrol", "task 1"] })
+    // The watcher's work (a background sub-agent AIR does not list) adds to
+    // the timers rather than hiding behind them.
+    expect(backgroundPendingOf(conn("s", [cron], 1), now)).toEqual({
+      count: 2,
+      names: ["patrol"],
+    })
+  })
+
+  it("reads the server's timers and their next fire", () => {
+    applyServerBackgroundPending({
+      ...entry(3, 2, ["a", "b"]),
+      state: "waiting",
+      tasks: [
+        scheduled("a", "2026-11-26T10:00:00+00:00"),
+        scheduled("b", "2026-11-26T09:00:00+00:00"),
+      ],
+    })
+    expect(
+      useBackgroundPendingStore.getState().byConversation.get(3)?.schedule
+    ).toEqual({ nextFireAt: Date.parse("2026-11-26T09:00:00Z") })
+    // One task that is not a timer: no watch. An older server sends no flag.
+    applyServerBackgroundPending({
+      ...entry(4, 2, ["a", "b"]),
+      tasks: [scheduled("a"), { task_id: "b", name: "b" }],
+    })
+    expect(
+      useBackgroundPendingStore.getState().byConversation.get(4)?.schedule
+    ).toBeUndefined()
+  })
+
+  it("keys the watch: none while running, the time from either source", () => {
+    act(() => {
+      applyServerBackgroundPending({
+        ...entry(9, 1, ["patrol"]),
+        tasks: [scheduled("claude-cron:a1", "2026-11-26T10:00:00+00:00")],
+      })
+      publishBackgroundPending([conn("sess-9", [cron])])
+    })
+    const state = useBackgroundPendingStore.getState()
+    // This window's row states no time: the server's answers.
+    expect(scheduleWatchKey(state, "sess-9", 9, false, now)).toBe(
+      Date.parse("2026-11-26T10:00:00Z")
+    )
+    expect(scheduleWatchKey(state, "sess-9", 9, true, now)).toBe(-1)
+    // A time already past says nothing.
+    expect(
+      scheduleWatchKey(
+        state,
+        "sess-9",
+        9,
+        false,
+        Date.parse("2026-11-26T11:00:00Z")
+      )
+    ).toBe(0)
+    expect(scheduleWatchKey(state, "sess-x", 99, false, now)).toBe(-1)
   })
 })

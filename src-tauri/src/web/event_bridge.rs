@@ -1002,6 +1002,12 @@ where
 ///
 /// `build` may also update backend-internal fields the event's reducer does not
 /// own, and those updates stand even when it returns `None`.
+///
+/// An event can imply a schedule row (upstream #1176, `session_schedules`): a
+/// completed `CronCreate` / `ScheduleWakeup` / schedule call, or a resumed
+/// session's durable schedules. Each such follow-up is read under the lock of
+/// the event that implies it and emitted right after it, through this same
+/// path, so it gets its own sequence number and its own sidebar broadcast.
 pub async fn emit_with_state_built<F>(
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,
@@ -1010,11 +1016,31 @@ pub async fn emit_with_state_built<F>(
 where
     F: FnOnce(&mut SessionState) -> Option<AcpEvent>,
 {
-    let (envelope_arc, stream, evicted, turn_file_jobs) = {
+    let Some(followups) = emit_built_once(state, emitter, build).await else {
+        return false;
+    };
+    let mut queue = std::collections::VecDeque::from(followups);
+    while let Some(next) = queue.pop_front() {
+        if let Some(more) = emit_built_once(state, emitter, |_| Some(next)).await {
+            queue.extend(more);
+        }
+    }
+    true
+}
+
+/// One event of [`emit_with_state_built`]: `None` when `build` aborted, else
+/// the schedule follow-ups the applied event implies.
+async fn emit_built_once<F>(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    build: F,
+) -> Option<Vec<AcpEvent>>
+where
+    F: FnOnce(&mut SessionState) -> Option<AcpEvent>,
+{
+    let (envelope_arc, stream, evicted, turn_file_jobs, followups) = {
         let mut s = state.write().await;
-        let Some(payload) = build(&mut s) else {
-            return false;
-        };
+        let payload = build(&mut s)?;
         // Cowork fork: read before and after under the same lock, so the
         // broadcast below says exactly what this event changed. 已经断开的连接
         // 不再报读数（它的后台活跟着进程没了，「?」在断开那一刻已经留下）。
@@ -1046,6 +1072,9 @@ where
         // 见 [`background_pending_broadcasts`]），智能体刚回第一条时还不算。
         let turn_answered = s.status == ConnectionStatus::Prompting && is_agent_answer(&payload);
         s.apply_event(&payload);
+        // upstream #1176: what a completed schedule call or a resumed session's
+        // durable schedules imply, read from the state this event just made.
+        let followups = crate::acp::session_schedules::followups(&s, &payload);
         if let Some(conversation_id) = s.conversation_id.filter(|_| turn_answered) {
             clear_abandoned_background(emitter, conversation_id);
         }
@@ -1089,7 +1118,13 @@ where
         });
         let evicted = s.push_recent_event(Arc::clone(&envelope));
         let turn_file_jobs = std::mem::take(&mut s.turn_file_jobs);
-        (envelope, s.event_stream(), evicted, turn_file_jobs)
+        (
+            envelope,
+            s.event_stream(),
+            evicted,
+            turn_file_jobs,
+            followups,
+        )
     };
 
     // Office auto-preview: confirm the files this turn's tool calls named.
@@ -1169,7 +1204,7 @@ where
             );
         }
     }
-    true
+    Some(followups)
 }
 
 /// Cowork fork: whether applying `payload` can change what

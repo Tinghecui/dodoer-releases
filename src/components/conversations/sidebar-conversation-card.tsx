@@ -93,6 +93,7 @@ import { useAwaitingUser } from "@/stores/awaiting-user-store"
 import {
   backgroundMarkOf,
   useBackgroundPending,
+  useScheduleWatch,
 } from "@/stores/background-pending-store"
 import { useIsCanceledTaskConversation } from "@/stores/canceled-task-store"
 import { SessionDetailsDialog } from "./session-details-dialog"
@@ -427,6 +428,13 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   const isWaiting = backgroundMark.waiting != null
   const uncertain = backgroundMark.uncertain
   const holdsUnread = isWaiting || uncertain != null
+  // upstream #1176: waiting on nothing but its own timers — "on schedule ·
+  // next HH:MM" instead of the hourglass.
+  const scheduled = useScheduleWatch(
+    conversation.external_id,
+    conversation.id,
+    isRunning
+  )
   // The agent stopped mid-turn to ask the user something (a question, a
   // permission, a plan approval): still `in_progress`, but it is the user's
   // move, so the spinner gives way to a "needs you" mark.
@@ -780,6 +788,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                         uncertain={uncertain}
                         running={isRunning}
                         waiting={backgroundMark.waiting}
+                        scheduled={isWaiting ? scheduled : null}
                         cancelled={isCancelled}
                         interrupted={isInterruptedTurn(conversation)}
                         unread={isUnread}

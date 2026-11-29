@@ -61,6 +61,7 @@ pub mod scratch_dir;
 pub mod service_error;
 pub mod session_info;
 pub mod session_prefs;
+pub(crate) mod session_schedules;
 pub mod session_title;
 pub mod session_state;
 pub mod stderr_tail;

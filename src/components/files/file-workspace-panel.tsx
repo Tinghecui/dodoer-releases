@@ -907,7 +907,10 @@ function FileWorkspacePanelBody() {
   const fileReadonly = isFileTab ? Boolean(activeFileTab.readonly) : true
   const fileSaveState = isFileTab ? (activeFileTab.saveState ?? "idle") : "idle"
   const fileIsDirty = isFileTab ? Boolean(activeFileTab.isDirty) : false
-  const canEdit = isFileTab && !fileReadonly
+  // 读失败的标签里放的是报错文字，不是文件内容：不能编辑，也不能存，
+  // 不然打一个字就会把报错文字存成文件（#1637）
+  const fileLoadFailed = isFileTab ? activeFileTab.loadFailed === true : false
+  const canEdit = isFileTab && !fileReadonly && !fileLoadFailed
   const handleEditorChange: OnChange = useCallback(
     (value) => {
       if (!isFileTab) return

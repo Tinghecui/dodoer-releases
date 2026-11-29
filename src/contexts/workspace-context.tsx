@@ -3236,7 +3236,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     const updateTabs = (tabs: FileWorkspaceTab[]): FileWorkspaceTab[] =>
       tabs.map((tab) => {
         if (tab.id !== tabId || tab.kind !== "file") return tab
-        if (tab.loading || tab.readonly) return tab
+        // 读失败的标签里是报错文字，不收编辑（#1637）
+        if (tab.loading || tab.readonly || tab.loadFailed) return tab
         if (tab.content === content) return tab
 
         const savedContent = tab.savedContent ?? ""
@@ -3280,6 +3281,9 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       )
       if (!tab || tab.kind !== "file") return false
       if (tab.loading || tab.readonly) return false
+      // 读失败的标签：内容是报错文字，存下去会盖掉磁盘上的原文件。
+      // 首次就读失败时 etag 是 null，服务器不做冲突检查，只能在这里挡（#1637）
+      if (tab.loadFailed) return false
       if (!tab.path) return false
       if (!tab.isDirty) return true
 

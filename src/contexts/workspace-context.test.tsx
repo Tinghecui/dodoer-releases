@@ -448,6 +448,9 @@ describe("file panel toggle", () => {
   }
 
   beforeEach(() => {
+    // 不 mock 的话读 git 基线会抛错，标签读失败、内容是报错文字，
+    // 读失败的标签不收编辑（#1637）
+    mockedApi.gitIsTracked.mockResolvedValue(false)
     mockedApi.readFileForEdit.mockResolvedValue({
       path: "a.ts",
       content: "original",
@@ -7253,3 +7256,88 @@ function ReloadActiveButton() {
   const { reloadActiveFile } = useWorkspaceContext()
   return <button onClick={() => void reloadActiveFile()}>reload-active</button>
 }
+
+// #1637：首次打开就读失败时，标签里放的是报错文字。不能编辑、不能保存，
+// 否则自动保存或 Ctrl+S 会把报错文字写进磁盘（etag 为 null，服务器不拦）。
+function LoadFailedSaveProbe({
+  onCapture,
+}: {
+  onCapture: (tab: { content: string; isDirty: boolean } | null) => void
+}) {
+  const {
+    openFilePreview,
+    activeFileTab,
+    updateActiveFileContent,
+    saveActiveFile,
+  } = useWorkspaceContext()
+  onCapture(
+    activeFileTab
+      ? {
+          content: activeFileTab.content,
+          isDirty: Boolean(activeFileTab.isDirty),
+        }
+      : null
+  )
+  return (
+    <div>
+      <button onClick={() => void openFilePreview("a.ts")}>open-a</button>
+      <button
+        onClick={() =>
+          updateActiveFileContent(`${activeFileTab?.content ?? ""}Q`)
+        }
+      >
+        type-q
+      </button>
+      <button onClick={() => void saveActiveFile()}>autosave</button>
+      <button onClick={() => void saveActiveFile({ explicit: true })}>
+        ctrl-s
+      </button>
+    </div>
+  )
+}
+
+describe("load-failed file tab is not editable or saveable (#1637)", () => {
+  beforeEach(() => {
+    mockedApi.readFileForEdit.mockReset()
+    mockedApi.saveFileContent.mockReset()
+    mockedApi.gitIsTracked.mockReset()
+    mockedApi.gitShowFile.mockReset()
+    mockedApi.gitIsTracked.mockResolvedValue(false)
+    mockedApi.saveFileContent.mockResolvedValue({
+      path: "a.ts",
+      etag: "saved",
+      mtime_ms: 2,
+      readonly: false,
+      line_ending: "lf",
+    })
+  })
+
+  it("ignores typing and refuses autosave and explicit save after a first-open read failure", async () => {
+    mockedApi.readFileForEdit.mockRejectedValue(new Error("fault injected 500"))
+    let snap: { content: string; isDirty: boolean } | null = null
+    render(
+      <WorkspaceProvider>
+        <LoadFailedSaveProbe onCapture={(s) => (snap = s)} />
+      </WorkspaceProvider>
+    )
+    await act(async () => {
+      screen.getByText("open-a").click()
+    })
+    const errorText = snap!.content
+    expect(errorText.length).toBeGreaterThan(0)
+
+    await act(async () => {
+      screen.getByText("type-q").click()
+    })
+    expect(snap!.content).toBe(errorText)
+    expect(snap!.isDirty).toBe(false)
+
+    await act(async () => {
+      screen.getByText("autosave").click()
+    })
+    await act(async () => {
+      screen.getByText("ctrl-s").click()
+    })
+    expect(mockedApi.saveFileContent).not.toHaveBeenCalled()
+  })
+})

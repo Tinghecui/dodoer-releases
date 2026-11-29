@@ -4780,7 +4780,10 @@
     },
     "errors": {
       "directoryExists": "O diretório de destino já existe",
-      "commandFailed": "O comando de criação do projeto falhou."
+      "commandFailed": "O comando de criação do projeto falhou.",
+      "saveDirectoryMissing": "O diretório de salvamento não existe. Escolha uma pasta existente.",
+      "saveDirectoryNoPermission": "Sem permissão para acessar o diretório de salvamento. Verifique as permissões ou escolha outra pasta.",
+      "toolMissing": "A ferramenta de linha de comando necessária para criar o projeto não foi encontrada. Instale primeiro o Node.js ou o gerenciador de pacotes selecionado."
     }
   },
   "WebServiceSettings": {

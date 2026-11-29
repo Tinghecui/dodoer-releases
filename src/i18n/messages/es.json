@@ -4780,7 +4780,10 @@
     },
     "errors": {
       "directoryExists": "El directorio de destino ya existe",
-      "commandFailed": "El comando de creación del proyecto falló."
+      "commandFailed": "El comando de creación del proyecto falló.",
+      "saveDirectoryMissing": "El directorio de guardado no existe. Elige una carpeta existente.",
+      "saveDirectoryNoPermission": "No tienes permiso para acceder al directorio de guardado. Revisa sus permisos o elige otra carpeta.",
+      "toolMissing": "No se encontró la herramienta de línea de comandos necesaria para crear el proyecto. Instala primero Node.js o el gestor de paquetes seleccionado."
     }
   },
   "WebServiceSettings": {

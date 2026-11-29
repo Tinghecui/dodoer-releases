@@ -4780,7 +4780,10 @@
     },
     "errors": {
       "directoryExists": "Le répertoire cible existe déjà",
-      "commandFailed": "La commande de création du projet a échoué."
+      "commandFailed": "La commande de création du projet a échoué.",
+      "saveDirectoryMissing": "Le répertoire d'enregistrement n'existe pas. Choisissez un dossier existant.",
+      "saveDirectoryNoPermission": "Aucune autorisation d'accès au répertoire d'enregistrement. Vérifiez ses autorisations ou choisissez un autre dossier.",
+      "toolMissing": "L'outil en ligne de commande nécessaire à la création du projet est introuvable. Installez d'abord Node.js ou le gestionnaire de paquets choisi."
     }
   },
   "WebServiceSettings": {

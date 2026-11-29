@@ -4780,7 +4780,10 @@
     },
     "errors": {
       "directoryExists": "対象ディレクトリは既に存在します",
-      "commandFailed": "プロジェクト作成コマンドが失敗しました。"
+      "commandFailed": "プロジェクト作成コマンドが失敗しました。",
+      "saveDirectoryMissing": "保存先ディレクトリが存在しません。既存のフォルダを選択してください",
+      "saveDirectoryNoPermission": "保存先ディレクトリにアクセスする権限がありません。権限を確認するか、別のフォルダを選択してください",
+      "toolMissing": "プロジェクト作成に必要なコマンドラインツールが見つかりません。先に Node.js または選択したパッケージマネージャーをインストールしてください"
     }
   },
   "WebServiceSettings": {

@@ -34,7 +34,7 @@ import {
   openFolderInWorkspace,
   detectPackageManager,
 } from "@/lib/api"
-import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
+import { projectCreateErrorMessage } from "../create-error-message"
 import { joinFsPath } from "@/lib/path-utils"
 import { DirectoryPathInput } from "@/components/shared/directory-path-input"
 import {
@@ -126,13 +126,7 @@ export function CreateProjectDialog({
         })
       }
     } catch (err) {
-      const appErr = extractAppCommandError(err)
-      const message =
-        appErr?.code === "already_exists"
-          ? t("errors.directoryExists")
-          : appErr?.code === "external_command_failed"
-            ? t("errors.commandFailed")
-            : toErrorMessage(err)
+      const message = projectCreateErrorMessage(err, t)
       setError(message)
       toast.error(t("toasts.createFailed"), { description: message })
     } finally {

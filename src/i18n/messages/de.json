@@ -4780,7 +4780,10 @@
     },
     "errors": {
       "directoryExists": "Zielverzeichnis existiert bereits",
-      "commandFailed": "Projekterstellungsbefehl fehlgeschlagen."
+      "commandFailed": "Projekterstellungsbefehl fehlgeschlagen.",
+      "saveDirectoryMissing": "Das Speicherverzeichnis existiert nicht. Wähle einen vorhandenen Ordner.",
+      "saveDirectoryNoPermission": "Keine Berechtigung für das Speicherverzeichnis. Prüfe die Berechtigungen oder wähle einen anderen Ordner.",
+      "toolMissing": "Das zum Erstellen des Projekts benötigte Kommandozeilenwerkzeug wurde nicht gefunden. Installiere zuerst Node.js oder den gewählten Paketmanager."
     }
   },
   "WebServiceSettings": {

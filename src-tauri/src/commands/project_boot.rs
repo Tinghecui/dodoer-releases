@@ -94,6 +94,43 @@ fn validate_project_name(name: &str) -> Result<(), AppCommandError> {
     Ok(())
 }
 
+/// 保存目录必须是已经存在的目录。不存在时直接报 not_found，不替用户建目录
+/// （手误打错的路径不该在服务器上留下一串空目录）；也不能放到 spawn 时再失败：
+/// 切不进工作目录同样是 io NotFound，会被误报成「没装 npx」。
+fn ensure_save_dir_exists(target_dir: &str) -> Result<(), AppCommandError> {
+    // 不用 is_dir()：它把「读不了目录信息」（比如上级目录没有权限）也当成 false，
+    // 会把权限问题误报成「保存目录不存在」。
+    match std::fs::metadata(target_dir) {
+        // 目录信息读得到不代表进得去：目录本身权限是 000 时 metadata 照样成功，
+        // 要等 spawn 切工作目录才失败，被报成普通的命令失败。启动命令只要能进目录
+        // （搜索权限），不要求能列内容，所以不用 read_dir（0300 这种能进能写、
+        // 不能列的目录会被误拦），改成读一次「目录/.」：解析它要进得去这个目录。
+        Ok(meta) if meta.is_dir() => match std::fs::metadata(Path::new(target_dir).join(".")) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(
+                AppCommandError::permission_denied("No permission to access the save directory")
+                    .with_detail(e.to_string()),
+            ),
+            Err(e) => Err(AppCommandError::io(e)),
+        },
+        // 存在但是个文件，对用户来说就是没有这个目录。
+        Ok(_) => Err(AppCommandError::not_found("Save directory does not exist")),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Err(AppCommandError::not_found("Save directory does not exist"))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(
+            AppCommandError::permission_denied("No permission to access the save directory")
+                .with_detail(e.to_string()),
+        ),
+        Err(e) => Err(AppCommandError::io(e)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::validate_project_name;
@@ -129,6 +166,160 @@ mod tests {
             assert!(validate_project_name(bad).is_err(), "should reject {bad:?}");
         }
     }
+
+    // 保存目录不存在时要报 not_found，不能被当成「没装 npx」，也不能替用户建目录。
+    #[tokio::test]
+    async fn shadcn_missing_save_dir_reports_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("nope").join("deeper");
+        let err = super::create_shadcn_project(
+            "demo-app".into(),
+            "next".into(),
+            "".into(),
+            "npm".into(),
+            missing.to_string_lossy().to_string(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.code,
+            crate::app_error::AppErrorCode::NotFound,
+            "{err:?}"
+        );
+        assert!(!missing.exists(), "不应自动创建保存目录");
+    }
+
+    #[tokio::test]
+    async fn hyperframes_missing_save_dir_reports_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("nope").join("deeper");
+        let err = super::create_hyperframes_project(
+            "demo-video".into(),
+            "".into(),
+            "".into(),
+            "npm".into(),
+            missing.to_string_lossy().to_string(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.code,
+            crate::app_error::AppErrorCode::NotFound,
+            "{err:?}"
+        );
+        assert!(!missing.exists(), "不应自动创建保存目录");
+    }
+
+    // 保存目录是个文件（不是目录）时同样报 not_found。
+    #[tokio::test]
+    async fn shadcn_save_dir_is_file_reports_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("plain.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let err = super::create_shadcn_project(
+            "demo-app".into(),
+            "next".into(),
+            "".into(),
+            "npm".into(),
+            file.to_string_lossy().to_string(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.code,
+            crate::app_error::AppErrorCode::NotFound,
+            "{err:?}"
+        );
+    }
+
+    // 保存目录存在、但读不了它的信息（上级目录没有权限）时，要报没有权限，
+    // 不能说成「保存目录不存在」。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shadcn_save_dir_unreadable_reports_permission_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked");
+        let target = locked.join("projects");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // root 不受权限限制，这种环境下测不了，直接跳过。
+        if std::fs::metadata(&target).is_ok() {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let result = super::create_shadcn_project(
+            "demo-app".into(),
+            "next".into(),
+            "".into(),
+            "npm".into(),
+            target.to_string_lossy().to_string(),
+        )
+        .await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = result.unwrap_err();
+        assert_eq!(
+            err.code,
+            crate::app_error::AppErrorCode::PermissionDenied,
+            "{err:?}"
+        );
+    }
+
+    // 保存目录本身没有权限（上级目录能进，目录信息读得到）时，同样要报没有权限，
+    // 不能等到启动命令切不进工作目录再报成普通的命令失败。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn save_dir_itself_locked_reports_permission_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("projects");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // root 不受权限限制，这种环境下测不了，直接跳过。
+        if std::fs::read_dir(&target).is_ok() {
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let dir = target.to_string_lossy().to_string();
+        let shadcn = super::create_shadcn_project(
+            "demo-app".into(),
+            "next".into(),
+            "".into(),
+            "npm".into(),
+            dir.clone(),
+        )
+        .await;
+        let hyperframes = super::create_hyperframes_project(
+            "demo-video".into(),
+            "".into(),
+            "".into(),
+            "npm".into(),
+            dir,
+        )
+        .await;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for err in [shadcn.unwrap_err(), hyperframes.unwrap_err()] {
+            assert_eq!(
+                err.code,
+                crate::app_error::AppErrorCode::PermissionDenied,
+                "{err:?}"
+            );
+        }
+    }
+
+    // 保存目录能进、能写、但不能列内容（0300）时，创建项目是可以的，预检不能挡住它。
+    #[cfg(unix)]
+    #[test]
+    fn save_dir_without_list_permission_passes_check() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("projects");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let result = super::ensure_save_dir_exists(&target.to_string_lossy());
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_ok(), "{result:?}");
+    }
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -154,6 +345,7 @@ pub async fn create_shadcn_project(
             "Target directory is required",
         ));
     }
+    ensure_save_dir_exists(&target_dir)?;
 
     let full_path = PathBuf::from(&target_dir).join(&project_name);
     let full_path_str = full_path.to_string_lossy().to_string();
@@ -505,6 +697,7 @@ pub async fn create_hyperframes_project(
             "Target directory is required",
         ));
     }
+    ensure_save_dir_exists(&target_dir)?;
 
     let full_path = PathBuf::from(&target_dir).join(&project_name);
     let full_path_str = full_path.to_string_lossy().to_string();

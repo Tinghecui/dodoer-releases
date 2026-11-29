@@ -4780,7 +4780,10 @@
     },
     "errors": {
       "directoryExists": "目標目錄已存在",
-      "commandFailed": "專案建立命令執行失敗。"
+      "commandFailed": "專案建立命令執行失敗。",
+      "saveDirectoryMissing": "儲存目錄不存在，請換一個已有的目錄",
+      "saveDirectoryNoPermission": "沒有權限存取儲存目錄，請檢查目錄權限或換一個目錄",
+      "toolMissing": "找不到建立專案所需的命令列工具，請先安裝 Node.js 或所選的套件管理器"
     }
   },
   "WebServiceSettings": {

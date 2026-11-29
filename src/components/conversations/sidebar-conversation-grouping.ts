@@ -361,16 +361,43 @@ export function selectPinnedWithReuse(
  * Whether "Show completed" being off hides `conv` from the sidebar. A
  * conversation waiting on the user (`isAwaiting`: a question, a permission, a
  * plan approval) never hides, even when marked completed: the bell's yellow
- * count must always lead to a row to answer from. Once the wait ends, the
+ * count must always lead to a row to answer from. An unread one (`isUnread`)
+ * never hides either (upstream #1172): the bell's blue count must lead to a
+ * row the user can accept. Once the wait ends or the row is read, the
  * completed row hides again as before. Every section that honours
  * `showCompleted` goes through this, so they all agree.
  */
 export function hiddenAsCompleted(
   conv: DbConversationSummary,
   showCompleted: boolean,
-  isAwaiting: (conv: DbConversationSummary) => boolean
+  isAwaiting: (conv: DbConversationSummary) => boolean,
+  isUnread: (conv: DbConversationSummary) => boolean = () => false
 ): boolean {
-  return !showCompleted && conv.status === "completed" && !isAwaiting(conv)
+  return (
+    !showCompleted &&
+    conv.status === "completed" &&
+    !isAwaiting(conv) &&
+    !isUnread(conv)
+  )
+}
+
+/**
+ * Select the conversations the Folders section groups: pinned ones live in the
+ * Pinned section and folderless chats in the Chat section, so both are left
+ * out; completed ones follow `showCompleted` ({@link hiddenAsCompleted}).
+ */
+export function selectFolderConversations(
+  conversations: readonly DbConversationSummary[],
+  showCompleted: boolean,
+  isAwaiting: (conv: DbConversationSummary) => boolean = () => false,
+  isUnread: (conv: DbConversationSummary) => boolean = () => false
+): DbConversationSummary[] {
+  return conversations.filter(
+    (c) =>
+      c.pinned_at == null &&
+      c.kind !== "chat" &&
+      !hiddenAsCompleted(c, showCompleted, isAwaiting, isUnread)
+  )
 }
 
 /**
@@ -381,9 +408,9 @@ export function hiddenAsCompleted(
  * {@link selectPinnedWithReuse}).
  *
  * Excludes pinned conversations (they surface in the Pinned section, an explicit
- * override) and — unless `showCompleted` — completed ones not waiting on the
- * user ({@link hiddenAsCompleted}), matching how `folderConversations` is
- * filtered for the folders section.
+ * override) and — unless `showCompleted` — completed ones neither waiting on
+ * the user nor unread ({@link hiddenAsCompleted}), matching how
+ * `folderConversations` is filtered for the folders section.
  *
  * `prev` is the array returned last call (threaded via a ref by the caller).
  */
@@ -392,13 +419,14 @@ export function selectChatConversationsWithReuse(
   showCompleted: boolean,
   prev: DbConversationSummary[],
   isAwaiting: (conv: DbConversationSummary) => boolean = () => false,
-  sortsFirst: (conv: DbConversationSummary) => boolean = () => false
+  sortsFirst: (conv: DbConversationSummary) => boolean = () => false,
+  isUnread: (conv: DbConversationSummary) => boolean = () => false
 ): DbConversationSummary[] {
   const next: DbConversationSummary[] = []
   for (const conv of conversations) {
     if (conv.pinned_at != null) continue
     if (conv.kind !== "chat") continue
-    if (hiddenAsCompleted(conv, showCompleted, isAwaiting)) continue
+    if (hiddenAsCompleted(conv, showCompleted, isAwaiting, isUnread)) continue
     next.push(conv)
   }
   // #768：和「最近」、文件夹一样，`sortsFirst`（在跑的、存着发送失败排队
@@ -422,7 +450,7 @@ export function selectChatConversationsWithReuse(
  *   section, and a Recent copy would be a second row for the same conversation
  *   two sections apart.
  * - Completed ones follow `showCompleted`, like every other section — unless
- *   they wait on the user ({@link hiddenAsCompleted}).
+ *   they wait on the user or are unread ({@link hiddenAsCompleted}).
  * - A folder conversation is included only when its folder is OPEN
  *   (`openFolderIds`). `list_all_conversations` returns rows for every
  *   non-deleted folder — open or not — and the Folders section silently drops
@@ -460,7 +488,7 @@ export function selectRecentConversationsWithReuse(
   const next: DbConversationSummary[] = []
   for (const conv of conversations) {
     if (conv.pinned_at != null) continue
-    if (hiddenAsCompleted(conv, showCompleted, isAwaiting)) continue
+    if (hiddenAsCompleted(conv, showCompleted, isAwaiting, isUnread)) continue
     const isChat = conv.kind === "chat"
     if (!isChat && !openFolderIds.has(conv.folder_id)) continue
     // The user's "just chats" / "just folder sessions" narrowing. Same split

@@ -21,6 +21,7 @@ import {
   reuseSelected,
   reuseSet,
   selectChatConversationsWithReuse,
+  selectFolderConversations,
   selectPinnedWithReuse,
   selectRecentConversationsWithReuse,
   worktreeChildrenByParent,
@@ -1625,6 +1626,23 @@ describe("mergeChildrenById", () => {
 })
 
 describe("selectChatConversationsWithReuse", () => {
+  it("keeps a completed chat that is unread, until it is read (#1172)", () => {
+    const done = conv(1, 99, { kind: "chat", status: "completed" })
+    const unread = new Set([1])
+    const pick = () =>
+      selectChatConversationsWithReuse(
+        [done],
+        false,
+        [],
+        undefined,
+        undefined,
+        (c) => unread.has(c.id)
+      ).map((c) => c.id)
+    expect(pick()).toEqual([1])
+    unread.clear()
+    expect(pick()).toEqual([])
+  })
+
   it("selects only chat-kind conversations, newest-updated first, excluding pinned", () => {
     const a = conv(1, 99, { kind: "chat" })
     const b = conv(2, 99, { kind: "chat" }) // higher id → later updated_at
@@ -1683,6 +1701,25 @@ describe("selectChatConversationsWithReuse", () => {
 
 describe("selectRecentConversationsWithReuse", () => {
   const open = new Set([10])
+
+  it("keeps a completed conversation that is unread, until it is read (#1172)", () => {
+    const doneUnread = conv(1, 10, { status: "completed" })
+    const doneRead = conv(2, 10, { status: "completed" })
+    const doneChat = conv(3, 99, { kind: "chat", status: "completed" })
+    const unread = new Set([1, 3])
+    const pick = () =>
+      selectRecentConversationsWithReuse(
+        [doneUnread, doneRead, doneChat],
+        false,
+        open,
+        [],
+        "all",
+        (c) => unread.has(c.id)
+      ).map((c) => c.id)
+    expect(pick()).toEqual([3, 1])
+    unread.clear()
+    expect(pick()).toEqual([])
+  })
 
   it("narrows to chats or to folder sessions when a filter is set", () => {
     const folderConv = conv(1, 10)
@@ -1864,6 +1901,53 @@ describe("hiddenAsCompleted", () => {
     expect(
       hiddenAsCompleted(conv(1, 10, { status: "completed" }), false, yes)
     ).toBe(false)
+  })
+
+  it("never hides an unread conversation (#1172)", () => {
+    const done = conv(1, 10, { status: "completed" })
+    expect(hiddenAsCompleted(done, false, no, yes)).toBe(false)
+    expect(hiddenAsCompleted(done, false, no, no)).toBe(true)
+  })
+})
+
+describe("selectFolderConversations", () => {
+  it("leaves out pinned and chat conversations", () => {
+    const pinned = conv(1, 10, { pinned_at: new Date(5000).toISOString() })
+    const chat = conv(2, 99, { kind: "chat" })
+    const plain = conv(3, 10)
+    expect(
+      selectFolderConversations([pinned, chat, plain], true).map((c) => c.id)
+    ).toEqual([3])
+  })
+
+  it("keeps a completed conversation in its folder while unread (#1172)", () => {
+    const doneUnread = conv(1, 10, { status: "completed" })
+    const doneRead = conv(2, 10, { status: "completed" })
+    const waiting = conv(3, 20, { status: "completed" })
+    const unread = new Set([1])
+    const group = () =>
+      groupByFolderWithReuse(
+        selectFolderConversations(
+          [doneUnread, doneRead, waiting],
+          false,
+          (c) => c.id === 3,
+          (c) => unread.has(c.id)
+        ),
+        "created",
+        new Map()
+      )
+    expect(
+      group()
+        .get(10)
+        ?.map((c) => c.id)
+    ).toEqual([1])
+    expect(
+      group()
+        .get(20)
+        ?.map((c) => c.id)
+    ).toEqual([3])
+    unread.clear()
+    expect(group().get(10)).toBeUndefined()
   })
 })
 

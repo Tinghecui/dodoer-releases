@@ -214,6 +214,20 @@ export function markAllConversationsAccepted(): void {
   persist()
 }
 
+/** A status set by hand went through. Marking a conversation completed
+ *  counts as accepting it (upstream #1172): its hand-set unread mark goes and
+ *  it is stamped seen, so the completed row is not left unread (and, with
+ *  "Show completed" off, not left in the sidebar just for that). Any other
+ *  status leaves unread as it was. Call it only once the backend took the
+ *  status: a refused change keeps the mark. Local to this window's store, like
+ *  every other unread mark here. */
+export function acceptIfMarkedCompleted(
+  conversationId: number,
+  status: string
+): void {
+  if (status === "completed") markConversationAccepted(conversationId)
+}
+
 /** Whether a conversation is unread right now (reads the live store). */
 export function isConversationUnreadNow(conv: UnreadInput): boolean {
   ensureSeenHydrated()

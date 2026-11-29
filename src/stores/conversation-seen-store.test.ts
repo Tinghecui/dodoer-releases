@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
+  acceptIfMarkedCompleted,
   countUnreadByGroup,
   ensureSeenHydrated,
   isConversationUnread,
@@ -246,6 +247,41 @@ describe("withoutUnreadChange", () => {
     await withoutUnreadChange(before, async () => {})
     const after = conv(21, "pending_review", Date.now())
     expect(isConversationUnread(after, state())).toBe(false)
+  })
+})
+
+describe("acceptIfMarkedCompleted (upstream #1172)", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    useConversationSeenStore.setState({
+      scope: null,
+      baselineAt: 0,
+      seen: {},
+      markedUnread: {},
+    })
+  })
+
+  const state = () => useConversationSeenStore.getState()
+
+  it("marking completed clears a hand-set unread mark", () => {
+    ensureSeenHydrated()
+    markConversationUnread(30)
+    const done = conv(30, "completed", Date.now())
+    expect(isConversationUnread(done, state())).toBe(true)
+    acceptIfMarkedCompleted(30, "completed")
+    expect(isConversationUnread(done, state())).toBe(false)
+    // A later turn turns it unread again as before.
+    const next = conv(30, "pending_review", Date.now() + 120_000)
+    expect(isConversationUnread(next, state())).toBe(true)
+  })
+
+  it("any other status leaves unread alone", () => {
+    ensureSeenHydrated()
+    for (const status of ["pending_review", "in_progress", "cancelled"]) {
+      markConversationUnread(31)
+      acceptIfMarkedCompleted(31, status)
+      expect(state().markedUnread["31"]).toBeGreaterThan(0)
+    }
   })
 })
 

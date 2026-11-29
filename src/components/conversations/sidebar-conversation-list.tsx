@@ -140,7 +140,7 @@ import {
   formatRelative,
   groupByFolderWithReuse,
   headerIndexForFolder,
-  hiddenAsCompleted,
+  selectFolderConversations,
   mergeChildrenById,
   nextHeaderAfter,
   pointerYToTargetIndex,
@@ -166,6 +166,7 @@ import { SidebarFolderGroupHeader } from "./sidebar-folder-group-header"
 import { RunningCountBadge, UnreadCountBadge } from "./sidebar-unread-badge"
 import { useShallow } from "zustand/react/shallow"
 import {
+  acceptIfMarkedCompleted,
   countUnreadByGroup,
   isConversationUnread,
   useConversationSeenStore,
@@ -1590,16 +1591,35 @@ export function SidebarConversationList({
     [awaitingState]
   )
 
+  // Read/unread marks (jenny fork): the Recent bands, the unread badges, and
+  // keeping unread completed rows in sight while "Show completed" is off
+  // (upstream #1172).
+  const seenState = useConversationSeenStore(
+    useShallow((s) => ({
+      baselineAt: s.baselineAt,
+      seen: s.seen,
+      markedUnread: s.markedUnread,
+    }))
+  )
+
+  const isUnread = useCallback(
+    (conv: DbConversationSummary) => isConversationUnread(conv, seenState),
+    [seenState]
+  )
+
   // Folder grouping source: pinned conversations are surfaced in the dedicated
   // Pinned section, and folderless chat conversations in the dedicated Chat
   // section, so exclude both here; then apply the completed filter as before.
-  const folderConversations = useMemo(() => {
-    const base = shownConversations.filter(
-      (c) => c.pinned_at == null && c.kind !== "chat"
-    )
-    if (showCompleted) return base
-    return base.filter((c) => !hiddenAsCompleted(c, showCompleted, isAwaiting))
-  }, [shownConversations, showCompleted, isAwaiting])
+  const folderConversations = useMemo(
+    () =>
+      selectFolderConversations(
+        shownConversations,
+        showCompleted,
+        isAwaiting,
+        isUnread
+      ),
+    [shownConversations, showCompleted, isAwaiting, isUnread]
+  )
 
   // Pinned bucket: the FULL conversation list (ignores "Show completed" — a
   // pinned conversation stays visible regardless), sorted most-recently-pinned
@@ -1617,20 +1637,6 @@ export function SidebarConversationList({
   const openFolderIds = useMemo(
     () => new Set(folders.map((f) => f.id)),
     [folders]
-  )
-
-  // Read/unread marks (jenny fork): the Recent bands and the unread badges.
-  const seenState = useConversationSeenStore(
-    useShallow((s) => ({
-      baselineAt: s.baselineAt,
-      seen: s.seen,
-      markedUnread: s.markedUnread,
-    }))
-  )
-
-  const isUnread = useCallback(
-    (conv: DbConversationSummary) => isConversationUnread(conv, seenState),
-    [seenState]
   )
 
   // Cowork fork (#386): a conversation waiting on background work, or marked
@@ -1673,11 +1679,12 @@ export function SidebarConversationList({
       showCompleted,
       chatConvsRef.current,
       isAwaiting,
-      sortsFirst
+      sortsFirst,
+      isUnread
     )
     chatConvsRef.current = next
     return next
-  }, [shownConversations, showCompleted, isAwaiting, sortsFirst])
+  }, [shownConversations, showCompleted, isAwaiting, sortsFirst, isUnread])
 
   // Flat "Recent" bucket: every reachable conversation — folder-bound and chat
   // alike — most recently active first, gated on the folder still being open so
@@ -2659,6 +2666,7 @@ export function SidebarConversationList({
       updateConversationLocal(id, { status })
       try {
         await updateConversationStatus(id, status)
+        acceptIfMarkedCompleted(id, status)
       } catch (err) {
         reportRowActionFailure(err)
       }

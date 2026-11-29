@@ -83,7 +83,10 @@ import {
 } from "@/components/shared/folder-select"
 import { FolderAliasLabel } from "@/components/conversations/folder-alias-label"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { withoutUnreadChange } from "@/stores/conversation-seen-store"
+import {
+  acceptIfMarkedCompleted,
+  withoutUnreadChange,
+} from "@/stores/conversation-seen-store"
 import { useTabActions } from "@/contexts/tab-context"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
@@ -797,11 +800,12 @@ export function ConversationManageDialog({
       setPending(true)
       try {
         await Promise.all(
-          // jenny fork: a status set by hand leaves unread as it was.
+          // jenny fork: a status set by hand leaves unread as it was —
+          // except that marking it completed counts as accepted (#1172).
           selectedConversations.map((conv) =>
             withoutUnreadChange(conv, () =>
               updateConversationStatus(conv.id, status)
-            )
+            ).then(() => acceptIfMarkedCompleted(conv.id, status))
           )
         )
         toast.success(

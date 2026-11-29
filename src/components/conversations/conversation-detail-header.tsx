@@ -28,7 +28,10 @@ import { ConversationHeaderFolderPicker } from "@/components/chat/conversation-c
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions } from "@/contexts/tab-context"
 import { getRuntimeSession } from "@/stores/conversation-runtime-store"
-import { withoutUnreadChange } from "@/stores/conversation-seen-store"
+import {
+  acceptIfMarkedCompleted,
+  withoutUnreadChange,
+} from "@/stores/conversation-seen-store"
 import type { ConversationStatus } from "@/lib/types"
 import { MANUAL_STATUS_ORDER } from "@/lib/types"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
@@ -256,9 +259,10 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
       // Optimistic local patch, then persist (mirrors sidebar handleStatusChange).
       // jenny fork: a status set by hand leaves unread as it was. Read the
       // summary before the optimistic patch changes its status.
+      // Marking it completed counts as accepted (upstream #1172).
       const persist = keepingUnread(conversationId, () =>
         updateConversationStatus(conversationId, next)
-      )
+      ).then(() => acceptIfMarkedCompleted(conversationId, next))
       updateConversationLocal(conversationId, { status: next })
       persist.catch((err) => {
         console.error("[ConversationDetailHeader] status change:", err)

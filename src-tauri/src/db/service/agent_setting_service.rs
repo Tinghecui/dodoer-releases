@@ -240,6 +240,41 @@ pub async fn update(
     Ok(())
 }
 
+/// Write `patch` only while the row is still `expected`, in one statement: a
+/// save made meanwhile is never undone. Returns whether it was written.
+pub async fn update_if_unchanged(
+    conn: &DatabaseConnection,
+    _agent_type: AgentType,
+    expected: &agent_setting::Model,
+    patch: AgentSettingsUpdate,
+) -> Result<bool, DbError> {
+    use agent_setting::Column;
+    let env_matches = match &expected.env_json {
+        Some(env) => Column::EnvJson.eq(env.clone()),
+        None => Column::EnvJson.is_null(),
+    };
+    let provider_matches = match expected.model_provider_id {
+        Some(id) => Column::ModelProviderId.eq(id),
+        None => Column::ModelProviderId.is_null(),
+    };
+    let rows = agent_setting::Entity::update_many()
+        .col_expr(Column::Enabled, Expr::value(patch.enabled))
+        .col_expr(Column::EnvJson, Expr::value(patch.env_json))
+        .col_expr(
+            Column::ModelProviderId,
+            Expr::value(patch.model_provider_id),
+        )
+        .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(Column::Id.eq(expected.id))
+        .filter(Column::Enabled.eq(expected.enabled))
+        .filter(env_matches)
+        .filter(provider_matches)
+        .exec(conn)
+        .await?
+        .rows_affected;
+    Ok(rows > 0)
+}
+
 /// Update the enabled flag and env alone, in one statement that leaves the
 /// model provider column out — a binding made meanwhile is never undone.
 pub async fn update_preferences(

@@ -6600,6 +6600,9 @@ export interface CodexCatalogRequest {
   keySource: CodexKeySource
   /** The draft config.toml (its provider `query_params` / `http_headers`). */
   configToml?: string | null
+  /** The config.toml the draft was loaded from: a draft key it also has was
+   *  carried over, not typed, and is not sent. */
+  configTomlBaseline?: string | null
   /** Only a list in this shape counts. */
   format?: CodexCatalogFormat | null
 }

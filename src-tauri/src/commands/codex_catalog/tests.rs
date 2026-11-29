@@ -4,7 +4,471 @@ use crate::acp::codex_catalog_commit::{AUTH_REL, CONFIG_REL};
 use crate::db::test_helpers::fresh_in_memory_db;
 use serde_json::json;
 
+#[tokio::test]
+async fn broken_auth_refuses_a_binding_without_replacing_any_file() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-third", None).await;
+    bind(&db, Some(id)).await;
+    for broken in ["{\"tokens\": {", "[1,2]", "not json", "  ", ""] {
+        env.write(AUTH_REL, broken);
+        env.write(CONFIG_REL, "# keep original\n");
+        let error = commit_user_change_at(
+            &db,
+            &env.home(),
+            &env.cache,
+            &CodexUserChange::reapply(FetchPolicy::IfNeeded),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_config");
+        assert!(error.message.contains("invalid codex auth.json"));
+        assert_eq!(env.read(AUTH_REL).as_deref(), Some(broken));
+        assert_eq!(env.read(CONFIG_REL).as_deref(), Some("# keep original\n"));
+    }
+}
+
+/// An unbind publishes the official login while the binding is still
+/// recorded. The provider's key goes from the table the binding record names
+/// and from auth.json's `OPENAI_API_KEY` (an earlier build's copy); a table
+/// the user switched to keeps its key, even one with the same value.
+#[tokio::test]
+async fn unbinding_commits_the_official_provider_without_a_panel_save() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let login = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fake-login"}}"#;
+    env.write(AUTH_REL, login);
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-third", None).await;
+    bind(&db, Some(id)).await;
+    commit_user_change_at(
+        &db,
+        &env.home(),
+        &env.cache,
+        &CodexUserChange::reapply(FetchPolicy::IfNeeded),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        commit::bearer_token(&env.read(CONFIG_REL).unwrap()).as_deref(),
+        Some("sk-third")
+    );
+    env.write(
+        AUTH_REL,
+        r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-third","tokens":{"access_token":"fake-login"}}"#,
+    );
+    env.write(
+        CONFIG_REL,
+        "model_provider = \"mine\"\n\n[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://example.invalid/v1\"\nexperimental_bearer_token = \"sk-third\"\n\n[model_providers.mine]\nname = \"mine\"\nbase_url = \"https://mine.example/v1\"\nexperimental_bearer_token = \"sk-mine\"\n\n[model_providers.same]\nname = \"same\"\nbase_url = \"https://same.example/v1\"\nexperimental_bearer_token = \"sk-third\"\n",
+    );
+    let mut change = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    change.return_to_official = true;
+    commit_user_change_at(&db, &env.home(), &env.cache, &change)
+        .await
+        .unwrap();
+    let config = env.read(CONFIG_REL).unwrap();
+    assert!(!config.contains("model_provider ="), "{config}");
+    assert!(!config.contains("[model_providers.codeg]"), "{config}");
+    assert!(config.contains("sk-mine"), "{config}");
+    // The user's own table with the same key is not the one dodoer wrote.
+    assert!(
+        config.contains("[model_providers.same]") && config.contains("sk-third"),
+        "{config}"
+    );
+    let auth: Value = serde_json::from_str(&env.read(AUTH_REL).unwrap()).unwrap();
+    assert_eq!(auth["OPENAI_API_KEY"], Value::Null);
+    assert_eq!(auth["tokens"]["access_token"], "fake-login");
+}
+
+/// An earlier build's binding left its key in auth.json; the provider's key
+/// was then replaced in the database before the files were rewritten. The
+/// old key the edit passes on still goes from auth.json and from the copy of
+/// the official login.
+#[tokio::test]
+async fn a_rotated_key_from_an_earlier_build_leaves_auth_json() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-new", None).await;
+    bind(&db, Some(id)).await;
+    env.write(
+        CONFIG_REL,
+        "model_provider = \"codeg\"\n\n[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://example.invalid/v1\"\nrequires_openai_auth = true\n",
+    );
+    env.write(
+        AUTH_REL,
+        r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":"sk-old","tokens":{"access_token":"fake-login"}}"#,
+    );
+    let mut change = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    change.retired_keys = vec!["sk-old".into()];
+    commit_user_change_at(&db, &env.home(), &env.cache, &change)
+        .await
+        .unwrap();
+    let auth = env.read(AUTH_REL).unwrap();
+    assert!(!auth.contains("sk-old"), "{auth}");
+    assert!(auth.contains("fake-login"), "{auth}");
+    let backup = env.read("codeg-codex-official-auth.json").unwrap();
+    assert!(!backup.contains("sk-old"), "{backup}");
+    assert!(backup.contains("fake-login"), "{backup}");
+}
+
+/// A binding onto the user's own table replaces how it authenticates; the
+/// unbind gives the table its token, `env_key` and OpenAI auth back.
+#[tokio::test]
+async fn unbinding_gives_the_users_table_its_own_authentication_back() {
+    let db = codex_db().await;
+    let env = Env::new();
+    env.write(
+        AUTH_REL,
+        r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fake-login"}}"#,
+    );
+    env.write(
+        CONFIG_REL,
+        "model_provider = \"mine\"\n\n[model_providers.mine]\nname = \"mine\"\nbase_url = \"https://mine.example/v1\"\nexperimental_bearer_token = \"sk-mine\"\nenv_key = \"MINE_KEY\"\nenv_key_instructions = \"set MINE_KEY\"\nrequires_openai_auth = true\n",
+    );
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-third", None).await;
+    bind(&db, Some(id)).await;
+    let reapply = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    commit_user_change_at(&db, &env.home(), &env.cache, &reapply)
+        .await
+        .unwrap();
+    // A second commit while bound keeps what the first one recorded.
+    commit_user_change_at(&db, &env.home(), &env.cache, &reapply)
+        .await
+        .unwrap();
+    let bound: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
+    let mine = &bound["model_providers"]["mine"];
+    assert_eq!(mine["experimental_bearer_token"].as_str(), Some("sk-third"));
+    assert!(mine.get("env_key").is_none() && mine.get("requires_openai_auth").is_none());
+
+    let mut change = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    change.return_to_official = true;
+    commit_user_change_at(&db, &env.home(), &env.cache, &change)
+        .await
+        .unwrap();
+    let config: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
+    let mine = &config["model_providers"]["mine"];
+    // The address goes back with the credentials that belong to it.
+    assert_eq!(mine["base_url"].as_str(), Some("https://mine.example/v1"));
+    assert_eq!(mine["experimental_bearer_token"].as_str(), Some("sk-mine"));
+    assert_eq!(mine["env_key"].as_str(), Some("MINE_KEY"));
+    assert_eq!(mine["env_key_instructions"].as_str(), Some("set MINE_KEY"));
+    assert_eq!(mine["requires_openai_auth"].as_bool(), Some(true));
+    assert!(env.read("codeg-codex-bound-key.json").is_none());
+}
+
+const MINE: &str = "model_provider = \"mine\"\n\n[model_providers.mine]\nname = \"mine\"\nbase_url = \"https://mine.example/v1\"\nexperimental_bearer_token = \"sk-mine\"\nrequires_openai_auth = true\n";
+
+/// An address the user set on their table while it was bound is theirs and
+/// stays; the table's old credentials belong to its old address and are not
+/// put back next to the new one.
+#[tokio::test]
+async fn an_address_changed_while_bound_keeps_the_old_credentials_away() {
+    let db = codex_db().await;
+    let env = Env::new();
+    env.write(CONFIG_REL, MINE);
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-third", None).await;
+    bind(&db, Some(id)).await;
+    let reapply = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    commit_user_change_at(&db, &env.home(), &env.cache, &reapply)
+        .await
+        .unwrap();
+    let edited = env
+        .read(CONFIG_REL)
+        .unwrap()
+        .replace("https://example.invalid/v1", "https://typed.example/v1");
+    env.write(CONFIG_REL, &edited);
+    let mut change = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    change.return_to_official = true;
+    commit_user_change_at(&db, &env.home(), &env.cache, &change)
+        .await
+        .unwrap();
+    let config: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
+    let mine = &config["model_providers"]["mine"];
+    assert_eq!(mine["base_url"].as_str(), Some("https://typed.example/v1"));
+    assert!(mine.get("experimental_bearer_token").is_none(), "{config}");
+    assert!(mine.get("requires_openai_auth").is_none(), "{config}");
+}
+
+/// A provider with no remote model list may have no key. Binding it onto the
+/// user's table still replaces the table's address and authentication, so it
+/// is recorded the same way: also when a bound key is changed to none.
+#[tokio::test]
+async fn a_binding_with_no_key_gives_the_users_table_back_too() {
+    let db = codex_db().await;
+    let env = Env::new();
+    env.write(CONFIG_REL, MINE);
+    let reapply = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    let keyed = add_provider(&db, "https://keyed.example/v1", "sk-third", None).await;
+    bind(&db, Some(keyed)).await;
+    commit_user_change_at(&db, &env.home(), &env.cache, &reapply)
+        .await
+        .unwrap();
+    let keyless = add_provider(&db, "https://keyless.example/v1", "", None).await;
+    bind(&db, Some(keyless)).await;
+    commit_user_change_at(&db, &env.home(), &env.cache, &reapply)
+        .await
+        .unwrap();
+    let bound: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
+    let mine = &bound["model_providers"]["mine"];
+    assert_eq!(
+        mine["base_url"].as_str(),
+        Some("https://keyless.example/v1")
+    );
+    assert!(mine.get("experimental_bearer_token").is_none(), "{bound}");
+    assert!(env.read("codeg-codex-bound-key.json").is_some());
+
+    let mut change = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    change.return_to_official = true;
+    commit_user_change_at(&db, &env.home(), &env.cache, &change)
+        .await
+        .unwrap();
+    let config: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
+    let mine = &config["model_providers"]["mine"];
+    assert_eq!(mine["base_url"].as_str(), Some("https://mine.example/v1"));
+    assert_eq!(mine["experimental_bearer_token"].as_str(), Some("sk-mine"));
+    assert_eq!(mine["requires_openai_auth"].as_bool(), Some(true));
+    assert!(env.read("codeg-codex-bound-key.json").is_none());
+}
+
+/// The first binding onto the user's table is one with no key: the table's
+/// `env_key` goes too, or codex would send that variable's key to the bound
+/// provider's address. The unbind puts it back.
+#[tokio::test]
+async fn a_first_binding_with_no_key_drops_the_tables_env_key() {
+    let db = codex_db().await;
+    let env = Env::new();
+    env.write(
+        CONFIG_REL,
+        "model_provider = \"mine\"\n\n[model_providers.mine]\nname = \"mine\"\nbase_url = \"https://mine.example/v1\"\nenv_key = \"MINE_KEY\"\nenv_key_instructions = \"set MINE_KEY\"\n",
+    );
+    let keyless = add_provider(&db, "https://keyless.example/v1", "", None).await;
+    bind(&db, Some(keyless)).await;
+    let reapply = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    commit_user_change_at(&db, &env.home(), &env.cache, &reapply)
+        .await
+        .unwrap();
+    let bound: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
+    let mine = &bound["model_providers"]["mine"];
+    assert_eq!(
+        mine["base_url"].as_str(),
+        Some("https://keyless.example/v1")
+    );
+    assert!(mine.get("env_key").is_none(), "{bound}");
+    assert!(mine.get("env_key_instructions").is_none(), "{bound}");
+
+    let mut change = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    change.return_to_official = true;
+    commit_user_change_at(&db, &env.home(), &env.cache, &change)
+        .await
+        .unwrap();
+    let config: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
+    let mine = &config["model_providers"]["mine"];
+    assert_eq!(mine["base_url"].as_str(), Some("https://mine.example/v1"));
+    assert_eq!(mine["env_key"].as_str(), Some("MINE_KEY"));
+    assert_eq!(mine["env_key_instructions"].as_str(), Some("set MINE_KEY"));
+}
+
+/// The files go official before the binding is cleared, so an unbind that
+/// fails leaves the binding recorded and the next try finishes it.
+#[tokio::test]
+async fn failed_official_restore_keeps_unbinding_retryable() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-third", None).await;
+    bind(&db, Some(id)).await;
+    commit_user_change_at(
+        &db,
+        &env.home(),
+        &env.cache,
+        &CodexUserChange::reapply(FetchPolicy::IfNeeded),
+    )
+    .await
+    .unwrap();
+    env.write("codeg-codex-official-auth.json", "{broken");
+    let mut change = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    change.return_to_official = true;
+    assert!(commit_user_change_at(&db, &env.home(), &env.cache, &change)
+        .await
+        .is_err());
+    assert_eq!(bound_provider(&db).await.unwrap(), Some(id));
+    assert!(env.read(CONFIG_REL).unwrap().contains("sk-third"));
+    env.write(
+        "codeg-codex-official-auth.json",
+        r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fake-login"}}"#,
+    );
+    commit_user_change_at(&db, &env.home(), &env.cache, &change)
+        .await
+        .unwrap();
+    assert!(!env.read(CONFIG_REL).unwrap().contains("sk-third"));
+    assert!(env.read(AUTH_REL).unwrap().contains("fake-login"));
+}
+
 const CUSTOMS: &str = r#"{"customs":[{"slug":"gw/x","base":"gpt-5.6-sol"}],"default":"gw/x"}"#;
+
+#[tokio::test]
+async fn panel_preview_uses_the_same_credential_as_the_active_provider() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let config = |key: &str| {
+        format!("model_provider = \"codeg\"\n[model_providers.codeg]\nbase_url = \"https://example.invalid/v1\"\nexperimental_bearer_token = \"{key}\"\n")
+    };
+    env.write(CONFIG_REL, &config("disk-token"));
+    for (draft, auth, expected) in [
+        (
+            Some(config("draft-token")),
+            r#"{"OPENAI_API_KEY":"old-key"}"#,
+            "draft-token",
+        ),
+        (None, "{}", "disk-token"),
+        (
+            Some(String::new()),
+            r#"{"OPENAI_API_KEY":"old-key"}"#,
+            "old-key",
+        ),
+    ] {
+        env.write(AUTH_REL, auth);
+        // Loaded from disk: a draft key that differs was typed.
+        let params = CodexCatalogRequestParams {
+            key_source: KeySource::CodexAuth,
+            config_toml: draft,
+            config_toml_baseline: Some(config("disk-token")),
+            ..inline("https://example.invalid/v1", "")
+        };
+        let request = draft_request(&db, &env.published(), &params).await.unwrap();
+        let expected_request = draft_request(
+            &db,
+            &env.published(),
+            &inline("https://example.invalid/v1", expected),
+        )
+        .await
+        .unwrap();
+        assert_eq!(request.key_digest(), expected_request.key_digest());
+    }
+}
+
+/// A panel opened before an unbind still carries the provider's key in its
+/// draft. Fetching with it sends neither that key — also once the provider
+/// is deleted, so no stored key matches — nor the published one to an
+/// address the published files do not use. A draft that brings no baseline
+/// cannot show where its key came from and is refused too.
+#[tokio::test]
+async fn a_panel_left_open_after_an_unbind_does_not_send_the_providers_key() {
+    let db = codex_db().await;
+    let env = Env::new();
+    env.write(AUTH_REL, r#"{"OPENAI_API_KEY":"panel-key"}"#);
+    env.write(CONFIG_REL, "model = \"gpt-5.5\"\n");
+    let loaded =
+        "model_provider = \"codeg\"\n[model_providers.codeg]\nexperimental_bearer_token = \"sk-provider\"\n";
+    let params = CodexCatalogRequestParams {
+        key_source: KeySource::CodexAuth,
+        config_toml: Some(loaded.into()),
+        config_toml_baseline: Some(loaded.into()),
+        ..inline("https://other.test/v1", "")
+    };
+    let e = draft_request(&db, &env.published(), &params)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "key_source_unconfirmed");
+
+    let unconfirmed = CodexCatalogRequestParams {
+        config_toml_baseline: None,
+        ..params
+    };
+    let e = draft_request(&db, &env.published(), &unconfirmed)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "key_source_unconfirmed");
+}
+
+/// Two panels on two providers: the older one, loaded with provider X, asks
+/// for X's list after the other published provider Y. Y's key goes only to
+/// Y's address; for X's address the request is refused.
+#[tokio::test]
+async fn an_older_panel_never_sends_the_newer_providers_key_to_its_address() {
+    let db = codex_db().await;
+    let env = Env::new();
+    env.write(AUTH_REL, "{}");
+    let config = |url: &str, key: &str| {
+        format!("model_provider = \"codeg\"\n[model_providers.codeg]\nbase_url = \"{url}\"\nexperimental_bearer_token = \"{key}\"\n")
+    };
+    env.write(CONFIG_REL, &config("https://y.test/v1", "sk-y"));
+    let loaded = config("https://x.test/v1", "sk-x");
+    let params = |url: &str| CodexCatalogRequestParams {
+        key_source: KeySource::CodexAuth,
+        config_toml: Some(loaded.clone()),
+        config_toml_baseline: Some(loaded.clone()),
+        ..inline(url, "")
+    };
+    let e = draft_request(&db, &env.published(), &params("https://x.test/v1"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "key_source_unconfirmed");
+
+    let request = draft_request(&db, &env.published(), &params("https://y.test/v1/"))
+        .await
+        .unwrap();
+    let expected = draft_request(&db, &env.published(), &inline("https://y.test/v1", "sk-y"))
+        .await
+        .unwrap();
+    assert_eq!(request.key_digest(), expected.key_digest());
+}
+
+/// The draft makes active another table the baseline already has, with its
+/// own key: that key was carried over, not typed, and goes only to the list
+/// URL the published files fetch from.
+#[tokio::test]
+async fn switching_to_another_loaded_table_does_not_make_its_key_typed() {
+    let db = codex_db().await;
+    let env = Env::new();
+    env.write(AUTH_REL, "{}");
+    let tables = "[model_providers.a]\nbase_url = \"https://a.test/v1\"\nexperimental_bearer_token = \"sk-a\"\n[model_providers.b]\nbase_url = \"https://b.test/v1\"\nexperimental_bearer_token = \"sk-b\"\n";
+    let loaded = format!("model_provider = \"a\"\n{tables}");
+    env.write(CONFIG_REL, &loaded);
+    let params = CodexCatalogRequestParams {
+        key_source: KeySource::CodexAuth,
+        config_toml: Some(format!("model_provider = \"b\"\n{tables}")),
+        config_toml_baseline: Some(loaded.clone()),
+        ..inline("https://b.test/v1", "")
+    };
+    let e = draft_request(&db, &env.published(), &params)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "key_source_unconfirmed");
+}
+
+/// A key the draft did not type — the published one included — goes only
+/// to the list URL the published files fetch from: not to an address the
+/// draft changed, nor to another list URL for the published address.
+#[tokio::test]
+async fn an_untyped_key_goes_only_to_the_published_list_url() {
+    let db = codex_db().await;
+    let env = Env::new();
+    env.write(AUTH_REL, "{}");
+    let config = "model_provider = \"codeg\"\n[model_providers.codeg]\nbase_url = \"https://y.test/v1\"\nexperimental_bearer_token = \"sk-y\"\n";
+    env.write(CONFIG_REL, config);
+    let params = |url: &str, catalog_url: Option<&str>| CodexCatalogRequestParams {
+        key_source: KeySource::CodexAuth,
+        catalog_url: catalog_url.map(str::to_string),
+        config_toml: Some(config.replace("https://y.test/v1", url)),
+        config_toml_baseline: Some(config.into()),
+        ..inline(url, "")
+    };
+    for (url, catalog_url) in [
+        ("https://x.test/v1", None),
+        ("https://y.test/v1", Some("https://x.test/models")),
+    ] {
+        let e = draft_request(&db, &env.published(), &params(url, catalog_url))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "key_source_unconfirmed", "{url} {catalog_url:?}");
+    }
+    let request = draft_request(&db, &env.published(), &params("https://y.test/v1", None))
+        .await
+        .unwrap();
+    let expected = draft_request(&db, &env.published(), &inline("https://y.test/v1", "sk-y"))
+        .await
+        .unwrap();
+    assert_eq!(request.key_digest(), expected.key_digest());
+}
 
 async fn codex_db() -> AppDatabase {
     let db = fresh_in_memory_db().await;
@@ -62,12 +526,15 @@ async fn set_provider_model(db: &AppDatabase, id: i32, model: &str) {
 
 fn panel_save(intent: &str, toml: &str, baseline: &str) -> CodexUserChange {
     CodexUserChange {
+        return_to_official: false,
         panel_intent: Some(intent.into()),
         toml_base: Some(toml.into()),
         toml_baseline: Some(baseline.into()),
         sandbox: None,
         auth_text: Some(AUTH.into()),
         fetch: FetchPolicy::IfNeeded,
+        retired_keys: Vec::new(),
+        provider_table: None,
     }
 }
 
@@ -79,6 +546,7 @@ fn inline(base: &str, key: &str) -> CodexCatalogRequestParams {
             api_key: key.into(),
         },
         config_toml: None,
+        config_toml_baseline: None,
         format: None,
     }
 }
@@ -151,10 +619,8 @@ async fn a_bound_providers_endpoint_key_and_list_reach_codex() {
     // The user's own choices on the provider survive a bind.
     assert!(config.contains("requires_openai_auth = false"));
     assert!(config.contains("x-openai-actor-authorization = \"ext\""));
-    assert_eq!(
-        commit::auth_api_key(&env.read(AUTH_REL).unwrap()).as_deref(),
-        Some("sk-p")
-    );
+    assert_eq!(commit::bearer_token(&config).as_deref(), Some("sk-p"));
+    assert!(env.read(AUTH_REL).is_none());
     assert_eq!(env.catalog_slugs(), ["r1", "r2"]);
     let meta = env.meta();
     assert_eq!(meta.binding(), Binding::Provider(id));
@@ -326,7 +792,11 @@ async fn a_preview_shows_the_managed_keys_a_save_would_set_and_writes_nothing() 
         .await
         .unwrap();
     assert!(!preview.manages_catalog);
-    assert!(!preview.final_toml.contains("model_catalog_json"), "{}", preview.final_toml);
+    assert!(
+        !preview.final_toml.contains("model_catalog_json"),
+        "{}",
+        preview.final_toml
+    );
     assert!(preview.final_toml.contains("model = \"mine\""));
 
     // A provider source with no list anywhere: the stand-in a save would
@@ -479,10 +949,7 @@ async fn saving_preferences_keeps_the_provider_bound() {
         commit::codeg_provider_parts(&config).unwrap().base_url,
         "https://relay.test/v1"
     );
-    assert_eq!(
-        commit::auth_api_key(&env.read(AUTH_REL).unwrap()).as_deref(),
-        Some("sk-p")
-    );
+    assert_eq!(commit::bearer_token(&config).as_deref(), Some("sk-p"));
 }
 
 /// The preferences write is one UPDATE without the provider column, so it
@@ -510,4 +977,325 @@ async fn a_preferences_write_never_touches_the_binding() {
         assert!(!now.enabled);
         assert_eq!(now.env_json.as_deref(), Some("{}"));
     }
+}
+
+/// Codex binds and unbinds take turns, so an unbind's rollback cannot land on
+/// top of a bind that ran in between; other agents do not wait for it.
+#[tokio::test]
+async fn codex_bind_and_unbind_take_turns() {
+    let held = binding_lock(AgentType::Codex).await;
+    assert!(held.is_some());
+    assert!(BINDING.try_lock().is_err());
+    assert!(binding_lock(AgentType::Gemini).await.is_none());
+}
+
+/// A panel save or provider edit waits while a bind or unbind holds the
+/// binding, so it never reads the binding between an unbind's files and its
+/// write. The wait comes before anything is read or written.
+#[tokio::test]
+async fn other_commits_wait_for_a_binding_change() {
+    let db = codex_db().await;
+    let held = binding_lock(AgentType::Codex).await;
+    let change = CodexUserChange::reapply(FetchPolicy::Never);
+    let waited = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        commit_user_change(&db, &change),
+    )
+    .await;
+    assert!(waited.is_err());
+    drop(held);
+}
+
+/// A bound provider whose key was emptied, with the old key still on disk,
+/// lags behind: the settings page must not show it as in sync.
+#[test]
+fn an_emptied_provider_key_lags_behind_the_old_bearer_token() {
+    let env = Env::new();
+    env.write(
+        CONFIG_REL,
+        "model_provider = \"codeg\"\n[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://example.invalid/v1\"\nwire_api = \"responses\"\nexperimental_bearer_token = \"sk-old\"\n",
+    );
+    let published = Published::read(&env.home()).unwrap();
+    let owner = |key: &str| Owner::Provider {
+        id: 1,
+        api_url: "https://example.invalid/v1".into(),
+        api_key: key.into(),
+        model: None,
+    };
+    assert!(!lags_behind(&owner("sk-old"), &published));
+    assert!(lags_behind(&owner(""), &published));
+}
+
+/// A bind whose files cannot be published puts the settings row back, so the
+/// settings never point at a provider codex is not using.
+#[tokio::test]
+async fn a_bind_that_cannot_be_published_puts_the_binding_back() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-third", None).await;
+    env.write(AUTH_REL, "{broken");
+    env.write(CONFIG_REL, "# keep original\n");
+    let guard = binding_lock(AgentType::Codex).await.unwrap();
+    let change = BindingChange {
+        _guard: guard,
+        binds: true,
+        unbinds: false,
+        before: agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
+            .await
+            .unwrap(),
+    };
+    bind(&db, Some(id)).await;
+    let result =
+        finish_binding_change_at(&db, &env.home(), &env.cache, Some(change), &bound(id)).await;
+    assert!(result.is_err());
+    assert_eq!(bound_provider(&db).await.unwrap(), None);
+    assert_eq!(env.read(CONFIG_REL).as_deref(), Some("# keep original\n"));
+}
+
+/// A Codex binding to provider `id`, published.
+async fn bound_and_published(db: &AppDatabase, env: &Env) -> i32 {
+    env.write(
+        AUTH_REL,
+        r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fake-login"}}"#,
+    );
+    let id = add_provider(db, "https://example.invalid/v1", "sk-third", None).await;
+    bind(db, Some(id)).await;
+    let reapply = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    commit_user_change_at(db, &env.home(), &env.cache, &reapply)
+        .await
+        .unwrap();
+    id
+}
+
+/// An unbind publishes the official files under a journal, removed once the
+/// row is written.
+#[tokio::test]
+async fn a_finished_unbind_closes_its_journal() {
+    let db = codex_db().await;
+    let env = Env::new();
+    bound_and_published(&db, &env).await;
+    let change = begin_binding_change_at(&db, &env.home(), &env.cache, AgentType::Codex, None)
+        .await
+        .unwrap();
+    assert!(env.read(unbind_journal::JOURNAL).is_some());
+    assert!(!env.read(CONFIG_REL).unwrap().contains("sk-third"));
+    let row = bound(0);
+    let unbound = agent_setting_service::AgentSettingsUpdate {
+        model_provider_id: None,
+        ..row
+    };
+    agent_setting_service::update(&db.conn, AgentType::Codex, unbound.clone())
+        .await
+        .unwrap();
+    finish_binding_change_at(&db, &env.home(), &env.cache, change, &unbound)
+        .await
+        .unwrap();
+    assert!(env.read(unbind_journal::JOURNAL).is_none());
+    assert!(!env.read(CONFIG_REL).unwrap().contains("sk-third"));
+}
+
+/// The row could not be written after the files went official: the files
+/// follow the binding the row still records, and the journal goes.
+#[tokio::test]
+async fn an_unbind_whose_row_is_not_written_puts_the_binding_back_in_the_files() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let id = bound_and_published(&db, &env).await;
+    let change = begin_binding_change_at(&db, &env.home(), &env.cache, AgentType::Codex, None)
+        .await
+        .unwrap();
+    assert!(!env.read(CONFIG_REL).unwrap().contains("sk-third"));
+    abort_binding_change_at(&db, &env.home(), &env.cache, change).await;
+    assert_eq!(bound_provider(&db).await.unwrap(), Some(id));
+    assert!(env.read(CONFIG_REL).unwrap().contains("sk-third"));
+    assert!(env.read(unbind_journal::JOURNAL).is_none());
+}
+
+/// The process quit between the official files and the row: on the next
+/// start (or the next bind or unbind) the journal brings the files back in
+/// line with the row.
+#[tokio::test]
+async fn an_unbind_cut_short_is_settled_on_the_next_start() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let id = bound_and_published(&db, &env).await;
+    let change = begin_binding_change_at(&db, &env.home(), &env.cache, AgentType::Codex, None)
+        .await
+        .unwrap();
+    drop(change);
+    assert!(env.read(unbind_journal::JOURNAL).is_some());
+    let _binding = BINDING.lock().await;
+    assert!(unbind_journal::settle(&db, &env.home(), &env.cache)
+        .await
+        .unwrap());
+    assert_eq!(bound_provider(&db).await.unwrap(), Some(id));
+    assert!(env.read(CONFIG_REL).unwrap().contains("sk-third"));
+    assert!(env.read(unbind_journal::JOURNAL).is_none());
+}
+
+/// A binding on the user's own table, its unbind cut short: the binding goes
+/// back onto that table, with its headers, not into codeg's.
+#[tokio::test]
+async fn an_unbind_cut_short_goes_back_onto_the_users_table() {
+    let db = codex_db().await;
+    let env = Env::new();
+    env.write(
+        AUTH_REL,
+        r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fake-login"}}"#,
+    );
+    env.write(
+        CONFIG_REL,
+        &format!("{MINE}\n[model_providers.mine.http_headers]\nx-team = \"blue\"\n"),
+    );
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-third", None).await;
+    bind(&db, Some(id)).await;
+    let reapply = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    commit_user_change_at(&db, &env.home(), &env.cache, &reapply)
+        .await
+        .unwrap();
+    let change = begin_binding_change_at(&db, &env.home(), &env.cache, AgentType::Codex, None)
+        .await
+        .unwrap();
+    let official: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
+    assert!(official.get("model_provider").is_none(), "{official}");
+    abort_binding_change_at(&db, &env.home(), &env.cache, change).await;
+    let config: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
+    assert_eq!(config["model_provider"].as_str(), Some("mine"));
+    let mine = &config["model_providers"]["mine"];
+    assert_eq!(
+        mine["base_url"].as_str(),
+        Some("https://example.invalid/v1")
+    );
+    assert_eq!(mine["experimental_bearer_token"].as_str(), Some("sk-third"));
+    assert_eq!(mine["http_headers"]["x-team"].as_str(), Some("blue"));
+    assert!(config["model_providers"].get("codeg").is_none(), "{config}");
+    assert!(env.read(unbind_journal::JOURNAL).is_none());
+}
+
+/// An earlier unbind that cannot be settled stops the next change: its
+/// journal, naming the user's table, is not written over by a second unbind
+/// made while the files are already official, and settling later still puts
+/// the binding back onto that table.
+#[tokio::test]
+async fn an_unsettled_unbind_keeps_its_journal_and_stops_the_next_change() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let login = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fake-login"}}"#;
+    env.write(AUTH_REL, login);
+    env.write(CONFIG_REL, MINE);
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-third", None).await;
+    bind(&db, Some(id)).await;
+    let reapply = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    commit_user_change_at(&db, &env.home(), &env.cache, &reapply)
+        .await
+        .unwrap();
+    let change = begin_binding_change_at(&db, &env.home(), &env.cache, AgentType::Codex, None)
+        .await
+        .unwrap();
+    drop(change);
+    let journal = env.read(unbind_journal::JOURNAL).unwrap();
+    assert!(journal.contains("mine"), "{journal}");
+
+    env.write(AUTH_REL, "{broken");
+    for target in [None, Some(id)] {
+        let result =
+            begin_binding_change_at(&db, &env.home(), &env.cache, AgentType::Codex, target).await;
+        assert!(result.is_err());
+        assert_eq!(
+            env.read(unbind_journal::JOURNAL).as_deref(),
+            Some(journal.as_str())
+        );
+    }
+
+    env.write(AUTH_REL, login);
+    let _binding = BINDING.lock().await;
+    assert!(unbind_journal::settle(&db, &env.home(), &env.cache)
+        .await
+        .unwrap());
+    let config: toml::Table = env.read(CONFIG_REL).unwrap().parse().unwrap();
+    assert_eq!(config["model_provider"].as_str(), Some("mine"));
+    assert!(config["model_providers"].get("codeg").is_none(), "{config}");
+}
+
+/// The row `bind` writes for provider `id`.
+fn bound(id: i32) -> agent_setting_service::AgentSettingsUpdate {
+    agent_setting_service::AgentSettingsUpdate {
+        enabled: true,
+        env_json: None,
+        model_provider_id: Some(id),
+    }
+}
+
+/// A rollback compares the row with what this bind wrote, not with a read
+/// taken after it: a preference saved from another window before that read
+/// stays, and only the binding goes back.
+/// A save between the rollback's read and its write misses the conditional
+/// write: the rollback reads again and still takes the binding back.
+#[tokio::test]
+async fn a_save_during_the_rollback_does_not_leave_the_failed_binding() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-third", None).await;
+    env.write(AUTH_REL, "{broken");
+    let guard = binding_lock(AgentType::Codex).await.unwrap();
+    let change = BindingChange {
+        _guard: guard,
+        binds: true,
+        unbinds: false,
+        before: agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
+            .await
+            .unwrap(),
+    };
+    bind(&db, Some(id)).await;
+    SAVE_BEFORE_ROLLBACK.with(|s| s.set(Some("{\"MODEL\":\"saved-during\"}".into())));
+    let result =
+        finish_binding_change_at(&db, &env.home(), &env.cache, Some(change), &bound(id)).await;
+    assert!(result.is_err());
+    let now = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(now.model_provider_id, None);
+    assert_eq!(
+        now.env_json.as_deref(),
+        Some("{\"MODEL\":\"saved-during\"}")
+    );
+}
+
+#[tokio::test]
+async fn a_rollback_never_undoes_a_save_made_meanwhile() {
+    let db = codex_db().await;
+    let env = Env::new();
+    let id = add_provider(&db, "https://example.invalid/v1", "sk-third", None).await;
+    env.write(AUTH_REL, "{broken");
+    let guard = binding_lock(AgentType::Codex).await.unwrap();
+    let change = BindingChange {
+        _guard: guard,
+        binds: true,
+        unbinds: false,
+        before: agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
+            .await
+            .unwrap(),
+    };
+    bind(&db, Some(id)).await;
+    agent_setting_service::update_preferences(
+        &db.conn,
+        AgentType::Codex,
+        true,
+        Some("{\"MODEL\":\"saved-meanwhile\"}".into()),
+    )
+    .await
+    .unwrap();
+    let result =
+        finish_binding_change_at(&db, &env.home(), &env.cache, Some(change), &bound(id)).await;
+    assert!(result.is_err());
+    let now = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        now.env_json.as_deref(),
+        Some("{\"MODEL\":\"saved-meanwhile\"}")
+    );
+    assert_eq!(now.model_provider_id, None);
 }

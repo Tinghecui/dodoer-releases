@@ -316,6 +316,7 @@ pub async fn update_model_provider_core(
             id,
             final_url,
             final_key,
+            &old_provider.api_key,
             final_model_owned.as_deref(),
             emitter,
         )

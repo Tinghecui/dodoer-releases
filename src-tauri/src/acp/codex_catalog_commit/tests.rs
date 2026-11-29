@@ -330,68 +330,67 @@ fn a_catalog_with_nothing_usable_is_refused() {
 
 // ─── config.toml ────────────────────────────────────────────────────────
 
-/// codeg's `requires_openai_auth = true` goes in only where codex would not
-/// read the provider as on actor authorization — `!requires_openai_auth`
-/// and a non-blank `x-openai-actor-authorization` header, any letter case,
-/// in a sub-table or inline — and whatever the user set stays.
+/// A bound key goes on the provider's table as `experimental_bearer_token`.
+/// codeg's table never asks for OpenAI auth: with it, codex sends auth.json's
+/// ChatGPT sign-in to the provider instead of the key (#619). The user's
+/// explicit `false` and actor-authorization header stay.
 #[test]
-fn codegs_auth_default_follows_how_codex_reads_actor_authorization() {
-    let input = TomlInput {
-        base: None,
-        baseline: None,
-        edits: vec![TomlEdit::ProviderEndpoint {
-            base_url: "https://new/v1".into(),
-        }],
+fn a_bound_key_is_the_bearer_token_and_codegs_table_drops_openai_auth() {
+    let compose = |key: &str, table: &str| -> toml::Table {
+        let input = TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![TomlEdit::ProviderEndpoint {
+                base_url: "https://new/v1".into(),
+                api_key: key.into(),
+            }],
+        };
+        compose_toml(&input, &format!("model_provider = \"codeg\"\n{table}"))
+            .unwrap()
+            .parse()
+            .unwrap()
     };
-    let flag = |table: &str| -> Option<bool> {
-        let out = compose_toml(&input, &format!("model_provider = \"codeg\"\n{table}")).unwrap();
-        let value: toml::Table = out.parse().unwrap();
-        value["model_providers"]["codeg"]
-            .get("requires_openai_auth")
-            .and_then(toml::Value::as_bool)
+    let field =
+        |value: &toml::Table, key: &str| value["model_providers"]["codeg"].get(key).cloned();
+    let token = |value: &toml::Table| {
+        field(value, bound_key::BEARER_KEY).and_then(|v| v.as_str().map(str::to_string))
     };
-    let header = "x-openai-actor-authorization = \"local-image-extension\"";
-    assert_eq!(
-        flag("[model_providers.codeg]\nbase_url = \"https://x/v1\"\n"),
-        Some(true)
+    let flag = |value: &toml::Table| field(value, "requires_openai_auth").and_then(|v| v.as_bool());
+
+    let fresh = compose("sk-third", "");
+    assert_eq!(token(&fresh).as_deref(), Some("sk-third"));
+    assert_eq!(flag(&fresh), None);
+    // What earlier builds wrote goes; the user's `false` stays.
+    let legacy = compose(
+        "sk-third",
+        "[model_providers.codeg]\nrequires_openai_auth = true\n",
     );
-    assert_eq!(
-        flag("[model_providers.codeg]\nrequires_openai_auth = false\n"),
-        Some(false)
+    assert_eq!(flag(&legacy), None);
+    let explicit = compose(
+        "sk-third",
+        "[model_providers.codeg]\nrequires_openai_auth = false\n",
     );
+    assert_eq!(flag(&explicit), Some(false));
+    let header = "[model_providers.codeg.http_headers]\nx-openai-actor-authorization = \"t\"\n";
+    let actor = compose("sk-third", header);
+    assert_eq!(flag(&actor), None);
     assert_eq!(
-        flag("[model_providers.codeg]\nrequires_openai_auth = true\n"),
-        Some(true)
+        actor["model_providers"]["codeg"]["http_headers"]["x-openai-actor-authorization"].as_str(),
+        Some("t")
     );
-    assert_eq!(
-        flag(&format!("[model_providers.codeg.http_headers]\n{header}\n")),
-        None
+    // A new key replaces the token; a key cleared in the provider row
+    // removes it rather than leaving the old one going out.
+    let rekeyed = compose(
+        "sk-new",
+        "[model_providers.codeg]\nexperimental_bearer_token = \"sk-old\"\n",
     );
-    assert_eq!(
-        flag("[model_providers.codeg.http_headers]\nX-OpenAI-Actor-Authorization = \"t\"\n"),
-        None
+    assert_eq!(token(&rekeyed).as_deref(), Some("sk-new"));
+    let cleared = compose(
+        "  ",
+        "[model_providers.codeg]\nexperimental_bearer_token = \"sk-old\"\n",
     );
-    assert_eq!(
-        flag("[model_providers.codeg]\nhttp_headers = { \"x-openai-actor-authorization\" = \"t\" }\n"),
-        None
-    );
-    // A blank value does not turn the path on in codex.
-    assert_eq!(
-        flag("[model_providers.codeg.http_headers]\nx-openai-actor-authorization = \"  \"\n"),
-        Some(true)
-    );
-    // Contradictory, but the user's.
-    assert_eq!(
-        flag(&format!(
-            "[model_providers.codeg]\nrequires_openai_auth = true\n\n[model_providers.codeg.http_headers]\n{header}\n"
-        )),
-        Some(true)
-    );
-    // A quoted key with dots is one literal key, not the header table.
-    assert_eq!(
-        flag("[model_providers.codeg]\n\"http_headers.x-openai-actor-authorization\" = \"t\"\n"),
-        Some(true)
-    );
+    assert_eq!(token(&cleared), None);
+    assert_eq!(flag(&cleared), None);
 }
 
 #[test]
@@ -401,6 +400,7 @@ fn a_bound_provider_endpoint_keeps_the_users_keys_and_comments() {
         baseline: None,
         edits: vec![TomlEdit::ProviderEndpoint {
             base_url: "https://new/v1".into(),
+            api_key: "sk-bound".into(),
         }],
     };
     let disk = "# keep me\napi_base_url = \"old\"\n\n[model_providers.codeg]\nbase_url = \"https://old/v1\"\nmodel_catalog_url = \"https://mine/models\"\n\n[model_providers.codeg.http_headers]\nX-Org = \"o\"\n";
@@ -412,21 +412,13 @@ fn a_bound_provider_endpoint_keeps_the_users_keys_and_comments() {
     assert_eq!(parts.headers, [("X-Org".to_string(), "o".to_string())]);
     // The user's own URL stays: codeg never writes or removes it.
     assert!(out.contains("model_catalog_url = \"https://mine/models\""));
-    assert!(out.contains("requires_openai_auth = true"));
+    assert!(!out.contains("requires_openai_auth"));
+    assert_eq!(bearer_token(&out).as_deref(), Some("sk-bound"));
     assert!(!out.contains("api_key_model_discovery"));
 
-    // A provider on actor authorization does not get `requires_openai_auth`;
-    // an explicit `false` stays.
-    let actor = "[model_providers.codeg.http_headers]\nx-openai-actor-authorization = \"t\"\n";
-    let out = compose_toml(&input, actor).unwrap();
-    assert!(!out.contains("requires_openai_auth"));
-    let explicit =
-        "model_provider = \"codeg\"\n[model_providers.codeg]\nrequires_openai_auth = false\n";
-    let out = compose_toml(&input, explicit).unwrap();
-    assert!(out.contains("requires_openai_auth = false"));
-
-    // A provider the user named gets the endpoint and nothing of codeg's; a
-    // built-in id cannot be configured, so codeg's own provider takes over.
+    // A provider the user named gets the endpoint and the key, nothing else
+    // of codeg's; a built-in id cannot be configured, so codeg's own
+    // provider takes over.
     let custom =
         "model_provider = \"custom\"\n\n[model_providers.custom]\nbase_url = \"https://old/v1\"\n";
     let out = compose_toml(&input, custom).unwrap();
@@ -434,7 +426,8 @@ fn a_bound_provider_endpoint_keeps_the_users_keys_and_comments() {
     assert_eq!(value["model_provider"].as_str(), Some("custom"));
     let table = value["model_providers"]["custom"].as_table().unwrap();
     assert_eq!(table["base_url"].as_str(), Some("https://new/v1"));
-    assert_eq!(table.len(), 1, "{out}");
+    assert_eq!(table[bound_key::BEARER_KEY].as_str(), Some("sk-bound"));
+    assert_eq!(table.len(), 2, "{out}");
     let out = compose_toml(&input, "model_provider = \"openai\"\n").unwrap();
     assert_eq!(
         codeg_provider_parts(&out).unwrap().base_url,
@@ -554,31 +547,355 @@ fn auth_inputs_compose_as_asked() {
         "x"
     );
     assert!(compose_auth(&AuthInput::Text("[1]".into()), "").is_err());
-    let set = compose_auth(
-        &AuthInput::SetKey {
-            base: None,
-            key: "sk-new".into(),
-        },
-        r#"{"OPENAI_API_KEY":"sk-old","tokens":{"a":1}}"#,
-    )
-    .unwrap();
-    let v: Value = serde_json::from_str(&set).unwrap();
-    assert_eq!(v["OPENAI_API_KEY"], "sk-new");
-    assert_eq!(v["tokens"]["a"], 1);
-    assert_eq!(
+    let bound = |base: Option<&str>, key: &str, disk: &str| {
         compose_auth(
             &AuthInput::SetKey {
-                base: None,
-                key: "".into()
+                base: base.map(str::to_string),
+                key: key.into(),
             },
-            AUTH
+            disk,
         )
-        .unwrap(),
-        AUTH
+    };
+    // The bound key goes to config.toml, not auth.json: a key of the user's
+    // own stays, and so does every other field.
+    let own = r#"{"OPENAI_API_KEY":"sk-own","tokens":{"a":1}}"#;
+    assert_eq!(bound(None, "sk-new", own).unwrap(), own);
+    assert_eq!(bound(None, "", AUTH).unwrap(), AUTH);
+    assert_eq!(bound(None, "sk-new", "").unwrap(), "");
+    // The copy earlier builds wrote is cleared.
+    let copied = bound(
+        None,
+        "sk-new",
+        r#"{"OPENAI_API_KEY":"sk-new","tokens":{"a":1}}"#,
+    )
+    .unwrap();
+    let v: Value = serde_json::from_str(&copied).unwrap();
+    assert_eq!(v["OPENAI_API_KEY"], Value::Null);
+    assert_eq!(v["tokens"]["a"], 1);
+    // The panel's text wins over disk.
+    assert_eq!(bound(Some(own), "sk-new", AUTH).unwrap(), own);
+}
+
+/// A broken auth.json on disk is never replaced by a bind: binding needs
+/// nothing from it. Broken text on disk or sent with a bind is refused with
+/// a clear error instead of being swapped for `{}`.
+#[test]
+fn a_bind_never_replaces_a_broken_auth_json() {
+    for broken in ["{\"tokens\": {", "[1, 2]", "not json"] {
+        let out = compose_auth(
+            &AuthInput::SetKey {
+                base: None,
+                key: "sk-new".into(),
+            },
+            broken,
+        )
+        .unwrap_err();
+        assert_eq!(out.code, "invalid_config");
+        assert!(out.message.contains("invalid codex auth.json"));
+        let e = compose_auth(
+            &AuthInput::SetKey {
+                base: Some(broken.into()),
+                key: "sk-new".into(),
+            },
+            AUTH,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "invalid_config");
+        assert!(
+            e.message.contains("invalid codex auth.json"),
+            "{}",
+            e.message
+        );
+    }
+}
+
+/// The model list is fetched with the key codex sends: the bound token,
+/// else a key the panel put in auth.json.
+#[test]
+fn the_list_key_follows_the_bearer_token() {
+    let bound = "model_provider = \"codeg\"\n[model_providers.codeg]\nexperimental_bearer_token = \"sk-bound\"\n";
+    assert_eq!(provider_key(bound, AUTH).as_deref(), Some("sk-bound"));
+    assert_eq!(
+        provider_key("model_provider = \"codeg\"\n", AUTH).as_deref(),
+        Some("sk-test")
     );
+    // Only the active provider's token counts.
+    let inactive = bound.replace("model_provider = \"codeg\"\n", "");
+    assert_eq!(bearer_token(&inactive), None);
 }
 
 // ─── Commit ─────────────────────────────────────────────────────────────
+
+/// An auth.json in the shape `codex login` leaves for a ChatGPT sign-in.
+pub(super) const CHATGPT_AUTH: &str = r#"{
+  "auth_mode": "chatgpt",
+  "OPENAI_API_KEY": null,
+  "tokens": {
+    "id_token": "eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6InRAZXhhbXBsZS5pbnZhbGlkIn0.c2ln",
+    "access_token": "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyLTEifQ.c2ln",
+    "refresh_token": "rt_fake_refresh",
+    "account_id": "acct-0001"
+  },
+  "last_refresh": "2026-11-17T00:00:00.000000Z"
+}"#;
+
+/// Prepare and commit a save without a model list, as the binding and the
+/// panel make it.
+pub(super) async fn save_files(
+    env: &Env,
+    binding: Binding,
+    toml: TomlInput,
+    auth: AuthInput,
+) -> CommitOutcome {
+    let published = env.published();
+    let config = compose_toml(&toml, published.config_text()).unwrap();
+    let auth_text = compose_auth(&auth, published.auth_text()).unwrap();
+    let prepared = prepare(PrepareInput {
+        origin: Origin::User,
+        binding: binding.clone(),
+        intent_raw: None,
+        toml_text: &config,
+        auth_text: &auth_text,
+        published: &published,
+        fetch: FetchPolicy::Never,
+        cache: &env.cache,
+    })
+    .await
+    .unwrap();
+    lock_home(&env.home())
+        .await
+        .unwrap()
+        .commit(
+            &prepared,
+            &CurrentIntent {
+                binding,
+                intent_raw: None,
+            },
+            &toml,
+            &auth,
+            &ReleaseModel::Keep,
+        )
+        .await
+        .unwrap()
+}
+
+/// Binding a provider, changing its key and switching back to the ChatGPT
+/// subscription never touch the sign-in: the key goes to config.toml as the
+/// provider's bearer token, auth.json stays exactly as `codex login` wrote
+/// it, and the switch back takes the key out of config.toml with codeg's
+/// table — so codex sends the provider its key, not the sign-in (#619), and
+/// keeps the sign-in without a new login.
+#[tokio::test]
+async fn a_chatgpt_sign_in_survives_binding_rekeying_and_unbinding() {
+    let env = Env::new();
+    env.write(CONFIG_REL, "model = \"gpt-5.5\"\n");
+    env.write(AUTH_REL, CHATGPT_AUTH);
+    let assert_signed_in = |step: &str| {
+        assert_eq!(env.read(AUTH_REL).as_deref(), Some(CHATGPT_AUTH), "{step}");
+        let on_disk: Value = serde_json::from_str(&env.read(AUTH_REL).unwrap()).unwrap();
+        for field in ["auth_mode", "tokens", "last_refresh"] {
+            assert!(on_disk.get(field).is_some(), "{step}: {field}");
+        }
+    };
+    let assert_provider = |step: &str, key: &str| {
+        let config = env.read(CONFIG_REL).unwrap();
+        assert!(
+            config.contains("model_provider = \"codeg\""),
+            "{step}: {config}"
+        );
+        assert_eq!(bearer_token(&config).as_deref(), Some(key), "{step}");
+        assert!(!config.contains("requires_openai_auth"), "{step}: {config}");
+    };
+    let bind = |key: &str| {
+        let env = &env;
+        let key = key.to_string();
+        async move {
+            save_files(
+                env,
+                Binding::Provider(1),
+                TomlInput {
+                    base: None,
+                    baseline: None,
+                    edits: vec![TomlEdit::ProviderEndpoint {
+                        base_url: "https://relay.example/v1".into(),
+                        api_key: key.clone(),
+                    }],
+                },
+                AuthInput::SetKey { base: None, key },
+            )
+            .await
+        }
+    };
+
+    bind("sk-third-party-a").await;
+    assert_signed_in("bind");
+    assert_provider("bind", "sk-third-party-a");
+
+    bind("sk-third-party-b").await;
+    assert_signed_in("new key");
+    assert_provider("new key", "sk-third-party-b");
+
+    assert_eq!(
+        env.read(official_auth::BACKUP).as_deref(),
+        Some(CHATGPT_AUTH)
+    );
+    save_files(
+        &env,
+        Binding::Panel,
+        TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![TomlEdit::OfficialProvider],
+        },
+        AuthInput::Keep,
+    )
+    .await;
+    assert_signed_in("unbind");
+    let config = env.read(CONFIG_REL).unwrap();
+    assert!(!config.contains("model_provider"), "{config}");
+    assert!(!config.contains("sk-third-party"), "{config}");
+    assert!(env.read(official_auth::BACKUP).is_none());
+}
+
+#[tokio::test]
+async fn official_auth_recovery_preserves_newer_logins_and_restores_missing_ones() {
+    let newer = "{\"auth_mode\":\"chatgpt\",\"tokens\":{\"access_token\":\"new-login\"}}";
+    for (live, expected) in [
+        (None, CHATGPT_AUTH),
+        (Some(CHATGPT_AUTH), CHATGPT_AUTH),
+        (
+            Some("{\"OPENAI_API_KEY\":\"new-official-key\"}"),
+            "{\"OPENAI_API_KEY\":\"new-official-key\"}",
+        ),
+        (Some(newer), newer),
+    ] {
+        let env = Env::new();
+        env.write(official_auth::BACKUP, CHATGPT_AUTH);
+        env.write(CONFIG_REL, "model_provider = \"codeg\"\n[model_providers.codeg]\nname = \"codeg\"\nexperimental_bearer_token = \"sk-third\"\n");
+        record_binding(&env, "codeg", "sk-third");
+        if let Some(text) = live {
+            env.write(AUTH_REL, text);
+        }
+        save_files(
+            &env,
+            Binding::Panel,
+            TomlInput {
+                base: None,
+                baseline: None,
+                edits: vec![
+                    TomlEdit::OfficialProvider,
+                    TomlEdit::ForgetKey("sk-third".into()),
+                ],
+            },
+            AuthInput::Keep,
+        )
+        .await;
+        assert_eq!(env.read(AUTH_REL).as_deref(), Some(expected));
+        assert!(env.read(official_auth::BACKUP).is_none());
+        assert!(!env.read(CONFIG_REL).unwrap().contains("sk-third"));
+    }
+}
+
+#[test]
+fn a_named_provider_cannot_fall_back_to_the_official_login() {
+    let disk = "model_provider = \"custom\"\n[model_providers.custom]\nname = \"custom\"\nrequires_openai_auth = true\n";
+    let config = compose_toml(
+        &TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![TomlEdit::ProviderEndpoint {
+                base_url: "https://example.invalid/v1".into(),
+                api_key: "sk-third".into(),
+            }],
+        },
+        disk,
+    )
+    .unwrap();
+    assert!(!config.contains("requires_openai_auth"));
+    assert_eq!(bearer_token(&config).as_deref(), Some("sk-third"));
+}
+
+/// An earlier build's copy of the bound key in auth.json is cleared by the
+/// next bind; the sign-in's fields stay as they were.
+#[tokio::test]
+async fn a_bind_clears_the_key_earlier_builds_copied_into_auth_json() {
+    let env = Env::new();
+    let mut legacy: Value = serde_json::from_str(CHATGPT_AUTH).unwrap();
+    legacy["OPENAI_API_KEY"] = Value::String("sk-third-party".into());
+    env.write(AUTH_REL, &serde_json::to_string_pretty(&legacy).unwrap());
+    env.write(
+        CONFIG_REL,
+        "model_provider = \"codeg\"\n\n[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://relay.example/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n",
+    );
+    save_files(
+        &env,
+        Binding::Provider(1),
+        TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![TomlEdit::ProviderEndpoint {
+                base_url: "https://relay.example/v1".into(),
+                api_key: "sk-third-party".into(),
+            }],
+        },
+        AuthInput::SetKey {
+            base: None,
+            key: "sk-third-party".into(),
+        },
+    )
+    .await;
+    let on_disk: Value = serde_json::from_str(&env.read(AUTH_REL).unwrap()).unwrap();
+    let original: Value = serde_json::from_str(CHATGPT_AUTH).unwrap();
+    assert_eq!(on_disk, original);
+    let config = env.read(CONFIG_REL).unwrap();
+    assert_eq!(bearer_token(&config).as_deref(), Some("sk-third-party"));
+    assert!(!config.contains("requires_openai_auth"), "{config}");
+}
+
+/// config.toml holding a bound key becomes owner-only, like auth.json.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_config_holding_a_key_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    env.write(CONFIG_REL, "model = \"gpt-5.5\"\n");
+    let path = env.home().join(CONFIG_REL);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    save_files(
+        &env,
+        Binding::Provider(1),
+        TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![TomlEdit::ProviderEndpoint {
+                base_url: "https://relay.example/v1".into(),
+                api_key: "sk-third-party".into(),
+            }],
+        },
+        AuthInput::SetKey {
+            base: None,
+            key: "sk-third-party".into(),
+        },
+    )
+    .await;
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    // A no-content-change save must also repair permissions changed externally.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let locked = lock_home(&env.home()).await.unwrap();
+    txn::commit_files(
+        locked.guard(),
+        vec![Target {
+            private: true,
+            ..Target::write(CONFIG_REL, env.read(CONFIG_REL).unwrap().into_bytes())
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
 
 #[tokio::test]
 async fn a_custom_takes_over_the_managed_keys_and_releasing_hands_them_back() {
@@ -1483,4 +1800,497 @@ async fn the_real_codex_loads_what_a_switch_to_the_subscription_leaves() {
     let (ok, _) =
         loads("[model_providers.codeg]\nhttp_headers = { \"X-Team\" = \"a\" }\n".into()).await;
     assert!(!ok, "codex took a provider without `name`");
+}
+
+/// The settings page saves an unbind in two steps: the unbind restores a lost
+/// sign-in from the recovery copy, then the panel's subscription draft —
+/// loaded while the sign-in was missing, so without tokens — is saved. The
+/// draft must not take the restored sign-in away; a draft with its own sign-in
+/// (a new device login) still replaces the old one.
+#[tokio::test]
+async fn a_subscription_draft_without_tokens_keeps_the_restored_sign_in() {
+    let env = Env::new();
+    env.write(official_auth::BACKUP, CHATGPT_AUTH);
+    env.write(AUTH_REL, "{}");
+    env.write(
+        CONFIG_REL,
+        "model_provider = \"codeg\"\n[model_providers.codeg]\nname = \"codeg\"\nexperimental_bearer_token = \"sk-third\"\n",
+    );
+    save_files(
+        &env,
+        Binding::Panel,
+        TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![
+                TomlEdit::OfficialProvider,
+                TomlEdit::ForgetKey("sk-third".into()),
+            ],
+        },
+        AuthInput::Keep,
+    )
+    .await;
+    assert_eq!(env.read(AUTH_REL).as_deref(), Some(CHATGPT_AUTH));
+    assert!(env.read(official_auth::BACKUP).is_none());
+
+    let draft = "{\n  \"auth_mode\": \"chatgpt\",\n  \"OPENAI_API_KEY\": null\n}";
+    save_files(
+        &env,
+        Binding::Panel,
+        TomlInput::disk(),
+        AuthInput::Text(draft.into()),
+    )
+    .await;
+    let live: Value = serde_json::from_str(&env.read(AUTH_REL).unwrap()).unwrap();
+    let original: Value = serde_json::from_str(CHATGPT_AUTH).unwrap();
+    assert_eq!(live, original);
+
+    let login = "{\"auth_mode\":\"chatgpt\",\"tokens\":{\"access_token\":\"new-login\"}}";
+    save_files(
+        &env,
+        Binding::Panel,
+        TomlInput::disk(),
+        AuthInput::Text(login.into()),
+    )
+    .await;
+    assert_eq!(env.read(AUTH_REL).as_deref(), Some(login));
+}
+
+/// Switching from a bound provider to a hand-entered endpoint: the unbind
+/// takes the bound key out of config.toml, and the panel draft — loaded while
+/// bound, so still carrying that key — must not write it back for the new
+/// endpoint. A key the user typed into a table of their own stays.
+#[tokio::test]
+async fn a_draft_loaded_while_bound_does_not_bring_back_the_bound_key() {
+    let env = Env::new();
+    let bound = "model_provider = \"codeg\"\n\n[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://bound.example/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nexperimental_bearer_token = \"sk-bound\"\n";
+    env.write(CONFIG_REL, bound);
+    record_binding(&env, "codeg", "sk-bound");
+    save_files(
+        &env,
+        Binding::Panel,
+        TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![
+                TomlEdit::OfficialProvider,
+                TomlEdit::ForgetKey("sk-bound".into()),
+            ],
+        },
+        AuthInput::Keep,
+    )
+    .await;
+    let disk = env.read(CONFIG_REL).unwrap();
+    assert!(!disk.contains("sk-bound"), "{disk}");
+
+    let draft = bound.replace("https://bound.example/v1", "https://manual.example/v1")
+        + "\n[model_providers.typed]\nname = \"typed\"\nexperimental_bearer_token = \"sk-typed\"\n";
+    save_files(
+        &env,
+        Binding::Panel,
+        TomlInput {
+            base: Some(draft),
+            baseline: Some(bound.into()),
+            edits: Vec::new(),
+        },
+        AuthInput::Keep,
+    )
+    .await;
+    let config = env.read(CONFIG_REL).unwrap();
+    assert!(config.contains("https://manual.example/v1"), "{config}");
+    assert!(!config.contains("sk-bound"), "{config}");
+    assert!(config.contains("sk-typed"), "{config}");
+}
+
+/// A key the user types over the carried-over one in codeg's own table, with
+/// no provider bound, is theirs and stays.
+#[test]
+fn a_key_the_user_changes_in_codegs_table_stays() {
+    let baseline = "model_provider = \"codeg\"\n[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://old.example/v1\"\nexperimental_bearer_token = \"sk-bound\"\n";
+    let draft = baseline.replace("sk-bound", "sk-typed");
+    let config = compose_toml(
+        &TomlInput {
+            base: Some(draft),
+            baseline: Some(baseline.into()),
+            edits: Vec::new(),
+        },
+        "model = \"gpt-5.5\"\n",
+    )
+    .unwrap();
+    assert_eq!(bearer_token(&config).as_deref(), Some("sk-typed"));
+}
+
+/// The recovery copy made on bind is the sign-in without a copy of the bound
+/// key an earlier build wrote into auth.json, so restoring it never brings
+/// the third party's key back.
+#[tokio::test]
+async fn the_recovery_copy_leaves_out_an_earlier_builds_bound_key() {
+    let env = Env::new();
+    let mut legacy: Value = serde_json::from_str(CHATGPT_AUTH).unwrap();
+    legacy["OPENAI_API_KEY"] = Value::String("sk-third".into());
+    env.write(AUTH_REL, &serde_json::to_string_pretty(&legacy).unwrap());
+    env.write(CONFIG_REL, "model = \"gpt-5.5\"\n");
+    save_files(
+        &env,
+        Binding::Provider(1),
+        TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![TomlEdit::ProviderEndpoint {
+                base_url: "https://relay.example/v1".into(),
+                api_key: "sk-third".into(),
+            }],
+        },
+        AuthInput::SetKey {
+            base: None,
+            key: "sk-third".into(),
+        },
+    )
+    .await;
+    let backup = env.read(official_auth::BACKUP).unwrap();
+    assert!(!backup.contains("sk-third"), "{backup}");
+    let backup: Value = serde_json::from_str(&backup).unwrap();
+    assert_eq!(backup["tokens"], legacy["tokens"]);
+}
+
+/// config.toml holding a key in any provider table, active or not, is made
+/// owner-only by the next save, even when its text does not change.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_key_in_an_inactive_table_makes_config_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    env.write(
+        CONFIG_REL,
+        "model = \"gpt-5.5\"\n\n[model_providers.other]\nname = \"other\"\nexperimental_bearer_token = \"sk-other\"\n",
+    );
+    let path = env.home().join(CONFIG_REL);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    save_files(&env, Binding::Panel, TomlInput::disk(), AuthInput::Keep).await;
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+async fn rekey(env: &Env, key: &str, base: Option<String>) -> CommitOutcome {
+    save_files(
+        env,
+        Binding::Provider(1),
+        TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![TomlEdit::ProviderEndpoint {
+                base_url: "https://relay.example/v1".into(),
+                api_key: key.to_string(),
+            }],
+        },
+        AuthInput::SetKey {
+            base,
+            key: key.to_string(),
+        },
+    )
+    .await
+}
+
+/// An earlier build bound key A into auth.json; the first save after the
+/// upgrade binds key B. A goes from the live file and the recovery copy when
+/// it is a stored provider's key — the binding wrote it. A key nothing
+/// stored names (the user put their own there since) stays.
+#[tokio::test]
+async fn an_earlier_builds_key_goes_only_when_a_binding_wrote_it() {
+    for (on_disk, cleared) in [("sk-old-a", true), ("sk-users-own", false)] {
+        let env = Env::new();
+        let mut legacy: Value = serde_json::from_str(CHATGPT_AUTH).unwrap();
+        legacy["OPENAI_API_KEY"] = Value::String(on_disk.into());
+        env.write(AUTH_REL, &serde_json::to_string_pretty(&legacy).unwrap());
+        env.write(
+            CONFIG_REL,
+            "model_provider = \"codeg\"\n\n[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://relay.example/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n",
+        );
+        save_files(
+            &env,
+            Binding::Provider(1),
+            TomlInput {
+                base: None,
+                baseline: None,
+                edits: vec![
+                    TomlEdit::ProviderEndpoint {
+                        base_url: "https://relay.example/v1".into(),
+                        api_key: "sk-new-b".into(),
+                    },
+                    TomlEdit::KnownKeys(vec!["sk-old-a".into(), "sk-new-b".into()]),
+                ],
+            },
+            AuthInput::SetKey {
+                base: None,
+                key: "sk-new-b".into(),
+            },
+        )
+        .await;
+        let live = env.read(AUTH_REL).unwrap();
+        let backup = env.read(official_auth::BACKUP).unwrap();
+        assert_eq!(!live.contains(on_disk), cleared, "{live}");
+        assert_eq!(!backup.contains(on_disk), cleared, "{backup}");
+    }
+}
+
+/// The older sign-in format, tokens without `auth_mode`, is a sign-in too:
+/// binding backs it up, and an unbind keeps a newer one on disk rather than
+/// restoring the older copy over it.
+#[tokio::test]
+async fn a_sign_in_without_auth_mode_is_backed_up_and_never_overwritten() {
+    let env = Env::new();
+    let old = r#"{"OPENAI_API_KEY":null,"tokens":{"access_token":"old-login"}}"#;
+    env.write(AUTH_REL, old);
+    env.write(CONFIG_REL, "model = \"gpt-5.5\"\n");
+    rekey(&env, "sk-third", None).await;
+    assert_eq!(env.read(official_auth::BACKUP).as_deref(), Some(old));
+
+    let newer = r#"{"OPENAI_API_KEY":null,"tokens":{"access_token":"new-login"}}"#;
+    env.write(AUTH_REL, newer);
+    save_files(
+        &env,
+        Binding::Panel,
+        TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![
+                TomlEdit::OfficialProvider,
+                TomlEdit::ForgetKey("sk-third".into()),
+            ],
+        },
+        AuthInput::Keep,
+    )
+    .await;
+    assert_eq!(env.read(AUTH_REL).as_deref(), Some(newer));
+    assert!(env.read(official_auth::BACKUP).is_none());
+}
+
+/// codex refreshed the tokens after the panel loaded auth.json: a bind that
+/// sends the panel's older copy keeps the refreshed login, live and in the
+/// recovery copy.
+#[tokio::test]
+async fn a_panel_copy_older_than_the_live_login_does_not_replace_it() {
+    let env = Env::new();
+    let fresh = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fresh"},"last_refresh":"2026-11-26T08:00:00Z"}"#;
+    let stale = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"stale"},"last_refresh":"2026-11-25T08:00:00Z"}"#;
+    env.write(AUTH_REL, fresh);
+    env.write(CONFIG_REL, "model = \"gpt-5.5\"\n");
+    rekey(&env, "sk-third", Some(stale.into())).await;
+    let live = env.read(AUTH_REL).unwrap();
+    assert!(live.contains("fresh") && !live.contains("stale"), "{live}");
+    assert_eq!(env.read(official_auth::BACKUP).as_deref(), Some(fresh));
+}
+
+/// A save with no baseline (the preferences command, an older panel) cannot
+/// tell a carried over key from a typed one, and stored providers do not
+/// tell either: the one the key came from may since be deleted or have
+/// another key. A table keeps disk's credential state: a key disk does not
+/// hold there is not written, one it holds stays.
+#[test]
+fn without_a_baseline_a_table_keeps_disks_credential_state() {
+    let draft = "model_provider = \"codeg\"\n[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://manual.example/v1\"\nexperimental_bearer_token = \"sk-bound\"\n[model_providers.mine]\nname = \"mine\"\nexperimental_bearer_token = \"sk-mine\"\n";
+    let disk = "model = \"gpt-5.5\"\n[model_providers.mine]\nname = \"mine\"\nexperimental_bearer_token = \"sk-mine\"\n";
+    // No stored provider has the key any more (deleted, or given another).
+    for known in [vec![], vec!["sk-other".to_string()]] {
+        let config = compose_toml(
+            &TomlInput {
+                base: Some(draft.into()),
+                baseline: None,
+                edits: vec![TomlEdit::KnownKeys(known)],
+            },
+            disk,
+        )
+        .unwrap();
+        assert!(!config.contains("sk-bound"), "{config}");
+        assert!(config.contains("sk-mine"), "{config}");
+    }
+}
+
+/// The binding record: a rebind onto another table takes the key dodoer
+/// wrote out of the earlier table; a key the user put on a table stays; an
+/// unbind takes the key out and drops the record.
+#[tokio::test]
+async fn a_rebind_onto_another_table_takes_the_earlier_key_out() {
+    let env = Env::new();
+    env.write(
+        CONFIG_REL,
+        "model_provider = \"a\"\n\n[model_providers.a]\nname = \"a\"\nbase_url = \"https://a.example/v1\"\n\n[model_providers.b]\nname = \"b\"\nbase_url = \"https://b.example/v1\"\n\n[model_providers.mine]\nname = \"mine\"\nexperimental_bearer_token = \"sk-users-own\"\n",
+    );
+    rekey(&env, "sk-one", None).await;
+    assert!(env.read(bound_record::RECORD).is_some());
+    let switched = env
+        .read(CONFIG_REL)
+        .unwrap()
+        .replace("model_provider = \"a\"", "model_provider = \"b\"");
+    env.write(CONFIG_REL, &switched);
+    rekey(&env, "sk-two", None).await;
+    let config = env.read(CONFIG_REL).unwrap();
+    assert!(!config.contains("sk-one"), "{config}");
+    assert_eq!(bearer_token(&config).as_deref(), Some("sk-two"));
+    assert!(config.contains("sk-users-own"), "{config}");
+
+    save_files(
+        &env,
+        Binding::Panel,
+        TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![
+                TomlEdit::OfficialProvider,
+                TomlEdit::ForgetKey("sk-two".into()),
+            ],
+        },
+        AuthInput::Keep,
+    )
+    .await;
+    let config = env.read(CONFIG_REL).unwrap();
+    assert!(!config.contains("sk-two"), "{config}");
+    assert!(config.contains("sk-users-own"), "{config}");
+    assert!(env.read(bound_record::RECORD).is_none());
+}
+
+/// An inactive codeg table holding a key the user typed is theirs: a panel
+/// save keeps the table and the key.
+#[test]
+fn an_inactive_codeg_table_with_the_users_key_is_kept() {
+    let text = "model = \"gpt-5.5\"\n\n[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://mine.example/v1\"\nexperimental_bearer_token = \"sk-users-own\"\n";
+    let config = compose_toml(
+        &TomlInput {
+            base: Some(text.into()),
+            baseline: Some(text.into()),
+            edits: Vec::new(),
+        },
+        text,
+    )
+    .unwrap();
+    assert!(config.contains("sk-users-own"), "{config}");
+}
+
+/// The binding record a bind would have left for `key` on `table`.
+fn record_binding(env: &Env, table: &str, key: &str) {
+    env.write(
+        bound_record::RECORD,
+        &json!({"table": table, "key_sha256": sha256_hex(key.as_bytes())}).to_string(),
+    );
+}
+
+/// Binding onto a table of the user's that names an `env_key`: the key
+/// variable goes with the bearer token, so codex sends the bound key and not
+/// the variable's to the new endpoint.
+#[test]
+fn a_bind_drops_the_tables_env_key() {
+    let disk = "model_provider = \"mine\"\n[model_providers.mine]\nname = \"mine\"\nbase_url = \"https://old.example/v1\"\nenv_key = \"MY_KEY\"\n";
+    let config = compose_toml(
+        &TomlInput {
+            base: None,
+            baseline: None,
+            edits: vec![TomlEdit::ProviderEndpoint {
+                base_url: "https://new.example/v1".into(),
+                api_key: "sk-bound".into(),
+            }],
+        },
+        disk,
+    )
+    .unwrap();
+    assert!(!config.contains("env_key"), "{config}");
+    assert_eq!(bearer_token(&config).as_deref(), Some("sk-bound"));
+}
+
+/// A damaged recovery copy stops the unbind and stays, even when the live
+/// login needs none of it.
+#[tokio::test]
+async fn a_damaged_backup_is_reported_and_kept_with_a_live_login() {
+    let env = Env::new();
+    env.write(AUTH_REL, CHATGPT_AUTH);
+    env.write(official_auth::BACKUP, "{broken");
+    let config = "model_provider = \"codeg\"\n[model_providers.codeg]\nname = \"codeg\"\nexperimental_bearer_token = \"sk-third\"\n";
+    env.write(CONFIG_REL, config);
+    let published = env.published();
+    let mut auth = CHATGPT_AUTH.to_string();
+    let error = official_auth::targets(
+        &env.home(),
+        &AuthInput::Keep,
+        &[TomlEdit::OfficialProvider],
+        (published.auth_text(), published.config_text()),
+        &mut auth,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_config");
+    assert_eq!(env.read(official_auth::BACKUP).as_deref(), Some("{broken"));
+    assert_eq!(env.read(CONFIG_REL).as_deref(), Some(config));
+}
+
+/// auth.json with bytes that are not UTF-8 is refused by a bind, before the
+/// replacement characters a text read makes could be written back.
+#[test]
+fn a_bind_refuses_an_auth_json_that_is_not_utf8() {
+    let env = Env::new();
+    let mut bytes = br#"{"auth_mode":"chatgpt","tokens":{"access_token":"a"#.to_vec();
+    bytes.push(0xff);
+    bytes.extend_from_slice(br#""}}"#);
+    std::fs::write(env.home().join(AUTH_REL), &bytes).unwrap();
+    let error = compose_published_auth(
+        &AuthInput::SetKey {
+            base: None,
+            key: "sk-third".into(),
+        },
+        &env.published(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_config");
+    assert_eq!(std::fs::read(env.home().join(AUTH_REL)).unwrap(), bytes);
+}
+
+/// A recovery copy with bytes that are not UTF-8 is damage, though a lossy
+/// read of it would still parse as a login: the unbind stops and keeps it.
+#[test]
+fn a_backup_that_is_not_utf8_is_reported_and_kept() {
+    let env = Env::new();
+    let mut bytes = br#"{"auth_mode":"chatgpt","tokens":{"access_token":"a"#.to_vec();
+    bytes.push(0xff);
+    bytes.extend_from_slice(br#""}}"#);
+    std::fs::write(env.home().join(official_auth::BACKUP), &bytes).unwrap();
+    let mut auth = String::new();
+    let error = official_auth::targets(
+        &env.home(),
+        &AuthInput::Keep,
+        &[TomlEdit::OfficialProvider],
+        ("", ""),
+        &mut auth,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_config");
+    assert_eq!(
+        std::fs::read(env.home().join(official_auth::BACKUP)).unwrap(),
+        bytes
+    );
+}
+
+/// A binding record that does not read stops the unbind instead of passing
+/// for no record, which would leave the key dodoer wrote in its table.
+#[test]
+fn a_damaged_binding_record_stops_the_unbind() {
+    let env = Env::new();
+    env.write(bound_record::RECORD, "{broken");
+    let mut doc: toml_edit::Document =
+        "model_provider = \"mine\"\n[model_providers.mine]\nname = \"mine\"\nexperimental_bearer_token = \"sk-third\"\n"
+            .parse()
+            .unwrap();
+    let error =
+        bound_record::settle(&env.home(), &[TomlEdit::OfficialProvider], "", &mut doc).unwrap_err();
+    assert_eq!(error.code, "invalid_config");
+    assert!(doc.to_string().contains("sk-third"));
+    assert_eq!(env.read(bound_record::RECORD).as_deref(), Some("{broken"));
+}
+
+/// Refresh times compare as points in time: a login refreshed half a second
+/// later is newer, though `.500Z` sorts before `Z` as text.
+#[test]
+fn a_login_refreshed_within_the_same_second_is_newer() {
+    let live = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"fresh"},"last_refresh":"2026-11-26T08:00:00.500Z"}"#;
+    let draft = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"stale"},"last_refresh":"2026-11-26T08:00:00Z"}"#;
+    let kept = official_auth::keep_login(draft, live).unwrap();
+    assert!(kept.contains("fresh") && !kept.contains("stale"), "{kept}");
+    let sent = official_auth::keep_login(live, draft).unwrap();
+    assert_eq!(sent, live);
 }

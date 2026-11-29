@@ -31,7 +31,10 @@
 //! processes, each with a database of its own, sharing one `CODEX_HOME`
 //! refresh the same published config instead of writing each other's.
 
+pub mod bound_key;
+mod bound_record;
 pub mod lock;
+mod official_auth;
 pub mod txn;
 
 use std::collections::HashMap;
@@ -48,6 +51,7 @@ use crate::acp::codex_endpoint_catalog::{
 use crate::acp::codex_model_catalog::{self as catalog, CatalogFormat, CodexModelConfig};
 use crate::acp::codex_runtime::{self, CodexRuntime, JudgeError, ValidatedRuntime};
 
+pub use bound_key::{bearer_token, compose_published_auth, holds_this_key, provider_key};
 pub use lock::{CodexHomeGuard, LockError, LOCK_WAIT};
 pub use txn::{Repair, Target, TxnError};
 
@@ -603,7 +607,7 @@ pub fn request_for(
             "the model list can only come from the provider codeg configures",
         )
     })?;
-    let key = auth_api_key(auth_text).unwrap_or_default();
+    let key = provider_key(toml_text, auth_text).unwrap_or_default();
     EndpointRequest::new(
         &parts.base_url,
         source.url.as_deref(),
@@ -617,8 +621,17 @@ pub fn request_for(
 /// A structured change to config.toml, applied on top of its base.
 #[derive(Debug, Clone)]
 pub enum TomlEdit {
-    /// codeg's own provider, pointed at a bound provider's endpoint.
-    ProviderEndpoint { base_url: String },
+    /// Explicitly unbind and return to the official login.
+    OfficialProvider,
+    /// The unbound provider's key, as auth.json's `OPENAI_API_KEY` (where
+    /// earlier builds put it). config.toml follows the binding record.
+    ForgetKey(String),
+    /// Stored providers' keys: what a binding may have written.
+    KnownKeys(Vec<String>),
+    /// codeg's own provider, pointed at a bound provider's endpoint and key.
+    ProviderEndpoint { base_url: String, api_key: String },
+    /// Before `ProviderEndpoint`: the user's table an unbind put back left.
+    ProviderTable(String),
     /// The Codex panel's sandbox / approval controls.
     Sandbox(crate::acp::types::CodexSandboxStructuredConfig),
 }
@@ -630,8 +643,9 @@ pub enum AuthInput {
     Keep,
     /// The panel's whole text.
     Text(String),
-    /// Disk (or `base`, when given) with `OPENAI_API_KEY` set — a bound
-    /// provider's key. An empty key leaves the field as it is.
+    /// Disk (or `base`, when given) for a bound provider. The key itself goes
+    /// to config.toml ([`bound_key`]); a copy of it in `OPENAI_API_KEY` is
+    /// cleared.
     SetKey { base: Option<String>, key: String },
 }
 
@@ -674,6 +688,7 @@ const BUILT_IN_PROVIDERS: &[&str] = &[
 fn apply_provider_endpoint(
     doc: &mut toml_edit::Document,
     base_url: &str,
+    api_key: &str,
 ) -> Result<(), CatalogError> {
     // The active provider gets the endpoint — codeg's own unless the user
     // named one of theirs. Only codeg's table gets codeg's keys.
@@ -708,23 +723,11 @@ fn apply_provider_endpoint(
     } else {
         table.insert("base_url", toml_edit::value(base_url));
     }
-    if active != CODEG_PROVIDER {
-        return Ok(());
+    if active == CODEG_PROVIDER {
+        table.insert("name", toml_edit::value(CODEG_PROVIDER));
+        table.insert("wire_api", toml_edit::value("responses"));
     }
-    table.insert("name", toml_edit::value(CODEG_PROVIDER));
-    table.insert("wire_api", toml_edit::value("responses"));
-    let actor_auth = table
-        .get("http_headers")
-        .and_then(|h| h.as_table_like())
-        .is_some_and(|h| {
-            h.iter().any(|(name, v)| {
-                name.eq_ignore_ascii_case("x-openai-actor-authorization")
-                    && v.as_str().is_some_and(|s| !s.trim().is_empty())
-            })
-        });
-    if table.get("requires_openai_auth").is_none() && !actor_auth {
-        table.insert("requires_openai_auth", toml_edit::value(true));
-    }
+    bound_key::apply(table, api_key);
     Ok(())
 }
 
@@ -771,11 +774,23 @@ pub fn compose_toml(input: &TomlInput, disk: &str) -> Result<String, CatalogErro
     }
     let mut doc = parse_doc(&text)?;
     for edit in &input.edits {
-        if let TomlEdit::ProviderEndpoint { base_url } = edit {
-            apply_provider_endpoint(&mut doc, base_url)?;
+        if matches!(edit, TomlEdit::OfficialProvider) {
+            doc.remove("model_provider");
+        }
+        if let TomlEdit::ProviderTable(table) = edit {
+            bound_key::reactivate(&mut doc, table);
+        }
+        if let TomlEdit::ProviderEndpoint { base_url, api_key } = edit {
+            apply_provider_endpoint(&mut doc, base_url, api_key)?;
         }
     }
-    if input.base.is_some() {
+    bound_key::panel_save(&mut doc, input, disk);
+    if input.base.is_some()
+        || input
+            .edits
+            .iter()
+            .any(|e| matches!(e, TomlEdit::OfficialProvider))
+    {
         prune_inactive_codeg_provider(&mut doc);
     }
     Ok(doc.to_string())
@@ -785,36 +800,8 @@ pub fn compose_auth(input: &AuthInput, disk: &str) -> Result<String, CatalogErro
     match input {
         AuthInput::Keep => Ok(disk.to_string()),
         AuthInput::Text(text) if text.trim().is_empty() => Ok(disk.to_string()),
-        AuthInput::Text(text) => {
-            let parsed: Value = serde_json::from_str(text)
-                .map_err(|e| err("invalid_config", format!("invalid codex auth.json: {e}")))?;
-            if !parsed.is_object() {
-                return Err(err(
-                    "invalid_config",
-                    "invalid codex auth.json: root must be a JSON object",
-                ));
-            }
-            Ok(text.clone())
-        }
-        AuthInput::SetKey { base, key } => {
-            let source = base.as_deref().unwrap_or(disk);
-            let mut value = serde_json::from_str::<Value>(source)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| serde_json::json!({}));
-            if key.trim().is_empty() {
-                return Ok(if source.trim().is_empty() {
-                    String::new()
-                } else {
-                    source.to_string()
-                });
-            }
-            if value.get("OPENAI_API_KEY").and_then(Value::as_str) == Some(key.as_str()) {
-                return Ok(source.to_string());
-            }
-            value["OPENAI_API_KEY"] = Value::String(key.clone());
-            serde_json::to_string_pretty(&value).map_err(|e| io_err("serialize auth.json", e))
-        }
+        AuthInput::Text(text) => official_auth::keep_login(text, disk),
+        AuthInput::SetKey { base, key } => bound_key::compose_auth(base.as_deref(), key, disk),
     }
 }
 
@@ -1004,7 +991,11 @@ pub async fn plan_preview(
             .upstream
             .clone()
             .filter(|up| {
-                format_ok(up) && published.meta.as_ref().is_some_and(|m| same_request(m, request))
+                format_ok(up)
+                    && published
+                        .meta
+                        .as_ref()
+                        .is_some_and(|m| same_request(m, request))
             })
             .or_else(|| {
                 cache
@@ -1027,7 +1018,8 @@ pub async fn plan_preview(
     if plan.manages_catalog() {
         set_root(&mut doc, "model_catalog_json", Some(catalog::CATALOG_REL));
         set_root(&mut doc, "model", default_model.as_deref());
-    } else if doc_root_str(&doc, "model_catalog_json").is_some_and(|v| is_codeg_catalog_ref(&v, home))
+    } else if doc_root_str(&doc, "model_catalog_json")
+        .is_some_and(|v| is_codeg_catalog_ref(&v, home))
     {
         remove_root(&mut doc, "model_catalog_json");
     }
@@ -1884,7 +1876,7 @@ impl LockedHome {
         let published = &self.published;
         let home = self.guard.home();
         let config = compose_toml(toml, published.config_text())?;
-        let auth_text = compose_auth(auth, published.auth_text())?;
+        let mut auth_text = compose_published_auth(auth, published)?;
 
         // 1. Still what it was built on?
         if published.snapshot_id() != prepared.basis.snapshot_id {
@@ -1970,10 +1962,18 @@ impl LockedHome {
                 ReleaseModel::Clear => set_root(&mut doc, "model", None),
             }
         }
+        let pre = toml.base.as_deref().unwrap_or(published.config_text());
+        let mut targets = bound_record::settle(home, &toml.edits, pre, &mut doc)?;
         let config_out = doc.to_string();
 
         // 4. One transaction, files before what references them.
-        let mut targets = Vec::new();
+        targets.extend(official_auth::targets(
+            home,
+            auth,
+            &toml.edits,
+            (published.auth_text(), published.config_text()),
+            &mut auth_text,
+        )?);
         if let PlanKind::Static(built) = &prepared.plan {
             targets.push(Target::write(catalog::CATALOG_REL, built.bytes.clone()));
         }
@@ -2010,14 +2010,20 @@ impl LockedHome {
             None => targets.push(Target::delete(catalog::SOURCE_REL)),
         }
         let auth_changes = match auth {
-            AuthInput::Keep => false,
+            AuthInput::Keep => auth_text != published.auth_text(),
             AuthInput::Text(t) => !t.trim().is_empty(),
             AuthInput::SetKey { .. } => true,
         };
         if auth_changes && !auth_text.is_empty() {
-            targets.push(Target::write(AUTH_REL, auth_text.clone().into_bytes()));
+            targets.push(Target {
+                private: true,
+                ..Target::write(AUTH_REL, auth_text.clone().into_bytes())
+            });
         }
-        targets.push(Target::write(CONFIG_REL, config_out.clone().into_bytes()));
+        targets.push(Target {
+            private: bound_key::holds_key(&config_out),
+            ..Target::write(CONFIG_REL, config_out.clone().into_bytes())
+        });
         let report = txn::commit_files(&self.guard, targets)?;
         Ok(CommitOutcome {
             changed: report.changed,

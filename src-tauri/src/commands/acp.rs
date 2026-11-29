@@ -12032,6 +12032,7 @@ pub(crate) async fn cascade_update_model_provider(
     provider_id: i32,
     new_api_url: &str,
     new_api_key: &str,
+    old_api_key: &str,
     new_model: Option<&str>,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
@@ -12091,9 +12092,10 @@ pub(crate) async fn cascade_update_model_provider(
         // list when that is the source); its failure is reported, after the
         // other agents are done.
         if agent_type == AgentType::Codex {
-            let change = crate::commands::codex_catalog::CodexUserChange::reapply(
+            let mut change = crate::commands::codex_catalog::CodexUserChange::reapply(
                 crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
             );
+            change.retired_keys = vec![old_api_key.to_string()];
             if let Err(e) = crate::commands::codex_catalog::commit_user_change(db, &change).await {
                 codex_error = Some(e);
             }
@@ -13377,12 +13379,15 @@ pub(crate) async fn acp_update_agent_preferences_core(
         // manages are recomputed rather than taken from the submitted text.
         if codex_auth_json.is_some() || codex_config_toml.is_some() {
             let change = crate::commands::codex_catalog::CodexUserChange {
+                return_to_official: false,
                 panel_intent: None,
                 toml_base: codex_config_toml,
                 toml_baseline: None,
                 sandbox: None,
                 auth_text: codex_auth_json,
-                fetch: crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
+                ..crate::commands::codex_catalog::CodexUserChange::reapply(
+                    crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
+                )
             };
             crate::commands::codex_catalog::commit_user_change(db, &change)
                 .await
@@ -13545,14 +13550,20 @@ pub(crate) async fn acp_update_agent_env_core(
         }
     }
 
+    // Codex unbind: the files go back to the official login first.
+    let codex_binding =
+        crate::commands::codex_catalog::begin_binding_change(db, agent_type, model_provider_id)
+            .await
+            .map_err(crate::commands::codex_catalog::to_acp_error)?;
     let patch = agent_setting_service::AgentSettingsUpdate {
         enabled,
         env_json: serialize_env_map(&merged_env)?,
         model_provider_id,
     };
-    agent_setting_service::update(&db.conn, agent_type, patch)
-        .await
-        .map_err(|e| AcpError::protocol(e.to_string()))?;
+    if let Err(e) = agent_setting_service::update(&db.conn, agent_type, patch.clone()).await {
+        crate::commands::codex_catalog::abort_binding_change(db, codex_binding).await;
+        return Err(AcpError::protocol(e.to_string()));
+    }
 
     // Authoritatively rewrite the local config.env so a stale model key (e.g. the
     // custom model option) cannot survive a bind/rebind via any save path. `None`
@@ -13565,17 +13576,10 @@ pub(crate) async fn acp_update_agent_env_core(
         }
     }
 
-    // Codex bound to a provider: its endpoint, key and model list reach
-    // codex's files, the list fetched from the provider when it is the
-    // source. Unbinding leaves them to the panel save that follows.
-    if agent_type == AgentType::Codex && model_provider_id.is_some() {
-        let change = crate::commands::codex_catalog::CodexUserChange::reapply(
-            crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
-        );
-        crate::commands::codex_catalog::commit_user_change(db, &change)
-            .await
-            .map_err(crate::commands::codex_catalog::to_acp_error)?;
-    }
+    // Codex bound to a provider: its files follow, or the binding is put back.
+    crate::commands::codex_catalog::finish_binding_change(db, codex_binding, &patch)
+        .await
+        .map_err(crate::commands::codex_catalog::to_acp_error)?;
 
     emit_acp_agents_updated(emitter, "env_updated", Some(agent_type));
     Ok(())
@@ -13691,12 +13695,15 @@ pub(crate) async fn acp_update_agent_config_core(
             || codex_model_catalog.is_some()
         {
             let change = crate::commands::codex_catalog::CodexUserChange {
+                return_to_official: false,
                 panel_intent: codex_model_catalog,
                 toml_base: codex_config_toml,
                 toml_baseline: codex_config_toml_baseline,
                 sandbox: codex_sandbox,
                 auth_text: codex_auth_json,
-                fetch: crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
+                ..crate::commands::codex_catalog::CodexUserChange::reapply(
+                    crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
+                )
             };
             crate::commands::codex_catalog::commit_user_change(db, &change)
                 .await

@@ -35,6 +35,8 @@ const ORPHAN_AGE: Duration = Duration::from_secs(10 * 60);
 pub struct Target {
     pub name: String,
     pub content: Option<Vec<u8>>,
+    /// The new copy is owner-only, whatever the live file allowed.
+    pub private: bool,
 }
 
 impl Target {
@@ -42,6 +44,7 @@ impl Target {
         Self {
             name: name.to_string(),
             content: Some(content),
+            private: false,
         }
     }
 
@@ -49,6 +52,7 @@ impl Target {
         Self {
             name: name.to_string(),
             content: None,
+            private: false,
         }
     }
 }
@@ -181,6 +185,24 @@ fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// Stage `bytes` at `tmp`. A private copy holds a key (auth.json, a
+/// config.toml with a bound provider's token): it is created owner-only, so
+/// the key is never readable by others, not even before it is tightened.
+fn write_staged(tmp: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.open(tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    super::bound_key::owner_only(tmp, private)
+}
+
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Ok(d) = std::fs::File::open(dir) {
@@ -245,11 +267,20 @@ pub fn commit_files(
 
     // 1. Only what changes takes part.
     let mut staged: Vec<(JournalTarget, Option<Vec<u8>>)> = Vec::new();
+    let private: Vec<String> = targets
+        .iter()
+        .filter(|t| t.private)
+        .map(|t| t.name.clone())
+        .collect();
     for t in targets {
         let path = home.join(&t.name);
         let old_hash = hash_of(&path).map_err(|e| io(&format!("read {}", path.display()), e))?;
         let new_hash = t.content.as_deref().map(sha256_hex);
         if old_hash == new_hash {
+            if t.private && old_hash.is_some() {
+                super::bound_key::owner_only(&path, true)
+                    .map_err(|e| io("restrict credential file permissions", e))?;
+            }
             continue;
         }
         staged.push((
@@ -281,7 +312,8 @@ pub fn commit_files(
         let Some(bytes) = &staged[i].1 else { continue };
         let name = staged[i].0.name.clone();
         let tmp = format!("{TXN_PREFIX}{txn}-{name}.tmp");
-        if let Err(e) = write_synced(&home.join(&tmp), bytes) {
+        let staged_ok = write_staged(&home.join(&tmp), bytes, private.contains(&name));
+        if let Err(e) = staged_ok {
             cleanup_partial(&staged);
             let _ = std::fs::remove_file(home.join(&tmp));
             return Err(io(&format!("stage {name}"), e));

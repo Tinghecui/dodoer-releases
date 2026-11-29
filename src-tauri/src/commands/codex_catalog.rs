@@ -89,9 +89,245 @@ async fn current_owner(db: &AppDatabase) -> Result<Owner, CatalogError> {
     })
 }
 
+/// Codex's bind and unbind, from reading the binding through the files'
+/// commit and the binding's write, one at a time; other commits wait for them.
+static BINDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) async fn binding_lock(
+    agent_type: AgentType,
+) -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    // Only Codex's binding rewrites the agent's own files (upstream asks
+    // the agent profile; this fork has no profiles).
+    if agent_type != AgentType::Codex {
+        return None;
+    }
+    Some(BINDING.lock().await)
+}
+
+/// Stored providers' keys: what a binding may have written.
+async fn provider_keys(db: &AppDatabase) -> Result<Vec<String>, CatalogError> {
+    Ok(model_provider_service::list_all(&db.conn)
+        .await
+        .map_err(db_error)?
+        .into_iter()
+        .filter(|p| !p.api_key.trim().is_empty())
+        .map(|p| p.api_key.trim().to_string())
+        .collect())
+}
+
+pub(crate) async fn bound_provider(db: &AppDatabase) -> Result<Option<i32>, CatalogError> {
+    Ok(
+        agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
+            .await
+            .map_err(db_error)?
+            .and_then(|s| s.model_provider_id),
+    )
+}
+
+/// A Codex binding change in progress: binds and unbinds wait for it, and a
+/// bind that cannot be published puts the settings row back.
+pub(crate) struct BindingChange {
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+    binds: bool,
+    /// An unbind that published the official files: its journal is open.
+    unbinds: bool,
+    before: Option<crate::db::entities::agent_setting::Model>,
+}
+
+/// Before an agent's binding is written. Codex's files go back to the
+/// official login while the binding is still recorded, under an unbind
+/// journal ([`unbind_journal`]): an unbind whose row is not written (the
+/// write fails, the process quits) has its files put back in line with the
+/// binding, and a retry finishes it. A bind is checked first: a damaged
+/// auth.json stops it before anything is written.
+pub(crate) async fn begin_binding_change(
+    db: &AppDatabase,
+    agent_type: AgentType,
+    model_provider_id: Option<i32>,
+) -> Result<Option<BindingChange>, CatalogError> {
+    let home = crate::commands::acp::codex_home_dir();
+    begin_binding_change_at(
+        db,
+        &home,
+        &EndpointCache::default(),
+        agent_type,
+        model_provider_id,
+    )
+    .await
+}
+
+async fn begin_binding_change_at(
+    db: &AppDatabase,
+    home: &Path,
+    cache: &EndpointCache,
+    agent_type: AgentType,
+    model_provider_id: Option<i32>,
+) -> Result<Option<BindingChange>, CatalogError> {
+    let Some(guard) = binding_lock(agent_type).await else {
+        return Ok(None);
+    };
+    // An earlier unbind not yet settled keeps its journal (the table it took
+    // the binding from): a new change waits, rather than writing over it.
+    if let Err(e) = unbind_journal::settle(db, home, cache).await {
+        return Err(CatalogError {
+            message: format!("an earlier unbind could not be settled: {}", e.message),
+            ..e
+        });
+    }
+    // Read before the files change: an unbind that published them always
+    // hands back a change the caller can abort.
+    let before = agent_setting_service::get_by_agent_type(&db.conn, agent_type)
+        .await
+        .map_err(db_error)?;
+    let mut unbinds = false;
+    if model_provider_id.is_some() {
+        let published = Published::read(home)?;
+        let probe = AuthInput::SetKey {
+            base: None,
+            key: String::new(),
+        };
+        commit::compose_published_auth(&probe, &published)?;
+    } else if let Some(bound) = bound_provider(db).await? {
+        let table = active_provider(Published::read(home)?.config_text());
+        unbind_journal::open(home, Some(bound), table)?;
+        let mut change = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+        change.return_to_official = true;
+        if let Err(e) = commit_user_change_at(db, home, cache, &change).await {
+            unbind_journal::close(home);
+            return Err(e);
+        }
+        unbinds = true;
+    }
+    Ok(Some(BindingChange {
+        _guard: guard,
+        binds: model_provider_id.is_some(),
+        unbinds,
+        before,
+    }))
+}
+
+/// After the binding is written (`written`, the row the bind wrote): a bind
+/// reaches codex's files (its endpoint, key and model list, fetched from the
+/// provider when that is the source). If that fails, the settings row goes
+/// back to what it was, so the settings and the files agree.
+pub(crate) async fn finish_binding_change(
+    db: &AppDatabase,
+    change: Option<BindingChange>,
+    written: &agent_setting_service::AgentSettingsUpdate,
+) -> Result<(), CatalogError> {
+    let home = crate::commands::acp::codex_home_dir();
+    finish_binding_change_at(db, &home, &EndpointCache::default(), change, written).await
+}
+
+async fn finish_binding_change_at(
+    db: &AppDatabase,
+    home: &Path,
+    cache: &EndpointCache,
+    change: Option<BindingChange>,
+    written: &agent_setting_service::AgentSettingsUpdate,
+) -> Result<(), CatalogError> {
+    if change.as_ref().is_some_and(|c| c.unbinds) {
+        unbind_journal::close(home);
+    }
+    let Some(change) = change.filter(|c| c.binds) else {
+        return Ok(());
+    };
+    let reapply = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+    let Err(e) = commit_user_change_at(db, home, cache, &reapply).await else {
+        return Ok(());
+    };
+    // A save landing between the read and the write misses the conditional
+    // write: read again while the binding is still this bind's.
+    for _ in 0..ROLLBACK_ATTEMPTS {
+        // A row another bind has moved on from is not ours to put back.
+        let Some(now) = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
+            .await
+            .map_err(db_error)?
+            .filter(|now| now.model_provider_id == written.model_provider_id)
+        else {
+            return Err(e);
+        };
+        #[cfg(test)]
+        if let Some(env) = SAVE_BEFORE_ROLLBACK.with(|s| s.take()) {
+            agent_setting_service::update_preferences(
+                &db.conn,
+                AgentType::Codex,
+                now.enabled,
+                Some(env),
+            )
+            .await
+            .map_err(db_error)?;
+        }
+        // Compared with what this bind wrote, not a later read: a save made
+        // while the files were published stays, and only the binding goes back.
+        let before = change
+            .before
+            .as_ref()
+            .filter(|_| now.enabled == written.enabled && now.env_json == written.env_json);
+        let restore = agent_setting_service::AgentSettingsUpdate {
+            enabled: before.map_or(now.enabled, |b| b.enabled),
+            env_json: before.map_or(now.env_json.clone(), |b| b.env_json.clone()),
+            model_provider_id: change.before.as_ref().and_then(|b| b.model_provider_id),
+        };
+        if agent_setting_service::update_if_unchanged(&db.conn, AgentType::Codex, &now, restore)
+            .await
+            .map_err(db_error)?
+        {
+            return Err(e);
+        }
+    }
+    Err(CatalogError {
+        message: format!("{}; the binding could not be put back", e.message),
+        ..e
+    })
+}
+
+const ROLLBACK_ATTEMPTS: usize = 5;
+
+/// The binding's row could not be written: an unbind's files, already
+/// official, follow the binding the row still records. A bind has written
+/// nothing yet.
+pub(crate) async fn abort_binding_change(db: &AppDatabase, change: Option<BindingChange>) {
+    let home = crate::commands::acp::codex_home_dir();
+    abort_binding_change_at(db, &home, &EndpointCache::default(), change).await;
+}
+
+async fn abort_binding_change_at(
+    db: &AppDatabase,
+    home: &Path,
+    cache: &EndpointCache,
+    change: Option<BindingChange>,
+) {
+    // `change` holds the binding lock until the files are settled.
+    if change.as_ref().is_some_and(|c| c.unbinds) {
+        if let Err(e) = unbind_journal::settle(db, home, cache).await {
+            tracing::warn!("[codex-catalog] the unbind's files stay official until restart: {e}");
+        }
+    }
+}
+
+/// At startup: an unbind the last run left half done (see
+/// [`unbind_journal`]) has its files put back in line with the settings row.
+pub async fn settle_interrupted_unbind(db: &AppDatabase) {
+    let _binding = BINDING.lock().await;
+    let home = crate::commands::acp::codex_home_dir();
+    match unbind_journal::settle(db, &home, &EndpointCache::default()).await {
+        Ok(true) => tracing::info!("[codex-catalog] settled an unbind the last run left half done"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("[codex-catalog] could not settle an interrupted unbind: {e}"),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A preference save landing between the rollback's read and its write.
+    static SAVE_BEFORE_ROLLBACK: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+}
+
 /// What a user's save, bind, provider edit or refresh asks for.
 #[derive(Debug, Clone)]
 pub(crate) struct CodexUserChange {
+    pub return_to_official: bool,
     /// The panel's model list intent (`Some("")` clears it); `None` keeps the
     /// published one. A bound provider's own list wins over it.
     pub panel_intent: Option<String>,
@@ -105,6 +341,13 @@ pub(crate) struct CodexUserChange {
     /// auth.json as submitted; `None` keeps disk.
     pub auth_text: Option<String>,
     pub fetch: FetchPolicy,
+    /// A provider's keys from before an edit that replaced them in the
+    /// database: an earlier build's binding may have written one into
+    /// auth.json.
+    pub retired_keys: Vec<String>,
+    /// The user's table an interrupted unbind took the binding from: the
+    /// binding goes back there, not into codeg's.
+    pub provider_table: Option<String>,
 }
 
 impl CodexUserChange {
@@ -112,12 +355,15 @@ impl CodexUserChange {
     /// edit, "Refresh now".
     pub fn reapply(fetch: FetchPolicy) -> Self {
         Self {
+            return_to_official: false,
             panel_intent: None,
             toml_base: None,
             toml_baseline: None,
             sandbox: None,
             auth_text: None,
             fetch,
+            retired_keys: Vec::new(),
+            provider_table: None,
         }
     }
 }
@@ -131,8 +377,23 @@ struct Resolved {
     release_model: ReleaseModel,
 }
 
-fn resolve(owner: &Owner, change: &CodexUserChange, published: &Published) -> Resolved {
+fn resolve(
+    owner: &Owner,
+    change: &CodexUserChange,
+    published: &Published,
+    known_keys: &[String],
+) -> Resolved {
     let mut edits = Vec::new();
+    if change.return_to_official {
+        // The binding is still recorded: the files follow the panel, and the
+        // provider's key goes wherever dodoer wrote it.
+        edits.push(TomlEdit::OfficialProvider);
+        if let Owner::Provider { api_key, .. } = owner {
+            if !api_key.trim().is_empty() {
+                edits.push(TomlEdit::ForgetKey(api_key.trim().to_string()));
+            }
+        }
+    }
     if let Some(sandbox) = &change.sandbox {
         edits.push(TomlEdit::Sandbox(sandbox.clone()));
     }
@@ -141,20 +402,35 @@ fn resolve(owner: &Owner, change: &CodexUserChange, published: &Published) -> Re
         baseline: change.toml_baseline.clone(),
         edits,
     };
+    let owner = if change.return_to_official {
+        &Owner::Panel
+    } else {
+        owner
+    };
+    if !known_keys.is_empty() {
+        edits.push(TomlEdit::KnownKeys(known_keys.to_vec()));
+    }
     match owner {
         Owner::Panel => Resolved {
             binding: Binding::Panel,
-            intent_raw: change
-                .panel_intent
-                .clone()
-                .or_else(|| published.sidecar.clone()),
+            intent_raw: change.panel_intent.clone().or_else(|| {
+                if change.return_to_official {
+                    None
+                } else {
+                    published.sidecar.clone()
+                }
+            }),
             toml: toml(edits),
             auth: change
                 .auth_text
                 .clone()
                 .map(AuthInput::Text)
                 .unwrap_or(AuthInput::Keep),
-            release_model: ReleaseModel::Keep,
+            release_model: if change.return_to_official {
+                ReleaseModel::Clear
+            } else {
+                ReleaseModel::Keep
+            },
         },
         Owner::Provider {
             id,
@@ -162,8 +438,12 @@ fn resolve(owner: &Owner, change: &CodexUserChange, published: &Published) -> Re
             api_key,
             model,
         } => {
+            if let Some(table) = &change.provider_table {
+                edits.push(TomlEdit::ProviderTable(table.clone()));
+            }
             edits.push(TomlEdit::ProviderEndpoint {
                 base_url: api_url.clone(),
+                api_key: api_key.clone(),
             });
             let release_model = match crate::commands::acp::provider_codex_model_action(
                 AgentType::Codex,
@@ -223,6 +503,16 @@ pub(crate) async fn commit_user_change(
     db: &AppDatabase,
     change: &CodexUserChange,
 ) -> Result<UserCommit, CatalogError> {
+    // Not between an unbind's files and its binding being cleared.
+    let _binding = BINDING.lock().await;
+    commit_while_binding(db, change).await
+}
+
+/// [`commit_user_change`] for a caller holding [`binding_lock`].
+pub(crate) async fn commit_while_binding(
+    db: &AppDatabase,
+    change: &CodexUserChange,
+) -> Result<UserCommit, CatalogError> {
     let home = crate::commands::acp::codex_home_dir();
     commit_user_change_at(db, &home, &EndpointCache::default(), change).await
 }
@@ -234,13 +524,23 @@ pub(crate) async fn commit_user_change_at(
     change: &CodexUserChange,
 ) -> Result<UserCommit, CatalogError> {
     let mut fetch = change.fetch;
+    let mut known = provider_keys(db).await?;
+    known.extend(
+        change
+            .retired_keys
+            .iter()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty()),
+    );
     for _ in 0..2 {
         let owner = current_owner(db).await?;
-        refuse_keyless_provider_source(&owner)?;
+        if !change.return_to_official {
+            refuse_keyless_provider_source(&owner)?;
+        }
         let published = Published::read(home)?;
-        let plan = resolve(&owner, change, &published);
+        let plan = resolve(&owner, change, &published, &known);
         let config = commit::compose_toml(&plan.toml, published.config_text())?;
-        let auth = commit::compose_auth(&plan.auth, published.auth_text())?;
+        let auth = commit::compose_published_auth(&plan.auth, &published)?;
         let prepared = commit::prepare(PrepareInput {
             origin: Origin::User,
             binding: plan.binding.clone(),
@@ -257,7 +557,12 @@ pub(crate) async fn commit_user_change_at(
         }
 
         let locked = commit::lock_home(home).await?;
-        let now = resolve(&current_owner(db).await?, change, locked.published());
+        let now = resolve(
+            &current_owner(db).await?,
+            change,
+            locked.published(),
+            &known,
+        );
         let current = CurrentIntent {
             binding: now.binding.clone(),
             intent_raw: now.intent_raw.clone(),
@@ -337,6 +642,10 @@ pub struct CodexCatalogRequestParams {
     /// `query_params` and `http_headers`; the file on disk when absent.
     #[serde(default)]
     pub config_toml: Option<String>,
+    /// The config.toml the draft was loaded from: how a key the user typed
+    /// is told from one the draft only carried over.
+    #[serde(default)]
+    pub config_toml_baseline: Option<String>,
     /// Only a list in this shape counts, when given.
     #[serde(default)]
     pub format: Option<CatalogFormat>,
@@ -347,6 +656,10 @@ async fn draft_request(
     published: &Published,
     params: &CodexCatalogRequestParams,
 ) -> Result<EndpointRequest, CatalogError> {
+    let mut toml_text = params
+        .config_toml
+        .as_deref()
+        .unwrap_or_else(|| published.config_text());
     let key = match &params.key_source {
         KeySource::Inline { api_key } => api_key.clone(),
         KeySource::Provider {
@@ -374,13 +687,47 @@ async fn draft_request(
                     "a bound provider's list is fetched with the provider's own key",
                 ));
             }
-            commit::auth_api_key(published.auth_text()).unwrap_or_default()
+            // Only a key the user typed into this draft goes to whatever
+            // address the draft holds: its baseline (what it was loaded
+            // from) does not have it. Any other key — carried over in the
+            // draft (a panel opened before an unbind or another panel's
+            // save, the provider since deleted or changed), the published
+            // one, auth.json's — goes only where the published files send
+            // requests, checked on the list URL the request is made to; the
+            // key and the address it belongs to go together. A key any table
+            // of the baseline holds was not typed, whichever table the draft
+            // now makes active. Without a baseline where a draft key came
+            // from is unknown.
+            let unconfirmed = || {
+                err(
+                    "key_source_unconfirmed",
+                    "the API key belongs to another address; choose the key again",
+                )
+            };
+            let typed = commit::bearer_token(toml_text).filter(|key| {
+                params
+                    .config_toml_baseline
+                    .as_deref()
+                    .is_some_and(|b| !commit::holds_this_key(b, key))
+            });
+            if typed.is_none() {
+                let published_key = commit::bearer_token(published.config_text());
+                if commit::bearer_token(toml_text).is_some_and(|k| published_key != Some(k)) {
+                    toml_text = published.config_text();
+                }
+            }
+            let key = commit::provider_key(toml_text, published.auth_text()).unwrap_or_default();
+            if typed.is_none() && !key.trim().is_empty() {
+                let target =
+                    endpoint::resolve_catalog_url(&params.base_url, params.catalog_url.as_deref())
+                        .ok();
+                if target.is_none() || target != published_list_url(published) {
+                    return Err(unconfirmed());
+                }
+            }
+            key
         }
     };
-    let toml_text = params
-        .config_toml
-        .as_deref()
-        .unwrap_or_else(|| published.config_text());
     let parts = commit::codeg_provider_parts(toml_text).unwrap_or_default();
     EndpointRequest::new(
         &params.base_url,
@@ -389,6 +736,17 @@ async fn draft_request(
         &parts.headers,
         &key,
     )
+}
+
+/// The list URL the published files fetch from: the active provider's
+/// address, or the list URL the published intent names.
+fn published_list_url(published: &Published) -> Option<url::Url> {
+    let base = active_base_url(published.config_text()).filter(|a| !a.is_empty())?;
+    let catalog_url = published
+        .intent()
+        .and_then(|i| i.catalog)
+        .and_then(|c| c.url);
+    endpoint::resolve_catalog_url(&base, catalog_url.as_deref()).ok()
 }
 
 /// One OpenAI-list id, with the template codeg would build it from.
@@ -740,16 +1098,14 @@ fn active_base_url(toml_text: &str) -> Option<String> {
 /// Whether the published configuration lags behind the bound provider's
 /// row (config-sync changed it, or applying it failed).
 fn lags_behind(owner: &Owner, published: &Published) -> bool {
-    let Owner::Provider {
-        id, api_key, model, ..
-    } = owner
-    else {
+    let Owner::Provider { id, model, .. } = owner else {
         return false;
     };
     let plan = resolve(
         owner,
         &CodexUserChange::reapply(FetchPolicy::Never),
         published,
+        &[],
     );
     let (Ok(config), Ok(auth)) = (
         commit::compose_toml(&plan.toml, published.config_text()),
@@ -758,8 +1114,8 @@ fn lags_behind(owner: &Owner, published: &Published) -> bool {
         return true;
     };
     let endpoint_moved = active_base_url(published.config_text()) != active_base_url(&config);
-    let key_moved = !api_key.trim().is_empty()
-        && commit::auth_api_key(published.auth_text()).as_deref() != Some(api_key.trim());
+    // An emptied key counts too: the old bearer token must go.
+    let key_moved = commit::bearer_token(published.config_text()) != commit::bearer_token(&config);
     let mut intent = catalog::parse_model_config(model.as_deref());
     if intent.catalog.is_some() && commit::codeg_provider_parts(&config).is_none() {
         intent.catalog = None;
@@ -926,3 +1282,4 @@ pub async fn codex_refresh_endpoint_catalog(
 
 #[cfg(test)]
 mod tests;
+mod unbind_journal;

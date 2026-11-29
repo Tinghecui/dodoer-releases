@@ -435,6 +435,14 @@ pub fn spawn_daemon_services(daemon: &Daemon<'_>, options: &DaemonOptions) -> Da
     if let Some(scheduler) = crate::acp::codex_catalog_refresh::build(daemon.emitter.clone()) {
         tokio::spawn(crate::acp::codex_catalog_refresh::run(scheduler));
     }
+    // A Codex unbind the last run left half done: its files are put back in
+    // line with the settings row (upstream #1282).
+    {
+        let db = daemon.db();
+        tokio::spawn(async move {
+            crate::commands::codex_catalog::settle_interrupted_unbind(&db).await;
+        });
+    }
 
     tokio::spawn(crate::workbench_apps::boot(
         daemon.db(),

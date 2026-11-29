@@ -179,6 +179,37 @@ export function shouldFocusEditorOnPress(
   return !own || !container.contains(own)
 }
 
+/**
+ * 编辑区已经有焦点时，按在卡片里没有控件的空白处（比如底行分支按钮和用量圈
+ * 之间）：浏览器默认的 mousedown 会把焦点移到 BODY，接着打的字就丢了（#1706）。
+ * 这种按下要取消默认动作，光标留在编辑区。按在编辑区里、控件上、传送门里的内容
+ * 都不算。
+ */
+export function shouldKeepEditorFocusOnPress(
+  container: HTMLElement | null,
+  target: EventTarget | null
+): boolean {
+  if (!container || !(target instanceof Element)) return false
+  if (!container.contains(target)) return false
+  const editor = container.querySelector('[contenteditable="true"]')
+  if (!editor?.contains(document.activeElement)) return false
+  if (editor.contains(target)) return false
+  // 按在文字上（比如排队区的提示）是要按住拖动选中文字，不能取消默认动作。
+  // 只有按在不直接带文字的容器上（行与行、按钮与按钮之间的空白）才拦。
+  if (hasOwnText(target)) return false
+  const own = target.closest(COMPOSER_OWN_PRESS_SELECTOR)
+  return !own || !container.contains(own)
+}
+
+function hasOwnText(element: Element): boolean {
+  for (const node of Array.from(element.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
+      return true
+    }
+  }
+  return false
+}
+
 export const ChatInput = memo(function ChatInput({
   hasMessages = false,
   status,
@@ -488,8 +519,17 @@ export const ChatInput = memo(function ChatInput({
         )
         if (focusEditor) expandAndFocus()
         else setFocused(true)
+        // #1706：光标已经在编辑区，按的是卡片里的空白，也不能让光标跑掉。
+        // 鼠标在这里取消（取消 pointerdown 后不再补发 mousedown）；
+        // 触屏交给下面补发的 mousedown 去取消。
+        const keepFocus =
+          !focusEditor &&
+          shouldKeepEditorFocusOnPress(containerRef.current, event.target)
+        if (keepFocus && event.pointerType === "mouse") event.preventDefault()
         touchPressAtRef.current =
-          focusEditor && event.pointerType !== "mouse" ? Date.now() : null
+          (focusEditor || keepFocus) && event.pointerType !== "mouse"
+            ? Date.now()
+            : null
         if (event.pointerType !== "mouse") event.stopPropagation()
       }}
       onPointerUp={(event) => {

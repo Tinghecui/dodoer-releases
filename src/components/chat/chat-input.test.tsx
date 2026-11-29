@@ -19,6 +19,14 @@ vi.mock("@/components/chat/message-input", () => ({
         <button type="button" data-testid="agent-icon">
           agent
         </button>
+        {/* 卡片底行：分支按钮和用量圈之间是没有控件的空白（#1706） */}
+        <div data-testid="bottom-row">
+          <button type="button" data-testid="branch-picker">
+            main
+          </button>
+        </div>
+        {/* 卡片里的普通文字（比如排队区的提示），要能按住拖动选中 */}
+        <p data-testid="card-text">排队中的消息会在这一轮结束后发出</p>
       </div>
     )
   },
@@ -481,6 +489,81 @@ describe("ChatInput automatic collapse", () => {
       cancelable: true,
     })
     fireEvent(card, mousedown)
+    expect(mousedown.defaultPrevented).toBe(false)
+  })
+
+  // #1706：光标已经在编辑区，按卡片底行的空白，浏览器默认的 mousedown
+  // 会把焦点移到 BODY，接着打的字就丢了。
+  it("keeps the caret in the editor when a mouse presses the blank bottom row", () => {
+    const { container } = setup()
+    fireEvent.mouseEnter(container)
+    const editor = screen.getByTestId("editor")
+    act(() => editor.focus())
+    const down = new MouseEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(down, "pointerType", { value: "mouse" })
+    fireEvent(screen.getByTestId("bottom-row"), down)
+    expect(down.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(editor)
+  })
+
+  it("keeps the caret in the editor through a tap on the blank bottom row", () => {
+    const { container } = setup()
+    fireEvent.mouseEnter(container)
+    const editor = screen.getByTestId("editor")
+    act(() => editor.focus())
+    const row = screen.getByTestId("bottom-row")
+    pointerDown(row, "touch")
+    const mousedown = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    fireEvent(row, mousedown)
+    expect(mousedown.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(editor)
+  })
+
+  it("leaves a press on the bottom row's branch button to that button", () => {
+    const { container } = setup()
+    fireEvent.mouseEnter(container)
+    act(() => screen.getByTestId("editor").focus())
+    const branch = screen.getByTestId("branch-picker")
+    const down = new MouseEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(down, "pointerType", { value: "mouse" })
+    fireEvent(branch, down)
+    expect(down.defaultPrevented).toBe(false)
+    pointerDown(branch, "touch")
+    const mousedown = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    fireEvent(branch, mousedown)
+    expect(mousedown.defaultPrevented).toBe(false)
+  })
+
+  it("lets a press on plain card text start a text selection", () => {
+    const { container } = setup()
+    fireEvent.mouseEnter(container)
+    act(() => screen.getByTestId("editor").focus())
+    const text = screen.getByTestId("card-text")
+    const down = new MouseEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(down, "pointerType", { value: "mouse" })
+    fireEvent(text, down)
+    expect(down.defaultPrevented).toBe(false)
+    pointerDown(text, "touch")
+    const mousedown = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    fireEvent(text, mousedown)
     expect(mousedown.defaultPrevented).toBe(false)
   })
 

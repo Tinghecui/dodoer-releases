@@ -292,9 +292,14 @@ pub fn start_delegation_service(
         Arc::new(ConnectionManagerParentLookup { manager: manager() }),
         Arc::new(ConnectionManagerFeedbackLookup { manager: manager() }),
         Arc::new(ConnectionManagerQuestionLookup { manager: manager() }),
-        Arc::new(crate::commands::session_info::DbSessionInfoLookup::new(
-            Arc::new(daemon.db()),
-        )),
+        Arc::new(
+            crate::commands::session_info::DbSessionInfoLookup::new(Arc::new(daemon.db()))
+                .with_live(Arc::new(
+                    crate::commands::session_info::ConnectionManagerLiveSessions {
+                        manager: manager(),
+                    },
+                )),
+        ),
         Arc::new(crate::work_task::EngineWorkTaskTools),
         Arc::new(crate::commands::chat_authoring::DbChatAuthoring::new(
             Arc::new(daemon.db()),

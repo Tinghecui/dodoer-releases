@@ -13,6 +13,7 @@
 //!     injection time via [`SessionInfoRuntimeConfig`]. Persist + apply + broadcast
 //!     follows the exact shape of the ask-question / feedback toggles.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,8 +22,11 @@ use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::session_info::{
-    SessionInfo, SessionInfoAccess, SessionInfoConfig, SessionInfoRuntimeConfig, SessionMessageItem,
-    SessionMessages, MAX_SESSION_MESSAGES,
+    ListSessionsQuery, LiveSessionSource, LiveSnapshot, NoLiveSessions, SessionInfo,
+    SessionInfoAccess, SessionInfoConfig, SessionInfoRuntimeConfig, SessionList, SessionListItem,
+    SessionLive, SessionMessageItem, SessionMessages, SessionProject, SessionProjectRoot,
+    LIST_SESSIONS_DEFAULT_LIMIT, LIST_SESSIONS_MAX_LIMIT, LIST_TITLE_MAX_CHARS,
+    MAX_SESSION_MESSAGES,
 };
 use crate::app_error::AppCommandError;
 use crate::commands::conversations::get_folder_conversation_core;
@@ -77,6 +81,9 @@ pub struct DbSessionInfoLookup {
     /// Limits concurrent `get_folder_conversation_core` parses (see
     /// [`MAX_CONCURRENT_PARSES`]).
     parse_limit: Arc<tokio::sync::Semaphore>,
+    /// `list_sessions` 的实时状态从这里一次取齐。默认 [`NoLiveSessions`]（全是闲着），
+    /// 生产上用 [`Self::with_live`] 接上连接管理器。
+    live: Arc<dyn LiveSessionSource>,
 }
 
 impl DbSessionInfoLookup {
@@ -84,6 +91,41 @@ impl DbSessionInfoLookup {
         Self {
             db,
             parse_limit: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PARSES)),
+            live: Arc::new(NoLiveSessions),
+        }
+    }
+
+    /// 接上实时状态的来源（[`ConnectionManagerLiveSessions`]）。
+    pub fn with_live(mut self, live: Arc<dyn LiveSessionSource>) -> Self {
+        self.live = live;
+        self
+    }
+}
+
+/// 生产上的 [`LiveSessionSource`]：从连接管理器各取一次全量的集合——侧栏的
+/// 「等你回答」、`running_conversations`、后台沙漏的 `list_background_pending`。
+pub struct ConnectionManagerLiveSessions {
+    pub manager: Arc<crate::acp::manager::ConnectionManager>,
+}
+
+#[async_trait]
+impl LiveSessionSource for ConnectionManagerLiveSessions {
+    async fn snapshot(&self) -> LiveSnapshot {
+        LiveSnapshot {
+            awaiting: self.manager.awaiting_by_conversation().await,
+            running: self
+                .manager
+                .running_conversations()
+                .await
+                .into_iter()
+                .collect(),
+            background: self
+                .manager
+                .list_background_pending()
+                .await
+                .into_iter()
+                .map(|entry| entry.conversation_id)
+                .collect(),
         }
     }
 }
@@ -173,6 +215,275 @@ impl SessionInfoAccess for DbSessionInfoLookup {
         }
         info
     }
+
+    async fn list_sessions(&self, query: ListSessionsQuery, self_id: Option<i32>) -> SessionList {
+        list_sessions_from_db(&self.db.conn, self.live.as_ref(), query, self_id).await
+    }
+}
+
+/// `list_sessions` 的实现。不带 `query` 时只查库和内存里的连接状态，不读任何会话
+/// 文件；带 `query` 时走现有的会话搜索，沿用它的时间和数量预算。
+async fn list_sessions_from_db(
+    conn: &DatabaseConnection,
+    live: &dyn LiveSessionSource,
+    query: ListSessionsQuery,
+    self_id: Option<i32>,
+) -> SessionList {
+    use crate::db::entities::conversation::ConversationKind;
+    use crate::db::entities::folder;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let limit = query
+        .limit
+        .unwrap_or(LIST_SESSIONS_DEFAULT_LIMIT)
+        .clamp(1, LIST_SESSIONS_MAX_LIMIT) as usize;
+
+    let folders: HashMap<i32, folder::Model> = match folder::Entity::find()
+        .filter(folder::Column::DeletedAt.is_null())
+        .all(conn)
+        .await
+    {
+        Ok(rows) => rows.into_iter().map(|f| (f.id, f)).collect(),
+        Err(error) => {
+            tracing::warn!(%error, "list_sessions: read folders");
+            return SessionList {
+                note: Some("Could not read the session list. Retry in a moment.".to_string()),
+                ..Default::default()
+            };
+        }
+    };
+
+    // `project`：一个都没命中时直接返回空列表和说明，不退回到全部会话。
+    let scope: Option<Vec<i32>> = match query.project.as_deref().map(str::trim) {
+        Some(wanted) if !wanted.is_empty() => {
+            let ids = project_scope(&folders, wanted);
+            if ids.is_empty() {
+                return SessionList {
+                    note: Some(format!(
+                        "No project matches \"{wanted}\". `project` must equal a project's \
+                         name or alias (case-insensitive) or its full path; call \
+                         list_sessions without `project` and read each row's `project` \
+                         to see the project names."
+                    )),
+                    ..Default::default()
+                };
+            }
+            Some(ids)
+        }
+        _ => None,
+    };
+
+    // 和侧栏同一个口径：没删除、所在文件夹没删除、不含子会话和 loop，从新到旧。
+    let mut rows = match conversation_service::list_all_filtered(
+        conn,
+        scope.clone(),
+        None,
+        None,
+        None,
+        None,
+        false,
+        false,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "list_sessions: read conversations");
+            return SessionList {
+                note: Some("Could not read the session list. Retry in a moment.".to_string()),
+                ..Default::default()
+            };
+        }
+    };
+    rows.retain(|r| matches!(r.kind, ConversationKind::Regular | ConversationKind::Chat));
+
+    if let Some(days) = query.updated_within_days {
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(i64::from(days));
+        rows.retain(|r| r.updated_at >= cutoff);
+    }
+
+    // `query`：会话编号 → (标题命中, 正文片段)。
+    let mut partial = false;
+    let mut matched: Option<HashMap<i32, (bool, Option<String>)>> = None;
+    if let Some(text) = query
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        // 结果条数要现有搜索允许的最多（它自己压到上限），后面还要和别的条件取交集。
+        match crate::commands::conversations::search_conversation_messages_core(
+            conn,
+            scope.clone(),
+            None,
+            text.to_string(),
+            Some(usize::MAX),
+        )
+        .await
+        {
+            Ok(found) => {
+                partial = found.stopped.is_some();
+                matched = Some(
+                    found
+                        .results
+                        .into_iter()
+                        .map(|r| {
+                            let snippet = r.hits.into_iter().next().map(|h| h.snippet);
+                            (r.conversation.id, (r.title_match, snippet))
+                        })
+                        .collect(),
+                );
+            }
+            Err(error) => {
+                tracing::warn!(error = %error.message, "list_sessions: search");
+                return SessionList {
+                    partial: true,
+                    note: Some(
+                        "The keyword search failed. Retry, or call without `query`.".to_string(),
+                    ),
+                    ..Default::default()
+                };
+            }
+        }
+    }
+    if let Some(matched) = &matched {
+        rows.retain(|r| matched.contains_key(&r.id));
+    }
+
+    // 实时状态一次取齐；「等你回答」和列表行上的 `awaiting` 同一份（含子会话往上传的）。
+    let LiveSnapshot {
+        awaiting,
+        running,
+        background,
+    } = live.snapshot().await;
+    crate::acp::awaiting::fill_list_awaiting_from(awaiting, conn, &mut rows).await;
+
+    let mut sessions = Vec::new();
+    for row in rows {
+        let live = SessionLive::classify(
+            row.awaiting.as_ref(),
+            running.contains(&row.id),
+            background.contains(&row.id),
+        );
+        if query.state.is_some_and(|wanted| wanted != live.state) {
+            continue;
+        }
+        if sessions.len() >= limit {
+            break;
+        }
+        let (match_kind, snippet) = match matched.as_ref().and_then(|m| m.get(&row.id)) {
+            Some((true, snippet)) => (Some("title".to_string()), snippet.clone()),
+            Some((false, snippet)) => (Some("message".to_string()), snippet.clone()),
+            None => (None, None),
+        };
+        sessions.push(SessionListItem {
+            session_id: row.id,
+            title: row
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| truncate_chars(t, LIST_TITLE_MAX_CHARS)),
+            agent_type: agent_type_str(row.agent_type),
+            model: row.model,
+            status: row.status,
+            git_branch: row.git_branch,
+            message_count: row.message_count,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            pinned: row.pinned_at.is_some(),
+            link: format!("codeg://session/{}", row.id),
+            project: session_project(&folders, row.folder_id),
+            live,
+            is_self: self_id == Some(row.id),
+            match_kind,
+            snippet,
+        });
+    }
+    SessionList {
+        sessions,
+        partial,
+        note: None,
+    }
+}
+
+/// `project` 参数命中的文件夹：和 `name`、`alias` 不分大小写整词相等，或者和
+/// `path` 完全相等。命中根项目时带上它名下的工作树。故意不做模糊匹配：认错项目
+/// 的代价比找不到大。隐藏的聊天文件夹不算项目。
+fn project_scope(
+    folders: &HashMap<i32, crate::db::entities::folder::Model>,
+    wanted: &str,
+) -> Vec<i32> {
+    use crate::db::entities::folder::FolderKind;
+    let wanted_lower = wanted.to_lowercase();
+    let hit = |f: &crate::db::entities::folder::Model| {
+        f.path == wanted
+            || f.name.to_lowercase() == wanted_lower
+            || clean_alias(f.alias.as_deref()).is_some_and(|a| a.to_lowercase() == wanted_lower)
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    for f in folders
+        .values()
+        .filter(|f| f.kind == FolderKind::Regular && hit(f))
+    {
+        ids.insert(f.id);
+        if f.parent_id.is_none() {
+            ids.extend(
+                folders
+                    .values()
+                    .filter(|w| w.parent_id == Some(f.id))
+                    .map(|w| w.id),
+            );
+        }
+    }
+    ids.into_iter().collect()
+}
+
+/// 一条会话的 `project`。聊天会话的文件夹是隐藏的临时目录，只带编号和名字。
+fn session_project(
+    folders: &HashMap<i32, crate::db::entities::folder::Model>,
+    folder_id: i32,
+) -> SessionProject {
+    use crate::db::entities::folder::FolderKind;
+    let Some(f) = folders.get(&folder_id) else {
+        return SessionProject {
+            folder_id,
+            name: String::new(),
+            alias: None,
+            path: None,
+            root: None,
+        };
+    };
+    if f.kind == FolderKind::Chat {
+        return SessionProject {
+            folder_id,
+            name: f.name.clone(),
+            alias: None,
+            path: None,
+            root: None,
+        };
+    }
+    let root = f
+        .parent_id
+        .and_then(|pid| folders.get(&pid))
+        .map(|r| SessionProjectRoot {
+            folder_id: r.id,
+            name: r.name.clone(),
+            alias: clean_alias(r.alias.as_deref()).map(String::from),
+            path: r.path.clone(),
+        });
+    SessionProject {
+        folder_id,
+        name: f.name.clone(),
+        alias: clean_alias(f.alias.as_deref()).map(String::from),
+        path: Some(f.path.clone()),
+        root,
+    }
+}
+
+/// 空白的别名当作没有。
+fn clean_alias(alias: Option<&str>) -> Option<&str> {
+    alias.map(str::trim).filter(|a| !a.is_empty())
 }
 
 /// Outcome of a permit-gated, timeout-bounded parse (see [`bounded_parse`]).
@@ -658,6 +969,626 @@ mod tests {
         .unwrap();
         assert!(!load_session_info_settings(&db.conn).await.enabled);
         assert!(!config.is_enabled().await);
+    }
+
+    // -- list_sessions ------------------------------------------------------
+
+    use crate::acp::awaiting::{AwaitingReason, ConversationAwaiting};
+    use crate::acp::session_info::LiveStateKind;
+    use crate::db::entities::conversation::{self as conv_entity, ConversationKind};
+    use crate::db::entities::folder::{self as folder_entity, FolderKind};
+    use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+    use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+
+    /// 测试里给定的实时状态。
+    struct FixedLive(LiveSnapshot);
+
+    #[async_trait]
+    impl LiveSessionSource for FixedLive {
+        async fn snapshot(&self) -> LiveSnapshot {
+            self.0.clone()
+        }
+    }
+
+    fn lookup(db: &AppDatabase) -> DbSessionInfoLookup {
+        DbSessionInfoLookup::new(Arc::new(AppDatabase {
+            conn: db.conn.clone(),
+        }))
+    }
+
+    fn lookup_with(db: &AppDatabase, live: LiveSnapshot) -> DbSessionInfoLookup {
+        lookup(db).with_live(Arc::new(FixedLive(live)))
+    }
+
+    /// 新建一个文件夹；`parent` 有值时是那个根项目的工作树。
+    async fn folder(
+        db: &AppDatabase,
+        path: &str,
+        alias: Option<&str>,
+        parent: Option<i32>,
+        kind: FolderKind,
+    ) -> i32 {
+        let id = seed_folder(db, path).await;
+        let row = folder_entity::Entity::find_by_id(id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut am = row.into_active_model();
+        am.alias = Set(alias.map(String::from));
+        am.parent_id = Set(parent);
+        am.kind = Set(kind);
+        am.update(&db.conn).await.unwrap();
+        id
+    }
+
+    /// 新建一个会话，`minutes_ago` 分钟前更新过。
+    async fn conv(
+        db: &AppDatabase,
+        folder_id: i32,
+        title: &str,
+        kind: ConversationKind,
+        parent: Option<i32>,
+        minutes_ago: i64,
+    ) -> i32 {
+        let id = seed_conversation(db, folder_id, AgentType::ClaudeCode).await;
+        let row = conv_entity::Entity::find_by_id(id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut am = row.into_active_model();
+        am.title = Set(Some(title.to_string()));
+        am.kind = Set(kind);
+        am.parent_id = Set(parent);
+        am.updated_at = Set(Utc::now() - chrono::Duration::minutes(minutes_ago));
+        am.update(&db.conn).await.unwrap();
+        id
+    }
+
+    async fn soft_delete(db: &AppDatabase, id: i32) {
+        let row = conv_entity::Entity::find_by_id(id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut am = row.into_active_model();
+        am.deleted_at = Set(Some(Utc::now()));
+        am.update(&db.conn).await.unwrap();
+    }
+
+    fn ids(list: &SessionList) -> Vec<i32> {
+        list.sessions.iter().map(|s| s.session_id).collect()
+    }
+
+    fn item(list: &SessionList, id: i32) -> &SessionListItem {
+        list.sessions
+            .iter()
+            .find(|s| s.session_id == id)
+            .unwrap_or_else(|| panic!("session {id} missing from {:?}", ids(list)))
+    }
+
+    fn q() -> ListSessionsQuery {
+        ListSessionsQuery::default()
+    }
+
+    /// 完成标准 1：只列 regular 和 chat、没删除的，按 updated_at 从新到旧；
+    /// 委托出去的子会话和 loop 不列。
+    #[tokio::test]
+    async fn list_sessions_default_lists_regular_and_chat_newest_first() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/ls-a/work", None, None, FolderKind::Regular).await;
+        let scratch = folder(&db, "/tmp/ls-a/chat-1", None, None, FolderKind::Chat).await;
+        let old = conv(&db, work, "old", ConversationKind::Regular, None, 30).await;
+        let chat = conv(&db, scratch, "chat", ConversationKind::Chat, None, 1).await;
+        let mid = conv(&db, work, "mid", ConversationKind::Regular, None, 10).await;
+        conv(&db, work, "child", ConversationKind::Delegate, Some(mid), 0).await;
+        conv(&db, work, "loop", ConversationKind::Loop, None, 0).await;
+        let gone = conv(&db, work, "gone", ConversationKind::Regular, None, 0).await;
+        soft_delete(&db, gone).await;
+
+        let list = lookup(&db).list_sessions(q(), None).await;
+        assert_eq!(ids(&list), vec![chat, mid, old]);
+        assert!(!list.partial);
+        assert!(list.note.is_none());
+    }
+
+    /// 完成标准 1、5：不给 limit 最多 30 条，给了按它，超过 100 按 100。
+    #[tokio::test]
+    async fn list_sessions_limit_defaults_to_30_and_caps_at_100() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/ls-b/work", None, None, FolderKind::Regular).await;
+        for i in 0..105 {
+            conv(
+                &db,
+                work,
+                &format!("s{i}"),
+                ConversationKind::Regular,
+                None,
+                i,
+            )
+            .await;
+        }
+        let l = lookup(&db);
+        assert_eq!(l.list_sessions(q(), None).await.sessions.len(), 30);
+        let five = ListSessionsQuery {
+            limit: Some(5),
+            ..q()
+        };
+        assert_eq!(l.list_sessions(five, None).await.sessions.len(), 5);
+        let many = ListSessionsQuery {
+            limit: Some(500),
+            ..q()
+        };
+        assert_eq!(l.list_sessions(many, None).await.sessions.len(), 100);
+    }
+
+    /// 完成标准 2：字段齐全，`is_self` 只出现在调用者那一行；标题超过 120 字截断。
+    #[tokio::test]
+    async fn list_sessions_items_carry_every_field_and_is_self_only_on_caller() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(
+            &db,
+            "/tmp/ls-c/work",
+            Some("Team"),
+            None,
+            FolderKind::Regular,
+        )
+        .await;
+        let me = conv(&db, work, "me", ConversationKind::Regular, None, 1).await;
+        let long_title = "长".repeat(200);
+        let other = conv(&db, work, &long_title, ConversationKind::Regular, None, 2).await;
+
+        let list = lookup(&db).list_sessions(q(), Some(me)).await;
+        assert_eq!(ids(&list), vec![me, other]);
+        let v = serde_json::to_value(&list).unwrap();
+        for row in v["sessions"].as_array().unwrap() {
+            for key in [
+                "session_id",
+                "title",
+                "agent_type",
+                "model",
+                "status",
+                "git_branch",
+                "message_count",
+                "created_at",
+                "updated_at",
+                "pinned",
+                "link",
+                "project",
+                "live",
+            ] {
+                assert!(row.get(key).is_some(), "missing {key} in {row}");
+            }
+        }
+        let rows = v["sessions"].as_array().unwrap();
+        assert_eq!(rows[0]["is_self"], true);
+        assert!(rows[1].get("is_self").is_none());
+        assert_eq!(rows[0]["link"], format!("codeg://session/{me}"));
+        assert_eq!(rows[0]["agent_type"], "claude_code");
+        assert_eq!(rows[0]["pinned"], false);
+        assert_eq!(rows[0]["project"]["folder_id"], work);
+        assert_eq!(rows[0]["project"]["name"], "work");
+        assert_eq!(rows[0]["project"]["alias"], "Team");
+        assert_eq!(rows[0]["project"]["path"], "/tmp/ls-c/work");
+        assert!(rows[0]["project"].get("root").is_none());
+        let title = item(&list, other).title.clone().unwrap();
+        assert_eq!(title.chars().count(), LIST_TITLE_MAX_CHARS_FOR_TEST + 1);
+        assert!(title.ends_with('…'));
+    }
+
+    const LIST_TITLE_MAX_CHARS_FOR_TEST: usize = crate::acp::session_info::LIST_TITLE_MAX_CHARS;
+
+    /// 完成标准 3：四种状态各一条；在跑又在等权限的是 awaiting_user；子会话在等时
+    /// 父会话和列表行一样带 `via_child: true`。
+    #[tokio::test]
+    async fn list_sessions_live_state_follows_the_snapshot() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/ls-d/work", None, None, FolderKind::Regular).await;
+        let both = conv(&db, work, "both", ConversationKind::Regular, None, 1).await;
+        let running = conv(&db, work, "running", ConversationKind::Regular, None, 2).await;
+        let background = conv(&db, work, "background", ConversationKind::Regular, None, 3).await;
+        let idle = conv(&db, work, "idle", ConversationKind::Regular, None, 4).await;
+        let parent = conv(&db, work, "parent", ConversationKind::Regular, None, 5).await;
+        let child = conv(
+            &db,
+            work,
+            "child",
+            ConversationKind::Delegate,
+            Some(parent),
+            0,
+        )
+        .await;
+
+        let since: chrono::DateTime<Utc> = "2026-11-29T08:00:00Z".parse().unwrap();
+        let mut live = LiveSnapshot::default();
+        live.awaiting.insert(
+            both,
+            ConversationAwaiting {
+                reason: AwaitingReason::Permission,
+                since,
+                via_child: false,
+            },
+        );
+        live.awaiting.insert(
+            child,
+            ConversationAwaiting {
+                reason: AwaitingReason::Question,
+                since,
+                via_child: false,
+            },
+        );
+        live.running.extend([both, running]);
+        live.background.extend([background, running]);
+
+        let list = lookup_with(&db, live).list_sessions(q(), None).await;
+        let both_live = &item(&list, both).live;
+        assert_eq!(both_live.state, LiveStateKind::AwaitingUser);
+        assert_eq!(both_live.reason, Some(AwaitingReason::Permission));
+        assert_eq!(both_live.since, Some(since));
+        assert_eq!(both_live.via_child, Some(false));
+        assert_eq!(item(&list, running).live.state, LiveStateKind::Running);
+        assert_eq!(
+            item(&list, background).live.state,
+            LiveStateKind::Background
+        );
+        assert_eq!(item(&list, idle).live.state, LiveStateKind::Idle);
+        let parent_live = &item(&list, parent).live;
+        assert_eq!(parent_live.state, LiveStateKind::AwaitingUser);
+        assert_eq!(parent_live.reason, Some(AwaitingReason::Question));
+        assert_eq!(parent_live.via_child, Some(true));
+    }
+
+    /// 完成标准 4：工作树里的会话带 `root`；聊天会话的 project 不带 path。
+    #[tokio::test]
+    async fn list_sessions_worktree_sessions_point_at_their_root() {
+        let db = fresh_in_memory_db().await;
+        let root = folder(&db, "/tmp/ls-e/app", Some("App"), None, FolderKind::Regular).await;
+        let tree = folder(
+            &db,
+            "/tmp/ls-e/app-wt",
+            None,
+            Some(root),
+            FolderKind::Regular,
+        )
+        .await;
+        let scratch = folder(&db, "/tmp/ls-e/chat-9", None, None, FolderKind::Chat).await;
+        let in_root = conv(&db, root, "root", ConversationKind::Regular, None, 1).await;
+        let in_tree = conv(&db, tree, "tree", ConversationKind::Regular, None, 2).await;
+        let chat = conv(&db, scratch, "chat", ConversationKind::Chat, None, 3).await;
+
+        let list = lookup(&db).list_sessions(q(), None).await;
+        assert!(item(&list, in_root).project.root.is_none());
+        let p = &item(&list, in_tree).project;
+        assert_eq!(p.folder_id, tree);
+        assert_eq!(p.path.as_deref(), Some("/tmp/ls-e/app-wt"));
+        let r = p.root.as_ref().expect("worktree session carries root");
+        assert_eq!(r.folder_id, root);
+        assert_eq!(r.name, "app");
+        assert_eq!(r.alias.as_deref(), Some("App"));
+        assert_eq!(r.path, "/tmp/ls-e/app");
+        let c = &item(&list, chat).project;
+        assert_eq!(c.folder_id, scratch);
+        assert_eq!(c.name, "chat-9");
+        assert!(c.path.is_none() && c.alias.is_none() && c.root.is_none());
+    }
+
+    /// 完成标准 5 `project`：name / alias 不分大小写整词相等或 path 完全相等；根项目
+    /// 带上它的工作树；没命中返回空和 note。
+    #[tokio::test]
+    async fn list_sessions_project_filter_matches_whole_names_and_takes_worktrees() {
+        let db = fresh_in_memory_db().await;
+        let root = folder(
+            &db,
+            "/tmp/ls-f/work",
+            Some("Team"),
+            None,
+            FolderKind::Regular,
+        )
+        .await;
+        let tree = folder(
+            &db,
+            "/tmp/ls-f/work-fix",
+            None,
+            Some(root),
+            FolderKind::Regular,
+        )
+        .await;
+        let other = folder(&db, "/tmp/ls-f/other", None, None, FolderKind::Regular).await;
+        let a = conv(&db, root, "a", ConversationKind::Regular, None, 1).await;
+        let b = conv(&db, tree, "b", ConversationKind::Regular, None, 2).await;
+        conv(&db, other, "c", ConversationKind::Regular, None, 3).await;
+        let l = lookup(&db);
+        let by = |p: &str| ListSessionsQuery {
+            project: Some(p.to_string()),
+            ..q()
+        };
+
+        for name in ["work", "WORK", "team", "/tmp/ls-f/work"] {
+            assert_eq!(
+                ids(&l.list_sessions(by(name), None).await),
+                vec![a, b],
+                "{name}"
+            );
+        }
+        // 工作树自己被点名时只要它自己的会话。
+        assert_eq!(ids(&l.list_sessions(by("work-fix"), None).await), vec![b]);
+        // 不做模糊匹配。
+        for miss in ["wor", "/tmp/ls-f/WORK", "nope"] {
+            let list = l.list_sessions(by(miss), None).await;
+            assert!(list.sessions.is_empty(), "{miss}");
+            let note = list.note.expect("no-match note");
+            // list_projects 要等拆分表第 2 行才有：说明不能叫智能体去调一个还不存在的工具，
+            // 先让它不带 project 再调一次 list_sessions，从每行的 project 里看项目名。
+            assert!(!note.contains("list_projects"), "{note}");
+            assert!(note.contains("without `project`"), "{note}");
+        }
+    }
+
+    /// 完成标准 5 `state`：只返回 live.state 等于它的。
+    #[tokio::test]
+    async fn list_sessions_state_filter() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/ls-g/work", None, None, FolderKind::Regular).await;
+        let run = conv(&db, work, "run", ConversationKind::Regular, None, 1).await;
+        let rest = conv(&db, work, "rest", ConversationKind::Regular, None, 2).await;
+        let mut live = LiveSnapshot::default();
+        live.running.insert(run);
+        let l = lookup_with(&db, live);
+        let by = |st| ListSessionsQuery {
+            state: Some(st),
+            ..q()
+        };
+        assert_eq!(
+            ids(&l.list_sessions(by(LiveStateKind::Running), None).await),
+            vec![run]
+        );
+        assert_eq!(
+            ids(&l.list_sessions(by(LiveStateKind::Idle), None).await),
+            vec![rest]
+        );
+        assert!(l
+            .list_sessions(by(LiveStateKind::AwaitingUser), None)
+            .await
+            .sessions
+            .is_empty());
+    }
+
+    /// 完成标准 5 `updated_within_days`。
+    #[tokio::test]
+    async fn list_sessions_updated_within_days_filter() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/ls-h/work", None, None, FolderKind::Regular).await;
+        let fresh = conv(&db, work, "fresh", ConversationKind::Regular, None, 60 * 24).await;
+        conv(
+            &db,
+            work,
+            "stale",
+            ConversationKind::Regular,
+            None,
+            60 * 24 * 10,
+        )
+        .await;
+        let list = lookup(&db)
+            .list_sessions(
+                ListSessionsQuery {
+                    updated_within_days: Some(3),
+                    ..q()
+                },
+                None,
+            )
+            .await;
+        assert_eq!(ids(&list), vec![fresh]);
+    }
+
+    /// 写一段 Claude 会话记录，并把 Claude 的配置目录指到 `config_dir`。
+    async fn claude_session(
+        db: &AppDatabase,
+        config_dir: &std::path::Path,
+        conversation_id: i32,
+        session_id: &str,
+        cwd: &str,
+        prompt: &str,
+        reply: &str,
+    ) {
+        let dir = config_dir.join("projects").join("-ls-search");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines = [
+            serde_json::json!({
+                "type": "user",
+                "timestamp": "2026-11-29T01:00:00.000Z",
+                "uuid": "u0",
+                "cwd": cwd,
+                "message": {"role": "user", "content": [{"type": "text", "text": prompt}]},
+            })
+            .to_string(),
+            serde_json::json!({
+                "type": "assistant",
+                "timestamp": "2026-11-29T01:00:05.000Z",
+                "uuid": "a0",
+                "parentUuid": "u0",
+                "message": {
+                    "id": "msg_0",
+                    "role": "assistant",
+                    "model": "claude-test",
+                    "content": [{"type": "text", "text": reply}],
+                },
+            })
+            .to_string(),
+        ];
+        std::fs::write(dir.join(format!("{session_id}.jsonl")), lines.join("\n")).unwrap();
+        use crate::db::service::agent_setting_service;
+        agent_setting_service::ensure_defaults(
+            &db.conn,
+            &[agent_setting_service::AgentDefaultInput {
+                agent_type: AgentType::ClaudeCode,
+                registry_id: AgentType::ClaudeCode.to_string(),
+                default_sort_order: 0,
+            }],
+        )
+        .await
+        .unwrap();
+        agent_setting_service::update(
+            &db.conn,
+            AgentType::ClaudeCode,
+            agent_setting_service::AgentSettingsUpdate {
+                enabled: true,
+                env_json: Some(serde_json::json!({ "CLAUDE_CONFIG_DIR": config_dir }).to_string()),
+                model_provider_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        conversation_service::bind_external_id(&db.conn, conversation_id, session_id, &[])
+            .await
+            .unwrap();
+    }
+
+    /// 完成标准 5 `query`：命中标题带 `match: title`，命中正文带 `match: message`
+    /// 和片段；没命中的不列。
+    #[tokio::test]
+    async fn list_sessions_query_matches_titles_and_messages() {
+        let db = fresh_in_memory_db().await;
+        let config_dir = tempfile::tempdir().unwrap();
+        let work = folder(&db, "/tmp/ls-i/work", None, None, FolderKind::Regular).await;
+        let by_title = conv(
+            &db,
+            work,
+            "Kiwi rollout",
+            ConversationKind::Regular,
+            None,
+            1,
+        )
+        .await;
+        let by_body = conv(&db, work, "untitled", ConversationKind::Regular, None, 2).await;
+        conv(&db, work, "unrelated", ConversationKind::Regular, None, 3).await;
+        claude_session(
+            &db,
+            config_dir.path(),
+            by_body,
+            "5d1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e11",
+            "/tmp/ls-i/work",
+            "how is the kiwi import going?",
+            "The kiwi import is done.",
+        )
+        .await;
+
+        let list = lookup(&db)
+            .list_sessions(
+                ListSessionsQuery {
+                    query: Some("kiwi".into()),
+                    ..q()
+                },
+                None,
+            )
+            .await;
+        // 绑定会话记录时 updated_at 会变，这里只看命中了哪些。
+        let mut found = ids(&list);
+        found.sort_unstable();
+        assert_eq!(found, vec![by_title, by_body]);
+        assert_eq!(item(&list, by_title).match_kind.as_deref(), Some("title"));
+        let body = item(&list, by_body);
+        assert_eq!(body.match_kind.as_deref(), Some("message"));
+        assert!(
+            body.snippet.as_deref().unwrap().contains("kiwi"),
+            "{:?}",
+            body.snippet
+        );
+        assert!(!list.partial);
+    }
+
+    /// 完成标准 5 `query`：搜索因为数量预算提前停了时顶层带 `partial: true`。
+    #[tokio::test]
+    async fn list_sessions_query_reports_partial_when_the_search_budget_stops_it() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/ls-j/work", None, None, FolderKind::Regular).await;
+        // 现有搜索最多读 200 个会话的记录：多一个就读不完。
+        for i in 0..201 {
+            let id = conv(
+                &db,
+                work,
+                &format!("s{i}"),
+                ConversationKind::Regular,
+                None,
+                i,
+            )
+            .await;
+            conversation_service::bind_external_id(
+                &db.conn,
+                id,
+                &format!("00000000-0000-4000-8000-{i:012}"),
+                &[],
+            )
+            .await
+            .unwrap();
+        }
+        let list = lookup(&db)
+            .list_sessions(
+                ListSessionsQuery {
+                    query: Some("s7".into()),
+                    ..q()
+                },
+                None,
+            )
+            .await;
+        assert!(list.partial);
+        assert!(list
+            .sessions
+            .iter()
+            .any(|s| s.match_kind.as_deref() == Some("title")));
+    }
+
+    /// 完成标准 5：几个参数同时给时取交集。
+    #[tokio::test]
+    async fn list_sessions_combined_filters_intersect() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/ls-k/work", None, None, FolderKind::Regular).await;
+        let other = folder(&db, "/tmp/ls-k/other", None, None, FolderKind::Regular).await;
+        let hit = conv(&db, work, "deploy fix", ConversationKind::Regular, None, 1).await;
+        let idle = conv(
+            &db,
+            work,
+            "deploy notes",
+            ConversationKind::Regular,
+            None,
+            2,
+        )
+        .await;
+        let old = conv(
+            &db,
+            work,
+            "deploy old",
+            ConversationKind::Regular,
+            None,
+            60 * 24 * 20,
+        )
+        .await;
+        let elsewhere = conv(
+            &db,
+            other,
+            "deploy there",
+            ConversationKind::Regular,
+            None,
+            3,
+        )
+        .await;
+        conv(&db, work, "unrelated", ConversationKind::Regular, None, 4).await;
+        let mut live = LiveSnapshot::default();
+        live.running.extend([hit, old, elsewhere]);
+        let _ = idle;
+        let list = lookup_with(&db, live)
+            .list_sessions(
+                ListSessionsQuery {
+                    project: Some("work".into()),
+                    state: Some(LiveStateKind::Running),
+                    query: Some("deploy".into()),
+                    updated_within_days: Some(7),
+                    limit: Some(10),
+                },
+                None,
+            )
+            .await;
+        assert_eq!(ids(&list), vec![hit]);
     }
 
     #[tokio::test]

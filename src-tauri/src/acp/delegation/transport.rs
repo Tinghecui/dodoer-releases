@@ -206,6 +206,16 @@ pub struct BrokerSessionRequest {
     pub max_messages: Option<u32>,
 }
 
+/// `list_sessions` 工具：按项目、实时状态、关键词列出会话。和
+/// [`BrokerSessionRequest`] 一样只验令牌、不按调用者收窄范围；令牌用来找出调用者
+/// 自己所在的会话（那一行带 `is_self`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerListSessionsRequest {
+    pub token: String,
+    #[serde(default)]
+    pub query: crate::acp::session_info::ListSessionsQuery,
+}
+
 /// Report a progress milestone for the work task driving the parent session.
 /// Backs the `task_progress` MCP tool. Authenticated by the per-launch `token`;
 /// the listener resolves the parent connection from it and the task engine maps
@@ -458,6 +468,8 @@ pub enum BrokerMessage {
     CommitFeedback(BrokerCommitFeedbackRequest),
     Ask(BrokerAskRequest),
     SessionInfo(BrokerSessionRequest),
+    /// `list_sessions`，回一个序列化的 `acp::session_info::SessionList`。
+    ListSessions(BrokerListSessionsRequest),
     TaskProgress(BrokerTaskProgressRequest),
     TaskComplete(BrokerTaskCompleteRequest),
     ResultSchema(BrokerResultSchemaRequest),
@@ -795,6 +807,15 @@ pub async fn client_session_round_trip(
     req: &BrokerSessionRequest,
 ) -> io::Result<BrokerResponse> {
     message_round_trip(socket_path, &BrokerMessage::SessionInfo(req.clone())).await
+}
+
+/// 发一个 `list_sessions` 请求，读回序列化的
+/// [`crate::acp::session_info::SessionList`]。
+pub async fn client_list_sessions_round_trip(
+    socket_path: &str,
+    req: &BrokerListSessionsRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::ListSessions(req.clone())).await
 }
 
 /// Dispatch a `task_progress` report and read back the `{ recorded }` ack.

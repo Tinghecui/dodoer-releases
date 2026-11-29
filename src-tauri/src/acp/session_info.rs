@@ -17,6 +17,7 @@
 //!   * [`SessionInfoRuntimeConfig`] — the hot-swappable "is the feature on?" flag,
 //!     read at MCP injection time (mirrors [`crate::acp::question`]).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -24,6 +25,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
+use crate::acp::awaiting::{AwaitingReason, ConversationAwaiting};
 use crate::models::conversation::SessionStats;
 
 /// Hard cap on how many recent turns a single `get_session_info` call may
@@ -124,6 +126,195 @@ impl SessionInfo {
     }
 }
 
+// ---------------------------------------------------------------------------
+// `list_sessions`：按项目、实时状态、关键词列出会话（只读）。
+// ---------------------------------------------------------------------------
+
+/// `list_sessions` 不给 `limit` 时返回几条。
+pub const LIST_SESSIONS_DEFAULT_LIMIT: u32 = 30;
+/// `limit` 的上限，超了按它算。
+pub const LIST_SESSIONS_MAX_LIMIT: u32 = 100;
+/// 列表里的标题超过这么多字符就截断：结果是给模型看的，要控制大小。
+pub const LIST_TITLE_MAX_CHARS: usize = 120;
+
+/// 会话现在的实时状态。同时满足几种时按声明顺序取第一个：
+/// 等你回答 > 在跑 > 后台任务 > 闲着。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveStateKind {
+    AwaitingUser,
+    Running,
+    Background,
+    Idle,
+}
+
+impl LiveStateKind {
+    /// 工具参数里的 `state`；不是四个值之一时 `None`。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "awaiting_user" => Some(Self::AwaitingUser),
+            "running" => Some(Self::Running),
+            "background" => Some(Self::Background),
+            "idle" => Some(Self::Idle),
+            _ => None,
+        }
+    }
+}
+
+/// 一条会话的 `live`。`awaiting_user` 时带 `reason` / `since` / `via_child`，
+/// 值和列表行上的 `awaiting` 相同；不带提示本身的内容（命令、提问文字、计划正文）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLive {
+    pub state: LiveStateKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AwaitingReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_child: Option<bool>,
+}
+
+impl SessionLive {
+    /// 按优先顺序定一条会话的状态。`awaiting` 是这条会话列表行上的 `awaiting`
+    /// （含子会话往上传的），`running` / `background` 是它在不在那两个集合里。
+    pub fn classify(
+        awaiting: Option<&ConversationAwaiting>,
+        running: bool,
+        background: bool,
+    ) -> Self {
+        if let Some(a) = awaiting {
+            return Self {
+                state: LiveStateKind::AwaitingUser,
+                reason: Some(a.reason),
+                since: Some(a.since),
+                via_child: Some(a.via_child),
+            };
+        }
+        let state = if running {
+            LiveStateKind::Running
+        } else if background {
+            LiveStateKind::Background
+        } else {
+            LiveStateKind::Idle
+        };
+        Self {
+            state,
+            reason: None,
+            since: None,
+            via_child: None,
+        }
+    }
+}
+
+/// 从活着的连接一次取齐的实时状态（各取一次全量，再按会话编号对）。
+#[derive(Debug, Clone, Default)]
+pub struct LiveSnapshot {
+    /// 每个会话自己在等什么（`ConnectionManager::awaiting_by_conversation`），
+    /// 还没往祖先会话上传。
+    pub awaiting: HashMap<i32, ConversationAwaiting>,
+    /// 有一轮在跑的会话（`ConnectionManager::running_conversations`）。
+    pub running: HashSet<i32>,
+    /// 侧栏显示后台沙漏的会话（`ConnectionManager::list_background_pending`）。
+    pub background: HashSet<i32>,
+}
+
+/// 实时状态的来源。生产上读 `ConnectionManager`，测试里给一个现成的快照。
+#[async_trait]
+pub trait LiveSessionSource: Send + Sync {
+    async fn snapshot(&self) -> LiveSnapshot;
+}
+
+/// 没有连接管理器时用的：所有会话都是闲着。
+pub struct NoLiveSessions;
+
+#[async_trait]
+impl LiveSessionSource for NoLiveSessions {
+    async fn snapshot(&self) -> LiveSnapshot {
+        LiveSnapshot::default()
+    }
+}
+
+/// `list_sessions` 的参数，已经在 companion 那边校验过类型。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSessionsQuery {
+    /// 和文件夹的 `name` / `alias` 不分大小写整词相等，或者和 `path` 完全相等。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<LiveStateKind>,
+    /// 关键词，走现有的会话搜索（标题 + 消息正文）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_within_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// 会话所在文件夹是工作树时，指向的根项目。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionProjectRoot {
+    pub folder_id: i32,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    pub path: String,
+}
+
+/// 一条会话的 `project`。聊天会话（隐藏的临时文件夹）只带 `folder_id` 和 `name`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionProject {
+    pub folder_id: i32,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<SessionProjectRoot>,
+}
+
+/// `list_sessions` 里的一行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionListItem {
+    pub session_id: i32,
+    pub title: Option<String>,
+    pub agent_type: String,
+    pub model: Option<String>,
+    /// 库里的状态（`in_progress` / `pending_review` / `completed` / `cancelled`）。
+    pub status: String,
+    pub git_branch: Option<String>,
+    pub message_count: u32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub pinned: bool,
+    /// `codeg://session/<id>`。
+    pub link: String,
+    pub project: SessionProject,
+    pub live: SessionLive,
+    /// 只在调用这个工具的会话自己那一行出现，值是 `true`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_self: bool,
+    /// 带 `query` 时命中在哪：`title` 或 `message`。
+    #[serde(rename = "match", default, skip_serializing_if = "Option::is_none")]
+    pub match_kind: Option<String>,
+    /// 命中正文时，现有搜索给的那段片段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+}
+
+/// `list_sessions` 的结果。令牌无效时是空的默认值。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionList {
+    pub sessions: Vec<SessionListItem>,
+    /// 带 `query` 时搜索因为时间或数量预算提前停了。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    /// 给模型看的说明，比如 `project` 一个都没命中。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// Listener-facing access to resolve a session by its codeg conversation id. The
 /// production impl (`crate::commands::session_info::DbSessionInfoLookup`) reads
 /// the DB + parses the on-disk transcript; tests use an in-memory stub. Mirrors
@@ -136,6 +327,12 @@ pub trait SessionInfoAccess: Send + Sync {
     /// most recent compacted turns (capped at [`MAX_SESSION_MESSAGES`]). A
     /// missing / deleted id yields [`SessionInfo::not_found`].
     async fn resolve(&self, session_id: i32, max_messages: u32) -> SessionInfo;
+
+    /// `list_sessions`：按 `query` 列出会话。`self_id` 是调用者自己所在的会话，
+    /// 它那一行带 `is_self`。默认什么都不列（测试里的桩不用管这个工具）。
+    async fn list_sessions(&self, _query: ListSessionsQuery, _self_id: Option<i32>) -> SessionList {
+        SessionList::default()
+    }
 }
 
 /// The hot-swappable feature config read at MCP injection time. Kept tiny and
@@ -196,6 +393,110 @@ mod tests {
         assert!(v.get("title").is_none());
         assert!(v.get("messages").is_none());
         assert!(v.get("note").is_some());
+    }
+
+    fn waiting(reason: AwaitingReason, via_child: bool) -> ConversationAwaiting {
+        ConversationAwaiting {
+            reason,
+            since: "2026-11-29T08:00:00Z".parse().unwrap(),
+            via_child,
+        }
+    }
+
+    /// 四种状态各一条，`awaiting_user` 带列表行上 `awaiting` 的三个值。
+    #[test]
+    fn classify_each_state_on_its_own() {
+        let a = waiting(AwaitingReason::Question, true);
+        let live = SessionLive::classify(Some(&a), false, false);
+        assert_eq!(live.state, LiveStateKind::AwaitingUser);
+        assert_eq!(live.reason, Some(AwaitingReason::Question));
+        assert_eq!(live.since, Some(a.since));
+        assert_eq!(live.via_child, Some(true));
+
+        let live = SessionLive::classify(None, true, false);
+        assert_eq!(live.state, LiveStateKind::Running);
+        assert!(live.reason.is_none() && live.since.is_none() && live.via_child.is_none());
+
+        assert_eq!(
+            SessionLive::classify(None, false, true).state,
+            LiveStateKind::Background
+        );
+        assert_eq!(
+            SessionLive::classify(None, false, false).state,
+            LiveStateKind::Idle
+        );
+    }
+
+    /// 同时满足几种时：等你回答 > 在跑 > 后台任务。
+    #[test]
+    fn classify_priority_awaiting_then_running_then_background() {
+        let a = waiting(AwaitingReason::Permission, false);
+        assert_eq!(
+            SessionLive::classify(Some(&a), true, true).state,
+            LiveStateKind::AwaitingUser
+        );
+        assert_eq!(
+            SessionLive::classify(None, true, true).state,
+            LiveStateKind::Running
+        );
+    }
+
+    #[test]
+    fn live_state_parses_only_the_four_values() {
+        assert_eq!(
+            LiveStateKind::parse("awaiting_user"),
+            Some(LiveStateKind::AwaitingUser)
+        );
+        assert_eq!(
+            LiveStateKind::parse("running"),
+            Some(LiveStateKind::Running)
+        );
+        assert_eq!(
+            LiveStateKind::parse("background"),
+            Some(LiveStateKind::Background)
+        );
+        assert_eq!(LiveStateKind::parse("idle"), Some(LiveStateKind::Idle));
+        assert_eq!(LiveStateKind::parse("busy"), None);
+    }
+
+    /// `is_self` 只在 true 时出现；`match` 用的是这个名字。
+    #[test]
+    fn list_item_wire_shape() {
+        let item = SessionListItem {
+            session_id: 3,
+            title: None,
+            agent_type: "codex".into(),
+            model: None,
+            status: "completed".into(),
+            git_branch: None,
+            message_count: 0,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            pinned: false,
+            link: "codeg://session/3".into(),
+            project: SessionProject {
+                folder_id: 1,
+                name: "demo".into(),
+                alias: None,
+                path: None,
+                root: None,
+            },
+            live: SessionLive::classify(None, false, false),
+            is_self: false,
+            match_kind: Some("title".into()),
+            snippet: None,
+        };
+        let v = serde_json::to_value(&item).unwrap();
+        assert!(v.get("is_self").is_none());
+        assert_eq!(v["match"], "title");
+        assert_eq!(v["live"], serde_json::json!({ "state": "idle" }));
+        assert!(v.get("model").is_some(), "model 没有值时也带着（null）");
+        let v = serde_json::to_value(SessionListItem {
+            is_self: true,
+            ..item
+        })
+        .unwrap();
+        assert_eq!(v["is_self"], true);
     }
 
     #[tokio::test]

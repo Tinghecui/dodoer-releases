@@ -276,6 +276,17 @@ pub async fn fill_list_awaiting(
     rows: &mut [crate::models::DbConversationSummary],
 ) {
     let own = manager.awaiting_by_conversation().await;
+    fill_list_awaiting_from(own, conn, rows).await;
+}
+
+/// [`fill_list_awaiting`] 的后半段：`own` 是已经从连接取好的每个对话自己在等什么
+/// （`ConnectionManager::awaiting_by_conversation`）。`list_sessions` 工具一次取齐
+/// 实时状态后用这个，判断和列表行上的 `awaiting` 是同一份。
+pub async fn fill_list_awaiting_from(
+    own: HashMap<i32, ConversationAwaiting>,
+    conn: &sea_orm::DatabaseConnection,
+    rows: &mut [crate::models::DbConversationSummary],
+) {
     if own.is_empty() {
         return;
     }

@@ -74,6 +74,9 @@ use crate::acp::delegation::transport::{
     BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest, BrokerSubmitResultRequest,
     BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
 };
+use crate::acp::delegation::transport::{
+    client_list_sessions_round_trip, BrokerListSessionsRequest,
+};
 use crate::acp::delegation::transport::{BrokerDevicesRequest, DevicesOp};
 use crate::acp::delegation::assistants::{roster_for_schema, AssistantRosterEntry};
 use crate::acp::question::parse_questions;
@@ -298,7 +301,7 @@ impl CompanionFeatures {
         match name {
             "check_user_feedback" => self.feedback,
             "ask_user_question" => self.ask,
-            "get_session_info" => self.sessions,
+            "get_session_info" | "list_sessions" => self.sessions,
             "task_progress" | "task_complete" => self.tasks,
             "submit_result" => self.result,
             "create_automation" => self.automations,
@@ -1139,6 +1142,21 @@ async fn build_tools_call_spawn(
             let round_trip =
                 Box::pin(async move { client_session_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_session_result).await
+        }
+        "list_sessions" => {
+            // 参数类型不对时同步拒绝，说明里写清怎么改。
+            let query = match parse_list_sessions_args(&arguments) {
+                Ok(query) => query,
+                Err(msg) => return LineAction::Respond(err(id, -32602, msg)),
+            };
+            let req = BrokerListSessionsRequest {
+                token: ctx.token.clone(),
+                query,
+            };
+            // 只读查询，没有要在 broker 那边取消的东西。
+            let round_trip =
+                Box::pin(async move { client_list_sessions_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_list_sessions_result).await
         }
         // Cowork fork: the person's devices (`web::working_device`).
         "list_devices" | "use_device" => {
@@ -2309,6 +2327,76 @@ fn parse_max_messages(arguments: &Value) -> u32 {
         Some(n) => n.min(u64::from(MAX_SESSION_MESSAGES)) as u32,
         None => DEFAULT_MAX_MESSAGES,
     }
+}
+
+/// 解析 `list_sessions` 的参数。都是可选的；给了但类型不对时返回一句能让模型改对的
+/// 说明（调用方转成 `-32602`）。整数参数也接受数字字符串，和 `session_id` 一样。
+fn parse_list_sessions_args(
+    arguments: &Value,
+) -> Result<crate::acp::session_info::ListSessionsQuery, String> {
+    use crate::acp::session_info::{ListSessionsQuery, LiveStateKind, LIST_SESSIONS_MAX_LIMIT};
+    let present = |key: &str| arguments.get(key).filter(|v| !v.is_null());
+    let text = |key: &str| -> Result<Option<String>, String> {
+        match present(key) {
+            None => Ok(None),
+            Some(Value::String(s)) => {
+                let s = s.trim();
+                Ok((!s.is_empty()).then(|| s.to_string()))
+            }
+            Some(_) => Err(format!("list_sessions: `{key}` must be a string")),
+        }
+    };
+    // 正整数：JSON 整数（或整数值的小数）或数字字符串。
+    let positive = |key: &str| -> Result<Option<u64>, String> {
+        let Some(v) = present(key) else {
+            return Ok(None);
+        };
+        let n = if let Some(n) = v.as_u64() {
+            Some(n)
+        } else if let Some(f) = v.as_f64() {
+            (f.fract() == 0.0 && f >= 1.0).then_some(f as u64)
+        } else if let Some(s) = v.as_str() {
+            s.trim().parse::<u64>().ok()
+        } else {
+            None
+        };
+        match n {
+            Some(n) if n >= 1 => Ok(Some(n)),
+            _ => Err(format!("list_sessions: `{key}` must be a positive integer")),
+        }
+    };
+    let state = match present("state") {
+        None => None,
+        Some(v) => match v.as_str().map(str::trim).and_then(LiveStateKind::parse) {
+            Some(state) => Some(state),
+            None => {
+                return Err("list_sessions: `state` must be one of \
+                     \"awaiting_user\", \"running\", \"background\", \"idle\""
+                    .to_string())
+            }
+        },
+    };
+    Ok(ListSessionsQuery {
+        project: text("project")?,
+        state,
+        query: text("query")?,
+        updated_within_days: positive("updated_within_days")?
+            .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+        // 超过上限按上限算。
+        limit: positive("limit")?.map(|n| n.min(u64::from(LIST_SESSIONS_MAX_LIMIT)) as u32),
+    })
+}
+
+/// 把 `list_sessions` 的结果（序列化的 [`crate::acp::session_info::SessionList`]）
+/// 变成 MCP 结果。文字部分就是紧凑的 JSON：每条都要带编号、项目和状态，模型才能
+/// 接着调 `get_session_info`；完整结构同时放在 `structuredContent` 里。
+pub fn render_list_sessions_result(outcome: &Value) -> Value {
+    let text = serde_json::to_string(outcome).unwrap_or_else(|_| "{\"sessions\":[]}".to_string());
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": false,
+        "structuredContent": outcome.clone(),
+    })
 }
 
 /// Map the `get_session_info` round-trip outcome (a serialized
@@ -5965,7 +6053,10 @@ mod tests {
             )
             .await,
         );
-        assert_eq!(names, vec!["get_session_info".to_string()]);
+        assert_eq!(
+            names,
+            vec!["get_session_info".to_string(), "list_sessions".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -6027,6 +6118,120 @@ mod tests {
         let e = resp.error.unwrap();
         assert_eq!(e.code, -32602);
         assert!(e.message.contains("unknown tool"));
+    }
+
+    // -- list_sessions: gating + argument checks + description --------------
+
+    fn list_sessions_line(args: Value) -> String {
+        json!({
+            "jsonrpc": "2.0", "id": 34, "method": "tools/call",
+            "params": { "name": "list_sessions", "arguments": args }
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn list_sessions_spawns_with_no_or_valid_arguments() {
+        for args in [
+            Value::Null,
+            json!({}),
+            json!({
+                "project": "work",
+                "state": "awaiting_user",
+                "query": "deploy",
+                "updated_within_days": 7,
+                "limit": 500,
+            }),
+            // 有的宿主把整数参数转成字符串。
+            json!({ "limit": "10", "updated_within_days": "3" }),
+        ] {
+            assert!(
+                matches!(
+                    dispatch_with_features(SESSIONS_ONLY, &list_sessions_line(args.clone())).await,
+                    LineAction::Spawn(_)
+                ),
+                "{args}"
+            );
+        }
+    }
+
+    /// 完成标准 9：参数类型不对时同步返回 -32602，说明里点出是哪个参数。
+    #[tokio::test]
+    async fn list_sessions_bad_arguments_rejected_synchronously() {
+        for (args, field) in [
+            (json!({ "limit": "many" }), "limit"),
+            (json!({ "limit": true }), "limit"),
+            (json!({ "limit": 0 }), "limit"),
+            (json!({ "limit": 2.5 }), "limit"),
+            (json!({ "state": "busy" }), "state"),
+            (json!({ "state": 3 }), "state"),
+            (json!({ "updated_within_days": 0 }), "updated_within_days"),
+            (
+                json!({ "updated_within_days": "soon" }),
+                "updated_within_days",
+            ),
+            (json!({ "project": 12 }), "project"),
+            (json!({ "query": ["a"] }), "query"),
+        ] {
+            let resp = unwrap_respond(
+                dispatch_with_features(SESSIONS_ONLY, &list_sessions_line(args.clone())).await,
+            );
+            let e = resp
+                .error
+                .unwrap_or_else(|| panic!("{args} must be rejected"));
+            assert_eq!(e.code, -32602, "{args}");
+            assert!(e.message.contains(field), "{args}: {}", e.message);
+        }
+        // state 的说明列出四个可选值，模型照着改就行。
+        let resp = unwrap_respond(
+            dispatch_with_features(
+                SESSIONS_ONLY,
+                &list_sessions_line(json!({ "state": "busy" })),
+            )
+            .await,
+        );
+        let msg = resp.error.unwrap().message;
+        for v in ["awaiting_user", "running", "background", "idle"] {
+            assert!(msg.contains(v), "{msg}");
+        }
+    }
+
+    /// 完成标准 7：`sessions` 关着时按未知工具拒绝。
+    #[tokio::test]
+    async fn list_sessions_rejected_as_unknown_when_feature_off() {
+        let resp = unwrap_respond(dispatch_for_test(&list_sessions_line(json!({}))).await);
+        let e = resp.error.unwrap();
+        assert_eq!(e.code, -32602);
+        assert!(e.message.contains("unknown tool"));
+    }
+
+    /// 完成标准 10：说明写清什么时候用、拿到编号后用 get_session_info、只读。
+    #[test]
+    fn list_sessions_description_says_when_to_use_and_how_to_follow_up() {
+        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        let desc = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap_or_else(|| panic!("{name} missing from tool_schema.json"))["description"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let list = desc("list_sessions");
+        for needle in [
+            "get_session_info",
+            "read-only",
+            "running",
+            "waiting",
+            "project",
+        ] {
+            assert!(
+                list.contains(needle),
+                "list_sessions description lacks {needle}"
+            );
+        }
+        assert!(desc("get_session_info").contains("list_sessions"));
     }
 
     // -- chat authoring: feature gating + parsing + rendering ---------------

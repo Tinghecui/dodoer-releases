@@ -29,15 +29,14 @@ use crate::acp::delegation::transport::{
     read_frame, write_frame, BrokerAskRequest, BrokerBrowserActRequest,
     BrokerBrowserCaptureRequest, BrokerBrowserConsoleRequest, BrokerBrowserEvalRequest,
     BrokerBrowserSnapshotRequest, BrokerBrowserTabOpRequest, BrokerBrowserTabsRequest,
-    BrokerCancelRequest, BrokerCancelTaskRequest, BrokerComputerActRequest,
-    BrokerComputerAppsRequest, BrokerComputerCaptureRequest, BrokerComputerLaunchRequest,
-    BrokerComputerSnapshotRequest,
-    BrokerComputerVerifyRequest, BrokerComputerWindowsRequest, BrokerCommitFeedbackRequest,
-    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerMessage, BrokerRequest,
-    BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerResponse,
-    BrokerResultSchemaRequest, BrokerResumeTaskRequest, BrokerSessionRequest,
-    BrokerStatusRequest, BrokerSubmitResultRequest, BrokerTaskCompleteRequest,
-    BrokerTaskProgressRequest,
+    BrokerCancelRequest, BrokerCancelTaskRequest, BrokerCommitFeedbackRequest,
+    BrokerComputerActRequest, BrokerComputerAppsRequest, BrokerComputerCaptureRequest,
+    BrokerComputerLaunchRequest, BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest,
+    BrokerComputerWindowsRequest, BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest,
+    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerListSessionsRequest, BrokerMessage,
+    BrokerRequest, BrokerResponse, BrokerResultSchemaRequest, BrokerResumeTaskRequest,
+    BrokerSessionRequest, BrokerStatusRequest, BrokerSubmitResultRequest,
+    BrokerTaskCompleteRequest, BrokerTaskProgressRequest,
 };
 use crate::acp::delegation::assistants::assistant_not_found_message;
 use crate::acp::delegation::types::{
@@ -50,7 +49,7 @@ use crate::acp::question::{QuestionOutcome, SessionQuestionAccess};
 use crate::acp::scratch_dir::{is_inside_sweep_scope, SUN_PATH_CAP};
 use crate::acp::chat_authoring::{AuthoringContext, AuthoringOutcome, ChatAuthoringAccess};
 use crate::acp::result_tool::ResultToolAccess;
-use crate::acp::session_info::{SessionInfo, SessionInfoAccess};
+use crate::acp::session_info::{SessionInfo, SessionInfoAccess, SessionList};
 use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
 use serde_json::Value;
 
@@ -581,6 +580,11 @@ impl DelegationListener {
                 // and there is nothing to tear down on cancel.
                 session_response(self.process_session_info(req).await)?
             }
+            BrokerMessage::ListSessions(req) => {
+                // 只读：查库和内存里的连接状态，带 `query` 时再走有预算的搜索。
+                // 和 SessionInfo 一样不会卡住，不用处理对端提前关闭。
+                list_sessions_response(self.process_list_sessions(req).await)?
+            }
             BrokerMessage::TaskProgress(req) => {
                 task_ack_response(self.process_task_progress(req).await)?
             }
@@ -957,6 +961,21 @@ impl DelegationListener {
         self.session_info
             .resolve(req.session_id, req.max_messages.unwrap_or(0))
             .await
+    }
+
+    /// 验令牌，再列会话。令牌无效时返回空列表（和 `get_session_info` 对无效令牌
+    /// 回 `found: false` 一个思路），什么会话都不透露。范围和
+    /// [`Self::process_session_info`] 一样不按调用者收窄（理由见那里）；令牌只用来
+    /// 找出调用者自己所在的会话，给它那一行标 `is_self`。
+    async fn process_list_sessions(&self, req: BrokerListSessionsRequest) -> SessionList {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
+            return SessionList::default();
+        };
+        let self_id = self
+            .parent_lookup
+            .current_conversation_id(&entry.parent_connection_id)
+            .await;
+        self.session_info.list_sessions(req.query, self_id).await
     }
 
     /// Validate the token and list the browser tabs an agent may know about.
@@ -1470,6 +1489,14 @@ fn ask_response(outcome: &QuestionOutcome) -> std::io::Result<BrokerResponse> {
     })
 }
 
+/// 把 [`SessionList`] 装进 `ListSessions` 分支的 [`BrokerResponse`]。
+fn list_sessions_response(list: SessionList) -> std::io::Result<BrokerResponse> {
+    let outcome = serde_json::to_value(&list).map_err(|e| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+    })?;
+    Ok(BrokerResponse { outcome })
+}
+
 /// Serialize a resolved [`SessionInfo`] into a [`BrokerResponse`] for the
 /// `SessionInfo` arm — the companion renders it into the `get_session_info`
 /// tool result.
@@ -1977,9 +2004,23 @@ mod tests {
     struct StubSessionInfo {
         known: std::collections::HashSet<i32>,
         calls: tokio::sync::Mutex<Vec<(i32, u32)>>,
+        /// `list_sessions` 收到的参数和调用者自己的会话编号。
+        list_calls:
+            tokio::sync::Mutex<Vec<(crate::acp::session_info::ListSessionsQuery, Option<i32>)>>,
     }
     #[async_trait]
     impl SessionInfoAccess for StubSessionInfo {
+        async fn list_sessions(
+            &self,
+            query: crate::acp::session_info::ListSessionsQuery,
+            self_id: Option<i32>,
+        ) -> SessionList {
+            self.list_calls.lock().await.push((query, self_id));
+            SessionList {
+                note: Some("from stub".into()),
+                ..Default::default()
+            }
+        }
         async fn resolve(&self, session_id: i32, max_messages: u32) -> SessionInfo {
             self.calls.lock().await.push((session_id, max_messages));
             if self.known.contains(&session_id) {
@@ -3257,6 +3298,67 @@ mod tests {
             assert_eq!(resp.outcome["found"], true, "id {id} should resolve");
             assert_eq!(resp.outcome["session_id"], id);
         }
+    }
+
+    /// `list_sessions`：令牌有效时把参数和调用者自己的会话编号交给 lookup。
+    #[tokio::test]
+    async fn list_sessions_valid_token_passes_query_and_self_id() {
+        let session_info = Arc::new(StubSessionInfo::default());
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let listener = make_session_listener(tokens, session_info.clone());
+        let (mut client, mut server) = duplex(8 * 1024);
+        let server_task = tokio::spawn(async move {
+            listener.serve_one(&mut server).await.unwrap();
+        });
+        let query = crate::acp::session_info::ListSessionsQuery {
+            project: Some("work".into()),
+            limit: Some(5),
+            ..Default::default()
+        };
+        let msg = BrokerMessage::ListSessions(BrokerListSessionsRequest {
+            token: "tok".into(),
+            query: query.clone(),
+        });
+        write_frame(&mut client, &msg).await.unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+        assert_eq!(resp.outcome["note"], "from stub");
+        // StaticParentLookup(Some(1))：调用者在会话 1 里。
+        assert_eq!(
+            session_info.list_calls.lock().await.as_slice(),
+            &[(query, Some(1))]
+        );
+    }
+
+    /// 完成标准 8：令牌无效时返回空列表，不碰 lookup。
+    #[tokio::test]
+    async fn list_sessions_invalid_token_is_empty_without_listing() {
+        let session_info = Arc::new(StubSessionInfo::default());
+        let listener =
+            make_session_listener(Arc::new(TokenRegistry::default()), session_info.clone());
+        let (mut client, mut server) = duplex(8 * 1024);
+        let server_task = tokio::spawn(async move {
+            listener.serve_one(&mut server).await.unwrap();
+        });
+        let msg = BrokerMessage::ListSessions(BrokerListSessionsRequest {
+            token: "bogus".into(),
+            query: Default::default(),
+        });
+        write_frame(&mut client, &msg).await.unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+        assert_eq!(resp.outcome, serde_json::json!({ "sessions": [] }));
+        assert!(session_info.list_calls.lock().await.is_empty());
     }
 
     /// An invalid token yields a `found:false` outcome WITHOUT touching the

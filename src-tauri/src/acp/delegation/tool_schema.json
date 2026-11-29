@@ -182,7 +182,7 @@
   },
   {
     "name": "get_session_info",
-    "description": "Look up a session/conversation the user referenced in their message and return what it is: its title, which agent ran it, its status, workspace folder, git branch, model, message count, and token-usage stats — and, on request, a compact view of its most recent messages. RECOGNIZING A MENTIONED SESSION: the user can @-mention a past session directly in their message — it appears as a Markdown link `[Session title](codeg://session/<number>)`, whose text is that session's title and whose `<number>` is codeg's internal conversation id (e.g. `[Fix auth](codeg://session/214)` is the session titled 'Fix auth'). Such a mention IS the user explicitly pointing you at that session, even when they never name this tool — call it whenever what that session is about or what happened in it matters to the request (e.g. to continue its work, build on its results, answer questions about it, or summarize it). If the message mentions several sessions, make one call per session. Pass the NUMBER from the reference as `session_id` (it is codeg's internal conversation id, NOT the agent's own session id). The result is read-only and never modifies the session. A session that no longer exists returns a `found: false` result you can act on — it is not an error.",
+    "description": "Look up a session/conversation the user referenced in their message and return what it is: its title, which agent ran it, its status, workspace folder, git branch, model, message count, and token-usage stats — and, on request, a compact view of its most recent messages. RECOGNIZING A MENTIONED SESSION: the user can @-mention a past session directly in their message — it appears as a Markdown link `[Session title](codeg://session/<number>)`, whose text is that session's title and whose `<number>` is codeg's internal conversation id (e.g. `[Fix auth](codeg://session/214)` is the session titled 'Fix auth'). Such a mention IS the user explicitly pointing you at that session, even when they never name this tool — call it whenever what that session is about or what happened in it matters to the request (e.g. to continue its work, build on its results, answer questions about it, or summarize it). If the message mentions several sessions, make one call per session. Pass the NUMBER from the reference as `session_id` (it is codeg's internal conversation id, NOT the agent's own session id). The result is read-only and never modifies the session. A session that no longer exists returns a `found: false` result you can act on — it is not an error. The id can also come from a `list_sessions` result (its `session_id`), when the user named a session by its title or content instead of @-mentioning it.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -197,6 +197,44 @@
           "type": "integer",
           "minimum": 0,
           "description": "How many of the session's most recent turns to include as compact text. Defaults to 20; pass 0 for metadata only (faster, no transcript read). Capped at 200."
+        }
+      }
+    }
+  },
+  {
+    "name": "list_sessions",
+    "description": "List and search the user's codeg sessions (conversations) across all projects, with each session's live state. Use it when the user refers to a session or project by name or content WITHOUT an @-mention (no `codeg://session/<id>` link) — e.g. 'the auth refactor session', 'what did we do in project X' — when they ask which sessions are running or waiting for them, and before continuing earlier work, to find the related past sessions. Each row carries `session_id`, `title`, `agent_type`, `status`, `updated_at`, `link` (`codeg://session/<id>`), `project` (the folder it belongs to; `root` names the parent project when the folder is a worktree) and `live.state`: `awaiting_user` (blocked on the user's answer: a permission request, a question or a plan approval — see `live.reason`), `running` (a turn is in progress), `background` (background tasks still out) or `idle`. Your own session is marked `is_self: true`. Results are newest-updated first, 30 by default. Filters combine (all must match): `project` must equal a project's name or alias (case-insensitive) or its full path, and includes the sessions of that project's worktrees — no fuzzy matching; on no match the result is empty with a `note`. `query` searches titles and message text; matching rows carry `match` (`title` or `message`) and a `snippet`, and `partial: true` means the search stopped early on its time/size budget, so older sessions may be missing. After picking a candidate, call `get_session_info` with its `session_id` to read its details and recent messages. The result is read-only: it never changes, starts or stops any session.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "description": "Only sessions in this project: its exact name or alias (case-insensitive) or its full path. A root project includes its worktrees."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "awaiting_user",
+            "running",
+            "background",
+            "idle"
+          ],
+          "description": "Only sessions whose `live.state` is this."
+        },
+        "query": {
+          "type": "string",
+          "description": "Keyword matched against session titles and message text."
+        },
+        "updated_within_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Only sessions updated within this many days."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "How many sessions to return. Defaults to 30; values above 100 count as 100."
         }
       }
     }

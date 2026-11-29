@@ -9,7 +9,8 @@
 // "Open in desktop app" asks cowork-web (via nginx, with the portal session
 // cookie) for a one-time `codeg://cowork/connect` link and follows it; the
 // desktop app takes over from there. Browser only: a desktop window already
-// is the desktop app.
+// is the desktop app. iOS 壳里也不提供：壳按网页版运行，但 iPhone 上没有桌面应用接
+// codeg:// 链接。
 
 import { isDesktop, isRemoteDesktopWindow, openUrl } from "@/lib/platform"
 import { getServerBaseUrl } from "@/lib/transport"
@@ -40,7 +41,7 @@ export function coworkSignOut(): void {
 
 /** Whether "open in desktop app" makes sense here (see the header comment). */
 export function coworkCanOpenInDesktop(): boolean {
-  return !isDesktop()
+  return !isDesktop() && !isIosShell()
 }
 
 /**

@@ -85,6 +85,12 @@ describe("cowork account navigation", () => {
     expect(coworkCanOpenInDesktop()).toBe(false)
   })
 
+  it("does not offer the desktop app inside the iOS shell", () => {
+    // 壳里按网页版运行（isDesktop() 为 false），但 iPhone 上没有桌面应用接 codeg:// 链接。
+    ;(window as unknown as Record<string, unknown>).__CODEG_SHELL__ = "ios"
+    expect(coworkCanOpenInDesktop()).toBe(false)
+  })
+
   it("asks the portal for a one-time desktop link and follows it", async () => {
     const link =
       "codeg://cowork/connect?url=https%3A%2F%2Fjames.example.com&code=abc"

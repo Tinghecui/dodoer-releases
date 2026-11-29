@@ -47,7 +47,8 @@ import { cn } from "@/lib/utils"
  * portal's version page; the upgrade itself happens there.
  *
  * In the browser it also offers "Open in desktop app" (a one-time
- * `codeg://cowork/connect` link from the portal).
+ * `codeg://cowork/connect` link from the portal); not in the iOS shell, where
+ * no desktop app is there to take the link.
  *
  * In a desktop window bound to a remote Cowork workspace the menu keeps only
  * "My account" (opened in the system browser): the upgrade hint and sign-out

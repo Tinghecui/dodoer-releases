@@ -18,6 +18,11 @@ export interface QueueFailedHeadNotice {
   reason?: string
   /** Where the user can fix it — a link after the hint. */
   action?: { label: string; onClick: () => void }
+  /**
+   * Cowork（#1551）：这条已经发出去了，是这一轮中途失败。提示不再说「发送失败」，
+   * 只说能重试或删除（和 `reason` 那句不打架）。
+   */
+  sent?: boolean
 }
 
 interface MessageQueueDisplayProps {
@@ -279,7 +284,15 @@ export function MessageQueueDisplay({
               {failedHeadNotice.reason}
             </span>
           ) : null}
-          {t(queue.length > 1 ? "failedHeadHint" : "failedSingleHint")}
+          {t(
+            failedHeadNotice?.sent
+              ? queue.length > 1
+                ? "sentHeadHint"
+                : "sentSingleHint"
+              : queue.length > 1
+                ? "failedHeadHint"
+                : "failedSingleHint"
+          )}
           {failedHeadNotice?.action ? (
             <button
               type="button"

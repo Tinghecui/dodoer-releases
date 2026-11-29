@@ -3838,6 +3838,8 @@
         "retryAllHint": "Fehlgeschlagene Nachrichten in ihrer Reihenfolge erneut senden",
         "failedHeadHint": "Die erste Nachricht konnte nicht gesendet werden, und die Nachrichten darunter warten auf sie. Versuche es erneut oder entferne sie, um fortzufahren.",
         "failedSingleHint": "Diese Nachricht konnte nicht gesendet werden. Versuche es erneut oder entferne sie.",
+        "sentHeadHint": "Die Nachrichten darunter warten auf sie. Versuche es erneut oder entferne sie, um fortzufahren.",
+        "sentSingleHint": "Versuche es erneut oder entferne sie.",
         "agentNotInstalledHint": "{agent} ist noch nicht installiert oder aktiviert.",
         "agentConnectFailedHint": "Verbindung zu {agent} fehlgeschlagen."
       },

@@ -3838,6 +3838,8 @@
         "retryAllHint": "Enviar de novo as mensagens que falharam, na ordem original",
         "failedHeadHint": "A primeira mensagem não pôde ser enviada, e as mensagens abaixo estão esperando por ela. Tente novamente ou remova-a para continuar.",
         "failedSingleHint": "Esta mensagem não pôde ser enviada. Tente novamente ou remova-a.",
+        "sentHeadHint": "As mensagens abaixo estão esperando por ela. Tente novamente ou remova-a para continuar.",
+        "sentSingleHint": "Tente novamente ou remova-a.",
         "agentNotInstalledHint": "{agent} ainda não está instalado ou habilitado.",
         "agentConnectFailedHint": "Falha na conexão de {agent}."
       },

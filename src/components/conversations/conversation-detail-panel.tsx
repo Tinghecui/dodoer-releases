@@ -3673,7 +3673,7 @@ const ConversationTabView = memo(function ConversationTabView({
     }
     // Sent, then the turn failed before any answer (#424).
     if (queueHeadFailure === "turn_failed") {
-      return { reason: coworkT("queueTurnFailedReason") }
+      return { reason: coworkT("queueTurnFailedReason"), sent: true }
     }
     // Waited too long for the agent to be ready (#1539): it is retried once
     // by itself when the connection is ready.

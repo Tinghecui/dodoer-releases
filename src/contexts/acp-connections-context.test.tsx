@@ -2254,6 +2254,54 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
     expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
   })
 
+  // #1551：弹窗的「重试」连点两次。第二次不能再拆一遍：它的 disconnect 晚一步
+  // 落地，会把第一次刚建好的连接的事件订阅一起拆掉，之后智能体再断开前端就
+  // 什么都收不到（没弹窗、心形还写「已连接」）。
+  it("joins a reconnect that is already running instead of tearing down twice (#1551)", async () => {
+    await connectOwner()
+    let releaseTeardown: () => void = () => {}
+    h.acpDisconnect.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseTeardown = resolve
+        })
+    )
+    h.acpConnect.mockClear()
+    h.acpConnect.mockResolvedValue("respawned-conn")
+    const attachesBefore = h.attach.mock.calls.length
+
+    let first: Promise<boolean> | undefined
+    let second: Promise<boolean> | undefined
+    await act(async () => {
+      first = h.actions!.reconnect(TAB)
+      await Promise.resolve()
+      second = h.actions!.reconnect(TAB)
+      await Promise.resolve()
+    })
+    await act(async () => {
+      releaseTeardown()
+      await first
+      await second
+    })
+
+    expect(await first).toBe(true)
+    expect(await second).toBe(true)
+    // 只拆了旧的那一条、只起了一条新的。
+    expect(h.acpDisconnect).toHaveBeenCalledTimes(1)
+    expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
+    // 新连接的订阅还在：它的事件照样落到这个会话上。
+    expect(h.attach.mock.calls.length).toBe(attachesBefore + 1)
+    emitAcpEvent(latestAttachHandlers(), {
+      seq: 1,
+      connection_id: "respawned-conn",
+      type: "session_started",
+      session_id: "sess-after-retry",
+    })
+    expect(h.store!.getConnection(TAB)?.sessionId).toBe("sess-after-retry")
+  })
+
   it("gives the button back when the in-flight connect never answers", async () => {
     vi.useFakeTimers()
     try {

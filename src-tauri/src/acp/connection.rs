@@ -14502,6 +14502,19 @@ fn prompt_rejection_is_terminal(e: &agent_client_protocol::Error) -> bool {
     if lost_the_connection(e) {
         return true;
     }
+    prompt_says_session_gone(e)
+}
+
+/// Cowork 加的（#1551）：`session/prompt` 被拒，智能体说的是它的会话或进程没了
+/// （[`SESSION_GONE_MARKERS`]）。只读错误文字，`AuthRequired` 不算（理由见
+/// [`prompt_rejection_is_terminal`]）。
+fn prompt_says_session_gone(e: &agent_client_protocol::Error) -> bool {
+    if matches!(
+        e.code,
+        agent_client_protocol::schema::v1::ErrorCode::AuthRequired
+    ) {
+        return false;
+    }
     let text = e.to_string();
     SESSION_GONE_MARKERS.iter().any(|s| text.contains(s))
 }
@@ -15999,6 +16012,27 @@ async fn run_conversation_loop(
                                     tracing::warn!(
                                         "[ACP] session/prompt answered ResourceNotFound ({e}); \
                                          the agent lost the session, ending the connection"
+                                    );
+                                    return Err(agent_client_protocol::util::internal_error(
+                                        SESSION_LOST_SENTINEL,
+                                    ));
+                                }
+                                // Cowork 加的（#1551）：底下的 CLI 没了，适配器还在，
+                                // 一发消息它就回「The Claude Agent process exited
+                                // unexpectedly. Please start a new session.」。这一轮
+                                // 智能体一个字都没回过，和 #706、#423 一样按
+                                // `session_lost` 结束：前端重连、自动重发一次，不把
+                                // 英文原文（「ACP protocol error: …」）给用户。回过
+                                // 东西的照旧。
+                                Err(e)
+                                    if prompt_says_session_gone(&e)
+                                        && !probe.saw_agent_output
+                                        && !probe.saw_metadata_update
+                                        && probe.dropped == 0 =>
+                                {
+                                    tracing::warn!(
+                                        "[ACP] session/prompt answered that the agent's session \
+                                         is gone ({e}); ending the connection as session_lost"
                                     );
                                     return Err(agent_client_protocol::util::internal_error(
                                         SESSION_LOST_SENTINEL,
@@ -53744,6 +53778,121 @@ mod tests {
         let shown = error.to_string();
         assert!(!shown.contains("transport closed"), "{shown}");
         assert!(!shown.contains("incoming_transport_closed"), "{shown}");
+    }
+
+    /// #1551：底下的 CLI 被杀了，适配器还活着；下一条消息发出去，它回 -32603
+    /// 「The Claude Agent process exited unexpectedly. Please start a new
+    /// session.」。这一轮什么都没收到，和 #706、#423 一样以固定代码 `session_lost`
+    /// 结束（前端自动重连重发一次），不把「ACP protocol error: …」原文交给前端。
+    #[tokio::test]
+    async fn a_prompt_answered_with_process_exited_ends_as_session_lost() {
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let agent = tokio::spawn(async move {
+            let _ = Agent
+                .builder()
+                .on_receive_request(
+                    async |_req: NewSessionRequest,
+                           responder: Responder<NewSessionResponse>,
+                           _cx: ConnectionTo<Client>| {
+                        responder.respond(NewSessionResponse::new(SessionId::new("s1")))
+                    },
+                    on_receive_request!(),
+                )
+                .on_receive_request(
+                    async |_req: PromptRequest,
+                           responder: Responder<
+                        agent_client_protocol::schema::v1::PromptResponse,
+                    >,
+                           _cx: ConnectionTo<Client>| {
+                        responder.respond_with_error(
+                            agent_client_protocol::Error::internal_error().data(
+                                "The Claude Agent process exited unexpectedly. \
+                                 Please start a new session.",
+                            ),
+                        )
+                    },
+                    on_receive_request!(),
+                )
+                .connect_with(agent_end, async |_cx: ConnectionTo<Client>| {
+                    std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                })
+                .await;
+        });
+
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-exited".to_string(),
+            AgentType::ClaudeCode,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let loop_state = Arc::clone(&state);
+        let (done_tx, done_rx) =
+            tokio::sync::oneshot::channel::<Result<(), agent_client_protocol::Error>>();
+        let client = tokio::spawn(async move {
+            let _ = Client
+                .builder()
+                .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
+                    let raw = cx
+                        .send_request_to(
+                            Agent,
+                            UntypedMessage::new("session/new", NewSessionRequest::new("/tmp"))?,
+                        )
+                        .block_task()
+                        .await?;
+                    let response: NewSessionResponse = serde_json::from_value(raw)
+                        .map_err(agent_client_protocol::Error::into_internal_error)?;
+                    let mut session = AgentSession::attach(&cx, response)?;
+                    let perms = PendingPermissions::default();
+                    let ledger = background_watch::PromptLedger::shared();
+                    let stderr_tail = Arc::new(StderrTail::new());
+                    let result = run_conversation_loop(
+                        &mut session,
+                        "conn-exited",
+                        &EventEmitter::Noop,
+                        &loop_state,
+                        AgentType::ClaudeCode,
+                        &perms,
+                        &mut cmd_rx,
+                        Arc::new(TerminalRuntime::with_base_env(BTreeMap::new())),
+                        "/tmp",
+                        false,
+                        &[],
+                        &ledger,
+                        None,
+                        &stderr_tail,
+                    )
+                    .await;
+                    let _ = done_tx.send(result.map(|_| ()));
+                    Ok(())
+                })
+                .await;
+        });
+
+        state.write().await.turn_in_flight = true;
+        cmd_tx
+            .send(ConnectionCommand::Prompt {
+                blocks: vec![PromptInputBlock::Text {
+                    text: "package.json 里 name 是什么？".into(),
+                }],
+                user_message: None,
+                internal_suffix: Vec::new(),
+            })
+            .await
+            .expect("the loop is running");
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), done_rx)
+            .await
+            .expect("the loop ends on the rejection")
+            .expect("the loop reports how it ended");
+        client.abort();
+        agent.abort();
+
+        let error = connection_failure(ended.expect_err("the connection cannot go on"));
+        assert_eq!(error.code(), Some("session_lost"), "{error}");
+        let shown = error.to_string();
+        assert!(!shown.contains("process exited"), "{shown}");
+        assert!(!shown.contains("Please start a new session"), "{shown}");
     }
 }
 

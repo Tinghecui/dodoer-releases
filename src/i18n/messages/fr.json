@@ -3838,6 +3838,8 @@
         "retryAllHint": "Renvoyer les messages en échec, dans leur ordre",
         "failedHeadHint": "Le premier message n’a pas pu être envoyé et les messages suivants l’attendent. Réessayez ou supprimez-le pour continuer.",
         "failedSingleHint": "Ce message n’a pas pu être envoyé. Réessayez ou supprimez-le.",
+        "sentHeadHint": "Les messages suivants l’attendent. Réessayez ou supprimez-le pour continuer.",
+        "sentSingleHint": "Réessayez ou supprimez-le.",
         "agentNotInstalledHint": "{agent} n’est pas encore installé ou activé.",
         "agentConnectFailedHint": "Échec de la connexion de {agent}."
       },

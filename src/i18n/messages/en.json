@@ -3838,6 +3838,8 @@
         "retryAllHint": "Send the failed messages again, in their order",
         "failedHeadHint": "The first message failed to send, and the messages below are waiting for it. Retry it or remove it to continue.",
         "failedSingleHint": "This message failed to send. Retry it or remove it.",
+        "sentHeadHint": "The messages below are waiting for it. Retry it or remove it to continue.",
+        "sentSingleHint": "Retry it or remove it.",
         "agentNotInstalledHint": "{agent} is not installed or enabled yet.",
         "agentConnectFailedHint": "{agent} failed to connect."
       },

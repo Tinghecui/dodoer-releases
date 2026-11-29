@@ -352,6 +352,38 @@ describe("MessageQueueDisplay with a failed head", () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 
+  it("does not call a message that was sent a failed send (#1551)", () => {
+    // 这一轮中途失败：消息已经发出去了，提示不能再说「发送失败」。
+    const reason =
+      "This was sent; the turn failed partway. Retry sends it again."
+    const { container, rerender } = renderDisplay({
+      queue: [failed("q1", "use pnpm")],
+      onRetry: vi.fn(),
+      failedHeadNotice: { reason, sent: true },
+    })
+    const hint = container.querySelector("[data-queue-hint]")
+    expect(hint).toHaveTextContent(reason)
+    expect(hint).toHaveTextContent(TQ.sentSingleHint)
+    expect(hint).not.toHaveTextContent(TQ.failedSingleHint)
+    expect(hint?.textContent ?? "").not.toMatch(/failed to send/)
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageQueueDisplay
+          queue={[failed("q1", "use pnpm"), item("q2", "run the tests")]}
+          onReorder={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onRetry={vi.fn()}
+          editingItemId={null}
+          failedHeadNotice={{ reason, sent: true }}
+        />
+      </NextIntlClientProvider>
+    )
+    const headHint = container.querySelector("[data-queue-hint]")
+    expect(headHint).toHaveTextContent(TQ.sentHeadHint)
+    expect(headHint?.textContent ?? "").not.toMatch(/failed to send/)
+  })
+
   it("still offers retry and remove on the failed row", async () => {
     const onRetry = vi.fn()
     const onDelete = vi.fn()

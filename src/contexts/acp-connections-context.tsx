@@ -8779,7 +8779,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     []
   )
 
-  const reconnect = useCallback(
+  // #1551：同一个会话正在跑的重连。弹窗的「重试」连点两次时，第二次接着等第一
+  // 次，不再自己拆一遍：它的 disconnect 晚一步落地，会把第一次刚建好的连接的
+  // 事件订阅和记录一起拆掉，之后智能体再断开前端什么都收不到。
+  const reconnectsInFlightRef = useRef(new Map<string, Promise<boolean>>())
+
+  const reconnectOnce = useCallback(
     async (contextKey: string): Promise<boolean> => {
       // A connect() already in flight would SWALLOW this one: connect() parks a
       // same-parameter request as pending and its `finally` discards it as a
@@ -8827,6 +8832,21 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       return true
     },
     [connect, disconnect, resolveReconnectRequest, waitForConnectSettled]
+  )
+
+  const reconnect = useCallback(
+    (contextKey: string): Promise<boolean> => {
+      const running = reconnectsInFlightRef.current.get(contextKey)
+      if (running) return running
+      const attempt = reconnectOnce(contextKey).finally(() => {
+        if (reconnectsInFlightRef.current.get(contextKey) === attempt) {
+          reconnectsInFlightRef.current.delete(contextKey)
+        }
+      })
+      reconnectsInFlightRef.current.set(contextKey, attempt)
+      return attempt
+    },
+    [reconnectOnce]
   )
 
   reconnectRef.current = reconnect

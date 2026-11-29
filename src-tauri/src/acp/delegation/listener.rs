@@ -33,10 +33,10 @@ use crate::acp::delegation::transport::{
     BrokerComputerActRequest, BrokerComputerAppsRequest, BrokerComputerCaptureRequest,
     BrokerComputerLaunchRequest, BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest,
     BrokerComputerWindowsRequest, BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest,
-    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerListSessionsRequest, BrokerMessage,
-    BrokerRequest, BrokerResponse, BrokerResultSchemaRequest, BrokerResumeTaskRequest,
-    BrokerSessionRequest, BrokerStatusRequest, BrokerSubmitResultRequest,
-    BrokerTaskCompleteRequest, BrokerTaskProgressRequest,
+    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerListProjectsRequest,
+    BrokerListSessionsRequest, BrokerMessage, BrokerRequest, BrokerResponse,
+    BrokerResultSchemaRequest, BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest,
+    BrokerSubmitResultRequest, BrokerTaskCompleteRequest, BrokerTaskProgressRequest,
 };
 use crate::acp::delegation::assistants::assistant_not_found_message;
 use crate::acp::delegation::types::{
@@ -49,7 +49,7 @@ use crate::acp::question::{QuestionOutcome, SessionQuestionAccess};
 use crate::acp::scratch_dir::{is_inside_sweep_scope, SUN_PATH_CAP};
 use crate::acp::chat_authoring::{AuthoringContext, AuthoringOutcome, ChatAuthoringAccess};
 use crate::acp::result_tool::ResultToolAccess;
-use crate::acp::session_info::{SessionInfo, SessionInfoAccess, SessionList};
+use crate::acp::session_info::{ProjectList, SessionInfo, SessionInfoAccess, SessionList};
 use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
 use serde_json::Value;
 
@@ -585,6 +585,10 @@ impl DelegationListener {
                 // 和 SessionInfo 一样不会卡住，不用处理对端提前关闭。
                 list_sessions_response(self.process_list_sessions(req).await)?
             }
+            BrokerMessage::ListProjects(req) => {
+                // 只读：只查库和内存里的连接状态，不读会话文件。
+                list_projects_response(self.process_list_projects(req).await)?
+            }
             BrokerMessage::TaskProgress(req) => {
                 task_ack_response(self.process_task_progress(req).await)?
             }
@@ -976,6 +980,15 @@ impl DelegationListener {
             .current_conversation_id(&entry.parent_connection_id)
             .await;
         self.session_info.list_sessions(req.query, self_id).await
+    }
+
+    /// 验令牌，再列项目。令牌无效时返回空列表，和 [`Self::process_list_sessions`]
+    /// 一样什么都不透露；范围同样不按调用者收窄。
+    async fn process_list_projects(&self, req: BrokerListProjectsRequest) -> ProjectList {
+        if self.tokens.lookup(&req.token).await.is_none() {
+            return ProjectList::default();
+        }
+        self.session_info.list_projects().await
     }
 
     /// Validate the token and list the browser tabs an agent may know about.
@@ -1497,6 +1510,14 @@ fn list_sessions_response(list: SessionList) -> std::io::Result<BrokerResponse> 
     Ok(BrokerResponse { outcome })
 }
 
+/// 把 [`ProjectList`] 装进 `ListProjects` 分支的 [`BrokerResponse`]。
+fn list_projects_response(list: ProjectList) -> std::io::Result<BrokerResponse> {
+    let outcome = serde_json::to_value(&list).map_err(|e| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+    })?;
+    Ok(BrokerResponse { outcome })
+}
+
 /// Serialize a resolved [`SessionInfo`] into a [`BrokerResponse`] for the
 /// `SessionInfo` arm — the companion renders it into the `get_session_info`
 /// tool result.
@@ -2007,6 +2028,8 @@ mod tests {
         /// `list_sessions` 收到的参数和调用者自己的会话编号。
         list_calls:
             tokio::sync::Mutex<Vec<(crate::acp::session_info::ListSessionsQuery, Option<i32>)>>,
+        /// `list_projects` 被调了几次。
+        project_calls: std::sync::atomic::AtomicUsize,
     }
     #[async_trait]
     impl SessionInfoAccess for StubSessionInfo {
@@ -2018,6 +2041,14 @@ mod tests {
             self.list_calls.lock().await.push((query, self_id));
             SessionList {
                 note: Some("from stub".into()),
+                ..Default::default()
+            }
+        }
+        async fn list_projects(&self) -> ProjectList {
+            self.project_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ProjectList {
+                note: Some("projects from stub".into()),
                 ..Default::default()
             }
         }
@@ -3359,6 +3390,66 @@ mod tests {
         server_task.await.unwrap();
         assert_eq!(resp.outcome, serde_json::json!({ "sessions": [] }));
         assert!(session_info.list_calls.lock().await.is_empty());
+    }
+
+    /// `list_projects`：令牌有效时交给 lookup。
+    #[tokio::test]
+    async fn list_projects_valid_token_reaches_the_lookup() {
+        let session_info = Arc::new(StubSessionInfo::default());
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let listener = make_session_listener(tokens, session_info.clone());
+        let (mut client, mut server) = duplex(8 * 1024);
+        let server_task = tokio::spawn(async move {
+            listener.serve_one(&mut server).await.unwrap();
+        });
+        let msg = BrokerMessage::ListProjects(BrokerListProjectsRequest {
+            token: "tok".into(),
+        });
+        write_frame(&mut client, &msg).await.unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+        assert_eq!(resp.outcome["note"], "projects from stub");
+        assert_eq!(
+            session_info
+                .project_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    /// 完成标准 8：令牌无效时 `list_projects` 返回空列表，不碰 lookup。
+    #[tokio::test]
+    async fn list_projects_invalid_token_is_empty_without_listing() {
+        let session_info = Arc::new(StubSessionInfo::default());
+        let listener =
+            make_session_listener(Arc::new(TokenRegistry::default()), session_info.clone());
+        let (mut client, mut server) = duplex(8 * 1024);
+        let server_task = tokio::spawn(async move {
+            listener.serve_one(&mut server).await.unwrap();
+        });
+        let msg = BrokerMessage::ListProjects(BrokerListProjectsRequest {
+            token: "bogus".into(),
+        });
+        write_frame(&mut client, &msg).await.unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+        assert_eq!(resp.outcome, serde_json::json!({ "projects": [] }));
+        assert_eq!(
+            session_info
+                .project_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
     }
 
     /// An invalid token yields a `found:false` outcome WITHOUT touching the

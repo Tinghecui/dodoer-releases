@@ -22,11 +22,11 @@ use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::session_info::{
-    ListSessionsQuery, LiveSessionSource, LiveSnapshot, NoLiveSessions, SessionInfo,
-    SessionInfoAccess, SessionInfoConfig, SessionInfoRuntimeConfig, SessionList, SessionListItem,
-    SessionLive, SessionMessageItem, SessionMessages, SessionProject, SessionProjectRoot,
-    LIST_SESSIONS_DEFAULT_LIMIT, LIST_SESSIONS_MAX_LIMIT, LIST_TITLE_MAX_CHARS,
-    MAX_SESSION_MESSAGES,
+    ListSessionsQuery, LiveSessionSource, LiveSnapshot, LiveStateKind, NoLiveSessions, ProjectList,
+    ProjectListItem, ProjectWorktree, SessionInfo, SessionInfoAccess, SessionInfoConfig,
+    SessionInfoRuntimeConfig, SessionList, SessionListItem, SessionLive, SessionMessageItem,
+    SessionMessages, SessionProject, SessionProjectRoot, LIST_SESSIONS_DEFAULT_LIMIT,
+    LIST_SESSIONS_MAX_LIMIT, LIST_TITLE_MAX_CHARS, MAX_SESSION_MESSAGES,
 };
 use crate::app_error::AppCommandError;
 use crate::commands::conversations::get_folder_conversation_core;
@@ -219,6 +219,128 @@ impl SessionInfoAccess for DbSessionInfoLookup {
     async fn list_sessions(&self, query: ListSessionsQuery, self_id: Option<i32>) -> SessionList {
         list_sessions_from_db(&self.db.conn, self.live.as_ref(), query, self_id).await
     }
+
+    async fn list_projects(&self) -> ProjectList {
+        list_projects_from_db(&self.db.conn, self.live.as_ref()).await
+    }
+}
+
+/// `list_projects` 的实现：没删除的 regular 根文件夹，各带工作树和会话计数。只查库
+/// 和内存里的连接状态，不读任何会话文件。会话的口径和 `list_sessions` 默认列出的
+/// 一样（没删除、不含子会话和 loop），状态计数用同一个 [`SessionLive::classify`]。
+async fn list_projects_from_db(
+    conn: &DatabaseConnection,
+    live: &dyn LiveSessionSource,
+) -> ProjectList {
+    use crate::db::entities::conversation::ConversationKind;
+    use crate::db::entities::folder::{self, FolderKind};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let read_failed = || ProjectList {
+        projects: Vec::new(),
+        note: Some("Could not read the project list. Retry in a moment.".to_string()),
+    };
+    let folders: Vec<folder::Model> = match folder::Entity::find()
+        .filter(folder::Column::DeletedAt.is_null())
+        .all(conn)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "list_projects: read folders");
+            return read_failed();
+        }
+    };
+    let mut rows = match conversation_service::list_all_filtered(
+        conn, None, None, None, None, None, false, false,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "list_projects: read conversations");
+            return read_failed();
+        }
+    };
+    rows.retain(|r| matches!(r.kind, ConversationKind::Regular | ConversationKind::Chat));
+
+    // 实时状态一次取齐，「等你回答」含子会话往上传的，和 list_sessions 同一份。
+    let LiveSnapshot {
+        awaiting,
+        running,
+        background,
+    } = live.snapshot().await;
+    crate::acp::awaiting::fill_list_awaiting_from(awaiting, conn, &mut rows).await;
+
+    // 文件夹 → 它算在哪个根项目下（根项目自己，或工作树的 parent_id）。
+    let root_of: HashMap<i32, i32> = folders
+        .iter()
+        .filter(|f| f.kind == FolderKind::Regular)
+        .map(|f| (f.id, f.parent_id.unwrap_or(f.id)))
+        .collect();
+    let mut projects: Vec<ProjectListItem> = folders
+        .iter()
+        .filter(|f| f.kind == FolderKind::Regular && f.parent_id.is_none())
+        .map(|f| ProjectListItem {
+            folder_id: f.id,
+            name: f.name.clone(),
+            alias: clean_alias(f.alias.as_deref()).map(String::from),
+            path: f.path.clone(),
+            worktrees: folders
+                .iter()
+                .filter(|w| w.kind == FolderKind::Regular && w.parent_id == Some(f.id))
+                .map(|w| ProjectWorktree {
+                    folder_id: w.id,
+                    name: w.name.clone(),
+                    path: w.path.clone(),
+                    git_branch: w.git_branch.clone(),
+                })
+                .collect(),
+            session_count: 0,
+            running: 0,
+            awaiting_user: 0,
+            last_activity: None,
+        })
+        .collect();
+    let index: HashMap<i32, usize> = projects
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.folder_id, i))
+        .collect();
+
+    for row in &rows {
+        // 聊天会话的文件夹不是 regular，不属于任何项目；根项目被删了的工作树也跳过。
+        let Some(i) = root_of.get(&row.folder_id).and_then(|root| index.get(root)) else {
+            continue;
+        };
+        let p = &mut projects[*i];
+        p.session_count += 1;
+        match SessionLive::classify(
+            row.awaiting.as_ref(),
+            running.contains(&row.id),
+            background.contains(&row.id),
+        )
+        .state
+        {
+            LiveStateKind::AwaitingUser => p.awaiting_user += 1,
+            LiveStateKind::Running => p.running += 1,
+            LiveStateKind::Background | LiveStateKind::Idle => {}
+        }
+        if p.last_activity.is_none_or(|t| row.updated_at > t) {
+            p.last_activity = Some(row.updated_at);
+        }
+    }
+
+    // 最近活动从新到旧，没有会话的排最后；同一时刻（或都没有会话）按编号，结果稳定。
+    projects.sort_by(|a, b| {
+        b.last_activity
+            .cmp(&a.last_activity)
+            .then(a.folder_id.cmp(&b.folder_id))
+    });
+    ProjectList {
+        projects,
+        note: None,
+    }
 }
 
 /// `list_sessions` 的实现。不带 `query` 时只查库和内存里的连接状态，不读任何会话
@@ -262,8 +384,7 @@ async fn list_sessions_from_db(
                     note: Some(format!(
                         "No project matches \"{wanted}\". `project` must equal a project's \
                          name or alias (case-insensitive) or its full path; call \
-                         list_sessions without `project` and read each row's `project` \
-                         to see the project names."
+                         list_projects first to see the projects' names, aliases and paths."
                     )),
                     ..Default::default()
                 };
@@ -1318,10 +1439,8 @@ mod tests {
             let list = l.list_sessions(by(miss), None).await;
             assert!(list.sessions.is_empty(), "{miss}");
             let note = list.note.expect("no-match note");
-            // list_projects 要等拆分表第 2 行才有：说明不能叫智能体去调一个还不存在的工具，
-            // 先让它不带 project 再调一次 list_sessions，从每行的 project 里看项目名。
-            assert!(!note.contains("list_projects"), "{note}");
-            assert!(note.contains("without `project`"), "{note}");
+            // 完成标准 5：没命中时提示先调 list_projects 看有哪些项目。
+            assert!(note.contains("list_projects"), "{note}");
         }
     }
 
@@ -1589,6 +1708,150 @@ mod tests {
             )
             .await;
         assert_eq!(ids(&list), vec![hit]);
+    }
+
+    // -- list_projects ------------------------------------------------------
+
+    async fn updated_at(db: &AppDatabase, id: i32) -> chrono::DateTime<Utc> {
+        conv_entity::Entity::find_by_id(id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .updated_at
+    }
+
+    /// 完成标准 6：只列没删除的 regular 根文件夹；工作树挂在根项目下面；会话数和
+    /// 在跑、等你回答两个计数都把工作树里的会话算进根项目；按最近活动从新到旧，
+    /// 没有会话的排最后。
+    #[tokio::test]
+    async fn list_projects_counts_worktree_sessions_into_the_root() {
+        let db = fresh_in_memory_db().await;
+        let app = folder(&db, "/tmp/lp-a/app", Some("App"), None, FolderKind::Regular).await;
+        let tree = folder(
+            &db,
+            "/tmp/lp-a/app-wt",
+            None,
+            Some(app),
+            FolderKind::Regular,
+        )
+        .await;
+        let other = folder(&db, "/tmp/lp-a/other", None, None, FolderKind::Regular).await;
+        let empty = folder(&db, "/tmp/lp-a/empty", None, None, FolderKind::Regular).await;
+        let scratch = folder(&db, "/tmp/lp-a/chat-1", None, None, FolderKind::Chat).await;
+
+        // app：根里两条（一条在跑，一条在跑又在等权限），工作树里一条（子会话在等）。
+        let run = conv(&db, app, "run", ConversationKind::Regular, None, 5).await;
+        let both = conv(&db, app, "both", ConversationKind::Regular, None, 6).await;
+        let in_tree = conv(&db, tree, "tree", ConversationKind::Regular, None, 2).await;
+        // 子会话和 loop 不算；删掉的会话不算。
+        let child = conv(
+            &db,
+            tree,
+            "child",
+            ConversationKind::Delegate,
+            Some(in_tree),
+            0,
+        )
+        .await;
+        conv(&db, app, "loop", ConversationKind::Loop, None, 0).await;
+        let gone = conv(&db, app, "gone", ConversationKind::Regular, None, 0).await;
+        soft_delete(&db, gone).await;
+        // other：一条闲着的，比 app 的都旧。
+        let idle = conv(&db, other, "idle", ConversationKind::Regular, None, 30).await;
+        // 聊天会话不属于任何项目。
+        conv(&db, scratch, "chat", ConversationKind::Chat, None, 0).await;
+
+        let since: chrono::DateTime<Utc> = "2026-11-29T08:00:00Z".parse().unwrap();
+        let mut live = LiveSnapshot::default();
+        live.running.extend([run, both]);
+        live.awaiting.insert(
+            both,
+            ConversationAwaiting {
+                reason: AwaitingReason::Permission,
+                since,
+                via_child: false,
+            },
+        );
+        live.awaiting.insert(
+            child,
+            ConversationAwaiting {
+                reason: AwaitingReason::Question,
+                since,
+                via_child: false,
+            },
+        );
+        live.background.insert(idle);
+
+        let list = lookup_with(&db, live).list_projects().await;
+        let order: Vec<i32> = list.projects.iter().map(|p| p.folder_id).collect();
+        assert_eq!(order, vec![app, other, empty]);
+        assert!(list.note.is_none());
+
+        let a = &list.projects[0];
+        assert_eq!(a.name, "app");
+        assert_eq!(a.alias.as_deref(), Some("App"));
+        assert_eq!(a.path, "/tmp/lp-a/app");
+        assert_eq!(a.worktrees.len(), 1);
+        assert_eq!(a.worktrees[0].folder_id, tree);
+        assert_eq!(a.worktrees[0].name, "app-wt");
+        assert_eq!(a.worktrees[0].path, "/tmp/lp-a/app-wt");
+        assert_eq!(a.session_count, 3);
+        // 在跑又在等权限的那条算等你回答，不算在跑；工作树里子会话在等的那条也算。
+        assert_eq!(a.running, 1);
+        assert_eq!(a.awaiting_user, 2);
+        assert_eq!(a.last_activity, Some(updated_at(&db, in_tree).await));
+
+        let o = &list.projects[1];
+        assert_eq!(o.session_count, 1);
+        assert_eq!((o.running, o.awaiting_user), (0, 0));
+        assert!(o.worktrees.is_empty());
+        assert_eq!(o.last_activity, Some(updated_at(&db, idle).await));
+
+        let e = &list.projects[2];
+        assert_eq!(e.session_count, 0);
+        assert!(e.last_activity.is_none());
+
+        // 线上的形状：没有别名、没有会话时那两个键不出现。
+        let v = serde_json::to_value(&list).unwrap();
+        let rows = v["projects"].as_array().unwrap();
+        for key in [
+            "folder_id",
+            "name",
+            "alias",
+            "path",
+            "worktrees",
+            "session_count",
+            "running",
+            "awaiting_user",
+            "last_activity",
+        ] {
+            assert!(rows[0].get(key).is_some(), "missing {key} in {}", rows[0]);
+        }
+        assert!(rows[0]["worktrees"][0].get("git_branch").is_some());
+        assert!(rows[2].get("alias").is_none());
+        assert!(rows[2].get("last_activity").is_none());
+    }
+
+    /// 完成标准 6：删掉的文件夹不列；没有会话的项目之间按编号排，结果稳定。
+    #[tokio::test]
+    async fn list_projects_skips_deleted_folders() {
+        let db = fresh_in_memory_db().await;
+        let keep = folder(&db, "/tmp/lp-b/keep", None, None, FolderKind::Regular).await;
+        let dropped = folder(&db, "/tmp/lp-b/dropped", None, None, FolderKind::Regular).await;
+        let later = folder(&db, "/tmp/lp-b/later", None, None, FolderKind::Regular).await;
+        let row = folder_entity::Entity::find_by_id(dropped)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut am = row.into_active_model();
+        am.deleted_at = Set(Some(Utc::now()));
+        am.update(&db.conn).await.unwrap();
+
+        let list = lookup(&db).list_projects().await;
+        let order: Vec<i32> = list.projects.iter().map(|p| p.folder_id).collect();
+        assert_eq!(order, vec![keep, later]);
     }
 
     #[tokio::test]

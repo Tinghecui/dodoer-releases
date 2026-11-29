@@ -315,6 +315,48 @@ pub struct SessionList {
     pub note: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// `list_projects`：列出侧栏里的项目（根文件夹）和各自的会话计数（只读）。
+// ---------------------------------------------------------------------------
+
+/// 项目名下的一个工作树文件夹。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectWorktree {
+    pub folder_id: i32,
+    pub name: String,
+    pub path: String,
+    pub git_branch: Option<String>,
+}
+
+/// `list_projects` 里的一行：一个根项目（`parent_id` 为空的 regular 文件夹）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectListItem {
+    pub folder_id: i32,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    pub path: String,
+    pub worktrees: Vec<ProjectWorktree>,
+    /// 名下会话数（含工作树里的），口径和 `list_sessions` 默认列出的一样。
+    pub session_count: u32,
+    /// `live.state` 是 `running` 的会话数。
+    pub running: u32,
+    /// `live.state` 是 `awaiting_user` 的会话数。
+    pub awaiting_user: u32,
+    /// 名下会话最新的 `updated_at`；没有会话时不出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity: Option<DateTime<Utc>>,
+}
+
+/// `list_projects` 的结果。令牌无效时是空的默认值。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectList {
+    pub projects: Vec<ProjectListItem>,
+    /// 给模型看的说明，比如读库失败。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// Listener-facing access to resolve a session by its codeg conversation id. The
 /// production impl (`crate::commands::session_info::DbSessionInfoLookup`) reads
 /// the DB + parses the on-disk transcript; tests use an in-memory stub. Mirrors
@@ -332,6 +374,11 @@ pub trait SessionInfoAccess: Send + Sync {
     /// 它那一行带 `is_self`。默认什么都不列（测试里的桩不用管这个工具）。
     async fn list_sessions(&self, _query: ListSessionsQuery, _self_id: Option<i32>) -> SessionList {
         SessionList::default()
+    }
+
+    /// `list_projects`：列出全部根项目和各自的会话计数。默认什么都不列。
+    async fn list_projects(&self) -> ProjectList {
+        ProjectList::default()
     }
 }
 

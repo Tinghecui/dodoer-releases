@@ -75,7 +75,8 @@ use crate::acp::delegation::transport::{
     BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
 };
 use crate::acp::delegation::transport::{
-    client_list_sessions_round_trip, BrokerListSessionsRequest,
+    client_list_projects_round_trip, client_list_sessions_round_trip, BrokerListProjectsRequest,
+    BrokerListSessionsRequest,
 };
 use crate::acp::delegation::transport::{BrokerDevicesRequest, DevicesOp};
 use crate::acp::delegation::assistants::{roster_for_schema, AssistantRosterEntry};
@@ -301,7 +302,7 @@ impl CompanionFeatures {
         match name {
             "check_user_feedback" => self.feedback,
             "ask_user_question" => self.ask,
-            "get_session_info" | "list_sessions" => self.sessions,
+            "get_session_info" | "list_sessions" | "list_projects" => self.sessions,
             "task_progress" | "task_complete" => self.tasks,
             "submit_result" => self.result,
             "create_automation" => self.automations,
@@ -1157,6 +1158,15 @@ async fn build_tools_call_spawn(
             let round_trip =
                 Box::pin(async move { client_list_sessions_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_list_sessions_result).await
+        }
+        "list_projects" => {
+            // 不带参数，给了也不看。只读查询，没有要在 broker 那边取消的东西。
+            let req = BrokerListProjectsRequest {
+                token: ctx.token.clone(),
+            };
+            let round_trip =
+                Box::pin(async move { client_list_projects_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_list_projects_result).await
         }
         // Cowork fork: the person's devices (`web::working_device`).
         "list_devices" | "use_device" => {
@@ -2392,6 +2402,17 @@ fn parse_list_sessions_args(
 /// 接着调 `get_session_info`；完整结构同时放在 `structuredContent` 里。
 pub fn render_list_sessions_result(outcome: &Value) -> Value {
     let text = serde_json::to_string(outcome).unwrap_or_else(|_| "{\"sessions\":[]}".to_string());
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": false,
+        "structuredContent": outcome.clone(),
+    })
+}
+
+/// 把 `list_projects` 的结果（序列化的 [`crate::acp::session_info::ProjectList`]）
+/// 变成 MCP 结果，做法和 [`render_list_sessions_result`] 一样。
+pub fn render_list_projects_result(outcome: &Value) -> Value {
+    let text = serde_json::to_string(outcome).unwrap_or_else(|_| "{\"projects\":[]}".to_string());
     json!({
         "content": [{ "type": "text", "text": text }],
         "isError": false,
@@ -6055,7 +6076,11 @@ mod tests {
         );
         assert_eq!(
             names,
-            vec!["get_session_info".to_string(), "list_sessions".to_string()]
+            vec![
+                "get_session_info".to_string(),
+                "list_sessions".to_string(),
+                "list_projects".to_string(),
+            ]
         );
     }
 
@@ -6232,6 +6257,83 @@ mod tests {
             );
         }
         assert!(desc("get_session_info").contains("list_sessions"));
+    }
+
+    // -- list_projects: gating + description + rendering ---------------------
+
+    fn list_projects_line(args: Value) -> String {
+        json!({
+            "jsonrpc": "2.0", "id": 35, "method": "tools/call",
+            "params": { "name": "list_projects", "arguments": args }
+        })
+        .to_string()
+    }
+
+    /// 不带参数（或带了不认识的参数）时照常发出去。
+    #[tokio::test]
+    async fn list_projects_spawns_when_enabled() {
+        for args in [Value::Null, json!({}), json!({ "anything": 1 })] {
+            assert!(
+                matches!(
+                    dispatch_with_features(SESSIONS_ONLY, &list_projects_line(args.clone())).await,
+                    LineAction::Spawn(_)
+                ),
+                "{args}"
+            );
+        }
+    }
+
+    /// 完成标准 7：`sessions` 关着时按未知工具拒绝，工具列表里也没有它。
+    #[tokio::test]
+    async fn list_projects_rejected_as_unknown_when_feature_off() {
+        let resp = unwrap_respond(dispatch_for_test(&list_projects_line(json!({}))).await);
+        let e = resp.error.unwrap();
+        assert_eq!(e.code, -32602);
+        assert!(e.message.contains("unknown tool"));
+        let names = list_tool_names(
+            dispatch_for_test(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await,
+        );
+        assert!(!names.contains(&"list_projects".to_string()));
+    }
+
+    /// 完成标准 10：说明写清什么时候用、接着用 list_sessions / get_session_info、只读。
+    #[test]
+    fn list_projects_description_says_when_to_use_and_how_to_follow_up() {
+        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        let tool = tools
+            .iter()
+            .find(|t| t["name"] == "list_projects")
+            .expect("list_projects missing from tool_schema.json");
+        let desc = tool["description"].as_str().unwrap();
+        for needle in [
+            "list_sessions",
+            "get_session_info",
+            "read-only",
+            "running",
+            "waiting",
+            "worktree",
+        ] {
+            assert!(
+                desc.contains(needle),
+                "list_projects description lacks {needle}"
+            );
+        }
+        // 不带参数。
+        assert_eq!(
+            tool["inputSchema"]["properties"],
+            json!({}),
+            "list_projects takes no arguments"
+        );
+    }
+
+    #[test]
+    fn render_list_projects_result_is_compact_json_plus_structured() {
+        let outcome = json!({ "projects": [{ "folder_id": 1, "name": "work" }] });
+        let r = render_list_projects_result(&outcome);
+        assert_eq!(r["isError"], false);
+        assert_eq!(r["structuredContent"], outcome);
+        let text: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text, outcome);
     }
 
     // -- chat authoring: feature gating + parsing + rendering ---------------

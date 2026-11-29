@@ -28,6 +28,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { HistoryArchiveSection } from "@/components/settings/history-archive-section"
+import { ClaudeRetentionNotice } from "@/components/settings/claude-retention-notice"
 import { isDesktop } from "@/lib/platform"
 import { getActiveRemoteConnectionId } from "@/lib/transport"
 import { relaunchApp, restartApp, waitForServerHealthy } from "@/lib/updater"
@@ -603,6 +605,9 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
             )}
           </div>
         )}
+
+        <HistoryArchiveSection desktop={desktop} disabled={busy} />
+        <ClaudeRetentionNotice />
       </TabsContent>
 
       {/* ── Restore ── */}

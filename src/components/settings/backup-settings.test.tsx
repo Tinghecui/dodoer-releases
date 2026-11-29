@@ -112,7 +112,10 @@ async function selectBackup(preview: Record<string, unknown>) {
     sourceId: "s1",
     preview,
   } as never)
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement
+  // The history import section has its own file input; pick the restore one.
+  const input = document.querySelector(
+    'input[type="file"][accept*=".codegbak"]'
+  ) as HTMLInputElement
   const file = new File(["x"], "b.codeg.zip")
   Object.defineProperty(input, "files", { value: [file] })
   fireEvent.change(input)

@@ -5678,6 +5678,27 @@
       "unsupported": "Solo consulta",
       "rollbackConfirmTitle": "¿Volver a esta instantánea?",
       "rollbackConfirmBody": "Esto reemplaza tus datos actuales por la instantánea y reinicia. Antes se guarda una instantánea de los datos que se reemplazan."
+    },
+    "history": {
+      "title": "Historial de conversaciones",
+      "description": "Todas las conversaciones que dodoer guarda en su propio historial, en un formato documentado. Expórtalas en un ZIP; al importarlo en otra máquina solo se añaden las conversaciones que esa máquina aún no tiene y nunca se reemplaza nada.",
+      "exportButton": "Exportar todo el historial",
+      "importButton": "Importar historial",
+      "exportSuccess": "{count} conversaciones exportadas",
+      "exportFailed": "Error al exportar el historial: {detail}",
+      "importSuccess": "{imported} conversaciones importadas; {skipped} ya estaban",
+      "importInvalid": "{count} conversaciones no se pudieron leer y se omitieron",
+      "importFailed": "Error al importar el historial: {detail}"
+    },
+    "claudeRetention": {
+      "title": "Retención del historial de Claude",
+      "warning": "Claude Code borra su propio historial de chat después de {days} días. dodoer ya guarda su propia copia, así que puedes seguir viéndolo aquí.",
+      "warningZero": "La retención de Claude Code está en 0, así que borra su historial casi de inmediato. dodoer ya guarda su propia copia.",
+      "keepForever": "Conservar para siempre",
+      "keepForeverHint": "Solo cambia cleanupPeriodDays en los ajustes de Claude a 36500 días; nada más cambia.",
+      "keepForeverSuccess": "Claude ahora conserva su historial para siempre",
+      "keepForeverFailed": "No se pudo cambiar: {detail}",
+      "settingsFiles": "Archivos que se cambiarán: {files}"
     }
   },
   "ConfigSyncSettings": {

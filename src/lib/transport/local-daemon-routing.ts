@@ -97,6 +97,8 @@ export const SHELL_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   "get_system_close_behavior_settings",
   "get_system_rendering_settings",
   "get_update_preferences",
+  "history_export",
+  "history_import_file",
   "host_device",
   "host_ssh_lend_again",
   "host_ssh_permissions",

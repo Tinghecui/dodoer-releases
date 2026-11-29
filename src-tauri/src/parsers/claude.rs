@@ -1875,6 +1875,12 @@ pub(crate) fn resolve_claude_projects_dirs_for_env(env: &AgentEnv) -> Vec<PathBu
         .collect()
 }
 
+/// The config dirs behind [`resolve_claude_projects_dirs_for_env`], in the
+/// same order: where the Claude launched with `env` keeps its settings.
+pub(crate) fn resolve_claude_config_dirs_for_env(env: &AgentEnv) -> Vec<PathBuf> {
+    resolve_claude_config_dirs_from(env.var_os("CLAUDE_CONFIG_DIR"), dirs::home_dir())
+}
+
 /// Register restore destinations even on a machine with no relay history yet.
 pub(crate) fn resolve_claude_backup_config_dirs() -> Vec<PathBuf> {
     resolve_claude_config_dirs_with_options(
@@ -1926,6 +1932,12 @@ fn resolve_claude_config_dir_from(
 }
 
 impl AgentParser for ClaudeParser {
+    fn transcript_files(&self, conversation_id: &str) -> Vec<PathBuf> {
+        find_session_file_in_roots(&self.base_dirs, conversation_id)
+            .into_iter()
+            .collect()
+    }
+
     fn session_ids(&self) -> Option<std::collections::HashSet<String>> {
         // The ids `find_session_file_in_roots` looks up, from every root.
         Some(

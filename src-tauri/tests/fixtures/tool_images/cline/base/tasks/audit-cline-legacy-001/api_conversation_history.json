@@ -1,0 +1,6 @@
+[
+{"role":"user","content":[{"type":"text","text":"<task>\nlook at logo.png\n</task>"}],"ts":1792400000000},
+{"role":"assistant","content":[{"type":"text","text":"Reading it."},{"type":"tool_use","id":"toolu_legacy_1","name":"read_file","input":{"path":"logo.png"}}],"ts":1792400001000},
+{"role":"user","content":[{"type":"text","text":"[read_file for 'logo.png'] Result:"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}}],"ts":1792400002000},
+{"role":"user","content":[{"type":"text","text":"[read_file for 'notes.txt'] Result:\nhello notes"}],"ts":1792400003000}
+]

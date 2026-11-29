@@ -90,7 +90,8 @@ pub async fn backup_create_ticket(
 
     let download_name = format!(
         "codeg-backup-{}.{ext}",
-        chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        // Local time: the name is for the person saving it (dodoer #1634).
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
     );
     let ticket = state
         .workspace_transfer
@@ -404,7 +405,10 @@ pub async fn backup_cancel(
 
 /// Resolve an `upload_id` to its temp path, rejecting anything that isn't a
 /// bare 32-char simple UUID (defends the join against path traversal).
-fn resolve_upload(state: &AppState, upload_id: &str) -> Result<PathBuf, AppCommandError> {
+pub(super) fn resolve_upload(
+    state: &AppState,
+    upload_id: &str,
+) -> Result<PathBuf, AppCommandError> {
     if upload_id.len() != 32 || !upload_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppCommandError::invalid_input("Invalid upload id"));
     }

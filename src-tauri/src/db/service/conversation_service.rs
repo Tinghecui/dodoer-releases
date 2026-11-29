@@ -1763,6 +1763,21 @@ pub async fn find_live_by_session_ref(
     }
 }
 
+/// The live (non-deleted) conversations that hold the agent session
+/// `external_id`, most recently updated first. Several agents can hand out
+/// the same id, so there can be more than one.
+pub async fn list_live_by_external_id(
+    conn: &DatabaseConnection,
+    external_id: &str,
+) -> Result<Vec<conversation::Model>, DbError> {
+    Ok(conversation::Entity::find()
+        .filter(conversation::Column::ExternalId.eq(external_id))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .order_by_desc(conversation::Column::UpdatedAt)
+        .all(conn)
+        .await?)
+}
+
 /// Look up a child conversation by its `delegation_call_id` (the broker's
 /// `task_id`). Returns `Ok(None)` when no row matches — used by the broker's
 /// `ChildStatusLookup` DB fallback to recover a delegation task's terminal

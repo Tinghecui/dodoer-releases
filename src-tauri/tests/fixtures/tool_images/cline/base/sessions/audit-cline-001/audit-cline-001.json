@@ -1,0 +1,1 @@
+{"version":1,"session_id":"audit-cline-001","source":"cli","started_at":"2026-11-18T10:00:00.000Z","status":"idle","interactive":true,"provider":"anthropic","model":"claude-sonnet-4-6","cwd":"/Users/user/demo","workspace_root":"/Users/user/demo","prompt":"<user_input mode=\"act\">look at logo.png and notes.txt</user_input>","metadata":{"title":"Look at the logo"}}

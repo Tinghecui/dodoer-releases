@@ -5678,6 +5678,27 @@
       "unsupported": "للاطلاع فقط",
       "rollbackConfirmTitle": "العودة إلى هذه اللقطة؟",
       "rollbackConfirmBody": "سيستبدل هذا بياناتك الحالية باللقطة ثم يعيد التشغيل. تُؤخذ لقطة من البيانات المستبدَلة أولًا."
+    },
+    "history": {
+      "title": "سجل المحادثات",
+      "description": "كل المحادثات التي يحتفظ بها dodoer في سجله الخاص بتنسيق موثّق. صدّرها في ملف ZIP واحد؛ عند استيراده على جهاز آخر تُضاف فقط المحادثات غير الموجودة عليه ولا يُستبدل أي شيء.",
+      "exportButton": "تصدير السجل كاملًا",
+      "importButton": "استيراد السجل",
+      "exportSuccess": "تم تصدير {count} محادثة",
+      "exportFailed": "فشل تصدير السجل: {detail}",
+      "importSuccess": "تم استيراد {imported} محادثة؛ {skipped} موجودة مسبقًا",
+      "importInvalid": "تعذّرت قراءة {count} محادثة فتم تخطيها",
+      "importFailed": "فشل استيراد السجل: {detail}"
+    },
+    "claudeRetention": {
+      "title": "مدة احتفاظ Claude بالسجل",
+      "warning": "يحذف Claude Code سجل محادثاته بعد {days} يومًا. يحتفظ dodoer بنسخة خاصة به تلقائيًا، لذا يمكنك رؤيته هنا.",
+      "warningZero": "مدة الاحتفاظ في Claude Code مضبوطة على 0، لذا يحذف سجل محادثاته فورًا تقريبًا. يحتفظ dodoer بنسخة خاصة به تلقائيًا.",
+      "keepForever": "الاحتفاظ دائمًا",
+      "keepForeverHint": "يغيّر فقط cleanupPeriodDays في إعدادات Claude إلى 36500 يوم، ولا يغيّر أي شيء آخر.",
+      "keepForeverSuccess": "أصبح Claude يحتفظ بسجله دائمًا",
+      "keepForeverFailed": "تعذّر التغيير: {detail}",
+      "settingsFiles": "الملفات التي ستتغير: {files}"
     }
   },
   "ConfigSyncSettings": {

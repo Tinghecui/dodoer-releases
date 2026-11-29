@@ -5678,6 +5678,27 @@
       "unsupported": "閲覧のみ",
       "rollbackConfirmTitle": "このスナップショットに戻しますか？",
       "rollbackConfirmBody": "現在のデータをこのスナップショットで置き換えて再起動します。置き換えられるデータは先にスナップショットが取られます。"
+    },
+    "history": {
+      "title": "会話履歴",
+      "description": "dodoer が独自に保存しているすべての会話（公開フォーマット）。1 つの ZIP に書き出せます。別のマシンで読み込むと、そのマシンにまだない会話だけが追加され、既存の内容は置き換えられません。",
+      "exportButton": "すべての履歴を書き出す",
+      "importButton": "履歴を読み込む",
+      "exportSuccess": "{count} 件の会話を書き出しました",
+      "exportFailed": "履歴の書き出しに失敗しました: {detail}",
+      "importSuccess": "{imported} 件の会話を読み込みました（{skipped} 件は既存）",
+      "importInvalid": "{count} 件の会話を読み取れず、スキップしました",
+      "importFailed": "履歴の読み込みに失敗しました: {detail}"
+    },
+    "claudeRetention": {
+      "title": "Claude の履歴保持日数",
+      "warning": "Claude Code は {days} 日後に自身のチャット履歴を削除します。dodoer は自動で別に保存しているため、削除後もここで見られます。",
+      "warningZero": "Claude Code の保持日数が 0 に設定されているため、チャット履歴はすぐに削除されます。dodoer は自動で別に保存しています。",
+      "keepForever": "無期限に保持する",
+      "keepForeverHint": "Claude の設定の cleanupPeriodDays だけを 36500 日に変更します。ほかの設定は変わりません。",
+      "keepForeverSuccess": "Claude の履歴を無期限に保持するよう変更しました",
+      "keepForeverFailed": "変更できませんでした：{detail}",
+      "settingsFiles": "変更するファイル：{files}"
     }
   },
   "ConfigSyncSettings": {

@@ -1,0 +1,12 @@
+{"v": 1, "kind": "header", "agent": "custom:audit-acp", "session_id": "audit-acp-001", "cwd": "/Users/user/demo", "started_at_ms": 1794800000000}
+{"t": 1794800000100, "k": "prompt", "p": [{"type": "text", "text": "Show me the screenshot in four different ways."}]}
+{"t": 1794800000200, "k": "update", "p": {"sessionUpdate": "tool_call", "toolCallId": "call_audit_img", "title": "screenshot", "status": "in_progress", "rawInput": {"path": "/Users/user/demo/shot.png"}}}
+{"t": 1794800000300, "k": "update", "p": {"sessionUpdate": "tool_call_update", "toolCallId": "call_audit_img", "status": "completed", "content": [{"type": "content", "content": {"type": "image", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "mimeType": "image/png"}}]}}
+{"t": 1794800000400, "k": "update", "p": {"sessionUpdate": "tool_call", "toolCallId": "call_audit_res", "title": "read_resource", "status": "in_progress", "rawInput": {"path": "/Users/user/demo/shot.png"}}}
+{"t": 1794800000500, "k": "update", "p": {"sessionUpdate": "tool_call_update", "toolCallId": "call_audit_res", "status": "completed", "content": [{"type": "content", "content": {"type": "resource", "resource": {"uri": "file:///Users/user/demo/shot.png", "mimeType": "image/png", "blob": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}}}]}}
+{"t": 1794800000600, "k": "update", "p": {"sessionUpdate": "tool_call", "toolCallId": "call_audit_link", "title": "link_resource", "status": "in_progress", "rawInput": {"path": "/Users/user/demo/shot.png"}}}
+{"t": 1794800000700, "k": "update", "p": {"sessionUpdate": "tool_call_update", "toolCallId": "call_audit_link", "status": "completed", "content": [{"type": "content", "content": {"type": "resource_link", "uri": "file:///Users/user/demo/shot.png", "name": "shot.png", "mimeType": "image/png"}}]}}
+{"t": 1794800000800, "k": "update", "p": {"sessionUpdate": "tool_call", "toolCallId": "call_audit_txt", "title": "bash", "status": "in_progress", "rawInput": {"command": "ls"}}}
+{"t": 1794800000900, "k": "update", "p": {"sessionUpdate": "tool_call_update", "toolCallId": "call_audit_txt", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "shot.png\nnotes.txt\n"}}]}}
+{"t": 1794800001000, "k": "update", "p": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}, "messageId": "msg-audit-1"}}
+{"t": 1794800001100, "k": "turn_end", "p": {"stopReason": "end_turn", "durationMs": 1000}}

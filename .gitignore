@@ -94,6 +94,7 @@ src-tauri/binaries/
 !/docs/conversation-mindmap.md
 !/docs/cowork-portal-devices.md
 !/docs/devices.md
+!/docs/history-format.md
 !/docs/host-ssh.md
 !/docs/images/
 !/docs/proxy-auth.md

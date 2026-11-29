@@ -71,6 +71,8 @@ pub mod folder_links;
 pub mod forge;
 pub mod git_credential;
 pub mod git_repo;
+pub mod history_capture;
+pub mod history_store;
 /// Cowork fork: the desktop app's browser and computer use, served to its
 /// child daemon (`local_daemon`).
 pub mod host_bridge;
@@ -2465,6 +2467,10 @@ mod tauri_app {
                 backup::backup_list_safety_snapshots,
                 backup::backup_rollback,
                 backup::backup_discard_pending,
+                backup::history_export,
+                backup::history_import_file,
+                crate::commands::claude_retention::claude_retention_status,
+                crate::commands::claude_retention::claude_retention_keep_forever,
                 backup::backup_active_agents,
                 chat_channel_commands::list_chat_channels,
                 chat_channel_commands::create_chat_channel,

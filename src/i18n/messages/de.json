@@ -5678,6 +5678,27 @@
       "unsupported": "Nur ansehen",
       "rollbackConfirmTitle": "Auf diese Momentaufnahme zurücksetzen?",
       "rollbackConfirmBody": "Damit werden deine aktuellen Daten durch die Momentaufnahme ersetzt und die App startet neu. Von den ersetzten Daten wird vorher eine Momentaufnahme angelegt."
+    },
+    "history": {
+      "title": "Gesprächsverlauf",
+      "description": "Alle Gespräche, die dodoer in seinem eigenen Verlauf aufbewahrt, in einem dokumentierten Format. Als ein ZIP exportieren; beim Import auf einem anderen Rechner kommen nur Gespräche hinzu, die dort noch fehlen, nichts wird ersetzt.",
+      "exportButton": "Gesamten Verlauf exportieren",
+      "importButton": "Verlauf importieren",
+      "exportSuccess": "{count} Gespräche exportiert",
+      "exportFailed": "Export des Verlaufs fehlgeschlagen: {detail}",
+      "importSuccess": "{imported} Gespräche importiert; {skipped} waren schon vorhanden",
+      "importInvalid": "{count} Gespräche konnten nicht gelesen werden und wurden übersprungen",
+      "importFailed": "Import des Verlaufs fehlgeschlagen: {detail}"
+    },
+    "claudeRetention": {
+      "title": "Aufbewahrung des Claude-Verlaufs",
+      "warning": "Claude Code löscht seinen eigenen Chatverlauf nach {days} Tagen. dodoer hat bereits eine eigene Kopie, du kannst ihn hier also weiterhin sehen.",
+      "warningZero": "Die Aufbewahrung von Claude Code steht auf 0, der Chatverlauf wird fast sofort gelöscht. dodoer hat bereits eine eigene Kopie.",
+      "keepForever": "Für immer behalten",
+      "keepForeverHint": "Setzt nur cleanupPeriodDays in den Claude-Einstellungen auf 36500 Tage; sonst ändert sich nichts.",
+      "keepForeverSuccess": "Claude behält seinen Verlauf jetzt für immer",
+      "keepForeverFailed": "Konnte nicht geändert werden: {detail}",
+      "settingsFiles": "Geänderte Dateien: {files}"
     }
   },
   "ConfigSyncSettings": {

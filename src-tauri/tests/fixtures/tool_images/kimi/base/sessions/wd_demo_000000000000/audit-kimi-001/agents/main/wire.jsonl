@@ -1,0 +1,8 @@
+{"type":"metadata","protocol_version":"1.4","created_at":1795000800000}
+{"type":"config.update","modelAlias":"kimi-demo","thinkingLevel":"high","time":1795000800001}
+{"type":"turn.prompt","input":[{"type":"text","text":"Look at shot.png and run echo hi."}],"origin":{"kind":"user"},"time":1795000801000}
+{"type":"context.append_loop_event","event":{"type":"tool.call","uuid":"ReadMediaFile_0","turnId":"0","step":1,"toolCallId":"ReadMediaFile_0","name":"ReadMediaFile","args":{"path":"/Users/user/demo/shot.png"},"description":"Reading shot.png"},"time":1795000802000}
+{"type":"context.append_loop_event","event":{"type":"tool.result","parentUuid":"ReadMediaFile_0","toolCallId":"ReadMediaFile_0","result":{"output":[{"type":"text","text":"<image path=\"/Users/user/demo/shot.png\">"},{"type":"image_url","imageUrl":{"url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}},{"type":"text","text":"</image>"}]}},"time":1795000803000}
+{"type":"context.append_loop_event","event":{"type":"tool.call","uuid":"Bash_1","turnId":"0","step":2,"toolCallId":"Bash_1","name":"Bash","args":{"command":"echo hi","cwd":"/Users/user/demo","timeout":60},"description":"Running: echo hi"},"time":1795000804000}
+{"type":"context.append_loop_event","event":{"type":"tool.result","parentUuid":"Bash_1","toolCallId":"Bash_1","result":{"output":"hi"}},"time":1795000805000}
+{"type":"context.append_loop_event","event":{"type":"content.part","uuid":"p1","turnId":"0","step":3,"part":{"type":"text","text":"Done."}},"time":1795000806000}

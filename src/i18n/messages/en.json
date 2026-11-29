@@ -5678,6 +5678,27 @@
       "unsupported": "Inspect only",
       "rollbackConfirmTitle": "Roll back to this snapshot?",
       "rollbackConfirmBody": "This replaces your current data with the snapshot, then restarts. The data being replaced is snapshotted first."
+    },
+    "history": {
+      "title": "Conversation history",
+      "description": "Every conversation dodoer keeps in its own history, in a documented format. Export it as one ZIP; importing it on another machine adds only the conversations that machine does not have yet and never replaces anything.",
+      "exportButton": "Export all history",
+      "importButton": "Import history",
+      "exportSuccess": "Exported {count} conversations",
+      "exportFailed": "History export failed: {detail}",
+      "importSuccess": "Imported {imported} conversations; {skipped} were already here",
+      "importInvalid": "{count} conversations could not be read and were skipped",
+      "importFailed": "History import failed: {detail}"
+    },
+    "claudeRetention": {
+      "title": "Claude's history retention",
+      "warning": "Claude Code deletes its own chat history after {days} days. dodoer already keeps its own copy, so you can still see it here.",
+      "warningZero": "Claude Code's retention is set to 0, so it deletes its own chat history almost right away. dodoer already keeps its own copy.",
+      "keepForever": "Keep forever",
+      "keepForeverHint": "Only sets cleanupPeriodDays in Claude's settings to 36500 days; nothing else changes.",
+      "keepForeverSuccess": "Claude now keeps its history forever",
+      "keepForeverFailed": "Could not change it: {detail}",
+      "settingsFiles": "Changes only: {files}"
     }
   },
   "ConfigSyncSettings": {

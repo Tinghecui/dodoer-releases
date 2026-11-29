@@ -10,6 +10,7 @@ pub mod archive;
 pub mod core;
 pub mod crypto;
 pub mod external;
+pub mod history_archive;
 pub mod manifest;
 pub mod restore;
 pub mod sections;
@@ -249,6 +250,44 @@ mod tauri_commands {
         .await
         .map_err(|e| {
             AppCommandError::task_execution_failed("Rollback failed").with_detail(e.to_string())
+        })?
+    }
+
+    /// Write the whole local history archive to a ZIP the user picked.
+    #[tauri::command]
+    pub async fn history_export(
+        dest_path: String,
+        app: AppHandle,
+    ) -> Result<super::history_archive::HistoryExportSummary, AppCommandError> {
+        let root = super::history_archive::history_root(&resolve_data_dir(&app)?);
+        tokio::task::spawn_blocking(move || {
+            super::history_archive::export_history(&root, Path::new(&dest_path))
+        })
+        .await
+        .map_err(|e| {
+            AppCommandError::task_execution_failed("History export failed")
+                .with_detail(e.to_string())
+        })?
+    }
+
+    /// Add the conversations of a history export that are not here yet.
+    /// Cowork fork: not `history_import` as upstream names it, which is the
+    /// server's route taking an upload id; with the app's daemon a child
+    /// process, a command both sides have goes to the child
+    /// (`src/lib/transport/local-daemon-routing.ts`).
+    #[tauri::command]
+    pub async fn history_import_file(
+        src_path: String,
+        app: AppHandle,
+    ) -> Result<super::history_archive::HistoryImportSummary, AppCommandError> {
+        let root = super::history_archive::history_root(&resolve_data_dir(&app)?);
+        tokio::task::spawn_blocking(move || {
+            super::history_archive::import_history(&root, Path::new(&src_path))
+        })
+        .await
+        .map_err(|e| {
+            AppCommandError::task_execution_failed("History import failed")
+                .with_detail(e.to_string())
         })?
     }
 

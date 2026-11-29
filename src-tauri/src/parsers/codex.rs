@@ -904,6 +904,12 @@ fn resolve_codex_home_dir_from(
 }
 
 impl AgentParser for CodexParser {
+    fn transcript_files(&self, conversation_id: &str) -> Vec<PathBuf> {
+        self.find_current_rollout(conversation_id)
+            .into_iter()
+            .collect()
+    }
+
     fn session_ids(&self) -> Option<std::collections::HashSet<String>> {
         // `get_conversation` finds a thread by the id in a rollout's name, or
         // a file by its name: both come from the names alone.

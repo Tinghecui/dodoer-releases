@@ -13,6 +13,7 @@ import {
 } from "./transport/web-auth"
 import { notifyWebUnauthorized } from "./transport/web-connection-store"
 import { isRemoteTokenRejected } from "./app-error"
+import { localFileStamp } from "./file-stamp"
 import { randomUUID } from "./utils"
 import { getCurrentEffectiveAppLocale } from "./i18n"
 import {
@@ -6514,7 +6515,7 @@ export async function exportBackupDesktop(
   const { save } = await import("@tauri-apps/plugin-dialog")
   const encrypted = !!opts.passphrase
   const ext = encrypted ? "codegbak" : "codeg.zip"
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")
+  const stamp = localFileStamp()
   const destPath = await save({
     defaultPath: `codeg-backup-${stamp}.${ext}`,
     filters: [{ name: "CoTeam backup", extensions: [ext] }],

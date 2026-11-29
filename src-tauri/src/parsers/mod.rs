@@ -483,6 +483,11 @@ pub trait AgentParser {
     fn session_ids(&self) -> Option<std::collections::HashSet<String>> {
         None
     }
+
+    /// jenny fork: this session's own transcript files, copied into `history_store`.
+    fn transcript_files(&self, _conversation_id: &str) -> Vec<PathBuf> {
+        Vec::new()
+    }
 }
 
 /// The ONE place a history parser is constructed.
@@ -587,6 +592,10 @@ impl AgentParser for RouteSanitized {
 
     fn session_ids(&self) -> Option<std::collections::HashSet<String>> {
         self.0.session_ids()
+    }
+
+    fn transcript_files(&self, conversation_id: &str) -> Vec<PathBuf> {
+        self.0.transcript_files(conversation_id)
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {

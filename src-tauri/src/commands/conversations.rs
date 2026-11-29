@@ -1593,7 +1593,7 @@ pub async fn get_folder_conversation_core(
         .await
         .map_err(AppCommandError::from)?;
 
-    let (mut turns, mut session_stats, resolved_ext_id, parsed_title, parsed_model, transcript_watermark) =
+    let (turns, session_stats, resolved_ext_id, parsed_title, parsed_model, transcript_watermark) =
         // jenny fork: a Loop row's id names no session; its view reads the Loop.
         if let Some(ref ext_id) = summary
             .external_id
@@ -1696,6 +1696,12 @@ pub async fn get_folder_conversation_core(
     } else {
         (vec![], None, None, None, None, None)
     };
+
+    // #1294: a transcript the agent deleted or cut short reads from the local history.
+    let parsed = (turns, session_stats, parsed_model);
+    let (mut turns, mut session_stats, parsed_model) =
+        crate::history_capture::fallback::stand_in(&summary, resolved_ext_id.as_deref(), parsed)
+            .await;
 
     // If we resolved a different external_id (e.g. ACP UUID → parser branch ID,
     // or a Claude `/clear` transcript rollover), update the database so future
@@ -9686,5 +9692,85 @@ mod tests {
         .await
         .expect("find")
         .map(|info| info.connection_id)
+    }
+
+    /// Opening a conversation whose transcript is gone reads the local history
+    /// (#1294). Lives with the command it drives: `history_capture` may not
+    /// reach into `commands` (engine-deps R3).
+    mod history_fallback {
+        use std::path::PathBuf;
+        use std::sync::OnceLock;
+
+        use serde_json::json;
+
+        use super::super::get_folder_conversation_core;
+        use crate::db::service::conversation_service;
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
+        use crate::history_store;
+        use crate::models::{AgentType, ConversationDetail};
+
+        /// One history for the whole test process: the root is set once.
+        fn test_root() -> PathBuf {
+            static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+            let root = DIR
+                .get_or_init(|| tempfile::tempdir().unwrap())
+                .path()
+                .join("history");
+            crate::history_capture::fallback::set_root(root.clone());
+            root
+        }
+
+        #[tokio::test]
+        async fn opening_a_conversation_whose_transcript_is_gone_shows_the_saved_turns() {
+            let root = test_root();
+            // No transcript by this id exists in any agent store.
+            let session = format!("gone-{}", uuid::Uuid::new_v4());
+            let saved: ConversationDetail = serde_json::from_value(json!({
+                "summary": {
+                    "id": session, "agent_type": "claude_code", "title": "saved title",
+                    "folder_path": null, "started_at": "2025-01-01T00:00:00Z",
+                    "ended_at": null, "message_count": 2, "model": "saved-model",
+                    "git_branch": null
+                },
+                "turns": [
+                    {"id": "t0", "role": "user", "timestamp": "2025-01-01T00:00:00Z",
+                     "blocks": [{"type": "text", "text": "look at this"}]},
+                    {"id": "t1", "role": "assistant", "timestamp": "2025-01-01T00:00:01Z",
+                     "blocks": [
+                         {"type": "text", "text": "done"},
+                         {"type": "tool_use", "tool_use_id": "call", "tool_name": "Read",
+                          "input_preview": "{\"path\":\"a.txt\"}"}
+                     ]}
+                ]
+            }))
+            .unwrap();
+            history_store::save(&root, &saved, &[]).unwrap();
+
+            let db = fresh_in_memory_db().await;
+            let folder = seed_folder(&db, "/tmp/history-fallback").await;
+            let agent = AgentType::ClaudeCode;
+            let row = conversation_service::create(&db.conn, folder, agent, None, None)
+                .await
+                .unwrap();
+            conversation_service::bind_external_id(&db.conn, row.id, &session, &[])
+                .await
+                .unwrap();
+            let (detail, _) = get_folder_conversation_core(&db.conn, row.id)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(&detail.turns).unwrap(),
+                serde_json::to_value(&saved.turns).unwrap()
+            );
+            assert_eq!(detail.summary.message_count, 2);
+            assert_eq!(detail.summary.model.as_deref(), Some("saved-model"));
+            // The row is still in the list.
+            let rows = conversation_service::list_all_filtered(
+                &db.conn, None, None, None, None, None, false, false,
+            )
+            .await
+            .unwrap();
+            assert!(rows.iter().any(|listed| listed.id == row.id));
+        }
     }
 }

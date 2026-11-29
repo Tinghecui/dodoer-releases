@@ -387,6 +387,17 @@ pub fn spawn_daemon_services(daemon: &Daemon<'_>, options: &DaemonOptions) -> Da
         Some(daemon.delegation.broker.clone()),
     ));
 
+    // Cowork fork (dodoer #1294): a finished turn re-saves its conversation
+    // into the local history (`history_store`), and the first start saves the
+    // existing ones in the background, throttled. Subscribes before it
+    // returns, like the subscriber above.
+    tokio::spawn(crate::history_capture::history_capture_task(
+        daemon.conn.clone(),
+        daemon.connection_manager.clone_ref(),
+        daemon.bus.clone(),
+        daemon.data_dir.to_path_buf(),
+    ));
+
     // ACP events come through the typed bus; folder/app side-channels stay on
     // the JSON broadcaster.
     tokio::spawn(crate::pet_state_mapper::pet_state_subscriber_task(

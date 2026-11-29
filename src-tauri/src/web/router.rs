@@ -906,6 +906,26 @@ pub fn build_router_with_proxy_auth(
             "/backup_discard_pending",
             post(handlers::backup::backup_discard_pending),
         )
+        // History archive export/import (`docs/history-format.md`): export
+        // reuses the backup download ticket, import a `backup_upload` id.
+        .route(
+            "/history_export_ticket",
+            post(handlers::history_archive::history_export_ticket),
+        )
+        .route(
+            "/history_import",
+            post(handlers::history_archive::history_import),
+        )
+        // Claude's transcript retention notice in the same panel; only the
+        // second route writes, when the user presses the button.
+        .route(
+            "/claude_retention_status",
+            post(handlers::claude_retention::claude_retention_status),
+        )
+        .route(
+            "/claude_retention_keep_forever",
+            post(handlers::claude_retention::claude_retention_keep_forever),
+        )
         // ─── Configuration sync ───
         //
         // The WebDAV half is runtime-agnostic. Local file transfer is the

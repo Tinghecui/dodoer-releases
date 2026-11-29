@@ -5678,6 +5678,27 @@
       "unsupported": "僅可檢視",
       "rollbackConfirmTitle": "回復到這份快照？",
       "rollbackConfirmBody": "這會用該快照取代目前資料並重新啟動。被取代的資料會先建立快照。"
+    },
+    "history": {
+      "title": "全部聊天記錄",
+      "description": "dodoer 自己保存的全部對話，格式公開。可以匯出成一個 ZIP；在另一台機器上匯入時只加入那台機器還沒有的對話，不會覆蓋已有的內容。",
+      "exportButton": "匯出全部記錄",
+      "importButton": "匯入記錄",
+      "exportSuccess": "已匯出 {count} 個對話",
+      "exportFailed": "匯出記錄失敗：{detail}",
+      "importSuccess": "已匯入 {imported} 個對話，{skipped} 個本機已有",
+      "importInvalid": "有 {count} 個對話讀不出來，已略過",
+      "importFailed": "匯入記錄失敗：{detail}"
+    },
+    "claudeRetention": {
+      "title": "Claude 的記錄保留天數",
+      "warning": "Claude Code 會在 {days} 天後刪掉自己的聊天記錄。dodoer 已自動另存一份，刪了也能在這裡看。",
+      "warningZero": "Claude Code 的保留天數設成了 0，會很快刪掉自己的聊天記錄。dodoer 已自動另存一份。",
+      "keepForever": "改成永久保留",
+      "keepForeverHint": "只把 Claude 設定裡的 cleanupPeriodDays 改成 36500 天，其他設定不動。",
+      "keepForeverSuccess": "已把 Claude 改成永久保留記錄",
+      "keepForeverFailed": "沒改成：{detail}",
+      "settingsFiles": "會改的檔案：{files}"
     }
   },
   "ConfigSyncSettings": {

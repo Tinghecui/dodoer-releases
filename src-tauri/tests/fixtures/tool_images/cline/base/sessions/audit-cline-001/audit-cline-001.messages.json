@@ -1,0 +1,6 @@
+{"version":1,"updated_at":"2026-11-18T10:00:10.000Z","agent":"lead","messages":[
+{"id":"msg_1","role":"user","content":[{"type":"text","text":"<user_input mode=\"act\">look at logo.png and notes.txt</user_input>"}],"ts":1792400000000},
+{"id":"msg_2","role":"assistant","content":[{"type":"tool_use","id":"call_img","name":"read_files","input":{"files":["logo.png"]}},{"type":"tool_use","id":"call_txt","name":"read_files","input":{"files":["notes.txt"]}}],"ts":1792400001000,"modelInfo":{"id":"claude-sonnet-4-6","provider":"anthropic"}},
+{"id":"msg_3","role":"user","content":[{"type":"tool_result","tool_use_id":"call_img","content":[{"type":"text","text":"Image file: logo.png"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}}]},{"type":"tool_result","tool_use_id":"call_txt","content":[{"type":"text","text":"hello notes"}]}],"ts":1792400002000},
+{"id":"msg_4","role":"assistant","content":[{"type":"text","text":"Done."}],"ts":1792400003000,"modelInfo":{"id":"claude-sonnet-4-6","provider":"anthropic"}}
+]}

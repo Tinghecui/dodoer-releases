@@ -5678,6 +5678,27 @@
       "unsupported": "Consultation seule",
       "rollbackConfirmTitle": "Revenir à cet instantané ?",
       "rollbackConfirmBody": "Cela remplace tes données actuelles par l'instantané puis redémarre. Un instantané des données remplacées est pris avant."
+    },
+    "history": {
+      "title": "Historique des conversations",
+      "description": "Toutes les conversations que dodoer conserve dans son propre historique, dans un format documenté. Exportez-les en un seul ZIP ; l'importer sur une autre machine n'ajoute que les conversations qu'elle n'a pas encore et ne remplace rien.",
+      "exportButton": "Exporter tout l'historique",
+      "importButton": "Importer l'historique",
+      "exportSuccess": "{count} conversations exportées",
+      "exportFailed": "Échec de l'export de l'historique : {detail}",
+      "importSuccess": "{imported} conversations importées ; {skipped} étaient déjà là",
+      "importInvalid": "{count} conversations illisibles ont été ignorées",
+      "importFailed": "Échec de l'import de l'historique : {detail}"
+    },
+    "claudeRetention": {
+      "title": "Conservation de l'historique Claude",
+      "warning": "Claude Code supprime son propre historique de discussion après {days} jours. dodoer en garde déjà sa propre copie, vous pouvez donc toujours le voir ici.",
+      "warningZero": "La conservation de Claude Code est réglée sur 0 : il supprime son historique presque aussitôt. dodoer en garde déjà sa propre copie.",
+      "keepForever": "Conserver pour toujours",
+      "keepForeverHint": "Modifie uniquement cleanupPeriodDays dans les réglages de Claude (36500 jours) ; rien d'autre ne change.",
+      "keepForeverSuccess": "Claude conserve désormais son historique pour toujours",
+      "keepForeverFailed": "Modification impossible : {detail}",
+      "settingsFiles": "Fichiers modifiés : {files}"
     }
   },
   "ConfigSyncSettings": {

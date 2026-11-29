@@ -5678,6 +5678,27 @@
       "unsupported": "보기 전용",
       "rollbackConfirmTitle": "이 스냅샷으로 되돌릴까요?",
       "rollbackConfirmBody": "현재 데이터를 이 스냅샷으로 바꾸고 재시작합니다. 교체되는 데이터는 먼저 스냅샷으로 보관됩니다."
+    },
+    "history": {
+      "title": "대화 기록",
+      "description": "dodoer가 자체적으로 보관하는 모든 대화(공개 형식). 하나의 ZIP으로 내보낼 수 있으며, 다른 기기에서 가져오면 그 기기에 아직 없는 대화만 추가되고 기존 내용은 바뀌지 않습니다.",
+      "exportButton": "모든 기록 내보내기",
+      "importButton": "기록 가져오기",
+      "exportSuccess": "대화 {count}개를 내보냈습니다",
+      "exportFailed": "기록 내보내기 실패: {detail}",
+      "importSuccess": "대화 {imported}개를 가져왔습니다. {skipped}개는 이미 있습니다",
+      "importInvalid": "대화 {count}개를 읽을 수 없어 건너뛰었습니다",
+      "importFailed": "기록 가져오기 실패: {detail}"
+    },
+    "claudeRetention": {
+      "title": "Claude 기록 보관 기간",
+      "warning": "Claude Code는 {days}일 후 자체 채팅 기록을 삭제합니다. dodoer가 자동으로 따로 저장해 두었으므로 삭제된 뒤에도 여기서 볼 수 있습니다.",
+      "warningZero": "Claude Code 보관 기간이 0으로 설정되어 채팅 기록이 곧바로 삭제됩니다. dodoer가 자동으로 따로 저장해 두었습니다.",
+      "keepForever": "영구 보관으로 변경",
+      "keepForeverHint": "Claude 설정의 cleanupPeriodDays만 36500일로 바꾸며, 다른 설정은 그대로입니다.",
+      "keepForeverSuccess": "Claude가 이제 기록을 영구 보관합니다",
+      "keepForeverFailed": "변경하지 못했습니다: {detail}",
+      "settingsFiles": "변경할 파일: {files}"
     }
   },
   "ConfigSyncSettings": {

@@ -4819,7 +4819,7 @@
     "select": "選擇",
     "cancel": "取消",
     "loading": "載入中...",
-    "emptyDirectory": "此目錄為空",
+    "emptyDirectory": "沒有子資料夾",
     "errorLoadingDir": "載入目錄失敗",
     "permissionDenied": "權限不足",
     "newFolder": {

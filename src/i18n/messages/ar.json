@@ -4819,7 +4819,7 @@
     "select": "اختيار",
     "cancel": "إلغاء",
     "loading": "جاري التحميل...",
-    "emptyDirectory": "هذا المجلد فارغ",
+    "emptyDirectory": "لا توجد مجلدات فرعية",
     "errorLoadingDir": "فشل في تحميل المجلد",
     "permissionDenied": "تم رفض الإذن",
     "newFolder": {

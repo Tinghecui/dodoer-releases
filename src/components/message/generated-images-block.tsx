@@ -1,12 +1,12 @@
 "use client"
 
 import { memo, useState } from "react"
-import Image from "next/image"
 import { AlertCircle, Download, ImagePlus } from "lucide-react"
 import { useTranslations } from "next-intl"
 import type { UserImageDisplay } from "@/lib/adapters/ai-elements-adapter"
 import type { ToolCallStatus } from "@/lib/types"
 import { ImagePreviewDialog } from "@/components/ui/image-preview-dialog"
+import { ChatImage } from "@/components/ui/chat-image"
 import { ImageActions, useImageActions } from "./image-actions"
 import { cn } from "@/lib/utils"
 import { HOVER_NONE_REVEAL } from "@/lib/touch-target"
@@ -52,11 +52,8 @@ interface GeneratedImagesBlockProps {
  * labeled, in-position card showing the optional revised prompt and a
  * single generated image.
  *
- * Layout uses a container query (`@container/genimg`):
- *   - wide (≥ 28rem available): prompt on the left, image on the right
- *     (so the prompt fills the empty space next to a square thumbnail)
- *   - narrow: image stacks below the prompt, mirroring the original
- *     vertical layout
+ * The optional prompt sits above the image, leaving the card's full content
+ * width available for the shared chat-image sizing rule.
  *
  * Download is platform-aware:
  *   - desktop: native "Save As" via Tauri command
@@ -101,7 +98,7 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
         </span>
       </div>
 
-      <div className="mt-2.5 flex flex-col gap-3 @[28rem]/genimg:flex-row @[28rem]/genimg:items-start">
+      <div className="mt-2.5 flex min-w-0 flex-col gap-3">
         {trimmedPrompt.length > 0 ? (
           <div className="min-w-0 flex-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
             {trimmedPrompt}
@@ -111,20 +108,17 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
         {image ? (
           <ImageActions
             image={image}
-            className="group relative inline-block shrink-0 overflow-hidden rounded-md border border-border/70 bg-muted/30"
+            className="group relative inline-block w-full min-w-0 max-w-full"
           >
             <button
               type="button"
               onClick={() => setPreviewOpen(true)}
-              className="block cursor-pointer transition-opacity hover:opacity-80"
+              className="block w-full max-w-full cursor-pointer text-start transition-opacity hover:opacity-80"
             >
-              <Image
+              <ChatImage
                 src={`data:${image.mime_type};base64,${image.data}`}
                 alt={image.name}
-                width={256}
-                height={256}
-                unoptimized
-                className="h-auto max-h-64 w-auto max-w-full object-contain"
+                className="rounded-md bg-muted/30 ring-1 ring-inset ring-border/70"
               />
             </button>
             <button

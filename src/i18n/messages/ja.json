@@ -4819,7 +4819,7 @@
     "select": "選択",
     "cancel": "キャンセル",
     "loading": "読み込み中...",
-    "emptyDirectory": "このディレクトリは空です",
+    "emptyDirectory": "サブフォルダーはありません",
     "errorLoadingDir": "ディレクトリの読み込みに失敗しました",
     "permissionDenied": "アクセス権がありません",
     "newFolder": {

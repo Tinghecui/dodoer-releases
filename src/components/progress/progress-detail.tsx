@@ -8,7 +8,7 @@
  * time. The first number is the main chart, the others small charts below it.
  */
 
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
 import {
   metricSeries,
@@ -109,6 +109,7 @@ export function ProgressDetailBody({
   now: number
 }) {
   const t = useTranslations("JennyProgress")
+  const locale = useLocale()
   const state = recordState(detail)
   const domain = timeDomain(detail, now)
   const [main, ...others] = detail.metrics
@@ -123,7 +124,7 @@ export function ProgressDetailBody({
             {t(STATE_KEYS[state])}
           </span>
           <span className="text-xs text-muted-foreground">
-            · {formatRelative(detail.updatedAt, now)}
+            · {formatRelative(detail.updatedAt, now, locale)}
           </span>
         </div>
         {detail.humanSummary ? (
@@ -161,7 +162,7 @@ export function ProgressDetailBody({
                 className="shrink-0"
                 title={new Date(mainLast.at).toLocaleString()}
               >
-                {formatRelative(mainLast.at, now)}
+                {formatRelative(mainLast.at, now, locale)}
               </span>
             ) : null}
           </div>

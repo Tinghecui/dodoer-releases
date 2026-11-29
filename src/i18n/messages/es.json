@@ -4819,7 +4819,7 @@
     "select": "Seleccionar",
     "cancel": "Cancelar",
     "loading": "Cargando...",
-    "emptyDirectory": "Este directorio está vacío",
+    "emptyDirectory": "No hay subcarpetas",
     "errorLoadingDir": "Error al cargar el directorio",
     "permissionDenied": "Permiso denegado",
     "newFolder": {

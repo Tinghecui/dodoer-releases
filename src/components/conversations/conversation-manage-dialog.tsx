@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   Bot,
@@ -85,6 +85,7 @@ import { FolderAliasLabel } from "@/components/conversations/folder-alias-label"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { withoutUnreadChange } from "@/stores/conversation-seen-store"
 import { useTabActions } from "@/contexts/tab-context"
+import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import {
   deleteConversation,
@@ -185,21 +186,9 @@ function parseTimestamp(value: string): number {
   return Number.isNaN(ts) ? 0 : ts
 }
 
-function formatRelative(iso: string): string {
-  const ts = parseTimestamp(iso)
-  if (!ts) return ""
-  const diff = Math.max(0, Date.now() - ts)
-  const m = Math.floor(diff / 60000)
-  if (m < 1) return "now"
-  if (m < 60) return `${m}m`
-  const h = Math.floor(m / 60)
-  if (h < 24) return `${h}h`
-  const d = Math.floor(h / 24)
-  if (d < 30) return `${d}d`
-  const mo = Math.floor(d / 30)
-  if (mo < 12) return `${mo}mo`
-  const y = Math.floor(mo / 12)
-  return `${y}y`
+/** Render-time "now" is fine here: the list re-renders with its data. */
+function ago(iso: string, locale: string): string {
+  return formatRelative(iso, Date.now(), locale)
 }
 
 /**
@@ -521,6 +510,7 @@ export function ConversationManageDialog({
   folderId,
 }: ConversationManageDialogProps) {
   const t = useTranslations("Folder.sidebar.manageConversations")
+  const locale = useLocale()
   const tCommon = useTranslations("Folder.common")
   const tStatus = useTranslations("Folder.statusLabels")
 
@@ -1088,7 +1078,7 @@ export function ConversationManageDialog({
                               )}
                             </span>
                             <span className="shrink-0 text-xs text-muted-foreground sm:w-10 sm:text-right">
-                              {formatRelative(conv.created_at)}
+                              {ago(conv.created_at, locale)}
                             </span>
                             <ConversationStatusDot
                               status={conv.status as ConversationStatus}

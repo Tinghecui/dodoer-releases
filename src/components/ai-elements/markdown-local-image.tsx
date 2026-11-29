@@ -22,6 +22,7 @@ import {
   useImageActions,
 } from "@/components/message/image-actions"
 import { ImagePreviewDialog } from "@/components/ui/image-preview-dialog"
+import { ChatImage } from "@/components/ui/chat-image"
 
 type ImageScope = {
   /** Null for a transcript whose folder is unknown. */
@@ -144,11 +145,9 @@ function LocalMarkdownImage({
   }
   const src = `data:${image.mime_type};base64,${image.data}`
   const picture = (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
+    <ChatImage
       src={src}
       alt={label}
-      className="h-auto max-h-96 max-w-full object-contain"
       onError={() => setResult({ scope, path: target.path, data: null })}
     />
   )
@@ -157,14 +156,14 @@ function LocalMarkdownImage({
       <ImageActions
         image={image}
         as="span"
-        className="inline-block max-w-full align-middle"
+        className="inline-block w-full min-w-0 max-w-full align-middle"
       >
         {linked ? (
           picture
         ) : (
           <button
             type="button"
-            className="inline-block max-w-full cursor-zoom-in"
+            className="inline-block w-full max-w-full cursor-zoom-in text-start"
             aria-label={label}
             onClick={() => setPreview({ scope, path: target.path })}
           >

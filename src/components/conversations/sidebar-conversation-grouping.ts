@@ -153,8 +153,7 @@ export function formatRelative(
 ): string {
   const ts = parseTimestamp(iso)
   if (!ts) return ""
-  // 简体、繁体中文写「5分钟」「21小时」这种短写法；其他语言照旧（#1390）。
-  const u = RELATIVE_UNITS[locale ?? ""] ?? RELATIVE_UNITS_DEFAULT
+  const u = relativeUnits(locale)
   const diff = Math.max(0, now - ts)
   const m = Math.floor(diff / 60000)
   if (m < 1) return u.now
@@ -169,7 +168,7 @@ export function formatRelative(
   return `${y}${u.y}`
 }
 
-interface RelativeUnits {
+export interface RelativeUnits {
   now: string
   m: string
   h: string
@@ -190,6 +189,16 @@ const RELATIVE_UNITS_DEFAULT: RelativeUnits = {
 const RELATIVE_UNITS: Record<string, RelativeUnits> = {
   "zh-CN": { now: "刚刚", m: "分钟", h: "小时", d: "天", mo: "个月", y: "年" },
   "zh-TW": { now: "剛剛", m: "分鐘", h: "小時", d: "天", mo: "個月", y: "年" },
+}
+
+/**
+ * The short relative-time words for an interface locale (`useLocale()`).
+ * 简体、繁体中文写「5分钟」「21小时」这种短写法；其他语言照旧（#1390）。
+ * Every compact "how long ago" label reads these, so the sidebar, the
+ * import page, the manage dialog and the automations list agree.
+ */
+export function relativeUnits(locale?: string): RelativeUnits {
+  return RELATIVE_UNITS[locale ?? ""] ?? RELATIVE_UNITS_DEFAULT
 }
 
 /**

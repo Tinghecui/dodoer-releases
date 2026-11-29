@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   CalendarClock,
@@ -38,6 +38,10 @@ import { useAutomationsView } from "@/contexts/automations-view-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useTabActions } from "@/contexts/tab-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import {
+  formatRelative,
+  formatRelativeFuture,
+} from "./automation-relative-time"
 import { AutomationEditor } from "./automation-editor"
 import {
   clearAutomationDraft,
@@ -149,43 +153,6 @@ function StatusChip({ status }: { status: string | null }) {
       {label}
     </span>
   )
-}
-
-// Compact, i18n-free relative time ("now"/"5m"/"2h"/"3d"/"2mo"/"1y"), matching
-// the sidebar conversation list's style. Absolute time rides in the title attr.
-export function formatRelative(iso: string | null, now: number): string {
-  if (!iso) return "—"
-  const ts = Date.parse(iso)
-  if (Number.isNaN(ts)) return "—"
-  const sec = Math.max(0, Math.round((now - ts) / 1000))
-  if (sec < 45) return "now"
-  const min = Math.round(sec / 60)
-  if (min < 60) return `${min}m`
-  const hr = Math.round(min / 60)
-  if (hr < 24) return `${hr}h`
-  const day = Math.round(hr / 24)
-  if (day < 30) return `${day}d`
-  const mo = Math.round(day / 30)
-  if (mo < 12) return `${mo}mo`
-  return `${Math.round(mo / 12)}y`
-}
-
-// Forward-looking sibling of formatRelative ("1m"/"3h"/"2d") for the next run.
-// Floors at 1m so an imminent run never renders as "0m".
-function formatRelativeFuture(iso: string | null, now: number): string {
-  if (!iso) return "—"
-  const ts = Date.parse(iso)
-  if (Number.isNaN(ts)) return "—"
-  const sec = Math.max(0, Math.round((ts - now) / 1000))
-  const min = Math.max(1, Math.round(sec / 60))
-  if (min < 60) return `${min}m`
-  const hr = Math.round(min / 60)
-  if (hr < 24) return `${hr}h`
-  const day = Math.round(hr / 24)
-  if (day < 30) return `${day}d`
-  const mo = Math.round(day / 30)
-  if (mo < 12) return `${mo}mo`
-  return `${Math.round(mo / 12)}y`
 }
 
 function formatDuration(
@@ -1081,6 +1048,7 @@ export function AutomationListItem({
   onDelete: () => void
 }) {
   const t = useTranslations("Automations")
+  const locale = useLocale()
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const isSchedule = automation.trigger_kind === "schedule" && !!automation.cron
@@ -1088,9 +1056,11 @@ export function AutomationListItem({
   const showNextIn =
     isSchedule && automation.enabled && !!automation.next_run_at
   const timeLabel = showNextIn
-    ? t("nextIn", { rel: formatRelativeFuture(automation.next_run_at, now) })
+    ? t("nextIn", {
+        rel: formatRelativeFuture(automation.next_run_at, now, locale),
+      })
     : automation.last_run_at
-      ? formatRelative(automation.last_run_at, now)
+      ? formatRelative(automation.last_run_at, now, locale)
       : null
 
   // The row's quick actions, authored once so the ⋯ dropdown and the right-click

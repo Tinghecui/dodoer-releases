@@ -1,6 +1,6 @@
 "use client"
 
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import {
   Bot,
   CalendarClock,
@@ -418,6 +418,7 @@ export function TaskCard({
   ...handlers
 }: TaskCardProps) {
   const t = useTranslations("Tasks")
+  const locale = useLocale()
   const archived = task.archived_at != null
   const note = liveNote(task, t)
 
@@ -432,7 +433,8 @@ export function TaskCard({
     ) : null
   const when = formatRelative(
     task.finished_at ?? task.settled_at ?? task.started_at ?? task.created_at,
-    now
+    now,
+    locale
   )
 
   // Hoisted so the click handler closes over a plain string: narrowing on

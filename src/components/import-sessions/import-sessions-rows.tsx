@@ -1,7 +1,7 @@
 "use client"
 
 import { memo } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { ChevronRight, FolderOpen } from "lucide-react"
 import { AgentIcon } from "@/components/agent-icon"
 import { Badge } from "@/components/ui/badge"
@@ -9,6 +9,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import type { ScanFolder, ScanSession, ScanSessionStatus } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { formatConversationTitle } from "@/lib/conversation-title"
+import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
 
 /** Stable selection key — the same `(agent_type, external_id)` identity the
  *  backend dedups imports on. */
@@ -36,21 +37,9 @@ export function isSessionSelectable(
   )
 }
 
-function formatRelative(iso: string): string {
-  const ts = Date.parse(iso)
-  if (Number.isNaN(ts) || !ts) return ""
-  const diff = Math.max(0, Date.now() - ts)
-  const m = Math.floor(diff / 60000)
-  if (m < 1) return "now"
-  if (m < 60) return `${m}m`
-  const h = Math.floor(m / 60)
-  if (h < 24) return `${h}h`
-  const d = Math.floor(h / 24)
-  if (d < 30) return `${d}d`
-  const mo = Math.floor(d / 30)
-  if (mo < 12) return `${mo}mo`
-  const y = Math.floor(mo / 12)
-  return `${y}y`
+/** Render-time "now" is fine here: the list re-renders with its data. */
+function ago(iso: string, locale: string): string {
+  return formatRelative(iso, Date.now(), locale)
 }
 
 interface FolderHeaderRowProps {
@@ -156,6 +145,7 @@ export const SessionRow = memo(function SessionRow({
   onToggle,
 }: SessionRowProps) {
   const t = useTranslations("ImportSessions")
+  const locale = useLocale()
   const selectable = isSessionSelectable(session, includeDeleted) && !disabled
   const key = sessionKey(session)
   const title = formatConversationTitle(session.title) || t("untitled")
@@ -202,7 +192,7 @@ export const SessionRow = memo(function SessionRow({
         {t("messageCount", { count: session.message_count })}
       </span>
       <span className="w-10 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-        {formatRelative(session.started_at)}
+        {ago(session.started_at, locale)}
       </span>
     </div>
   )

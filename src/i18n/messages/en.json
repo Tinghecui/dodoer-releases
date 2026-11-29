@@ -4819,7 +4819,7 @@
     "select": "Select",
     "cancel": "Cancel",
     "loading": "Loading...",
-    "emptyDirectory": "This directory is empty",
+    "emptyDirectory": "No subfolders here",
     "errorLoadingDir": "Failed to load directory",
     "permissionDenied": "Permission denied",
     "newFolder": {

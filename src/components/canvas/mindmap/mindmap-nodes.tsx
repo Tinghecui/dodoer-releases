@@ -297,7 +297,7 @@ export const MindMapLeaf = memo(function MindMapLeaf({
     conversation.task_canceled
   )
   const timeLabel =
-    now > 0 ? formatRelative(conversation.updated_at, now) : undefined
+    now > 0 ? formatRelative(conversation.updated_at, now, locale) : undefined
   const sourceText =
     assignment?.source === "jev"
       ? t("sourceJev", {

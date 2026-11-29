@@ -4819,7 +4819,7 @@
     "select": "Sélectionner",
     "cancel": "Annuler",
     "loading": "Chargement...",
-    "emptyDirectory": "Ce répertoire est vide",
+    "emptyDirectory": "Aucun sous-dossier",
     "errorLoadingDir": "Échec du chargement du répertoire",
     "permissionDenied": "Permission refusée",
     "newFolder": {

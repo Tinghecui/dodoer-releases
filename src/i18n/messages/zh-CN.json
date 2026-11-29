@@ -4819,7 +4819,7 @@
     "select": "选择",
     "cancel": "取消",
     "loading": "加载中...",
-    "emptyDirectory": "此目录为空",
+    "emptyDirectory": "没有子文件夹",
     "errorLoadingDir": "加载目录失败",
     "permissionDenied": "权限不足",
     "newFolder": {

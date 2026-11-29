@@ -143,7 +143,7 @@ describe("DirectoryBrowser — new folder", () => {
 
     // The trimmed name goes to the backend; trimming again there is harmless.
     expect(api.createDirectory).toHaveBeenCalledWith("/home/me", "my-app")
-    await screen.findByText("This directory is empty")
+    await screen.findByText("No subfolders here")
     expect(screen.getByDisplayValue("/home/me/my-app")).toBeInTheDocument()
     expect(latestValue).toBe("/home/me/my-app")
     expect(
@@ -165,7 +165,7 @@ describe("DirectoryBrowser — new folder", () => {
     await act(async () => {
       fireEvent.keyDown(input, { key: "Enter" })
     })
-    await screen.findByText("This directory is empty")
+    await screen.findByText("No subfolders here")
 
     await act(async () => {
       fireEvent.click(

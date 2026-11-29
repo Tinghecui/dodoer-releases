@@ -10,7 +10,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { Virtualizer, type VirtualizerHandle } from "virtua"
 import { toast } from "sonner"
 import {
@@ -163,8 +163,8 @@ const BODY_MARKDOWN =
   "[&_img]:max-w-full [&_img]:rounded-lg"
 
 /** Render-time "now", as on the row: the panel re-renders with its list. */
-function relative(iso: string): string {
-  return formatRelative(iso, Date.now())
+function relative(iso: string, locale: string): string {
+  return formatRelative(iso, Date.now(), locale)
 }
 
 /**
@@ -932,6 +932,7 @@ function RailGlyph({ Icon }: { Icon: LucideIcon }) {
 /** One comment: who, when, and what they wrote, in the forge's own Markdown. */
 function CommentCard({ comment }: { comment: ForgeComment }) {
   const t = useTranslations("Forge")
+  const locale = useLocale()
   const body = comment.body.trim()
   const author = comment.author
   return (
@@ -952,7 +953,7 @@ function CommentCard({ comment }: { comment: ForgeComment }) {
               className="shrink-0 text-muted-foreground"
               title={absolute(comment.created_at)}
             >
-              {relative(comment.created_at)}
+              {relative(comment.created_at, locale)}
             </span>
           ) : null}
           {/* The backend only sends `updated_at` when it differs from
@@ -2569,6 +2570,7 @@ export function ForgeIssueDetailSheet({
 }) {
   const t = useTranslations("Forge")
   const tTasks = useTranslations("Tasks")
+  const locale = useLocale()
   // Root-scoped, like the page's: a forge failure carries a FULL dotted i18n
   // key that the namespaced translator above cannot resolve.
   const tRoot = useTranslations()
@@ -2901,7 +2903,10 @@ export function ForgeIssueDetailSheet({
                 {row.author ? <span>· {row.author}</span> : null}
                 {row.updated_at ? (
                   <span title={absolute(row.updated_at)}>
-                    · {t("detailUpdated", { time: relative(row.updated_at) })}
+                    ·{" "}
+                    {t("detailUpdated", {
+                      time: relative(row.updated_at, locale),
+                    })}
                   </span>
                 ) : null}
                 {row.comments > 0 ? (

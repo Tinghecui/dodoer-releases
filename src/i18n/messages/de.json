@@ -4819,7 +4819,7 @@
     "select": "Auswählen",
     "cancel": "Abbrechen",
     "loading": "Wird geladen...",
-    "emptyDirectory": "Dieses Verzeichnis ist leer",
+    "emptyDirectory": "Keine Unterordner",
     "errorLoadingDir": "Verzeichnis konnte nicht geladen werden",
     "permissionDenied": "Zugriff verweigert",
     "newFolder": {

@@ -1,6 +1,6 @@
 "use client"
 
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { CircleAlert } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -96,6 +96,7 @@ export function TaskRow({
   ...handlers
 }: TaskRowProps) {
   const t = useTranslations("Tasks")
+  const locale = useLocale()
   const archived = task.archived_at != null
   const { primary, secondaries } = buildTaskActions(task, t, handlers)
   // The filled primary is reserved for "this one is waiting on you". An
@@ -118,7 +119,8 @@ export function TaskRow({
 
   const when = formatRelative(
     task.finished_at ?? task.settled_at ?? task.started_at ?? task.created_at,
-    now
+    now,
+    locale
   )
   const hasStat = task.files_changed != null && task.files_changed > 0
 

@@ -1,6 +1,6 @@
 "use client"
 
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import {
   Check,
   Circle,
@@ -38,8 +38,8 @@ import type {
 } from "@/lib/types"
 
 /** Render-time "now" is fine here: the list re-renders on every refresh. */
-function relative(iso: string): string {
-  return formatRelative(iso, Date.now())
+function relative(iso: string, locale: string): string {
+  return formatRelative(iso, Date.now(), locale)
 }
 
 /** The four words a row's state can be. `stateOpen` / `stateClosed` are the
@@ -441,6 +441,7 @@ export function ForgeIssueRowItem({
 }) {
   const t = useTranslations("Forge")
   const tTasks = useTranslations("Tasks")
+  const locale = useLocale()
   const { setRoute } = useWorkbenchRoute()
 
   const chip = chipStateForLink(link)
@@ -574,7 +575,9 @@ export function ForgeIssueRowItem({
             <span className="min-w-0 truncate">· {row.author}</span>
           ) : null}
           {row.updated_at ? (
-            <span className="shrink-0">· {relative(row.updated_at)}</span>
+            <span className="shrink-0">
+              · {relative(row.updated_at, locale)}
+            </span>
           ) : null}
           {/* Last, after the time: a status rather than a fact about the
               item, so it closes the line instead of pushing the author and

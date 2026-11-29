@@ -5,6 +5,7 @@ import { AlertCircle, Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useTranscriptRoot } from "@/components/ai-elements/markdown-local-image"
 import { ImagePreviewDialog } from "@/components/ui/image-preview-dialog"
+import { ChatImage } from "@/components/ui/chat-image"
 import { readFileBase64 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import {
@@ -134,18 +135,20 @@ export const ReadImagePreview = memo(function ReadImagePreview({
   const src = `data:${mime};base64,${current.data}`
   return (
     <div className="px-3 py-2">
-      <ImageActions image={image} className="inline-block max-w-full align-top">
+      <ImageActions
+        image={image}
+        className="inline-block w-full min-w-0 max-w-full align-top"
+      >
         <button
           type="button"
           aria-label={name}
-          className="block max-w-full cursor-zoom-in"
+          className="block w-full max-w-full cursor-zoom-in text-start"
           onClick={() => setPreviewOpen(true)}
         >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
+          <ChatImage
             src={src}
             alt={name}
-            className="h-auto max-h-80 max-w-full rounded-sm object-contain"
+            className="rounded-sm"
             // Not an image after all (a misnamed file): say so rather than
             // leave a broken-image icon behind.
             onError={() => setResult({ key, data: null, error: null })}

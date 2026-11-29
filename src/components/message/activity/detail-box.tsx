@@ -47,7 +47,7 @@ export function DetailBox({
   actions?: ReactNode
   className?: string
   bodyClassName?: string
-  /** No height cap — for content that caps and scrolls its own parts (the
+  /** No height cap — for readable images, or content that caps its own parts (the
    *  halves of a side-by-side diff, a script and its output, each in a
    *  `DetailScroll`). */
   unbounded?: boolean

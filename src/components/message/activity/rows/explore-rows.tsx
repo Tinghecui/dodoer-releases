@@ -382,6 +382,7 @@ function ReadDetail({ step }: { step: ToolStep }) {
         tone="neutral"
         bodyClassName="p-2"
         header={<FileHeader path={path} displayPath={displayPath} />}
+        unbounded
       >
         <ReadImagePreview path={path} mime={imageMime} />
         {note ? (

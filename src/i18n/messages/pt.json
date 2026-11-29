@@ -4819,7 +4819,7 @@
     "select": "Selecionar",
     "cancel": "Cancelar",
     "loading": "Carregando...",
-    "emptyDirectory": "Este diretório está vazio",
+    "emptyDirectory": "Nenhuma subpasta",
     "errorLoadingDir": "Falha ao carregar o diretório",
     "permissionDenied": "Permissão negada",
     "newFolder": {

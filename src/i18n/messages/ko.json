@@ -4819,7 +4819,7 @@
     "select": "선택",
     "cancel": "취소",
     "loading": "로딩 중...",
-    "emptyDirectory": "이 디렉토리는 비어 있습니다",
+    "emptyDirectory": "하위 폴더가 없습니다",
     "errorLoadingDir": "디렉토리 로딩 실패",
     "permissionDenied": "권한이 없습니다",
     "newFolder": {

@@ -74,6 +74,7 @@ export const MessageContent = ({
   ...props
 }: MessageContentProps) => (
   <div
+    data-chat-image-column=""
     className={cn(
       "is-user:dark flex min-w-0 flex-col gap-2 overflow-hidden text-sm",
       // `ws-msg-secondary` pairs with the user bubble's `bg-secondary`: with

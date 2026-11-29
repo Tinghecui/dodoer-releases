@@ -127,6 +127,7 @@ import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useRightStatusCapsuleWidth } from "@/stores/right-status-capsule-store"
 import { brandTitle } from "@/lib/cowork/brand"
+import { resolvePanelSizeProps, resolvePanelSizeRange } from "./panel-size"
 
 function WorkspaceDocumentTitle() {
   const { activeFolder } = useActiveFolder()
@@ -204,22 +205,6 @@ function isSameLayout(
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
-}
-
-function toPercent(pixels: number, totalPixels: number): number {
-  if (totalPixels <= 0) return 0
-  return (pixels / totalPixels) * 100
-}
-
-function resolvePanelSizeRange(
-  minPixels: number,
-  maxPixels: number,
-  totalPixels: number
-): { minSize: number; maxSize: number } {
-  const safeTotal = totalPixels > 0 ? totalPixels : 1
-  const minSize = clamp(toPercent(minPixels, safeTotal), 0, 100)
-  const maxSize = clamp(toPercent(maxPixels, safeTotal), minSize, 100)
-  return { minSize, maxSize }
 }
 
 /**
@@ -1275,6 +1260,19 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
     terminalMaxHeight,
     safeMainHeight
   )
+  // The default sizes only seed the library's first layout; closed, each
+  // panel's range is pinned to 0 and its default clamped along with it.
+  const sidebarPanelSizeProps = resolvePanelSizeProps(
+    sidebarOpen,
+    18,
+    sidebarSizeRange
+  )
+  const auxPanelSizeProps = resolvePanelSizeProps(auxOpen, 18, auxSizeRange)
+  const terminalPanelSizeProps = resolvePanelSizeProps(
+    terminalOpen,
+    28,
+    terminalSizeRange
+  )
 
   return (
     <div
@@ -1291,10 +1289,8 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
         <ResizablePanel
           id={FOLDER_SHELL_LEFT_PANEL_ID}
           order={1}
-          defaultSize={18}
+          {...sidebarPanelSizeProps}
           style={sidebarPanelStyle}
-          minSize={sidebarOpen ? sidebarSizeRange.minSize : 0}
-          maxSize={sidebarOpen ? sidebarSizeRange.maxSize : 0}
         >
           {/* `bg-sidebar` on the wrapper (not just the Sidebar surface) so the
               collapse never flashes white: Sidebar `return null`s the instant
@@ -1379,10 +1375,8 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
               <ResizablePanel
                 id={FOLDER_MAIN_TERMINAL_PANEL_ID}
                 order={2}
-                defaultSize={28}
+                {...terminalPanelSizeProps}
                 style={terminalPanelStyle}
-                minSize={terminalOpen ? terminalSizeRange.minSize : 0}
-                maxSize={terminalOpen ? terminalSizeRange.maxSize : 0}
               >
                 <div className="h-full min-h-0 overflow-hidden">
                   {terminalElement}
@@ -1406,10 +1400,8 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
         <ResizablePanel
           id={FOLDER_SHELL_RIGHT_PANEL_ID}
           order={3}
-          defaultSize={18}
+          {...auxPanelSizeProps}
           style={auxPanelStyle}
-          minSize={auxOpen ? auxSizeRange.minSize : 0}
-          maxSize={auxOpen ? auxSizeRange.maxSize : 0}
         >
           {/* Transparent canvas so the right column reads like the middle
               conversation area (its own frosted chrome — the aux toolbar — sits

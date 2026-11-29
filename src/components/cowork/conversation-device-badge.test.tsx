@@ -244,6 +244,22 @@ describe("ConversationDeviceBadge, picking", () => {
     expect(pick).toHaveBeenLastCalledWith(null)
   })
 
+  // 电脑多、屏幕矮时往上弹的面板会顶出屏幕：面板限高，只滚设备列表
+  it("caps its height and scrolls the device list when there are many", async () => {
+    mountPicker({ device: DESKTOP, deviceCount: 2 })
+    await userEvent.click(badge()!)
+    const popover = document.querySelector<HTMLElement>(
+      "[data-slot=popover-content]"
+    )!
+    expect(popover.className).toContain(
+      "max-h-[min(var(--radix-popover-content-available-height),var(--app-vvh,100dvh))]"
+    )
+    expect(popover.className).toContain("overflow-hidden")
+    const devices = document.querySelector<HTMLElement>("[data-pick-list]")!
+    expect(devices.className).toContain("overflow-y-auto")
+    expect(devices.className).toContain("min-h-0")
+  })
+
   it("says so when the pick fails", async () => {
     pick.mockRejectedValue(new Error("No such device"))
     mountPicker({ device: null, deviceCount: 2, needsPick: true })
@@ -386,6 +402,40 @@ describe("ConversationDeviceBadge, command line and browser apart", () => {
     // 不在线的那台两格都没有圈
     expect(cell("shell", LAPTOP.id)?.querySelector("[role=radio]")).toBeNull()
     expect(cell("shell", LAPTOP.id)).toHaveTextContent("不在线")
+  })
+
+  // 电脑多、屏幕矮时往上弹的面板会顶出屏幕：面板限高，只滚设备列表，表头钉住
+  it("caps its height and scrolls the device list when there are many", async () => {
+    const many: HostDevice[] = [
+      MINI,
+      ...Array.from({ length: 24 }, (_, i) => ({
+        ...LAPTOP,
+        id: `old-${i}-0123456789`,
+        name: `old-${i}`,
+      })),
+    ]
+    mockBook.mockReturnValue({
+      list: { devices: many, unnamedHosts: 0 },
+      thisDeviceId: MINI.id,
+      adopt: vi.fn(),
+      canStop: true,
+    })
+    mountSplit({ device: MINI, browserDevice: MINI, deviceCount: 25 })
+    await userEvent.click(badge()!)
+    const popover = document.querySelector<HTMLElement>(
+      "[data-slot=popover-content]"
+    )!
+    expect(popover.className).toContain(
+      "max-h-[min(var(--radix-popover-content-available-height),var(--app-vvh,100dvh))]"
+    )
+    expect(popover.className).toContain("overflow-hidden")
+    const devices = document.querySelector<HTMLElement>("[data-pick-list]")!
+    expect(devices.className).toContain("overflow-y-auto")
+    expect(devices.className).toContain("min-h-0")
+    expect(devices.firstElementChild?.className).toContain("sticky")
+    const rows = devices.querySelectorAll("[data-pick-row]")
+    expect(rows).toHaveLength(25)
+    expect(rows[0]).toHaveTextContent("This computer")
   })
 
   it("keeps the chosen circle on a cell that cannot be used, with the reason in amber", async () => {

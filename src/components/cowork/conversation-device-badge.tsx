@@ -154,7 +154,13 @@ export function ConversationDeviceBadge({ tabId }: { tabId: string | null }) {
           )}
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="w-72 gap-2 p-2.5">
+      {/* 电脑多、窗口矮时往上弹会顶出屏幕：面板限在可用高度里，只滚设备列表 */}
+      <PopoverContent
+        side="top"
+        align="end"
+        collisionPadding={8}
+        className="w-72 gap-2 p-2.5 max-h-[min(var(--radix-popover-content-available-height),var(--app-vvh,100dvh))] overflow-hidden"
+      >
         <DevicePickerMenu
           currentId={device?.id ?? null}
           waiting={waiting}
@@ -218,7 +224,10 @@ export function DevicePickerMenu({
           {t("conversationDevicePickLoading")}
         </p>
       ) : (
-        <ul className="flex flex-col divide-y rounded-md border">
+        <ul
+          data-pick-list
+          className="flex min-h-0 flex-col divide-y overflow-y-auto overscroll-contain rounded-md border"
+        >
           {list.devices.length === 0 && (
             <li className="px-2 py-1.5 text-2xs text-muted-foreground">
               {t("devicesEmpty")}
@@ -581,7 +590,13 @@ function SplitDeviceBadge({
           {content}
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="w-80 gap-2 p-2.5">
+      {/* 同上：限高，表头钉住，只滚设备行 */}
+      <PopoverContent
+        side="top"
+        align="end"
+        collisionPadding={8}
+        className="w-80 gap-2 p-2.5 max-h-[min(var(--radix-popover-content-available-height),var(--app-vvh,100dvh))] overflow-hidden"
+      >
         <SplitPickerMenu
           shellId={shell?.id ?? null}
           browserId={browser?.id ?? null}
@@ -664,11 +679,14 @@ export function SplitPickerMenu({
           {t("conversationDevicePickLoading")}
         </p>
       ) : (
-        <div className="flex flex-col divide-y rounded-md border">
+        <div
+          data-pick-list
+          className="flex min-h-0 flex-col divide-y overflow-y-auto overscroll-contain rounded-md border"
+        >
           <div
             className={cn(
               columns,
-              "px-2 py-1 text-center text-3xs text-muted-foreground"
+              "sticky top-0 z-10 bg-popover px-2 py-1 text-center text-3xs text-muted-foreground"
             )}
           >
             <span />

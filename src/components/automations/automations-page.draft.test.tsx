@@ -74,7 +74,7 @@ vi.mock("./automation-editor", async () => {
     onSubmit,
     onCancel,
   }: {
-    automation: { name?: string } | null
+    automation: { name?: string; enabled?: boolean } | null
     initialDraft?: AutomationEditorDraft | null
     onDirtyChange?: (dirty: boolean) => void
     onDraftChange?: (draft: AutomationEditorDraft | null) => void
@@ -95,7 +95,13 @@ vi.mock("./automation-editor", async () => {
             onDraftChange?.(v !== initial ? { ...FULL_DRAFT, name: v } : null)
           }}
         />
-        <button type="button" onClick={() => void onSubmit({ name })}>
+        {/* 和真编辑器一样，提交时带上打开时那份 automation 的 enabled。 */}
+        <button
+          type="button"
+          onClick={() =>
+            void onSubmit({ name, enabled: automation?.enabled ?? true })
+          }
+        >
           fake-save
         </button>
         <button type="button" onClick={onCancel}>
@@ -338,5 +344,34 @@ describe("AutomationsPage：编辑到一半刷新，草稿还在（#1564）", ()
     await act(async () => {})
     expect(screen.queryByLabelText("editor-name-input")).not.toBeInTheDocument()
     expect(localStorage.length).toBe(0)
+  })
+})
+
+describe("AutomationsPage：编辑中在列表里停用，保存不会又启用（#1549）", () => {
+  it("保存只改名称，列表里刚做的停用保持不变", async () => {
+    updateMock.mockResolvedValue({ ...BASE, id: 8 })
+    const view = renderPage()
+    await act(async () => {})
+    editAndRename("Weekly report", "改名后")
+
+    // 编辑器开着时在列表 ⋯ 菜单里停用了它，刷新回来的列表里它已经是停用的。
+    automations = [
+      BASE,
+      { ...BASE, id: 8, name: "Weekly report", enabled: false },
+    ]
+    view.rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <AutomationsPage />
+      </NextIntlClientProvider>
+    )
+    await act(async () => {})
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "fake-save" }))
+    })
+    expect(updateMock).toHaveBeenCalledWith(
+      8,
+      expect.objectContaining({ name: "改名后", enabled: false })
+    )
   })
 })

@@ -570,10 +570,18 @@ export function AutomationsPage() {
   )
 
   const handleSubmit = async (draft: AutomationDraft) => {
-    const saved =
-      editing?.kind === "edit"
-        ? await automationUpdate(editing.automation.id, draft)
-        : await automationCreate(draft)
+    let saved: Automation
+    if (editing?.kind === "edit") {
+      // 编辑器拿的是打开那一刻的那份，期间在列表里停用、启用过的话，它的
+      // enabled 是旧的；用列表里最新的那份，不把用户刚做的开关改回去（#1549）。
+      const live = automations.find((a) => a.id === editing.automation.id)
+      saved = await automationUpdate(editing.automation.id, {
+        ...draft,
+        enabled: live?.enabled ?? draft.enabled,
+      })
+    } else {
+      saved = await automationCreate(draft)
+    }
     await refetch()
     setSelectedId(saved.id)
     closeToDetail()

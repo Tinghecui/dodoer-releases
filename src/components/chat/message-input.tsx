@@ -98,8 +98,10 @@ import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
 import {
   clearMessageInputDraftV2,
   loadMessageInputDraftV2,
+  registerPendingDraftSave,
   saveMessageInputDraftV2,
   setLiveComposerContent,
+  setLiveComposerUnsavedAttachments,
 } from "@/lib/message-input-draft"
 import { rankByTextMatch } from "@/lib/fuzzy-text-match"
 import {
@@ -671,11 +673,19 @@ export function MessageInput({
     if (draftSaveTimerRef.current != null) {
       window.clearTimeout(draftSaveTimerRef.current)
     }
-    draftSaveTimerRef.current = window.setTimeout(() => {
-      draftSaveTimerRef.current = null
+    const key = effectiveDraftStorageKey
+    const land = () => {
+      registerPendingDraftSave(key, composerId, null)
+      if (draftSaveTimerRef.current != null) {
+        window.clearTimeout(draftSaveTimerRef.current)
+        draftSaveTimerRef.current = null
+      }
       writeDraftNow()
-    }, 300)
-  }, [effectiveDraftStorageKey, isEditingQueueItem, writeDraftNow])
+    }
+    draftSaveTimerRef.current = window.setTimeout(land, 300)
+    // #1677：防抖里还没存的这次登记上，标签那边按存下的草稿判断前能先落盘
+    registerPendingDraftSave(key, composerId, land)
+  }, [composerId, effectiveDraftStorageKey, isEditingQueueItem, writeDraftNow])
   /**
    * Land a *pending* debounced save immediately, before something other than
    * the user replaces the document. A save scheduled by the keystrokes that
@@ -687,8 +697,11 @@ export function MessageInput({
     if (draftSaveTimerRef.current == null) return
     window.clearTimeout(draftSaveTimerRef.current)
     draftSaveTimerRef.current = null
+    if (effectiveDraftStorageKey) {
+      registerPendingDraftSave(effectiveDraftStorageKey, composerId, null)
+    }
     writeDraftNow()
-  }, [writeDraftNow])
+  }, [composerId, effectiveDraftStorageKey, writeDraftNow])
 
   useEffect(() => {
     return () => {
@@ -697,6 +710,12 @@ export function MessageInput({
       }
     }
   }, [])
+  // 换了草稿 key 或卸载时撤掉登记（定时器本身照原来的处理）
+  useEffect(() => {
+    if (!effectiveDraftStorageKey) return
+    return () =>
+      registerPendingDraftSave(effectiveDraftStorageKey, composerId, null)
+  }, [composerId, effectiveDraftStorageKey])
 
   // One-time hydration once the editor is ready: a queue-edit payload, else a v2
   // draft document (or a legacy v1 Markdown draft migrated forward). Guarded so
@@ -1166,13 +1185,26 @@ export function MessageInput({
       hasSendableContent
     )
     setLiveComposerContent(effectiveDraftStorageKey, intakeId, intakePending)
+    // #1677：草稿文字之外的东西（图片附件、还在读的文件）单独报，标签那边
+    // 靠它分辨「只有原样预填句」和「预填句加了图片」
+    setLiveComposerUnsavedAttachments(
+      effectiveDraftStorageKey,
+      composerId,
+      hasAttachments || intakePending
+    )
     return () => {
       setLiveComposerContent(effectiveDraftStorageKey, composerId, false)
       setLiveComposerContent(effectiveDraftStorageKey, intakeId, false)
+      setLiveComposerUnsavedAttachments(
+        effectiveDraftStorageKey,
+        composerId,
+        false
+      )
     }
   }, [
     composerId,
     effectiveDraftStorageKey,
+    hasAttachments,
     hasSendableContent,
     intakePending,
     intakeRevision,

@@ -1,11 +1,17 @@
 import { act, renderHook } from "@testing-library/react"
+import type { JSONContent } from "@tiptap/core"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   consumeContinuePrompt,
   continueSessionRef,
+  discardContinuePrompts,
+  forgetContinuePromptsInMemoryForTests,
+  isUntouchedContinueDraft,
+  moveContinuePrompts,
   parkContinuePrompt,
   resetContinuePromptsForTests,
+  sweepOrphanContinuePrompts,
   useContinuePromptDrain,
 } from "./continue-handoff"
 
@@ -102,5 +108,110 @@ describe("continue handoff", () => {
     rerender({ folderId: 8 })
     expect(onPrompt).toHaveBeenCalledTimes(3)
     expect(onPrompt).toHaveBeenLastCalledWith("after retarget")
+  })
+})
+
+// #1677：认出只装着原样预填句的草稿。
+describe("isUntouchedContinueDraft", () => {
+  const seed = (prompt: string) => {
+    parkContinuePrompt("tab-1", { prompt, agentType: "codex", folderId: 1 })
+    consumeContinuePrompt("tab-1", { agentType: "codex", folderId: 1 })
+  }
+  const doc = (...content: JSONContent[]) => ({
+    kind: "doc" as const,
+    doc: { type: "doc", content: [{ type: "paragraph", content }] },
+  })
+
+  it("matches the prompt as placed, ignoring whitespace layout", () => {
+    seed("第一行\n第二行")
+    expect(
+      isUntouchedContinueDraft(
+        "tab-1",
+        doc(
+          { type: "text", text: "第一行" },
+          { type: "hardBreak" },
+          { type: "text", text: "第二行" }
+        )
+      )
+    ).toBe(true)
+  })
+
+  it("is false once the user added text or an attachment, or nothing was seeded", () => {
+    seed("接着做：")
+    expect(
+      isUntouchedContinueDraft(
+        "tab-1",
+        doc({ type: "text", text: "接着做：回复 1" })
+      )
+    ).toBe(false)
+    expect(
+      isUntouchedContinueDraft(
+        "tab-1",
+        doc({ type: "text", text: "接着做：" }, { type: "fileBadge" })
+      )
+    ).toBe(false)
+    expect(isUntouchedContinueDraft("tab-1", null)).toBe(false)
+    expect(
+      isUntouchedContinueDraft("tab-2", doc({ type: "text", text: "接着做：" }))
+    ).toBe(false)
+    discardContinuePrompts("tab-1")
+    expect(
+      isUntouchedContinueDraft("tab-1", doc({ type: "text", text: "接着做：" }))
+    ).toBe(false)
+  })
+
+  it("remembers the seeded prompt across a reload, follows a handover and is swept", () => {
+    const placed = doc({ type: "text", text: "接着做：" })
+    seed("接着做：")
+    forgetContinuePromptsInMemoryForTests()
+    expect(isUntouchedContinueDraft("tab-1", placed)).toBe(true)
+    moveContinuePrompts("tab-1", "tab-2")
+    forgetContinuePromptsInMemoryForTests()
+    expect(isUntouchedContinueDraft("tab-1", placed)).toBe(false)
+    expect(isUntouchedContinueDraft("tab-2", placed)).toBe(true)
+    // 标签还在：不扫
+    sweepOrphanContinuePrompts(() => new Set(["tab-2"]))
+    forgetContinuePromptsInMemoryForTests()
+    expect(isUntouchedContinueDraft("tab-2", placed)).toBe(true)
+    // 标签没了：连存储里的一起扫掉
+    sweepOrphanContinuePrompts(() => new Set())
+    forgetContinuePromptsInMemoryForTests()
+    expect(isUntouchedContinueDraft("tab-2", placed)).toBe(false)
+  })
+})
+
+describe("pre-upgrade prefilled drafts", () => {
+  const doc = (text: string) => ({
+    kind: "doc" as const,
+    doc: {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    } as JSONContent,
+  })
+  const SHARED_EN =
+    "First use cowork-context shared-read to read Member X's session member-x/1, work out how far they got and what's left, then continue here with me:"
+  const LEADER_FR =
+    "Utilise d'abord cowork-context team-read pour lire la session member-x/1 de Membre X, comprends où elle en est et ce qui reste, puis continue ici avec moi :"
+
+  it("recognizes the prefilled prompt by its text when no record was kept", () => {
+    expect(isUntouchedContinueDraft("legacy", doc(SHARED_EN))).toBe(true)
+    expect(isUntouchedContinueDraft("legacy", doc(LEADER_FR))).toBe(true)
+  })
+
+  it("does not take a draft the user typed after, or ordinary text, as prefilled", () => {
+    expect(isUntouchedContinueDraft("legacy", doc(SHARED_EN + " step 3"))).toBe(
+      false
+    )
+    expect(isUntouchedContinueDraft("legacy", doc("note: "))).toBe(false)
+    expect(
+      isUntouchedContinueDraft("legacy", doc("run cowork-context team-read"))
+    ).toBe(false)
+  })
+
+  it("a kept record wins over the text pattern", () => {
+    const id = { agentType: "claude_code" as const, folderId: 7 }
+    parkContinuePrompt("tab-1", { prompt: "other prompt", ...id })
+    consumeContinuePrompt("tab-1", id)
+    expect(isUntouchedContinueDraft("tab-1", doc(SHARED_EN))).toBe(false)
   })
 })

@@ -7,7 +7,10 @@ import {
 } from "@/lib/cowork/message-queue-storage"
 import {
   buildNewConversationDraftStorageKey,
+  registerPendingDraftSave,
+  saveMessageInputDraftV2,
   setLiveComposerContent,
+  setLiveComposerUnsavedAttachments,
 } from "@/lib/message-input-draft"
 import {
   resetAppWorkspaceStore,
@@ -18,9 +21,10 @@ import { resetTabStore, useTabStore } from "./tab-store"
 import { openContinueDraft } from "@/components/cowork/shared-session-view"
 import {
   consumeContinuePrompt,
+  forgetContinuePromptsInMemoryForTests,
   resetContinuePromptsForTests,
 } from "@/lib/cowork/continue-handoff"
-import type { FolderDetail } from "@/lib/types"
+import type { AgentType, FolderDetail } from "@/lib/types"
 
 vi.mock("@/lib/api", () => ({
   listOpenedTabs: vi.fn(),
@@ -162,5 +166,202 @@ describe("openContinueDraft", () => {
     const active = st.rawTabs.find((t) => t.id === st.activeTabId)
     expect(active?.conversationId).toBeNull()
     expect(active?.agentType).toBe("gemini")
+  })
+})
+
+// #1677：「接着做」的预填草稿不能被普通的「新建会话」带出来误发。
+describe("untouched continue draft", () => {
+  beforeEach(() => resetContinuePromptsForTests())
+
+  const PROMPT = "请先读同事的会话 someone/1，然后在我这里接着做："
+
+  /** 模拟会话面板把预填句取走、放进输入框并存下草稿。 */
+  const seedComposer = (tabId: string, agentType: AgentType, text: string) => {
+    const got = consumeContinuePrompt(tabId, { agentType, folderId: 1 })
+    expect(got).toBe(text)
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(tabId), {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    })
+  }
+
+  const draftIds = () =>
+    useTabStore
+      .getState()
+      .rawTabs.filter((t) => t.conversationId == null)
+      .map((t) => t.id)
+
+  const openContinue = (prompt: string) => {
+    useAppWorkspaceStore.setState({ activeFolderId: 1 })
+    openContinueDraft(prompt)
+    const st = useTabStore.getState()
+    const tab = st.rawTabs.find((t) => t.id === st.activeTabId)!
+    seedComposer(tab.id, tab.agentType, prompt)
+    return tab.id
+  }
+
+  it("new conversation skips a draft holding only the prefilled prompt and keeps it", () => {
+    const continueId = openContinue(PROMPT)
+    const next = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(next.tabId).not.toBe(continueId)
+    expect(useTabStore.getState().activeTabId).toBe(next.tabId)
+    // 预填草稿留在标签栏里。
+    expect(draftIds()).toContain(continueId)
+  })
+
+  it("new conversation still reuses a continue draft the user has typed in", () => {
+    const continueId = openContinue(PROMPT)
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(continueId), {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: PROMPT + "看看第 3 步" }],
+        },
+      ],
+    })
+    const next = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(next.tabId).toBe(continueId)
+  })
+
+  it("new conversation reuses a continue draft whose typing is still inside the save debounce", () => {
+    const continueId = openContinue(PROMPT)
+    const key = buildNewConversationDraftStorageKey(continueId)
+    // 用户刚在预填句后面补了字，输入框的保存还在防抖里没写下去
+    registerPendingDraftSave(key, "composer-1", () => {
+      registerPendingDraftSave(key, "composer-1", null)
+      saveMessageInputDraftV2(key, {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: PROMPT + "补的字" }],
+          },
+        ],
+      })
+    })
+    const next = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(next.tabId).toBe(continueId)
+  })
+
+  it("new conversation reuses a continue draft the user attached an image to", () => {
+    const continueId = openContinue(PROMPT)
+    const key = buildNewConversationDraftStorageKey(continueId)
+    // 文字还是原样的预填句，但输入框里另外加了一张图片（图片不存进草稿）
+    setLiveComposerContent(key, "composer-1", true)
+    setLiveComposerUnsavedAttachments(key, "composer-1", true)
+    try {
+      const next = useTabStore.getState().openNewConversationTab(1, "/demo")
+      expect(next.tabId).toBe(continueId)
+    } finally {
+      setLiveComposerUnsavedAttachments(key, "composer-1", false)
+      setLiveComposerContent(key, "composer-1", false)
+    }
+  })
+
+  it("continue does not take over a prefilled draft the user attached an image to", () => {
+    const first = openContinue(PROMPT)
+    const key = buildNewConversationDraftStorageKey(first)
+    setLiveComposerContent(key, "composer-1", true)
+    setLiveComposerUnsavedAttachments(key, "composer-1", true)
+    try {
+      useAppWorkspaceStore.setState({ activeFolderId: 1 })
+      openContinueDraft("第二句")
+      const st = useTabStore.getState()
+      expect(st.activeTabId).not.toBe(first)
+      expect(draftIds()).toContain(first)
+    } finally {
+      setLiveComposerUnsavedAttachments(key, "composer-1", false)
+      setLiveComposerContent(key, "composer-1", false)
+    }
+  })
+
+  it("new conversation prefers a blank draft over one holding the user's text", () => {
+    const typed = useTabStore.getState().openNewConversationTab(1, "/demo")
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(typed.tabId), {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "我的草稿" }] },
+      ],
+    })
+    const blank = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { freshDraft: true })
+    expect(blank.tabId).not.toBe(typed.tabId)
+    expect(draftIds()).toEqual([typed.tabId, blank.tabId])
+    const next = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(next.tabId).toBe(blank.tabId)
+    expect(draftIds()).toContain(typed.tabId)
+  })
+
+  it("a replacement draft inheriting the prefilled text is still skipped by new conversation", () => {
+    const continueId = openContinue(PROMPT)
+    expect(draftIds()).toEqual([continueId])
+    useTabStore.getState().closeTab(continueId)
+    const st = useTabStore.getState()
+    expect(st.rawTabs).toHaveLength(1)
+    const replacementId = st.rawTabs[0].id
+    expect(replacementId).not.toBe(continueId)
+    const next = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(next.tabId).not.toBe(replacementId)
+    expect(draftIds()).toContain(replacementId)
+  })
+
+  it("new conversation still skips the prefilled draft after a reload", () => {
+    const continueId = openContinue(PROMPT)
+    // 刷新或重启：内存里的记录没了，草稿文字和标签从存储里恢复
+    forgetContinuePromptsInMemoryForTests()
+    const next = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(next.tabId).not.toBe(continueId)
+    expect(draftIds()).toContain(continueId)
+  })
+
+  // 升级前存下的预填草稿：只有文字和标签，没有预填记录
+  const LEGACY_PROMPT =
+    "请先用 cowork-context team-read 读同事甲的会话 member-x/1，弄清 TA 做到哪了、还剩什么，然后在我这里接着做："
+  const legacyDraft = (text: string) => {
+    const tab = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { freshDraft: true })
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(tab.tabId), {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    })
+    return tab.tabId
+  }
+
+  it("new conversation skips a prefilled draft saved before the upgrade", () => {
+    const legacyId = legacyDraft(LEGACY_PROMPT)
+    const next = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(next.tabId).not.toBe(legacyId)
+    expect(draftIds()).toContain(legacyId)
+  })
+
+  it("new conversation reuses a pre-upgrade prefilled draft the user typed after", () => {
+    const legacyId = legacyDraft(LEGACY_PROMPT + "看看第 3 步")
+    const next = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(next.tabId).toBe(legacyId)
+  })
+
+  it("continue takes over a prefilled draft saved before the upgrade", () => {
+    const legacyId = legacyDraft(LEGACY_PROMPT)
+    useAppWorkspaceStore.setState({ activeFolderId: 1 })
+    openContinueDraft("第二句")
+    const st = useTabStore.getState()
+    expect(st.activeTabId).toBe(legacyId)
+    expect(draftIds()).toEqual([legacyId])
+  })
+
+  it("clicking continue twice leaves one prefilled draft holding the second prompt", () => {
+    const first = openContinue(PROMPT)
+    useAppWorkspaceStore.setState({ activeFolderId: 1 })
+    openContinueDraft("第二句")
+    const st = useTabStore.getState()
+    expect(st.activeTabId).toBe(first)
+    expect(draftIds()).toEqual([first])
+    const agentType = st.rawTabs.find((t) => t.id === first)!.agentType
+    expect(consumeContinuePrompt(first, { agentType, folderId: 1 })).toBe(
+      "第二句"
+    )
   })
 })

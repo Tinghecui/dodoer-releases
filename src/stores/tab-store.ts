@@ -42,12 +42,20 @@ import {
 import {
   buildNewConversationDraftStorageKey,
   clearMessageInputDraftV2,
+  flushPendingDraftSave,
   hasLiveComposerContent,
+  hasLiveComposerUnsavedAttachments,
   loadMessageInputDraftV2,
   moveMessageInputDraft,
   sweepOrphanDraftKeys,
 } from "@/lib/message-input-draft"
 import { discardAskSelectionPrompts } from "@/lib/ask-selection-handoff"
+import {
+  discardContinuePrompts,
+  isUntouchedContinueDraft,
+  moveContinuePrompts,
+  sweepOrphanContinuePrompts,
+} from "@/lib/cowork/continue-handoff"
 import {
   claimParkedDraftQueue,
   draftQueueFullyStored,
@@ -1927,6 +1935,47 @@ function isFreshReusableDraft(tab: TabItemInternal): boolean {
   return isBlankDraft(tab) && !draftQueueHoldsMessages(tab.id)
 }
 
+/** #1677：输入框里只有原样的「接着做」预填句、没有图片附件、排队区没东西的草稿。 */
+function isUntouchedContinueTab(tab: TabItemInternal): boolean {
+  if (
+    tab.conversationId != null ||
+    hasStoredDraftQueue(tab.id) ||
+    draftQueueHoldsMessages(tab.id)
+  )
+    return false
+  const key = buildNewConversationDraftStorageKey(tab.id)
+  // 图片附件不存进草稿：文字是原样预填句、另外加了图片的，算用户自己的草稿
+  if (hasLiveComposerUnsavedAttachments(key)) return false
+  // 用户刚在预填句后面补的字可能还在保存防抖里，先落下来再比，
+  // 不然会按打字前的旧内容把它当成原样的跳过
+  flushPendingDraftSave(key)
+  return isUntouchedContinueDraft(tab.id, loadMessageInputDraftV2(key))
+}
+
+/**
+ * 在分组里挑要复用的草稿（`candidates` 已按分组筛好）。
+ * - `freshDraft`（「让我的智能体接着做」）：先挑只装着原样预填句的草稿，换成
+ *   新的那句，连点两次只留一份；没有就挑空白的；都没有就另开。
+ * - 普通的「新建会话」（#1677）：先挑空白的；没有空白的就跳过只装着原样预填句
+ *   的草稿，复用用户自己打过字的；都没有就另开一个空白的新会话。预填草稿
+ *   留在标签栏里不删。
+ */
+function pickGroupDraft(
+  candidates: TabItemInternal[],
+  freshDraft: boolean
+): TabItemInternal | undefined {
+  if (freshDraft) {
+    return (
+      candidates.find(isUntouchedContinueTab) ??
+      candidates.find(isFreshReusableDraft)
+    )
+  }
+  return (
+    candidates.find(isFreshReusableDraft) ??
+    candidates.find((t) => !isUntouchedContinueTab(t))
+  )
+}
+
 /**
  * One draft per group: close the blank drafts that share a group with
  * `keepId` in its own folder view (parked or on screen). While tabs follow
@@ -2419,6 +2468,9 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
               closingDraftKey,
               buildNewConversationDraftStorageKey(replacementTab.id)
             )
+            // #1677：文字跟过去了，预填记录也跟过去，不然接手的标签装着
+            // 原样预填句却被当成普通草稿，新建会话又会把它带出来
+            moveContinuePrompts(closingTab.id, replacementTab.id)
             // Cowork（#833）：排队区存着的消息也跟过去
             if (carriesQueue) {
               moveStoredDraftQueue(closingTab.id, replacementTab.id)
@@ -2455,6 +2507,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       if (closingDraftKey && !draftKeyHandedOver) {
         clearMessageInputDraftV2(closingDraftKey)
       }
+      // 预填记录：转交给补出来的草稿时上面已经挪过去了，这里只剩要清掉的
+      discardContinuePrompts(closingTab.id)
       if (get().activeTabId !== prevState.activeTabId) {
         closeActivationPending = true
       }
@@ -2933,13 +2987,15 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const freshDraft = !movingDraft && options?.freshDraft === true
     const existingTab =
       movingDraft ??
-      prevState.rawTabs.find(
-        (t) =>
-          t.conversationId == null &&
-          isTabInScope(t) &&
-          groupOfTab(prevState.groupOf, prevState.groupLayout, t.id) ===
-            targetGroup &&
-          (!freshDraft || isFreshReusableDraft(t))
+      pickGroupDraft(
+        prevState.rawTabs.filter(
+          (t) =>
+            t.conversationId == null &&
+            isTabInScope(t) &&
+            groupOfTab(prevState.groupOf, prevState.groupLayout, t.id) ===
+              targetGroup
+        ),
+        freshDraft
       )
 
     // Cowork（#1042）：这个项目寄存着关掉的草稿没发出去的消息时，交给这次
@@ -3120,21 +3176,24 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const inTargetGroup = (t: TabItemInternal) =>
       groupOfTab(st.groupOf, st.groupLayout, t.id) === targetGroup
     const freshDraft = !movingDraft && options?.freshDraft === true
-    const isTargetDraft = (t: TabItemInternal) =>
+    const findTargetDraft = (tabs: TabItemInternal[]) =>
       movingDraft
-        ? t.id === movingDraft.id
-        : t.conversationId == null &&
-          isTabInScope(t) &&
-          inTargetGroup(t) &&
-          (!freshDraft || isFreshReusableDraft(t))
-    const existingDraft = st.rawTabs.find(isTargetDraft)
+        ? tabs.find((t) => t.id === movingDraft.id)
+        : pickGroupDraft(
+            tabs.filter(
+              (t) =>
+                t.conversationId == null && isTabInScope(t) && inTargetGroup(t)
+            ),
+            freshDraft
+          )
+    const existingDraft = findTargetDraft(st.rawTabs)
     const needsDisconnect =
       existingDraft != null &&
       !(existingDraft.isChat && existingDraft.folderId === 0)
 
     const tabId = makeNewConversationTabId()
     const prevState = get()
-    const existingTab = prevState.rawTabs.find(isTargetDraft)
+    const existingTab = findTargetDraft(prevState.rawTabs)
 
     if (!existingTab) {
       const newTab: TabItemInternal = {
@@ -3607,13 +3666,16 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
           // would look orphaned and the user's unsent text would be deleted.
           if (snapshotLoaded) {
             // 别的窗口记录里的草稿也算活的（#1063），它们的文字不能删。
-            sweepOrphanDraftKeys(() => {
+            const liveDraftIds = () => {
               const live = draftIdsInOtherTabGroupBlobs()
               for (const tab of get().rawTabs) {
                 if (tab.conversationId == null) live.add(tab.id)
               }
               return live
-            })
+            }
+            sweepOrphanDraftKeys(liveDraftIds)
+            // #1677：「接着做」预填句的记录跟草稿一起扫
+            sweepOrphanContinuePrompts(liveDraftIds)
           }
           // Apply a remote change that raced ahead of hydration. Call
           // applyRemoteSnapshot directly (not handleTabsChanged): `pending` is

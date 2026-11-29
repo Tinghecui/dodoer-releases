@@ -167,6 +167,8 @@ export function SharedSessionHost({ children }: { children: ReactNode }) {
  * 只交给输入框，不进排队区、不发送。新草稿成了当前标签，只读视图跟着收起。
  * `freshDraft`：分组里的草稿有没发的字或排队区存着消息时不复用、另开一个，
  * 也不领关掉的草稿寄存的消息，所以这个草稿的输入框和排队区都是空的。
+ * #1677：分组里已有一份只装着原样预填句的草稿时复用它、换成这次的那句，
+ * 连点两次（或先后点两个同事的会话）只留一份预填草稿。
  */
 export function openContinueDraft(prompt: string): void {
   const { activeFolderId, allFolders } = useAppWorkspaceStore.getState()

@@ -384,3 +384,56 @@ export function setLiveComposerContent(
 export function hasLiveComposerContent(draftKey: string): boolean {
   return liveComposerContent.has(draftKey)
 }
+
+/**
+ * #1677：挂着的输入框里有存下的草稿文字装不下的东西（图片附件，或者还在读、
+ * 还在传的文件），按草稿 key、再按输入框分。存下的文字只有原样的「接着做」
+ * 预填句、但用户另外加了图片的草稿，靠这个才认得出是用户自己的。
+ */
+const liveComposerUnsavedAttachments = new Map<string, Set<string>>()
+
+export function setLiveComposerUnsavedAttachments(
+  draftKey: string,
+  composerId: string,
+  has: boolean
+): void {
+  const composers =
+    liveComposerUnsavedAttachments.get(draftKey) ?? new Set<string>()
+  if (has) composers.add(composerId)
+  else composers.delete(composerId)
+  if (composers.size > 0)
+    liveComposerUnsavedAttachments.set(draftKey, composers)
+  else liveComposerUnsavedAttachments.delete(draftKey)
+}
+
+export function hasLiveComposerUnsavedAttachments(draftKey: string): boolean {
+  return liveComposerUnsavedAttachments.has(draftKey)
+}
+
+/**
+ * #1677：挂着的输入框把「还在防抖里没存的那次保存」登记在这里，按草稿 key、
+ * 再按输入框分。标签那边要按存下的草稿判断内容时（比如认「只装着原样预填句」
+ * 的草稿），先调 {@link flushPendingDraftSave} 把刚打的字落进缓存，免得读到
+ * 打字之前的旧内容。
+ */
+const pendingDraftSaveFlushers = new Map<string, Map<string, () => void>>()
+
+export function registerPendingDraftSave(
+  draftKey: string,
+  composerId: string,
+  flush: (() => void) | null
+): void {
+  const flushers =
+    pendingDraftSaveFlushers.get(draftKey) ?? new Map<string, () => void>()
+  if (flush) flushers.set(composerId, flush)
+  else flushers.delete(composerId)
+  if (flushers.size > 0) pendingDraftSaveFlushers.set(draftKey, flushers)
+  else pendingDraftSaveFlushers.delete(draftKey)
+}
+
+/** 把 `draftKey` 还在防抖里的保存立刻做掉（没有就什么都不做）。 */
+export function flushPendingDraftSave(draftKey: string): void {
+  const flushers = pendingDraftSaveFlushers.get(draftKey)
+  if (!flushers) return
+  for (const flush of Array.from(flushers.values())) flush()
+}

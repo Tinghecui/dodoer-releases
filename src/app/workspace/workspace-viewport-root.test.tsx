@@ -45,6 +45,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   Object.defineProperty(window, "innerHeight", {
     configurable: true,
@@ -104,5 +105,30 @@ describe("WorkspaceViewportRoot", () => {
     expect(document.documentElement.style.getPropertyValue(VV_HEIGHT_VAR)).toBe(
       ""
     )
+  })
+
+  it("桌面布局 + 粗指针（大屏横着、平板）：跟着键盘走，键盘弹起去掉底部留白", () => {
+    const original = window.matchMedia
+    vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      query === "(pointer: coarse)"
+        ? ({
+            ...original(query),
+            matches: true,
+            media: query,
+          } as MediaQueryList)
+        : original(query)
+    )
+    renderRoot(false)
+    expect(rootOf().className).toContain("pb-[env(safe-area-inset-bottom)]")
+    setViewport(509, 227)
+    expect(document.documentElement.style.getPropertyValue(VV_HEIGHT_VAR)).toBe(
+      "509px"
+    )
+    expect(
+      document.documentElement.style.getPropertyValue(VV_OFFSET_TOP_VAR)
+    ).toBe("227px")
+    expect(rootOf().className).not.toContain("pb-[env(safe-area-inset-bottom)]")
+    // 桌面布局不渲染手机状态栏
+    expect(screen.queryByTestId("status-bar")).toBeNull()
   })
 })

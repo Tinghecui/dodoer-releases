@@ -1536,6 +1536,8 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
  * old full-width bar. The right half sits at the foot of the aux panel, and
  * (jenny fork) beside the window buttons in the top-right corner while that
  * panel is collapsed or a full-page route covers it — see RightEdgeChrome.
+ *
+ * 离底边的距离加上底部安全区（触屏设备的系统横条），电脑上安全区为 0，位置不变。
  */
 function StatusCapsules() {
   const { isOpen: sidebarOpen } = useSidebarContext()
@@ -1543,7 +1545,7 @@ function StatusCapsules() {
   return (
     <Glass
       data-status-capsule="left"
-      className="absolute bottom-[0.875rem] left-3 z-40 flex h-8 items-center rounded-full px-1.5"
+      className="absolute bottom-[calc(0.875rem+env(safe-area-inset-bottom,0px))] left-3 z-40 flex h-8 items-center rounded-full px-1.5"
     >
       <StatusBarLeft />
     </Glass>

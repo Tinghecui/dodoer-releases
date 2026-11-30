@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { kbdLiftPx } from "@/lib/terminal/keybar"
 
 import {
+  useViewportTrackingEnabled,
   useVisualViewport,
   VV_HEIGHT_VAR,
   VV_KEYBOARD_LIFT_VAR,
@@ -153,5 +154,56 @@ describe("useVisualViewport", () => {
     expect(cssVar(VV_HEIGHT_VAR)).toBe("")
     expect(result.current.keyboardOpen).toBe(false)
     expect(result.current.height).toBeNull()
+  })
+
+  describe("useViewportTrackingEnabled：手机布局或粗指针才跟踪", () => {
+    function stubPointer(coarse: boolean) {
+      const original = window.matchMedia
+      vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        query === "(pointer: coarse)"
+          ? ({
+              ...original(query),
+              matches: coarse,
+              media: query,
+            } as MediaQueryList)
+          : original(query)
+      )
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it("桌面布局 + 粗指针 → 启用，写可见区域变量", () => {
+      stubPointer(true)
+      const { result } = renderHook(() =>
+        useVisualViewport(useViewportTrackingEnabled(false))
+      )
+      expect(cssVar(VV_HEIGHT_VAR)).toBe("844px")
+      vv.set(544, 100)
+      flushFrames()
+      expect(cssVar(VV_HEIGHT_VAR)).toBe("544px")
+      expect(cssVar(VV_OFFSET_TOP_VAR)).toBe("100px")
+      expect(cssVar(VV_KEYBOARD_LIFT_VAR)).toBe(`${kbdLiftPx(844, 544, 100)}px`)
+      expect(result.current.keyboardOpen).toBe(true)
+    })
+
+    it("桌面布局 + 细指针 → 不启用、不写变量", () => {
+      stubPointer(false)
+      const { result } = renderHook(() =>
+        useVisualViewport(useViewportTrackingEnabled(false))
+      )
+      vv.set(544, 100)
+      flushFrames()
+      expect(cssVar(VV_HEIGHT_VAR)).toBe("")
+      expect(cssVar(VV_KEYBOARD_LIFT_VAR)).toBe("")
+      expect(result.current.keyboardOpen).toBe(false)
+    })
+
+    it("手机布局 + 细指针 → 照旧启用", () => {
+      stubPointer(false)
+      const { result } = renderHook(() => useViewportTrackingEnabled(true))
+      expect(result.current).toBe(true)
+    })
   })
 })

@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from "react"
 
+import { useIsCoarsePointer } from "@/hooks/use-is-coarse-pointer"
 import { kbdLiftPx } from "@/lib/terminal/keybar"
 
 /**
@@ -17,6 +18,8 @@ import { kbdLiftPx } from "@/lib/terminal/keybar"
  *   工作区根容器用 `var(--app-vvh, 100dvh)` 排版；键盘遮住的像素数写进
  *   `--app-kbd-lift`，给 portal 到 body 的侧边抽屉用；
  * - 最后一个订阅方退订时停止监听并删掉变量，桌面布局完全不受影响。
+ *
+ * 工作区根容器在手机布局或粗指针（触屏）时跟踪，见 useViewportTrackingEnabled。
  */
 
 /** 可见高度，比如 `544px`。没有变量时消费方退回 `100dvh`。 */
@@ -140,7 +143,7 @@ const getIdle = () => IDLE
 
 /**
  * 订阅全局可见区域。`enabled` 为 false 时不监听、不写变量，返回空闲状态；
- * 只在手机布局下传 true。
+ * 只在手机布局或触屏下传 true（工作区根容器用 useViewportTrackingEnabled 算）。
  */
 export function useVisualViewport(enabled: boolean): VisualViewportState {
   return useSyncExternalStore(
@@ -148,4 +151,15 @@ export function useVisualViewport(enabled: boolean): VisualViewportState {
     enabled ? getSnapshot : getIdle,
     getIdle
   )
+}
+
+/**
+ * 工作区根容器要不要跟着键盘走：手机布局，或者主指针是手指（粗指针）。
+ *
+ * 大屏折叠屏横着、iPad 这类走桌面布局的触屏设备也会弹软键盘，只看手机布局
+ * 时根容器不缩，键盘会盖住输入框、页面被推歪。电脑上（细指针）照旧不跟踪。
+ */
+export function useViewportTrackingEnabled(isMobile: boolean): boolean {
+  const coarsePointer = useIsCoarsePointer()
+  return isMobile || coarsePointer
 }

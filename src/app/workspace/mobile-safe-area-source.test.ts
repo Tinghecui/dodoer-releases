@@ -51,3 +51,17 @@ describe("手机上整屏页面不超出屏幕", () => {
     )
   })
 })
+
+describe("桌面布局左下角的状态小条", () => {
+  it("离底边的距离加上底部安全区，没有安全区时仍是 0.875rem", () => {
+    const capsule = layout.match(
+      /data-status-capsule="left"\s+className="([^"]+)"/
+    )
+    expect(capsule).not.toBeNull()
+    const cls = capsule![1]
+    expect(cls).toContain(
+      "bottom-[calc(0.875rem+env(safe-area-inset-bottom,0px))]"
+    )
+    expect(cls).not.toContain("bottom-[0.875rem]")
+  })
+})

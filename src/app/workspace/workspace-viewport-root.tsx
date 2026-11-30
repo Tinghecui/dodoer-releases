@@ -2,7 +2,10 @@
 
 import type { ReactNode } from "react"
 
-import { useVisualViewport } from "@/hooks/use-visual-viewport"
+import {
+  useViewportTrackingEnabled,
+  useVisualViewport,
+} from "@/hooks/use-visual-viewport"
 import { cn } from "@/lib/utils"
 
 /**
@@ -17,6 +20,9 @@ import { cn } from "@/lib/utils"
  *
  * 键盘弹起时底部安全区（home indicator）本来就被键盘盖住，去掉那块留白；
  * 手机布局的底部状态栏（`mobileFooter`）也收起来，把高度留给消息列表。
+ *
+ * 手机布局或触屏（粗指针）时都跟着键盘走：大屏折叠屏横着、平板走桌面布局，
+ * 也会弹软键盘。电脑上（细指针、桌面布局）不跟踪，和原来一样。
  */
 export function WorkspaceViewportRoot({
   isMobile,
@@ -28,7 +34,9 @@ export function WorkspaceViewportRoot({
   mobileFooter?: ReactNode
   children: ReactNode
 }) {
-  const { keyboardOpen } = useVisualViewport(isMobile)
+  const { keyboardOpen } = useVisualViewport(
+    useViewportTrackingEnabled(isMobile)
+  )
   return (
     <div
       data-keyboard-open={keyboardOpen || undefined}

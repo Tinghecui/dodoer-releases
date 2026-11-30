@@ -159,6 +159,44 @@ pub fn parse_token_response(body: &[u8]) -> Result<Exchanged, String> {
     Ok(Exchanged { token, name })
 }
 
+/// 一次性码不对、过期、用过了，或者是不认这个接口的老 cowork（404）时给的话
+pub const EXPIRED: &str =
+    "这个链接已经失效（几分钟内有效，只能用一次）。回到 Cowork 门户「我的账户」再点一次「在桌面 app 里打开」。";
+
+#[derive(Deserialize)]
+struct ErrorResponse {
+    error: ErrorDetail,
+}
+
+#[derive(Deserialize)]
+struct ErrorDetail {
+    #[serde(default)]
+    message: String,
+}
+
+/// 换令牌被拒（非 2xx）时给用户看的话。
+/// 400、403 是服务器认了码、但不肯给（比如设备已满 20 台）：照实显示它给的原因，
+/// 码已经被用掉了，所以要用户处理完再点一次。401、404、410 和看不懂的回答仍按链接失效说。
+/// 返回 None 表示不是「被拒」这一类，调用方自己报 HTTP 状态。
+pub fn rejection_message(status: u16, body: &[u8], host: &str) -> Option<String> {
+    match status {
+        400 | 403 => {
+            let message = serde_json::from_slice::<ErrorResponse>(body)
+                .ok()
+                .map(|r| r.error.message.trim().to_string())
+                .filter(|m| !m.is_empty());
+            Some(match message {
+                Some(m) => format!(
+                    "{host} 拒绝了：{m}\n\n去 Cowork 门户「我的账户 → 我的设备」吊销不用的设备后，再点一次「在桌面 app 里打开」。"
+                ),
+                None => EXPIRED.into(),
+            })
+        }
+        401 | 404 | 410 => Some(EXPIRED.into()),
+        _ => None,
+    }
+}
+
 /// Two saved base URLs name the same workspace (scheme and host are
 /// case-insensitive; a trailing slash is not part of the address).
 pub fn same_workspace(a: &str, b: &str) -> bool {
@@ -190,8 +228,9 @@ mod desktop {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
     use super::{
-        display_host, exchange_body, parse_token_response, previous_device_token, same_workspace,
-        this_device_name, Exchanged, TOKEN_PATH, TOKEN_UPDATED_EVENT,
+        display_host, exchange_body, parse_token_response, previous_device_token,
+        rejection_message, same_workspace, this_device_name, Exchanged, TOKEN_PATH,
+        TOKEN_UPDATED_EVENT,
     };
     use crate::commands::remote_workspace::{
         build_remote_workspace_window, validate_remote_health,
@@ -201,8 +240,6 @@ mod desktop {
     use crate::db::AppDatabase;
 
     const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
-    const EXPIRED: &str =
-        "这个链接已经失效（几分钟内有效，只能用一次）。回到 Cowork 门户「我的账户」再点一次「在桌面 app 里打开」。";
 
     /// Run the whole flow in the background; failures end in an error dialog.
     pub fn start(app: &AppHandle, url: String, code: String) {
@@ -328,8 +365,10 @@ mod desktop {
         }
         // 404 from an older cowork (no such location) reads the same as an
         // unknown code: the user's next step is the portal either way.
-        if matches!(status.as_u16(), 400 | 401 | 403 | 404 | 410) {
-            return Err(EXPIRED.into());
+        // 400、403 带着服务器给的原因（比如设备满了），照实显示
+        let body = response.bytes().await.unwrap_or_default();
+        if let Some(message) = rejection_message(status.as_u16(), &body, &display_host(url)) {
+            return Err(message);
         }
         Err(format!("{} 回答 HTTP {status}", display_host(url)))
     }
@@ -373,6 +412,48 @@ mod tests {
         assert!(parse_token_response(br#"{"token":"  "}"#).is_err());
         assert!(parse_token_response(br#"{"name":"x"}"#).is_err());
         assert!(parse_token_response(b"<html>").is_err());
+    }
+
+    #[test]
+    fn rejection_shows_the_servers_reason_for_full_devices() {
+        let body = r#"{"error":{"code":"invalid","message":"最多 20 台设备，先吊销不用的"}}"#;
+        let msg = rejection_message(400, body.as_bytes(), "qa.example.com").unwrap();
+        assert!(msg.contains("最多 20 台设备，先吊销不用的"), "{msg}");
+        assert!(msg.contains("qa.example.com"), "{msg}");
+        assert!(msg.contains("我的设备"), "{msg}");
+        assert!(msg.contains("再点一次"), "{msg}");
+        assert_ne!(msg, EXPIRED);
+        let forbidden = rejection_message(
+            403,
+            r#"{"error":{"code":"forbidden","message":"账号已停用"}}"#.as_bytes(),
+            "qa.example.com",
+        )
+        .unwrap();
+        assert!(forbidden.contains("账号已停用"), "{forbidden}");
+    }
+
+    #[test]
+    fn rejection_falls_back_to_expired() {
+        // 看不懂的 400、没有 message 的 400：还是按链接失效说
+        assert_eq!(
+            rejection_message(400, b"<html>", "h").as_deref(),
+            Some(EXPIRED)
+        );
+        assert_eq!(
+            rejection_message(400, br#"{"error":{"code":"x","message":" "}}"#, "h").as_deref(),
+            Some(EXPIRED)
+        );
+        // 码不对、老 cowork 没这个接口、过期：链接失效
+        for status in [401, 404, 410] {
+            let body = r#"{"error":{"code":"unauthorized","message":"链接无效或已过期"}}"#;
+            assert_eq!(
+                rejection_message(status, body.as_bytes(), "h").as_deref(),
+                Some(EXPIRED)
+            );
+        }
+        // 其他状态交给调用方报 HTTP 状态
+        assert_eq!(rejection_message(500, b"", "h"), None);
+        assert_eq!(rejection_message(429, b"", "h"), None);
     }
 
     #[test]

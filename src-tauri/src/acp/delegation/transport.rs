@@ -507,6 +507,10 @@ pub enum BrokerMessage {
     /// caller's own conversation (`commands::relocate`). Answered with a
     /// serialized `commands::relocate::RelocateAnswer`.
     Relocate(BrokerRelocateRequest),
+    /// 调度员（#1730）：`dispatch` 组的工具（`start_session`、`get_project_memory`
+    /// ……）。调用者必须是调度员的对话（`DelegationListener::require_dispatcher`），
+    /// 回一个序列化的 `commands::dispatch_tools::DispatchAnswer`。
+    Dispatch(BrokerDispatchRequest),
     /// Who may be delegated to as an assistant right now, for the
     /// companion's `tools/list` schema roster. Answered
     /// `{"assistants": [AssistantRosterEntry, ...]}` — always answered, an
@@ -577,6 +581,33 @@ pub enum RelocateOp {
     },
     /// `adopt_project`: the directory at `path`.
     Project { path: String },
+}
+
+/// See [`BrokerMessage::Dispatch`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerDispatchRequest {
+    pub token: String,
+    pub op: DispatchOp,
+}
+
+/// `dispatch` 组里的哪一个工具，带着它的参数（companion 只做了类型上的整理，
+/// 必填、匹配这些由父进程查）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum DispatchOp {
+    /// `start_session`：在 `project` 开一个普通会话，发出 `prompt`。
+    StartSession {
+        project: String,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// `get_project_memory`：只读，`project` 的说明和记忆文件。
+    GetProjectMemory { project: String },
 }
 
 /// The wrapped outcome the main process returns over the same socket.
@@ -967,6 +998,15 @@ pub async fn client_relocate_round_trip(
     req: &BrokerRelocateRequest,
 ) -> io::Result<BrokerResponse> {
     message_round_trip(socket_path, &BrokerMessage::Relocate(req.clone())).await
+}
+
+/// 发一个 `dispatch` 组的请求，读回序列化的
+/// `commands::dispatch_tools::DispatchAnswer`。
+pub async fn client_dispatch_round_trip(
+    socket_path: &str,
+    req: &BrokerDispatchRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::Dispatch(req.clone())).await
 }
 
 /// Dispatch a `computer_list_apps` request and read back the serialized

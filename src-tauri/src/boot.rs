@@ -324,6 +324,19 @@ pub fn start_delegation_service(
         Arc::new(ConnectionManagerQuestionLookup { manager: manager() }),
     );
     crate::commands::relocate::install(Arc::new(relocate));
+    // 调度员（#1730）：`start_session`、`get_project_memory` 这些。调用者身份由
+    // listener 在调用时查，这里只接上实现。
+    let dispatch = crate::commands::dispatch_tools::DispatchTools::new(
+        daemon.db(),
+        daemon.emitter.clone(),
+        Arc::new(crate::commands::dispatch_tools::ManagerLauncher {
+            db: daemon.db(),
+            emitter: daemon.emitter.clone(),
+            manager: daemon.connection_manager.clone_ref(),
+            data_dir: daemon.data_dir.to_path_buf(),
+        }),
+    );
+    crate::commands::dispatch_tools::install(Arc::new(dispatch));
     let service = crate::acp::delegation::service::DelegationService::new(
         listener,
         daemon.delegation.socket_path.clone(),

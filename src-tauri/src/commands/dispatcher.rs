@@ -377,7 +377,7 @@ pub async fn create_dispatcher_conversation_core(
 
 /// 全局默认 agent：读 agent 列表，按 [`pick_default_agent`] 挑。读不出来时用
 /// Claude Code（和界面冷启动时猜的一样）。
-async fn global_default_agent(db: &AppDatabase) -> AgentType {
+pub(crate) async fn global_default_agent(db: &AppDatabase) -> AgentType {
     match crate::commands::acp::acp_list_agents_core(db).await {
         Ok(agents) => pick_default_agent(agents.iter().map(|a| {
             (

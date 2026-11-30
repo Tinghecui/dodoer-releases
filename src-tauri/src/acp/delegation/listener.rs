@@ -741,6 +741,20 @@ impl DelegationListener {
                 };
                 relocate_response(&answer)?
             }
+            BrokerMessage::Dispatch(req) => {
+                // 调度员（#1730）：每个 `dispatch` 组的工具都先过调用时的身份检查，
+                // 不是调度员的对话一律拒绝，碰都不碰下面的实现。
+                let answer = match self.require_dispatcher(&req.token).await {
+                    Err(message) => {
+                        crate::commands::dispatch_tools::DispatchAnswer::refused(message)
+                    }
+                    Ok(caller) => match crate::commands::dispatch_tools::installed() {
+                        Some(tools) => tools.answer(caller, req.op).await,
+                        None => crate::commands::dispatch_tools::DispatchAnswer::unavailable(),
+                    },
+                };
+                dispatch_response(&answer)?
+            }
             BrokerMessage::Cancel(cancel) => {
                 self.process_cancel(cancel).await;
                 // Empty ack — the companion only uses this to detect the
@@ -1571,6 +1585,17 @@ fn devices_response(
 /// Serialize a `commands::relocate::RelocateAnswer` into a [`BrokerResponse`].
 fn relocate_response(
     answer: &crate::commands::relocate::RelocateAnswer,
+) -> std::io::Result<BrokerResponse> {
+    Ok(BrokerResponse {
+        outcome: serde_json::to_value(answer).map_err(|e| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+        })?,
+    })
+}
+
+/// 把调度员工具的 `commands::dispatch_tools::DispatchAnswer` 装进 [`BrokerResponse`]。
+fn dispatch_response(
+    answer: &crate::commands::dispatch_tools::DispatchAnswer,
 ) -> std::io::Result<BrokerResponse> {
     Ok(BrokerResponse {
         outcome: serde_json::to_value(answer).map_err(|e| {
@@ -3500,6 +3525,97 @@ mod tests {
             Arc::new(crate::acp::result_tool::NoResultTool),
         );
         assert!(listener.require_dispatcher("tok").await.is_err());
+    }
+
+    /// 调度员（#1730）完成标准 4：`start_session` / `get_project_memory` 走
+    /// `Dispatch` 分支，普通会话调用一律被拒，回的是「只有调度员能用这个工具」。
+    async fn dispatch_outcome(
+        dispatchers: &[i32],
+        token: &str,
+        op: crate::acp::delegation::transport::DispatchOp,
+    ) -> serde_json::Value {
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        // StaticParentLookup(Some(1))：调用者在会话 1 里。
+        let listener = make_session_listener(
+            tokens,
+            Arc::new(StubSessionInfo {
+                dispatchers: dispatchers.iter().copied().collect(),
+                ..Default::default()
+            }),
+        );
+        let (mut client, mut server) = duplex(8 * 1024);
+        let server_task = tokio::spawn(async move {
+            listener.serve_one(&mut server).await.unwrap();
+        });
+        let msg =
+            BrokerMessage::Dispatch(crate::acp::delegation::transport::BrokerDispatchRequest {
+                token: token.into(),
+                op,
+            });
+        write_frame(&mut client, &msg).await.unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+        resp.outcome
+    }
+
+    fn start_session_op() -> crate::acp::delegation::transport::DispatchOp {
+        crate::acp::delegation::transport::DispatchOp::StartSession {
+            project: "shop".into(),
+            prompt: "hi".into(),
+            agent_type: None,
+            model: None,
+            title: None,
+        }
+    }
+
+    fn project_memory_op() -> crate::acp::delegation::transport::DispatchOp {
+        crate::acp::delegation::transport::DispatchOp::GetProjectMemory {
+            project: "shop".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn start_session_from_a_regular_session_is_refused() {
+        let denied = crate::commands::dispatcher::DISPATCH_ONLY_ERROR;
+        // 调用者（会话 1）不在调度员文件夹里。
+        let outcome = dispatch_outcome(&[2], "tok", start_session_op()).await;
+        assert_eq!(outcome["ok"], false);
+        assert_eq!(outcome["text"], denied);
+        // 令牌不对也一样。
+        let outcome = dispatch_outcome(&[1], "bogus", start_session_op()).await;
+        assert_eq!(outcome["text"], denied);
+    }
+
+    #[tokio::test]
+    async fn get_project_memory_from_a_regular_session_is_refused() {
+        let denied = crate::commands::dispatcher::DISPATCH_ONLY_ERROR;
+        let outcome = dispatch_outcome(&[], "tok", project_memory_op()).await;
+        assert_eq!(outcome["ok"], false);
+        assert_eq!(outcome["text"], denied);
+    }
+
+    /// 调度员自己调：过了身份检查（这个测试进程没接上工具，所以是 unavailable，
+    /// 不是身份错误）。
+    #[tokio::test]
+    async fn dispatch_tools_from_the_dispatcher_pass_the_check() {
+        for op in [start_session_op(), project_memory_op()] {
+            let outcome = dispatch_outcome(&[1], "tok", op).await;
+            assert_ne!(
+                outcome["text"],
+                crate::commands::dispatcher::DISPATCH_ONLY_ERROR,
+                "{outcome}"
+            );
+        }
     }
 
     /// `list_projects`：令牌有效时交给 lookup。

@@ -1,0 +1,1380 @@
+//! 调度员（#1730）的 codeg-mcp 工具：`dispatch` 组里会动手的那几个。
+//!
+//! 这一步有两个：
+//!
+//!   * `start_session`（[`start_session_core`]）：在某个项目开一个普通会话
+//!     （`kind = regular`、不是子会话），打上全局标签「调度」，标题给了就锁住，
+//!     发出第一条消息（开头一行 [`FROM_DISPATCHER`]）；
+//!   * `get_project_memory`（[`project_memory_core`]）：只读，项目根目录的说明文件、
+//!     `.cowork/` 的交接和日志、Claude Code 给这个项目路径记的自动记忆。
+//!
+//! 调用者是不是调度员，由 `DelegationListener::require_dispatcher` 在调用时查过了
+//! 才会到这里（[`DispatchTools::answer`] 拿到的 `caller` 就是查出来的调度员对话）。
+//! 不限制同时在跑的会话数（已定的决定 4）。
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use async_trait::async_trait;
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::acp::delegation::transport::DispatchOp;
+use crate::acp::manager::ConnectionManager;
+use crate::acp::types::PromptInputBlock;
+use crate::db::entities::folder::{self, FolderKind};
+use crate::db::service::{
+    agent_setting_service, app_metadata_service, conversation_service, conversation_tag_service,
+};
+use crate::db::AppDatabase;
+use crate::models::agent::AgentType;
+use crate::web::event_bridge::{emit_event, ConversationTagChange, EventEmitter};
+
+/// 调度员发出去的每条消息开头的那一行：让目标会话（和它的 agent）知道这条不是
+/// 用户亲手发的（风险和注意 6）。
+pub const FROM_DISPATCHER: &str = "〔来自调度员〕";
+/// 调度员开的会话带的全局标签。
+pub const DISPATCH_TAG_NAME: &str = "调度";
+/// 「调度」标签第一次建时的颜色。用户改了颜色不覆盖。
+const DISPATCH_TAG_COLOR: &str = "#6366f1";
+/// `app_metadata` 里记「调度」标签编号的键。
+pub const DISPATCH_TAG_KEY: &str = "dispatch.tag_id";
+/// 调度员开的会话的连接属主。
+const OWNER_LABEL: &str = "dispatcher";
+/// 会话链接的前缀，和 `list_sessions` 的 `link` 一样。
+const SESSION_LINK_PREFIX: &str = "codeg://session/";
+/// 没给标题时，界面上的标题由自动标题来补，这里不编。
+/// 给了的标题最多这么多个字符，多的截掉。
+const MAX_TITLE_CHARS: usize = 120;
+
+/// `get_project_memory` 每个文件最多返回这么多个字符，超了截断并标明。
+pub const MEMORY_MAX_CHARS: usize = 20_000;
+/// `.cowork/journal/` 最多列这么多个文件名（最新的在前）。
+pub const JOURNAL_MAX_FILES: usize = 30;
+/// Claude 自动记忆的文件名最多列这么多个。
+const CLAUDE_MEMORY_MAX_FILES: usize = 200;
+/// 项目根目录下读的说明文件。
+pub const PROJECT_RULE_FILES: [&str; 3] = ["CLAUDE.md", "AGENTS.md", "COWORK.md"];
+/// `get_project_memory` 返回里写给调度员的话。
+pub const MEMORY_READ_HINT: &str =
+    "要看全文用你自己的读文件工具读这些路径（use your own file-reading tool on these paths for the full text）";
+
+/// 调度员工具的回答：给智能体读的 `text`，成功时 `result` 是结构化的结果。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct DispatchAnswer {
+    pub ok: bool,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+}
+
+impl DispatchAnswer {
+    /// 被拒或失败。
+    pub fn refused(text: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            text: text.into(),
+            result: None,
+        }
+    }
+
+    /// 这个进程没有接上调度员工具。
+    pub fn unavailable() -> Self {
+        Self::refused("The dispatcher tools are not available here.")
+    }
+
+    fn done(text: impl Into<String>, result: Value) -> Self {
+        Self {
+            ok: true,
+            text: text.into(),
+            result: Some(result),
+        }
+    }
+}
+
+// -------- 开会话需要的动作 ---------------------------------------------------
+
+/// `start_session` 碰连接和广播的那几步。生产上是 [`ManagerLauncher`]，测试里换成
+/// 桩，库里的事（建会话行、标签、锁标题）在 [`start_session_core`] 里照常做。
+#[async_trait]
+pub trait SessionLauncher: Send + Sync {
+    /// 在 `working_dir` 起一条新连接（不接旧的 agent 会话），返回连接编号。
+    async fn spawn(
+        &self,
+        agent: AgentType,
+        working_dir: &str,
+        model: Option<&str>,
+    ) -> Result<String, String>;
+    /// 让侧栏认得这个文件夹和这个会话（会话行已经建好、标签已经打上）。
+    async fn announce(&self, folder_id: i32, conversation_id: i32);
+    /// 把第一条消息发给 `conn_id`，并把连接认到 `conversation_id` 上。
+    async fn send(
+        &self,
+        conn_id: &str,
+        folder_id: i32,
+        conversation_id: i32,
+        text: String,
+    ) -> Result<(), String>;
+    /// 没开成时收尾：断开连接；会话行已经建了的，标成已取消，别一直显示「进行中」。
+    async fn abandon(&self, conn_id: &str, conversation_id: Option<i32>);
+}
+
+/// 生产上的 [`SessionLauncher`]：和自动化开会话（`automation::engine` 的 `launch`）
+/// 同一套做法。
+pub struct ManagerLauncher {
+    pub db: AppDatabase,
+    pub emitter: EventEmitter,
+    pub manager: ConnectionManager,
+    pub data_dir: PathBuf,
+}
+
+#[async_trait]
+impl SessionLauncher for ManagerLauncher {
+    async fn spawn(
+        &self,
+        agent: AgentType,
+        working_dir: &str,
+        model: Option<&str>,
+    ) -> Result<String, String> {
+        let runtime_env =
+            crate::commands::acp::build_session_runtime_env(&self.db, agent, None, &self.data_dir)
+                .await
+                .map_err(|e| e.to_string())?;
+        crate::commands::acp::verify_agent_installed(agent)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut config = std::collections::BTreeMap::new();
+        if let Some(model) = model {
+            config.insert("model".to_string(), model.to_string());
+        }
+        self.manager
+            .spawn_agent(
+                agent,
+                Some(working_dir.to_string()),
+                None,
+                runtime_env,
+                OWNER_LABEL.to_string(),
+                self.emitter.clone(),
+                None,
+                config,
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn announce(&self, folder_id: i32, conversation_id: i32) {
+        if let Ok(detail) = crate::commands::folders::get_folder_core(&self.db, folder_id).await {
+            crate::commands::folders::emit_folder_upsert(&self.emitter, detail);
+        }
+        crate::commands::conversations::emit_conversation_upsert(
+            &self.emitter,
+            &self.db.conn,
+            conversation_id,
+        )
+        .await;
+    }
+
+    async fn send(
+        &self,
+        conn_id: &str,
+        folder_id: i32,
+        conversation_id: i32,
+        text: String,
+    ) -> Result<(), String> {
+        self.manager
+            .send_prompt_linked(
+                &self.db,
+                conn_id,
+                vec![PromptInputBlock::Text { text }],
+                Some(folder_id),
+                Some(conversation_id),
+                None,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn abandon(&self, conn_id: &str, conversation_id: Option<i32>) {
+        let _ = self.manager.disconnect(conn_id).await;
+        let Some(conversation_id) = conversation_id else {
+            return;
+        };
+        let _ = crate::commands::conversations::update_conversation_status_core(
+            &self.db.conn,
+            conversation_id,
+            "cancelled".to_string(),
+        )
+        .await;
+        crate::commands::conversations::emit_conversation_upsert(
+            &self.emitter,
+            &self.db.conn,
+            conversation_id,
+        )
+        .await;
+    }
+}
+
+// -------- 装在进程里的工具 ---------------------------------------------------
+
+/// 这个进程的调度员工具。
+pub struct DispatchTools {
+    db: AppDatabase,
+    emitter: EventEmitter,
+    launcher: Arc<dyn SessionLauncher>,
+}
+
+static TOOLS: OnceLock<Arc<DispatchTools>> = OnceLock::new();
+
+/// 在这个进程里接上调度员工具，只接一次。
+pub fn install(tools: Arc<DispatchTools>) {
+    if TOOLS.set(tools).is_err() {
+        tracing::warn!("[dispatcher] the dispatch tools were installed twice");
+    }
+}
+
+pub fn installed() -> Option<&'static Arc<DispatchTools>> {
+    TOOLS.get()
+}
+
+impl DispatchTools {
+    pub fn new(db: AppDatabase, emitter: EventEmitter, launcher: Arc<dyn SessionLauncher>) -> Self {
+        Self {
+            db,
+            emitter,
+            launcher,
+        }
+    }
+
+    /// 回答一次工具调用。`caller` 是查过身份的调度员对话。
+    pub async fn answer(&self, caller: i32, op: DispatchOp) -> DispatchAnswer {
+        // 这一步的两个工具用不到调用者是谁；`send_to_session`（第 3 行）拿它拒绝发给自己。
+        let _ = caller;
+        match op {
+            DispatchOp::StartSession {
+                project,
+                prompt,
+                agent_type,
+                model,
+                title,
+            } => {
+                let params = StartSessionParams {
+                    project,
+                    prompt,
+                    agent_type,
+                    model,
+                    title,
+                };
+                match start_session_core(&self.db, &self.emitter, self.launcher.as_ref(), params)
+                    .await
+                {
+                    Ok(started) => {
+                        let text = format!(
+                            "Started session {} in project \"{}\": {}. Tell the user which session \
+                             you started, with this link.",
+                            started.session_id, started.project.name, started.link
+                        );
+                        DispatchAnswer::done(
+                            text,
+                            serde_json::to_value(&started).unwrap_or_default(),
+                        )
+                    }
+                    Err(message) => DispatchAnswer::refused(message),
+                }
+            }
+            DispatchOp::GetProjectMemory { project } => {
+                let conn = self.db.conn.clone();
+                let claude_config_dir = claude_config_dir(&conn).await;
+                match project_memory_core(&conn, &project, claude_config_dir.as_deref()).await {
+                    Ok(memory) => DispatchAnswer::done(
+                        format!(
+                            "Instructions and memory of project \"{}\".",
+                            memory.project.name
+                        ),
+                        serde_json::to_value(&memory).unwrap_or_default(),
+                    ),
+                    Err(message) => DispatchAnswer::refused(message),
+                }
+            }
+        }
+    }
+}
+
+/// Claude Code 按全局默认环境用的配置目录（和解析 Claude 会话记录时同一个函数）。
+async fn claude_config_dir(conn: &DatabaseConnection) -> Option<PathBuf> {
+    let env = agent_setting_service::load_agent_env(conn, AgentType::ClaudeCode).await;
+    Some(crate::parsers::claude::resolve_claude_config_dir_for_env(
+        &env,
+    ))
+}
+
+// -------- 项目匹配 -----------------------------------------------------------
+
+/// 工具结果里的项目。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct DispatchProject {
+    pub folder_id: i32,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    pub path: String,
+    /// 是工作树时，它所在的根项目的名字。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+}
+
+/// `project` 必须正好命中一个没删除的普通文件夹（根项目或工作树），规则和
+/// `list_sessions` 的 `project` 一样（`session_info::folder_matches_project`）。没命中
+/// 或命中多个时报错并列出候选。调度员文件夹、聊天文件夹都不算项目。
+pub async fn resolve_project(
+    conn: &DatabaseConnection,
+    wanted: &str,
+) -> Result<(folder::Model, DispatchProject), String> {
+    let wanted = wanted.trim();
+    let folders = folder::Entity::find()
+        .filter(folder::Column::DeletedAt.is_null())
+        .all(conn)
+        .await
+        .map_err(|e| format!("Could not read the project list: {e}"))?;
+    let mut projects: Vec<&folder::Model> = folders
+        .iter()
+        .filter(|f| f.kind == FolderKind::Regular)
+        .collect();
+    projects.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.id.cmp(&b.id))
+    });
+    let hits: Vec<&folder::Model> = projects
+        .iter()
+        .copied()
+        .filter(|f| crate::commands::session_info::folder_matches_project(f, wanted))
+        .collect();
+    let describe = |f: &folder::Model| to_project(f, &folders);
+    match hits.as_slice() {
+        [one] => Ok(((*one).clone(), describe(one))),
+        [] => Err(format!(
+            "No project matches \"{wanted}\". `project` must equal exactly one project's or \
+             worktree folder's name, alias (case-insensitive) or full path. Candidates:\n{}",
+            candidate_lines(&projects, &folders)
+        )),
+        many => Err(format!(
+            "{} projects match \"{wanted}\"; pass the full path of the one you mean:\n{}",
+            many.len(),
+            candidate_lines(many, &folders)
+        )),
+    }
+}
+
+/// 候选最多列这么多行。
+const MAX_CANDIDATES: usize = 50;
+
+fn to_project(f: &folder::Model, folders: &[folder::Model]) -> DispatchProject {
+    DispatchProject {
+        folder_id: f.id,
+        name: f.name.clone(),
+        alias: f
+            .alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(String::from),
+        path: f.path.clone(),
+        root: f
+            .parent_id
+            .and_then(|pid| folders.iter().find(|r| r.id == pid))
+            .map(|r| r.name.clone()),
+    }
+}
+
+/// 一行一个候选：名字、别名、路径，工作树写明它属于哪个项目。
+fn candidate_lines(candidates: &[&folder::Model], folders: &[folder::Model]) -> String {
+    if candidates.is_empty() {
+        return "(no projects are open in codeg)".to_string();
+    }
+    let mut out: Vec<String> = candidates
+        .iter()
+        .take(MAX_CANDIDATES)
+        .map(|f| {
+            let p = to_project(f, folders);
+            let alias = p.alias.map(|a| format!(" (alias {a})")).unwrap_or_default();
+            let root = p
+                .root
+                .map(|r| format!(" [worktree of {r}]"))
+                .unwrap_or_default();
+            format!("- {}{alias}{root}: {}", p.name, p.path)
+        })
+        .collect();
+    if candidates.len() > MAX_CANDIDATES {
+        out.push(format!(
+            "- … and {} more",
+            candidates.len() - MAX_CANDIDATES
+        ));
+    }
+    out.join("\n")
+}
+
+// -------- start_session ------------------------------------------------------
+
+/// `start_session` 的参数。
+#[derive(Debug, Clone, Default)]
+pub struct StartSessionParams {
+    pub project: String,
+    pub prompt: String,
+    pub agent_type: Option<String>,
+    pub model: Option<String>,
+    pub title: Option<String>,
+}
+
+/// `start_session` 的结果。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct StartedSession {
+    pub session_id: i32,
+    pub link: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub project: DispatchProject,
+    pub agent_type: String,
+}
+
+/// 开一个普通会话并发出第一条消息。见模块说明。
+pub async fn start_session_core(
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+    launcher: &dyn SessionLauncher,
+    params: StartSessionParams,
+) -> Result<StartedSession, String> {
+    let prompt = params.prompt.trim();
+    if prompt.is_empty() {
+        return Err("`prompt` is required and must not be empty".to_string());
+    }
+    let (folder, project) = resolve_project(&db.conn, &params.project).await?;
+    let agent = match non_blank(params.agent_type.as_deref()) {
+        Some(raw) => parse_agent(raw).ok_or_else(|| {
+            format!("Unknown agent_type \"{raw}\". Use an agent id such as `claude_code` or `codex`, or omit it.")
+        })?,
+        None => match folder.default_agent_type.as_deref().and_then(parse_agent) {
+            Some(agent) => agent,
+            None => crate::commands::dispatcher::global_default_agent(db).await,
+        },
+    };
+    let model = non_blank(params.model.as_deref()).map(String::from);
+    let title = non_blank(params.title.as_deref())
+        .map(|t| t.chars().take(MAX_TITLE_CHARS).collect::<String>());
+
+    // 先起连接再建会话行（和自动化一样）：起不来就什么都不留。
+    let conn_id = launcher
+        .spawn(agent, &folder.path, model.as_deref())
+        .await?;
+    let conversation_id = match crate::commands::conversations::create_conversation_core(
+        &db.conn,
+        folder.id,
+        agent,
+        title.clone(),
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(e) => {
+            launcher.abandon(&conn_id, None).await;
+            return Err(format!("Could not create the session: {e}"));
+        }
+    };
+    // 给了标题就当成用户起的名字：在任何广播之前锁住，自动标题不会再改它。
+    if title.is_some() {
+        if let Err(e) = conversation_service::lock_title(&db.conn, conversation_id).await {
+            tracing::warn!(conversation_id, "[dispatcher] lock title: {e}");
+        }
+    }
+    if let Some(model) = model.as_deref() {
+        if let Err(e) =
+            conversation_service::seed_model_if_empty(&db.conn, conversation_id, model).await
+        {
+            tracing::warn!(conversation_id, "[dispatcher] seed model: {e}");
+        }
+    }
+    // 「调度」标签打不上只记警告，不耽误会话本身。
+    match ensure_dispatch_tag(db, emitter).await {
+        Ok(tag_id) => {
+            if let Err(e) = conversation_tag_service::update_conversation_tags(
+                &db.conn,
+                conversation_id,
+                &[tag_id],
+                &[],
+            )
+            .await
+            {
+                tracing::warn!(conversation_id, "[dispatcher] tag the session: {e}");
+            }
+        }
+        Err(e) => tracing::warn!(conversation_id, "[dispatcher] dispatch tag: {e}"),
+    }
+    // 标签打好以后再广播，侧栏第一次看到它时就带着「调度」。
+    launcher.announce(folder.id, conversation_id).await;
+
+    let text = format!("{FROM_DISPATCHER}\n{prompt}");
+    if let Err(e) = launcher
+        .send(&conn_id, folder.id, conversation_id, text)
+        .await
+    {
+        launcher.abandon(&conn_id, Some(conversation_id)).await;
+        return Err(format!(
+            "Session {conversation_id} was created but its first message could not be sent: {e}"
+        ));
+    }
+    let agent_type = serde_json::to_value(agent)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default();
+    Ok(StartedSession {
+        session_id: conversation_id,
+        link: format!("{SESSION_LINK_PREFIX}{conversation_id}"),
+        title,
+        project,
+        agent_type,
+    })
+}
+
+/// 空白当没给。
+fn non_blank(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
+}
+
+/// agent 的线上名字（`claude_code`、`codex` ……）。
+fn parse_agent(raw: &str) -> Option<AgentType> {
+    serde_json::from_value(Value::String(raw.to_string())).ok()
+}
+
+/// 「调度」标签的编号：`app_metadata` 里记着、标签还在就用它（用户改过名字和颜色
+/// 也不动）；不在就建一个全局标签并记下。已经有一个同名的全局标签（比如用户自己
+/// 建过）时认它。
+pub async fn ensure_dispatch_tag(db: &AppDatabase, emitter: &EventEmitter) -> Result<i32, String> {
+    let conn = &db.conn;
+    let tags = conversation_tag_service::list_tags(conn)
+        .await
+        .map_err(|e| format!("read tags: {e}"))?;
+    let recorded = app_metadata_service::get_value(conn, DISPATCH_TAG_KEY)
+        .await
+        .map_err(|e| format!("read {DISPATCH_TAG_KEY}: {e}"))?
+        .and_then(|raw| raw.trim().parse::<i32>().ok());
+    if let Some(id) = recorded.filter(|id| tags.iter().any(|t| t.id == *id)) {
+        return Ok(id);
+    }
+    let id = match conversation_tag_service::create_tag(
+        conn,
+        None,
+        DISPATCH_TAG_NAME,
+        DISPATCH_TAG_COLOR,
+    )
+    .await
+    {
+        Ok(tag) => {
+            let id = tag.id;
+            emit_event(
+                emitter,
+                crate::web::event_bridge::CONVERSATION_TAG_CHANGED_EVENT,
+                ConversationTagChange::Upsert { tag },
+            );
+            id
+        }
+        Err(conversation_tag_service::TagError::DuplicateName(_)) => tags
+            .iter()
+            .find(|t| {
+                t.folder_id.is_none() && t.name.to_lowercase() == DISPATCH_TAG_NAME.to_lowercase()
+            })
+            .map(|t| t.id)
+            .ok_or_else(|| {
+                format!("a tag named {DISPATCH_TAG_NAME} exists but could not be found")
+            })?,
+        Err(e) => return Err(format!("create the {DISPATCH_TAG_NAME} tag: {e}")),
+    };
+    app_metadata_service::upsert_value(conn, DISPATCH_TAG_KEY, &id.to_string())
+        .await
+        .map_err(|e| format!("record {DISPATCH_TAG_KEY}: {e}"))?;
+    Ok(id)
+}
+
+// -------- get_project_memory -------------------------------------------------
+
+/// 读出来的一个文件。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct MemoryFile {
+    pub name: String,
+    pub path: String,
+    pub content: String,
+    pub truncated: bool,
+}
+
+/// 一个目录里的文件名。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct MemoryListing {
+    pub path: String,
+    pub files: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// Claude Code 给这个项目路径记的自动记忆。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ClaudeMemory {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<MemoryFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<MemoryListing>,
+}
+
+/// `get_project_memory` 的结果。没有的项不出现。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ProjectMemory {
+    pub project: DispatchProject,
+    /// 项目根目录的 `CLAUDE.md`、`AGENTS.md`、`COWORK.md` 和 `.cowork/handoff.md`。
+    pub files: Vec<MemoryFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal: Option<MemoryListing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_memory: Option<ClaudeMemory>,
+    pub note: String,
+}
+
+/// 只读：`project` 的说明和记忆文件（见模块说明）。`claude_config_dir` 是 Claude
+/// Code 的配置目录，`None` 时不看 Claude 的自动记忆。
+pub async fn project_memory_core(
+    conn: &DatabaseConnection,
+    project: &str,
+    claude_config_dir: Option<&Path>,
+) -> Result<ProjectMemory, String> {
+    let (folder, project) = resolve_project(conn, project).await?;
+    let root = PathBuf::from(&folder.path);
+    let claude_config_dir = claude_config_dir.map(Path::to_path_buf);
+    // 只读这几处固定位置，读之前规范化，确认还在项目目录（或 Claude 配置目录）里面。
+    let read = tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        let mut journal = None;
+        if let Ok(inside) = std::fs::canonicalize(&root) {
+            for name in PROJECT_RULE_FILES
+                .iter()
+                .copied()
+                .chain([".cowork/handoff.md"])
+            {
+                if let Some(file) = read_inside(&root.join(name), &inside, name) {
+                    files.push(file);
+                }
+            }
+            journal = list_inside(
+                &root.join(".cowork/journal"),
+                &inside,
+                JOURNAL_MAX_FILES,
+                true,
+                None,
+            );
+        }
+        let claude_memory = claude_config_dir.and_then(|dir| {
+            let inside = std::fs::canonicalize(&dir).ok()?;
+            let memory_dir = dir
+                .join("projects")
+                .join(claude_project_dir_name(&root.to_string_lossy()))
+                .join("memory");
+            let index = read_inside(&memory_dir.join("MEMORY.md"), &inside, "MEMORY.md");
+            let files = list_inside(
+                &memory_dir,
+                &inside,
+                CLAUDE_MEMORY_MAX_FILES,
+                false,
+                Some("MEMORY.md"),
+            );
+            (index.is_some() || files.is_some()).then_some(ClaudeMemory { index, files })
+        });
+        (files, journal, claude_memory)
+    })
+    .await
+    .map_err(|e| format!("Could not read the project's files: {e}"))?;
+    let (files, journal, claude_memory) = read;
+    Ok(ProjectMemory {
+        project,
+        files,
+        journal,
+        claude_memory,
+        note: MEMORY_READ_HINT.to_string(),
+    })
+}
+
+/// `path` 规范化以后还在 `inside` 里面、是个普通文件时，读出最多 [`MEMORY_MAX_CHARS`]
+/// 个字符。不在、读不了的当没有。
+fn read_inside(path: &Path, inside: &Path, name: &str) -> Option<MemoryFile> {
+    use std::io::Read as _;
+    let real = std::fs::canonicalize(path).ok()?;
+    if !real.starts_with(inside) || !real.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(&real).ok()?;
+    let size = file.metadata().ok()?.len();
+    // 一个字符在 UTF-8 里最多 4 个字节：读这么多一定够判断超没超。
+    let limit = (MEMORY_MAX_CHARS * 4) as u64;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut truncated = size > bytes.len() as u64;
+    let content = if text.chars().count() > MEMORY_MAX_CHARS {
+        truncated = true;
+        text.chars().take(MEMORY_MAX_CHARS).collect()
+    } else {
+        text.into_owned()
+    };
+    Some(MemoryFile {
+        name: name.to_string(),
+        path: path.to_string_lossy().into_owned(),
+        content,
+        truncated,
+    })
+}
+
+/// 目录 `dir` 规范化以后还在 `inside` 里面时，列出里面的普通文件名（不列子目录和
+/// 符号链接），最多 `max` 个。`newest_first` 为真时按修改时间新的在前，否则按名字。
+/// 一个文件都没有时当没有。
+fn list_inside(
+    dir: &Path,
+    inside: &Path,
+    max: usize,
+    newest_first: bool,
+    skip: Option<&str>,
+) -> Option<MemoryListing> {
+    let real = std::fs::canonicalize(dir).ok()?;
+    if !real.starts_with(inside) || !real.is_dir() {
+        return None;
+    }
+    let mut entries: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(&real)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if skip == Some(name.as_str()) {
+                return None;
+            }
+            let modified = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            Some((modified, name))
+        })
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    if newest_first {
+        entries.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    } else {
+        entries.sort_by(|a, b| a.1.cmp(&b.1));
+    }
+    let truncated = entries.len() > max;
+    Some(MemoryListing {
+        path: dir.to_string_lossy().into_owned(),
+        files: entries
+            .into_iter()
+            .take(max)
+            .map(|(_, name)| name)
+            .collect(),
+        truncated,
+    })
+}
+
+/// Claude Code 给一个项目路径起的目录名：除了字母和数字，每个字符都换成 `-`。
+pub fn claude_project_dir_name(path: &str) -> String {
+    path.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::entities::conversation::{self as conv_entity, ConversationKind};
+    use crate::db::entities::folder as folder_entity;
+    use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+    use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+    use serde_json::json;
+    use tokio::sync::Mutex;
+
+    /// 记下每一步的桩。`fail_send` 为真时第一条消息发不出去。
+    #[derive(Default)]
+    struct StubLauncher {
+        spawns: Mutex<Vec<(AgentType, String, Option<String>)>>,
+        sends: Mutex<Vec<(String, i32, i32, String)>>,
+        announced: Mutex<Vec<(i32, i32)>>,
+        abandoned: Mutex<Vec<(String, Option<i32>)>>,
+        fail_send: bool,
+    }
+
+    #[async_trait]
+    impl SessionLauncher for StubLauncher {
+        async fn spawn(
+            &self,
+            agent: AgentType,
+            working_dir: &str,
+            model: Option<&str>,
+        ) -> Result<String, String> {
+            let mut spawns = self.spawns.lock().await;
+            spawns.push((agent, working_dir.to_string(), model.map(String::from)));
+            Ok(format!("conn-{}", spawns.len()))
+        }
+        async fn announce(&self, folder_id: i32, conversation_id: i32) {
+            self.announced
+                .lock()
+                .await
+                .push((folder_id, conversation_id));
+        }
+        async fn send(
+            &self,
+            conn_id: &str,
+            folder_id: i32,
+            conversation_id: i32,
+            text: String,
+        ) -> Result<(), String> {
+            self.sends
+                .lock()
+                .await
+                .push((conn_id.to_string(), folder_id, conversation_id, text));
+            if self.fail_send {
+                Err("agent went away".to_string())
+            } else {
+                Ok(())
+            }
+        }
+        async fn abandon(&self, conn_id: &str, conversation_id: Option<i32>) {
+            self.abandoned
+                .lock()
+                .await
+                .push((conn_id.to_string(), conversation_id));
+        }
+    }
+
+    async fn set_folder(
+        db: &AppDatabase,
+        id: i32,
+        edit: impl FnOnce(&mut folder_entity::ActiveModel),
+    ) {
+        let row = folder_entity::Entity::find_by_id(id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut am = row.into_active_model();
+        edit(&mut am);
+        am.update(&db.conn).await.unwrap();
+    }
+
+    fn params(project: &str, prompt: &str) -> StartSessionParams {
+        StartSessionParams {
+            project: project.to_string(),
+            prompt: prompt.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// 完成标准 6：普通会话、不是子会话、带「调度」标签、标题锁住，第一条消息
+    /// 开头加「〔来自调度员〕」，开在项目原来的文件夹里。
+    #[tokio::test]
+    async fn start_session_opens_a_regular_tagged_session_with_a_locked_title() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/proj-alpha").await;
+        let launcher = StubLauncher::default();
+        let started = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            StartSessionParams {
+                project: "PROJ-ALPHA".to_string(),
+                prompt: "修一下登录页".to_string(),
+                agent_type: Some("codex".to_string()),
+                model: Some("gpt-5.5".to_string()),
+                title: Some("登录页修复".to_string()),
+            },
+        )
+        .await
+        .expect("start");
+
+        let row = conversation_service::get_by_id(&db.conn, started.session_id)
+            .await
+            .unwrap();
+        assert_eq!(row.kind, ConversationKind::Regular);
+        assert_eq!(row.parent_id, None);
+        assert_eq!(row.folder_id, folder_id);
+        assert_eq!(row.agent_type, AgentType::Codex);
+        assert_eq!(row.title.as_deref(), Some("登录页修复"));
+        assert!(row.title_locked, "a given title is a user-given name");
+        assert_eq!(row.model.as_deref(), Some("gpt-5.5"));
+
+        let tag_id: i32 = app_metadata_service::get_value(&db.conn, DISPATCH_TAG_KEY)
+            .await
+            .unwrap()
+            .expect("tag id recorded")
+            .parse()
+            .unwrap();
+        assert_eq!(row.tag_ids, vec![tag_id]);
+        let tags = conversation_tag_service::list_tags(&db.conn).await.unwrap();
+        let tag = tags.iter().find(|t| t.id == tag_id).unwrap();
+        assert_eq!(tag.name, DISPATCH_TAG_NAME);
+        assert_eq!(tag.folder_id, None, "the tag is global");
+
+        assert_eq!(
+            started.link,
+            format!("codeg://session/{}", started.session_id)
+        );
+        assert_eq!(started.title.as_deref(), Some("登录页修复"));
+        assert_eq!(started.project.folder_id, folder_id);
+        assert_eq!(started.project.path, "/tmp/proj-alpha");
+
+        let spawns = launcher.spawns.lock().await;
+        assert_eq!(
+            *spawns,
+            vec![(
+                AgentType::Codex,
+                "/tmp/proj-alpha".to_string(),
+                Some("gpt-5.5".to_string())
+            )]
+        );
+        let sends = launcher.sends.lock().await;
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0].0, "conn-1");
+        assert_eq!((sends[0].1, sends[0].2), (folder_id, started.session_id));
+        assert_eq!(sends[0].3, format!("{FROM_DISPATCHER}\n修一下登录页"));
+        assert_eq!(
+            *launcher.announced.lock().await,
+            vec![(folder_id, started.session_id)]
+        );
+    }
+
+    /// 没给标题时不锁（自动标题照常补）；没给 agent 时用文件夹的默认 agent。
+    #[tokio::test]
+    async fn start_session_without_title_or_agent_uses_the_folder_default() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/proj-beta").await;
+        set_folder(&db, folder_id, |am| {
+            am.default_agent_type = Set(Some("gemini".to_string()));
+        })
+        .await;
+        let launcher = StubLauncher::default();
+        let started = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            params("proj-beta", "看看测试"),
+        )
+        .await
+        .expect("start");
+        let row = conversation_service::get_by_id(&db.conn, started.session_id)
+            .await
+            .unwrap();
+        assert!(!row.title_locked);
+        assert_eq!(row.agent_type, AgentType::Gemini);
+        assert_eq!(launcher.spawns.lock().await[0].0, AgentType::Gemini);
+        assert_eq!(launcher.spawns.lock().await[0].2, None);
+    }
+
+    /// 「调度」标签只建一次；用户改了名字和颜色不覆盖；标签被删了再建一个。
+    #[tokio::test]
+    async fn dispatch_tag_is_created_once_and_kept_as_the_user_edited_it() {
+        let db = fresh_in_memory_db().await;
+        seed_folder(&db, "/tmp/proj-gamma").await;
+        let launcher = StubLauncher::default();
+        let first = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            params("proj-gamma", "一"),
+        )
+        .await
+        .unwrap();
+        let tag_id = conversation_service::get_by_id(&db.conn, first.session_id)
+            .await
+            .unwrap()
+            .tag_ids[0];
+        conversation_tag_service::update_tag(&db.conn, tag_id, Some("派活"), Some("#00ff00"))
+            .await
+            .unwrap();
+
+        let second = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            params("proj-gamma", "二"),
+        )
+        .await
+        .unwrap();
+        let row = conversation_service::get_by_id(&db.conn, second.session_id)
+            .await
+            .unwrap();
+        assert_eq!(row.tag_ids, vec![tag_id]);
+        let tags = conversation_tag_service::list_tags(&db.conn).await.unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].name, "派活");
+        assert_eq!(tags[0].color, "#00ff00");
+
+        conversation_tag_service::delete_tag(&db.conn, tag_id)
+            .await
+            .unwrap();
+        let third = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            params("proj-gamma", "三"),
+        )
+        .await
+        .unwrap();
+        let new_tag = conversation_service::get_by_id(&db.conn, third.session_id)
+            .await
+            .unwrap()
+            .tag_ids;
+        assert_eq!(new_tag.len(), 1);
+        assert_ne!(new_tag[0], tag_id);
+        assert_eq!(
+            app_metadata_service::get_value(&db.conn, DISPATCH_TAG_KEY)
+                .await
+                .unwrap(),
+            Some(new_tag[0].to_string())
+        );
+    }
+
+    /// 用户自己建过一个叫「调度」的全局标签、库里还没记编号：认它，不重复建。
+    #[tokio::test]
+    async fn dispatch_tag_adopts_an_existing_global_tag_of_that_name() {
+        let db = fresh_in_memory_db().await;
+        seed_folder(&db, "/tmp/proj-delta").await;
+        let own =
+            conversation_tag_service::create_tag(&db.conn, None, DISPATCH_TAG_NAME, "#123456")
+                .await
+                .unwrap();
+        let launcher = StubLauncher::default();
+        let started = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            params("proj-delta", "x"),
+        )
+        .await
+        .unwrap();
+        let row = conversation_service::get_by_id(&db.conn, started.session_id)
+            .await
+            .unwrap();
+        assert_eq!(row.tag_ids, vec![own.id]);
+        assert_eq!(
+            conversation_tag_service::list_tags(&db.conn)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    /// 完成标准 6：项目必须正好命中一个；没命中、命中多个都报错并列出候选；
+    /// 调度员文件夹和聊天文件夹不算项目；工作树按它自己的名字命中。
+    #[tokio::test]
+    async fn start_session_project_must_match_exactly_one_folder() {
+        let db = fresh_in_memory_db().await;
+        let root = seed_folder(&db, "/tmp/a/shop").await;
+        let other = seed_folder(&db, "/tmp/b/shop").await;
+        let tree = seed_folder(&db, "/tmp/a/shop-wt-fix").await;
+        set_folder(&db, tree, |am| am.parent_id = Set(Some(root))).await;
+        let solo = seed_folder(&db, "/tmp/solo").await;
+        set_folder(&db, solo, |am| am.alias = Set(Some("Billing".to_string()))).await;
+        let disp = seed_folder(&db, "/tmp/data/dispatcher").await;
+        set_folder(&db, disp, |am| am.kind = Set(FolderKind::Dispatcher)).await;
+        let chat = seed_folder(&db, "/tmp/data/chat-x").await;
+        set_folder(&db, chat, |am| am.kind = Set(FolderKind::Chat)).await;
+        let launcher = StubLauncher::default();
+        let start = |project: &'static str| {
+            let db = &db;
+            let launcher = &launcher;
+            async move {
+                start_session_core(db, &EventEmitter::Noop, launcher, params(project, "do it"))
+                    .await
+            }
+        };
+
+        let none = start("nowhere").await.unwrap_err();
+        assert!(none.contains("No project matches"), "{none}");
+        assert!(
+            none.contains("/tmp/solo") && none.contains("/tmp/a/shop"),
+            "{none}"
+        );
+
+        let many = start("shop").await.unwrap_err();
+        assert!(many.contains("2 projects match"), "{many}");
+        assert!(
+            many.contains("/tmp/a/shop") && many.contains("/tmp/b/shop"),
+            "{many}"
+        );
+        assert!(!many.contains("/tmp/solo"), "{many}");
+
+        for hidden in ["dispatcher", "/tmp/data/dispatcher", "chat-x"] {
+            assert!(start(hidden).await.is_err(), "{hidden} is not a project");
+        }
+        assert!(launcher.spawns.lock().await.is_empty(), "nothing started");
+
+        let by_path = start("/tmp/b/shop").await.unwrap();
+        assert_eq!(by_path.project.folder_id, other);
+        let by_alias = start("billing").await.unwrap();
+        assert_eq!(by_alias.project.folder_id, solo);
+        let worktree = start("shop-wt-fix").await.unwrap();
+        assert_eq!(worktree.project.folder_id, tree);
+        assert_eq!(worktree.project.root.as_deref(), Some("shop"));
+        assert_eq!(launcher.spawns.lock().await[2].1, "/tmp/a/shop-wt-fix");
+    }
+
+    /// `prompt` 必填非空；不认识的 agent 报错；都不碰连接。
+    #[tokio::test]
+    async fn start_session_rejects_an_empty_prompt_and_an_unknown_agent() {
+        let db = fresh_in_memory_db().await;
+        seed_folder(&db, "/tmp/proj-eps").await;
+        let launcher = StubLauncher::default();
+        let empty = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            params("proj-eps", "  \n"),
+        )
+        .await
+        .unwrap_err();
+        assert!(empty.contains("prompt"), "{empty}");
+        let mut bad = params("proj-eps", "hi");
+        bad.agent_type = Some("no-such-agent".to_string());
+        let unknown = start_session_core(&db, &EventEmitter::Noop, &launcher, bad)
+            .await
+            .unwrap_err();
+        assert!(unknown.contains("no-such-agent"), "{unknown}");
+        assert!(launcher.spawns.lock().await.is_empty());
+    }
+
+    /// 完成标准 5：已经有好几个会话在跑时照样能开。
+    #[tokio::test]
+    async fn start_session_is_not_limited_by_running_sessions() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/proj-busy").await;
+        for _ in 0..6 {
+            let id = seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+            let row = conv_entity::Entity::find_by_id(id)
+                .one(&db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut am = row.into_active_model();
+            am.status = Set(conv_entity::ConversationStatus::InProgress);
+            am.update(&db.conn).await.unwrap();
+        }
+        let launcher = StubLauncher::default();
+        for i in 0..4 {
+            start_session_core(
+                &db,
+                &EventEmitter::Noop,
+                &launcher,
+                params("proj-busy", &format!("job {i}")),
+            )
+            .await
+            .expect("no running-session cap");
+        }
+        assert_eq!(launcher.sends.lock().await.len(), 4);
+    }
+
+    /// 第一条消息发不出去：报错，连接断开、会话收尾（不会一直显示进行中）。
+    #[tokio::test]
+    async fn start_session_send_failure_abandons_the_session() {
+        let db = fresh_in_memory_db().await;
+        seed_folder(&db, "/tmp/proj-fail").await;
+        let launcher = StubLauncher {
+            fail_send: true,
+            ..Default::default()
+        };
+        let error = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            params("proj-fail", "hi"),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("agent went away"), "{error}");
+        let abandoned = launcher.abandoned.lock().await;
+        assert_eq!(abandoned.len(), 1);
+        assert_eq!(abandoned[0].0, "conn-1");
+        assert!(abandoned[0].1.is_some(), "the created row is settled too");
+    }
+
+    // -------- get_project_memory ---------------------------------------------
+
+    fn write(path: &Path, content: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    /// 完成标准 10：有的项带内容和路径，没有的项不出现；Claude 的自动记忆按这个
+    /// 项目路径找；返回里写明用自己的读文件工具看全文。
+    #[tokio::test]
+    async fn project_memory_returns_the_files_that_exist() {
+        let db = fresh_in_memory_db().await;
+        let proj = tempfile::tempdir().unwrap();
+        let path = proj.path().to_string_lossy().to_string();
+        let folder_id = seed_folder(&db, &path).await;
+        write(&proj.path().join("CLAUDE.md"), "rules here");
+        write(&proj.path().join(".cowork/handoff.md"), "handoff");
+        let claude = tempfile::tempdir().unwrap();
+        let mem_dir = claude
+            .path()
+            .join("projects")
+            .join(claude_project_dir_name(&path))
+            .join("memory");
+        write(&mem_dir.join("MEMORY.md"), "- [a](a.md)");
+        write(&mem_dir.join("b.md"), "b");
+        write(&mem_dir.join("a.md"), "a");
+
+        let name = proj
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let memory = project_memory_core(&db.conn, &name, Some(claude.path()))
+            .await
+            .expect("memory");
+        assert_eq!(memory.project.folder_id, folder_id);
+        let names: Vec<&str> = memory.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["CLAUDE.md", ".cowork/handoff.md"]);
+        assert_eq!(memory.files[0].content, "rules here");
+        assert!(!memory.files[0].truncated);
+        assert!(memory.files[0].path.ends_with("CLAUDE.md"));
+        assert_eq!(memory.journal, None);
+        let claude_memory = memory.claude_memory.expect("claude memory");
+        let index = claude_memory.index.expect("index");
+        assert_eq!(index.content, "- [a](a.md)");
+        assert_eq!(claude_memory.files.unwrap().files, vec!["a.md", "b.md"]);
+        assert_eq!(memory.note, MEMORY_READ_HINT);
+
+        let json = serde_json::to_value(project_memory_core(&db.conn, &name, None).await.unwrap())
+            .unwrap();
+        assert!(json.get("journal").is_none() && json.get("claude_memory").is_none());
+    }
+
+    /// 什么都没有时只有项目和说明。
+    #[tokio::test]
+    async fn project_memory_of_an_empty_project_is_empty() {
+        let db = fresh_in_memory_db().await;
+        let proj = tempfile::tempdir().unwrap();
+        let claude = tempfile::tempdir().unwrap();
+        seed_folder(&db, &proj.path().to_string_lossy()).await;
+        let memory = project_memory_core(
+            &db.conn,
+            &proj.path().to_string_lossy(),
+            Some(claude.path()),
+        )
+        .await
+        .unwrap();
+        assert!(memory.files.is_empty());
+        assert_eq!(memory.journal, None);
+        assert_eq!(memory.claude_memory, None);
+    }
+
+    /// 每个文件最多 20000 个字符（按字符不按字节），超了截断并标明。
+    #[tokio::test]
+    async fn project_memory_truncates_long_files_by_characters() {
+        let db = fresh_in_memory_db().await;
+        let proj = tempfile::tempdir().unwrap();
+        seed_folder(&db, &proj.path().to_string_lossy()).await;
+        write(
+            &proj.path().join("AGENTS.md"),
+            &"记".repeat(MEMORY_MAX_CHARS + 1),
+        );
+        write(
+            &proj.path().join("COWORK.md"),
+            &"x".repeat(MEMORY_MAX_CHARS),
+        );
+        let memory = project_memory_core(&db.conn, &proj.path().to_string_lossy(), None)
+            .await
+            .unwrap();
+        let agents = memory.files.iter().find(|f| f.name == "AGENTS.md").unwrap();
+        assert!(agents.truncated);
+        assert_eq!(agents.content.chars().count(), MEMORY_MAX_CHARS);
+        let cowork = memory.files.iter().find(|f| f.name == "COWORK.md").unwrap();
+        assert!(!cowork.truncated);
+        assert_eq!(cowork.content.chars().count(), MEMORY_MAX_CHARS);
+    }
+
+    /// `.cowork/journal/` 只列最新的 30 个文件名，新的在前，不列子目录。
+    #[tokio::test]
+    async fn project_memory_lists_the_newest_journal_files() {
+        let db = fresh_in_memory_db().await;
+        let proj = tempfile::tempdir().unwrap();
+        seed_folder(&db, &proj.path().to_string_lossy()).await;
+        let journal = proj.path().join(".cowork/journal");
+        std::fs::create_dir_all(journal.join("sub")).unwrap();
+        let base = std::time::SystemTime::now() - std::time::Duration::from_secs(10_000);
+        for i in 0..35 {
+            let file = journal.join(format!("entry-{i:02}.md"));
+            write(&file, "x");
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(base + std::time::Duration::from_secs(i * 10))
+                .unwrap();
+        }
+        let memory = project_memory_core(&db.conn, &proj.path().to_string_lossy(), None)
+            .await
+            .unwrap();
+        let listing = memory.journal.expect("journal");
+        assert_eq!(listing.files.len(), JOURNAL_MAX_FILES);
+        assert_eq!(listing.files[0], "entry-34.md");
+        assert_eq!(listing.files[29], "entry-05.md");
+        assert!(listing.truncated);
+        assert!(!listing.files.iter().any(|f| f == "sub"));
+    }
+
+    /// 风险和注意 7：指到项目外面的符号链接不读。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn project_memory_does_not_follow_links_out_of_the_project() {
+        let db = fresh_in_memory_db().await;
+        let proj = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write(&outside.path().join("secret.txt"), "secret");
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.txt"),
+            proj.path().join("CLAUDE.md"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.path(), proj.path().join(".cowork")).unwrap();
+        seed_folder(&db, &proj.path().to_string_lossy()).await;
+        let memory = project_memory_core(&db.conn, &proj.path().to_string_lossy(), None)
+            .await
+            .unwrap();
+        assert!(memory.files.is_empty(), "{:?}", memory.files);
+        assert_eq!(memory.journal, None);
+    }
+
+    /// 项目匹配不到时 `get_project_memory` 也报错并列出候选。
+    #[tokio::test]
+    async fn project_memory_needs_an_exact_project() {
+        let db = fresh_in_memory_db().await;
+        seed_folder(&db, "/tmp/proj-zeta").await;
+        let error = project_memory_core(&db.conn, "zet", None)
+            .await
+            .unwrap_err();
+        assert!(error.contains("No project matches") && error.contains("/tmp/proj-zeta"));
+    }
+
+    #[test]
+    fn claude_project_dir_name_replaces_every_non_alphanumeric() {
+        assert_eq!(
+            claude_project_dir_name("/Users/someone/my_app.v2"),
+            "-Users-someone-my-app-v2"
+        );
+    }
+
+    /// 调度员工具的回答：没接上时是 unavailable，被拒时 ok 为假。
+    #[test]
+    fn dispatch_answer_shapes() {
+        let refused = serde_json::to_value(DispatchAnswer::refused("no")).unwrap();
+        assert_eq!(refused, json!({ "ok": false, "text": "no" }));
+        assert!(!DispatchAnswer::unavailable().ok);
+    }
+}

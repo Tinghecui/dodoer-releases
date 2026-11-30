@@ -595,12 +595,7 @@ fn project_scope(
     wanted: &str,
 ) -> Vec<i32> {
     use crate::db::entities::folder::FolderKind;
-    let wanted_lower = wanted.to_lowercase();
-    let hit = |f: &crate::db::entities::folder::Model| {
-        f.path == wanted
-            || f.name.to_lowercase() == wanted_lower
-            || clean_alias(f.alias.as_deref()).is_some_and(|a| a.to_lowercase() == wanted_lower)
-    };
+    let hit = |f: &crate::db::entities::folder::Model| folder_matches_project(f, wanted);
     let mut ids = std::collections::BTreeSet::new();
     for f in folders
         .values()
@@ -617,6 +612,17 @@ fn project_scope(
         }
     }
     ids.into_iter().collect()
+}
+
+/// 文件夹 `f` 本身是不是 `project` 参数说的那个：和 `name`、`alias` 不分大小写
+/// 整词相等，或者和 `path` 完全相等。不看种类，也不带工作树，调用方自己筛。
+/// 调度员的 `start_session` / `get_project_memory`（`commands::dispatch_tools`）
+/// 用同一条规则。
+pub(crate) fn folder_matches_project(f: &crate::db::entities::folder::Model, wanted: &str) -> bool {
+    let wanted_lower = wanted.to_lowercase();
+    f.path == wanted
+        || f.name.to_lowercase() == wanted_lower
+        || clean_alias(f.alias.as_deref()).is_some_and(|a| a.to_lowercase() == wanted_lower)
 }
 
 /// 一条会话的 `project`。聊天会话的文件夹是隐藏的临时目录，只带编号和名字。

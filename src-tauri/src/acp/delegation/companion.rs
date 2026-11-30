@@ -1240,6 +1240,54 @@ async fn build_tools_call_spawn(
                 Box::pin(async move { client_relocate_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_relocate_result).await
         }
+        // 调度员（#1730）：`start_session` / `get_project_memory`。这里只整理参数、
+        // 拒掉缺了必填项的调用；调用者是不是调度员由父进程在调用时查。
+        "start_session" | "get_project_memory" => {
+            use crate::acp::delegation::transport::{
+                client_dispatch_round_trip, BrokerDispatchRequest, DispatchOp,
+            };
+            let text = |key: &str| {
+                arguments
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
+            let Some(project) = text("project") else {
+                return LineAction::Respond(err(
+                    id,
+                    -32602,
+                    "`project` is required: a project's name, alias or full path (see list_projects)"
+                        .to_string(),
+                ));
+            };
+            let op = if name == "start_session" {
+                let Some(prompt) = text("prompt") else {
+                    return LineAction::Respond(err(
+                        id,
+                        -32602,
+                        "`prompt` is required and must not be empty".to_string(),
+                    ));
+                };
+                DispatchOp::StartSession {
+                    project,
+                    prompt,
+                    agent_type: text("agent_type"),
+                    model: text("model"),
+                    title: text("title"),
+                }
+            } else {
+                DispatchOp::GetProjectMemory { project }
+            };
+            let req = BrokerDispatchRequest {
+                token: ctx.token.clone(),
+                op,
+            };
+            let round_trip =
+                Box::pin(async move { client_dispatch_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_dispatch_result).await
+        }
         "browser_list_tabs" => {
             let req = BrokerBrowserTabsRequest {
                 token: ctx.token.clone(),
@@ -3363,6 +3411,26 @@ pub fn render_relocate_result(outcome: &Value) -> Value {
         .and_then(Value::as_str)
         .unwrap_or("Moving this conversation is not available here.");
     let done = outcome.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": !done,
+        "structuredContent": outcome.clone(),
+    })
+}
+
+/// 把调度员工具的结果（序列化的 `commands::dispatch_tools::DispatchAnswer`）变成
+/// MCP 结果：`text` 给智能体读，`result` 原样跟在后面；被拒或失败时是错误结果。
+pub fn render_dispatch_result(outcome: &Value) -> Value {
+    let done = outcome.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let mut text = outcome
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("The dispatcher tools are not available here.")
+        .to_string();
+    if let Some(result) = outcome.get("result").filter(|v| !v.is_null()) {
+        text.push('\n');
+        text.push_str(&serde_json::to_string(result).unwrap_or_default());
+    }
     json!({
         "content": [{ "type": "text", "text": text }],
         "isError": !done,
@@ -6292,6 +6360,101 @@ mod tests {
             );
         }
         assert!(desc("get_session_info").contains("list_sessions"));
+    }
+
+    const DISPATCH_ONLY: CompanionFeatures = CompanionFeatures {
+        dispatch: true,
+        ..SESSIONS_ONLY
+    };
+
+    fn dispatch_tool_line(tool: &str, args: Value) -> String {
+        json!({
+            "jsonrpc": "2.0", "id": 36, "method": "tools/call",
+            "params": { "name": tool, "arguments": args }
+        })
+        .to_string()
+    }
+
+    /// 调度员（#1730）：`start_session` 带齐必填项时发出去；`project`、`prompt`
+    /// 缺了或是空白时当场拒绝。
+    #[tokio::test]
+    async fn start_session_spawns_with_project_and_prompt() {
+        let ok = json!({ "project": "shop", "prompt": "do it", "title": "t" });
+        assert!(matches!(
+            dispatch_with_features(DISPATCH_ONLY, &dispatch_tool_line("start_session", ok)).await,
+            LineAction::Spawn(_)
+        ));
+        for bad in [
+            json!({ "project": "shop" }),
+            json!({ "project": "shop", "prompt": "  " }),
+            json!({ "prompt": "do it" }),
+        ] {
+            let resp = unwrap_respond(
+                dispatch_with_features(
+                    DISPATCH_ONLY,
+                    &dispatch_tool_line("start_session", bad.clone()),
+                )
+                .await,
+            );
+            assert_eq!(resp.error.unwrap().code, -32602, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn get_project_memory_spawns_with_a_project() {
+        assert!(matches!(
+            dispatch_with_features(
+                DISPATCH_ONLY,
+                &dispatch_tool_line("get_project_memory", json!({ "project": "shop" }))
+            )
+            .await,
+            LineAction::Spawn(_)
+        ));
+        let resp = unwrap_respond(
+            dispatch_with_features(
+                DISPATCH_ONLY,
+                &dispatch_tool_line("get_project_memory", json!({})),
+            )
+            .await,
+        );
+        assert_eq!(resp.error.unwrap().code, -32602);
+    }
+
+    /// `dispatch` 组关着时两个工具都按未知工具拒绝，工具列表里也没有；开着时有。
+    #[tokio::test]
+    async fn start_session_and_project_memory_need_the_dispatch_group() {
+        for tool in ["start_session", "get_project_memory"] {
+            let line = dispatch_tool_line(tool, json!({ "project": "shop", "prompt": "x" }));
+            let resp = unwrap_respond(dispatch_with_features(SESSIONS_ONLY, &line).await);
+            assert!(
+                resp.error.unwrap().message.contains("unknown tool"),
+                "{tool}"
+            );
+        }
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let off = list_tool_names(dispatch_with_features(SESSIONS_ONLY, list).await);
+        let on = list_tool_names(dispatch_with_features(DISPATCH_ONLY, list).await);
+        for tool in ["start_session", "get_project_memory"] {
+            assert!(!off.contains(&tool.to_string()), "{tool}");
+            assert!(on.contains(&tool.to_string()), "{tool}");
+        }
+    }
+
+    #[test]
+    fn render_dispatch_result_marks_refusals_as_errors() {
+        let refused =
+            render_dispatch_result(&json!({ "ok": false, "text": "only the dispatcher" }));
+        assert_eq!(refused["isError"], true);
+        assert_eq!(refused["content"][0]["text"], "only the dispatcher");
+        let done = render_dispatch_result(&json!({
+            "ok": true, "text": "Started.", "result": { "session_id": 7 }
+        }));
+        assert_eq!(done["isError"], false);
+        let text = done["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("Started.") && text.contains("\"session_id\":7"),
+            "{text}"
+        );
     }
 
     // -- list_projects: gating + description + rendering ---------------------

@@ -89,7 +89,8 @@ pub const RULES_CONTENT: &str = "\
 ## 动手之前
 
 - 先用 `list_projects`、`list_sessions`、`get_session_info` 和 `get_project_memory` 了解情况，再动手。
-- 能接着旧会话做的，用 `send_to_session` 发给那个会话；旧会话很久没动、或者上下文已经很长时，用 `start_session` 开新会话，并把旧会话的链接和结论写进第一条消息。
+- 能接着旧会话做的，用 `send_to_session` 发给那个会话，哪怕它的上下文已经很长：智能体会自动压缩上下文，接着干就行，不要因为上下文长就开新会话。
+- 只有换了一件新的、独立的事，或者旧会话很久没动时，才用 `start_session` 开新会话，并把旧会话的链接和结论写进第一条消息。
 
 ## 目标会话在忙时
 
@@ -510,6 +511,7 @@ mod tests {
             "长期授权",
             "链接",
             "很久没动",
+            "不要因为上下文长就开新会话",
             "已经没有意义",
             "stale",
             "not_allowed",

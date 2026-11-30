@@ -324,6 +324,19 @@ pub fn start_delegation_service(
         Arc::new(ConnectionManagerQuestionLookup { manager: manager() }),
     );
     crate::commands::relocate::install(Arc::new(relocate));
+    // `send_to_session` / `wait_sessions` 和后端排队：连接事件从进程内的
+    // 事件总线来，订阅一次。巡检（#1910）也用这一份。
+    let dispatch_sessions = Arc::new(crate::commands::dispatch_send::DispatchSessions::new(
+        daemon.db(),
+        daemon.emitter.clone(),
+        Arc::new(crate::commands::dispatch_send::ManagerDriver::new(
+            daemon.db(),
+            daemon.emitter.clone(),
+            daemon.connection_manager.clone_ref(),
+            daemon.data_dir.to_path_buf(),
+            daemon.bus,
+        )),
+    ));
     // 调度员（#1730）：`start_session`、`get_project_memory` 这些。调用者身份由
     // listener 在调用时查，这里只接上实现。
     let dispatch = crate::commands::dispatch_tools::DispatchTools::new(
@@ -335,20 +348,21 @@ pub fn start_delegation_service(
             manager: daemon.connection_manager.clone_ref(),
             data_dir: daemon.data_dir.to_path_buf(),
         }),
-        // `send_to_session` / `wait_sessions` 和后端排队：连接事件从进程内的
-        // 事件总线来，订阅一次。
-        Arc::new(crate::commands::dispatch_send::DispatchSessions::new(
-            daemon.db(),
-            daemon.emitter.clone(),
-            Arc::new(crate::commands::dispatch_send::ManagerDriver::new(
-                daemon.db(),
-                daemon.emitter.clone(),
-                daemon.connection_manager.clone_ref(),
-                daemon.data_dir.to_path_buf(),
-                daemon.bus,
-            )),
-        )),
+        dispatch_sessions.clone(),
     );
+    // 调度员巡检（#1910）：盯着「调度」标签里的会话，有事或到了汇总的时候往调度员
+    // 当前对话里发一条「〔巡检〕」消息。名单在标签里，待发的只在内存。
+    Arc::new(crate::commands::dispatch_watch::DispatchWatch::new(
+        daemon.db(),
+        daemon.data_dir.to_path_buf(),
+        Arc::new(crate::commands::dispatch_watch::ManagerWatchEyes {
+            db: daemon.db(),
+            manager: daemon.connection_manager.clone_ref(),
+        }),
+        dispatch_sessions,
+        Arc::new(crate::commands::dispatch_watch::SystemClock),
+    ))
+    .spawn(crate::commands::dispatch_watch::WATCH_TICK);
     // `get_pending_prompt` / `answer_session_prompt`：回答走界面按钮的同一组方法。
     let dispatch = dispatch.with_answers(Arc::new(
         crate::commands::dispatch_answer::DispatchAnswers::new(

@@ -30,6 +30,7 @@ use crate::models::DbConversationSummary;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
 use super::dispatch_tools::FROM_DISPATCHER;
+use super::dispatch_watch::WatchFact;
 
 /// `wait_sessions` 一次最多等这么多个会话。
 pub const WAIT_MAX_SESSIONS: usize = 20;
@@ -54,6 +55,8 @@ const QUEUE_RECHECK: Duration = Duration::from_secs(15);
 const OWNER_LABEL: &str = "dispatcher";
 /// 会话链接的前缀，和 `list_sessions` 的 `link` 一样。
 const SESSION_LINK_PREFIX: &str = "codeg://session/";
+/// `wait_sessions` 报给调度员的事，每个会话记最近这么多件（巡检去重用）。
+const TOLD_KEEP: usize = 16;
 
 // -------- 碰连接的几步 -------------------------------------------------------
 
@@ -451,6 +454,9 @@ pub struct DispatchSessions {
     boot: String,
     interrupt_timeout: Duration,
     queue_recheck: Duration,
+    /// `wait_sessions` 报给调度员的一轮结束、卡、错误（#1910）：巡检发之前去掉这些，
+    /// 调度员已经知道的不再报。只在内存。
+    told: StdMutex<std::collections::HashMap<i32, std::collections::VecDeque<WatchFact>>>,
 }
 
 impl DispatchSessions {
@@ -466,6 +472,7 @@ impl DispatchSessions {
             boot,
             interrupt_timeout: INTERRUPT_TIMEOUT,
             queue_recheck: QUEUE_RECHECK,
+            told: StdMutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -631,7 +638,8 @@ impl DispatchSessions {
     }
 
     /// 发一条普通消息：没有活着的连接就先恢复会话。返回是不是恢复过。
-    async fn deliver(
+    /// 巡检往调度员对话里发提醒也走这里（#1910）。
+    pub(crate) async fn deliver(
         &self,
         row: &DbConversationSummary,
         now: &TargetNow,
@@ -651,6 +659,43 @@ impl DispatchSessions {
             .send(&conn_id, row.folder_id, row.id, body)
             .await
             .map(|()| resumed)
+    }
+
+    /// 会话这一刻的样子（巡检看调度员对话在不在跑、在不在等人用）。
+    pub(crate) async fn target_now(&self, session_id: i32) -> TargetNow {
+        self.driver.now(session_id).await
+    }
+
+    /// 连接上有动静时收到一个 `()`（巡检订阅，和等待用的是同一份事件总线）。
+    pub(crate) fn wakes(&self) -> broadcast::Receiver<()> {
+        self.driver.wakes()
+    }
+
+    /// 调度员通过 `wait_sessions` 已经知道会话 `session_id` 的这件事了吗。
+    pub(crate) fn dispatcher_knows(&self, session_id: i32, fact: &WatchFact) -> bool {
+        self.told
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&session_id)
+            .is_some_and(|facts| facts.contains(fact))
+    }
+
+    /// 记下 `wait_sessions` 报给调度员的事，每个会话只留最近 [`TOLD_KEEP`] 件。
+    fn tell_watch(&self, facts: Vec<(i32, WatchFact)>) {
+        let mut told = self
+            .told
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (session_id, fact) in facts {
+            let known = told.entry(session_id).or_default();
+            if known.contains(&fact) {
+                continue;
+            }
+            known.push_back(fact);
+            while known.len() > TOLD_KEEP {
+                known.pop_front();
+            }
+        }
     }
 
     fn has_waiting(&self, session_id: i32) -> bool {
@@ -938,11 +983,24 @@ impl DispatchSessions {
             }
         }
         crate::acp::awaiting::fill_list_awaiting_from(awaiting, &self.db.conn, &mut rows).await;
+        // 报给调度员的一轮结束、卡、错误，告诉巡检（#1910），它发之前去掉这些。
+        let mut told = Vec::new();
         let sessions = ids
             .iter()
             .zip(observed)
             .map(|(&id, o)| {
                 let row = rows.iter().find(|r| r.id == id);
+                if let Some(row) = row {
+                    if let Some(ended) = o.now.turn_ended_at {
+                        told.push((id, WatchFact::TurnEnded(ended)));
+                    }
+                    if let Some(error) = o.now.error.as_deref() {
+                        told.push((id, WatchFact::error(error)));
+                    }
+                    if let Some(awaiting) = row.awaiting.as_ref() {
+                        told.push((id, WatchFact::Awaiting(awaiting.since)));
+                    }
+                }
                 let live = row.map(|r| {
                     SessionLive::classify(
                         r.awaiting.as_ref(),
@@ -975,6 +1033,7 @@ impl DispatchSessions {
                 }
             })
             .collect();
+        self.tell_watch(told);
         WaitOutcome { reason, sessions }
     }
 }

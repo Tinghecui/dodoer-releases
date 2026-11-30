@@ -79,7 +79,7 @@ pub async fn list_dispatch_answers(
     Json(crate::commands::dispatch_answer::list_dispatch_answers_core(params.conversation_id))
 }
 
-/// 「允许调度员代答」开关（默认开）。
+/// 「允许调度员代答」开关和巡检三项（都有默认值）。
 pub async fn get_dispatch_settings(
     Extension(state): Extension<Arc<AppState>>,
 ) -> Json<crate::commands::dispatch_answer::DispatchSettings> {
@@ -88,7 +88,8 @@ pub async fn get_dispatch_settings(
 
 #[derive(serde::Deserialize)]
 pub struct SetDispatchSettingsParams {
-    pub settings: crate::commands::dispatch_answer::DispatchSettings,
+    /// 只改给了的项（老客户端只发 `allow_answer`，巡检三项不变）。
+    pub settings: crate::commands::dispatch_answer::DispatchSettingsPatch,
 }
 
 pub async fn set_dispatch_settings(

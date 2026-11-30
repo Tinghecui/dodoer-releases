@@ -845,42 +845,165 @@ fn map_plan_answer(answer: &Value) -> Result<PlanApprovalAnswer, String> {
     Ok(PlanApprovalAnswer { decision, feedback })
 }
 
-// -------- 「允许调度员代答」开关 ---------------------------------------------
+// -------- 「允许调度员代答」开关和巡检设置 -----------------------------------
 
-/// 调度员的设置（现在只有一项）。
+/// `app_metadata` 里「调度员巡检」总开关的键，默认开（#1910）。
+pub const KEY_WATCH_ENABLED: &str = "dispatch.watch_enabled";
+/// 疑似卡住的分钟数，默认 [`DEFAULT_WATCH_STALL_MINUTES`]；`0` = 不报疑似卡住。
+pub const KEY_WATCH_STALL_MINUTES: &str = "dispatch.watch_stall_minutes";
+/// 汇总间隔分钟数，默认 [`DEFAULT_WATCH_HEARTBEAT_MINUTES`]；`0` = 不发汇总。
+pub const KEY_WATCH_HEARTBEAT_MINUTES: &str = "dispatch.watch_heartbeat_minutes";
+pub const DEFAULT_WATCH_STALL_MINUTES: u32 = 20;
+pub const DEFAULT_WATCH_HEARTBEAT_MINUTES: u32 = 60;
+/// 疑似卡住的分钟数不是 0 时的范围。
+pub const WATCH_STALL_MINUTES_RANGE: std::ops::RangeInclusive<u32> = 5..=240;
+/// 汇总间隔不是 0 时的范围。
+pub const WATCH_HEARTBEAT_MINUTES_RANGE: std::ops::RangeInclusive<u32> = 15..=1440;
+
+/// 调度员的设置：代答开关和巡检三项（#1910）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct DispatchSettings {
     pub allow_answer: bool,
+    pub watch_enabled: bool,
+    pub watch_stall_minutes: u32,
+    pub watch_heartbeat_minutes: u32,
 }
 
 impl Default for DispatchSettings {
     fn default() -> Self {
-        Self { allow_answer: true }
+        Self {
+            allow_answer: true,
+            watch_enabled: true,
+            watch_stall_minutes: DEFAULT_WATCH_STALL_MINUTES,
+            watch_heartbeat_minutes: DEFAULT_WATCH_HEARTBEAT_MINUTES,
+        }
     }
 }
 
-/// 读开关；没存过、存坏了都当作开。
+/// `set_dispatch_settings` 的请求：只改给了的项。老客户端只发 `{allow_answer}`，
+/// 巡检三项不变（不能被冲回默认值）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DispatchSettingsPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_answer: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_stall_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_heartbeat_minutes: Option<u32>,
+}
+
+/// 分钟数：`0` 表示关掉这一项，否则要在 `range` 里。
+fn minutes_in_range(minutes: u32, range: &std::ops::RangeInclusive<u32>) -> bool {
+    minutes == 0 || range.contains(&minutes)
+}
+
+/// 读一个存着的分钟数；没存过、存坏了、超出范围都用默认值。
+async fn load_minutes(
+    conn: &DatabaseConnection,
+    key: &str,
+    range: &std::ops::RangeInclusive<u32>,
+    default: u32,
+) -> u32 {
+    match app_metadata_service::get_value(conn, key).await {
+        Ok(Some(raw)) => raw
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|m| minutes_in_range(*m, range))
+            .unwrap_or(default),
+        _ => default,
+    }
+}
+
+/// 读设置；没存过、存坏了的项用默认值（代答开、巡检开、20 分钟、60 分钟）。
 pub async fn load_dispatch_settings(conn: &DatabaseConnection) -> DispatchSettings {
     let mut settings = DispatchSettings::default();
     if let Ok(Some(raw)) = app_metadata_service::get_value(conn, KEY_ALLOW_ANSWER).await {
-        if let Ok(v) = raw.parse::<bool>() {
+        if let Ok(v) = raw.trim().parse::<bool>() {
             settings.allow_answer = v;
         }
     }
+    if let Ok(Some(raw)) = app_metadata_service::get_value(conn, KEY_WATCH_ENABLED).await {
+        if let Ok(v) = raw.trim().parse::<bool>() {
+            settings.watch_enabled = v;
+        }
+    }
+    settings.watch_stall_minutes = load_minutes(
+        conn,
+        KEY_WATCH_STALL_MINUTES,
+        &WATCH_STALL_MINUTES_RANGE,
+        DEFAULT_WATCH_STALL_MINUTES,
+    )
+    .await;
+    settings.watch_heartbeat_minutes = load_minutes(
+        conn,
+        KEY_WATCH_HEARTBEAT_MINUTES,
+        &WATCH_HEARTBEAT_MINUTES_RANGE,
+        DEFAULT_WATCH_HEARTBEAT_MINUTES,
+    )
+    .await;
     settings
 }
 
-/// 存开关并通知界面。桌面命令和 HTTP 接口共用。
+/// 存设置并通知界面，返回存完以后的整份设置。桌面命令和 HTTP 接口共用。
+/// 只改 `patch` 里给了的项；有一项超出范围就报错，什么都不存。
 pub async fn set_dispatch_settings_core(
     conn: &DatabaseConnection,
     emitter: &EventEmitter,
-    desired: DispatchSettings,
+    patch: DispatchSettingsPatch,
 ) -> Result<DispatchSettings, AppCommandError> {
-    app_metadata_service::upsert_value(conn, KEY_ALLOW_ANSWER, &desired.allow_answer.to_string())
+    use crate::db::error::DbError;
+    use sea_orm::TransactionTrait;
+    if let Some(m) = patch.watch_stall_minutes {
+        if !minutes_in_range(m, &WATCH_STALL_MINUTES_RANGE) {
+            return Err(AppCommandError::invalid_input(format!(
+                "watch_stall_minutes must be 0 or between {} and {}, got {m}",
+                WATCH_STALL_MINUTES_RANGE.start(),
+                WATCH_STALL_MINUTES_RANGE.end()
+            )));
+        }
+    }
+    if let Some(m) = patch.watch_heartbeat_minutes {
+        if !minutes_in_range(m, &WATCH_HEARTBEAT_MINUTES_RANGE) {
+            return Err(AppCommandError::invalid_input(format!(
+                "watch_heartbeat_minutes must be 0 or between {} and {}, got {m}",
+                WATCH_HEARTBEAT_MINUTES_RANGE.start(),
+                WATCH_HEARTBEAT_MINUTES_RANGE.end()
+            )));
+        }
+    }
+    let mut writes: Vec<(&str, String)> = Vec::new();
+    if let Some(v) = patch.allow_answer {
+        writes.push((KEY_ALLOW_ANSWER, v.to_string()));
+    }
+    if let Some(v) = patch.watch_enabled {
+        writes.push((KEY_WATCH_ENABLED, v.to_string()));
+    }
+    if let Some(v) = patch.watch_stall_minutes {
+        writes.push((KEY_WATCH_STALL_MINUTES, v.to_string()));
+    }
+    if let Some(v) = patch.watch_heartbeat_minutes {
+        writes.push((KEY_WATCH_HEARTBEAT_MINUTES, v.to_string()));
+    }
+    // 几项一起存：中途失败时一项都不留。
+    let txn = conn
+        .begin()
         .await
-        .map_err(AppCommandError::from)?;
-    emit_event(emitter, DISPATCH_SETTINGS_CHANGED_EVENT, &desired);
-    Ok(desired)
+        .map_err(|e| AppCommandError::from(DbError::from(e)))?;
+    for (key, value) in &writes {
+        app_metadata_service::upsert_value(&txn, key, value)
+            .await
+            .map_err(AppCommandError::from)?;
+    }
+    txn.commit()
+        .await
+        .map_err(|e| AppCommandError::from(DbError::from(e)))?;
+    let saved = load_dispatch_settings(conn).await;
+    emit_event(emitter, DISPATCH_SETTINGS_CHANGED_EVENT, &saved);
+    Ok(saved)
 }
 
 /// 界面用：会话 `conversation_id` 上调度员代答过的记录（显示「由调度员代答」和
@@ -915,7 +1038,7 @@ pub async fn get_dispatch_settings(
 pub async fn set_dispatch_settings(
     app: tauri::AppHandle,
     db: tauri::State<'_, crate::db::AppDatabase>,
-    settings: DispatchSettings,
+    settings: DispatchSettingsPatch,
 ) -> Result<DispatchSettings, AppCommandError> {
     let emitter = EventEmitter::from_app(&app);
     set_dispatch_settings_core(&db.conn, &emitter, settings).await
@@ -1448,8 +1571,9 @@ mod tests {
         set_dispatch_settings_core(
             &f.db.conn,
             &EventEmitter::Noop,
-            DispatchSettings {
-                allow_answer: false,
+            DispatchSettingsPatch {
+                allow_answer: Some(false),
+                ..Default::default()
             },
         )
         .await
@@ -1573,5 +1697,167 @@ mod tests {
             assert_eq!(err.status, "stale", "{which}: {err:?}");
             assert!(f.answers.records_for(id).is_empty(), "{which}");
         }
+    }
+
+    // -------- 巡检设置（#1910 完成标准 4） ------------------------------------
+
+    /// 没存过时：代答开、巡检开、20 分钟、60 分钟。
+    #[tokio::test]
+    async fn watch_settings_default_when_never_saved() {
+        let db = fresh_in_memory_db().await;
+        let s = load_dispatch_settings(&db.conn).await;
+        assert!(s.allow_answer);
+        assert!(s.watch_enabled);
+        assert_eq!(s.watch_stall_minutes, 20);
+        assert_eq!(s.watch_heartbeat_minutes, 60);
+        assert_eq!(s, DispatchSettings::default());
+    }
+
+    /// 老客户端只发 `{allow_answer}`：巡检三项不变；只改一项巡检设置时别的项不变。
+    #[tokio::test]
+    async fn a_partial_update_keeps_the_other_settings() {
+        let db = fresh_in_memory_db().await;
+        let saved = set_dispatch_settings_core(
+            &db.conn,
+            &EventEmitter::Noop,
+            DispatchSettingsPatch {
+                watch_enabled: Some(false),
+                watch_stall_minutes: Some(30),
+                watch_heartbeat_minutes: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!saved.watch_enabled);
+        assert_eq!(saved.watch_stall_minutes, 30);
+        assert_eq!(saved.watch_heartbeat_minutes, 0);
+        assert!(saved.allow_answer);
+
+        // 老客户端的请求体：只有 allow_answer。
+        let old_client: DispatchSettingsPatch =
+            serde_json::from_value(json!({ "allow_answer": false })).unwrap();
+        let saved = set_dispatch_settings_core(&db.conn, &EventEmitter::Noop, old_client)
+            .await
+            .unwrap();
+        assert!(!saved.allow_answer);
+        assert!(!saved.watch_enabled);
+        assert_eq!(saved.watch_stall_minutes, 30);
+        assert_eq!(saved.watch_heartbeat_minutes, 0);
+
+        let saved = set_dispatch_settings_core(
+            &db.conn,
+            &EventEmitter::Noop,
+            DispatchSettingsPatch {
+                watch_stall_minutes: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.watch_stall_minutes, 0);
+        assert_eq!(saved.watch_heartbeat_minutes, 0);
+        assert!(!saved.watch_enabled);
+        assert!(!saved.allow_answer);
+        assert_eq!(load_dispatch_settings(&db.conn).await, saved);
+    }
+
+    /// 超出范围报错、什么都不存（同一次请求里合法的项也不存）；边界值和 0 能存。
+    #[tokio::test]
+    async fn out_of_range_minutes_are_refused_and_nothing_is_saved() {
+        let db = fresh_in_memory_db().await;
+        for patch in [
+            DispatchSettingsPatch {
+                allow_answer: Some(false),
+                watch_stall_minutes: Some(4),
+                ..Default::default()
+            },
+            DispatchSettingsPatch {
+                watch_enabled: Some(false),
+                watch_stall_minutes: Some(241),
+                ..Default::default()
+            },
+            DispatchSettingsPatch {
+                watch_stall_minutes: Some(30),
+                watch_heartbeat_minutes: Some(14),
+                ..Default::default()
+            },
+            DispatchSettingsPatch {
+                watch_heartbeat_minutes: Some(1441),
+                ..Default::default()
+            },
+        ] {
+            let err = set_dispatch_settings_core(&db.conn, &EventEmitter::Noop, patch.clone())
+                .await
+                .unwrap_err();
+            assert!(err.message.contains("minutes"), "{patch:?}: {err:?}");
+            assert_eq!(
+                load_dispatch_settings(&db.conn).await,
+                DispatchSettings::default(),
+                "{patch:?}"
+            );
+        }
+        for (stall, heartbeat) in [(5, 15), (240, 1440), (0, 0)] {
+            let saved = set_dispatch_settings_core(
+                &db.conn,
+                &EventEmitter::Noop,
+                DispatchSettingsPatch {
+                    watch_stall_minutes: Some(stall),
+                    watch_heartbeat_minutes: Some(heartbeat),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(saved.watch_stall_minutes, stall);
+            assert_eq!(saved.watch_heartbeat_minutes, heartbeat);
+        }
+    }
+
+    /// 存坏了（不是数、超出范围、不是布尔）的项用默认值，别的项照读。
+    #[tokio::test]
+    async fn corrupt_watch_settings_fall_back_to_defaults() {
+        let db = fresh_in_memory_db().await;
+        app_metadata_service::upsert_value(&db.conn, KEY_WATCH_ENABLED, "maybe")
+            .await
+            .unwrap();
+        app_metadata_service::upsert_value(&db.conn, KEY_WATCH_STALL_MINUTES, "abc")
+            .await
+            .unwrap();
+        app_metadata_service::upsert_value(&db.conn, KEY_WATCH_HEARTBEAT_MINUTES, "3")
+            .await
+            .unwrap();
+        app_metadata_service::upsert_value(&db.conn, KEY_ALLOW_ANSWER, "false")
+            .await
+            .unwrap();
+        let s = load_dispatch_settings(&db.conn).await;
+        assert!(!s.allow_answer);
+        assert!(s.watch_enabled);
+        assert_eq!(s.watch_stall_minutes, 20);
+        assert_eq!(s.watch_heartbeat_minutes, 60);
+        app_metadata_service::upsert_value(&db.conn, KEY_WATCH_STALL_MINUTES, "-5")
+            .await
+            .unwrap();
+        app_metadata_service::upsert_value(&db.conn, KEY_WATCH_HEARTBEAT_MINUTES, "99999")
+            .await
+            .unwrap();
+        let s = load_dispatch_settings(&db.conn).await;
+        assert_eq!(s.watch_stall_minutes, 20);
+        assert_eq!(s.watch_heartbeat_minutes, 60);
+    }
+
+    /// 改了照旧发 `dispatch-settings://changed`，带存完以后的整份设置。
+    #[test]
+    fn the_settings_serialize_with_all_four_fields() {
+        let v = serde_json::to_value(DispatchSettings::default()).unwrap();
+        assert_eq!(
+            v,
+            json!({
+                "allow_answer": true,
+                "watch_enabled": true,
+                "watch_stall_minutes": 20,
+                "watch_heartbeat_minutes": 60
+            })
+        );
     }
 }

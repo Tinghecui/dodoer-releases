@@ -54,6 +54,7 @@ pub mod delegation;
 pub mod dispatch_answer;
 pub mod dispatch_send;
 pub mod dispatch_tools;
+pub mod dispatch_watch;
 pub mod dispatcher;
 pub mod experts;
 pub mod feedback;

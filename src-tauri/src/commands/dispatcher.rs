@@ -56,9 +56,9 @@ pub const DISPATCH_TOOLS: [&str; 7] = [
 pub const DISPATCH_ONLY_ERROR: &str =
     "只有调度员能用这个工具（only the dispatcher conversation may call this tool）";
 
-/// 完成标准 11：六个工具的说明和 [`RULES_CONTENT`] 都要提到的几样（工具、参数和
+/// 完成标准 11：七个工具的说明和 [`RULES_CONTENT`] 都要提到的几样（工具、参数和
 /// 模式的名字，中英文的说明里写法一样）。
-pub const RULE_POINTS: [&str; 10] = [
+pub const RULE_POINTS: [&str; 12] = [
     "list_sessions",
     "get_project_memory",
     "send_to_session",
@@ -69,6 +69,8 @@ pub const RULE_POINTS: [&str; 10] = [
     "answer_session_prompt",
     "user_authorization",
     "MEMORY.md",
+    "watch_sessions",
+    "〔巡检〕",
 ];
 
 /// [`RULES_FILE`] 的全文。
@@ -104,6 +106,16 @@ pub const RULES_CONTENT: &str = "\
 - 别的会话卡在提问、权限请求或计划审批上时（`wait_sessions` 会告诉你），先用 `get_pending_prompt` 读出全文，默认把全文转告用户，并强烈建议用户自己定。
 - 只有用户在这次对话里明确授权（或者事先给过覆盖这类事的长期授权），才调用 `answer_session_prompt` 代答，并把授权的原话填进 `user_authorization`；`prompt_id` 用 `get_pending_prompt` 给的那个。
 - 代答在目标会话里会显示「由调度员代答」和授权原话，每次都有记录。回 `stale` 说明那张卡已经变了，重新读一遍再说，不要答「最新的那个」；回 `not_allowed` 说明用户在设置里关掉了「允许调度员代答」，只能转告。
+
+## 巡检消息
+
+- 以「〔巡检〕」开头的消息是 codeg 后端自动发的提醒，不是用户说的话。后端替你盯着名单上的会话：一轮跑完、出错、开始等用户回答、疑似卡住（在跑但很久没有任何输出）时，过一小会儿合成一条发给你；另外隔一段时间发一次在跑会话的汇总。
+- 收到后先用 `get_session_info` / `get_pending_prompt` 看清楚，判断它有没有卡死、方向合不合理，把结论写进回复告诉用户（带会话链接），值得以后记得的写进记忆。
+- 只看、只汇报：疑似卡住时不要自己插话、打断或代答，照旧要用户授权（`steer`、`interrupt`、`answer_session_prompt` 的规矩不变）。
+- 「疑似卡住」可能只是在跑很长的命令（编译、测试），先看再说。
+- 没什么要说的就一两句话带过，不要长篇。
+- 名单是怎么来的：你用 `start_session` 开过的、用 `send_to_session` 发过话的、用 `watch_sessions` 的 `add` 加进来的会话，都会被打上「调度」标签进入名单；用户在侧栏去掉某个会话的「调度」标签，它就不再被盯。
+- 不再需要盯的会话（事情做完了、用户不让管了），用 `watch_sessions` 的 `remove` 移出名单。
 
 ## 汇报和记忆
 
@@ -520,6 +532,45 @@ mod tests {
             assert!(
                 RULES_CONTENT.contains(point),
                 "rules must mention `{point}`"
+            );
+        }
+    }
+
+    /// #1910 完成标准 11：内置规矩有「巡检消息」一节：消息是后端发的、不是用户说的；
+    /// 先看清楚再写结论告诉用户；只看、只汇报，疑似卡住不插话、不打断、不代答，
+    /// 照旧要用户授权；名单怎么来的、怎么移出。
+    #[test]
+    fn rules_content_states_the_watch_rules() {
+        let section = RULES_CONTENT
+            .split("## 巡检消息")
+            .nth(1)
+            .expect("rules must have a 「巡检消息」 section");
+        for point in [
+            "〔巡检〕",
+            "不是用户说的",
+            "get_session_info",
+            "get_pending_prompt",
+            "卡死",
+            "方向",
+            "链接",
+            "记忆",
+            "只看、只汇报",
+            "疑似",
+            "插话",
+            "打断",
+            "代答",
+            "授权",
+            "很长的命令",
+            "一两句话",
+            "start_session",
+            "send_to_session",
+            "watch_sessions",
+            "「调度」标签",
+            "remove",
+        ] {
+            assert!(
+                section.contains(point),
+                "watch rules must mention `{point}`"
             );
         }
     }

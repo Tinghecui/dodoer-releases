@@ -3249,6 +3249,13 @@ export interface RuntimeActions {
    * client is a pure viewer of it (never touches an owner's in-memory reply).
    */
   syncViewerDetail: (conversationId: number) => void
+  /**
+   * The sidebar row of an open conversation changed across a reconnect: pull
+   * the rounds that ran elsewhere while this client was offline (#1899). Pure
+   * viewers go through `syncViewerDetail`; an idle session holding its own
+   * promoted turns commits only a read with prompts it never saw.
+   */
+  syncMissedTurns: (conversationId: number) => void
   syncTurnMetadata: (
     dbConversationId: number,
     runtimeConversationId?: number
@@ -3555,6 +3562,103 @@ function holdsExactlyTurns(
   ids: ReadonlySet<string>
 ): boolean {
   return turns.length === ids.size && turns.every((t) => ids.has(t.id))
+}
+
+// ─── Rounds missed while disconnected (#1899) ────────────────────────────
+// A reconnect drops every `conversation://changed` fired while the socket was
+// down, so an open conversation that another client (or an automation) ran a
+// round in meanwhile stays on its pre-disconnect content. The workspace layer
+// diffs the sidebar list across the reconnect refetch and calls
+// `syncMissedTurns` for each changed row. A pure viewer then takes the ordinary
+// `syncViewerDetail` path. A session that sent from HERE before (its promoted
+// turns in `localTurns`, see `isPureViewerSession`) must not be refetched over
+// blindly — its last reply may still be mid-flush (`completeTurn`) — so it
+// reads first and commits only a read that holds MORE prompts than it has.
+// Polled on `UNSEEN_TURN_RESYNC_DELAYS_MS` while the extra round's reply is not
+// written yet; separate cancel map so it never supersedes an unseen-turn resync.
+const missedTurnResyncCancels = new Map<number, () => void>()
+
+function cancelMissedTurnResync(conversationId: number): void {
+  missedTurnResyncCancels.get(conversationId)?.()
+}
+
+/**
+ * Whether a read of the transcript holds a prompt this client never saw, past
+ * what `local` (the session's `localTurns`) already shows. Counted from the
+ * batch start where the read's window contains it; otherwise (start unknown,
+ * or outside the window) the last prompt on disk must differ from the last
+ * local one.
+ */
+function holdsMissedPrompt(
+  detail: DbConversationDetail,
+  batchBoundaryIndex: number | null,
+  local: MessageTurn[]
+): boolean {
+  const turns = detail.turns
+  const localPrompts = local.filter((t) => t.role === "user")
+  const start =
+    batchBoundaryIndex === null
+      ? -1
+      : batchBoundaryIndex - turnsOffsetOf(detail)
+  if (start >= 0 && start <= turns.length) {
+    let onDisk = 0
+    for (let i = start; i < turns.length; i++) {
+      if (turns[i].role === "user") onDisk++
+    }
+    return onDisk > localPrompts.length
+  }
+  let lastOnDisk: MessageTurn | undefined
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (turns[i].role === "user") {
+      lastOnDisk = turns[i]
+      break
+    }
+  }
+  if (!lastOnDisk) return false
+  // No local prompt to compare against: can't tell a missed round from the
+  // batch's own reply, so read it as nothing missed.
+  const lastLocal = localPrompts[localPrompts.length - 1]
+  if (!lastLocal) return false
+  return userTurnContentKey(lastOnDisk) !== userTurnContentKey(lastLocal)
+}
+
+/**
+ * Whether a read that `holdsMissedPrompt` is complete enough to commit: it
+ * holds this client's own rounds and ends on a reply (before any prompt still
+ * running). Where the batch start is in the window this is exactly
+ * `holdsUnseenTurnReply`. Without it, that check's fallback (the LAST prompt on
+ * disk is the local one) contradicts a missed prompt by definition, so instead
+ * the local last prompt must be somewhere on disk and the tail must be a reply.
+ */
+function holdsMissedTurnReply(
+  detail: DbConversationDetail,
+  batchBoundaryIndex: number | null,
+  local: MessageTurn[]
+): boolean {
+  const turns = detail.turns
+  const start =
+    batchBoundaryIndex === null
+      ? -1
+      : batchBoundaryIndex - turnsOffsetOf(detail)
+  if (start >= 0 && start <= turns.length) {
+    return holdsUnseenTurnReply(detail, batchBoundaryIndex, local)
+  }
+  const inFlightId = detail.in_flight_user_turn_id ?? null
+  const end =
+    inFlightId === null
+      ? turns.length
+      : turns.findIndex((t) => t.role === "user" && t.id === inFlightId)
+  if (end <= 0 || turns[end - 1].role === "user") return false
+  const prompts = local.filter((t) => t.role === "user")
+  const lastLocal = prompts[prompts.length - 1]
+  if (!lastLocal) return false
+  const key = userTurnContentKey(lastLocal)
+  for (let i = 0; i < end; i++) {
+    if (turns[i].role === "user" && userTurnContentKey(turns[i]) === key) {
+      return true
+    }
+  }
+  return false
 }
 
 // Resolve the RUNTIME-session key for a `conversation://changed` nudge, which
@@ -4831,6 +4935,135 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     attempt(0)
   }
 
+  // A row of the sidebar list changed across a reconnect (see
+  // `missedTurnResyncCancels`): bring the open conversation's detail up to
+  // what ran elsewhere while this client was offline. Takes the DB id. No-op
+  // for a conversation not open here, one whose detail was never loaded (a
+  // background tab loads fresh when shown), and one sending or streaming.
+  const syncMissedTurns = (nudgedConversationId: number): void => {
+    const conversationId = resolveViewerRuntimeId(
+      get().byConversationId,
+      nudgedConversationId
+    )
+    if (conversationId == null) return
+    const session = get().byConversationId.get(conversationId)
+    if (!session) return
+    if (session.detail == null && session.localTurns.length === 0) return
+    if (
+      session.syncState === "awaiting_persist" ||
+      session.liveMessage !== null ||
+      session.optimisticTurns.length > 0
+    )
+      return
+    if (isPureViewerSession(session)) {
+      syncViewerDetail(nudgedConversationId)
+      return
+    }
+    if (session.localTurns.length === 0 || session.detailLoading) return
+    // An unseen-turn resync already owns these `localTurns`.
+    if (unseenTurnResyncCancels.has(conversationId)) return
+    resyncMissedTurns(conversationId)
+  }
+
+  // Read-then-commit for a session holding turns it promoted itself. Commits,
+  // like `resyncUnseenTurnEnd`, only a read holding every round of the batch
+  // down to a reply (`holdsMissedTurnReply`) — and, first, a read that holds a
+  // prompt this client never saw (`holdsMissedPrompt`). A read without one
+  // means nothing was missed (or it is not on disk yet in a way we can tell):
+  // stop, touching nothing.
+  const resyncMissedTurns = (conversationId: number): void => {
+    cancelMissedTurnResync(conversationId)
+    const session = get().byConversationId.get(conversationId)
+    if (!session) return
+    const local = session.localTurns
+    const staleIds = new Set(local.map((t) => t.id))
+    const batchBoundaryIndex = session.batchBoundaryIndex
+
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const cancel = (): void => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+      if (missedTurnResyncCancels.get(conversationId) === cancel) {
+        missedTurnResyncCancels.delete(conversationId)
+      }
+    }
+    missedTurnResyncCancels.set(conversationId, cancel)
+
+    const retry = (n: number): void => {
+      if (n + 1 >= UNSEEN_TURN_RESYNC_DELAYS_MS.length) {
+        cancel()
+        return
+      }
+      timer = setTimeout(
+        () => attempt(n + 1),
+        UNSEEN_TURN_RESYNC_DELAYS_MS[n + 1]
+      )
+    }
+
+    // Still the idle session this resync was started for: same promoted
+    // turns, nothing sending, streaming or loading meanwhile.
+    const stillIdle = (
+      cur: ConversationRuntimeSession | undefined
+    ): cur is ConversationRuntimeSession =>
+      !!cur &&
+      holdsExactlyTurns(cur.localTurns, staleIds) &&
+      cur.syncState !== "awaiting_persist" &&
+      cur.liveMessage === null &&
+      cur.optimisticTurns.length === 0 &&
+      !cur.detailLoading
+
+    const attempt = (n: number): void => {
+      if (cancelled) return
+      const cur = get().byConversationId.get(conversationId)
+      if (!stillIdle(cur)) {
+        cancel()
+        return
+      }
+      const fetchId = cur.dbConversationId ?? conversationId
+      if (fetchId <= 0) {
+        cancel()
+        return
+      }
+      const generation = bumpFetchGeneration(conversationId)
+      fetchDetailWindowed(fetchId, cur.detail)
+        .then((detail) => {
+          if (cancelled) return
+          const now = get().byConversationId.get(conversationId)
+          if (!stillIdle(now)) {
+            cancel()
+            return
+          }
+          if (!holdsMissedPrompt(detail, batchBoundaryIndex, local)) {
+            cancel()
+            return
+          }
+          // A later read owns the detail; this one may predate it. Or the
+          // missed round's reply is not written yet.
+          if (
+            !isLatestGeneration(conversationId, generation) ||
+            !holdsMissedTurnReply(detail, batchBoundaryIndex, local)
+          ) {
+            retry(n)
+            return
+          }
+          dispatch({
+            type: "FETCH_DETAIL_SUCCESS",
+            conversationId,
+            detail,
+            preserveLive: true,
+            dropLiveTurnIds: [...staleIds],
+          })
+          cancel()
+        })
+        .catch(() => {
+          if (!cancelled) retry(n)
+        })
+    }
+
+    attempt(0)
+  }
+
   const syncTurnMetadata = (
     dbConversationId: number,
     runtimeConversationId?: number
@@ -5062,6 +5295,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     loadOlderTurnsThrough,
     markOutOfTurnContent,
     syncViewerDetail,
+    syncMissedTurns,
     syncTurnMetadata,
     completeTurn: (conversationId, liveMessage) => {
       // Deliberately NO refetchDetail here (tried and reverted — see git
@@ -5203,11 +5437,13 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       cancelViewerDetailSync(conversationId)
       unseenTurnEnds.delete(conversationId)
       cancelUnseenTurnResync(conversationId)
+      cancelMissedTurnResync(conversationId)
       dispatch({ type: "REMOVE_CONVERSATION", conversationId })
     },
     reset: () => {
       unseenTurnEnds.clear()
       for (const cancel of [...unseenTurnResyncCancels.values()]) cancel()
+      for (const cancel of [...missedTurnResyncCancels.values()]) cancel()
       dispatch({ type: "RESET" })
     },
   }
@@ -5376,6 +5612,8 @@ export function resetConversationRuntimeStore(): void {
   unseenTurnEnds.clear()
   for (const cancel of [...unseenTurnResyncCancels.values()]) cancel()
   unseenTurnResyncCancels.clear()
+  for (const cancel of [...missedTurnResyncCancels.values()]) cancel()
+  missedTurnResyncCancels.clear()
   for (const pending of pendingSessionReleases.values()) clearTimeout(pending)
   pendingSessionReleases.clear()
   timelineCache = new WeakMap()

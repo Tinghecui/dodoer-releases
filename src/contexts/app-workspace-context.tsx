@@ -4,7 +4,10 @@ import { useEffect, type ReactNode } from "react"
 import { getGitHead } from "@/lib/api"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import { useAcpEvent } from "@/contexts/acp-connections-context"
-import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import {
+  changedConversationIds,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import { useTabStore } from "@/stores/tab-store"
 import {
@@ -34,6 +37,25 @@ function syncOpenViewerDetail(conversationId: number): void {
   useConversationRuntimeStore
     .getState()
     .actions.syncViewerDetail(conversationId)
+}
+
+/**
+ * Reconnect backstop. The refetch alone fixes the sidebar, but the dropped
+ * `conversation://changed` nudges also drove `syncOpenViewerDetail`: an open
+ * conversation that ran a round elsewhere while this client was offline kept
+ * its pre-disconnect content until reopened (#1899). So diff the list across
+ * the refetch and treat each changed row as a missed nudge — only the rows
+ * that changed, not every open conversation. A failed refetch does nothing.
+ */
+async function refreshAfterReconnect(): Promise<void> {
+  const before = useAppWorkspaceStore.getState().conversations
+  await useAppWorkspaceStore.getState().refreshConversations()
+  const after = useAppWorkspaceStore.getState()
+  if (after.conversationsError != null) return
+  const { syncMissedTurns } = useConversationRuntimeStore.getState().actions
+  for (const id of changedConversationIds(before, after.conversations)) {
+    syncMissedTurns(id)
+  }
 }
 
 /**
@@ -92,7 +114,7 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
     // (receiver_count == 0). A full re-fetch on reconnect reconciles. Returns
     // null on desktop IPC (no disconnect window) → no-op there.
     const offReconnect = onTransportReconnect(() => {
-      void useAppWorkspaceStore.getState().refreshConversations()
+      void refreshAfterReconnect()
     })
 
     return () => {

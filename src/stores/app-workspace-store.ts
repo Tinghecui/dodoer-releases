@@ -198,6 +198,32 @@ function withConversations(conversations: DbConversationSummary[]) {
   }
 }
 
+/**
+ * Ids of the rows whose `updated_at`, `message_count` or `status` differ
+ * between two snapshots of the conversation list (a reconnect's refetch vs.
+ * the list held before it, #1899). A row absent from `before` is not reported:
+ * a conversation new to this client has no open detail to bring up to date.
+ */
+export function changedConversationIds(
+  before: readonly DbConversationSummary[],
+  after: readonly DbConversationSummary[]
+): number[] {
+  const prev = new Map(before.map((c) => [c.id, c]))
+  const changed: number[] = []
+  for (const row of after) {
+    const old = prev.get(row.id)
+    if (!old) continue
+    if (
+      old.updated_at !== row.updated_at ||
+      old.message_count !== row.message_count ||
+      old.status !== row.status
+    ) {
+      changed.push(row.id)
+    }
+  }
+  return changed
+}
+
 // Bound on the soft-delete tombstone set (see `deletedIds`). The eviction
 // window — 512 deletions — far exceeds any realistic late/out-of-order event
 // delay, so a row can never be resurrected in practice while memory stays

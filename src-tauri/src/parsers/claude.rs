@@ -3396,6 +3396,8 @@ fn extract_claude_user_image(item: &serde_json::Value) -> Option<ContentBlock> {
             data,
             mime_type,
             uri: None,
+            image_id: None,
+            byte_len: None,
         });
     }
 
@@ -3422,6 +3424,8 @@ fn extract_claude_user_image(item: &serde_json::Value) -> Option<ContentBlock> {
         data: source_data.to_string(),
         mime_type: mime_type.to_string(),
         uri,
+        image_id: None,
+        byte_len: None,
     })
 }
 
@@ -4390,10 +4394,13 @@ fn extract_tool_result_images(item: &serde_json::Value) -> Vec<ImageData> {
                 data,
                 mime_type,
                 uri,
+                ..
             }) => Some(ImageData {
                 data,
                 mime_type,
                 uri,
+                image_id: None,
+                byte_len: None,
             }),
             _ => None,
         })
@@ -9926,7 +9933,7 @@ mod tests {
         assert!(matches!(&blocks[0], ContentBlock::Text { text } if text == "这个图片里面是什么"));
         assert!(matches!(
             &blocks[1],
-            ContentBlock::Image { data, mime_type, uri }
+            ContentBlock::Image { data, mime_type, uri, .. }
             if data == "QUJDREVGRw==" && mime_type == "image/jpeg" && uri.is_none()
         ));
     }
@@ -10063,7 +10070,7 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         assert!(matches!(
             &blocks[0],
-            ContentBlock::Image { data, mime_type, uri }
+            ContentBlock::Image { data, mime_type, uri, .. }
             if data == "QUJD" && mime_type == "image/png" && uri.is_none()
         ));
     }

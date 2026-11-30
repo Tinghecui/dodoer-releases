@@ -17408,6 +17408,8 @@ pub(crate) fn extract_tool_call_images(content: &[ToolCallContent]) -> Option<Ve
                     data: img.data.clone(),
                     mime_type: img.mime_type.clone(),
                     uri: img.uri.clone(),
+                    image_id: None,
+                    byte_len: None,
                 });
             }
         }
@@ -17450,6 +17452,8 @@ fn extract_live_tool_call_images(
                 data: data.to_string(),
                 mime_type: mime_type.to_string(),
                 uri: None,
+                image_id: None,
+                byte_len: None,
             })
         })
         .collect();

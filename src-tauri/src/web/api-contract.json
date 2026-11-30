@@ -327,6 +327,7 @@
     "POST /api/get_conversation_branch_tag": "web",
     "POST /api/get_conversation_device": "web",
     "POST /api/get_conversation_goal_markers": "web",
+    "POST /api/get_conversation_image": "前端还没接（#1815 第 2 行接上图片按需加载后由网页端调）",
     "POST /api/get_conversation_model_switches": "web",
     "POST /api/get_delegation_settings": "web",
     "POST /api/get_dispatch_settings": "web",

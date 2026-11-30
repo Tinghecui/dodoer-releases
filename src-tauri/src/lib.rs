@@ -1870,6 +1870,7 @@ mod tauri_app {
                 conversations::get_folder_conversation,
                 conversations::get_folder_conversation_turns,
                 conversations::get_folder_conversation_outline,
+                crate::commands::conversation_images::get_conversation_image,
                 conversations::get_conversation_goal_markers,
                 conversations::get_conversation_model_switches,
                 conversations::search_conversation_messages,

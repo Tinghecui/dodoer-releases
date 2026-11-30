@@ -178,6 +178,9 @@ pub struct GetFolderConversationParams {
     pub tail_turns: Option<usize>,
     #[serde(default)]
     pub from_index: Option<usize>,
+    /// Cowork 加的（#1815）：为 true 时大图只给编号，前端按需取；不带就照旧内联。
+    #[serde(default)]
+    pub images_by_ref: Option<bool>,
 }
 
 pub async fn get_folder_conversation(
@@ -193,6 +196,7 @@ pub async fn get_folder_conversation(
         &state.emitter,
         params.conversation_id,
         window,
+        params.images_by_ref.unwrap_or(false),
     )
     .await?;
     Ok(Json(result))
@@ -264,6 +268,9 @@ pub struct GetFolderConversationTurnsParams {
     pub conversation_id: i32,
     pub before_index: usize,
     pub limit: usize,
+    /// 同 `GetFolderConversationParams::images_by_ref`（#1815）。
+    #[serde(default)]
+    pub images_by_ref: Option<bool>,
 }
 
 pub async fn get_folder_conversation_turns(
@@ -275,6 +282,28 @@ pub async fn get_folder_conversation_turns(
         params.conversation_id,
         params.before_index,
         params.limit,
+        params.images_by_ref.unwrap_or(false),
+    )
+    .await?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetConversationImageParams {
+    pub conversation_id: i32,
+    pub image_id: String,
+}
+
+/// Cowork 加的（#1815）：按编号取会话里的一张图。
+pub async fn get_conversation_image(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<GetConversationImageParams>,
+) -> Result<Json<crate::commands::conversation_images::ConversationImage>, AppCommandError> {
+    let result = crate::commands::conversation_images::get_conversation_image_core(
+        &state.db.conn,
+        params.conversation_id,
+        params.image_id,
     )
     .await?;
     Ok(Json(result))

@@ -928,6 +928,8 @@ pub fn user_turn_block(block: &crate::acp::types::PromptInputBlock) -> ContentBl
             data,
             mime_type,
             uri,
+            image_id: None,
+            byte_len: None,
         },
     }
 }
@@ -2198,6 +2200,8 @@ mod route_sanitizer_tests {
             data: "QUJD".into(),
             mime_type: "image/png".into(),
             uri: None,
+            image_id: None,
+            byte_len: None,
         });
         let detail = sanitized(Fixture {
             summary: summary(None, 1),

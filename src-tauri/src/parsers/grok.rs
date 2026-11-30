@@ -2548,7 +2548,7 @@ mod tests {
         );
         assert!(matches!(
             &turns[0].blocks[1],
-            ContentBlock::Image { data, mime_type, uri }
+            ContentBlock::Image { data, mime_type, uri, .. }
                 if data == "QUJD"
                     && mime_type == "image/png"
                     && uri.as_deref() == Some("clipboard://image.png-abc")

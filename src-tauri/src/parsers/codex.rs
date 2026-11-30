@@ -1683,6 +1683,8 @@ fn mcp_result_images(result: Option<&serde_json::Value>) -> Vec<ImageData> {
                 data: data.to_string(),
                 mime_type: mime_type.to_string(),
                 uri: None,
+                image_id: None,
+                byte_len: None,
             })
         })
         .collect()
@@ -3777,6 +3779,8 @@ impl CodexParser {
                                             data,
                                             mime_type,
                                             uri: None,
+                                            image_id: None,
+                                            byte_len: None,
                                         });
                                     }
                                 }
@@ -4109,6 +4113,8 @@ impl CodexParser {
                                             data: result.to_string(),
                                             mime_type,
                                             uri,
+                                            image_id: None,
+                                            byte_len: None,
                                         }),
                                     }],
                                     timestamp,
@@ -5044,6 +5050,8 @@ impl CodexParser {
                                             data,
                                             mime_type,
                                             uri: None,
+                                            image_id: None,
+                                            byte_len: None,
                                         })
                                         .collect();
                                     messages.push(UnifiedMessage {
@@ -5276,6 +5284,8 @@ impl CodexParser {
                                             // saved_path; event_msg.image_generation_end is
                                             // the only carrier of the on-disk file URI.
                                             uri: None,
+                                            image_id: None,
+                                            byte_len: None,
                                         }),
                                     }],
                                     timestamp,
@@ -7084,6 +7094,8 @@ fn extract_response_item_message_blocks(
                             data,
                             mime_type,
                             uri: None,
+                            image_id: None,
+                            byte_len: None,
                         });
                     }
                     continue;
@@ -7163,6 +7175,8 @@ fn extract_response_item_user_image_blocks(
                     data,
                     mime_type,
                     uri: None,
+                    image_id: None,
+                    byte_len: None,
                 });
             }
             _ => {}
@@ -9236,6 +9250,8 @@ mod tests {
                 data: "QUJD".to_string(),
                 mime_type: "image/png".to_string(),
                 uri: None,
+                image_id: None,
+                byte_len: None,
             },
         ];
         let messages = vec![UnifiedMessage {

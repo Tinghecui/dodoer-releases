@@ -294,6 +294,10 @@ pub fn build_router_with_proxy_auth(
             post(handlers::conversations::get_folder_conversation_turns),
         )
         .route(
+            "/get_conversation_image",
+            post(handlers::conversations::get_conversation_image),
+        )
+        .route(
             "/get_folder_conversation_outline",
             post(handlers::conversations::get_folder_conversation_outline),
         )

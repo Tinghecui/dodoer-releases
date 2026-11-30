@@ -1479,6 +1479,8 @@ fn extract_opencode_file_image(value: &serde_json::Value) -> Option<ContentBlock
                 data,
                 mime_type,
                 uri,
+                image_id: None,
+                byte_len: None,
             });
         }
     }
@@ -1509,6 +1511,8 @@ fn extract_opencode_file_image(value: &serde_json::Value) -> Option<ContentBlock
         data,
         mime_type,
         uri,
+        image_id: None,
+        byte_len: None,
     })
 }
 
@@ -2554,6 +2558,8 @@ fn v2_user_blocks(message: &serde_json::Value, media: &MediaBlobs) -> Vec<Conten
                         data: data.clone(),
                         mime_type: mime.clone(),
                         uri: pick_str(Some(file), &["name"]).map(str::to_string),
+                        image_id: None,
+                        byte_len: None,
                     });
                     continue;
                 }
@@ -3277,7 +3283,7 @@ mod tests {
         let block = extract_opencode_file_image(&value);
         assert!(matches!(
             block,
-            Some(ContentBlock::Image { data, mime_type, uri })
+            Some(ContentBlock::Image { data, mime_type, uri, .. })
             if data == "QUJD" && mime_type == "image/jpeg" && uri.as_deref() == Some("avatar.jpg")
         ));
     }
@@ -6469,6 +6475,7 @@ mod tests {
                 data,
                 mime_type,
                 uri,
+                ..
             }] => {
                 assert_eq!(text, "\"T8: media blob session\"");
                 assert_eq!(data, PIXEL);

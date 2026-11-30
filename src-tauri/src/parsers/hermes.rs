@@ -684,6 +684,8 @@ fn content_part_to_block(part: &serde_json::Value) -> Option<ContentBlock> {
                     data,
                     mime_type,
                     uri: None,
+                    image_id: None,
+                    byte_len: None,
                 })
             } else {
                 // Non-data URL (http/file): keep a textual reference rather than
@@ -946,7 +948,7 @@ mod tests {
         assert!(matches!(&blocks[0], ContentBlock::Text { text } if text == "look:"));
         assert!(matches!(
             &blocks[1],
-            ContentBlock::Image { data, mime_type, uri }
+            ContentBlock::Image { data, mime_type, uri, .. }
             if data == "QUJD" && mime_type == "image/png" && uri.is_none()
         ));
     }

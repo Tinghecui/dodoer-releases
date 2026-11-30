@@ -909,6 +909,8 @@ fn decode_user_images(conn: &Connection, msg: &[u8]) -> Vec<ContentBlock> {
             data: STANDARD.encode(&bytes),
             mime_type,
             uri: None,
+            image_id: None,
+            byte_len: None,
         });
     }
     out
@@ -3874,6 +3876,7 @@ mod tests {
                 data,
                 mime_type,
                 uri,
+                ..
             } => {
                 assert_eq!(data, &STANDARD.encode(png_bytes));
                 assert_eq!(mime_type, "image/png");

@@ -648,6 +648,8 @@ fn read_prompt_image(blobs: &Path, item: &Value) -> Option<ContentBlock> {
             .get("original_filename")
             .and_then(Value::as_str)
             .map(String::from),
+        image_id: None,
+        byte_len: None,
     })
 }
 

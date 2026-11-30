@@ -654,6 +654,8 @@ fn attachment_image_block(attachment: Option<&Value>, attachments: Option<&Path>
         // characters; `None` lets the frontend derive `image.<ext>` from the
         // mime instead. A ref that kept the user's own file name uses that.
         uri: name.map(String::from),
+        image_id: None,
+        byte_len: None,
     }
 }
 
@@ -2812,6 +2814,7 @@ mod tests {
                 data,
                 mime_type,
                 uri,
+                ..
             } => {
                 use base64::{engine::general_purpose::STANDARD, Engine as _};
                 assert_eq!(STANDARD.decode(data).expect("valid base64"), bytes);

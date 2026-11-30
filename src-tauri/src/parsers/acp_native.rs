@@ -777,6 +777,8 @@ fn apply_update(
                         data: image.data.clone(),
                         mime_type: image.mime_type.clone(),
                         uri: image.uri.clone(),
+                        image_id: None,
+                        byte_len: None,
                     });
                 }
                 other => {
@@ -1254,7 +1256,7 @@ mod tests {
             assert!(matches!(&blocks[index], ContentBlock::Text { text } if text == expected));
         }
         assert!(
-            matches!(&blocks[4], ContentBlock::Image { data, mime_type, uri }
+            matches!(&blocks[4], ContentBlock::Image { data, mime_type, uri, .. }
             if data == "aW1hZ2U=" && mime_type == "image/png" && uri.as_deref() == Some("attachment:///plot.png"))
         );
         assert!(
@@ -2874,7 +2876,7 @@ mod zcode_history_tests {
         );
         assert_eq!(cold.turns[0].blocks.len(), 3);
         assert!(
-            matches!(&cold.turns[0].blocks[1], ContentBlock::Image { data, mime_type, uri }
+            matches!(&cold.turns[0].blocks[1], ContentBlock::Image { data, mime_type, uri, .. }
             if data == "cGl4ZWxz" && mime_type == "image/png" && uri.is_none())
         );
         assert!(

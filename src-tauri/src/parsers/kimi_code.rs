@@ -2332,6 +2332,8 @@ mod tests {
                     data,
                     mime_type,
                     uri: None,
+                    image_id: None,
+                    byte_len: None,
                 },
             })
             .collect();
@@ -2439,6 +2441,8 @@ mod tests {
                 data: "iVBORw0KGgoAAAANSUhEUgAAB9A".into(),
                 mime_type: "image/png".into(),
                 uri: None,
+                image_id: None,
+                byte_len: None,
             },
         ];
         assert_eq!(

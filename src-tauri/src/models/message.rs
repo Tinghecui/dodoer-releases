@@ -107,6 +107,15 @@ pub struct ImageData {
     pub mime_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
+    /// Cowork 加的（#1815）：按需加载模式（请求带 `imagesByRef: true`）下，
+    /// 大图的 `data` 换成空字符串，这里放图片的编号（base64 文本 sha256 的前
+    /// 16 位十六进制），前端拿它调 `get_conversation_image` 取数据。其余时候
+    /// 都是 `None`，不进 JSON。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<String>,
+    /// 和 `image_id` 一起出现：解码后的字节数，占位框上显示大小用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_len: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +129,12 @@ pub enum ContentBlock {
         mime_type: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         uri: Option<String>,
+        /// 见 `ImageData::image_id`（#1815）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image_id: Option<String>,
+        /// 见 `ImageData::byte_len`（#1815）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        byte_len: Option<u64>,
     },
     /// codex-acp v0.14+ image generation (PR #271). Distinct from `Image`
     /// because codex-acp positions image generation as a first-class

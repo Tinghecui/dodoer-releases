@@ -2128,6 +2128,7 @@ pub async fn get_folder_conversation_with_live_core(
     emitter: &EventEmitter,
     conversation_id: i32,
     window: Option<crate::commands::turn_window::TurnWindowReq>,
+    images_by_ref: bool,
 ) -> Result<DbConversationDetail, AppCommandError> {
     let (mut detail, parsed_title) = get_folder_conversation_core(conn, conversation_id).await?;
 
@@ -2194,10 +2195,24 @@ pub async fn get_folder_conversation_with_live_core(
         detail.in_flight_user_turn_id =
             apply_in_flight_message_id(&mut detail.turns, &pending, started_at);
     }
-    if let Some(req) = window {
-        apply_turn_window(&mut detail, req);
-    }
+    finish_detail_for_client(&mut detail, window, images_by_ref);
     Ok(detail)
+}
+
+/// 详情出口的最后一步：先切窗口，再（客户端要求时）去掉大图数据。去图放在
+/// 切窗口之后：窗口外的轮次反正不返回，不用给它们算编号；`prefix_hash` 只看
+/// 角色和时间戳，去不去图不影响它（#1815）。
+fn finish_detail_for_client(
+    detail: &mut DbConversationDetail,
+    window: Option<crate::commands::turn_window::TurnWindowReq>,
+    images_by_ref: bool,
+) {
+    if let Some(req) = window {
+        apply_turn_window(detail, req);
+    }
+    if images_by_ref {
+        crate::commands::conversation_images::strip_images_by_ref(&mut detail.turns);
+    }
 }
 
 /// One page of older history for the reverse-infinite-scroll path. Light
@@ -2209,15 +2224,34 @@ pub async fn get_folder_conversation_turns_core(
     conversation_id: i32,
     before_index: usize,
     limit: usize,
+    images_by_ref: bool,
 ) -> Result<ConversationTurnsPage, AppCommandError> {
-    use crate::commands::turn_window;
     let (detail, _parsed_title) = get_folder_conversation_core(conn, conversation_id).await?;
-    let turns = detail.turns;
-    let (start, end) = turn_window::resolve_page_bounds(&turns, before_index, limit);
-    let meta = turn_window::window_meta(&turns, start);
-    let seam = turn_window::window_meta(&turns, before_index.min(turns.len()));
-    Ok(ConversationTurnsPage {
-        turns: turns[start..end].to_vec(),
+    Ok(turns_page_for_client(
+        &detail.turns,
+        before_index,
+        limit,
+        images_by_ref,
+    ))
+}
+
+/// 从完整的轮次切出一页；`images_by_ref` 时切完再去掉这一页里的大图数据（#1815）。
+fn turns_page_for_client(
+    turns: &[MessageTurn],
+    before_index: usize,
+    limit: usize,
+    images_by_ref: bool,
+) -> ConversationTurnsPage {
+    use crate::commands::turn_window;
+    let (start, end) = turn_window::resolve_page_bounds(turns, before_index, limit);
+    let meta = turn_window::window_meta(turns, start);
+    let seam = turn_window::window_meta(turns, before_index.min(turns.len()));
+    let mut page_turns = turns[start..end].to_vec();
+    if images_by_ref {
+        crate::commands::conversation_images::strip_images_by_ref(&mut page_turns);
+    }
+    ConversationTurnsPage {
+        turns: page_turns,
         turns_offset: meta.offset,
         turns_total: meta.total,
         assistant_turns_before_offset: meta.assistant_before,
@@ -2225,7 +2259,7 @@ pub async fn get_folder_conversation_turns_core(
         prefix_hash: meta.prefix_hash,
         prefix_hash_before_index: seam.prefix_hash,
         uncovered_prefix_max_ts: meta.uncovered_prefix_max_ts,
-    })
+    }
 }
 
 /// The message navigator's outline of the history above a loaded window:
@@ -2730,6 +2764,7 @@ pub async fn search_conversation_messages(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn get_folder_conversation(
     app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
@@ -2738,6 +2773,7 @@ pub async fn get_folder_conversation(
     conversation_id: i32,
     tail_turns: Option<usize>,
     from_index: Option<usize>,
+    images_by_ref: Option<bool>,
 ) -> Result<DbConversationDetail, AppCommandError> {
     let window = resolve_turn_window_req(tail_turns, from_index)?;
     get_folder_conversation_with_live_core(
@@ -2747,6 +2783,7 @@ pub async fn get_folder_conversation(
         &EventEmitter::from_app(&app),
         conversation_id,
         window,
+        images_by_ref.unwrap_or(false),
     )
     .await
 }
@@ -2758,8 +2795,16 @@ pub async fn get_folder_conversation_turns(
     conversation_id: i32,
     before_index: usize,
     limit: usize,
+    images_by_ref: Option<bool>,
 ) -> Result<ConversationTurnsPage, AppCommandError> {
-    get_folder_conversation_turns_core(&db.conn, conversation_id, before_index, limit).await
+    get_folder_conversation_turns_core(
+        &db.conn,
+        conversation_id,
+        before_index,
+        limit,
+        images_by_ref.unwrap_or(false),
+    )
+    .await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -4367,6 +4412,8 @@ mod tests {
                 data: data.into(),
                 mime_type: "image/png".into(),
                 uri: Some("file:///shot.png".into()),
+                image_id: None,
+                byte_len: None,
             }],
             timestamp: at(1),
             usage: None,
@@ -8965,6 +9012,178 @@ mod tests {
         assert!(full.prefix_hash.is_some(), "offset 0 still stamps the seed");
     }
 
+    /// #1815：130 轮，最后一轮用户贴了 7 张 500 KB 的截图，前面几轮各有一张
+    /// 工具读出来的图和一张生成的图。
+    fn turns_with_screenshots() -> Vec<MessageTurn> {
+        use crate::commands::conversation_images::test_image_b64;
+        let mut turns = Vec::new();
+        for i in 0..130i64 {
+            let id = format!("turn-{i}");
+            if i % 2 == 0 {
+                turns.push(user_text_turn(&id, "看看这个", at(i * 10 - 2000)));
+            } else {
+                let mut t = assistant_text_turn(&id, "好的", at(i * 10 - 2000), true);
+                if i % 20 == 1 {
+                    t.blocks.push(ContentBlock::ToolResult {
+                        tool_use_id: Some(format!("tu-{i}")),
+                        output_preview: None,
+                        is_error: false,
+                        agent_stats: None,
+                        images: vec![crate::models::message::ImageData {
+                            data: test_image_b64(60_000, i as u8),
+                            mime_type: "image/png".into(),
+                            uri: None,
+                            image_id: None,
+                            byte_len: None,
+                        }],
+                        exit_code: None,
+                    });
+                    t.blocks.push(ContentBlock::ImageGeneration {
+                        revised_prompt: Some("a chart".into()),
+                        image: Some(crate::models::message::ImageData {
+                            data: test_image_b64(80_000, i as u8 + 1),
+                            mime_type: "image/webp".into(),
+                            uri: None,
+                            image_id: None,
+                            byte_len: None,
+                        }),
+                    });
+                }
+                turns.push(t);
+            }
+        }
+        let mut last = user_text_turn("turn-130", "这 7 张图哪里不对", at(0));
+        for seed in 0..7u8 {
+            last.blocks.push(ContentBlock::Image {
+                data: test_image_b64(500 * 1024, 100 + seed),
+                mime_type: "image/png".into(),
+                uri: None,
+                image_id: None,
+                byte_len: None,
+            });
+        }
+        turns.push(last);
+        turns
+    }
+
+    fn count_image_refs(turns: &[MessageTurn]) -> (usize, usize) {
+        let (mut refs, mut inline) = (0, 0);
+        let mut see = |data: &str, id: &Option<String>| {
+            if id.is_some() {
+                assert!(data.is_empty());
+                refs += 1;
+            } else if !data.is_empty() {
+                inline += 1;
+            }
+        };
+        for t in turns {
+            for b in &t.blocks {
+                match b {
+                    ContentBlock::Image { data, image_id, .. } => see(data, image_id),
+                    ContentBlock::ImageGeneration { image: Some(i), .. } => {
+                        see(&i.data, &i.image_id)
+                    }
+                    ContentBlock::ToolResult { images, .. } => {
+                        images.iter().for_each(|i| see(&i.data, &i.image_id))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (refs, inline)
+    }
+
+    #[test]
+    fn detail_with_images_by_ref_strips_all_three_kinds_after_window() {
+        let mut detail = windowless_detail(turns_with_screenshots());
+        finish_detail_for_client(
+            &mut detail,
+            Some(crate::commands::turn_window::TurnWindowReq::Tail(120)),
+            true,
+        );
+        assert_eq!(detail.turns_total, Some(131));
+        let (refs, inline) = count_image_refs(&detail.turns);
+        // 窗口里：最后一轮 7 张 + 6 轮各一张工具图、一张生成图。
+        assert_eq!(refs, 7 + 6 * 2, "所有大图都换成编号");
+        assert_eq!(inline, 0);
+    }
+
+    #[test]
+    fn detail_with_images_by_ref_under_100kb_for_seven_screenshots() {
+        let mut detail = windowless_detail(turns_with_screenshots());
+        finish_detail_for_client(
+            &mut detail,
+            Some(crate::commands::turn_window::TurnWindowReq::Tail(120)),
+            true,
+        );
+        let json = serde_json::to_string(&detail).unwrap();
+        assert!(
+            json.len() < 100 * 1024,
+            "imagesByRef 的响应应小于 100 KB，实际 {} 字节",
+            json.len()
+        );
+    }
+
+    #[test]
+    fn detail_without_images_by_ref_is_byte_identical() {
+        let req = crate::commands::turn_window::TurnWindowReq::Tail(120);
+        // 改之前出口做的事：只切窗口。
+        let mut legacy = windowless_detail(turns_with_screenshots());
+        apply_turn_window(&mut legacy, req);
+        let mut now = windowless_detail(turns_with_screenshots());
+        finish_detail_for_client(&mut now, Some(req), false);
+        let legacy_json = serde_json::to_string(&legacy).unwrap();
+        let now_json = serde_json::to_string(&now).unwrap();
+        assert_eq!(now_json, legacy_json);
+        assert!(!now_json.contains("image_id") && !now_json.contains("byte_len"));
+        assert!(now_json.len() > 3 * 1024 * 1024, "图片照旧内联");
+        // 不切窗口（老客户端拿全量）也一样。
+        let full = windowless_detail(turns_with_screenshots());
+        let mut now_full = windowless_detail(turns_with_screenshots());
+        finish_detail_for_client(&mut now_full, None, false);
+        assert_eq!(
+            serde_json::to_string(&now_full).unwrap(),
+            serde_json::to_string(&full).unwrap()
+        );
+    }
+
+    #[test]
+    fn turns_page_with_images_by_ref_strips_page_images() {
+        let turns = turns_with_screenshots();
+        // 第 0..20 轮这一页里有 turn-1 的工具图和生成图。
+        let page = turns_page_for_client(&turns, 20, 20, true);
+        assert_eq!(page.turns_offset, 0);
+        assert_eq!(count_image_refs(&page.turns), (2, 0));
+        // 最后一页（含 7 张截图）。
+        let tail = turns_page_for_client(&turns, 131, 1, true);
+        assert_eq!(count_image_refs(&tail.turns), (7, 0));
+    }
+
+    #[test]
+    fn turns_page_without_images_by_ref_is_byte_identical() {
+        use crate::commands::turn_window;
+        let turns = turns_with_screenshots();
+        let (before_index, limit) = (131, 40);
+        // 改之前的切页。
+        let (start, end) = turn_window::resolve_page_bounds(&turns, before_index, limit);
+        let meta = turn_window::window_meta(&turns, start);
+        let seam = turn_window::window_meta(&turns, before_index.min(turns.len()));
+        let legacy = ConversationTurnsPage {
+            turns: turns[start..end].to_vec(),
+            turns_offset: meta.offset,
+            turns_total: meta.total,
+            assistant_turns_before_offset: meta.assistant_before,
+            user_turns_before_offset: meta.user_before,
+            prefix_hash: meta.prefix_hash,
+            prefix_hash_before_index: seam.prefix_hash,
+            uncovered_prefix_max_ts: meta.uncovered_prefix_max_ts,
+        };
+        let now = turns_page_for_client(&turns, before_index, limit, false);
+        let now_json = serde_json::to_string(&now).unwrap();
+        assert_eq!(now_json, serde_json::to_string(&legacy).unwrap());
+        assert!(!now_json.contains("image_id"));
+    }
+
     #[test]
     fn apply_turn_window_from_index_past_total_yields_empty_window() {
         let mut detail = windowless_detail(four_turns());
@@ -8988,7 +9207,7 @@ mod tests {
         let conv_id = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
             .await
             .expect("create conversation");
-        let page = get_folder_conversation_turns_core(&db.conn, conv_id, 10, 5)
+        let page = get_folder_conversation_turns_core(&db.conn, conv_id, 10, 5, false)
             .await
             .expect("page fetch");
         assert_eq!(page.turns_total, 0);

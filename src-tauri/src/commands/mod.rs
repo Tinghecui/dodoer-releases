@@ -39,6 +39,8 @@ pub mod computer;
 /// the shared codeg-mcp plumbing reads them.
 pub mod computer_tools;
 pub mod config_sync;
+/// Cowork 加的（#1815）：会话里的图片按需加载（出口去掉大图、按编号取图）。
+pub mod conversation_images;
 pub mod conversation_sync;
 pub mod conversation_tags;
 pub mod conversation_taxonomy;

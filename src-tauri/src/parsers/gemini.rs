@@ -432,6 +432,8 @@ impl GeminiParser {
                 data,
                 mime_type,
                 uri: None,
+                image_id: None,
+                byte_len: None,
             });
         }
 
@@ -451,6 +453,8 @@ impl GeminiParser {
             data: data.to_string(),
             mime_type: mime_type.to_string(),
             uri,
+            image_id: None,
+            byte_len: None,
         })
     }
 
@@ -1776,7 +1780,7 @@ mod tests {
         assert!(matches!(&blocks[0], ContentBlock::Text { text } if text == "这是什么"));
         assert!(matches!(
             &blocks[1],
-            ContentBlock::Image { data, mime_type, uri }
+            ContentBlock::Image { data, mime_type, uri, .. }
             if data == "QUJD" && mime_type == "image/jpeg" && uri.is_none()
         ));
     }
@@ -1797,7 +1801,7 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         assert!(matches!(
             &blocks[0],
-            ContentBlock::Image { data, mime_type, uri }
+            ContentBlock::Image { data, mime_type, uri, .. }
             if data == "QUJD" && mime_type == "image/png" && uri.is_none()
         ));
     }

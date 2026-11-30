@@ -273,6 +273,8 @@ fn image_data(data: &Value) -> Option<ImageData> {
         data: encoded,
         mime_type: format!("image/{subtype}"),
         uri: None,
+        image_id: None,
+        byte_len: None,
     })
 }
 
@@ -301,6 +303,8 @@ fn prompt_blocks(data: &Value) -> Vec<ContentBlock> {
                         data: image.data,
                         mime_type: image.mime_type,
                         uri: image.uri,
+                        image_id: None,
+                        byte_len: None,
                     });
                 }
             }

@@ -524,6 +524,7 @@ fn content_block_size(block: &crate::models::message::ContentBlock) -> usize {
             data,
             mime_type,
             uri,
+            ..
         } => 64 + json_str_len(data) + json_str_len(mime_type) + opt_str_size(uri),
         CB::ImageGeneration {
             revised_prompt,
@@ -632,6 +633,8 @@ mod tests {
                     data: base64,
                     mime_type: "image/png".into(),
                     uri: None,
+                    image_id: None,
+                    byte_len: None,
                 }]),
             },
         })
@@ -950,6 +953,8 @@ mod tests {
                         data: "AAAA".into(),
                         mime_type: "image/png".into(),
                         uri: Some("u".into()),
+                        image_id: None,
+                        byte_len: None,
                     }]),
                 },
             }),
@@ -1005,6 +1010,8 @@ mod tests {
             data: "QUJD".repeat(64),
             mime_type: "image/png".into(),
             uri: Some("file:///tmp/图 \"quoted\".png".into()),
+            image_id: None,
+            byte_len: None,
         };
         let turn = MessageTurn {
             id: "bg-123456-0".into(),
@@ -1024,6 +1031,8 @@ mod tests {
                     data: "AAAA".repeat(32),
                     mime_type: "image/jpeg".into(),
                     uri: None,
+                    image_id: None,
+                    byte_len: None,
                 },
                 ContentBlock::ImageGeneration {
                     revised_prompt: Some("prompt \"revised\"".into()),

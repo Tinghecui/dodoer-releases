@@ -5462,6 +5462,8 @@ mod tests {
                 data: "R0lGODlhAQABAAAAACw=".repeat(64),
                 mime_type: "image/png".into(),
                 uri: None,
+                image_id: None,
+                byte_len: None,
             }]),
         });
         // …then enough finished work after it to push it out of the budget.
@@ -6654,11 +6656,15 @@ mod tests {
             data: "AAAA".into(),
             mime_type: "image/png".into(),
             uri: Some("/tmp/v1.png".into()),
+            image_id: None,
+            byte_len: None,
         };
         let img_v2 = ToolCallImageInfo {
             data: "BBBB".into(),
             mime_type: "image/jpeg".into(),
             uri: None,
+            image_id: None,
+            byte_len: None,
         };
 
         // Initial ToolCall carries one image — should be persisted.

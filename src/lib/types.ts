@@ -194,6 +194,13 @@ export interface ImageData {
   data: string
   mime_type: string
   uri?: string | null
+  /**
+   * 按需加载（请求带 `imagesByRef: true`，#1815）时大图的编号：这时 `data`
+   * 是空字符串，要用 `getConversationImage` 按编号取。老服务器、小图没有它。
+   */
+  image_id?: string
+  /** 和 `image_id` 一起出现：图片解码后的字节数。 */
+  byte_len?: number
 }
 
 export type ContentBlock =
@@ -203,6 +210,10 @@ export type ContentBlock =
       data: string
       mime_type: string
       uri?: string | null
+      /** 见 `ImageData.image_id`（#1815）。 */
+      image_id?: string
+      /** 见 `ImageData.byte_len`（#1815）。 */
+      byte_len?: number
     }
   | {
       /**
@@ -1975,6 +1986,12 @@ export type PromptInputBlock =
       mime_type?: string | null
       description?: string | null
     }
+
+/** `get_conversation_image` 的返回（#1815）：和内联时的 `data`、`mime_type` 一样。 */
+export interface ConversationImage {
+  data: string
+  mimeType: string
+}
 
 export interface PromptDraft {
   blocks: PromptInputBlock[]

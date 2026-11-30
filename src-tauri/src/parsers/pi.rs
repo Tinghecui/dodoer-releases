@@ -816,6 +816,8 @@ fn parse_message_record(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
                 data: image.data,
                 mime_type: image.mime_type,
                 uri: image.uri,
+                image_id: None,
+                byte_len: None,
             }));
             sp.messages.push(text_message(
                 format!("pi-user-{idx}"),
@@ -1160,6 +1162,8 @@ fn content_images(content: Option<&Value>) -> Vec<ImageData> {
                     .unwrap_or("image/png")
                     .to_string(),
                 uri: None,
+                image_id: None,
+                byte_len: None,
             })
         })
         .collect()

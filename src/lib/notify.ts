@@ -82,7 +82,14 @@ function toastIdFor(key: string): string {
 }
 
 function dismissToast(key: string): void {
-  toast.dismiss(toastIds.get(key) ?? key)
+  const id = toastIds.get(key) ?? key
+  toast.dismiss(id)
+  // Cowork（#1933）：sonner 收弹窗走 requestAnimationFrame，加弹窗走
+  // setTimeout，谁先到弹窗列表没有保证。刚弹出、还没进列表的那条，收的
+  // 动作先到就落空，它随后加进来一直留着；下次同 key 换新 id 再弹，屏幕上
+  // 就叠成两条。定时器先进先出，这里再收一次，一定排在那条弹窗自己加进
+  // 列表之后。这个 id 收过以后不会再用（下次换新 id），多收一次不碍事。
+  setTimeout(() => toast.dismiss(id), 0)
   takenBack.add(key)
 }
 

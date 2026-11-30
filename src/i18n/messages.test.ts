@@ -186,3 +186,15 @@ describe("the diagnostics note lists the software update records (#412)", () => 
     )
   })
 })
+
+// 繁中界面侧栏的未读状态和拖动把手要用台湾用语，不能照抄简体的「查看」「拖拽」。
+describe("zh-TW sidebar status uses Traditional wording", () => {
+  it.each([
+    ["statusUnreadBadge", "已完成，尚未檢視"],
+    ["statusUnreadCancelledBadge", "已取消，尚未檢視"],
+    ["statusCancelledUnreadBadge", "本輪未完成，尚未檢視"],
+    ["reorderHandle", "拖曳排序"],
+  ] as const)("%s", (key, expected) => {
+    expect(zhTW.Folder.sidebar[key]).toBe(expected)
+  })
+})

@@ -8488,6 +8488,10 @@ where
     // Cowork fork: the agent moving its own conversation
     // (`commands::relocate`).
     let features_arg = crate::commands::relocate::with_companion_feature(features_arg);
+    // 调度员（#1730）：工作目录是调度员文件夹的连接多给 `dispatch` 组。认不出来的
+    // 不给也不要紧，工具调用时还会按会话所在的文件夹查身份。
+    let features_arg =
+        crate::commands::dispatcher::with_companion_feature(features_arg, working_dir);
     let Some(binary_path) = locate_binary() else {
         tracing::warn!(
             "[delegation][WARN] codeg-mcp companion binary not found (checked CODEG_MCP_BIN, \

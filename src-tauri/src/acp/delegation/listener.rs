@@ -982,6 +982,31 @@ impl DelegationListener {
         self.session_info.list_sessions(req.query, self_id).await
     }
 
+    /// 调度员（#1730）：`dispatch` 组的工具（`start_session` 这几个）调用时的身份
+    /// 检查。令牌有效、令牌对应的连接现在所在的会话在调度员文件夹里，才返回那个
+    /// 会话的编号；否则一律是 [`DISPATCH_ONLY_ERROR`]。注入工具列表时只按工作目录
+    /// 粗看了一眼，这里才是准的。
+    ///
+    /// [`DISPATCH_ONLY_ERROR`]: crate::commands::dispatcher::DISPATCH_ONLY_ERROR
+    pub async fn require_dispatcher(&self, token: &str) -> Result<i32, String> {
+        let denied = || crate::commands::dispatcher::DISPATCH_ONLY_ERROR.to_string();
+        let entry = self.tokens.lookup(token).await.ok_or_else(denied)?;
+        let conversation_id = self
+            .parent_lookup
+            .current_conversation_id(&entry.parent_connection_id)
+            .await
+            .ok_or_else(denied)?;
+        if self
+            .session_info
+            .is_dispatcher_session(conversation_id)
+            .await
+        {
+            Ok(conversation_id)
+        } else {
+            Err(denied())
+        }
+    }
+
     /// 验令牌，再列项目。令牌无效时返回空列表，和 [`Self::process_list_sessions`]
     /// 一样什么都不透露；范围同样不按调用者收窄。
     async fn process_list_projects(&self, req: BrokerListProjectsRequest) -> ProjectList {
@@ -2030,9 +2055,14 @@ mod tests {
             tokio::sync::Mutex<Vec<(crate::acp::session_info::ListSessionsQuery, Option<i32>)>>,
         /// `list_projects` 被调了几次。
         project_calls: std::sync::atomic::AtomicUsize,
+        /// 在调度员文件夹里的会话。
+        dispatchers: std::collections::HashSet<i32>,
     }
     #[async_trait]
     impl SessionInfoAccess for StubSessionInfo {
+        async fn is_dispatcher_session(&self, session_id: i32) -> bool {
+            self.dispatchers.contains(&session_id)
+        }
         async fn list_sessions(
             &self,
             query: crate::acp::session_info::ListSessionsQuery,
@@ -3390,6 +3420,86 @@ mod tests {
         server_task.await.unwrap();
         assert_eq!(resp.outcome, serde_json::json!({ "sessions": [] }));
         assert!(session_info.list_calls.lock().await.is_empty());
+    }
+
+    /// 调度员（#1730）完成标准 4：调用者所在的会话在调度员文件夹里才放行。
+    #[tokio::test]
+    async fn require_dispatcher_admits_only_the_dispatcher_conversation() {
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        // StaticParentLookup(Some(1))：调用者在会话 1 里。
+        let dispatcher = make_session_listener(
+            tokens.clone(),
+            Arc::new(StubSessionInfo {
+                dispatchers: [1].into_iter().collect(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(dispatcher.require_dispatcher("tok").await, Ok(1));
+        // 令牌不对：同样被拒。
+        assert_eq!(
+            dispatcher.require_dispatcher("bogus").await,
+            Err(crate::commands::dispatcher::DISPATCH_ONLY_ERROR.to_string())
+        );
+
+        // 普通会话：被拒。
+        let regular = make_session_listener(
+            tokens.clone(),
+            Arc::new(StubSessionInfo {
+                dispatchers: [2].into_iter().collect(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            regular.require_dispatcher("tok").await,
+            Err(crate::commands::dispatcher::DISPATCH_ONLY_ERROR.to_string())
+        );
+    }
+
+    /// 连接现在不在任何会话里（还没绑上）：被拒。
+    #[tokio::test]
+    async fn require_dispatcher_rejects_a_connection_without_a_conversation() {
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let broker = Arc::new(DelegationBroker::new(
+            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
+            Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
+        ));
+        let listener = DelegationListener::new(
+            broker,
+            tokens,
+            Arc::new(StaticParentLookup(None)),
+            Arc::new(StubFeedback::default()),
+            Arc::new(StubQuestion::default()),
+            Arc::new(StubSessionInfo {
+                dispatchers: [1].into_iter().collect(),
+                ..Default::default()
+            }),
+            Arc::new(StubTaskTools),
+            Arc::new(StubAuthoring::default()),
+            Arc::new(NoBrowserTabs),
+            Arc::new(NoComputerDesktop),
+            Arc::new(crate::acp::result_tool::NoResultTool),
+        );
+        assert!(listener.require_dispatcher("tok").await.is_err());
     }
 
     /// `list_projects`：令牌有效时交给 lookup。

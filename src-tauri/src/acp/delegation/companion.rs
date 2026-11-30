@@ -228,6 +228,11 @@ pub struct CompanionFeatures {
     /// caller's own conversation to where it works (`commands::relocate`).
     /// Only from a process that serves them.
     pub relocate: bool,
+    /// 调度员（#1730）：`start_session` / `send_to_session` / `wait_sessions` /
+    /// `get_pending_prompt` / `answer_session_prompt` / `get_project_memory`。
+    /// 只在父进程认出这条连接是调度员的对话时给（`commands::dispatcher`）；
+    /// 调用时父进程还会按会话所在的文件夹再查一次身份。
+    pub dispatch: bool,
 }
 
 impl CompanionFeatures {
@@ -255,6 +260,7 @@ impl CompanionFeatures {
                 computer_clipboard: false,
                 devices: false,
                 relocate: false,
+                dispatch: false,
             };
         };
         let mut f = Self {
@@ -273,6 +279,7 @@ impl CompanionFeatures {
             computer_clipboard: false,
             devices: false,
             relocate: false,
+            dispatch: false,
         };
         for tok in s.split(',').map(str::trim).filter(|t| !t.is_empty()) {
             match tok {
@@ -291,6 +298,7 @@ impl CompanionFeatures {
                 "computer_clipboard" => f.computer_clipboard = true,
                 "devices" => f.devices = true,
                 "relocate" => f.relocate = true,
+                "dispatch" => f.dispatch = true,
                 _ => {}
             }
         }
@@ -347,6 +355,12 @@ impl CompanionFeatures {
             }
             "list_devices" | "use_device" => self.devices,
             "continue_in_worktree" | "adopt_project" => self.relocate,
+            "start_session"
+            | "send_to_session"
+            | "wait_sessions"
+            | "get_pending_prompt"
+            | "answer_session_prompt"
+            | "get_project_memory" => self.dispatch,
             "delegate_to_agent"
             | "get_delegation_status"
             | "cancel_delegation"
@@ -4944,6 +4958,7 @@ mod tests {
             computer_clipboard: false,
             devices: false,
             relocate: false,
+            dispatch: false,
         })
     }
 
@@ -5577,6 +5592,7 @@ mod tests {
         computer_clipboard: false,
         devices: false,
         relocate: false,
+        dispatch: false,
     };
     const BOTH: CompanionFeatures = CompanionFeatures {
         delegation: true,
@@ -5594,6 +5610,7 @@ mod tests {
         computer_clipboard: false,
         devices: false,
         relocate: false,
+        dispatch: false,
     };
     const ASK_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
@@ -5611,6 +5628,7 @@ mod tests {
         computer_clipboard: false,
         devices: false,
         relocate: false,
+        dispatch: false,
     };
     const SESSIONS_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
@@ -5628,6 +5646,7 @@ mod tests {
         computer_clipboard: false,
         devices: false,
         relocate: false,
+        dispatch: false,
     };
 
     fn list_tool_names(action: LineAction) -> Vec<String> {
@@ -5694,6 +5713,22 @@ mod tests {
         assert_eq!(done["isError"], false);
         let refused = render_relocate_result(&json!({"ok": false, "text": "No."}));
         assert_eq!(refused["isError"], true);
+    }
+
+    /// 调度员（#1730）完成标准 4：六个工具属于 `dispatch` 组，组不开就一个都不给。
+    #[test]
+    fn the_dispatch_tools_come_with_their_group_only() {
+        let on = CompanionFeatures::parse(Some("sessions,dispatch"));
+        assert!(on.dispatch);
+        let off = CompanionFeatures::parse(Some("sessions,relocate"));
+        assert!(!off.dispatch);
+        for tool in crate::commands::dispatcher::DISPATCH_TOOLS {
+            assert!(on.allows_tool(tool), "{tool} should come with dispatch");
+            assert!(!off.allows_tool(tool), "{tool} should need dispatch");
+        }
+        // 只开 dispatch 不会顺带给别的组。
+        let only = CompanionFeatures::parse(Some("dispatch"));
+        assert!(!only.allows_tool("list_sessions") && !only.allows_tool("delegate_to_agent"));
     }
 
     #[tokio::test]
@@ -6354,6 +6389,7 @@ mod tests {
         computer_clipboard: false,
         devices: false,
         relocate: false,
+        dispatch: false,
     };
     const TASKBOARD_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
@@ -6371,6 +6407,7 @@ mod tests {
         computer_clipboard: false,
         devices: false,
         relocate: false,
+        dispatch: false,
     };
 
     /// The two authoring groups gate independently: enabling one must not
@@ -7253,6 +7290,7 @@ mod tests {
         computer_clipboard: false,
         devices: false,
         relocate: false,
+        dispatch: false,
     };
 
     /// The browser group with `browser_eval` on top, which is the only way
@@ -8345,6 +8383,7 @@ mod tests {
             computer_clipboard: true,
             devices: false,
             relocate: false,
+            dispatch: false,
             ..COMPUTER_ONLY
         };
         let names = computer_names(&list_tool_names(

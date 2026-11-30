@@ -2661,6 +2661,61 @@ async fn search_conversation_messages_with_budget(
     })
 }
 
+/// 只搜一个会话：标题、和它自己的会话记录，不受 [`SEARCH_RESULTS_MAX`] /
+/// [`SEARCH_SCAN_MAX_CONVERSATIONS`] 的影响（别的会话再多也挤不掉它）。
+/// 匹配规则和 [`search_conversation_messages_core`] 一样；没命中返回 `None`。
+pub async fn search_one_conversation_core(
+    conn: &sea_orm::DatabaseConnection,
+    conversation: DbConversationSummary,
+    query: String,
+) -> Result<Option<ConversationSearchResult>, AppCommandError> {
+    let query_lower = query.trim().to_lowercase();
+    if query_lower.is_empty() {
+        return Ok(None);
+    }
+    let title_match = conversation
+        .title
+        .as_deref()
+        .is_some_and(|t| t.to_lowercase().contains(&query_lower));
+    let targets: Vec<(i32, AgentType, String)> = match &conversation.external_id {
+        Some(external_id) if conversation.kind != conversation::ConversationKind::Loop => {
+            vec![(
+                conversation.id,
+                conversation.agent_type,
+                external_id.clone(),
+            )]
+        }
+        _ => Vec::new(),
+    };
+    let envs = agent_setting_service::load_agent_envs(conn).await;
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _cancel_guard = CancelOnDrop(cancelled.clone());
+    let outcome = tokio::task::spawn_blocking(move || {
+        scan_transcripts_for_query(
+            &envs,
+            &targets,
+            &query_lower,
+            1,
+            SEARCH_SCAN_BUDGET,
+            &cancelled,
+        )
+    })
+    .await
+    .map_err(|e| {
+        AppCommandError::task_execution_failed("Failed to search conversations")
+            .with_detail(e.to_string())
+    })?;
+    let hits = outcome.hits.into_values().next().unwrap_or_default();
+    if !title_match && hits.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ConversationSearchResult {
+        conversation,
+        title_match,
+        hits,
+    }))
+}
+
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn search_conversation_messages(

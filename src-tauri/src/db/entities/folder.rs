@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 /// (excluded from folder lists; their conversations route to the sidebar
 /// "Chat" group). A `loop_worktree` variant is reserved for M2+ engine-created
 /// worktrees — add it then. Written once at insert, never updated.
+///
+/// `dispatcher` 是全局唯一的调度员文件夹（数据目录下的 `dispatcher/`，见
+/// `crate::commands::dispatcher`）。和 `chat` 一样被所有文件夹列表接口排除，
+/// 它的对话也不进侧栏会话列表；只有调度员自己的接口用得到它。
 #[derive(Debug, Clone, PartialEq, Eq, EnumIter, DeriveActiveEnum, Serialize, Deserialize)]
 #[sea_orm(rs_type = "String", db_type = "String(StringLen::None)")]
 #[serde(rename_all = "snake_case")]
@@ -14,6 +18,8 @@ pub enum FolderKind {
     Regular,
     #[sea_orm(string_value = "chat")]
     Chat,
+    #[sea_orm(string_value = "dispatcher")]
+    Dispatcher,
 }
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]

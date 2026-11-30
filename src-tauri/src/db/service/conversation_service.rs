@@ -521,8 +521,8 @@ async fn refresh_codex_auto_title_candidate(
 /// a failed chunk or row is logged and skipped while successful row ids are
 /// retained for downstream notifications.
 ///
-/// Candidate scope mirrors [`list_all`]'s own visibility rules — a live folder
-/// and `kind != 'loop'` — because every refreshed id is broadcast as a sidebar
+/// Candidate scope mirrors [`list_all`]'s own visibility rules — a live,
+/// non-dispatcher folder and `kind != 'loop'` — because every refreshed id is broadcast as a sidebar
 /// upsert. Refreshing a row this query would never return would push a row the
 /// list deliberately hides into every client's sidebar until its next refetch.
 ///
@@ -559,6 +559,8 @@ pub(crate) async fn refresh_codex_auto_titles(
                         .column(folder::Column::Id)
                         .from(folder::Entity)
                         .and_where(folder::Column::DeletedAt.is_null())
+                        // 调度员的对话不进侧栏（#1730），也不刷新、不广播。
+                        .and_where(folder::Column::Kind.ne(folder::FolderKind::Dispatcher))
                         .to_owned(),
                 ),
             )
@@ -698,6 +700,18 @@ pub async fn update_pin(
         .one(conn)
         .await?
         .ok_or_else(|| DbError::NotFound(format!("Conversation not found: {conversation_id}")))?;
+    // 调度员的对话不能置顶：置顶区收到状态更新会把它显示进侧栏。取消置顶照常放行。
+    if pinned {
+        let in_dispatcher = folder::Entity::find_by_id(conv.folder_id)
+            .one(conn)
+            .await?
+            .is_some_and(|f| f.kind == folder::FolderKind::Dispatcher);
+        if in_dispatcher {
+            return Err(DbError::Validation(
+                "调度员的对话不能置顶（dispatcher conversations cannot be pinned）".to_string(),
+            ));
+        }
+    }
     let mut active: conversation::ActiveModel = conv.into();
     active.pinned_at = Set(pinned.then(Utc::now));
     active.update(conn).await?;
@@ -1938,9 +1952,14 @@ pub async fn list_all_filtered(
             query = query.filter(conversation::Column::FolderId.is_in(ids));
         }
         _ => {
-            // Exclude conversations whose folder was soft-deleted.
+            // Exclude conversations whose folder was soft-deleted. 调度员文件夹的
+            // 对话也不在这里列（侧栏、搜索、list_sessions 都走这条）；要它们的
+            // 调用方显式传调度员文件夹的编号。
             let active_folder_ids: Vec<i32> = folder::Entity::find()
                 .filter(folder::Column::DeletedAt.is_null())
+                .filter(
+                    folder::Column::Kind.ne(crate::db::entities::folder::FolderKind::Dispatcher),
+                )
                 .all(conn)
                 .await?
                 .into_iter()
@@ -3892,6 +3911,64 @@ mod tests {
                 .await
                 .expect("conditional refresh"),
             "a stale titleless candidate must not clobber the title it just wrote"
+        );
+    }
+
+    /// #1730：调度员文件夹里的对话不进侧栏，Codex 自动标题刷新也要跳过它，
+    /// 不然刷新出来的编号会被当成侧栏 upsert 广播出去。
+    #[tokio::test]
+    async fn refresh_codex_auto_titles_skips_dispatcher_conversations() {
+        let db = fresh_in_memory_db().await;
+        let regular = seed_folder(&db, "/tmp/codeg-codex-title-regular").await;
+        let dispatcher = crate::db::service::folder_service::ensure_dispatcher_folder(
+            &db.conn,
+            "/tmp/codeg-codex-title-dispatcher",
+        )
+        .await
+        .expect("dispatcher folder");
+
+        let visible = create(
+            &db.conn,
+            regular,
+            AgentType::Codex,
+            Some("old".into()),
+            None,
+        )
+        .await
+        .expect("create visible");
+        bind_external_id(&db.conn, visible.id, "session-regular", &[])
+            .await
+            .expect("bind visible");
+        let hidden = create(
+            &db.conn,
+            dispatcher.id,
+            AgentType::Codex,
+            Some("old dispatcher".into()),
+            None,
+        )
+        .await
+        .expect("create dispatcher conversation");
+        bind_external_id(&db.conn, hidden.id, "session-dispatcher", &[])
+            .await
+            .expect("bind dispatcher");
+
+        let titles = HashMap::from([
+            ("session-regular".to_string(), "new regular".to_string()),
+            (
+                "session-dispatcher".to_string(),
+                "new dispatcher".to_string(),
+            ),
+        ]);
+        let refreshed = refresh_codex_auto_titles(&db.conn, &titles).await;
+
+        assert_eq!(refreshed, vec![visible.id]);
+        assert_eq!(
+            get_by_id(&db.conn, hidden.id)
+                .await
+                .expect("read dispatcher row")
+                .title
+                .as_deref(),
+            Some("old dispatcher")
         );
     }
 

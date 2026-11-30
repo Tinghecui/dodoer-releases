@@ -223,6 +223,23 @@ impl SessionInfoAccess for DbSessionInfoLookup {
     async fn list_projects(&self) -> ProjectList {
         list_projects_from_db(&self.db.conn, self.live.as_ref()).await
     }
+
+    async fn is_dispatcher_session(&self, session_id: i32) -> bool {
+        is_dispatcher_conversation(&self.db.conn, session_id).await
+    }
+}
+
+/// 会话 `session_id` 没删除，并且在没删除的调度员文件夹里。读库出错时按「不是」算：
+/// 宁可拒掉调度员的一次调用，也不放过别的会话。
+async fn is_dispatcher_conversation(conn: &DatabaseConnection, session_id: i32) -> bool {
+    use crate::db::entities::folder::FolderKind;
+    let Ok(summary) = conversation_service::get_by_id(conn, session_id).await else {
+        return false;
+    };
+    matches!(
+        folder_service::get_folder_by_id(conn, summary.folder_id).await,
+        Ok(Some(folder)) if folder.kind == FolderKind::Dispatcher
+    )
 }
 
 /// `list_projects` 的实现：没删除的 regular 根文件夹，各带工作树和会话计数。只查库
@@ -418,6 +435,28 @@ async fn list_sessions_from_db(
     };
     rows.retain(|r| matches!(r.kind, ConversationKind::Regular | ConversationKind::Chat));
 
+    // 调度员文件夹的对话不在上面的列表里（`list_all_filtered` 排除了）。调用者自己
+    // 是调度员的对话时，把它自己那一行按更新时间补回去，后面的条件照样筛。
+    // 补回来时记下这一行：后面的关键词搜索也排除了它，要单独搜它自己。
+    let mut self_dispatcher_row = None;
+    if scope.is_none() {
+        if let Some(me) = self_id.filter(|id| !rows.iter().any(|r| r.id == *id)) {
+            if let Ok(row) = conversation_service::get_by_id(conn, me).await {
+                let in_dispatcher = folders
+                    .get(&row.folder_id)
+                    .is_some_and(|f| f.kind == crate::db::entities::folder::FolderKind::Dispatcher);
+                if in_dispatcher && row.parent_id.is_none() {
+                    let at = rows
+                        .iter()
+                        .position(|r| r.updated_at < row.updated_at)
+                        .unwrap_or(rows.len());
+                    self_dispatcher_row = Some(row.clone());
+                    rows.insert(at, row);
+                }
+            }
+        }
+    }
+
     if let Some(days) = query.updated_within_days {
         let cutoff = chrono::Utc::now() - chrono::Duration::days(i64::from(days));
         rows.retain(|r| r.updated_at >= cutoff);
@@ -444,16 +483,36 @@ async fn list_sessions_from_db(
         {
             Ok(found) => {
                 partial = found.stopped.is_some();
-                matched = Some(
-                    found
-                        .results
-                        .into_iter()
-                        .map(|r| {
+                let mut hits: HashMap<i32, (bool, Option<String>)> = found
+                    .results
+                    .into_iter()
+                    .map(|r| {
+                        let snippet = r.hits.into_iter().next().map(|h| h.snippet);
+                        (r.conversation.id, (r.title_match, snippet))
+                    })
+                    .collect();
+                // 调度员自己那一行：只搜它自己（标题和会话记录），不和别的调度员对话
+                // 一起搜，免得被搜索的条数上限挤掉。
+                if let Some(row) = self_dispatcher_row.take() {
+                    match crate::commands::conversations::search_one_conversation_core(
+                        conn,
+                        row,
+                        text.to_string(),
+                    )
+                    .await
+                    {
+                        Ok(Some(r)) => {
                             let snippet = r.hits.into_iter().next().map(|h| h.snippet);
-                            (r.conversation.id, (r.title_match, snippet))
-                        })
-                        .collect(),
-                );
+                            hits.insert(r.conversation.id, (r.title_match, snippet));
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::warn!(error = %error.message, "list_sessions: search own");
+                            partial = true;
+                        }
+                    }
+                }
+                matched = Some(hits);
             }
             Err(error) => {
                 tracing::warn!(error = %error.message, "list_sessions: search");
@@ -1852,6 +1911,157 @@ mod tests {
         let list = lookup(&db).list_projects().await;
         let order: Vec<i32> = list.projects.iter().map(|p| p.folder_id).collect();
         assert_eq!(order, vec![keep, later]);
+    }
+
+    /// 调度员（#1730）完成标准 1：调度员文件夹不进 `list_projects`、也不能当
+    /// `project` 用；它的对话不进 `list_sessions`，调用者自己那一行除外。
+    #[tokio::test]
+    async fn dispatcher_folder_and_conversations_are_excluded_from_list_tools() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/disp-a/work", None, None, FolderKind::Regular).await;
+        let disp = folder(
+            &db,
+            "/tmp/disp-a/dispatcher",
+            Some("Dispatcher"),
+            None,
+            FolderKind::Dispatcher,
+        )
+        .await;
+        let regular = conv(&db, work, "build", ConversationKind::Regular, None, 30).await;
+        let me = conv(&db, disp, "me", ConversationKind::Regular, None, 10).await;
+        let older = conv(&db, disp, "older", ConversationKind::Regular, None, 60).await;
+
+        let projects = lookup(&db).list_projects().await;
+        let ids: Vec<i32> = projects.projects.iter().map(|p| p.folder_id).collect();
+        assert_eq!(ids, vec![work]);
+
+        // 普通会话来列：调度员的对话一个都没有。
+        let list = lookup(&db).list_sessions(q(), Some(regular)).await;
+        assert_eq!(ids_of(&list), vec![regular]);
+        let list = lookup(&db).list_sessions(q(), None).await;
+        assert_eq!(ids_of(&list), vec![regular]);
+
+        // 调度员自己来列：只多出它自己那一行，按更新时间排在该在的位置。
+        let list = lookup(&db).list_sessions(q(), Some(me)).await;
+        assert_eq!(ids_of(&list), vec![me, regular]);
+        assert!(item(&list, me).is_self);
+        assert!(!list.sessions.iter().any(|s| s.session_id == older));
+
+        // 调度员文件夹不能当 `project`：按名字、别名、路径都找不到。
+        for wanted in ["dispatcher", "Dispatcher", "/tmp/disp-a/dispatcher"] {
+            let list = lookup(&db)
+                .list_sessions(
+                    ListSessionsQuery {
+                        project: Some(wanted.to_string()),
+                        ..Default::default()
+                    },
+                    Some(me),
+                )
+                .await;
+            assert!(list.sessions.is_empty(), "{wanted}: {:?}", ids_of(&list));
+        }
+    }
+
+    /// 调度员（#1730）完成标准 4：按会话所在的文件夹认调度员。
+    #[tokio::test]
+    async fn is_dispatcher_session_checks_the_folder_kind() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/disp-b/work", None, None, FolderKind::Regular).await;
+        let disp = folder(
+            &db,
+            "/tmp/disp-b/dispatcher",
+            None,
+            None,
+            FolderKind::Dispatcher,
+        )
+        .await;
+        let regular = conv(&db, work, "build", ConversationKind::Regular, None, 1).await;
+        let me = conv(&db, disp, "me", ConversationKind::Regular, None, 1).await;
+        let gone = conv(&db, disp, "gone", ConversationKind::Regular, None, 1).await;
+        soft_delete(&db, gone).await;
+
+        let l = lookup(&db);
+        assert!(l.is_dispatcher_session(me).await);
+        assert!(!l.is_dispatcher_session(regular).await);
+        assert!(!l.is_dispatcher_session(gone).await);
+        assert!(!l.is_dispatcher_session(999_999).await);
+    }
+
+    /// 调度员（#1730）完成标准 1：调度员带 `query` 列会话时，关键词命中它自己那一行
+    /// 照样列出来；没命中就不列；别的调度员对话照样不列。
+    #[tokio::test]
+    async fn dispatcher_self_row_survives_a_matching_query() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/disp-c/work", None, None, FolderKind::Regular).await;
+        let disp = folder(
+            &db,
+            "/tmp/disp-c/dispatcher",
+            None,
+            None,
+            FolderKind::Dispatcher,
+        )
+        .await;
+        let regular = conv(&db, work, "kiwi build", ConversationKind::Regular, None, 30).await;
+        let me = conv(&db, disp, "kiwi plan", ConversationKind::Regular, None, 10).await;
+        let other = conv(&db, disp, "kiwi older", ConversationKind::Regular, None, 60).await;
+
+        let with = |text: &str| ListSessionsQuery {
+            query: Some(text.to_string()),
+            ..Default::default()
+        };
+        let list = lookup(&db).list_sessions(with("kiwi"), Some(me)).await;
+        assert_eq!(ids_of(&list), vec![me, regular]);
+        assert_eq!(item(&list, me).match_kind.as_deref(), Some("title"));
+        assert!(!list.sessions.iter().any(|s| s.session_id == other));
+
+        let list = lookup(&db).list_sessions(with("build"), Some(me)).await;
+        assert_eq!(ids_of(&list), vec![regular]);
+
+        // 普通会话来搜：调度员的对话一个都没有。
+        let list = lookup(&db).list_sessions(with("kiwi"), Some(regular)).await;
+        assert_eq!(ids_of(&list), vec![regular]);
+    }
+
+    /// 调度员文件夹里有超过搜索上限（200 条）的更新的对话也命中同一个关键词时，
+    /// 较旧的调用者自己那一行照样列出来。
+    #[tokio::test]
+    async fn dispatcher_self_row_survives_many_newer_matching_dispatcher_rows() {
+        let db = fresh_in_memory_db().await;
+        let disp = folder(
+            &db,
+            "/tmp/disp-d/dispatcher",
+            None,
+            None,
+            FolderKind::Dispatcher,
+        )
+        .await;
+        let me = conv(
+            &db,
+            disp,
+            "kiwi mine",
+            ConversationKind::Regular,
+            None,
+            10_000,
+        )
+        .await;
+        for i in 0..201 {
+            conv(&db, disp, "kiwi newer", ConversationKind::Regular, None, i).await;
+        }
+        let list = lookup(&db)
+            .list_sessions(
+                ListSessionsQuery {
+                    query: Some("kiwi".to_string()),
+                    ..Default::default()
+                },
+                Some(me),
+            )
+            .await;
+        assert_eq!(ids_of(&list), vec![me]);
+        assert_eq!(item(&list, me).match_kind.as_deref(), Some("title"));
+    }
+
+    fn ids_of(list: &SessionList) -> Vec<i32> {
+        list.sessions.iter().map(|s| s.session_id).collect()
     }
 
     #[tokio::test]

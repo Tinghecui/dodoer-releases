@@ -100,6 +100,10 @@ pub fn spawn_startup_housekeeping(
     // not also turn off disk reclamation.
     tokio::spawn(crate::scratch_sweep_task());
 
+    // 调度员（#1730）：记下调度员文件夹的路径（codeg-mcp 注入时要用），目录已经
+    // 在就重写内置规矩。在任何 agent 启动之前，同步做：只写一个小文件。
+    crate::commands::dispatcher::on_startup(conn, data_dir);
+
     // Bundled expert skills into the central store (`~/.codeg/skills/`).
     tokio::spawn(async move {
         let report = crate::commands::experts::ensure_central_experts_installed().await;

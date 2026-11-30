@@ -151,6 +151,18 @@ pub fn build_router_with_proxy_auth(
             post(handlers::session_info::set_session_info_settings),
         )
         .route(
+            "/list_dispatcher_conversations",
+            post(handlers::dispatcher::list_dispatcher_conversations),
+        )
+        .route(
+            "/get_dispatcher_current_conversation",
+            post(handlers::dispatcher::get_dispatcher_current_conversation),
+        )
+        .route(
+            "/create_dispatcher_conversation",
+            post(handlers::dispatcher::create_dispatcher_conversation),
+        )
+        .route(
             "/get_browser_tools_settings",
             post(handlers::browser_tools::get_browser_tools_settings),
         )

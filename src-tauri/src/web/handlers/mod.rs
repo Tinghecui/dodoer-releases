@@ -21,6 +21,7 @@ pub mod conversation_taxonomy;
 pub mod conversations;
 pub mod custom_skills;
 pub mod delegation;
+pub mod dispatcher;
 mod error;
 pub mod event_metrics;
 pub mod experts;

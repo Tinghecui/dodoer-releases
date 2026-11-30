@@ -341,6 +341,120 @@ pub async fn add_chat_folder(
     Ok(to_detail(model))
 }
 
+/// 调度员文件夹的路径已经被登记成一个没删除的项目时，调度员接口返回的错误。
+pub const DISPATCHER_PATH_TAKEN: &str =
+    "codeg 数据目录下的 dispatcher 目录已经是一个项目，请先在侧栏移除这个项目";
+
+/// 全局唯一的调度员文件夹（`kind = dispatcher`），没有就在 `path` 建一行。
+///
+/// 已经有一行没删除的调度员文件夹、路径就是 `path` 时原样返回它，所以重复
+/// 调用拿到的总是同一个；路径不一样（数据目录换过）时先对 `path` 做同样的占用
+/// 检查，没被占才把这一行改到 `path`，被占着就报错、旧记录不动。新建的一行是关着的（`is_open = false`），不进侧栏的
+/// 项目列表。`path` 上已经登记了一行没删除的别的种类（用户把这个目录当项目
+/// 打开着）时不动它，返回 `Conflict`，让用户先在侧栏移除那个项目；登记的是
+/// 已删除的行时把那一行改成调度员文件夹、关上、恢复。两个调用同时第一次建时，
+/// `UNIQUE(path)` 挡下后来的那个，它重新读出先建好的那一行。
+pub async fn ensure_dispatcher_folder(
+    conn: &DatabaseConnection,
+    path: &str,
+) -> Result<FolderDetail, DbError> {
+    let now = Utc::now();
+    let live = live_dispatcher_folder(conn).await?;
+    if let Some(row) = &live {
+        if row.path == path {
+            return Ok(to_detail(row.clone()));
+        }
+    }
+    let existing = folder::Entity::find()
+        .filter(folder::Column::Path.eq(path))
+        .one(conn)
+        .await?;
+    if existing.as_ref().is_some_and(is_live_project) {
+        return Err(DbError::Conflict(DISPATCHER_PATH_TAKEN.to_string()));
+    }
+    // 数据目录换过：已有的调度员文件夹记录指向旧路径。新路径没被项目占着，才把
+    // 这条记录（连同它的对话）改到新路径；新路径上登记的已删除的行先把路径挪开
+    // （加后缀），给 `UNIQUE(path)` 让位，它本身仍是已删除的。
+    if let Some(row) = live {
+        if let Some(stale) = existing {
+            let stale_path = format!("{}#deleted-{}", stale.path, stale.id);
+            let mut stale = stale.into_active_model();
+            stale.path = Set(stale_path);
+            stale.update(conn).await?;
+        }
+        let mut active = row.into_active_model();
+        active.path = Set(path.to_string());
+        active.updated_at = Set(now);
+        return Ok(to_detail(active.update(conn).await?));
+    }
+    let model = if let Some(row) = existing {
+        let mut active = row.into_active_model();
+        active.kind = Set(FolderKind::Dispatcher);
+        active.deleted_at = Set(None);
+        active.is_open = Set(false);
+        active.parent_id = Set(None);
+        active.group_id = Set(None);
+        active.updated_at = Set(now);
+        active.update(conn).await?
+    } else {
+        let next_order = next_sort_order(conn).await?;
+        let active = folder::ActiveModel {
+            id: NotSet,
+            name: Set("Dispatcher".to_string()),
+            path: Set(path.to_string()),
+            git_branch: Set(None),
+            default_agent_type: Set(None),
+            last_opened_at: Set(now),
+            created_at: Set(now),
+            updated_at: Set(now),
+            deleted_at: Set(None),
+            is_open: Set(false),
+            sort_order: Set(next_order),
+            color: Set(DEFAULT_FOLDER_COLOR.to_string()),
+            parent_id: Set(None),
+            kind: Set(FolderKind::Dispatcher),
+            alias: Set(None),
+            group_id: Set(None),
+        };
+        match active.insert(conn).await {
+            Ok(model) => model,
+            Err(err) => match live_dispatcher_folder(conn).await? {
+                Some(row) => row,
+                None => return Err(err.into()),
+            },
+        }
+    };
+    Ok(to_detail(model))
+}
+
+/// 这一行是不是没删除的别的种类（用户自己的项目），调度员不能占用它。
+fn is_live_project(row: &folder::Model) -> bool {
+    row.deleted_at.is_none() && row.kind != FolderKind::Dispatcher
+}
+
+/// `path` 上是否登记了一行没删除的别的种类（用户把调度员目录当项目打开着）。
+/// 启动时据此决定要不要往这个目录写调度员文件。
+pub async fn path_taken_by_project(conn: &DatabaseConnection, path: &str) -> Result<bool, DbError> {
+    Ok(folder::Entity::find()
+        .filter(folder::Column::Path.eq(path))
+        .one(conn)
+        .await?
+        .as_ref()
+        .is_some_and(is_live_project))
+}
+
+/// 没删除的调度员文件夹；有好几行时（不该有）取编号最小的那个。
+pub async fn live_dispatcher_folder(
+    conn: &DatabaseConnection,
+) -> Result<Option<folder::Model>, DbError> {
+    Ok(folder::Entity::find()
+        .filter(folder::Column::DeletedAt.is_null())
+        .filter(folder::Column::Kind.eq(FolderKind::Dispatcher))
+        .order_by_asc(folder::Column::Id)
+        .one(conn)
+        .await?)
+}
+
 pub async fn update_folder_color(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -647,8 +761,11 @@ pub async fn list_open_folder_details(
 pub async fn list_all_folder_details(
     conn: &DatabaseConnection,
 ) -> Result<Vec<FolderDetail>, DbError> {
+    // 调度员文件夹不进任何文件夹列表（老客户端不认识这个种类）；调度员自己的
+    // 接口单独把它交给前端。
     let rows = folder::Entity::find()
         .filter(folder::Column::DeletedAt.is_null())
+        .filter(folder::Column::Kind.ne(FolderKind::Dispatcher))
         .order_by_asc(folder::Column::SortOrder)
         .order_by_desc(folder::Column::LastOpenedAt)
         .all(conn)

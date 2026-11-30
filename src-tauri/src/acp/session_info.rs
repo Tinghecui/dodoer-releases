@@ -380,6 +380,12 @@ pub trait SessionInfoAccess: Send + Sync {
     async fn list_projects(&self) -> ProjectList {
         ProjectList::default()
     }
+
+    /// 调度员（#1730）：`session_id` 这个会话在不在调度员文件夹里。`dispatch` 组的
+    /// 工具调用时按它查调用者的身份。默认不在（测试里的桩一律当普通会话）。
+    async fn is_dispatcher_session(&self, _session_id: i32) -> bool {
+        false
+    }
 }
 
 /// The hot-swappable feature config read at MCP injection time. Kept tiny and

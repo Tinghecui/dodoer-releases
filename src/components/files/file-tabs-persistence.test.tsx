@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   allFileTabs: null as FileWorkspaceTab[] | null,
   activeFileTabId: null as string | null,
   missing: new Set<string>(),
+  // 读的时候服务器出错（不是文件不在了）的文件
+  failing: new Set<string>(),
   openFilePreview: vi.fn(),
   switchFileTab: vi.fn(),
   closeFileTab: vi.fn(),
@@ -119,7 +121,13 @@ function appError(code: string): Error {
   return new Error(JSON.stringify({ code, message: code }))
 }
 
-function fileTab(path: string, error = false): FileWorkspaceTab {
+// error：读失败的标签；notFound：失败是因为文件不在了（默认是），否则是
+// 服务器出错、超时这类临时的失败。
+function fileTab(
+  path: string,
+  error = false,
+  notFound = error
+): FileWorkspaceTab {
   return {
     id: `file:${encodeURIComponent(path)}`,
     kind: "file",
@@ -131,7 +139,8 @@ function fileTab(path: string, error = false): FileWorkspaceTab {
     content: error ? "unable" : "x",
     loading: false,
     saveState: error ? "error" : "idle",
-    saveError: error ? "not found" : null,
+    saveError: error ? (notFound ? "not found" : "server error") : null,
+    ...(error ? { loadFailed: true, loadNotFound: notFound } : {}),
   }
 }
 
@@ -158,7 +167,9 @@ function RealishWorkspace({ children }: { children: ReactNode }) {
   const actions = useMemo<FakeWorkspaceValue["actions"]>(
     () => ({
       openFilePreview: async (path) => {
-        const tab = fileTab(path, mocks.missing.has(path) && !isOffice(path))
+        const tab = mocks.failing.has(path)
+          ? fileTab(path, true, false)
+          : fileTab(path, mocks.missing.has(path) && !isOffice(path))
         setFileTabs((prev) =>
           prev.some((candidate) => candidate.id === tab.id)
             ? prev
@@ -346,6 +357,7 @@ describe("FileTabsPersistence", () => {
     mocks.allFileTabs = null
     mocks.activeFileTabId = null
     mocks.missing = new Set()
+    mocks.failing = new Set()
     mocks.openFilePreview.mockReset()
     mocks.openFilePreview.mockImplementation(async (path: string) => {
       if (!mocks.fileTabs.some((tab) => tab.path === path)) {
@@ -541,6 +553,40 @@ describe("FileTabsPersistence", () => {
       "/repo/b.ts",
     ])
     expect(observed.activeFileTabId).toBe(fileTab("/repo/b.ts").id)
+  })
+
+  it("服务器读文件出错时刷新：标签留着显示读取失败，不当成文件不在了", async () => {
+    writePersistedFileTabs(7, {
+      paths: ["/repo/a.ts", "/repo/flaky.ts", "/repo/gone.ts"],
+      active: "/repo/flaky.ts",
+    })
+    mocks.failing.add("/repo/flaky.ts")
+    mocks.missing.add("/repo/gone.ts")
+    mocks.useWorkspace = useFakeWorkspace
+    observed.fileTabs = []
+    observed.activeFileTabId = null
+    const view = render(
+      <RealishWorkspace>
+        <FileTabsPersistence />
+      </RealishWorkspace>
+    )
+    await flush()
+    await flush()
+    await flush()
+
+    // 文件不在了的照旧关掉；服务器出错的留着，显示读取失败
+    expect(observed.fileTabs.map((tab) => tab.path)).toEqual([
+      "/repo/a.ts",
+      "/repo/flaky.ts",
+    ])
+    const flaky = observed.fileTabs.find((tab) => tab.path === "/repo/flaky.ts")
+    expect(flaky?.saveState).toBe("error")
+    expect(flaky?.saveError).toBe("server error")
+    expect(observed.activeFileTabId).toBe(fileTab("/repo/flaky.ts").id)
+    view.unmount()
+
+    // 记录里也还在：故障过去以后再刷新，标签照常回来
+    expect(readPersistedFileTabs(7)?.paths).toContain("/repo/flaky.ts")
   })
 
   it("恢复到一半换了项目：后面的不再打开，也不往新项目里写原项目的标签", async () => {

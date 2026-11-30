@@ -216,6 +216,10 @@ interface FileWorkspaceTabBase {
   // 重载都不能走读失败的冷加载（清空内容、卸掉编辑器，#1443）。开始下一次
   // 读或保存时清掉。
   loadFailed?: boolean
+  // 读失败是因为文件（或它所在的文件夹）已经不在了。刷新后恢复标签时只关掉
+  // 这种；服务器出错、超时这类临时的失败标签留着，用户能看到原因、能重试
+  // （#1704）。和 loadFailed 一起设、一起清。
+  loadNotFound?: boolean
   // 冲突框点了「重载」但读失败了：用户要丢掉改动换成磁盘内容，还没做成。
   // 内容还是用户打的字。再打开这个标签时接着重读：读成功换成磁盘内容，
   // 读失败内容原样留着。读成功、用户保存或接着编辑时清掉（#1511）。
@@ -1643,6 +1647,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
               saveState: "idle",
               saveError: null,
               loadFailed: false,
+              loadNotFound: false,
             }
           : tab
       )
@@ -1668,6 +1673,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 saveState: "idle",
                 saveError: null,
                 loadFailed: false,
+                loadNotFound: false,
               }
             : tab
         )
@@ -1866,7 +1872,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   )
 
   const rejectTab = useCallback(
-    (tabId: string, errorMessage: string) => {
+    (tabId: string, errorMessage: string, notFound = false) => {
       resolveTab(
         tabId,
         t("unableLoadContent", { message: errorMessage }),
@@ -1880,6 +1886,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 saveState: "error",
                 saveError: errorMessage,
                 loadFailed: true,
+                loadNotFound: notFound,
                 // 和 rejectFileTab 一样清掉过期标记：读失败本身就是这次核对的
                 // 结果。不清的话，激活中的过期标签会被监视钩子当成要重读的，
                 // 失败了又重读，无限循环（文件被删后点它的后台标签）。
@@ -2214,6 +2221,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             saveState: "error",
             saveError: errorMessage,
             loadFailed: true,
+            loadNotFound: false,
           }
         })
       )
@@ -2459,11 +2467,11 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             return
           }
           // 文件（或它所在的文件夹）已经不在了：给一句人话，不用后端原文
+          const notFound = isNotFoundError(error)
           rejectTab(
             tabId,
-            isNotFoundError(error)
-              ? t("fileNoLongerExists")
-              : toErrorMessage(error)
+            notFound ? t("fileNoLongerExists") : toErrorMessage(error),
+            notFound
           )
         }
       })()
@@ -3369,6 +3377,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 saveState: "saving",
                 saveError: null,
                 loadFailed: false,
+                loadNotFound: false,
               }
             : candidate
         )
@@ -3531,6 +3540,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 saveError: null,
                 saveState: "idle",
                 loadFailed: false,
+                loadNotFound: false,
               }
             : candidate
         )

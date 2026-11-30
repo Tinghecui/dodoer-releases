@@ -776,8 +776,10 @@ export function FileTabsPersistence() {
     restoredTick,
   ])
 
-  // 恢复出来但读不到的文件（出错的标签）关掉；读到了的就不再管。只看当前项目
-  // 恢复完的：跟随项目时别的项目的标签不在这条标签栏里，等切回去再看。
+  // 恢复出来但文件已经不在了的标签关掉；读到了的就不再管。服务器出错、超时
+  // 这类临时的读失败不关：标签留着显示「无法加载内容」和原因，记录也不动，
+  // 故障过去后点文件树或再刷新就能重读（#1704）。只看当前项目恢复完的：
+  // 跟随项目时别的项目的标签不在这条标签栏里，等切回去再看。
   useEffect(() => {
     if (restoreKey == null || !consistent || !restoredKeys.has(restoreKey)) {
       return
@@ -788,7 +790,7 @@ export function FileTabsPersistence() {
       const tab = fileTabs.find((candidate) => candidate.id === id)
       if (tab?.loading) continue
       pending.delete(id)
-      if (tab && tab.saveState === "error") {
+      if (tab && tab.saveState === "error" && tab.loadNotFound) {
         if (tab.path) {
           closingRef.current.add(tab.path)
           skip(key, tab.path)

@@ -7172,6 +7172,7 @@ describe("Office file tabs", () => {
       id: fileTabId("/repo/report.docx"),
       loading: false,
       saveState: "error",
+      loadNotFound: true,
     })
   })
 

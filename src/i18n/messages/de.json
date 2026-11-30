@@ -3751,7 +3751,7 @@
       "messageInput": {
         "askAnything": "Fragen Sie alles...",
         "promptSuggestion": "{suggestion} (Tab zum Übernehmen)",
-        "promptSuggestionTouch": "{suggestion} (Übernehmen antippen)",
+        "promptSuggestionTouch": "{suggestion} (zum Übernehmen antippen)",
         "promptSuggestionFill": "Übernehmen",
         "removeAttachmentAria": "{name} entfernen",
         "attachFiles": "Dateien anhängen",

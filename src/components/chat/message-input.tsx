@@ -601,7 +601,8 @@ export function MessageInput({
   // 手指当主指针（手机、平板）时也不启用自定义右键菜单：长按要留给系统自带的
   // 选字、粘贴菜单，自定义菜单会把它拦掉。随指针变化（平板接上鼠标）跟着切换。
   const isCoarsePointer = useIsCoarsePointer()
-  // 触屏没有 Tab 键：提示改成点输入框里的「填入」按钮（RichComposer 画按钮）。
+  // 触屏没有 Tab 键：提示改成点一下填入（点灰字，或 RichComposer 画的
+  // 「填入」按钮）。
   const shownPlaceholder = offeredSuggestion
     ? t(isCoarsePointer ? "promptSuggestionTouch" : "promptSuggestion", {
         suggestion: offeredSuggestion,

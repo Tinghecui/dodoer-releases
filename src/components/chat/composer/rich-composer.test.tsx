@@ -2,6 +2,7 @@ import { act, render, waitFor } from "@testing-library/react"
 import { createRef } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { PLACEHOLDER_PROBE_ATTR } from "./placeholder-hit"
 import { RichComposer, type RichComposerHandle } from "./rich-composer"
 
 /** Wait until the editor has mounted (immediatelyRender:false makes it async). */
@@ -1012,5 +1013,125 @@ describe("RichComposer fill button for the predicted follow-up (touch)", () => {
     })
     expect(pointerDown.defaultPrevented).toBe(true)
     expect(mouseDown.defaultPrevented).toBe(true)
+  })
+})
+
+// 触屏上点在灰色的预测文字上，和按 Tab 一样填入；灰字以外的空白不算。
+// jsdom 不排版：把量占位文字用的探针每一行的方框桩成固定的一行
+// （left 10、top 10、right 200、bottom 30）。
+describe("RichComposer tap on the predicted follow-up (touch)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function stubPlaceholderLine() {
+    const original = Element.prototype.getClientRects
+    vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+      this: Element
+    ) {
+      if (this.hasAttribute(PLACEHOLDER_PROBE_ATTR)) {
+        return [new DOMRect(10, 10, 190, 20)] as unknown as DOMRectList
+      }
+      return original.call(this)
+    })
+  }
+
+  const tap = (
+    ref: React.RefObject<RichComposerHandle | null>,
+    clientX: number,
+    clientY: number,
+    target?: Element | null
+  ) => {
+    const dom = ref.current!.getEditor()!.view.dom as HTMLElement
+    const el = target ?? dom.firstElementChild ?? dom
+    act(() => {
+      el.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY,
+        })
+      )
+    })
+  }
+
+  it("fills the suggestion like Tab when the tap lands on the gray text, sending nothing", async () => {
+    stubCoarsePointer()
+    stubPlaceholderLine()
+    const onSubmit = vi.fn()
+    const onChange = vi.fn()
+    const { ref } = await mount({
+      onSubmit,
+      onChange,
+      placeholder: "Run the tests (tap to use)",
+      promptSuggestion: "Run the tests",
+      promptSuggestionFillLabel: "Use",
+    })
+    tap(ref, 50, 20)
+    expect(ref.current?.getText()).toBe("Run the tests")
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onChange).toHaveBeenLastCalledWith("Run the tests")
+    const { selection, doc } = ref.current!.getEditor()!.state
+    expect(selection.empty).toBe(true)
+    expect(selection.to).toBe(doc.content.size - 1)
+  })
+
+  it("does not fill when the tap lands beside or below the gray text", async () => {
+    stubCoarsePointer()
+    stubPlaceholderLine()
+    const { ref } = await mount({
+      placeholder: "Run the tests (tap to use)",
+      promptSuggestion: "Run the tests",
+      promptSuggestionFillLabel: "Use",
+    })
+    // 同一行，字的右边（空段落还占着这块宽度）
+    tap(ref, 300, 20)
+    // 字下面的空白
+    tap(ref, 50, 80)
+    // 点在编辑器本身（段落以外的空白）
+    tap(ref, 300, 80, ref.current!.getEditor()!.view.dom)
+    expect(ref.current?.isEmpty()).toBe(true)
+  })
+
+  it("does not fill with no suggestion, with text typed, or while disabled", async () => {
+    stubCoarsePointer()
+    stubPlaceholderLine()
+    const none = await mount({
+      placeholder: "Ask anything",
+      promptSuggestion: null,
+    })
+    tap(none.ref, 50, 20)
+    expect(none.ref.current?.isEmpty()).toBe(true)
+    none.unmount()
+
+    const typed = await mount({
+      placeholder: "Run the tests (tap to use)",
+      promptSuggestion: "Run the tests",
+    })
+    act(() => typed.ref.current?.setText("mine"))
+    tap(typed.ref, 50, 20)
+    expect(typed.ref.current?.getText()).toBe("mine")
+    typed.unmount()
+
+    const disabled = await mount({
+      placeholder: "Run the tests (tap to use)",
+      promptSuggestion: "Run the tests",
+      disabled: true,
+    })
+    tap(disabled.ref, 50, 20)
+    expect(disabled.ref.current?.isEmpty()).toBe(true)
+  })
+
+  it("does not fill on a mouse click over the gray text; Tab still does", async () => {
+    stubPlaceholderLine()
+    const { ref } = await mount({
+      placeholder: "Run the tests (Tab to use)",
+      promptSuggestion: "Run the tests",
+    })
+    tap(ref, 50, 20)
+    expect(ref.current?.isEmpty()).toBe(true)
+    dispatchKey(ref, { key: "Tab" })
+    expect(ref.current?.getText()).toBe("Run the tests")
   })
 })

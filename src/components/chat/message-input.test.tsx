@@ -4497,7 +4497,7 @@ describe("MessageInput predicted follow-up on a coarse pointer", () => {
     await waitFor(() => expect(fillButton()).not.toBeNull())
     expect(fillButton()).toHaveTextContent("Use")
     expect(
-      document.querySelector('[data-placeholder="Run the tests (tap Use)"]')
+      document.querySelector('[data-placeholder="Run the tests (tap to use)"]')
     ).not.toBeNull()
 
     act(() => fillButton()!.click())
@@ -4515,6 +4515,54 @@ describe("MessageInput predicted follow-up on a coarse pointer", () => {
 
     await mountComposer({ promptSuggestion: "Run the tests", disabled: true })
     expect(fillButton()).toBeNull()
+  })
+
+  // 点灰字填入：jsdom 不排版，把量占位文字的探针桩成一行 (10,10)–(200,30)
+  function stubPlaceholderLine() {
+    const original = Element.prototype.getClientRects
+    vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+      this: Element
+    ) {
+      if (this.hasAttribute("data-composer-placeholder-probe")) {
+        return [new DOMRect(10, 10, 190, 20)] as unknown as DOMRectList
+      }
+      return original.call(this)
+    })
+  }
+  const tapGrayText = () => {
+    const dom = composerHandle.current!.getEditor()!.view.dom as HTMLElement
+    act(() => {
+      ;(dom.firstElementChild ?? dom).dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 50,
+          clientY: 20,
+        })
+      )
+    })
+  }
+
+  it("fills the prediction when the gray text is tapped, without sending", async () => {
+    stubPlaceholderLine()
+    const { onSend } = await mountComposer({
+      promptSuggestion: "Run the tests",
+    })
+    tapGrayText()
+    expect(composerHandle.current?.getText()).toBe("Run the tests")
+    expect(onSend).not.toHaveBeenCalled()
+    vi.mocked(Element.prototype.getClientRects).mockRestore()
+  })
+
+  it("does not fill on a tap while a turn runs", async () => {
+    stubPlaceholderLine()
+    await mountComposer({
+      promptSuggestion: "Run the tests",
+      isPrompting: true,
+    })
+    tapGrayText()
+    expect(composerHandle.current?.isEmpty()).toBe(true)
+    vi.mocked(Element.prototype.getClientRects).mockRestore()
   })
 
   it("keeps the Tab hint and no button with a mouse", async () => {

@@ -36,6 +36,7 @@ import {
   textToSeededDoc,
   textToSeededInlineContent,
 } from "./plain-text-content"
+import { isPointOnPlaceholder } from "./placeholder-hit"
 import { serializeDocToText } from "./to-prompt-blocks"
 import { decideComposerKey } from "./submit-key"
 import type {
@@ -606,6 +607,28 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
           return true
         },
         handleDrop: (_view, event) => onDropFilesRef.current?.(event) === true,
+        handleDOMEvents: {
+          // 触屏上点在灰色的预测文字上，和按 Tab 一样填入。用 click（tap 之后
+          // 才来），不拦第一次 focus，键盘照常弹出；灰字以外的空白不算。
+          click: (view, event) => {
+            if (!isPrimaryPointerCoarse() || !view.editable) return false
+            if (!promptSuggestionRef.current?.trim()) return false
+            if (!editorInstanceRef.current?.isEmpty) return false
+            const paragraph = view.dom.firstElementChild
+            if (!(paragraph instanceof HTMLElement)) return false
+            const text = paragraph.getAttribute("data-placeholder") ?? ""
+            if (
+              !isPointOnPlaceholder(
+                paragraph,
+                text,
+                event.clientX,
+                event.clientY
+              )
+            )
+              return false
+            return fillPromptSuggestion()
+          },
+        },
       },
       onCreate: ({ editor }) => {
         editorInstanceRef.current = editor

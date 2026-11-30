@@ -3751,7 +3751,7 @@
       "messageInput": {
         "askAnything": "اسأل أي شيء...",
         "promptSuggestion": "{suggestion} (اضغط Tab للاستخدام)",
-        "promptSuggestionTouch": "{suggestion} (اضغط استخدام)",
+        "promptSuggestionTouch": "{suggestion} (اضغط للاستخدام)",
         "promptSuggestionFill": "استخدام",
         "removeAttachmentAria": "إزالة {name}",
         "attachFiles": "إرفاق ملفات",

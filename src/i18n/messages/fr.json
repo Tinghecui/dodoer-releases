@@ -3624,6 +3624,7 @@
       "confirmCloseAllDirtyTabs": "Fermer tous les onglets avec des modifications non enregistrées ?",
       "unableLoadContent": "Impossible de charger le contenu.\n\n{message}",
       "externalReadFailed": "« {name} » a été modifié sur le disque mais n'a pas pu être lu ; vos modifications non enregistrées sont conservées",
+      "fileSaveFailed": "Impossible d'enregistrer « {name} » ; vos modifications non enregistrées sont conservées",
       "fileNoLongerExists": "Le fichier a été supprimé ou déplacé.",
       "previewRequestTimedOut": "La requête de prévisualisation a expiré",
       "diffRequestTimedOut": "La requête Diff a expiré",

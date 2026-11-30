@@ -3327,9 +3327,11 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         try {
           const latest = await readFileForEdit(io.rootPath, io.ioPath)
           if ((latest.etag ?? null) !== (tab.etag ?? null)) {
-            // Forced: the user just asked to save and the save is being
-            // refused — the dialog must re-appear even if this divergence
-            // was announced before and dismissed/compared.
+            // Forced only for an explicit save (Ctrl+S): the user just asked
+            // to save and the save is being refused — the dialog must
+            // re-appear even if this divergence was announced before and
+            // dismissed/compared. 自动保存（定时、失焦、切标签）不强制：同一个
+            // 冲突已经弹过、被关掉了就不再弹，只是不写盘，标签继续带 *（#1638）
             enqueueExternalConflict(
               {
                 path: tab.path,
@@ -3337,7 +3339,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 unsavedContent: tab.content,
                 signature: latest.etag ?? "",
               },
-              { force: true }
+              { force: Boolean(options?.explicit) }
             )
             return false
           }
@@ -3428,6 +3430,45 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
               : candidate
           )
         )
+        // 被拒的原因界面上原来什么都不显示（#1638）。监视器给当前标签弹的冲突框
+        // 不打 stale，用户关掉框后保存不走上面的预检查，带旧 etag 被后端拒掉。
+        // 这里重读一次磁盘：内容真的被外部改了就重新排冲突框（手动保存强制弹，
+        // 自动保存按签名去重、关掉的不再弹）；不是冲突的失败，手动保存时 toast 原因。
+        if (!options?.force) {
+          let latest: FileEditContent | null = null
+          try {
+            latest = await readFileForEdit(io.rootPath, io.ioPath)
+          } catch {
+            latest = null
+          }
+          if (
+            latest &&
+            (latest.etag ?? null) !== expectedEtag &&
+            latest.content !== contentAtSaveStart
+          ) {
+            const liveTab = fileTabsRef.current.find(
+              (candidate) => candidate.id === tabId
+            )
+            enqueueExternalConflict(
+              {
+                path: tab.path,
+                diskContent: latest.content,
+                unsavedContent:
+                  liveTab && liveTab.kind === "file"
+                    ? liveTab.content
+                    : contentAtSaveStart,
+                signature: latest.etag ?? "",
+              },
+              { force: Boolean(options?.explicit) }
+            )
+            return false
+          }
+        }
+        if (options?.explicit) {
+          toast.error(t("fileSaveFailed", { name: fileName(tab.path) }), {
+            description: message,
+          })
+        }
         return false
       }
     },

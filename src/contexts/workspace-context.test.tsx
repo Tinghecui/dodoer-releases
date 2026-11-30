@@ -73,6 +73,7 @@ import {
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
 import { resetTabStore, useTabStore, type TabItem } from "@/stores/tab-store"
+import { toast } from "sonner"
 
 vi.mock("next-intl", () => {
   // Return a STABLE function instance across renders, mirroring next-intl's
@@ -4024,13 +4025,149 @@ describe("stale-aware save guard (all write paths funnel through saveFileTab)", 
     })
     expect(screen.getByTestId("conflict-head")).toHaveTextContent("none")
 
-    // Saving again is still refused (disk unchanged, still diverged) —
-    // and the dialog MUST come back: a silent no-op would strand the tab.
+    // 自动保存（定时、失焦）撞上同一个冲突：不写盘，也不把刚关掉的框再弹出来（#1638）
     await act(async () => {
       screen.getByText("save").click()
     })
     expect(mockedApi.saveFileContent).not.toHaveBeenCalled()
+    expect(screen.getByTestId("conflict-head")).toHaveTextContent("none")
+
+    // 用户亲手保存（Ctrl+S）：still refused (disk unchanged, still diverged) —
+    // and the dialog MUST come back: a silent no-op would strand the tab.
+    await act(async () => {
+      screen.getByText("save-explicit").click()
+    })
+    expect(mockedApi.saveFileContent).not.toHaveBeenCalled()
     expect(screen.getByTestId("conflict-head")).toHaveTextContent("/repo/a.ts")
+  })
+})
+
+// #1638：当前标签的冲突是监视器直接弹的框，标签没打 stale；关掉框以后保存不走
+// 预检查，带旧 etag 去存被后端拒了，界面上什么都没有
+describe("save refused by the backend after the conflict dialog was closed (#1638)", () => {
+  beforeEach(() => {
+    mockedApi.readFileForEdit.mockReset()
+    mockedApi.gitIsTracked.mockReset()
+    mockedApi.gitShowFile.mockReset()
+    mockedApi.saveFileContent.mockReset()
+    mockedApi.gitIsTracked.mockResolvedValue(false)
+  })
+
+  let toastError: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    toastError = vi.spyOn(toast, "error")
+  })
+  afterEach(() => {
+    toastError.mockRestore()
+  })
+
+  async function openEditDiverged(diskEtag: string) {
+    mockedApi.readFileForEdit
+      .mockResolvedValueOnce({
+        path: "a.ts",
+        content: "v1",
+        etag: "e1",
+        mtime_ms: 1,
+        readonly: false,
+        line_ending: "lf",
+      })
+      .mockResolvedValue({
+        path: "a.ts",
+        content: "v1\nz",
+        etag: diskEtag,
+        mtime_ms: 2,
+        readonly: false,
+        line_ending: "lf",
+      })
+    let snap: DecoupleSnapshot = { activeId: null, tabs: [] }
+    render(
+      <WorkspaceProvider>
+        <WatcherProbe onCapture={(s) => (snap = s)} />
+        <ConflictProbe />
+      </WorkspaceProvider>
+    )
+    await act(async () => {
+      screen.getByText("open-a-f1").click()
+    })
+    await act(async () => {
+      screen.getByText("edit").click()
+    })
+    return () => snap
+  }
+
+  it("manual save refused for an etag mismatch brings the conflict dialog back", async () => {
+    const snap = await openEditDiverged("e2")
+    mockedApi.saveFileContent.mockRejectedValue(
+      new Error("File has changed on disk. Reload the file before saving.")
+    )
+
+    await act(async () => {
+      screen.getByText("save-explicit").click()
+    })
+
+    expect(mockedApi.saveFileContent).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("conflict-head")).toHaveTextContent("/repo/a.ts")
+    const tabA = snap().tabs.find((t) => t.id === fileTabId("/repo/a.ts"))
+    expect(tabA?.content).toBe("dirty-local")
+    expect(tabA?.isDirty).toBe(true)
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("autosave refused for an etag mismatch stays quiet once the dialog was dismissed", async () => {
+    await openEditDiverged("e2")
+    mockedApi.saveFileContent.mockRejectedValue(
+      new Error("File has changed on disk. Reload the file before saving.")
+    )
+
+    // 手动保存先弹出框，用户关掉
+    await act(async () => {
+      screen.getByText("save-explicit").click()
+    })
+    expect(screen.getByTestId("conflict-head")).toHaveTextContent("/repo/a.ts")
+    await act(async () => {
+      screen.getByText("dismiss-conflict").click()
+    })
+    expect(screen.getByTestId("conflict-head")).toHaveTextContent("none")
+
+    // 自动保存：不再弹框、不出 toast
+    await act(async () => {
+      screen.getByText("save").click()
+    })
+    expect(screen.getByTestId("conflict-head")).toHaveTextContent("none")
+    expect(toastError).not.toHaveBeenCalled()
+
+    // 再按 Ctrl+S：框回来
+    await act(async () => {
+      screen.getByText("save-explicit").click()
+    })
+    expect(screen.getByTestId("conflict-head")).toHaveTextContent("/repo/a.ts")
+  })
+
+  it("manual save failing for another reason shows a toast with the reason", async () => {
+    // 磁盘没变（etag 一样），后端因为别的原因拒了
+    await openEditDiverged("e1")
+    mockedApi.saveFileContent.mockRejectedValue(new Error("EACCES: denied"))
+
+    await act(async () => {
+      screen.getByText("save-explicit").click()
+    })
+
+    expect(screen.getByTestId("conflict-head")).toHaveTextContent("none")
+    expect(toastError).toHaveBeenCalledTimes(1)
+    expect(toastError.mock.calls[0][1]).toMatchObject({
+      description: "EACCES: denied",
+    })
+  })
+
+  it("autosave failing for another reason does not toast", async () => {
+    await openEditDiverged("e1")
+    mockedApi.saveFileContent.mockRejectedValue(new Error("EACCES: denied"))
+
+    await act(async () => {
+      screen.getByText("save").click()
+    })
+
+    expect(toastError).not.toHaveBeenCalled()
   })
 })
 

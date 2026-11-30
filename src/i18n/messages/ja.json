@@ -3624,6 +3624,7 @@
       "confirmCloseAllDirtyTabs": "未保存の変更があるすべてのタブを閉じますか？",
       "unableLoadContent": "内容を読み込めません。\n\n{message}",
       "externalReadFailed": "「{name}」が外部で変更されましたが読み込めませんでした。未保存の変更は保持されています",
+      "fileSaveFailed": "「{name}」を保存できませんでした。未保存の変更は保持されています",
       "fileNoLongerExists": "ファイルは削除または移動されました。",
       "previewRequestTimedOut": "プレビュー要求がタイムアウトしました",
       "diffRequestTimedOut": "Diff 要求がタイムアウトしました",

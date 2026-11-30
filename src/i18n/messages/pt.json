@@ -3624,6 +3624,7 @@
       "confirmCloseAllDirtyTabs": "Fechar todas as abas com alterações não salvas?",
       "unableLoadContent": "Não foi possível carregar o conteúdo.\n\n{message}",
       "externalReadFailed": "\"{name}\" foi alterado no disco, mas não foi possível lê-lo; suas alterações não salvas foram mantidas",
+      "fileSaveFailed": "Não foi possível salvar \"{name}\"; suas alterações não salvas foram mantidas",
       "fileNoLongerExists": "O arquivo foi excluído ou movido.",
       "previewRequestTimedOut": "A solicitação de preview expirou",
       "diffRequestTimedOut": "A solicitação de Diff expirou",

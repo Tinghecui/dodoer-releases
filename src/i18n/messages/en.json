@@ -3624,6 +3624,7 @@
       "confirmCloseAllDirtyTabs": "Close all tabs with unsaved changes?",
       "unableLoadContent": "Unable to load content.\n\n{message}",
       "externalReadFailed": "\"{name}\" changed on disk but could not be read; your unsaved edits are kept",
+      "fileSaveFailed": "Could not save \"{name}\"; your unsaved edits are kept",
       "fileNoLongerExists": "The file was deleted or moved.",
       "previewRequestTimedOut": "Preview request timed out",
       "diffRequestTimedOut": "Diff request timed out",

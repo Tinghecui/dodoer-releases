@@ -3624,6 +3624,7 @@
       "confirmCloseAllDirtyTabs": "إغلاق جميع التبويبات التي تحتوي تغييرات غير محفوظة؟",
       "unableLoadContent": "تعذر تحميل المحتوى.\n\n{message}",
       "externalReadFailed": "تم تغيير \"{name}\" على القرص لكن تعذرت قراءته؛ تم الاحتفاظ بتعديلاتك غير المحفوظة",
+      "fileSaveFailed": "تعذر حفظ \"{name}\"؛ تم الاحتفاظ بتعديلاتك غير المحفوظة",
       "fileNoLongerExists": "تم حذف الملف أو نقله.",
       "previewRequestTimedOut": "انتهت مهلة طلب المعاينة",
       "diffRequestTimedOut": "انتهت مهلة طلب Diff",

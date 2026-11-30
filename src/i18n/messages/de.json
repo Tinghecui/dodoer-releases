@@ -3624,6 +3624,7 @@
       "confirmCloseAllDirtyTabs": "Alle Tabs mit ungespeicherten Änderungen schließen?",
       "unableLoadContent": "Inhalt konnte nicht geladen werden.\n\n{message}",
       "externalReadFailed": "„{name}\" wurde extern geändert, konnte aber nicht gelesen werden; deine ungespeicherten Änderungen bleiben erhalten",
+      "fileSaveFailed": "„{name}\" konnte nicht gespeichert werden; deine ungespeicherten Änderungen bleiben erhalten",
       "fileNoLongerExists": "Die Datei wurde gelöscht oder verschoben.",
       "previewRequestTimedOut": "Vorschauanfrage hat das Zeitlimit überschritten",
       "diffRequestTimedOut": "Diff-Anfrage hat das Zeitlimit überschritten",

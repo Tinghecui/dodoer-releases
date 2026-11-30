@@ -3624,6 +3624,7 @@
       "confirmCloseAllDirtyTabs": "¿Cerrar todas las pestañas con cambios sin guardar?",
       "unableLoadContent": "No se puede cargar el contenido.\n\n{message}",
       "externalReadFailed": "\"{name}\" cambió en el disco pero no se pudo leer; tus cambios sin guardar se conservan",
+      "fileSaveFailed": "No se pudo guardar \"{name}\"; tus cambios sin guardar se conservan",
       "fileNoLongerExists": "El archivo se eliminó o se movió.",
       "previewRequestTimedOut": "La solicitud de vista previa agotó el tiempo",
       "diffRequestTimedOut": "La solicitud de Diff agotó el tiempo",

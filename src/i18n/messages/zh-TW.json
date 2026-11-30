@@ -3624,6 +3624,7 @@
       "confirmCloseAllDirtyTabs": "存在未儲存變更，確定關閉全部分頁嗎？",
       "unableLoadContent": "無法載入內容。\n\n{message}",
       "externalReadFailed": "「{name}」在外部被修改，但讀取失敗，未儲存的變更仍保留",
+      "fileSaveFailed": "「{name}」儲存失敗，未儲存的變更仍保留",
       "fileNoLongerExists": "檔案已被刪除或移走。",
       "previewRequestTimedOut": "預覽請求逾時",
       "diffRequestTimedOut": "Diff 請求逾時",

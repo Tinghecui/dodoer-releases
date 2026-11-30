@@ -28,12 +28,16 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let navigator = Navigator::new(navigation::launcher_url());
-            WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
-                .initialization_script(SHELL_MARKER_SCRIPT)
-                // iOS 上新窗口请求没人处理：把打开别的网站的新窗口改成普通导航，走下面的导航规则
-                .initialization_script(NEW_WINDOW_SCRIPT)
-                .on_navigation(move |url| apply(&handle, &navigator, url))
-                .build()?;
+            let window =
+                WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
+                    .initialization_script(SHELL_MARKER_SCRIPT)
+                    // iOS 上新窗口请求没人处理：把打开别的网站的新窗口改成普通导航，走下面的导航规则
+                    .initialization_script(NEW_WINDOW_SCRIPT)
+                    .on_navigation(move |url| apply(&handle, &navigator, url));
+            // 键盘上方系统自带的「上一项 / 下一项 / 完成」工具条占地方，网页自己管输入框，去掉
+            #[cfg(target_os = "ios")]
+            let window = window.with_input_accessory_view_builder(|_webview| None);
+            window.build()?;
             Ok(())
         })
         .run(tauri::generate_context!())

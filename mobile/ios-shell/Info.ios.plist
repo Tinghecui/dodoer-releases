@@ -5,6 +5,12 @@
      所以只给网页视图放开（NSAllowsArbitraryLoadsInWebContent），App 自己发的请求照旧要 https。 -->
 <plist version="1.0">
 <dict>
+	<!-- 隐藏系统状态栏（时间、电量）：它占的那一条算进安全区，页面要整条让开；
+	     折叠屏上是屏幕的 12%–18%。用户 2026-11-30 定：界面占满整个屏幕。 -->
+	<key>UIStatusBarHidden</key>
+	<true/>
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>

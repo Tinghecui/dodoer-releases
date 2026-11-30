@@ -1,4 +1,5 @@
 import {
+  Bot,
   Bubbles,
   CalendarClock,
   Code2,
@@ -40,6 +41,7 @@ type AgentToolCopy =
   | "feedback"
   | "ask"
   | "sessions"
+  | "dispatchAnswer"
   | "browser"
   | "browserEval"
   | "computer"
@@ -95,6 +97,14 @@ export const AGENT_TOOL_GROUPS: Record<
     short: "sessions.short",
     hint: "sessions.hint",
     icon: MessageSquare,
+  },
+  // 调度员（#1730）能不能在用户授权后代答别的会话的提问、权限和计划。不是
+  // codeg-mcp 的功能组，状态栏的弹窗不列它，只有设置面板有这一行。
+  dispatch_answer: {
+    label: "dispatchAnswer.label",
+    short: "dispatchAnswer.short",
+    hint: "dispatchAnswer.hint",
+    icon: Bot,
   },
   browser: {
     label: "browser.label",

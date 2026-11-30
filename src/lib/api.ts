@@ -166,6 +166,8 @@ import type {
   CanvasNodeMovePayload,
   CanvasSnapshot,
   CreateChatConversationResult,
+  DispatchAnswerRecord,
+  DispatchQueuedMessage,
   DispatcherConversations,
   DispatcherCreatedConversation,
   DispatcherCurrentConversation,
@@ -6324,6 +6326,44 @@ export async function setSessionInfoSettings(
   settings: SessionInfoSettings
 ): Promise<SessionInfoSettings> {
   return getTransport().call("set_session_info_settings", { settings })
+}
+
+// ─── 调度员（#1730）：目标会话里的排队消息、代答记录和「允许调度员代答」 ──────
+
+/** 会话 `conversationId` 里调度员排着、还没发的消息，按发出的顺序。 */
+export async function listDispatchQueue(
+  conversationId: number
+): Promise<DispatchQueuedMessage[]> {
+  return getTransport().call("list_dispatch_queue", { conversationId })
+}
+
+/** 取消一条调度员排队、还没发的消息；已经发出或不认识的返回 `false`。 */
+export async function cancelDispatchQueueItem(
+  queueId: string
+): Promise<boolean> {
+  return getTransport().call("cancel_dispatch_queue_item", { queueId })
+}
+
+/** 会话 `conversationId` 上调度员代答过的记录，旧的在前（只在内存里，重启就没了）。 */
+export async function listDispatchAnswers(
+  conversationId: number
+): Promise<DispatchAnswerRecord[]> {
+  return getTransport().call("list_dispatch_answers", { conversationId })
+}
+
+/** Rust `DispatchSettings`：现在只有「允许调度员代答」（默认开）。 */
+export interface DispatchSettings {
+  allow_answer: boolean
+}
+
+export async function getDispatchSettings(): Promise<DispatchSettings> {
+  return getTransport().call("get_dispatch_settings")
+}
+
+export async function setDispatchSettings(
+  settings: DispatchSettings
+): Promise<DispatchSettings> {
+  return getTransport().call("set_dispatch_settings", { settings })
 }
 
 // ─── Built-in browser tools settings ───────────────────────────────────────

@@ -47,12 +47,17 @@ export function ApprovalChip({ approval }: { approval: ToolApproval }) {
   const locale = useLocale()
   const rejected = approval.decision === "rejected"
   const Icon = rejected ? ShieldXIcon : ShieldCheckIcon
+  // 调度员（#1730）代答的写在行上，不只放在悬停说明里：用户要一眼看出这一下
+  // 不是自己点的。
+  const byDispatcher = approval.origin === "dispatcher"
   const who =
     approval.origin === "chat_channel"
       ? t("viaChatChannel")
       : approval.origin === "cli_policy"
         ? t("byPolicy")
-        : null
+        : byDispatcher
+          ? t("byDispatcher")
+          : null
   const title = [
     approval.optionName,
     who,
@@ -73,6 +78,11 @@ export function ApprovalChip({ approval }: { approval: ToolApproval }) {
         )}
       />
       {t(approval.decision)}
+      {byDispatcher ? (
+        <span className="text-muted-foreground" data-approval-dispatcher="">
+          · {t("byDispatcherShort")}
+        </span>
+      ) : null}
     </span>
   )
 }

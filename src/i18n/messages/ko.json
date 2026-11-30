@@ -4423,7 +4423,9 @@
           "allowAlways": "항상 허용",
           "rejected": "거부됨",
           "viaChatChannel": "채팅 채널에서",
-          "byPolicy": "실행 권한 정책에 따름"
+          "byPolicy": "실행 권한 정책에 따름",
+          "byDispatcher": "디스패처가 대신 답변함",
+          "byDispatcherShort": "디스패처"
         }
       },
       "messageNav": {
@@ -4489,6 +4491,25 @@
         "listSessions": "세션 목록 {filter}",
         "listSessionsNoFilter": "세션 목록",
         "listProjects": "프로젝트 목록",
+        "startSession": "{project}에서 세션 시작",
+        "startSessionNoProject": "세션 시작",
+        "sendToSession": "세션 {session}에 보내기 · {mode}",
+        "sendToSessionNoMode": "세션 {session}에 보내기",
+        "sendToSessionNoId": "세션에 보내기 · {mode}",
+        "sendToSessionBare": "세션에 보내기",
+        "sendMode": {
+          "queue": "대기열",
+          "steer": "끼어들기",
+          "interrupt": "중단"
+        },
+        "waitSessions": "세션 {sessions} 기다리는 중",
+        "waitSessionsNoIds": "세션 기다리는 중",
+        "getPendingPrompt": "세션 {session}의 대기 중인 질문 확인",
+        "getPendingPromptNoId": "대기 중인 질문 확인",
+        "answerSessionPrompt": "세션 {session} 대신 답변",
+        "answerSessionPromptNoId": "대신 답변",
+        "getProjectMemory": "프로젝트 메모리 읽기 · {project}",
+        "getProjectMemoryNoProject": "프로젝트 메모리 읽기",
         "taskProgress": "진행: {message}",
         "taskProgressNoMessage": "작업 진행 상황 보고",
         "taskComplete": "작업 종료 · {verdict}",
@@ -4500,6 +4521,7 @@
         "resumeDelegation": "작업 {task} 재개 중",
         "resumeDelegationNoId": "위임 작업 재개 중",
         "promptLabel": "프롬프트",
+        "authorizationLabel": "사용자 승인 원문",
         "attachmentsLabel": "첨부 파일",
         "ackRecorded": "작업 항목에 기록됨",
         "ackNotRecorded": "작업 항목에 기록되지 않음",
@@ -4652,6 +4674,23 @@
       "proposedPlan": {
         "title": "제안된 계획",
         "planning": "계획 중…"
+      },
+      "dispatchNotices": {
+        "queueTitle": "디스패처가 대기열에 넣은 메시지",
+        "queueHint": "이번 턴이 끝나면 자동으로 전송",
+        "cancel": "이 대기 메시지 취소",
+        "cancelFailed": "대기 메시지를 취소하지 못했습니다",
+        "alreadySent": "이 메시지는 이미 전송되었습니다",
+        "answeredBy": "디스패처가 대신 답변함",
+        "answered": "{kind}: {answer}",
+        "kind": {
+          "permission": "권한 요청",
+          "question": "질문",
+          "plan": "계획 승인",
+          "other": "카드"
+        },
+        "authorization": "승인 원문: {text}",
+        "dismiss": "닫기"
       }
     },
     "diffPreview": {
@@ -5926,6 +5965,11 @@
       "label": "세션 정보 가져오기",
       "short": "지난 세션과 결과를 조회합니다.",
       "hint": "이 스위치는 세 가지 도구를 관리합니다: 메시지에서 참조한 세션(세션 배지)을 읽어 제목, 에이전트, 상태, 작업 공간, 토큰 사용량, 최근 메시지를 확인하기 / 모든 세션을 나열·검색하고 각 세션이 실행 중인지, 답변을 기다리는지, 유휴 상태인지 확인하기 / 프로젝트 나열하기. 세 도구 모두 읽기 전용이며 세션을 변경하지 않습니다."
+    },
+    "dispatchAnswer": {
+      "label": "디스패처의 대신 답변 허용",
+      "short": "승인하면 디스패처가 다른 세션의 질문, 권한, 계획에 대신 답할 수 있습니다.",
+      "hint": "다른 세션이 질문, 권한 요청, 계획 승인에서 멈추면 디스패처는 기본적으로 전체 내용을 전하고 직접 결정하라고 권합니다. 명확히 승인했을 때만 대신 답하며, 그 세션에 '디스패처가 대신 답변함'과 승인한 말이 표시됩니다. 끄면 전달만 하고 대신 답하지 않습니다."
     },
     "browser": {
       "label": "내장 브라우저 읽기 및 조작",

@@ -114,6 +114,9 @@ interface ConversationShellProps {
    *  the agent failed to load this session) without hijacking the message
    *  area above. Renders nothing when omitted. */
   composerBanner?: ReactNode
+  /** 输入框上方的提示（#1730 的调度员排队消息和代答记录）。自己没东西可画时
+   *  返回 null，外面这一层随之不占地方。 */
+  composerNotices?: ReactNode
   /** Optional read-only live-feedback notes list rendered just above the
    *  composer (see `FeedbackNotesDisplay`). Renders nothing when there are no
    *  notes for the current turn. */
@@ -226,6 +229,7 @@ export function ConversationShell({
   getSentHistory,
   hideInput = false,
   composerBanner,
+  composerNotices,
   feedbackList,
   onAddFeedback,
   feedbackAddDisabled,
@@ -363,6 +367,15 @@ export function ConversationShell({
         {composerBanner && (
           <div className="mx-auto w-full chat-content-w px-1 pb-2">
             {composerBanner}
+          </div>
+        )}
+
+        {composerNotices && (
+          <div
+            className="mx-auto w-full chat-content-w px-1 pb-2 empty:hidden"
+            data-composer-notices=""
+          >
+            {composerNotices}
           </div>
         )}
 

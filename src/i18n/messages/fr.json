@@ -4423,7 +4423,9 @@
           "allowAlways": "toujours autorisé",
           "rejected": "refusé",
           "viaChatChannel": "depuis un canal de discussion",
-          "byPolicy": "par la politique d'autorisation de l'exécution"
+          "byPolicy": "par la politique d'autorisation de l'exécution",
+          "byDispatcher": "répondu par le répartiteur",
+          "byDispatcherShort": "répartiteur"
         }
       },
       "messageNav": {
@@ -4489,6 +4491,25 @@
         "listSessions": "Liste des sessions · {filter}",
         "listSessionsNoFilter": "Liste des sessions",
         "listProjects": "Liste des projets",
+        "startSession": "Ouverture d'une session dans {project}",
+        "startSessionNoProject": "Ouverture d'une session",
+        "sendToSession": "Envoi à la session {session} · {mode}",
+        "sendToSessionNoMode": "Envoi à la session {session}",
+        "sendToSessionNoId": "Envoi à une session · {mode}",
+        "sendToSessionBare": "Envoi à une session",
+        "sendMode": {
+          "queue": "file d'attente",
+          "steer": "intervention",
+          "interrupt": "interruption"
+        },
+        "waitSessions": "Attente des sessions {sessions}",
+        "waitSessionsNoIds": "Attente de sessions",
+        "getPendingPrompt": "Ce qu'attend la session {session}",
+        "getPendingPromptNoId": "Consultation d'une demande en attente",
+        "answerSessionPrompt": "Réponse pour la session {session}",
+        "answerSessionPromptNoId": "Réponse à une demande",
+        "getProjectMemory": "Lecture de la mémoire du projet · {project}",
+        "getProjectMemoryNoProject": "Lecture de la mémoire du projet",
         "taskProgress": "Progression : {message}",
         "taskProgressNoMessage": "Signalement de la progression",
         "taskComplete": "Tâche terminée · {verdict}",
@@ -4500,6 +4521,7 @@
         "resumeDelegation": "Reprise de la tâche {task}",
         "resumeDelegationNoId": "Reprise d'une tâche déléguée",
         "promptLabel": "Instruction",
+        "authorizationLabel": "Autorisation de l'utilisateur",
         "attachmentsLabel": "Pièces jointes",
         "ackRecorded": "Enregistré dans la tâche",
         "ackNotRecorded": "Non enregistré dans la tâche",
@@ -4652,6 +4674,23 @@
       "proposedPlan": {
         "title": "Plan proposé",
         "planning": "Planification…"
+      },
+      "dispatchNotices": {
+        "queueTitle": "Mis en file par le répartiteur",
+        "queueHint": "envoyé automatiquement à la fin de ce tour",
+        "cancel": "Annuler ce message en file",
+        "cancelFailed": "Impossible d'annuler le message en file",
+        "alreadySent": "Ce message a déjà été envoyé",
+        "answeredBy": "Répondu par le répartiteur",
+        "answered": "{kind} : {answer}",
+        "kind": {
+          "permission": "Demande d'autorisation",
+          "question": "Question",
+          "plan": "Validation du plan",
+          "other": "Carte"
+        },
+        "authorization": "Autorisation : {text}",
+        "dismiss": "Masquer"
       }
     },
     "diffPreview": {
@@ -5926,6 +5965,11 @@
       "label": "Obtenir les infos de session",
       "short": "Consulte les sessions passées et leurs résultats.",
       "hint": "Permet aux agents de lire une session que vous mentionnez dans votre message (un badge de session) — titre, agent, statut, espace de travail, consommation de jetons et messages récents —, de lister et rechercher toutes vos sessions avec leur état en direct (en cours, en attente de votre réponse) et de lister vos projets. Trois outils en lecture seule ; aucun ne modifie une session."
+    },
+    "dispatchAnswer": {
+      "label": "Autoriser le répartiteur à répondre pour vous",
+      "short": "Avec votre accord, le répartiteur peut répondre aux questions, autorisations et plans d'autres sessions.",
+      "hint": "Quand une autre session attend une question, une demande d'autorisation ou la validation d'un plan, le répartiteur vous la transmet en entier et vous recommande de décider. Il ne répond que si vous l'autorisez clairement ; la réponse est marquée « répondu par le répartiteur » avec vos mots dans cette session. Désactivé, il transmet seulement et ne répond jamais."
     },
     "browser": {
       "label": "Lire et piloter le navigateur intégré",

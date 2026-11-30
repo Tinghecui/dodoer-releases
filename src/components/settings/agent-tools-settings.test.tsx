@@ -13,6 +13,8 @@ vi.mock("@/lib/api", () => ({
   setBrowserToolsSettings: vi.fn(),
   getChatAuthoringSettings: vi.fn(),
   setChatAuthoringSettings: vi.fn(),
+  getDispatchSettings: vi.fn(),
+  setDispatchSettings: vi.fn(),
 }))
 
 const computerServed = vi.hoisted(() => ({ available: true }))
@@ -41,6 +43,7 @@ const browserToolsHandler = () =>
   handlers.get("browser-tools-settings://changed")
 const computerToolsHandler = () =>
   handlers.get("computer-tools-settings://changed")
+const dispatchHandler = () => handlers.get("dispatch-settings://changed")
 
 // Avoid mutating the shared module cache across tests.
 vi.mock("@/hooks/use-feedback-enabled", () => ({
@@ -53,11 +56,13 @@ import zhCNMessages from "@/i18n/messages/zh-CN.json"
 import {
   getBrowserToolsSettings,
   getChatAuthoringSettings,
+  getDispatchSettings,
   getFeedbackSettings,
   getQuestionSettings,
   getSessionInfoSettings,
   setBrowserToolsSettings,
   setChatAuthoringSettings,
+  setDispatchSettings,
   setFeedbackSettings,
   setQuestionSettings,
   setSessionInfoSettings,
@@ -78,6 +83,8 @@ const mockGetBrowser = vi.mocked(getBrowserToolsSettings)
 const mockSetBrowser = vi.mocked(setBrowserToolsSettings)
 const mockGetChat = vi.mocked(getChatAuthoringSettings)
 const mockSetChat = vi.mocked(setChatAuthoringSettings)
+const mockGetDispatch = vi.mocked(getDispatchSettings)
+const mockSetDispatch = vi.mocked(setDispatchSettings)
 const mockPrime = vi.mocked(primeFeedbackEnabled)
 const mockGetComputer = vi.mocked(getComputerToolsSettings)
 const mockSetComputer = vi.mocked(setComputerToolsEnabled)
@@ -86,6 +93,7 @@ const LABELS = {
   feedback: "Live Feedback",
   question: "Ask user question",
   sessionInfo: "Get session info",
+  dispatchAnswer: "Let the dispatcher answer for you",
   browserTools: "Read and drive the built-in browser",
   browserEval: "Run code in the built-in browser",
   computer: "See and use your desktop's windows",
@@ -126,6 +134,7 @@ function primeBackend(
     computer?: boolean
     automations?: boolean
     workTasks?: boolean
+    dispatchAnswer?: boolean
   } = {}
 ) {
   const {
@@ -137,7 +146,10 @@ function primeBackend(
     computer = false,
     automations = false,
     workTasks = false,
+    dispatchAnswer = true,
   } = overrides
+  mockGetDispatch.mockResolvedValue({ allow_answer: dispatchAnswer })
+  mockSetDispatch.mockImplementation(async (next) => next)
   mockGetFeedback.mockResolvedValue({ enabled: feedback })
   mockGetQuestion.mockResolvedValue({ enabled: question })
   mockGetSessionInfo.mockResolvedValue({ enabled: sessionInfo })
@@ -235,6 +247,83 @@ describe("AgentToolsSettingsSection", () => {
     expect(hint).toContain("列出和搜索")
     expect(hint).toContain("列出项目")
     expect(hint).toContain("三个工具")
+  })
+
+  // #1730：「允许调度员代答」和「读取会话」在同一页，读写走自己的接口。
+  it("shows the allow-dispatcher-answer switch from its own endpoint", async () => {
+    primeBackend({ dispatchAnswer: false })
+
+    renderWithIntl()
+    await loaded()
+
+    await waitFor(() =>
+      expect(screen.getByLabelText(LABELS.dispatchAnswer)).toHaveAttribute(
+        "data-state",
+        "unchecked"
+      )
+    )
+    expect(mockGetDispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it("names the switch 允许调度员代答 in Simplified Chinese", async () => {
+    primeBackend()
+
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        <AgentToolsSettingsSection />
+      </NextIntlClientProvider>
+    )
+
+    expect(await screen.findByLabelText("允许调度员代答")).toBeInTheDocument()
+  })
+
+  it("saves the dispatcher switch alone through its own writer", async () => {
+    primeBackend()
+
+    renderWithIntl()
+    await loaded()
+    await waitFor(() =>
+      expect(screen.getByLabelText(LABELS.dispatchAnswer)).toBeEnabled()
+    )
+
+    fireEvent.click(screen.getByLabelText(LABELS.dispatchAnswer))
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() => {
+      expect(mockSetDispatch).toHaveBeenCalledWith({ allow_answer: false })
+    })
+    expect(mockSetSessionInfo).not.toHaveBeenCalled()
+    expect(mockSetChat).not.toHaveBeenCalled()
+  })
+
+  it("hides the dispatcher switch without an error where the server lacks it", async () => {
+    primeBackend()
+    mockGetDispatch.mockRejectedValue(new Error("404 Not Found"))
+
+    renderWithIntl()
+    await loaded()
+
+    expect(screen.queryByLabelText(LABELS.dispatchAnswer)).toBeNull()
+    expect(screen.queryByText(/404 Not Found/)).toBeNull()
+  })
+
+  it("adopts a remote dispatcher-switch write", async () => {
+    primeBackend()
+
+    renderWithIntl()
+    await loaded()
+    await waitFor(() => expect(dispatchHandler()).toBeDefined())
+
+    act(() => dispatchHandler()!({ allow_answer: false }))
+
+    await waitFor(() =>
+      expect(screen.getByLabelText(LABELS.dispatchAnswer)).toHaveAttribute(
+        "data-state",
+        "unchecked"
+      )
+    )
+    // 别处写下的值成了新的基准：没有可保存的改动。
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
   })
 
   it("saves only the group the user changed", async () => {

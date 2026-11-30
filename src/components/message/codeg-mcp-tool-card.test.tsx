@@ -95,6 +95,110 @@ describe("CodegMcpToolCard", () => {
     expect(screen.getByText("列出项目")).toBeInTheDocument()
   })
 
+  // #1730：调度员的六个工具各有中文显示名。
+  it.each([
+    [
+      "start_session",
+      { project: "demo-app", prompt: "跑一下测试" },
+      "开会话 demo-app",
+    ],
+    ["wait_sessions", { session_ids: [12, "13"] }, "等会话 #12, #13"],
+    ["get_pending_prompt", { session_id: 12 }, "查看待回答 #12"],
+    [
+      "answer_session_prompt",
+      {
+        session_id: "12",
+        prompt_id: "question:q1",
+        answer: "yes",
+        user_authorization: "你帮我回",
+      },
+      "代答 #12",
+    ],
+    ["get_project_memory", { project: "demo-app" }, "读项目记忆 demo-app"],
+  ] as const)("names a %s call in Chinese", (tool, args, label) => {
+    renderZh(
+      <CodegMcpToolCard
+        tool={tool}
+        input={JSON.stringify(args)}
+        state="output-available"
+      />
+    )
+    expect(screen.getByText(label)).toBeInTheDocument()
+  })
+
+  it.each([
+    ["start_session", "开会话"],
+    ["send_to_session", "发给会话"],
+    ["wait_sessions", "等会话"],
+    ["get_pending_prompt", "查看待回答"],
+    ["answer_session_prompt", "代答"],
+    ["get_project_memory", "读项目记忆"],
+  ] as const)("names a %s call without arguments %s", (tool, label) => {
+    renderZh(<CodegMcpToolCard tool={tool} state="input-streaming" />)
+    expect(screen.getByText(label)).toBeInTheDocument()
+  })
+
+  it.each([
+    ["queue", "发给会话 #7 · 排队"],
+    ["steer", "发给会话 #7 · 插话"],
+    ["interrupt", "发给会话 #7 · 打断"],
+  ])("says a send_to_session call used %s", (mode, label) => {
+    renderZh(
+      <CodegMcpToolCard
+        tool="send_to_session"
+        input={JSON.stringify({ session_id: 7, text: "顺便看下日志", mode })}
+        state="output-available"
+      />
+    )
+    expect(screen.getByText(label)).toBeInTheDocument()
+  })
+
+  it("shows what the dispatcher sent and the user's authorization when expanded", () => {
+    const { unmount } = renderZh(
+      <CodegMcpToolCard
+        tool="send_to_session"
+        input={JSON.stringify({
+          session_id: 7,
+          text: "顺便看下日志",
+          mode: "queue",
+        })}
+        state="input-available"
+      />
+    )
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.getByText("顺便看下日志")).toBeInTheDocument()
+    unmount()
+
+    renderZh(
+      <CodegMcpToolCard
+        tool="answer_session_prompt"
+        input={JSON.stringify({
+          session_id: 7,
+          prompt_id: "plan:p1",
+          answer: "approve",
+          user_authorization: "计划你看着批",
+        })}
+        state="input-available"
+      />
+    )
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.getByText("用户授权原话")).toBeInTheDocument()
+    expect(screen.getByText("计划你看着批")).toBeInTheDocument()
+  })
+
+  it("labels the dispatcher tools in English as well", () => {
+    renderWithIntl(
+      <CodegMcpToolCard
+        tool="send_to_session"
+        input={JSON.stringify({ session_id: 7, text: "hi", mode: "interrupt" })}
+        state="output-available"
+      />
+    )
+    expect(
+      screen.getByText("Sending to session #7 · interrupt")
+    ).toBeInTheDocument()
+  })
+
   it("labels both listing tools in English as well", () => {
     const { unmount } = renderWithIntl(
       <CodegMcpToolCard

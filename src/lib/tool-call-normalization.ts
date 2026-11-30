@@ -150,6 +150,13 @@ const EXACT_TOOL_NAME_ALIASES: Record<string, string> = {
   get_session_info: "get_session_info",
   list_sessions: "list_sessions",
   list_projects: "list_projects",
+  // 调度员（#1730）。
+  start_session: "start_session",
+  send_to_session: "send_to_session",
+  wait_sessions: "wait_sessions",
+  get_pending_prompt: "get_pending_prompt",
+  answer_session_prompt: "answer_session_prompt",
+  get_project_memory: "get_project_memory",
   task_progress: "task_progress",
   task_complete: "task_complete",
   create_automation: "create_automation",
@@ -610,6 +617,11 @@ const CODEG_MCP_LIST_SESSIONS_RE = new RegExp(
 const CODEG_MCP_LIST_PROJECTS_RE = new RegExp(
   `${CODEG_MCP_SERVER_PREFIX}list_projects$`
 )
+// 调度员（#1730）的六个工具：`start_session`、`wait_sessions` 这类名字也常见，
+// 和 list_sessions 一样，带前缀时只认 codeg-mcp 自己的服务器。
+const CODEG_MCP_DISPATCH_RE = new RegExp(
+  `${CODEG_MCP_SERVER_PREFIX}(start_session|send_to_session|wait_sessions|get_pending_prompt|answer_session_prompt|get_project_memory)$`
+)
 
 export function normalizeToolName(toolName: string): string {
   if (toolName.length > NORMALIZED_NAME_MAX_LENGTH) {
@@ -676,6 +688,8 @@ function normalizeUncached(toolName: string): string {
   // 服务器段必须是 codeg-mcp / codeg 自己（`mcp__codeg-mcp__…`、`codeg-mcp/…`）。
   if (CODEG_MCP_LIST_SESSIONS_RE.test(canonical)) return "list_sessions"
   if (CODEG_MCP_LIST_PROJECTS_RE.test(canonical)) return "list_projects"
+  const dispatch = CODEG_MCP_DISPATCH_RE.exec(canonical)
+  if (dispatch) return dispatch[1]
   if (/[^a-z0-9]task_progress$/.test(canonical)) return "task_progress"
   if (/[^a-z0-9]task_complete$/.test(canonical)) return "task_complete"
   if (/[^a-z0-9]create_automation$/.test(canonical)) return "create_automation"

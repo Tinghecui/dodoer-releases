@@ -4423,7 +4423,9 @@
           "allowAlways": "مسموح دائمًا",
           "rejected": "رُفض",
           "viaChatChannel": "عبر قناة دردشة",
-          "byPolicy": "بحسب سياسة أذونات التشغيل"
+          "byPolicy": "بحسب سياسة أذونات التشغيل",
+          "byDispatcher": "أجاب عنها المنسّق",
+          "byDispatcherShort": "المنسّق"
         }
       },
       "messageNav": {
@@ -4489,6 +4491,25 @@
         "listSessions": "عرض الجلسات · {filter}",
         "listSessionsNoFilter": "عرض الجلسات",
         "listProjects": "عرض المشاريع",
+        "startSession": "بدء جلسة في {project}",
+        "startSessionNoProject": "بدء جلسة",
+        "sendToSession": "إرسال إلى الجلسة {session} · {mode}",
+        "sendToSessionNoMode": "إرسال إلى الجلسة {session}",
+        "sendToSessionNoId": "إرسال إلى جلسة · {mode}",
+        "sendToSessionBare": "إرسال إلى جلسة",
+        "sendMode": {
+          "queue": "في الطابور",
+          "steer": "مداخلة",
+          "interrupt": "مقاطعة"
+        },
+        "waitSessions": "انتظار الجلسات {sessions}",
+        "waitSessionsNoIds": "انتظار الجلسات",
+        "getPendingPrompt": "عرض ما تنتظره الجلسة {session}",
+        "getPendingPromptNoId": "عرض سؤال معلّق",
+        "answerSessionPrompt": "الإجابة نيابةً عن الجلسة {session}",
+        "answerSessionPromptNoId": "الإجابة نيابةً",
+        "getProjectMemory": "قراءة ذاكرة المشروع · {project}",
+        "getProjectMemoryNoProject": "قراءة ذاكرة المشروع",
         "taskProgress": "التقدم: {message}",
         "taskProgressNoMessage": "الإبلاغ عن تقدم المهمة",
         "taskComplete": "انتهت المهمة · {verdict}",
@@ -4500,6 +4521,7 @@
         "resumeDelegation": "استئناف المهمة {task}",
         "resumeDelegationNoId": "استئناف مهمة مفوضة",
         "promptLabel": "التعليمات",
+        "authorizationLabel": "نص تفويض المستخدم",
         "attachmentsLabel": "المرفقات",
         "ackRecorded": "سُجِّل في مهمة العمل",
         "ackNotRecorded": "لم يُسجَّل في مهمة العمل",
@@ -4652,6 +4674,23 @@
       "proposedPlan": {
         "title": "الخطة المقترحة",
         "planning": "جارٍ التخطيط…"
+      },
+      "dispatchNotices": {
+        "queueTitle": "رسائل وضعها المنسّق في الطابور",
+        "queueHint": "تُرسل تلقائيًا عند انتهاء هذه الجولة",
+        "cancel": "إلغاء هذه الرسالة المنتظرة",
+        "cancelFailed": "تعذّر إلغاء الرسالة المنتظرة",
+        "alreadySent": "أُرسلت هذه الرسالة بالفعل",
+        "answeredBy": "أجاب عنها المنسّق",
+        "answered": "{kind}: {answer}",
+        "kind": {
+          "permission": "طلب إذن",
+          "question": "سؤال",
+          "plan": "الموافقة على الخطة",
+          "other": "بطاقة"
+        },
+        "authorization": "نص التفويض: {text}",
+        "dismiss": "إخفاء"
       }
     },
     "diffPreview": {
@@ -5926,6 +5965,11 @@
       "label": "الحصول على معلومات الجلسة",
       "short": "يبحث في الجلسات السابقة ونتائجها.",
       "hint": "يتيح للوكلاء قراءة جلسة تشير إليها في رسالتك (شارة جلسة) — عنوانها والوكيل والحالة ومساحة العمل واستهلاك الرموز وأحدث الرسائل — وعرض جميع جلساتك والبحث فيها مع حالتها الحية (قيد التشغيل، بانتظار ردك)، وعرض مشاريعك. ثلاث أدوات للقراءة فقط؛ لا تغيّر أيٌّ منها أي جلسة."
+    },
+    "dispatchAnswer": {
+      "label": "السماح للمنسّق بالإجابة نيابةً عنك",
+      "short": "بتفويض منك، يمكن للمنسّق الإجابة عن أسئلة وأذونات وخطط الجلسات الأخرى.",
+      "hint": "عندما تنتظر جلسة أخرى سؤالًا أو طلب إذن أو موافقة على خطة، ينقلها المنسّق إليك كاملة وينصحك بأن تقرر بنفسك. لا يجيب إلا بتفويض صريح منك، ويظهر في تلك الجلسة \"أجاب عنها المنسّق\" مع كلماتك. عند الإيقاف ينقل فقط ولا يجيب أبدًا."
     },
     "browser": {
       "label": "قراءة المتصفح المدمج والتحكم فيه",

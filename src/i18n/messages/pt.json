@@ -4423,7 +4423,9 @@
           "allowAlways": "sempre permitido",
           "rejected": "recusado",
           "viaChatChannel": "por um canal de chat",
-          "byPolicy": "pela política de permissões da execução"
+          "byPolicy": "pela política de permissões da execução",
+          "byDispatcher": "respondido pelo despachante",
+          "byDispatcherShort": "despachante"
         }
       },
       "messageNav": {
@@ -4489,6 +4491,25 @@
         "listSessions": "Listando sessões · {filter}",
         "listSessionsNoFilter": "Listando sessões",
         "listProjects": "Listando projetos",
+        "startSession": "Iniciando uma sessão em {project}",
+        "startSessionNoProject": "Iniciando uma sessão",
+        "sendToSession": "Enviando para a sessão {session} · {mode}",
+        "sendToSessionNoMode": "Enviando para a sessão {session}",
+        "sendToSessionNoId": "Enviando para uma sessão · {mode}",
+        "sendToSessionBare": "Enviando para uma sessão",
+        "sendMode": {
+          "queue": "fila",
+          "steer": "intervir",
+          "interrupt": "interromper"
+        },
+        "waitSessions": "Aguardando as sessões {sessions}",
+        "waitSessionsNoIds": "Aguardando sessões",
+        "getPendingPrompt": "Vendo o que a sessão {session} aguarda",
+        "getPendingPromptNoId": "Vendo uma pergunta pendente",
+        "answerSessionPrompt": "Respondendo pela sessão {session}",
+        "answerSessionPromptNoId": "Respondendo uma pergunta",
+        "getProjectMemory": "Lendo a memória do projeto · {project}",
+        "getProjectMemoryNoProject": "Lendo a memória do projeto",
         "taskProgress": "Progresso: {message}",
         "taskProgressNoMessage": "Relatando o progresso da tarefa",
         "taskComplete": "Tarefa concluída · {verdict}",
@@ -4500,6 +4521,7 @@
         "resumeDelegation": "Retomando a tarefa {task}",
         "resumeDelegationNoId": "Retomando uma tarefa delegada",
         "promptLabel": "Instrução",
+        "authorizationLabel": "Autorização do usuário",
         "attachmentsLabel": "Anexos",
         "ackRecorded": "Registrado na tarefa de trabalho",
         "ackNotRecorded": "Não registrado na tarefa de trabalho",
@@ -4652,6 +4674,23 @@
       "proposedPlan": {
         "title": "Plano proposto",
         "planning": "A planear…"
+      },
+      "dispatchNotices": {
+        "queueTitle": "Na fila pelo despachante",
+        "queueHint": "enviada automaticamente ao fim deste turno",
+        "cancel": "Cancelar esta mensagem na fila",
+        "cancelFailed": "Não foi possível cancelar a mensagem na fila",
+        "alreadySent": "Essa mensagem já foi enviada",
+        "answeredBy": "Respondido pelo despachante",
+        "answered": "{kind}: {answer}",
+        "kind": {
+          "permission": "Pedido de permissão",
+          "question": "Pergunta",
+          "plan": "Aprovação do plano",
+          "other": "Cartão"
+        },
+        "authorization": "Autorização: {text}",
+        "dismiss": "Fechar"
       }
     },
     "diffPreview": {
@@ -5926,6 +5965,11 @@
       "label": "Obter informações da sessão",
       "short": "Consulta sessões anteriores e seus resultados.",
       "hint": "Permite que os agentes leiam uma sessão mencionada na sua mensagem (um selo de sessão) — título, agente, status, espaço de trabalho, uso de tokens e mensagens recentes —, listem e pesquisem todas as suas sessões com o estado ao vivo (em execução, aguardando sua resposta) e listem seus projetos. São três ferramentas somente leitura; nenhuma altera uma sessão."
+    },
+    "dispatchAnswer": {
+      "label": "Permitir que o despachante responda por você",
+      "short": "Com sua autorização, o despachante pode responder perguntas, permissões e planos de outras sessões.",
+      "hint": "Quando outra sessão aguarda uma pergunta, um pedido de permissão ou a aprovação de um plano, o despachante repassa tudo a você e recomenda que você decida. Só responde se você autorizar claramente; a resposta aparece na sessão como \"respondido pelo despachante\" com suas palavras. Desligado, ele só repassa e nunca responde."
     },
     "browser": {
       "label": "Ler e conduzir o navegador integrado",

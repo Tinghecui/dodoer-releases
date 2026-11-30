@@ -3,7 +3,9 @@
  * report back into codeg itself rather than driving a sub-agent:
  * `get_session_info`, `list_sessions`, `list_projects`, `task_progress`,
  * `task_complete`, `create_automation` and `create_work_task` — plus
- * `resume_delegation`.
+ * `resume_delegation`, and the dispatcher's six (`start_session`,
+ * `send_to_session`, `wait_sessions`, `get_pending_prompt`,
+ * `answer_session_prompt`, `get_project_memory`, #1730).
  *
  * `resume_delegation` is the odd one out: it revives a sub-agent, so its
  * primary renderer is the timeline's `DelegationResumeRow`, which states
@@ -51,6 +53,13 @@ export const CODEG_MCP_WORKBENCH_TOOLS = [
   "resume_delegation",
   "list_sessions",
   "list_projects",
+  // 调度员（#1730）的六个工具。
+  "start_session",
+  "send_to_session",
+  "wait_sessions",
+  "get_pending_prompt",
+  "answer_session_prompt",
+  "get_project_memory",
 ] as const
 
 export type CodegMcpWorkbenchTool = (typeof CODEG_MCP_WORKBENCH_TOOLS)[number]
@@ -66,6 +75,11 @@ export function isCodegMcpWorkbenchTool(
 
 /** `task_complete`'s three allowed verdicts (validated companion-side). */
 export type TaskVerdict = "success" | "needs_review" | "blocked"
+
+/** `send_to_session` 的三种发法（#1730）：排队、插话、打断。 */
+export type DispatchSendMode = "queue" | "steer" | "interrupt"
+
+const SEND_MODES: readonly DispatchSendMode[] = ["queue", "steer", "interrupt"]
 
 /**
  * What the board did with a `task_progress` / `task_complete` report: the
@@ -124,6 +138,17 @@ export interface CodegMcpToolModel {
    */
   reason: string | null
   /**
+   * `send_to_session` 用的是排队、插话还是打断（#1730）。别的工具、参数还没到
+   * 或者不认识的取值都是 `null`。
+   */
+  sendMode: DispatchSendMode | null
+  /**
+   * `answer_session_prompt` 的 `user_authorization`：用户授权代答时说的原话
+   * （#1730）。和 `prompt` 一样只在参数里有，结果里不回显，所以展开面板里给出来。
+   * 别的工具是 `null`。
+   */
+  authorization: string | null
+  /**
    * `task_progress` / `task_complete` only: the ack, read from whichever half
    * of the result the host kept. `null` for every other tool, while the call is
    * in flight, for a failed call, and when the result is not an ack at all —
@@ -150,6 +175,14 @@ function str(obj: Record<string, unknown>, key: string): string | null {
   if (typeof value !== "string") return null
   const trimmed = value.trim()
   return trimmed ? trimmed : null
+}
+
+/** 会话编号：伴生进程既认 JSON 数字也认数字字符串（有的宿主把整数参数转成字符串）。 */
+function sessionIdOf(args: Record<string, unknown>): string | null {
+  const raw = args.session_id ?? args.sessionId
+  if (typeof raw === "number" && Number.isFinite(raw)) return String(raw)
+  if (typeof raw === "string" && raw.trim()) return raw.trim()
+  return null
 }
 
 /** `create_work_task`'s `attachments`, read the way the companion reads them:
@@ -244,14 +277,9 @@ const ARG_SPECS: Record<
 > = {
   get_session_info: {
     fields: ["session_id", "sessionId"],
-    detail: (args) => {
-      // The companion accepts a JSON number OR a numeric string (some hosts
-      // stringify integer args), so both have to render.
-      const raw = args.session_id ?? args.sessionId
-      if (typeof raw === "number" && Number.isFinite(raw)) return String(raw)
-      if (typeof raw === "string" && raw.trim()) return raw.trim()
-      return null
-    },
+    // The companion accepts a JSON number OR a numeric string (some hosts
+    // stringify integer args), so both have to render.
+    detail: sessionIdOf,
   },
   list_sessions: {
     // 每个参数都是可选的，不带参数的调用（`{}`）也要认得出：detail 为空时
@@ -268,6 +296,53 @@ const ARG_SPECS: Record<
     // 不带参数，卡片上只有工具名。
     fields: [],
     detail: () => null,
+  },
+  // 调度员（#1730）：卡片上写开在哪个项目、发给哪个会话、等哪几个会话。
+  start_session: {
+    fields: ["project", "prompt"],
+    detail: (args) => str(args, "project"),
+  },
+  send_to_session: {
+    fields: ["session_id", "sessionId", "text", "mode"],
+    detail: (args) => {
+      const id = sessionIdOf(args)
+      return id ? `#${id}` : null
+    },
+  },
+  wait_sessions: {
+    fields: ["session_ids", "wait_ms"],
+    detail: (args) => {
+      const ids = Array.isArray(args.session_ids) ? args.session_ids : []
+      const shown = ids
+        .map((id) =>
+          typeof id === "number" && Number.isFinite(id)
+            ? String(id)
+            : typeof id === "string" && id.trim()
+              ? id.trim()
+              : null
+        )
+        .filter((id): id is string => id !== null)
+        .map((id) => `#${id}`)
+      return shown.length > 0 ? shown.join(", ") : null
+    },
+  },
+  get_pending_prompt: {
+    fields: ["session_id", "sessionId"],
+    detail: (args) => {
+      const id = sessionIdOf(args)
+      return id ? `#${id}` : null
+    },
+  },
+  answer_session_prompt: {
+    fields: ["session_id", "sessionId", "prompt_id", "user_authorization"],
+    detail: (args) => {
+      const id = sessionIdOf(args)
+      return id ? `#${id}` : null
+    },
+  },
+  get_project_memory: {
+    fields: ["project"],
+    detail: (args) => str(args, "project"),
   },
   task_progress: {
     fields: ["message"],
@@ -436,6 +511,12 @@ function readTaskAck(value: unknown, depth = 0): TaskReportAck | null {
     : null
 }
 
+/** `send_to_session` 的 `mode`，不认识的取值当作没有。 */
+function sendModeOf(args: Record<string, unknown>): DispatchSendMode | null {
+  const mode = str(args, "mode")?.toLowerCase()
+  return SEND_MODES.find((m) => m === mode) ?? null
+}
+
 /**
  * Resolve everything `CodegMcpToolCard` renders from a tool call's raw input,
  * raw output and lifecycle state.
@@ -468,11 +549,23 @@ export function parseCodegMcpToolCall(params: {
   return {
     detail: args ? spec.detail(args) : null,
     verdict: params.tool === "task_complete" ? parseVerdict(args) : null,
-    prompt: authoring && args ? str(args, "prompt") : null,
+    prompt: !args
+      ? null
+      : authoring || params.tool === "start_session"
+        ? str(args, "prompt")
+        : params.tool === "send_to_session"
+          ? str(args, "text")
+          : null,
     attachments:
       params.tool === "create_work_task" && args ? attachmentPaths(args) : [],
     reason:
       params.tool === "resume_delegation" && args ? str(args, "reason") : null,
+    sendMode:
+      params.tool === "send_to_session" && args ? sendModeOf(args) : null,
+    authorization:
+      params.tool === "answer_session_prompt" && args
+        ? str(args, "user_authorization")
+        : null,
     ack,
     resultText: isError ? (params.errorText?.trim() ?? resultText) : resultText,
     status: isError

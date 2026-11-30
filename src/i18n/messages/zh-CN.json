@@ -4423,7 +4423,9 @@
           "allowAlways": "总是允许",
           "rejected": "已拒绝",
           "viaChatChannel": "来自聊天频道",
-          "byPolicy": "由运行的权限策略决定"
+          "byPolicy": "由运行的权限策略决定",
+          "byDispatcher": "由调度员代答",
+          "byDispatcherShort": "调度员代答"
         }
       },
       "messageNav": {
@@ -4489,6 +4491,25 @@
         "listSessions": "列出会话 {filter}",
         "listSessionsNoFilter": "列出会话",
         "listProjects": "列出项目",
+        "startSession": "开会话 {project}",
+        "startSessionNoProject": "开会话",
+        "sendToSession": "发给会话 {session} · {mode}",
+        "sendToSessionNoMode": "发给会话 {session}",
+        "sendToSessionNoId": "发给会话 · {mode}",
+        "sendToSessionBare": "发给会话",
+        "sendMode": {
+          "queue": "排队",
+          "steer": "插话",
+          "interrupt": "打断"
+        },
+        "waitSessions": "等会话 {sessions}",
+        "waitSessionsNoIds": "等会话",
+        "getPendingPrompt": "查看待回答 {session}",
+        "getPendingPromptNoId": "查看待回答",
+        "answerSessionPrompt": "代答 {session}",
+        "answerSessionPromptNoId": "代答",
+        "getProjectMemory": "读项目记忆 {project}",
+        "getProjectMemoryNoProject": "读项目记忆",
         "taskProgress": "进度：{message}",
         "taskProgressNoMessage": "上报任务进度",
         "taskComplete": "任务结束 · {verdict}",
@@ -4500,6 +4521,7 @@
         "resumeDelegation": "恢复任务 {task}",
         "resumeDelegationNoId": "恢复委派任务",
         "promptLabel": "指令",
+        "authorizationLabel": "用户授权原话",
         "attachmentsLabel": "附件",
         "ackRecorded": "已记录到待办任务",
         "ackNotRecorded": "未记录到待办任务",
@@ -4652,6 +4674,23 @@
       "proposedPlan": {
         "title": "计划提案",
         "planning": "规划中…"
+      },
+      "dispatchNotices": {
+        "queueTitle": "调度员排队的消息",
+        "queueHint": "这一轮结束后自动发出",
+        "cancel": "取消这条排队消息",
+        "cancelFailed": "没能取消这条排队消息",
+        "alreadySent": "这条消息已经发出去了，取消不了",
+        "answeredBy": "由调度员代答",
+        "answered": "{kind}：{answer}",
+        "kind": {
+          "permission": "权限请求",
+          "question": "提问",
+          "plan": "计划审批",
+          "other": "卡片"
+        },
+        "authorization": "授权原话：{text}",
+        "dismiss": "知道了"
       }
     },
     "diffPreview": {
@@ -5926,6 +5965,11 @@
       "label": "获取会话信息",
       "short": "查询历史会话及其结果。",
       "hint": "这个开关管三个工具：读取你在消息里提及的会话（会话徽章），看它的标题、智能体、状态、工作区、Token 用量和最近消息；列出和搜索你的全部会话，并看到每个会话在跑、在等你回答还是闲着；列出项目。三个工具都只读，不会改动任何会话。"
+    },
+    "dispatchAnswer": {
+      "label": "允许调度员代答",
+      "short": "用户授权后，调度员可以代答别的会话的提问、权限和计划。",
+      "hint": "别的会话卡在提问、权限请求或计划审批上时，调度员默认把全文转告你，并建议你自己定；只有你明确授权，它才代答，代答在那个会话里标明「由调度员代答」和你授权的原话。关掉后调度员只能转告，不能代答。"
     },
     "browser": {
       "label": "读取和操作内置浏览器",

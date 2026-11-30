@@ -1020,6 +1020,51 @@ export const BROWSER_TOOLS_SETTINGS_CHANGED_EVENT =
  *  Rust `DELEGATION_SETTINGS_CHANGED_EVENT`. */
 export const DELEGATION_SETTINGS_CHANGED_EVENT = "delegation-settings://changed"
 
+/** 调度员（#1730）排队的消息变了：那个会话里还在等的全部排队消息（Rust
+ *  `DISPATCH_QUEUE_CHANGED_EVENT`，带 [DispatchQueueChange]）。 */
+export const DISPATCH_QUEUE_CHANGED_EVENT = "dispatch-queue://changed"
+/** 调度员代答了一张卡（Rust `DISPATCH_ANSWER_RECORDED_EVENT`，带一条
+ *  [DispatchAnswerRecord]）。 */
+export const DISPATCH_ANSWER_RECORDED_EVENT = "dispatch-answer://recorded"
+/** 「允许调度员代答」改了（Rust `DISPATCH_SETTINGS_CHANGED_EVENT`）。 */
+export const DISPATCH_SETTINGS_CHANGED_EVENT = "dispatch-settings://changed"
+
+/** 调度员排队的一条消息（Rust `QueuedMessage`）。 */
+export interface DispatchQueuedMessage {
+  queue_id: string
+  session_id: number
+  /** 调度员给的原文，不带开头那一行「〔来自调度员〕」。 */
+  text: string
+  /** ISO 时间。 */
+  created_at: string
+  status: "waiting" | "sent" | "dropped"
+  reason?: string
+}
+
+/** Rust `DispatchQueueChange`。 */
+export interface DispatchQueueChange {
+  conversation_id: number
+  items: DispatchQueuedMessage[]
+}
+
+/** 调度员代答的一次记录（Rust `AnswerRecord`）。 */
+export interface DispatchAnswerRecord {
+  /** 卡在哪个会话上（子会话卡着时是子会话）。 */
+  conversation_id: number
+  /** 卡显示在哪个会话上。 */
+  shown_on: number
+  dispatcher_conversation_id: number
+  prompt_id: string
+  /** `permission` / `question` / `plan`，别的值当作不认识。 */
+  kind: string
+  /** 答了什么（后端写的一句摘要）。 */
+  answer: string
+  /** 用户授权代答时说的原话。 */
+  authorization: string
+  /** ISO 时间。 */
+  answered_at: string
+}
+
 /** Payload for the global `tabs://changed` side-channel that keeps every
  *  client's open-tab set in sync across desktop + browsers. Mirrors the Rust
  *  `TabsChanged` struct. The full conversation-bound tab set is sent as a
@@ -1981,6 +2026,8 @@ export type PermissionAnswerOrigin =
   | { kind: "user" }
   | { kind: "chat_channel" }
   | { kind: "cli_policy"; run_id: string }
+  /** 调度员（#1730）代答，带用户授权的原话。 */
+  | { kind: "dispatcher"; authorization: string }
 
 /**
  * One answered permission request, as a record about its tool call (Rust

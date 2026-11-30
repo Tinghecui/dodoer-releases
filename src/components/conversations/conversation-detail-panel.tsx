@@ -106,6 +106,7 @@ import {
 } from "@/components/conversations/interrupted-turn-bar"
 import { PiProjectTrustBanner } from "@/components/chat/pi-project-trust-banner"
 import { FeedbackNotesDisplay } from "@/components/chat/feedback-notes-display"
+import { DispatchNotices } from "@/components/chat/dispatch-notices"
 import { FeedbackDialog } from "@/components/chat/feedback-dialog"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
@@ -3825,6 +3826,8 @@ const ConversationTabView = memo(function ConversationTabView({
       injectContent={composerInject}
       onInjectConsumed={handleComposerInjectConsumed}
       composerBanner={acpLoadErrorBanner}
+      // #1730：调度员排在后端的消息（能取消）和代答记录。
+      composerNotices={<DispatchNotices conversationId={dbConversationId} />}
       feedbackList={
         feedback.showList ? (
           <FeedbackNotesDisplay

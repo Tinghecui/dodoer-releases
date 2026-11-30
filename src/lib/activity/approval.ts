@@ -11,7 +11,8 @@ export interface ToolApproval {
   /** The chosen option's label in the agent's own words ("Always Allow",
    *  "Yes, and don't ask again for git commands"). */
   optionName: string | null
-  /** `user`, `chat_channel`, `cli_policy`; anything else reads as unknown. */
+  /** `user`, `chat_channel`, `cli_policy`, `dispatcher` (#1730); anything
+   *  else reads as unknown. */
   origin: string | null
   /** ISO timestamp. */
   decidedAt: string | null

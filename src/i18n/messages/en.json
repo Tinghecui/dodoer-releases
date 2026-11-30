@@ -4423,7 +4423,9 @@
           "allowAlways": "always allowed",
           "rejected": "declined",
           "viaChatChannel": "via a chat channel",
-          "byPolicy": "by the run's permission policy"
+          "byPolicy": "by the run's permission policy",
+          "byDispatcher": "answered by the dispatcher",
+          "byDispatcherShort": "by dispatcher"
         }
       },
       "messageNav": {
@@ -4489,6 +4491,25 @@
         "listSessions": "Listing sessions · {filter}",
         "listSessionsNoFilter": "Listing sessions",
         "listProjects": "Listing projects",
+        "startSession": "Starting a session in {project}",
+        "startSessionNoProject": "Starting a session",
+        "sendToSession": "Sending to session {session} · {mode}",
+        "sendToSessionNoMode": "Sending to session {session}",
+        "sendToSessionNoId": "Sending to a session · {mode}",
+        "sendToSessionBare": "Sending to a session",
+        "sendMode": {
+          "queue": "queue",
+          "steer": "steer",
+          "interrupt": "interrupt"
+        },
+        "waitSessions": "Waiting on sessions {sessions}",
+        "waitSessionsNoIds": "Waiting on sessions",
+        "getPendingPrompt": "Checking what session {session} is waiting on",
+        "getPendingPromptNoId": "Checking a pending prompt",
+        "answerSessionPrompt": "Answering for session {session}",
+        "answerSessionPromptNoId": "Answering a prompt",
+        "getProjectMemory": "Reading project memory · {project}",
+        "getProjectMemoryNoProject": "Reading project memory",
         "taskProgress": "Progress: {message}",
         "taskProgressNoMessage": "Reporting task progress",
         "taskComplete": "Task finished · {verdict}",
@@ -4500,6 +4521,7 @@
         "resumeDelegation": "Resuming task {task}",
         "resumeDelegationNoId": "Resuming a delegated task",
         "promptLabel": "Prompt",
+        "authorizationLabel": "User's authorization",
         "attachmentsLabel": "Attachments",
         "ackRecorded": "Recorded on the work task",
         "ackNotRecorded": "Not recorded on the work task",
@@ -4652,6 +4674,23 @@
       "proposedPlan": {
         "title": "Proposed plan",
         "planning": "Planning…"
+      },
+      "dispatchNotices": {
+        "queueTitle": "Queued by the dispatcher",
+        "queueHint": "sent automatically when this turn ends",
+        "cancel": "Cancel this queued message",
+        "cancelFailed": "Couldn't cancel the queued message",
+        "alreadySent": "That message has already been sent",
+        "answeredBy": "Answered by the dispatcher",
+        "answered": "{kind}: {answer}",
+        "kind": {
+          "permission": "Permission request",
+          "question": "Question",
+          "plan": "Plan approval",
+          "other": "Prompt"
+        },
+        "authorization": "Authorization: {text}",
+        "dismiss": "Dismiss"
       }
     },
     "diffPreview": {
@@ -5926,6 +5965,11 @@
       "label": "Get session info",
       "short": "Look up past sessions and their results.",
       "hint": "Let agents read a session you reference in your message (a session badge) — its title, agent, status, workspace, token usage and recent messages — list and search all your sessions with their live state (running, waiting for you), and list your projects. Three read-only tools; none of them changes a session."
+    },
+    "dispatchAnswer": {
+      "label": "Let the dispatcher answer for you",
+      "short": "With your go-ahead, the dispatcher may answer another session's questions, permissions and plans.",
+      "hint": "When another session is waiting on a question, permission request or plan approval, the dispatcher relays it to you in full and recommends you decide. Only when you clearly authorize it does it answer; the answer is marked \"answered by the dispatcher\" in that session together with your words. Turned off, the dispatcher can only relay, never answer."
     },
     "browser": {
       "label": "Read and drive the built-in browser",

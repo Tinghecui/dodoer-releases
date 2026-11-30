@@ -20,7 +20,8 @@
  *
  * Persistence stays split the way the backend has it — `feedback.enabled`,
  * `question.enabled`, `session_info.enabled`, `browser_tools.*`,
- * `computer_tools.enabled` and `chat_authoring.*` remain six endpoints. Save
+ * `computer_tools.enabled`, `chat_authoring.*` and `dispatch.allow_answer`
+ * (#1730) remain seven endpoints. Save
  * writes only the groups whose value actually moved, so a
  * failing endpoint can't roll back its neighbours, and a group whose *load*
  * failed (its switch is showing a default, not what is stored) is left alone
@@ -47,6 +48,7 @@ import { subscribe } from "@/lib/platform"
 import {
   BROWSER_TOOLS_SETTINGS_CHANGED_EVENT,
   CHAT_AUTHORING_SETTINGS_CHANGED_EVENT,
+  DISPATCH_SETTINGS_CHANGED_EVENT,
 } from "@/lib/types"
 import {
   getComputerToolsSettings,
@@ -60,16 +62,19 @@ import {
 import {
   getBrowserToolsSettings,
   getChatAuthoringSettings,
+  getDispatchSettings,
   getFeedbackSettings,
   getQuestionSettings,
   getSessionInfoSettings,
   setBrowserToolsSettings,
   setChatAuthoringSettings,
+  setDispatchSettings,
   setFeedbackSettings,
   setQuestionSettings,
   setSessionInfoSettings,
   type BrowserToolsSettings,
   type ChatAuthoringSettings,
+  type DispatchSettings,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { primeFeedbackEnabled } from "@/hooks/use-feedback-enabled"
@@ -79,6 +84,8 @@ interface AgentToolValues {
   feedback: boolean
   question: boolean
   sessionInfo: boolean
+  /** 「允许调度员代答」（#1730，`dispatch.allow_answer`）。 */
+  dispatchAnswer: boolean
   browserTools: boolean
   browserEval: boolean
   computer: boolean
@@ -96,6 +103,7 @@ const DEFAULTS: AgentToolValues = {
   feedback: false,
   question: true,
   sessionInfo: true,
+  dispatchAnswer: true,
   browserTools: false,
   browserEval: false,
   computer: false,
@@ -116,6 +124,11 @@ const TOOL_ROWS = [
   { key: "feedback", slug: "feedback", id: "agent-tools-feedback" },
   { key: "question", slug: "ask", id: "agent-tools-question" },
   { key: "sessionInfo", slug: "sessions", id: "agent-tools-session-info" },
+  {
+    key: "dispatchAnswer",
+    slug: "dispatch_answer",
+    id: "agent-tools-dispatch-answer",
+  },
   { key: "browserTools", slug: "browser", id: "agent-tools-browser" },
   { key: "browserEval", slug: "browser_eval", id: "agent-tools-browser-eval" },
   { key: "computer", slug: "computer", id: "agent-tools-computer" },
@@ -151,6 +164,8 @@ export function AgentToolsSettingsSection() {
   // successful write. The diff against `values` is what Save acts on.
   const [baseline, setBaseline] = useState<AgentToolValues>(DEFAULTS)
   const [loadError, setLoadError] = useState<string | null>(null)
+  /** 「允许调度员代答」读不到（老服务器没有这个接口）：这一行不画。 */
+  const [dispatchMissing, setDispatchMissing] = useState(false)
   // Switches whose group failed to load and no broadcast has told us since:
   // they show a default, not what is stored, and their group is written whole
   // — so they stay untouchable rather than be saved over the other switch. A
@@ -171,21 +186,34 @@ export function AgentToolsSettingsSection() {
    * while they were in flight, yields that record's fields to the broadcast —
    * that read is older than it. A broadcast about one record says nothing
    * about another's read. */
-  const remoteGenRef = useRef({ chat: 0, browser: 0, computer: 0 })
+  const remoteGenRef = useRef({
+    chat: 0,
+    browser: 0,
+    computer: 0,
+    dispatch: 0,
+  })
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
       const gen = { ...remoteGenRef.current }
-      const [feedback, question, sessionInfo, browserTools, computer, chat] =
-        await Promise.allSettled([
-          getFeedbackSettings(),
-          getQuestionSettings(),
-          getSessionInfoSettings(),
-          getBrowserToolsSettings(),
-          getComputerToolsSettings(),
-          getChatAuthoringSettings(),
-        ])
+      const [
+        feedback,
+        question,
+        sessionInfo,
+        browserTools,
+        computer,
+        chat,
+        dispatch,
+      ] = await Promise.allSettled([
+        getFeedbackSettings(),
+        getQuestionSettings(),
+        getSessionInfoSettings(),
+        getBrowserToolsSettings(),
+        getComputerToolsSettings(),
+        getChatAuthoringSettings(),
+        getDispatchSettings(),
+      ])
       if (cancelled) return
 
       // One endpoint being down shouldn't blank the other four switches, so
@@ -220,6 +248,11 @@ export function AgentToolsSettingsSection() {
       else {
         failures.push(toErrorMessage(computer.reason))
       }
+      // 读不到「允许调度员代答」时不报错，这一行不显示：连的是还没有调度员的
+      // 老服务器时，这个接口本来就没有，整页报「读取失败」只会吓人。
+      if (dispatch.status === "fulfilled")
+        next.dispatchAnswer = dispatch.value.allow_answer
+      setDispatchMissing(dispatch.status !== "fulfilled")
       if (chat.status === "fulfilled") {
         next.automations = chat.value.automations_enabled
         next.workTasks = chat.value.work_tasks_enabled
@@ -242,6 +275,9 @@ export function AgentToolsSettingsSection() {
           ? { browserTools: prev.browserTools, browserEval: prev.browserEval }
           : {}),
         ...(moved.computer !== gen.computer ? { computer: prev.computer } : {}),
+        ...(moved.dispatch !== gen.dispatch
+          ? { dispatchAnswer: prev.dispatchAnswer }
+          : {}),
       })
       setValues(keepBroadcast)
       setBaseline(keepBroadcast)
@@ -393,10 +429,44 @@ export function AgentToolsSettingsSection() {
     }
   }, [])
 
+  /** 「允许调度员代答」在别处（另一个窗口、网页端）改了，照上面几个一样收敛。 */
+  useEffect(() => {
+    let disposed = false
+    let unsubscribe: (() => void) | undefined
+    void subscribe<DispatchSettings>(
+      DISPATCH_SETTINGS_CHANGED_EVENT,
+      (remote) => {
+        remoteGenRef.current.dispatch += 1
+        setDispatchMissing(false)
+        const current = valuesRef.current
+        const base = baselineRef.current
+        setValues((prev) =>
+          current.dispatchAnswer === base.dispatchAnswer
+            ? { ...prev, dispatchAnswer: remote.allow_answer }
+            : prev
+        )
+        setBaseline((prev) => ({
+          ...prev,
+          dispatchAnswer: remote.allow_answer,
+        }))
+      }
+    )
+      .then((fn) => {
+        if (disposed) fn()
+        else unsubscribe = fn
+      })
+      .catch(() => {})
+    return () => {
+      disposed = true
+      unsubscribe?.()
+    }
+  }, [])
+
   const dirty =
     values.feedback !== baseline.feedback ||
     values.question !== baseline.question ||
     values.sessionInfo !== baseline.sessionInfo ||
+    values.dispatchAnswer !== baseline.dispatchAnswer ||
     values.browserTools !== baseline.browserTools ||
     values.browserEval !== baseline.browserEval ||
     values.computer !== baseline.computer ||
@@ -429,6 +499,13 @@ export function AgentToolsSettingsSection() {
         writes.push(
           setSessionInfoSettings({ enabled: values.sessionInfo }).then(
             (applied) => ({ sessionInfo: applied.enabled })
+          )
+        )
+      }
+      if (values.dispatchAnswer !== baseline.dispatchAnswer) {
+        writes.push(
+          setDispatchSettings({ allow_answer: values.dispatchAnswer }).then(
+            (applied) => ({ dispatchAnswer: applied.allow_answer })
           )
         )
       }
@@ -515,6 +592,7 @@ export function AgentToolsSettingsSection() {
         {TOOL_ROWS.map((row) => {
           const meta = AGENT_TOOL_GROUPS[row.slug]
           if (!meta) return null
+          if (row.key === "dispatchAnswer" && dispatchMissing) return null
           // A row that only means anything while another is on: shown off and
           // not touchable until it is.
           const gate = meta.requires ? FIELD_OF_SLUG[meta.requires] : undefined

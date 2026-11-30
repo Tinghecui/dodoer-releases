@@ -4423,7 +4423,9 @@
           "allowAlways": "siempre permitido",
           "rejected": "rechazado",
           "viaChatChannel": "desde un canal de chat",
-          "byPolicy": "por la política de permisos de la ejecución"
+          "byPolicy": "por la política de permisos de la ejecución",
+          "byDispatcher": "respondido por el despachador",
+          "byDispatcherShort": "despachador"
         }
       },
       "messageNav": {
@@ -4489,6 +4491,25 @@
         "listSessions": "Listando sesiones · {filter}",
         "listSessionsNoFilter": "Listando sesiones",
         "listProjects": "Listando proyectos",
+        "startSession": "Iniciando una sesión en {project}",
+        "startSessionNoProject": "Iniciando una sesión",
+        "sendToSession": "Enviando a la sesión {session} · {mode}",
+        "sendToSessionNoMode": "Enviando a la sesión {session}",
+        "sendToSessionNoId": "Enviando a una sesión · {mode}",
+        "sendToSessionBare": "Enviando a una sesión",
+        "sendMode": {
+          "queue": "en cola",
+          "steer": "intervenir",
+          "interrupt": "interrumpir"
+        },
+        "waitSessions": "Esperando las sesiones {sessions}",
+        "waitSessionsNoIds": "Esperando sesiones",
+        "getPendingPrompt": "Viendo qué espera la sesión {session}",
+        "getPendingPromptNoId": "Viendo una pregunta pendiente",
+        "answerSessionPrompt": "Respondiendo por la sesión {session}",
+        "answerSessionPromptNoId": "Respondiendo una pregunta",
+        "getProjectMemory": "Leyendo la memoria del proyecto · {project}",
+        "getProjectMemoryNoProject": "Leyendo la memoria del proyecto",
         "taskProgress": "Progreso: {message}",
         "taskProgressNoMessage": "Informando el progreso de la tarea",
         "taskComplete": "Tarea finalizada · {verdict}",
@@ -4500,6 +4521,7 @@
         "resumeDelegation": "Reanudando la tarea {task}",
         "resumeDelegationNoId": "Reanudando una tarea delegada",
         "promptLabel": "Instrucción",
+        "authorizationLabel": "Autorización del usuario",
         "attachmentsLabel": "Adjuntos",
         "ackRecorded": "Registrado en la tarea de trabajo",
         "ackNotRecorded": "No registrado en la tarea de trabajo",
@@ -4652,6 +4674,23 @@
       "proposedPlan": {
         "title": "Plan propuesto",
         "planning": "Planificando…"
+      },
+      "dispatchNotices": {
+        "queueTitle": "En cola por el despachador",
+        "queueHint": "se envía al terminar este turno",
+        "cancel": "Cancelar este mensaje en cola",
+        "cancelFailed": "No se pudo cancelar el mensaje en cola",
+        "alreadySent": "Ese mensaje ya se envió",
+        "answeredBy": "Respondido por el despachador",
+        "answered": "{kind}: {answer}",
+        "kind": {
+          "permission": "Solicitud de permiso",
+          "question": "Pregunta",
+          "plan": "Aprobación del plan",
+          "other": "Tarjeta"
+        },
+        "authorization": "Autorización: {text}",
+        "dismiss": "Cerrar"
       }
     },
     "diffPreview": {
@@ -5926,6 +5965,11 @@
       "label": "Obtener información de sesión",
       "short": "Consulta sesiones pasadas y sus resultados.",
       "hint": "Permite a los agentes leer una sesión que mencionas en tu mensaje (una insignia de sesión) —título, agente, estado, espacio de trabajo, uso de tokens y mensajes recientes—, listar y buscar todas tus sesiones con su estado en vivo (en curso, esperando tu respuesta) y listar tus proyectos. Son tres herramientas de solo lectura; ninguna modifica una sesión."
+    },
+    "dispatchAnswer": {
+      "label": "Permitir que el despachador responda por ti",
+      "short": "Con tu permiso, el despachador puede responder preguntas, permisos y planes de otras sesiones.",
+      "hint": "Cuando otra sesión espera una pregunta, una solicitud de permiso o la aprobación de un plan, el despachador te la transmite completa y te recomienda decidir tú. Solo responde si lo autorizas claramente; en esa sesión se marca \"respondido por el despachador\" junto con tus palabras. Desactivado, solo transmite y nunca responde."
     },
     "browser": {
       "label": "Leer y manejar el navegador integrado",

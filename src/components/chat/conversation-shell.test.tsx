@@ -247,3 +247,27 @@ describe("ConversationShell side panel (#1649)", () => {
     expect(container.querySelector("[data-conversation-row]")).toBeNull()
   })
 })
+
+// #1730：调度员的排队消息和代答记录画在输入框上方。
+describe("ConversationShell composer notices", () => {
+  it("draws the notices above the composer", () => {
+    renderShell({ composerNotices: <div data-testid="dispatch-notices" /> })
+    const notices = screen.getByTestId("dispatch-notices")
+    const composer = screen.getByTestId("composer")
+    expect(
+      notices.compareDocumentPosition(composer) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+  })
+
+  it("wraps notices that have nothing to show in a box that collapses", () => {
+    function Nothing() {
+      return null
+    }
+    const { container } = renderShell({ composerNotices: <Nothing /> })
+    const box = container.querySelector("[data-composer-notices]")
+    expect(box).not.toBeNull()
+    expect(box).toHaveClass("empty:hidden")
+    expect(box).toBeEmptyDOMElement()
+  })
+})

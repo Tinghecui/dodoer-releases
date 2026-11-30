@@ -4423,7 +4423,9 @@
           "allowAlways": "常に許可",
           "rejected": "拒否",
           "viaChatChannel": "チャットチャネル経由",
-          "byPolicy": "実行の権限ポリシーによる"
+          "byPolicy": "実行の権限ポリシーによる",
+          "byDispatcher": "ディスパッチャーが代理回答",
+          "byDispatcherShort": "ディスパッチャー"
         }
       },
       "messageNav": {
@@ -4489,6 +4491,25 @@
         "listSessions": "セッション一覧 {filter}",
         "listSessionsNoFilter": "セッション一覧",
         "listProjects": "プロジェクト一覧",
+        "startSession": "{project} でセッションを開始",
+        "startSessionNoProject": "セッションを開始",
+        "sendToSession": "セッション {session} に送信 · {mode}",
+        "sendToSessionNoMode": "セッション {session} に送信",
+        "sendToSessionNoId": "セッションに送信 · {mode}",
+        "sendToSessionBare": "セッションに送信",
+        "sendMode": {
+          "queue": "キュー",
+          "steer": "割り込みで追記",
+          "interrupt": "中断"
+        },
+        "waitSessions": "セッション {sessions} を待機",
+        "waitSessionsNoIds": "セッションを待機",
+        "getPendingPrompt": "セッション {session} の回答待ちを確認",
+        "getPendingPromptNoId": "回答待ちを確認",
+        "answerSessionPrompt": "セッション {session} に代理回答",
+        "answerSessionPromptNoId": "代理回答",
+        "getProjectMemory": "プロジェクトのメモリを読む · {project}",
+        "getProjectMemoryNoProject": "プロジェクトのメモリを読む",
         "taskProgress": "進捗: {message}",
         "taskProgressNoMessage": "タスクの進捗を報告",
         "taskComplete": "タスク終了 · {verdict}",
@@ -4500,6 +4521,7 @@
         "resumeDelegation": "タスク {task} を再開中",
         "resumeDelegationNoId": "委任タスクを再開中",
         "promptLabel": "プロンプト",
+        "authorizationLabel": "ユーザーの許可の原文",
         "attachmentsLabel": "添付ファイル",
         "ackRecorded": "作業タスクに記録しました",
         "ackNotRecorded": "作業タスクに記録されていません",
@@ -4652,6 +4674,23 @@
       "proposedPlan": {
         "title": "提案された計画",
         "planning": "計画中…"
+      },
+      "dispatchNotices": {
+        "queueTitle": "ディスパッチャーがキューに入れたメッセージ",
+        "queueHint": "このターンが終わると自動送信",
+        "cancel": "このキューのメッセージを取り消す",
+        "cancelFailed": "キューのメッセージを取り消せませんでした",
+        "alreadySent": "このメッセージは送信済みです",
+        "answeredBy": "ディスパッチャーが代理回答",
+        "answered": "{kind}: {answer}",
+        "kind": {
+          "permission": "権限リクエスト",
+          "question": "質問",
+          "plan": "プラン承認",
+          "other": "カード"
+        },
+        "authorization": "許可の原文: {text}",
+        "dismiss": "閉じる"
       }
     },
     "diffPreview": {
@@ -5926,6 +5965,11 @@
       "label": "セッション情報の取得",
       "short": "過去のセッションと結果を調べます。",
       "hint": "このスイッチは 3 つのツールをまとめて管理します：メッセージ内で参照したセッション（セッションバッジ）を読み取り、タイトル・エージェント・ステータス・ワークスペース・トークン使用量・最近のメッセージを確認する／すべてのセッションを一覧・検索し、それぞれが実行中か、あなたの回答待ちか、待機中かを確認する／プロジェクトを一覧する。いずれも読み取り専用で、セッションを変更しません。"
+    },
+    "dispatchAnswer": {
+      "label": "ディスパッチャーの代理回答を許可",
+      "short": "許可すると、ディスパッチャーが他のセッションの質問・権限・プランに代理で答えられます。",
+      "hint": "他のセッションが質問・権限リクエスト・プラン承認で止まっているとき、ディスパッチャーは全文をあなたに伝え、自分で決めるよう勧めます。あなたが明確に許可したときだけ代理で答え、そのセッションに「ディスパッチャーが代理回答」とあなたの許可の言葉が表示されます。オフにすると伝えるだけで、代理回答はしません。"
     },
     "browser": {
       "label": "内蔵ブラウザーの読み取りと操作",

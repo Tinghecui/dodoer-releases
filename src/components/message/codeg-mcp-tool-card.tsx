@@ -3,7 +3,8 @@
 /**
  * Inline card for the codeg-mcp *workbench* companion tools — `get_session_info`,
  * `list_sessions`, `list_projects`, `task_progress`, `task_complete`, `create_automation`, `create_work_task` and
- * `resume_delegation`.
+ * `resume_delegation`, plus the dispatcher's six (#1730): 开会话、发给会话（带
+ * 排队 / 插话 / 打断）、等会话、查看待回答、代答、读项目记忆.
  *
  * One collapsed line framed around what the agent was actually doing ("读取会话
  * #2122", "进度：tests passing", "任务完成 · 成功"), with a status badge and an
@@ -21,6 +22,7 @@ import { useId, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   BookOpen,
+  BookText,
   CalendarClock,
   Check,
   ChevronDown,
@@ -29,9 +31,14 @@ import {
   CircleCheckBig,
   ClipboardList,
   FolderTree,
+  Hourglass,
   ListTree,
+  MessageCircleQuestion,
+  MessageSquareReply,
   RotateCcw,
+  Send,
   Signpost,
+  SquarePlus,
 } from "lucide-react"
 
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -71,6 +78,12 @@ export const CODEG_MCP_TOOL_ICONS: Record<
   get_session_info: BookOpen,
   list_sessions: ListTree,
   list_projects: FolderTree,
+  start_session: SquarePlus,
+  send_to_session: Send,
+  wait_sessions: Hourglass,
+  get_pending_prompt: MessageCircleQuestion,
+  answer_session_prompt: MessageSquareReply,
+  get_project_memory: BookText,
   task_progress: Signpost,
   task_complete: CircleCheckBig,
   create_automation: CalendarClock,
@@ -148,6 +161,36 @@ export function CodegMcpToolCard({
           : t("listSessionsNoFilter")
       case "list_projects":
         return t("listProjects")
+      case "start_session":
+        return model.detail
+          ? t("startSession", { project: model.detail })
+          : t("startSessionNoProject")
+      case "send_to_session": {
+        // 用的是排队、插话还是打断写在卡片上：打断会停掉别人正在做的事，
+        // 用户一眼就要看得出来。
+        const mode = model.sendMode ? t(`sendMode.${model.sendMode}`) : null
+        if (model.detail && mode)
+          return t("sendToSession", { session: model.detail, mode })
+        if (model.detail)
+          return t("sendToSessionNoMode", { session: model.detail })
+        return mode ? t("sendToSessionNoId", { mode }) : t("sendToSessionBare")
+      }
+      case "wait_sessions":
+        return model.detail
+          ? t("waitSessions", { sessions: model.detail })
+          : t("waitSessionsNoIds")
+      case "get_pending_prompt":
+        return model.detail
+          ? t("getPendingPrompt", { session: model.detail })
+          : t("getPendingPromptNoId")
+      case "answer_session_prompt":
+        return model.detail
+          ? t("answerSessionPrompt", { session: model.detail })
+          : t("answerSessionPromptNoId")
+      case "get_project_memory":
+        return model.detail
+          ? t("getProjectMemory", { project: model.detail })
+          : t("getProjectMemoryNoProject")
       case "task_progress":
         return model.detail
           ? t("taskProgress", { message: model.detail })
@@ -182,6 +225,7 @@ export function CodegMcpToolCard({
   const isRunning = model.status === "running"
   const resultText = model.resultText?.trim() ?? ""
   const prompt = model.prompt?.trim() ?? ""
+  const authorization = model.authorization?.trim() ?? ""
   const attachments = model.attachments
   // The progress message / completion summary, which the row cuts off at one
   // line — the panel is where it can be read whole.
@@ -197,6 +241,7 @@ export function CodegMcpToolCard({
   const expandable =
     resultText !== "" ||
     prompt !== "" ||
+    authorization !== "" ||
     attachments.length > 0 ||
     report !== "" ||
     ack !== null
@@ -322,6 +367,17 @@ export function CodegMcpToolCard({
                   {prompt}
                 </div>
               </ScrollArea>
+            </div>
+          )}
+          {/* 代答时用户授权的原话：结果里不回显，只在参数里有。 */}
+          {authorization !== "" && (
+            <div>
+              <div className="mb-1 text-3xs font-medium uppercase tracking-wide text-muted-foreground">
+                {t("authorizationLabel")}
+              </div>
+              <div className="whitespace-pre-wrap break-words rounded-md bg-muted/40 px-2 py-1.5 text-xs text-foreground/90">
+                {authorization}
+              </div>
             </div>
           )}
           {/* The files handed to the board task, as the paths that were sent:

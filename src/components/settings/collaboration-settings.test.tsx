@@ -24,6 +24,8 @@ vi.mock("@/lib/api", () => ({
     work_tasks_enabled: false,
   })),
   setChatAuthoringSettings: vi.fn(async (v: unknown) => v),
+  getDispatchSettings: vi.fn(async () => ({ allow_answer: true })),
+  setDispatchSettings: vi.fn(async (v: unknown) => v),
 }))
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))

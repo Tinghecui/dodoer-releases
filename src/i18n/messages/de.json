@@ -4423,7 +4423,9 @@
           "allowAlways": "immer erlaubt",
           "rejected": "abgelehnt",
           "viaChatChannel": "über einen Chat-Kanal",
-          "byPolicy": "durch die Berechtigungsrichtlinie des Laufs"
+          "byPolicy": "durch die Berechtigungsrichtlinie des Laufs",
+          "byDispatcher": "vom Dispatcher beantwortet",
+          "byDispatcherShort": "Dispatcher"
         }
       },
       "messageNav": {
@@ -4489,6 +4491,25 @@
         "listSessions": "Sitzungen auflisten · {filter}",
         "listSessionsNoFilter": "Sitzungen auflisten",
         "listProjects": "Projekte auflisten",
+        "startSession": "Starte eine Sitzung in {project}",
+        "startSessionNoProject": "Starte eine Sitzung",
+        "sendToSession": "Sende an Sitzung {session} · {mode}",
+        "sendToSessionNoMode": "Sende an Sitzung {session}",
+        "sendToSessionNoId": "Sende an eine Sitzung · {mode}",
+        "sendToSessionBare": "Sende an eine Sitzung",
+        "sendMode": {
+          "queue": "einreihen",
+          "steer": "einwerfen",
+          "interrupt": "unterbrechen"
+        },
+        "waitSessions": "Warte auf Sitzungen {sessions}",
+        "waitSessionsNoIds": "Warte auf Sitzungen",
+        "getPendingPrompt": "Prüfe, worauf Sitzung {session} wartet",
+        "getPendingPromptNoId": "Prüfe eine offene Rückfrage",
+        "answerSessionPrompt": "Antworte für Sitzung {session}",
+        "answerSessionPromptNoId": "Antworte auf eine Rückfrage",
+        "getProjectMemory": "Lese Projektgedächtnis · {project}",
+        "getProjectMemoryNoProject": "Lese Projektgedächtnis",
         "taskProgress": "Fortschritt: {message}",
         "taskProgressNoMessage": "Aufgabenfortschritt wird gemeldet",
         "taskComplete": "Aufgabe beendet · {verdict}",
@@ -4500,6 +4521,7 @@
         "resumeDelegation": "Aufgabe {task} wird fortgesetzt",
         "resumeDelegationNoId": "Delegierte Aufgabe wird fortgesetzt",
         "promptLabel": "Anweisung",
+        "authorizationLabel": "Freigabe des Nutzers",
         "attachmentsLabel": "Anhänge",
         "ackRecorded": "In der Arbeitsaufgabe erfasst",
         "ackNotRecorded": "Nicht in der Arbeitsaufgabe erfasst",
@@ -4652,6 +4674,23 @@
       "proposedPlan": {
         "title": "Vorgeschlagener Plan",
         "planning": "Wird geplant…"
+      },
+      "dispatchNotices": {
+        "queueTitle": "Vom Dispatcher eingereiht",
+        "queueHint": "wird nach dieser Runde automatisch gesendet",
+        "cancel": "Diese eingereihte Nachricht abbrechen",
+        "cancelFailed": "Die eingereihte Nachricht konnte nicht abgebrochen werden",
+        "alreadySent": "Diese Nachricht wurde bereits gesendet",
+        "answeredBy": "Vom Dispatcher beantwortet",
+        "answered": "{kind}: {answer}",
+        "kind": {
+          "permission": "Berechtigungsanfrage",
+          "question": "Frage",
+          "plan": "Planfreigabe",
+          "other": "Karte"
+        },
+        "authorization": "Freigabe: {text}",
+        "dismiss": "Ausblenden"
       }
     },
     "diffPreview": {
@@ -5926,6 +5965,11 @@
       "label": "Sitzungsinformationen abrufen",
       "short": "Schlägt frühere Sitzungen und Ergebnisse nach.",
       "hint": "Erlaubt Agenten, eine in deiner Nachricht referenzierte Sitzung (ein Sitzungs-Badge) zu lesen – Titel, Agent, Status, Arbeitsbereich, Token-Verbrauch und letzte Nachrichten –, alle deine Sitzungen mit ihrem Live-Status (läuft, wartet auf dich) aufzulisten und zu durchsuchen sowie deine Projekte aufzulisten. Drei reine Lesewerkzeuge; keines verändert eine Sitzung."
+    },
+    "dispatchAnswer": {
+      "label": "Dispatcher darf für dich antworten",
+      "short": "Mit deiner Freigabe darf der Dispatcher Fragen, Berechtigungen und Pläne anderer Sitzungen beantworten.",
+      "hint": "Wartet eine andere Sitzung auf eine Frage, Berechtigungsanfrage oder Planfreigabe, gibt der Dispatcher sie dir vollständig weiter und empfiehlt, selbst zu entscheiden. Nur mit deiner ausdrücklichen Freigabe antwortet er; die Antwort ist in der Sitzung als „vom Dispatcher beantwortet“ mit deinen Worten markiert. Ausgeschaltet gibt er nur weiter und antwortet nie."
     },
     "browser": {
       "label": "Integrierten Browser lesen und steuern",

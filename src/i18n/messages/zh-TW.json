@@ -4423,7 +4423,9 @@
           "allowAlways": "一律允許",
           "rejected": "已拒絕",
           "viaChatChannel": "來自聊天頻道",
-          "byPolicy": "由執行的權限原則決定"
+          "byPolicy": "由執行的權限原則決定",
+          "byDispatcher": "由調度員代答",
+          "byDispatcherShort": "調度員代答"
         }
       },
       "messageNav": {
@@ -4489,6 +4491,25 @@
         "listSessions": "列出工作階段 {filter}",
         "listSessionsNoFilter": "列出工作階段",
         "listProjects": "列出專案",
+        "startSession": "開會話 {project}",
+        "startSessionNoProject": "開會話",
+        "sendToSession": "發給會話 {session} · {mode}",
+        "sendToSessionNoMode": "發給會話 {session}",
+        "sendToSessionNoId": "發給會話 · {mode}",
+        "sendToSessionBare": "發給會話",
+        "sendMode": {
+          "queue": "排隊",
+          "steer": "插話",
+          "interrupt": "打斷"
+        },
+        "waitSessions": "等會話 {sessions}",
+        "waitSessionsNoIds": "等會話",
+        "getPendingPrompt": "查看待回答 {session}",
+        "getPendingPromptNoId": "查看待回答",
+        "answerSessionPrompt": "代答 {session}",
+        "answerSessionPromptNoId": "代答",
+        "getProjectMemory": "讀專案記憶 {project}",
+        "getProjectMemoryNoProject": "讀專案記憶",
         "taskProgress": "進度：{message}",
         "taskProgressNoMessage": "回報任務進度",
         "taskComplete": "任務結束 · {verdict}",
@@ -4500,6 +4521,7 @@
         "resumeDelegation": "恢復任務 {task}",
         "resumeDelegationNoId": "恢復委派任務",
         "promptLabel": "指令",
+        "authorizationLabel": "使用者授權原話",
         "attachmentsLabel": "附件",
         "ackRecorded": "已記錄到待辦任務",
         "ackNotRecorded": "未記錄到待辦任務",
@@ -4652,6 +4674,23 @@
       "proposedPlan": {
         "title": "計劃提案",
         "planning": "規劃中…"
+      },
+      "dispatchNotices": {
+        "queueTitle": "調度員排隊的訊息",
+        "queueHint": "這一輪結束後自動送出",
+        "cancel": "取消這則排隊訊息",
+        "cancelFailed": "無法取消這則排隊訊息",
+        "alreadySent": "這則訊息已經送出，無法取消",
+        "answeredBy": "由調度員代答",
+        "answered": "{kind}：{answer}",
+        "kind": {
+          "permission": "權限請求",
+          "question": "提問",
+          "plan": "計畫審批",
+          "other": "卡片"
+        },
+        "authorization": "授權原話：{text}",
+        "dismiss": "知道了"
       }
     },
     "diffPreview": {
@@ -5926,6 +5965,11 @@
       "label": "取得工作階段資訊",
       "short": "查詢歷史工作階段及其結果。",
       "hint": "這個開關管三個工具：讀取你在訊息中提及的工作階段（工作階段徽章），查看其標題、代理、狀態、工作區、Token 用量與最近訊息；列出和搜尋你的全部工作階段，並看到每個工作階段在執行、在等你回答還是閒置；列出專案。三個工具都唯讀，不會變更任何工作階段。"
+    },
+    "dispatchAnswer": {
+      "label": "允許調度員代答",
+      "short": "使用者授權後，調度員可以代答其他會話的提問、權限和計畫。",
+      "hint": "其他會話卡在提問、權限請求或計畫審批時，調度員預設把全文轉告你，並建議你自己決定；只有你明確授權，它才代答，代答會在那個會話裡標明「由調度員代答」和你授權的原話。關閉後調度員只能轉告，不能代答。"
     },
     "browser": {
       "label": "讀取和操作內建瀏覽器",

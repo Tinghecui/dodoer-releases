@@ -149,6 +149,12 @@ export const BACKGROUND_OVERLAY_HARD_CAP = 300
 export const TAIL_TURNS_DEFAULT = 120
 export const OLDER_TURNS_PAGE_SIZE = 120
 
+/**
+ * 补新内容的读取（见 `fetchDetailTail`）从已加载末尾往前重叠多少条 turn：
+ * 把最近几轮里被原地改写的内容一起刷新，又不用整窗重传。
+ */
+export const TAIL_RESYNC_OVERLAP_TURNS = 40
+
 export interface ConversationRuntimeSession {
   conversationId: number
   externalId: string | null
@@ -4486,6 +4492,60 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     return getFolderConversation(fetchId, { tailTurns: TAIL_TURNS_DEFAULT })
   }
 
+  /**
+   * 补新内容的读取（`syncViewerDetail`、`resyncUnseenTurnEnd`、
+   * `resyncMissedTurns`）只拉已加载末尾往前 `TAIL_RESYNC_OVERLAP_TURNS` 条
+   * 加新增的部分，不再把整个已加载窗口重传一遍（#1899 第 2 行）。重叠的
+   * 这一段把最近几轮里被原地改写的内容（后台任务的回执预览、委托的状态）
+   * 一起刷新；更早的部分要到整窗重拉（`refetchDetail`）或翻页时才更新。
+   *
+   * 不加服务端参数，只用已有的 `fromIndex` 和 `prefix_hash`，新旧服务端都
+   * 能用。响应按本地前段接着算出来的指纹核对，起点、指纹、总数对上了才把
+   * 「本地保留的前段 + 响应的 turn」拼成一个和整窗读取等价的详情：窗口的
+   * 起点、前缀指纹、起点前的计数和 `uncovered_prefix_max_ts` 都保持原来的值
+   * （overlay 淘汰按窗口覆盖范围算，见 `retireCoveredBackgroundTurns`），
+   * 其余字段（总数、统计、在跑的一轮）用响应的。turn 的 id 两边都是完整记录
+   * 里的下标，不重新编号。任何一项对不上都退回 `fetchDetailWindowed`；
+   * 旧服务端返回的完整详情原样使用。
+   */
+  const fetchDetailTail = async (
+    fetchId: number,
+    currentDetail: DbConversationDetail | null
+  ): Promise<DbConversationDetail> => {
+    if (
+      !isWindowedDetail(currentDetail) ||
+      currentDetail.turns.length <= TAIL_RESYNC_OVERLAP_TURNS
+    ) {
+      return fetchDetailWindowed(fetchId, currentDetail)
+    }
+    const offset = currentDetail.turns_offset
+    const keep = currentDetail.turns.length - TAIL_RESYNC_OVERLAP_TURNS
+    const from = offset + keep
+    const kept = currentDetail.turns.slice(0, keep)
+    const detail = await getFolderConversation(fetchId, { fromIndex: from })
+    if (!isWindowedDetail(detail)) return detail
+    const expectedHash = extendPrefixFingerprint(
+      currentDetail.prefix_hash,
+      kept
+    )
+    const consistent =
+      expectedHash !== null &&
+      detail.turns_offset === from &&
+      detail.prefix_hash === expectedHash &&
+      detail.turns_total >= from
+    if (!consistent) return fetchDetailWindowed(fetchId, currentDetail)
+    return {
+      ...detail,
+      turns: [...kept, ...detail.turns],
+      turns_offset: offset,
+      prefix_hash: currentDetail.prefix_hash,
+      assistant_turns_before_offset:
+        currentDetail.assistant_turns_before_offset,
+      user_turns_before_offset: currentDetail.user_turns_before_offset,
+      uncovered_prefix_max_ts: currentDetail.uncovered_prefix_max_ts,
+    }
+  }
+
   const fetchDetail = (conversationId: number): void => {
     const session = get().byConversationId.get(conversationId)
     if (session?.detail || session?.detailLoading) return
@@ -4743,7 +4803,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       // times and the attempt cap bounds each run — but it's why this is the one
       // detail fetcher that both triggers and can re-trigger itself.
       const generation = bumpFetchGeneration(conversationId)
-      fetchDetailWindowed(fetchId, cur.detail)
+      fetchDetailTail(fetchId, cur.detail)
         .then((detail) => {
           if (cancelled) return
           const cur2 = get().byConversationId.get(conversationId)
@@ -4902,7 +4962,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
         return
       }
       const generation = bumpFetchGeneration(conversationId)
-      fetchDetailWindowed(fetchId, cur.detail)
+      fetchDetailTail(fetchId, cur.detail)
         .then((detail) => {
           if (cancelled) return
           const now = get().byConversationId.get(conversationId)
@@ -5026,7 +5086,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
         return
       }
       const generation = bumpFetchGeneration(conversationId)
-      fetchDetailWindowed(fetchId, cur.detail)
+      fetchDetailTail(fetchId, cur.detail)
         .then((detail) => {
           if (cancelled) return
           const now = get().byConversationId.get(conversationId)

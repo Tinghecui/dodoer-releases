@@ -177,15 +177,18 @@ struct ErrorDetail {
 /// 换令牌被拒（非 2xx）时给用户看的话。
 /// 400、403 是服务器认了码、但不肯给（比如设备已满 20 台）：照实显示它给的原因，
 /// 码已经被用掉了，所以要用户处理完再点一次。401、404、410 和看不懂的回答仍按链接失效说。
-/// 返回 None 表示不是「被拒」这一类，调用方自己报 HTTP 状态。
+/// 429（失败次数太多）照搬服务器的原话。
+/// 返回 None 表示不是「被拒」这一类，调用方自己报 HTTP 状态（不带服务器原话）。
 pub fn rejection_message(status: u16, body: &[u8], host: &str) -> Option<String> {
+    let message = || {
+        serde_json::from_slice::<ErrorResponse>(body)
+            .ok()
+            .map(|r| r.error.message.trim().to_string())
+            .filter(|m| !m.is_empty())
+    };
     match status {
         400 | 403 => {
-            let message = serde_json::from_slice::<ErrorResponse>(body)
-                .ok()
-                .map(|r| r.error.message.trim().to_string())
-                .filter(|m| !m.is_empty());
-            Some(match message {
+            Some(match message() {
                 Some(m) => format!(
                     "{host} 拒绝了：{m}\n\n去 Cowork 门户「我的账户 → 我的设备」吊销不用的设备后，再点一次「在桌面 app 里打开」。"
                 ),
@@ -193,6 +196,7 @@ pub fn rejection_message(status: u16, body: &[u8], host: &str) -> Option<String>
             })
         }
         401 | 404 | 410 => Some(EXPIRED.into()),
+        429 => message(),
         _ => None,
     }
 }
@@ -451,9 +455,26 @@ mod tests {
                 Some(EXPIRED)
             );
         }
-        // 其他状态交给调用方报 HTTP 状态
+        // 其他状态交给调用方报 HTTP 状态，服务器原话不展示
         assert_eq!(rejection_message(500, b"", "h"), None);
+        assert_eq!(
+            rejection_message(
+                500,
+                br#"{"error":{"code":"internal","message":"db locked"}}"#,
+                "h"
+            ),
+            None
+        );
         assert_eq!(rejection_message(429, b"", "h"), None);
+    }
+
+    #[test]
+    fn rate_limit_uses_the_server_message() {
+        let body = r#"{"error":{"code":"rate_limited","message":"失败次数太多，稍后再试"}}"#;
+        assert_eq!(
+            rejection_message(429, body.as_bytes(), "qa.example.com").as_deref(),
+            Some("失败次数太多，稍后再试")
+        );
     }
 
     #[test]

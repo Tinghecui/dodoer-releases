@@ -63,6 +63,19 @@ export function setInPageRouter(router: InPageRouter): () => void {
 const OPENED_IN_PAGE_KEY = "codeg.inPage.openedRoot"
 const PENDING_FOLDER_KEY = "codeg.inPage.pendingFolder"
 
+/**
+ * 宽屏下工作区另开的新建项目页（#1633）：地址带 `?popup=1` 打开，载入时记进
+ * 这个标签页的 sessionStorage、从地址里去掉；刷新还在，回到工作区时清掉。
+ * 只看 `window.opener` 认不出来：打开它的工作区关了、句柄还在，或者另开的
+ * 设置页里改地址过来的，都带着 opener。
+ */
+export const PROJECT_BOOT_PATH = "/project-boot"
+export const PROJECT_BOOT_POPUP_URL = `${PROJECT_BOOT_PATH}?popup=1`
+/** 另开新建项目页用的窗口名，同名的窗口会被复用 */
+export const PROJECT_BOOT_WINDOW_NAME = "project-boot"
+const PROJECT_BOOT_POPUP_PARAM = "popup"
+const PROJECT_BOOT_POPUP_KEY = "codeg.projectBoot.popup"
+
 const memoryStore = new Map<string, string>()
 
 function readStored(key: string): string | null {
@@ -209,7 +222,42 @@ export function syncInPageHistoryEntry(): void {
   }
 }
 
+/**
+ * 页面整页载入时跑一次（#1633）：新建项目页的地址带另开标记，记下来，并用
+ * `replaceState` 从地址里去掉（保留这一条历史的 state）；工作区和其他直接打开
+ * （`navigate`）的页面把之前留下的标记清掉，比如另开的设置页里改地址到
+ * 新建项目页。别的页面刷新、后退前进照旧留着。
+ */
+export function captureProjectBootPopupMarker(): void {
+  if (typeof window === "undefined") return
+  const { pathname, search, hash } = window.location
+  const params = new URLSearchParams(search)
+  if (
+    rootOf(pathname) === PROJECT_BOOT_PATH &&
+    params.get(PROJECT_BOOT_POPUP_PARAM) === "1"
+  ) {
+    writeStored(PROJECT_BOOT_POPUP_KEY, "1")
+    params.delete(PROJECT_BOOT_POPUP_PARAM)
+    const rest = params.toString()
+    try {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${pathname}${rest ? `?${rest}` : ""}${hash}`
+      )
+    } catch {
+      // 去不掉就留在地址里，标记已经记下了
+    }
+    return
+  }
+  // 整页载入的工作区（比如另开的新建项目页里直接改地址回去的）也清掉
+  if (rootOf(pathname) === IN_PAGE_HOME_PATH) forgetProjectBootPopup()
+  else if (documentNavigationType() === "navigate")
+    writeStored(PROJECT_BOOT_POPUP_KEY, null)
+}
+
 forgetInPageRecordIfOpenedDirectly()
+captureProjectBootPopupMarker()
 
 // 浏览器后退前进时可能直接从 bfcache 恢复这一页（#1354 第 4 次返工）：模块不
 // 重新载入、组件不重新挂上、路径也没变，上面那一下和 `InPageRouterInit` 都不会
@@ -232,6 +280,7 @@ export function navigateInPage(path: string): void {
   const root = rootOf(path)
   if (root === IN_PAGE_HOME_PATH) {
     writeOpenedRoots([])
+    forgetProjectBootPopup()
   } else {
     const roots = readOpenedRoots()
     if (!roots.includes(root)) writeOpenedRoots([...roots, root])
@@ -261,19 +310,25 @@ export function leaveInPage(): void {
  * 动，内存里的照旧。
  */
 export function withoutInPageRecord<T>(fn: () => T): T {
-  let saved: string | null = null
+  // 新建项目页另开的标记（#1633）也一样，不让新窗口复制过去
+  const keys = [OPENED_IN_PAGE_KEY, PROJECT_BOOT_POPUP_KEY]
+  const saved = new Map<string, string>()
   try {
-    saved = window.sessionStorage.getItem(OPENED_IN_PAGE_KEY)
-    if (saved !== null) window.sessionStorage.removeItem(OPENED_IN_PAGE_KEY)
+    for (const key of keys) {
+      const value = window.sessionStorage.getItem(key)
+      if (value === null) continue
+      saved.set(key, value)
+      window.sessionStorage.removeItem(key)
+    }
   } catch {
-    saved = null
+    // 用不了就照旧
   }
   try {
     return fn()
   } finally {
-    if (saved !== null) {
+    for (const [key, value] of saved) {
       try {
-        window.sessionStorage.setItem(OPENED_IN_PAGE_KEY, saved)
+        window.sessionStorage.setItem(key, value)
       } catch {
         // 内存里还有
       }
@@ -310,14 +365,49 @@ export function isInPageContext(): boolean {
  * 新建项目页建好项目以后，要不要在这一页里回到工作区、由工作区接着打开新项目
  * （#1354）：从工作区在当前页打开的（有记录），或者手机布局（直接用链接打开、
  * 恢复的、带 opener 的链接另开的都算：手机上没有另一个开着的工作区窗口可指望），
- * 或者宽屏下不是脚本另开的（没有 opener，#1595）：用户直接打开的标签页关不掉、
- * 往往也没有历史可退，不能指望另一个工作区标签页接着打开。只有工作区用
- * `window.open` 另开的（带 opener）才交给那个工作区、关掉自己。
+ * 或者宽屏下不是工作区另开的（#1595、#1633）：用户直接打开的标签页关不掉、
+ * 往往也没有历史可退，不能指望另一个工作区标签页接着打开。只有工作区另开的
+ * （带另开标记，而且打开它的工作区标签页还开着、还在工作区）才交给那个工作区、
+ * 关掉自己；只有 opener 不算（工作区关了句柄还在、另开的设置页里改地址过来的）。
  * 记待打开文件夹和 {@link leaveProjectBootToWorkspace} 用同一条，交接和离开对得上。
  */
 export function isProjectBootInPage(): boolean {
   if (typeof window === "undefined") return false
-  return wasOpenedInPage() || isMobileLayout() || !window.opener
+  if (wasOpenedInPage() || isMobileLayout()) return true
+  return !(
+    readStored(PROJECT_BOOT_POPUP_KEY) === "1" && openerIsLiveWorkspace()
+  )
+}
+
+/**
+ * 打开这个标签页的窗口还开着、同源、而且在工作区（#1633）。读不到地址
+ * （不同源会抛错）、已经关了、跳去别的页面了，都不算：没人接着打开新项目。
+ */
+export function openerIsLiveWorkspace(): boolean {
+  if (typeof window === "undefined") return false
+  try {
+    const opener: unknown = window.opener
+    if (!opener || opener === window) return false
+    const win = opener as Window
+    if (win.closed) return false
+    return rootOf(win.location.pathname) === IN_PAGE_HOME_PATH
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 回到工作区时清掉另开新建项目页留下的东西（#1633）：另开标记，和另开时起的
+ * 窗口名。窗口名不清的话，这个标签页再点「项目启动器」，`window.open` 会找到
+ * 同名的自己、在本页重新载入新建项目页，而不是另开一个。
+ */
+function forgetProjectBootPopup(): void {
+  writeStored(PROJECT_BOOT_POPUP_KEY, null)
+  try {
+    if (window.name === PROJECT_BOOT_WINDOW_NAME) window.name = ""
+  } catch {
+    // 改不了就算了
+  }
 }
 
 /**

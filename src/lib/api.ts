@@ -20,6 +20,8 @@ import {
   isMobileLayout,
   isProjectBootInPage,
   navigateInPage,
+  PROJECT_BOOT_POPUP_URL,
+  PROJECT_BOOT_WINDOW_NAME,
   setPendingWorkspaceFolder,
   withoutInPageRecord,
 } from "./in-page-navigation"
@@ -4076,7 +4078,10 @@ export async function openProjectBootWindow(source?: string): Promise<void> {
       navigateInPage("/project-boot")
       return
     }
-    withoutInPageRecord(() => window.open("/project-boot", "project-boot"))
+    // 带上另开标记（#1633），新建项目页靠它认出自己是另开的
+    withoutInPageRecord(() =>
+      window.open(PROJECT_BOOT_POPUP_URL, PROJECT_BOOT_WINDOW_NAME)
+    )
   }
 }
 

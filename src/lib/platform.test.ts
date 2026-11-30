@@ -44,7 +44,11 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ close: mocks.tauriWindowClose }),
 }))
 
-import { navigateInPage, setInPageRouter } from "@/lib/in-page-navigation"
+import {
+  captureProjectBootPopupMarker,
+  navigateInPage,
+  setInPageRouter,
+} from "@/lib/in-page-navigation"
 import {
   closeAppWindow,
   closeCurrentWindow,
@@ -426,9 +430,17 @@ describe("leaveProjectBoot 在手机布局下", () => {
     expect(back).not.toHaveBeenCalled()
   })
 
+  // 工作区另开的：地址带另开标记，打开它的工作区标签页还开着（#1633）
+  function openedAsPopup(opener: unknown) {
+    window.history.replaceState({}, "", "/project-boot?popup=1")
+    captureProjectBootPopupMarker()
+    vi.stubGlobal("opener", opener)
+  }
+  const liveWorkspace = { closed: false, location: { pathname: "/workspace" } }
+
   it("宽屏网页版由工作区另开的：关掉这个标签页", async () => {
     stubMobile(false)
-    vi.stubGlobal("opener", {})
+    openedAsPopup(liveWorkspace)
     const back = vi.spyOn(window.history, "back").mockImplementation(() => {})
     const close = vi.spyOn(window, "close").mockImplementation(() => {
       vi.stubGlobal("closed", true)
@@ -442,13 +454,33 @@ describe("leaveProjectBoot 在手机布局下", () => {
 
   it("宽屏网页版另开的、浏览器不让关：回到工作区", async () => {
     stubMobile(false)
-    vi.stubGlobal("opener", {})
+    openedAsPopup(liveWorkspace)
     vi.spyOn(window, "close").mockImplementation(() => {})
     const back = vi.spyOn(window.history, "back").mockImplementation(() => {})
     await leaveProjectBoot()
     vi.unstubAllGlobals()
     expect(router.push).toHaveBeenCalledWith("/workspace")
     expect(back).not.toHaveBeenCalled()
+  })
+  // #1633：另开的标签页打开它的工作区已经关了（句柄还在），不能关掉自己
+  it("宽屏网页版另开的、打开它的工作区已经关了：回到工作区，不关标签页", async () => {
+    stubMobile(false)
+    openedAsPopup({ ...liveWorkspace, closed: true })
+    const close = vi.spyOn(window, "close").mockImplementation(() => {})
+    await leaveProjectBoot()
+    vi.unstubAllGlobals()
+    expect(close).not.toHaveBeenCalled()
+    expect(router.push).toHaveBeenCalledWith("/workspace")
+  })
+
+  it("宽屏网页版只有 opener、没有另开标记（设置页里改地址过来的）：回到工作区", async () => {
+    stubMobile(false)
+    vi.stubGlobal("opener", liveWorkspace)
+    const close = vi.spyOn(window, "close").mockImplementation(() => {})
+    await leaveProjectBoot()
+    vi.unstubAllGlobals()
+    expect(close).not.toHaveBeenCalled()
+    expect(router.push).toHaveBeenCalledWith("/workspace")
   })
 })
 

@@ -34,6 +34,7 @@ import {
   openStashWindow,
 } from "@/lib/api"
 import {
+  captureProjectBootPopupMarker,
   navigateInPage,
   setInPageRouter,
   takePendingWorkspaceFolder,
@@ -213,7 +214,10 @@ describe("宽屏不变", () => {
 
     await openProjectBootWindow()
 
-    expect(winOpen).toHaveBeenCalledWith("/project-boot", "project-boot")
+    expect(winOpen).toHaveBeenCalledWith(
+      "/project-boot?popup=1",
+      "project-boot"
+    )
     expect(mocks.push).not.toHaveBeenCalled()
   })
 
@@ -283,8 +287,12 @@ describe("openFolderInWorkspace", () => {
   })
 
   it("另开窗口的新建项目页不记（工作区开着，收得到广播）", async () => {
-    vi.stubGlobal("opener", {})
-    window.history.replaceState({}, "", "/project-boot")
+    window.history.replaceState({}, "", "/project-boot?popup=1")
+    captureProjectBootPopupMarker()
+    vi.stubGlobal("opener", {
+      closed: false,
+      location: { pathname: "/workspace" },
+    })
     mocks.call.mockResolvedValue(detail)
     await openFolderInWorkspace("/tmp/demo-app")
     vi.unstubAllGlobals()

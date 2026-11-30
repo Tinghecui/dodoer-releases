@@ -292,3 +292,88 @@ describe("浏览器后退前进整页恢复在当前页打开过的页面（#135
     expect((await freshModule()).wasOpenedInPage()).toBe(false)
   })
 })
+
+// #1633：另开的新建项目页回到工作区、当成唯一的工作区用以后，再在这个标签页里
+// 打开新建项目页，建好项目会被当成另开的关掉。只有「带另开标记、而且打开它的
+// 工作区标签页还开着」才算另开的
+describe("新建项目页另开的标记（#1633）", () => {
+  function stubOpener(opener: unknown) {
+    Object.defineProperty(window, "opener", {
+      configurable: true,
+      value: opener,
+    })
+  }
+  const liveWorkspace = { closed: false, location: { pathname: "/workspace" } }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "opener")
+    window.name = ""
+  })
+
+  async function loadPopup(): Promise<Nav> {
+    window.history.replaceState({}, "", "/project-boot?popup=1")
+    stubNavigationType("navigate")
+    return freshModule()
+  }
+
+  it("工作区另开的（带标记、工作区还开着）：不算在当前页，地址里的标记去掉", async () => {
+    stubMatchMedia(false)
+    stubOpener(liveWorkspace)
+    const popup = await loadPopup()
+    expect(window.location.search).toBe("")
+    expect(window.location.pathname).toBe("/project-boot")
+    expect(popup.isProjectBootInPage()).toBe(false)
+    // 刷新以后还认得
+    stubNavigationType("reload")
+    expect((await freshModule()).isProjectBootInPage()).toBe(false)
+  })
+
+  it("打开它的工作区标签页已经关了：算在当前页", async () => {
+    stubMatchMedia(false)
+    stubOpener({ ...liveWorkspace, closed: true })
+    expect((await loadPopup()).isProjectBootInPage()).toBe(true)
+  })
+
+  it("打开它的标签页已经不在工作区：算在当前页", async () => {
+    stubMatchMedia(false)
+    stubOpener({ closed: false, location: { pathname: "/settings/general" } })
+    expect((await loadPopup()).isProjectBootInPage()).toBe(true)
+  })
+
+  it("读不到打开它的标签页的地址（不同源）：算在当前页", async () => {
+    stubMatchMedia(false)
+    stubOpener({
+      closed: false,
+      get location() {
+        throw new Error("cross-origin")
+      },
+    })
+    expect((await loadPopup()).isProjectBootInPage()).toBe(true)
+  })
+
+  it("没有另开标记、只有 opener（设置标签页里改地址过来的）：算在当前页", async () => {
+    stubMatchMedia(false)
+    stubOpener(liveWorkspace)
+    window.history.replaceState({}, "", "/project-boot")
+    stubNavigationType("navigate")
+    expect((await freshModule()).isProjectBootInPage()).toBe(true)
+  })
+
+  it("另开过的标签页回到工作区以后再直接打开新建项目页：标记不留着", async () => {
+    stubMatchMedia(false)
+    stubOpener(liveWorkspace)
+    const popup = await loadPopup()
+    popup.leaveProjectBootToWorkspace()
+    window.history.replaceState({}, "", "/project-boot")
+    stubNavigationType("navigate")
+    expect((await freshModule()).isProjectBootInPage()).toBe(true)
+  })
+
+  it("回到工作区时清掉另开时的窗口名，再打开新建项目页会另开新标签页", async () => {
+    stubMatchMedia(false)
+    window.name = "project-boot"
+    const popup = await loadPopup()
+    popup.leaveProjectBootToWorkspace()
+    expect(window.name).toBe("")
+  })
+})

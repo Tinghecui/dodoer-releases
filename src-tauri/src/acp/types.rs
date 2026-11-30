@@ -1685,6 +1685,8 @@ pub enum PermissionAnswerOrigin {
     ChatChannel,
     /// The permission policy of a headless `codeg-cli` run.
     CliPolicy { run_id: String },
+    /// 调度员（#1730）代答：`answer_session_prompt`，带着用户授权代答时说的原话。
+    Dispatcher { authorization: String },
 }
 
 impl PermissionAnswerOrigin {
@@ -1695,6 +1697,7 @@ impl PermissionAnswerOrigin {
             Self::User => "user",
             Self::ChatChannel => "chat_channel",
             Self::CliPolicy { .. } => "cli_policy",
+            Self::Dispatcher { .. } => "dispatcher",
         }
     }
 }

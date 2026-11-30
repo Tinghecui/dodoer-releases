@@ -2026,9 +2026,11 @@ impl CliRunService {
         let decided_by = match origin {
             None => DecidedBy::Withdrawn,
             Some(PermissionAnswerOrigin::CliPolicy { .. }) => DecidedBy::Policy,
-            Some(PermissionAnswerOrigin::User | PermissionAnswerOrigin::ChatChannel) => {
-                DecidedBy::User
-            }
+            Some(
+                PermissionAnswerOrigin::User
+                | PermissionAnswerOrigin::ChatChannel
+                | PermissionAnswerOrigin::Dispatcher { .. },
+            ) => DecidedBy::User,
         };
         if inner.phase == Phase::Settled {
             return;
@@ -3212,6 +3214,7 @@ mod tests {
                 request_id,
                 option_id,
                 origin,
+                ..
             } => format!("respond:{request_id}:{option_id}:{origin:?}"),
             ConnectionCommand::SetConfigOption {
                 config_id,

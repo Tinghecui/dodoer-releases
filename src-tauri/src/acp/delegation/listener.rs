@@ -3655,6 +3655,39 @@ mod tests {
         assert_eq!(outcome["text"], denied);
     }
 
+    fn pending_prompt_op() -> crate::acp::delegation::transport::DispatchOp {
+        crate::acp::delegation::transport::DispatchOp::GetPendingPrompt { session_id: 5 }
+    }
+
+    fn answer_prompt_op() -> crate::acp::delegation::transport::DispatchOp {
+        crate::acp::delegation::transport::DispatchOp::AnswerSessionPrompt {
+            session_id: 5,
+            prompt_id: "question:q-1".into(),
+            answer: serde_json::json!("yes"),
+            user_authorization: "你帮我回".into(),
+        }
+    }
+
+    /// 调度员（#1730 第 4 行）完成标准 4：普通会话调 `get_pending_prompt` 被拒。
+    #[tokio::test]
+    async fn get_pending_prompt_from_a_regular_session_is_refused() {
+        let denied = crate::commands::dispatcher::DISPATCH_ONLY_ERROR;
+        let outcome = dispatch_outcome(&[2], "tok", pending_prompt_op()).await;
+        assert_eq!(outcome["ok"], false);
+        assert_eq!(outcome["text"], denied);
+        let outcome = dispatch_outcome(&[1], "bogus", pending_prompt_op()).await;
+        assert_eq!(outcome["text"], denied);
+    }
+
+    /// 普通会话调 `answer_session_prompt` 也被拒，碰都不碰代答。
+    #[tokio::test]
+    async fn answer_session_prompt_from_a_regular_session_is_refused() {
+        let denied = crate::commands::dispatcher::DISPATCH_ONLY_ERROR;
+        let outcome = dispatch_outcome(&[], "tok", answer_prompt_op()).await;
+        assert_eq!(outcome["ok"], false);
+        assert_eq!(outcome["text"], denied);
+    }
+
     /// 调度员自己调：过了身份检查（这个测试进程没接上工具，所以是 unavailable，
     /// 不是身份错误）。
     #[tokio::test]
@@ -3664,6 +3697,8 @@ mod tests {
             project_memory_op(),
             send_to_session_op(),
             wait_sessions_op(),
+            pending_prompt_op(),
+            answer_prompt_op(),
         ] {
             let outcome = dispatch_outcome(&[1], "tok", op).await;
             assert_ne!(

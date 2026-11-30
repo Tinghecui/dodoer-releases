@@ -2454,9 +2454,47 @@ impl ConnectionManager {
                 request_id: request_id.into(),
                 option_id: option_id.into(),
                 origin,
+                reply: None,
             })
             .await
             .map_err(|_| AcpError::ProcessExited)
+    }
+
+    /// Cowork fork（调度员代答）：同 [`Self::respond_permission_from`]，但等连接回报
+    /// 这次回答有没有生效。`Ok(false)`：这张卡已经被别人（用户点了按钮等）答掉了、
+    /// 或者不在了，这次什么都没答。
+    pub async fn respond_permission_confirmed(
+        &self,
+        conn_id: &str,
+        request_id: &str,
+        option_id: &str,
+        origin: PermissionAnswerOrigin,
+    ) -> Result<bool, AcpError> {
+        let cmd_tx = {
+            let connections = self.connections.lock().await;
+            let conn = connections
+                .get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+            conn.cmd_tx.clone()
+        };
+        let (reply, landed) = tokio::sync::oneshot::channel();
+        cmd_tx
+            .send(ConnectionCommand::RespondPermission {
+                request_id: request_id.into(),
+                option_id: option_id.into(),
+                origin,
+                reply: Some(reply),
+            })
+            .await
+            .map_err(|_| AcpError::ProcessExited)?;
+        match tokio::time::timeout(std::time::Duration::from_secs(30), landed).await {
+            Ok(Ok(landed)) => Ok(landed),
+            // 连接没处理就收了：这次没答上。
+            Ok(Err(_)) => Ok(false),
+            Err(_) => Err(AcpError::protocol(
+                "the connection did not confirm the permission answer within 30s".to_string(),
+            )),
+        }
     }
 
     /// Fork the agent's session and persist the resulting two-row layout in
@@ -4747,11 +4785,24 @@ impl ConnectionManager {
         question_id: &str,
         answer: QuestionAnswer,
     ) -> Result<(), AcpError> {
+        self.try_answer_question(conn_id, question_id, answer)
+            .await
+            .map(|_| ())
+    }
+
+    /// Cowork fork（调度员代答）：同 [`Self::answer_question`]，返回这次是不是答上了
+    /// （`false`：已经被别人答掉、取消或不在了）。
+    pub async fn try_answer_question(
+        &self,
+        conn_id: &str,
+        question_id: &str,
+        answer: QuestionAnswer,
+    ) -> Result<bool, AcpError> {
         let _ = conn_id;
         let entry = self.pending_questions.lock().await.remove(question_id);
         let Some(entry) = entry else {
             // Already answered / canceled / gone elsewhere — idempotent success.
-            return Ok(());
+            return Ok(false);
         };
         let outcome = build_outcome(&entry.questions, &answer);
         // Ignore a dropped receiver: the listener may have abandoned the wait
@@ -4769,7 +4820,7 @@ impl ConnectionManager {
             )
             .await;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Cancel a pending `ask_user_question` — the companion's tool call was
@@ -4931,11 +4982,24 @@ impl ConnectionManager {
         approval_id: &str,
         answer: PlanApprovalAnswer,
     ) -> Result<(), AcpError> {
+        self.try_answer_plan_approval(conn_id, approval_id, answer)
+            .await
+            .map(|_| ())
+    }
+
+    /// Cowork fork（调度员代答）：同 [`Self::answer_plan_approval`]，返回这次是不是
+    /// 答上了（`false`：已经被别人答掉、取消或不在了）。
+    pub async fn try_answer_plan_approval(
+        &self,
+        conn_id: &str,
+        approval_id: &str,
+        answer: PlanApprovalAnswer,
+    ) -> Result<bool, AcpError> {
         let _ = conn_id;
         let entry = self.pending_plan_approvals.lock().await.remove(approval_id);
         let Some(entry) = entry else {
             // Already answered / canceled / gone elsewhere — idempotent success.
-            return Ok(());
+            return Ok(false);
         };
         // Ignore a dropped receiver: the handler may have abandoned the wait
         // (teardown) at the same instant; the resolved event below still clears
@@ -4953,7 +5017,7 @@ impl ConnectionManager {
             )
             .await;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Cancel every pending plan approval parked on a connection that is tearing
@@ -13518,6 +13582,94 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    /// Cowork fork（调度员代答）：`try_*` 告诉调用者这次是不是答上了；卡已经被别人
+    /// 答掉时是 `false`（调度员据此回 `stale`、不记代答记录）。
+    #[tokio::test]
+    async fn try_answer_reports_whether_this_answer_landed() {
+        let mgr = ConnectionManager::new();
+        mgr.insert_test_connection("tq", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        let reg = mgr
+            .register_question("tq", q_spec())
+            .await
+            .expect("registered");
+        // 用户先在界面上答了。
+        mgr.answer_question("tq", &reg.question_id, Default::default())
+            .await
+            .unwrap();
+        let landed = mgr
+            .try_answer_question("tq", &reg.question_id, Default::default())
+            .await
+            .unwrap();
+        assert!(!landed);
+        let reg = mgr
+            .register_question("tq", q_spec())
+            .await
+            .expect("registered");
+        assert!(mgr
+            .try_answer_question("tq", &reg.question_id, Default::default())
+            .await
+            .unwrap());
+
+        let plan = || crate::acp::plan_approval::PlanApprovalAnswer {
+            decision: crate::acp::plan_approval::PlanApprovalDecision::Approve,
+            feedback: None,
+        };
+        mgr.insert_test_connection("tp", AgentType::Grok, None, EventEmitter::Noop)
+            .await;
+        let reg = mgr
+            .register_plan_approval("tp", "call-1".into(), "plan".into())
+            .await
+            .expect("registered");
+        assert!(mgr
+            .try_answer_plan_approval("tp", &reg.approval_id, plan())
+            .await
+            .unwrap());
+        assert!(!mgr
+            .try_answer_plan_approval("tp", &reg.approval_id, plan())
+            .await
+            .unwrap());
+    }
+
+    /// Cowork fork（调度员代答）：`respond_permission_confirmed` 照连接回报的结果说
+    /// 答没答上；连接没处理就把命令丢了也算没答上。
+    #[tokio::test]
+    async fn respond_permission_confirmed_relays_whether_it_landed() {
+        use crate::acp::connection::ConnectionCommand;
+        let mgr = Arc::new(ConnectionManager::new());
+        let mut rx = mgr
+            .insert_test_connection_live("rp", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        for (reply_with, expected) in [(Some(true), true), (Some(false), false), (None, false)] {
+            let m = mgr.clone();
+            let call = tokio::spawn(async move {
+                m.respond_permission_confirmed(
+                    "rp",
+                    "r-1",
+                    "allow",
+                    PermissionAnswerOrigin::Dispatcher {
+                        authorization: "你帮我回".into(),
+                    },
+                )
+                .await
+            });
+            match rx.recv().await {
+                Some(ConnectionCommand::RespondPermission {
+                    request_id,
+                    reply: Some(reply),
+                    ..
+                }) => {
+                    assert_eq!(request_id, "r-1");
+                    if let Some(landed) = reply_with {
+                        let _ = reply.send(landed);
+                    }
+                }
+                _ => panic!("expected a permission answer that wants a reply"),
+            }
+            assert_eq!(call.await.unwrap().unwrap(), expected);
+        }
     }
 
     #[tokio::test]

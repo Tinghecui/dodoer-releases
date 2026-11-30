@@ -2265,6 +2265,7 @@ mod auto_approve_tests {
                 request_id,
                 option_id,
                 origin,
+                ..
             }) => {
                 assert_eq!(origin, PermissionAnswerOrigin::ChatChannel);
                 assert_eq!(request_id, "req-1");

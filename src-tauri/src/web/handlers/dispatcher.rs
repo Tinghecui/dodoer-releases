@@ -65,3 +65,41 @@ pub async fn cancel_dispatch_queue_item(
 ) -> Json<bool> {
     Json(crate::commands::dispatch_send::cancel_dispatch_queue_item_core(&params.queue_id))
 }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDispatchAnswersParams {
+    pub conversation_id: i32,
+}
+
+/// 目标会话里调度员代答过的记录（#1730 第 6 行的「由调度员代答」标记用）。
+pub async fn list_dispatch_answers(
+    Json(params): Json<ListDispatchAnswersParams>,
+) -> Json<Vec<crate::commands::dispatch_answer::AnswerRecord>> {
+    Json(crate::commands::dispatch_answer::list_dispatch_answers_core(params.conversation_id))
+}
+
+/// 「允许调度员代答」开关（默认开）。
+pub async fn get_dispatch_settings(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Json<crate::commands::dispatch_answer::DispatchSettings> {
+    Json(crate::commands::dispatch_answer::load_dispatch_settings(&state.db.conn).await)
+}
+
+#[derive(serde::Deserialize)]
+pub struct SetDispatchSettingsParams {
+    pub settings: crate::commands::dispatch_answer::DispatchSettings,
+}
+
+pub async fn set_dispatch_settings(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<SetDispatchSettingsParams>,
+) -> Result<Json<crate::commands::dispatch_answer::DispatchSettings>, AppCommandError> {
+    let saved = crate::commands::dispatch_answer::set_dispatch_settings_core(
+        &state.db.conn,
+        &state.emitter,
+        params.settings,
+    )
+    .await?;
+    Ok(Json(saved))
+}

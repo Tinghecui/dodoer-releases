@@ -624,6 +624,16 @@ pub enum DispatchOp {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         queue_ids: Vec<String>,
     },
+    /// `get_pending_prompt`：会话 `session_id` 正卡着的权限请求、提问或计划审批的全文。
+    GetPendingPrompt { session_id: i32 },
+    /// `answer_session_prompt`：替用户回答 `prompt_id` 那张卡，`user_authorization`
+    /// 是用户授权代答的原话。
+    AnswerSessionPrompt {
+        session_id: i32,
+        prompt_id: String,
+        answer: Value,
+        user_authorization: String,
+    },
 }
 
 /// `send_to_session` 的 `mode`：目标在忙时怎么办。

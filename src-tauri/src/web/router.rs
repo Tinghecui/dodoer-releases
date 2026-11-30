@@ -171,6 +171,18 @@ pub fn build_router_with_proxy_auth(
             post(handlers::dispatcher::cancel_dispatch_queue_item),
         )
         .route(
+            "/list_dispatch_answers",
+            post(handlers::dispatcher::list_dispatch_answers),
+        )
+        .route(
+            "/get_dispatch_settings",
+            post(handlers::dispatcher::get_dispatch_settings),
+        )
+        .route(
+            "/set_dispatch_settings",
+            post(handlers::dispatcher::set_dispatch_settings),
+        )
+        .route(
             "/get_browser_tools_settings",
             post(handlers::browser_tools::get_browser_tools_settings),
         )

@@ -1413,6 +1413,11 @@ pub enum ConnectionCommand {
         /// Who is answering; reported on `PermissionResolved` when this answer
         /// is the one that takes effect.
         origin: PermissionAnswerOrigin,
+        /// Cowork fork: did THIS answer take effect (false = the card was
+        /// already answered / gone)? Attached only by a caller that must know
+        /// (the dispatcher records an answer only when it landed); `None` =
+        /// fire-and-forget, as every other caller.
+        reply: Option<tokio::sync::oneshot::Sender<bool>>,
     },
     Fork {
         /// Fork at a chosen message instead of the tail. `None` keeps the
@@ -3712,11 +3717,11 @@ async fn resolve_permission(
     request_id: String,
     option_id: String,
     origin: PermissionAnswerOrigin,
-) {
+) -> bool {
     let mut queue = perms.lock().await;
     let resolved = queue.resolve(&request_id, option_id.clone());
     if !resolved.answered {
-        return;
+        return false;
     }
     let decided_at = chrono::Utc::now();
     // Pairs with the `shown` line: a watchdog reading only the raise side can't
@@ -3758,6 +3763,7 @@ async fn resolve_permission(
         )
         .await;
     }
+    true
 }
 
 /// Publish the card a departing one promoted onto the screen, with `depth`
@@ -16251,11 +16257,15 @@ async fn run_conversation_loop(
                                     request_id,
                                     option_id,
                                     origin,
+                                    reply,
                                 }) => {
-                                    resolve_permission(
+                                    let landed = resolve_permission(
                                         perms, state, emitter, request_id, option_id, origin,
                                     )
                                     .await;
+                                    if let Some(reply) = reply {
+                                        let _ = reply.send(landed);
+                                    }
                                 }
                                 Some(ConnectionCommand::SetMode { mode_id, reply }) => {
                                     let req = SetSessionModeRequest::new(sid.clone(), mode_id.clone());
@@ -16651,8 +16661,13 @@ async fn run_conversation_loop(
                 request_id,
                 option_id,
                 origin,
+                reply,
             }) => {
-                resolve_permission(perms, state, emitter, request_id, option_id, origin).await;
+                let landed =
+                    resolve_permission(perms, state, emitter, request_id, option_id, origin).await;
+                if let Some(reply) = reply {
+                    let _ = reply.send(landed);
+                }
             }
             Some(ConnectionCommand::SetMode { mode_id, reply }) => {
                 let outcome = match set_session_mode(session, state, emitter, mode_id.clone()).await

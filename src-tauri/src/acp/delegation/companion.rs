@@ -1370,6 +1370,63 @@ async fn build_tools_call_spawn(
                 Box::pin(async move { client_dispatch_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_dispatch_result).await
         }
+        // 调度员（#1730 第 4 行）：`get_pending_prompt` / `answer_session_prompt`。
+        // 同样只整理参数、拒掉缺了必填项的调用；身份、开关、`prompt_id` 对不对都由
+        // 父进程在调用时查。
+        "get_pending_prompt" | "answer_session_prompt" => {
+            use crate::acp::delegation::transport::{
+                client_dispatch_round_trip, BrokerDispatchRequest, DispatchOp,
+            };
+            let bad =
+                |message: &str| LineAction::Respond(err(id.clone(), -32602, message.to_string()));
+            let Some(session_id) = arguments
+                .get("session_id")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok())
+            else {
+                return bad("`session_id` is required: a session id (see list_sessions)");
+            };
+            let op = if name == "get_pending_prompt" {
+                DispatchOp::GetPendingPrompt { session_id }
+            } else {
+                let text = |key: &str| {
+                    arguments
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string)
+                };
+                let Some(prompt_id) = text("prompt_id") else {
+                    return bad("`prompt_id` is required: the prompt_id from get_pending_prompt");
+                };
+                let Some(answer) = arguments.get("answer").filter(|v| !v.is_null()).cloned() else {
+                    return bad(
+                        "`answer` is required: the option_id for a permission, the answers \
+                         for questions, or the decision for a plan",
+                    );
+                };
+                let Some(user_authorization) = text("user_authorization") else {
+                    return bad(
+                        "`user_authorization` is required: quote the user's words authorizing \
+                         you to answer; without them, pass the prompt on to the user",
+                    );
+                };
+                DispatchOp::AnswerSessionPrompt {
+                    session_id,
+                    prompt_id,
+                    answer,
+                    user_authorization,
+                }
+            };
+            let req = BrokerDispatchRequest {
+                token: ctx.token.clone(),
+                op,
+            };
+            let round_trip =
+                Box::pin(async move { client_dispatch_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_dispatch_result).await
+        }
         "browser_list_tabs" => {
             let req = BrokerBrowserTabsRequest {
                 token: ctx.token.clone(),
@@ -6607,6 +6664,104 @@ mod tests {
         for tool in ["send_to_session", "wait_sessions"] {
             assert!(!off.contains(&tool.to_string()), "{tool}");
             assert!(on.contains(&tool.to_string()), "{tool}");
+        }
+    }
+
+    /// 调度员（#1730 第 4 行）：`get_pending_prompt` 要 `session_id`；
+    /// `answer_session_prompt` 还要 `prompt_id`、`answer` 和非空的 `user_authorization`。
+    #[tokio::test]
+    async fn pending_and_answer_need_their_arguments() {
+        assert!(matches!(
+            dispatch_with_features(
+                DISPATCH_ONLY,
+                &dispatch_tool_line("get_pending_prompt", json!({ "session_id": 5 }))
+            )
+            .await,
+            LineAction::Spawn(_)
+        ));
+        let resp = unwrap_respond(
+            dispatch_with_features(
+                DISPATCH_ONLY,
+                &dispatch_tool_line("get_pending_prompt", json!({})),
+            )
+            .await,
+        );
+        assert_eq!(resp.error.unwrap().code, -32602);
+
+        let ok = json!({
+            "session_id": 5, "prompt_id": "question:q-1",
+            "answer": { "db": "SQLite" }, "user_authorization": "你帮我回"
+        });
+        assert!(matches!(
+            dispatch_with_features(
+                DISPATCH_ONLY,
+                &dispatch_tool_line("answer_session_prompt", ok.clone())
+            )
+            .await,
+            LineAction::Spawn(_)
+        ));
+        for (key, value) in [
+            ("session_id", Value::Null),
+            ("prompt_id", json!("")),
+            ("answer", Value::Null),
+            ("user_authorization", json!("  ")),
+        ] {
+            let mut bad = ok.clone();
+            if value.is_null() {
+                bad.as_object_mut().unwrap().remove(key);
+            } else {
+                bad[key] = value;
+            }
+            let resp = unwrap_respond(
+                dispatch_with_features(
+                    DISPATCH_ONLY,
+                    &dispatch_tool_line("answer_session_prompt", bad.clone()),
+                )
+                .await,
+            );
+            let e = resp.error.unwrap();
+            assert_eq!(e.code, -32602, "{bad}");
+            assert!(e.message.contains(key), "{bad}: {}", e.message);
+        }
+    }
+
+    /// 两个新工具也只跟着 `dispatch` 组出现。
+    #[tokio::test]
+    async fn pending_and_answer_need_the_dispatch_group() {
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let off = list_tool_names(dispatch_with_features(SESSIONS_ONLY, list).await);
+        let on = list_tool_names(dispatch_with_features(DISPATCH_ONLY, list).await);
+        for tool in ["get_pending_prompt", "answer_session_prompt"] {
+            assert!(!off.iter().any(|n| n == tool), "{tool} without dispatch");
+            assert!(on.iter().any(|n| n == tool), "{tool} with dispatch");
+        }
+    }
+
+    /// 完成标准 11：六个工具的说明都写明调度员的规矩。
+    #[tokio::test]
+    async fn every_dispatch_tool_description_states_the_rules() {
+        let resp = unwrap_respond(
+            dispatch_with_features(
+                DISPATCH_ONLY,
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            )
+            .await,
+        );
+        let tools = resp.result.unwrap()["tools"].as_array().unwrap().clone();
+        for tool in crate::commands::dispatcher::DISPATCH_TOOLS {
+            let desc = tools
+                .iter()
+                .find(|t| t["name"] == tool)
+                .unwrap_or_else(|| panic!("{tool} missing"))["description"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            for point in crate::commands::dispatcher::RULE_POINTS {
+                assert!(
+                    desc.contains(point),
+                    "{tool} must mention `{point}`: {desc}"
+                );
+            }
         }
     }
 

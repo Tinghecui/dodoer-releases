@@ -85,6 +85,15 @@ impl DispatchAnswer {
         Self::refused("The dispatcher tools are not available here.")
     }
 
+    /// 没做成，`result` 里带一个 `status`（`stale`、`not_allowed`……）让调度员分得清。
+    pub fn failed(text: impl Into<String>, status: &str) -> Self {
+        Self {
+            ok: false,
+            text: text.into(),
+            result: Some(serde_json::json!({ "status": status })),
+        }
+    }
+
     fn done(text: impl Into<String>, result: Value) -> Self {
         Self {
             ok: true,
@@ -226,6 +235,9 @@ pub struct DispatchTools {
     launcher: Arc<dyn SessionLauncher>,
     /// `send_to_session`、`wait_sessions` 和后端排队（`commands::dispatch_send`）。
     sessions: Arc<crate::commands::dispatch_send::DispatchSessions>,
+    /// `get_pending_prompt`、`answer_session_prompt` 和代答记录
+    /// （`commands::dispatch_answer`）；没接上时这两个工具回 unavailable。
+    answers: Option<Arc<crate::commands::dispatch_answer::DispatchAnswers>>,
 }
 
 static TOOLS: OnceLock<Arc<DispatchTools>> = OnceLock::new();
@@ -253,7 +265,22 @@ impl DispatchTools {
             emitter,
             launcher,
             sessions,
+            answers: None,
         }
+    }
+
+    /// 接上读卡和代答（`commands::dispatch_answer`）。
+    pub fn with_answers(
+        mut self,
+        answers: Arc<crate::commands::dispatch_answer::DispatchAnswers>,
+    ) -> Self {
+        self.answers = Some(answers);
+        self
+    }
+
+    /// 调度员的代答记录（界面上显示「由调度员代答」用）。
+    pub fn answers(&self) -> Option<&Arc<crate::commands::dispatch_answer::DispatchAnswers>> {
+        self.answers.as_ref()
     }
 
     /// 调度员的发话和排队（界面上看、取消排队的消息用）。
@@ -325,6 +352,47 @@ impl DispatchTools {
                     Err(message) => DispatchAnswer::refused(message),
                 }
             }
+            DispatchOp::GetPendingPrompt { session_id } => {
+                let Some(answers) = self.answers.as_ref() else {
+                    return DispatchAnswer::unavailable();
+                };
+                match answers.pending_prompt(caller, session_id).await {
+                    Ok(report) => DispatchAnswer::done(
+                        pending_answer_text(&report),
+                        serde_json::to_value(&report).unwrap_or_default(),
+                    ),
+                    Err(message) => DispatchAnswer::refused(message),
+                }
+            }
+            DispatchOp::AnswerSessionPrompt {
+                session_id,
+                prompt_id,
+                answer,
+                user_authorization,
+            } => {
+                let Some(answers) = self.answers.as_ref() else {
+                    return DispatchAnswer::unavailable();
+                };
+                match answers
+                    .answer(caller, session_id, &prompt_id, &answer, &user_authorization)
+                    .await
+                {
+                    Ok(done) => DispatchAnswer::done(
+                        format!(
+                            "Answered {} {} in session {} on the user's behalf ({}): {}. \
+                             The session shows it was answered by the dispatcher. Tell the user \
+                             what you answered, with this link.",
+                            done.kind,
+                            done.prompt_id,
+                            done.prompt_session_id,
+                            done.answer,
+                            done.link
+                        ),
+                        serde_json::to_value(&done).unwrap_or_default(),
+                    ),
+                    Err(failure) => DispatchAnswer::failed(failure.message, failure.status),
+                }
+            }
             DispatchOp::GetProjectMemory { project } => {
                 let conn = self.db.conn.clone();
                 let claude_config_dir = claude_config_dir(&conn).await;
@@ -366,6 +434,42 @@ fn send_answer_text(sent: &crate::commands::dispatch_send::SendOutcome) -> Strin
     format!(
         "{what} {}: {}.{queued_hint} Tell the user which session you used, with this link.",
         sent.session_id, sent.link
+    )
+}
+
+/// `get_pending_prompt` 回给调度员读的那句话。
+fn pending_answer_text(report: &crate::commands::dispatch_answer::PendingReport) -> String {
+    let Some(prompt) = report.prompt.as_ref() else {
+        return format!(
+            "Session {} is not waiting on the user (status none).",
+            report.session_id
+        );
+    };
+    let whose = if report.via_child {
+        format!(
+            "its sub-session {}",
+            report.prompt_session_id.unwrap_or(report.session_id)
+        )
+    } else {
+        "it".to_string()
+    };
+    let next = if report.answer_allowed {
+        "Pass the full text on to the user and strongly recommend they decide themselves; \
+         call answer_session_prompt with this prompt_id only if the user authorized you, \
+         quoting their words in user_authorization."
+    } else {
+        "Answering for the user is switched off in settings: pass the full text on to the \
+         user and let them answer it in that session."
+    };
+    format!(
+        "Session {} waits on the user: {whose} shows a {} card ({}). {next}",
+        report.session_id,
+        match prompt.body {
+            crate::commands::dispatch_answer::PromptBody::Permission { .. } => "permission",
+            crate::commands::dispatch_answer::PromptBody::Question { .. } => "question",
+            crate::commands::dispatch_answer::PromptBody::Plan { .. } => "plan approval",
+        },
+        prompt.prompt_id
     )
 }
 

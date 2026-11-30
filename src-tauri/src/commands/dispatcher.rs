@@ -55,6 +55,21 @@ pub const DISPATCH_TOOLS: [&str; 6] = [
 pub const DISPATCH_ONLY_ERROR: &str =
     "只有调度员能用这个工具（only the dispatcher conversation may call this tool）";
 
+/// 完成标准 11：六个工具的说明和 [`RULES_CONTENT`] 都要提到的几样（工具、参数和
+/// 模式的名字，中英文的说明里写法一样）。
+pub const RULE_POINTS: [&str; 10] = [
+    "list_sessions",
+    "get_project_memory",
+    "send_to_session",
+    "start_session",
+    "`queue`",
+    "`steer`",
+    "`interrupt`",
+    "answer_session_prompt",
+    "user_authorization",
+    "MEMORY.md",
+];
+
 /// [`RULES_FILE`] 的全文。
 pub const RULES_CONTENT: &str = "\
 <!-- 自动生成，改了会被覆盖。你自己的规矩写在 CLAUDE.md / AGENTS.md 里。 -->
@@ -77,8 +92,9 @@ pub const RULES_CONTENT: &str = "\
 
 ## 提问、权限、计划
 
-- 别的会话卡在提问、权限请求或计划审批上时，默认把全文转告用户，并强烈建议用户自己定。
-- 只有用户在这次对话里明确授权（或者事先给过覆盖这类事的长期授权），才调用 `answer_session_prompt` 代答，并把授权的原话填进 `user_authorization`。
+- 别的会话卡在提问、权限请求或计划审批上时（`wait_sessions` 会告诉你），先用 `get_pending_prompt` 读出全文，默认把全文转告用户，并强烈建议用户自己定。
+- 只有用户在这次对话里明确授权（或者事先给过覆盖这类事的长期授权），才调用 `answer_session_prompt` 代答，并把授权的原话填进 `user_authorization`；`prompt_id` 用 `get_pending_prompt` 给的那个。
+- 代答在目标会话里会显示「由调度员代答」和授权原话，每次都有记录。回 `stale` 说明那张卡已经变了，重新读一遍再说，不要答「最新的那个」；回 `not_allowed` 说明用户在设置里关掉了「允许调度员代答」，只能转告。
 
 ## 汇报和记忆
 
@@ -466,6 +482,34 @@ mod tests {
 
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().expect("tempdir")
+    }
+
+    /// 完成标准 11：内置规矩写明先了解情况、接着旧会话还是开新会话、忙时怎么选、
+    /// 提问权限计划默认转告、授权才代答、汇报带链接、写记忆。
+    #[test]
+    fn rules_content_states_every_rule() {
+        for point in RULE_POINTS {
+            assert!(
+                RULES_CONTENT.contains(point),
+                "rules must mention `{point}`"
+            );
+        }
+        for point in [
+            "get_pending_prompt",
+            "强烈建议用户自己定",
+            "明确授权",
+            "长期授权",
+            "链接",
+            "很久没动",
+            "已经没有意义",
+            "stale",
+            "not_allowed",
+        ] {
+            assert!(
+                RULES_CONTENT.contains(point),
+                "rules must mention `{point}`"
+            );
+        }
     }
 
     /// 完成标准 2：第一次建时四样都有，内容是内置的。

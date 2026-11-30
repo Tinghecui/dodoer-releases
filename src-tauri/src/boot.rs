@@ -349,6 +349,16 @@ pub fn start_delegation_service(
             )),
         )),
     );
+    // `get_pending_prompt` / `answer_session_prompt`：回答走界面按钮的同一组方法。
+    let dispatch = dispatch.with_answers(Arc::new(
+        crate::commands::dispatch_answer::DispatchAnswers::new(
+            daemon.db(),
+            daemon.emitter.clone(),
+            Arc::new(crate::commands::dispatch_answer::ManagerPromptDriver {
+                manager: daemon.connection_manager.clone_ref(),
+            }),
+        ),
+    ));
     crate::commands::dispatch_tools::install(Arc::new(dispatch));
     let service = crate::acp::delegation::service::DelegationService::new(
         listener,

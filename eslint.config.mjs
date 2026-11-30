@@ -57,6 +57,9 @@ const eslintConfig = defineConfig([
     // @wdio/tauri-plugin's published bundle, vendored unmodified for e2e test
     // builds only (src/lib/e2e/wdio-plugin.ts).
     "src/lib/e2e/vendor/**",
+    // The control plane: plain Node TypeScript with its own conventions and
+    // its own test runner (`node --test`), not part of the Next app.
+    "control/**",
   ]),
   eslintConfigPrettier,
   eslintPluginPrettierRecommended,

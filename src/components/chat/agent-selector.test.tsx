@@ -415,6 +415,31 @@ describe("AgentSelector", () => {
     expect(onSelect).toHaveBeenCalledWith("deepseek")
   })
 
+  // 智能体一多，弹层比按钮上下的空间都高：要按可用高度封顶并能滚动，
+  // 不然顶部被推出屏幕、前几项点不到（AI QA #1822）。
+  it("caps the more popover to the available height and lets it scroll", async () => {
+    stubLayout()
+    mockUseAcpAgents.mockReturnValue({
+      agents: MANY_AGENTS.map((type) => agent(type)),
+      fresh: true,
+      refresh: async () => {},
+    })
+    renderWithIntl(
+      <AgentSelector defaultAgentType="claude_code" onSelect={vi.fn()} />
+    )
+    fireEvent.click(screen.getByLabelText("More agents (7)"))
+    const popover = await waitFor(() => {
+      const el = document.querySelector('[data-slot="popover-content"]')
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    const classes = popover.className.split(/\s+/)
+    expect(classes).toContain(
+      "max-h-[min(var(--radix-popover-content-available-height),var(--app-vvh,100dvh))]"
+    )
+    expect(classes).toContain("overflow-y-auto")
+  })
+
   // Cowork fork (AI QA #129): with no usable default, an installed agent wins
   // over one whose ACP adapter is missing, wherever it sits in the row; the
   // row keeps its order.

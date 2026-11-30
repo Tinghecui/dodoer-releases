@@ -526,7 +526,10 @@ export function AgentSelector({
             </SelectorTooltip>
             <PopoverContent
               align="end"
-              className="w-56 gap-0.5 p-1"
+              collisionPadding={8}
+              // 智能体一多会比按钮上下的空间都高：按 Radix 算的可用高度和
+              // 键盘以上的可见高度封顶、内部滚动，不然顶部被推出屏幕。
+              className="w-56 gap-0.5 p-1 max-h-[min(var(--radix-popover-content-available-height),var(--app-vvh,100dvh))] overflow-y-auto overscroll-contain"
               aria-label={t("moreAgents", { count: hidden.length })}
             >
               {hidden.map((agent) => {

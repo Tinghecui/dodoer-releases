@@ -337,12 +337,17 @@ describe("a send the running turn turns away", () => {
     )
   }
 
-  function renderPinnedCard() {
+  function renderPinnedCard(draftTarget?: {
+    kind: "folder"
+    folderId: number
+    workingDir: string
+  }) {
     return render(
       <CanvasConversationSurface
         contextKey="canvas-node-1"
         conversationId={5}
         agentType="codex"
+        draftTarget={draftTarget}
         isActive
       />
     )
@@ -417,6 +422,21 @@ describe("a send the running turn turns away", () => {
 
     expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
     expect(shell.props?.injectContent).toEqual({ handBack: draft.blocks })
+  })
+
+  // #1818: the dispatcher page shows its conversations in this surface, but
+  // their folder is left out of every workspace list, so there is no summary
+  // to read the folder from; the page passes it as the draft target.
+  it("sends an existing conversation with the draft target's folder when no list carries it", async () => {
+    renderPinnedCard({ kind: "folder", folderId: 6, workingDir: "/d" })
+
+    await send(draft)
+
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+    expect(lifecycle.handleSend.mock.calls[0][2]).toMatchObject({
+      folderId: 6,
+      conversationId: 5,
+    })
   })
 
   it("leaves any other failed send to the error already raised for it", async () => {

@@ -332,7 +332,13 @@ export function CanvasConversationSurface({
       ? (s.conversations.find((c) => c.id === dbConversationId) ?? null)
       : null
   )
-  const boundFolderId = summary?.folder_id ?? null
+  // Cowork fork (#1818): a conversation the workspace lists don't carry (the
+  // dispatcher's, whose folder every list leaves out) has no summary here;
+  // its host passes the folder as `draftTarget`, and without it the send went
+  // out with a conversation id but no folder id and the backend refused it.
+  const boundFolderId =
+    summary?.folder_id ??
+    (draftTarget?.kind === "folder" ? draftTarget.folderId : null)
   const folderPath = useAppWorkspaceStore((s) => {
     const id =
       boundFolderId ??

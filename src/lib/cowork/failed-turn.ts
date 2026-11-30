@@ -8,6 +8,8 @@
 import type { LiveContentBlock } from "@/contexts/acp-connections-context"
 import type { QueueFailureKind, QueuedMessage } from "@/hooks/use-message-queue"
 import { getActiveRemoteConnectionId } from "@/lib/transport"
+import { resolveImageData } from "@/lib/conversation-image-cache"
+import { imageIdentity, isImageRef } from "@/lib/image-ref"
 import type {
   MessageTurn,
   PromptDraft,
@@ -128,6 +130,32 @@ export function draftFromUserTurn(turn: MessageTurn): PromptDraft | null {
 }
 
 /**
+ * 「重试」重发之前，把要重发的那条用户消息里只带编号的图（按需加载，#1815）
+ * 取回来，免得把空图片发给智能体。没有这种图的原样返回；取不回来的抛错。
+ */
+export async function withRetryTurnImages(
+  turns: readonly MessageTurn[]
+): Promise<readonly MessageTurn[]> {
+  const userTurn = lostConnectionRetryTurn(turns)
+  if (
+    !userTurn ||
+    !userTurn.blocks.some(
+      (block) => block.type === "image" && isImageRef(block)
+    )
+  )
+    return turns
+  const blocks = await Promise.all(
+    userTurn.blocks.map(async (block) => {
+      if (block.type !== "image" || !isImageRef(block)) return block
+      const img = await resolveImageData(block)
+      return { ...block, data: img.data, mime_type: img.mime_type }
+    })
+  )
+  const hydrated: MessageTurn = { ...userTurn, blocks }
+  return turns.map((turn) => (turn === userTurn ? hydrated : turn))
+}
+
+/**
  * 失败那一轮当初发出去的原样（#1120 返工）：带附件的草稿、当时的模式，和它被
  * 放回排队区时的排队 id（智能体什么都没回、消息放回了排队区的那种；没放回给 null）。
  */
@@ -157,8 +185,9 @@ export function keptSendMatchesTurn(
       .flatMap((block) => (block.type === "text" ? [block.text] : []))
       .join("\n")
   )
+  // 对话里的图可能只带编号（按需加载，#1815），按「是哪张图」比。
   const shownImages = userTurn.blocks.flatMap((block) =>
-    block.type === "image" ? [block.data] : []
+    block.type === "image" ? [imageIdentity(block)] : []
   )
   const mentions: string[] = []
   for (const block of kept.draft.blocks) {
@@ -169,7 +198,7 @@ export function keptSendMatchesTurn(
       if (at < 0) return false
       rest = `${rest.slice(0, at)} ${rest.slice(at + piece.length)}`
     } else if (block.type === "image") {
-      if (!shownImages.includes(block.data)) return false
+      if (!shownImages.includes(imageIdentity(block))) return false
     } else {
       mentions.push(block.uri)
       if (block.type === "resource_link" && block.name)

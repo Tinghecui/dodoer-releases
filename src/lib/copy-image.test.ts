@@ -109,6 +109,29 @@ describe("copyImageToClipboard", () => {
     pending.catch(() => {})
   })
 
+  // 按需加载的图（#1815）还没取回来时，取图也不能挡在 write() 前面：
+  // 传进来的是一个还没完成的 Promise，write() 照样在点击里同步调用。
+  it("还没取回来的图：write 同步调用，取回后写进剪贴板", async () => {
+    const { write, writes } = stubClipboard()
+    let resolveSource!: (v: { data: string; mime_type: string }) => void
+    const source = new Promise<{ data: string; mime_type: string }>((r) => {
+      resolveSource = r
+    })
+    const pending = copyImageToClipboard(source)
+    expect(write).toHaveBeenCalledTimes(1)
+    resolveSource({ data: PNG, mime_type: "image/png" })
+    await pending
+    const png = await writes[0].items["image/png"]
+    expect(png).toBeInstanceOf(Blob)
+    expect(png.type).toBe("image/png")
+  })
+
+  it("取图失败：报取图的错，不报剪贴板自己的错", async () => {
+    stubClipboard()
+    const err = new Error("image fetch failed")
+    await expect(copyImageToClipboard(Promise.reject(err))).rejects.toBe(err)
+  })
+
   it("reports the raster failure rather than the write's own error", async () => {
     stubClipboard()
     stubObjectUrls()

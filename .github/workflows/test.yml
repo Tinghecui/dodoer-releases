@@ -222,20 +222,22 @@ jobs:
   rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    # Cowork fork：只交付 Linux 上的 codeg-server，上游的 3 平台 × desktop/server 矩阵裁成 Linux 上的 server + cli + desktop 三格。
+    # Cowork fork：只交付 Linux 上的 codeg-server，上游的 3 平台 × desktop/server 矩阵裁成 Linux 上的 server（两格）+ cli + desktop。
     # desktop 不出包，但桌面改动只有这里编过。要恢复上游矩阵看 upstream 的 test.yml
     name: Rust ${{ matrix.mode }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
-      # 托管机器 4 核 16G。`--bin codeg-server --lib` 要编两份主 crate（bin 用的 lib 和测试版 lib），一个 rustc 高峰 7～9G，
-      # 两个并行刚好顶到 16G，再多就会被杀（"hosted runner lost communication"），所以限 2。增量编译关掉：每次都是新机器用不上
+      # 托管机器 4 核 16G，编一份主 crate 一个 rustc 高峰 7～9G。server 以前一格跑 `--bin codeg-server --lib`，要同时编两份主 crate
+      # （bin 用的 lib 和测试版 lib），11-29 主 crate 变大后两份加起来超过 16G，机器被整台停掉（"The runner has received a shutdown signal"，
+      # 退出码 143），三成的 run 红在编译上。现在拆成 server-lib / server-bin 两格、各在一台机器上只编一份（.cowork/journal/2026-11-30-ci-rust-server-split.md）。
+      # 依赖的小 crate 仍然两个并行。增量编译关掉：每次都是新机器用不上
       CARGO_BUILD_JOBS: "2"
       CARGO_INCREMENTAL: "0"
     strategy:
       fail-fast: false
       matrix:
-        mode: [server]
+        mode: [server-lib, server-bin]
         include:
           - mode: desktop
             # 桌面（`tauri-runtime`，默认 feature）那一侧：只做类型检查（clippy，`--tests` 把单元测试也检查了），
@@ -243,8 +245,12 @@ jobs:
             # 以前 clippy 前面还有一步参数一模一样的 cargo check：clippy 本来就做完 check 的全部检查，那一步只是把主 crate 多查一遍（2026-11-16 删）
             check_only: true
             clippy_args: "--features test-utils --lib --tests"
-          - mode: server
-            cargo_args: "--no-default-features --features server-bin --bin codeg-server --lib"
+          # 库里的单元测试（几千条，host_ssh 那几条要 sshd）：只编测试版的 lib
+          - mode: server-lib
+            cargo_args: "--no-default-features --features server-bin --lib"
+          # 服务器程序自己的测试 + server 的 clippy：编 bin 用的 lib 和 bin。clippy 是 check，在测试编完以后跑，不和它叠内存
+          - mode: server-bin
+            cargo_args: "--no-default-features --features server-bin --bin codeg-server"
             clippy_args: "--no-default-features --features server-bin --bin codeg-server --lib"
           - mode: cli
             cargo_args: "--no-default-features --features cli-bin --lib"
@@ -306,7 +312,7 @@ jobs:
       - name: sshd（host_ssh 的测试要起真的）
         # `host_ssh` 的测试用普通账号起系统的 sshd（只听 127.0.0.1、临时密钥），托管机器上不一定装了 openssh-server。
         # 下面的 CODEG_HOST_SSH_TEST_STRICT 让「没装所以跳过」变成失败，免得这几个测试悄悄不跑
-        if: matrix.mode == 'server'
+        if: matrix.mode == 'server-lib'
         run: test -x /usr/sbin/sshd || (sudo apt-get update && sudo apt-get install -y openssh-server)
 
       - name: cargo test
@@ -314,7 +320,7 @@ jobs:
         if: ${{ !matrix.check_only }}
         working-directory: src-tauri
         env:
-          CODEG_HOST_SSH_TEST_STRICT: ${{ matrix.mode == 'server' && '1' || '' }}
+          CODEG_HOST_SSH_TEST_STRICT: ${{ matrix.mode == 'server-lib' && '1' || '' }}
         # 挂掉的测试（最多 3 条、每个没过的测试程序都报完了）用 --exact 单独重跑一次，都过了就放行，记录和 vitest 一样
         # （scripts/ci/rerun-failed.mjs）。--no-fail-fast：不然第一个挂了的测试程序后面的都没跑，只重跑挂掉的几条会漏测
         run: >-
@@ -323,8 +329,8 @@ jobs:
           "cargo test ${{ matrix.cargo_args }} --no-fail-fast -- --exact"
 
       - name: cargo clippy
-        # 测试没过也照样跑：不然这一轮只报测试，修好了下一轮才报 clippy，多来回一次（#223 就是这样）
-        if: ${{ success() || steps.test.outcome == 'failure' }}
+        # 测试没过也照样跑：不然这一轮只报测试，修好了下一轮才报 clippy，多来回一次（#223 就是这样）。server-lib 不跑（server-bin 那格查）
+        if: ${{ matrix.clippy_args && (success() || steps.test.outcome == 'failure') }}
         working-directory: src-tauri
         run: cargo clippy ${{ matrix.clippy_args }} -- -D warnings
 

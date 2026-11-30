@@ -32,6 +32,7 @@ import {
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { hasImageRefs } from "@/lib/image-ref"
 import {
   extractPermissionToolCallId,
   useAcpActions,
@@ -180,6 +181,7 @@ import {
   isLostConnectionLine,
   lostTurnRequeueKind,
   lostTurnRetryPlan,
+  withRetryTurnImages,
   readFailedTurnSend,
   writeFailedTurnSend,
   type FailedTurnSend,
@@ -1589,11 +1591,11 @@ const ConversationTabView = memo(function ConversationTabView({
     return last != null && isLostConnectionLine(last) ? last.id : null
   })
   const planLostTurnRetry = useCallback(
-    (kept: FailedTurnSend | null) =>
+    (kept: FailedTurnSend | null, turns?: readonly MessageTurn[]) =>
       lostTurnRetryPlan({
-        turns: getTimelineTurns(effectiveConversationId).map(
-          (entry) => entry.turn
-        ),
+        turns:
+          turns ??
+          getTimelineTurns(effectiveConversationId).map((entry) => entry.turn),
         kept,
         queue: msgQueue,
         selectedModeId: selectedModeIdRef.current ?? null,
@@ -1608,8 +1610,19 @@ const ConversationTabView = memo(function ConversationTabView({
       (dbConversationId != null ? readFailedTurnSend(dbConversationId) : null),
     [dbConversationId]
   )
-  const handleLostTurnRetry = useCallback(() => {
-    const plan = planLostTurnRetry(keptFailedTurn())
+  const handleLostTurnRetry = useCallback(async () => {
+    // 对话里那条消息的图可能只带编号（按需加载，#1815）：先取回来再重发，
+    // 不把空图片发给智能体；取不回来就不发，提示图片加载失败。
+    let turns: readonly MessageTurn[]
+    try {
+      turns = await withRetryTurnImages(
+        getTimelineTurns(effectiveConversationId).map((entry) => entry.turn)
+      )
+    } catch {
+      toast.error(tMessageList("imageLoadFailed"))
+      return
+    }
+    const plan = planLostTurnRetry(keptFailedTurn(), turns)
     if (!plan) return
     failedTurnDraftRef.current = null
     if (dbConversationId != null) writeFailedTurnSend(dbConversationId, null)
@@ -1622,11 +1635,13 @@ const ConversationTabView = memo(function ConversationTabView({
       handleFocus()
   }, [
     dbConversationId,
+    effectiveConversationId,
     handleFocus,
     keptFailedTurn,
     mqRequeueFront,
     mqRetry,
     planLostTurnRetry,
+    tMessageList,
   ])
   // 画不画按钮：同一套判断（排队区变了、最后一行变了重算）。存着的那份在
   // 回合结束的 effect 里写，写完紧跟着对话区升格，会再渲染一次。
@@ -4358,9 +4373,15 @@ export function ConversationDetailPanel() {
     // The loaded detail may be a tail WINDOW (paginated loading); an export
     // must cover the whole transcript, so fetch the legacy full response on
     // demand. The window is full when it starts at offset 0.
-    if (isWindowedDetail(detail) && detail.turns_offset > 0) {
+    // 按需加载（#1815）的大图只带编号：导出要图片数据，这时也整份重新取，
+    // 并且不要编号模式（照旧内联）。
+    if (
+      (isWindowedDetail(detail) && detail.turns_offset > 0) ||
+      hasImageRefs(detail.turns)
+    ) {
       detail = await getFolderConversation(
-        session.dbConversationId ?? activeConversationTab.conversationId
+        session.dbConversationId ?? activeConversationTab.conversationId,
+        { imagesByRef: false }
       )
     }
     return {

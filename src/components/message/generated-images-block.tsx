@@ -8,6 +8,10 @@ import type { ToolCallStatus } from "@/lib/types"
 import { ImagePreviewDialog } from "@/components/ui/image-preview-dialog"
 import { ChatImage } from "@/components/ui/chat-image"
 import { ImageActions, useImageActions } from "./image-actions"
+import {
+  ConversationImagePlaceholder,
+  useLazyConversationImage,
+} from "./lazy-conversation-image"
 import { cn } from "@/lib/utils"
 import { HOVER_NONE_REVEAL } from "@/lib/touch-target"
 
@@ -75,6 +79,24 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
     image === null && (status === "failed" || status === "completed")
 
   const { canCopy, copy, download } = useImageActions()
+  // 只带编号的图（#1815）先画占位框，滚到眼前再取；`shown` 是带数据能画的。
+  const {
+    observe,
+    resolved: shown,
+    state: lazyState,
+    retry,
+    ensure,
+  } = useLazyConversationImage(image)
+  const openPreview = () => {
+    if (shown) {
+      setPreviewOpen(true)
+      return
+    }
+    ensure().then(
+      () => setPreviewOpen(true),
+      () => undefined
+    )
+  }
 
   const trimmedPrompt =
     typeof revisedPrompt === "string" ? revisedPrompt.trim() : ""
@@ -107,25 +129,39 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
 
         {image ? (
           <ImageActions
-            image={image}
+            image={shown ?? image}
             className="group relative inline-block w-full min-w-0 max-w-full"
           >
-            <button
-              type="button"
-              onClick={() => setPreviewOpen(true)}
-              className="block w-full max-w-full cursor-pointer text-start transition-opacity hover:opacity-80"
-            >
-              <ChatImage
-                src={`data:${image.mime_type};base64,${image.data}`}
-                alt={image.name}
-                className="rounded-md bg-muted/30 ring-1 ring-inset ring-border/70"
-              />
-            </button>
+            {shown ? (
+              <button
+                type="button"
+                onClick={openPreview}
+                className="block w-full max-w-full cursor-pointer text-start transition-opacity hover:opacity-80"
+              >
+                <ChatImage
+                  src={`data:${shown.mime_type};base64,${shown.data}`}
+                  alt={shown.name}
+                  className="rounded-md bg-muted/30 ring-1 ring-inset ring-border/70"
+                />
+              </button>
+            ) : (
+              <div
+                ref={observe}
+                onClick={lazyState === "error" ? undefined : openPreview}
+                className={lazyState === "error" ? undefined : "cursor-pointer"}
+              >
+                <ConversationImagePlaceholder
+                  image={image}
+                  state={lazyState}
+                  onRetry={retry}
+                />
+              </div>
+            )}
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation()
-                void download(image)
+                void download(shown ?? image)
               }}
               className={`absolute right-1 top-1 rounded-full bg-background/80 p-1 text-foreground/80 opacity-0 shadow-sm transition-opacity hover:bg-background hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 ${HOVER_NONE_REVEAL}`}
               aria-label={t("downloadImage")}
@@ -160,17 +196,17 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
       </div>
 
       <ImagePreviewDialog
-        src={image ? `data:${image.mime_type};base64,${image.data}` : ""}
-        alt={image?.name ?? ""}
-        open={previewOpen && image !== null}
+        src={shown ? `data:${shown.mime_type};base64,${shown.data}` : ""}
+        alt={shown?.name ?? ""}
+        open={previewOpen && shown !== null}
         onOpenChange={(open) => setPreviewOpen(open)}
-        onDownload={image ? () => void download(image) : undefined}
+        onDownload={shown ? () => void download(shown) : undefined}
         downloadLabel={t("downloadImage")}
-        onCopy={image && canCopy ? () => void copy(image) : undefined}
+        onCopy={shown && canCopy ? () => void copy(shown) : undefined}
         copyLabel={t("copyImage")}
         renderImage={
-          image
-            ? (preview) => <ImageActions image={image}>{preview}</ImageActions>
+          shown
+            ? (preview) => <ImageActions image={shown}>{preview}</ImageActions>
             : undefined
         }
       />

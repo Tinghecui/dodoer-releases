@@ -33,6 +33,7 @@ import type { ConversationTaxonomy } from "./conversation-taxonomy"
 import { asConversationMovedError } from "./conversation-moved"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
+import { stampImageSource } from "./image-ref"
 import {
   appendCommitPathsParam,
   commitPathsTooLong,
@@ -99,6 +100,7 @@ import type {
   ConversationDetail,
   ConversationOutline,
   ConversationTurnsPage,
+  ConversationImage,
   ConversationGoalMarkers,
   ModelSwitchInfo,
   ConversationSearchResponse,
@@ -2778,12 +2780,36 @@ export async function importSelectedSessions(
  */
 export async function getFolderConversation(
   conversationId: number,
-  window?: { tailTurns?: number; fromIndex?: number }
+  window?: { tailTurns?: number; fromIndex?: number; imagesByRef?: boolean }
 ): Promise<DbConversationDetail> {
-  return getTransport().call("get_folder_conversation", {
+  // 图片按需加载（#1815）：默认让服务器把大图换成编号，界面滚到眼前再按编号
+  // 取（`getConversationImage`）；要完整图片数据的（导出）传 `false`。老服务器
+  // 不认识这个参数，照旧内联。
+  const imagesByRef = window?.imagesByRef ?? true
+  const detail: DbConversationDetail = await getTransport().call(
+    "get_folder_conversation",
+    {
+      conversationId,
+      ...(window?.tailTurns != null ? { tailTurns: window.tailTurns } : {}),
+      ...(window?.fromIndex != null ? { fromIndex: window.fromIndex } : {}),
+      ...(imagesByRef ? { imagesByRef: true } : {}),
+    }
+  )
+  if (imagesByRef) stampImageSource(detail?.turns, conversationId)
+  return detail
+}
+
+/**
+ * 按编号取会话里的一张图（#1815）：打开会话时只拿到编号的大图，滚到眼前再
+ * 取。对不上的编号是 `not_found` 错误。
+ */
+export async function getConversationImage(
+  conversationId: number,
+  imageId: string
+): Promise<ConversationImage> {
+  return getTransport().call("get_conversation_image", {
     conversationId,
-    ...(window?.tailTurns != null ? { tailTurns: window.tailTurns } : {}),
-    ...(window?.fromIndex != null ? { fromIndex: window.fromIndex } : {}),
+    imageId,
   })
 }
 
@@ -2840,11 +2866,18 @@ export async function getFolderConversationTurns(
   beforeIndex: number,
   limit: number
 ): Promise<ConversationTurnsPage> {
-  return getTransport().call("get_folder_conversation_turns", {
-    conversationId,
-    beforeIndex,
-    limit,
-  })
+  // 和 `getFolderConversation` 一样，大图只要编号（#1815）。
+  const page: ConversationTurnsPage = await getTransport().call(
+    "get_folder_conversation_turns",
+    {
+      conversationId,
+      beforeIndex,
+      limit,
+      imagesByRef: true,
+    }
+  )
+  stampImageSource(page?.turns, conversationId)
+  return page
 }
 
 /** Fetch the message navigator's outline of the history before `beforeIndex`. */

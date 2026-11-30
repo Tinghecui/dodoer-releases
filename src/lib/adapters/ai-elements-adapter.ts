@@ -222,9 +222,34 @@ export interface UserResourceDisplay {
 
 export interface UserImageDisplay {
   name: string
+  /** 按需加载模式下大图是空字符串，靠 `image_id` 取（#1815）。 */
   data: string
   mime_type: string
   uri?: string | null
+  /** 只有编号的图（#1815）：编号、解码后字节数、所属会话。 */
+  image_id?: string
+  byte_len?: number
+  conversation_id?: number
+}
+
+/** 把块里按需加载用的字段（有才带）抄到显示用的图上（#1815）。 */
+function imageRefFields(img: {
+  image_id?: string
+  byte_len?: number
+  conversation_id?: number
+}): Pick<UserImageDisplay, "image_id" | "byte_len" | "conversation_id"> {
+  return {
+    ...(img.image_id ? { image_id: img.image_id } : {}),
+    ...(img.byte_len != null ? { byte_len: img.byte_len } : {}),
+    ...(img.conversation_id != null
+      ? { conversation_id: img.conversation_id }
+      : {}),
+  }
+}
+
+/** 能画的图：带数据，或者只带编号、按需取（#1815）。 */
+function hasImagePayload(img: { data: string; image_id?: string }): boolean {
+  return !!img.data || !!img.image_id
 }
 
 const BLOCKED_RESOURCE_MENTION_RE = /@([^\s@]+)\s*\[blocked[^\]]*\]/gi
@@ -1003,15 +1028,15 @@ function addResource(
   resources.push(resource)
 }
 
+function imageDedupKey(image: UserImageDisplay): string {
+  // 只有编号的图数据是空的，按数据比会把两张不同的图当成一张（#1815）。
+  if (image.image_id) return `id:${image.image_id}`
+  return `${image.mime_type}:${image.data.length}:${image.data.slice(0, 64)}`
+}
+
 function addImage(images: UserImageDisplay[], image: UserImageDisplay) {
-  const key = `${image.mime_type}:${image.data.length}:${image.data.slice(0, 64)}`
-  if (
-    images.some(
-      (item) =>
-        `${item.mime_type}:${item.data.length}:${item.data.slice(0, 64)}` ===
-        key
-    )
-  ) {
+  const key = imageDedupKey(image)
+  if (images.some((item) => imageDedupKey(item) === key)) {
     return
   }
   images.push(image)
@@ -1487,12 +1512,13 @@ function extractUserImagesFromBlocks(
   const images: UserImageDisplay[] = []
   for (const block of blocks) {
     if (block.type !== "image") continue
-    if (!block.data || !block.mime_type) continue
+    if (!hasImagePayload(block) || !block.mime_type) continue
     addImage(images, {
       name: deriveImageNameFromBlock(block),
       data: block.data,
       mime_type: block.mime_type,
       uri: block.uri ?? null,
+      ...imageRefFields(block),
     })
   }
   return images
@@ -1560,12 +1586,13 @@ function adaptContentBlock(
     case "image_generation": {
       const img = block.image ?? null
       const display: UserImageDisplay | null =
-        img && img.data && img.mime_type
+        img && hasImagePayload(img) && img.mime_type
           ? {
               name: deriveImageNameFromImageData(img),
               data: img.data,
               mime_type: img.mime_type,
               uri: img.uri ?? null,
+              ...imageRefFields(img),
             }
           : null
       return {
@@ -1641,7 +1668,7 @@ function adaptImageToolResultParts(
   })
   const parts: AdaptedGeneratedImagePart[] = []
   for (const img of images) {
-    if (!img.data || !img.mime_type) continue
+    if (!hasImagePayload(img) || !img.mime_type) continue
     parts.push({
       type: "generated-image",
       // A Read has no model-revised prompt — only codex image generation does.
@@ -1651,6 +1678,7 @@ function adaptImageToolResultParts(
         data: img.data,
         mime_type: img.mime_type,
         uri: img.uri ?? null,
+        ...imageRefFields(img),
       },
       // Historical replay always carries a present image, so status is
       // irrelevant to the renderer; `null` is treated as success.

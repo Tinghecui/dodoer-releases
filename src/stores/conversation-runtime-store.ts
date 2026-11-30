@@ -49,6 +49,7 @@ import {
   parseBackgroundTaskMarker,
 } from "@/lib/background-agent"
 import { imageCardLabel } from "@/lib/image-tool-label"
+import { imageIdentity } from "@/lib/image-ref"
 
 /**
  * Conversation-runtime shared state as a Zustand store — the per-conversation
@@ -2061,7 +2062,9 @@ function userTurnContentKey(turn: MessageTurn): string {
         case "text":
           return { t: b.text }
         case "image":
-          return { i: b.mime_type, d: b.data }
+          // 按需加载（#1815）回来的那份只带编号，刚发的、实时推送的带数据：
+          // 大图按编号（数据算出同样的编号）比，小图照旧比数据。
+          return { i: b.mime_type, d: imageIdentity(b) }
         default:
           return b
       }

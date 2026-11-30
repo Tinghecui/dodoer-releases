@@ -34,15 +34,19 @@ export class ClipboardImageUnsupportedError extends Error {
   }
 }
 
-export async function copyImageToClipboard(opts: {
-  data: string
-  mime_type: string
-}): Promise<void> {
+type ClipboardImageSource = { data: string; mime_type: string }
+
+/**
+ * `source` 可以是还没取回来的图（#1815 按需加载）：传一个 Promise 进来，
+ * 取图和转 PNG 都放进交给 `ClipboardItem` 的那个 Promise<Blob> 里，
+ * `write()` 仍然在点击里同步调用，不会因为先 await 取图丢掉用户手势。
+ */
+export async function copyImageToClipboard(
+  source: ClipboardImageSource | Promise<ClipboardImageSource>
+): Promise<void> {
   if (!canCopyImageToClipboard()) {
     throw new ClipboardImageUnsupportedError()
   }
-  const bytes = base64ToUint8Array(opts.data)
-  const sourceType = normalizeImageMime(opts.mime_type)
 
   // WebKit — the webview the desktop app runs on — only honours a clipboard
   // write issued inside the user gesture, and a rasterized JPEG takes an image
@@ -53,9 +57,9 @@ export async function copyImageToClipboard(opts: {
   // fixes the ordering — two copies in a row land in the order they were
   // asked for, not the order their rasters happened to finish in.
   const png =
-    sourceType === "image/png"
-      ? Promise.resolve(new Blob([bytes as BlobPart], { type: "image/png" }))
-      : rasterToPngBlob(bytes, sourceType)
+    source instanceof Promise
+      ? source.then(toPngBlob)
+      : new Promise<Blob>((resolve) => resolve(toPngBlob(source)))
 
   // `write()` reports a rejected value as a generic error of its own, so keep
   // the real reason and rethrow that instead. Observing without rethrowing is
@@ -73,6 +77,14 @@ export async function copyImageToClipboard(opts: {
   } catch (err) {
     throw rasterError ?? err
   }
+}
+
+function toPngBlob(opts: ClipboardImageSource): Promise<Blob> {
+  const bytes = base64ToUint8Array(opts.data)
+  const sourceType = normalizeImageMime(opts.mime_type)
+  return sourceType === "image/png"
+    ? Promise.resolve(new Blob([bytes as BlobPart], { type: "image/png" }))
+    : rasterToPngBlob(bytes, sourceType)
 }
 
 export function normalizeImageMime(mime: string): string {

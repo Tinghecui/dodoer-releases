@@ -16,6 +16,8 @@ import {
   copyImageToClipboard,
 } from "@/lib/copy-image"
 import { downloadImage } from "@/lib/image-download"
+import { resolveImageData } from "@/lib/conversation-image-cache"
+import { isImageRef } from "@/lib/image-ref"
 import { toErrorMessage } from "@/lib/app-error"
 import type { UserImageDisplay } from "@/lib/adapters/ai-elements-adapter"
 
@@ -38,10 +40,14 @@ export function useImageActions(): {
   const copy = useCallback(
     async (image: UserImageDisplay) => {
       try {
-        await copyImageToClipboard({
-          data: image.data,
-          mime_type: image.mime_type,
-        })
+        // 按需加载的图可能还没取回来（#1815）。WebKit（桌面端、Safari）要求
+        // 剪贴板写入在点击里同步发出，所以不能先 await 取图：把取图的
+        // Promise 直接交给复制，由它放进 ClipboardItem 里等。
+        await copyImageToClipboard(
+          isImageRef(image)
+            ? resolveImageData(image)
+            : { data: image.data, mime_type: image.mime_type }
+        )
         toast.success(t("copiedImage"))
       } catch (err) {
         // Our own "can't be done here" carries an English developer string;
@@ -59,11 +65,8 @@ export function useImageActions(): {
   const download = useCallback(
     async (image: UserImageDisplay) => {
       try {
-        await downloadImage({
-          data: image.data,
-          mime_type: image.mime_type,
-          suggestedName: image.name,
-        })
+        const { data, mime_type } = await resolveImageData(image)
+        await downloadImage({ data, mime_type, suggestedName: image.name })
       } catch (err) {
         toast.error(t("downloadFailed", { message: toErrorMessage(err) }))
       }

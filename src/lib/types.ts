@@ -201,6 +201,11 @@ export interface ImageData {
   image_id?: string
   /** 和 `image_id` 一起出现：图片解码后的字节数。 */
   byte_len?: number
+  /**
+   * 前端自己标的（服务器不给）：只带编号的图是哪个会话的，按需取图时用
+   * （`stampImageSource`，#1815）。
+   */
+  conversation_id?: number
 }
 
 export type ContentBlock =
@@ -214,6 +219,8 @@ export type ContentBlock =
       image_id?: string
       /** 见 `ImageData.byte_len`（#1815）。 */
       byte_len?: number
+      /** 见 `ImageData.conversation_id`（#1815）。 */
+      conversation_id?: number
     }
   | {
       /**

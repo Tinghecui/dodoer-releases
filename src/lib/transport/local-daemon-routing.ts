@@ -126,6 +126,7 @@ export const SHELL_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   "remote_download_workspace_dir",
   "remote_download_workspace_file",
   "remote_http_call",
+  "remote_proxy_log",
   "remote_upload_attachment",
   "remote_upload_workspace_paths",
   "remote_ws_send_text",

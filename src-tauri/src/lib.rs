@@ -2052,6 +2052,7 @@ mod tauri_app {
                 remote_proxy_commands::remote_ws_subscribe,
                 remote_proxy_commands::remote_ws_unsubscribe,
                 remote_proxy_commands::remote_ws_send_text,
+                remote_proxy_commands::remote_proxy_log,
                 crate::commands::local_daemon::local_daemon_status,
                 crate::commands::local_daemon::local_daemon_attach_window,
                 crate::system_resources::get_system_resources,

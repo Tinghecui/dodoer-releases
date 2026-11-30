@@ -29,6 +29,16 @@ const READY_TIMEOUT_MS = 5_000
 const WS_DISCONNECTED_CHANNEL = "__disconnected__"
 /// The server refused the token on the socket's handshake (HTTP 401).
 const WS_UNAUTHORIZED_CHANNEL = "__unauthorized__"
+/// #1842：代理在「已连上」「断线」帧顶层加的连接编号（`remote_proxy.rs` 的
+/// `WS_CONNECTION_SEQ_KEY`）。同一个代理任务里每条新连接加 1。
+const WS_CONNECTION_SEQ_KEY = "connectionSeq"
+/// 桌面端日志一行最多这么多字（Rust 那边也会截）。
+const DESKTOP_LOG_MAX_CHARS = 200
+
+function connectionSeqOf(frame: object): number | null {
+  const seq = (frame as Record<string, unknown>)[WS_CONNECTION_SEQ_KEY]
+  return typeof seq === "number" ? seq : null
+}
 
 // Two wire shapes flow on the same `remote-ws-event-{id}` Tauri event:
 //   1. Legacy `{channel, payload}` envelopes from the WebEventBroadcaster
@@ -168,6 +178,8 @@ export class RemoteDesktopTransport implements Transport {
   /// to send attach frames immediately vs. queue them for the next
   /// reconnect cycle.
   private wsOpen = false
+  /// #1842：上一次处理过的「已连上」带的连接编号；null = 还没收到过带编号的。
+  private readySeq: number | null = null
   private wsReadyCallbacks = new Set<() => void>()
   private eventStreamInstance: WebEventStream | null = null
   // Cowork fork: the optional WS handshake (`server-info.ts`).
@@ -266,7 +278,9 @@ export class RemoteDesktopTransport implements Transport {
           // Let its caller finish recording the failure before refreshing.
           this.recoveryTimer = setTimeout(() => {
             this.recoveryTimer = null
-            if (!this.destroyed && this.wsOpen) this.notifyReconnect()
+            if (!this.destroyed && this.wsOpen) {
+              this.notifyReconnect("initial reads failed")
+            }
           }, 0)
         }
       }
@@ -356,7 +370,10 @@ export class RemoteDesktopTransport implements Transport {
     })()
   }
 
-  private notifyReconnect(): void {
+  private notifyReconnect(reason: string): void {
+    this.logToDesktop(
+      `remote ${this.config.id}: reconnect handled on connection #${this.readySeq ?? "?"} (${reason})`
+    )
     this.recoveryNeeded = false
     if (this.recoveryTimer !== null) {
       clearTimeout(this.recoveryTimer)
@@ -369,6 +386,24 @@ export class RemoteDesktopTransport implements Transport {
         console.error("[RemoteDesktopTransport] reconnect callback threw:", err)
       }
     }
+  }
+
+  /// #1842：往桌面端的日志文件写一行（警告级别），下次连接出问题时查得到
+  /// 界面有没有处理重连。写不进去不影响别的。
+  private logToDesktop(message: string): void {
+    void invoke("remote_proxy_log", {
+      message: message.slice(0, DESKTOP_LOG_MAX_CHARS),
+    }).catch(() => {})
+  }
+
+  /// 底层连接断了：服务器信息作废，等待中的请求重新等下一次「已连上」。
+  private markWsDropped(): void {
+    this.serverInfo.reset()
+    this.recoveryNeeded = true
+    // Repeated failed handshakes share the same waiters. Replacing their
+    // promise again would strand them until the readiness timeout.
+    if (this.wsOpen) this.resetReady()
+    this.wsOpen = false
   }
 
   private setConnectionState(state: RemoteConnectionState): void {
@@ -548,9 +583,18 @@ export class RemoteDesktopTransport implements Transport {
     if (typeof channel !== "string") return
 
     if (channel === WS_READY_CHANNEL) {
-      // Rust may acknowledge another subscription in the same webview while
-      // the shared socket is already ready. This is not another reconnect.
-      if (this.wsOpen) return
+      const seq = connectionSeqOf(frame)
+      let reason = this.hasReadiedOnce ? "after disconnect" : "initial recovery"
+      if (this.wsOpen) {
+        // Rust may acknowledge another subscription in the same webview while
+        // the shared socket is already ready. This is not another reconnect.
+        if (seq === null || seq === this.readySeq) return
+        // #1842：编号变了，是一条新连接：中间的「断线」漏掉了（睡眠时常见），
+        // 先把断线那套清理做一遍，再按重连走下面的流程。
+        this.markWsDropped()
+        reason = "new connection, disconnect missed"
+      }
+      if (seq !== null) this.readySeq = seq
       const shouldRefresh = this.hasReadiedOnce || this.recoveryNeeded
       this.hasReadiedOnce = true
       this.wsOpen = true
@@ -578,18 +622,13 @@ export class RemoteDesktopTransport implements Transport {
         // disconnect window, so any event fired in that gap was dropped.
         // Notify consumers to recover state (e.g. refetch snapshots).
         // Errors in user callbacks must not break sibling callbacks.
-        this.notifyReconnect()
+        this.notifyReconnect(reason)
       }
       return
     }
     if (channel === WS_DISCONNECTED_CHANNEL) {
-      this.serverInfo.reset()
-      this.recoveryNeeded = true
       this.setConnectionState("reconnecting")
-      // Repeated failed handshakes share the same waiters. Replacing their
-      // promise again would strand them until the readiness timeout.
-      if (this.wsOpen) this.resetReady()
-      this.wsOpen = false
+      this.markWsDropped()
       return
     }
     if (channel === WS_UNAUTHORIZED_CHANNEL) {

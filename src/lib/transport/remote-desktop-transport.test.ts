@@ -202,6 +202,51 @@ describe("remote desktop event recovery", () => {
     expect(resync).toHaveBeenCalledTimes(1)
   })
 
+  // #1842：睡眠时漏掉了「断线」，界面还以为连着；代理给新连接换了编号，
+  // 界面看到编号变了就一定按重连处理。
+  it("treats a ready with a new connection number as a reconnect even without a disconnect", async () => {
+    const t = transport()
+    const sub = t.eventStream().attach("session-1", {}, handlers())
+    const resync = vi.fn()
+    t.onReconnect(resync)
+    await flush()
+    emit({ channel: "__ready__", payload: null, connectionSeq: 1 })
+    expect(sentFrames()).toHaveLength(1)
+    expect(resync).not.toHaveBeenCalled()
+
+    emit({ channel: "__ready__", payload: null, connectionSeq: 2 })
+    expect(resync).toHaveBeenCalledTimes(1)
+    expect(sentFrames()).toHaveLength(2)
+    expect(latestSentFrame()).toMatchObject({
+      action: "attach",
+      subscription_id: sub.subscriptionId,
+    })
+    expect(t.getConnectionSnapshot()).toBe("connected")
+
+    // 同一条连接的重复「已连上」（别的窗口订阅时代理补发的）不算重连。
+    emit({ channel: "__ready__", payload: null, connectionSeq: 2 })
+    expect(resync).toHaveBeenCalledTimes(1)
+    expect(sentFrames()).toHaveLength(2)
+  })
+
+  it("writes a line to the desktop log when it handles a reconnect", async () => {
+    const t = transport()
+    t.eventStream()
+    await flush()
+    emit({ channel: "__ready__", payload: null, connectionSeq: 1 })
+    const logs = () =>
+      ipc.invoke.mock.calls.filter(
+        ([command]) => command === "remote_proxy_log"
+      )
+    expect(logs()).toHaveLength(0)
+
+    emit({ channel: "__ready__", payload: null, connectionSeq: 2 })
+    expect(logs()).toHaveLength(1)
+    const message = logs()[0][1].message as string
+    expect(message).toContain("#2")
+    expect(message.length).toBeLessThanOrEqual(200)
+  })
+
   it("resyncs state when a window was first opened while the server was offline", async () => {
     const t = transport()
     const resync = vi.fn()

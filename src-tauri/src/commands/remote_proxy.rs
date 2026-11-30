@@ -160,7 +160,14 @@ struct WsTaskEntry {
     /// `host_bridge_ws`), and the app has registered. Cleared on every new
     /// socket until the server says so again.
     lends_host: std::sync::atomic::AtomicBool,
+    /// #1842：当前这条底层连接的编号，同一个任务里每连上一次加 1（从 1
+    /// 开始，0 = 还没连上过）。给新窗口补发「已连上」时带上它。
+    connection_seq: std::sync::atomic::AtomicU64,
 }
+
+/// #1842：代理在「已连上」「断线」帧顶层加的连接编号字段。界面
+/// （`remote-desktop-transport.ts`）看到编号变了就一定按重连处理。
+const WS_CONNECTION_SEQ_KEY: &str = "connectionSeq";
 
 #[derive(Clone)]
 struct WsSubscriber {
@@ -1830,6 +1837,7 @@ pub async fn remote_ws_subscribe(
         shutdown_tx,
         outbound_tx,
         lends_host: Default::default(),
+        connection_seq: Default::default(),
     });
 
     // Insert under the proxy lock. If a concurrent subscribe raced us, fold
@@ -2106,6 +2114,9 @@ async fn run_ws_connection<R, RFut, F, Fut>(
     // Cowork fork: what the host lends may change (a switch, the shell's
     // service): the socket registers again.
     let mut host_changes = host.as_ref().and_then(|host| host.changes());
+    // #1842：这个任务里第几条连上的连接；断了从什么时候起（记重连日志用）。
+    let mut seq: u64 = 0;
+    let mut down_since: Option<tokio::time::Instant> = None;
 
     'reconnect: loop {
         if *shutdown_rx.borrow() {
@@ -2143,6 +2154,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                 // Diagnostics deliberately exclude handshake headers/body,
                 // which can contain echoed tokens or custom credentials.
                 tracing::warn!("[RemoteProxy] WS connect failed: {err}");
+                down_since.get_or_insert_with(tokio::time::Instant::now);
                 emit(lifecycle_frame(WS_DISCONNECTED_CHANNEL)).await;
                 fail_count = fail_count.saturating_add(1);
                 if backoff_sleep(shutdown_rx, fail_count).await {
@@ -2157,6 +2169,15 @@ async fn run_ws_connection<R, RFut, F, Fut>(
         // has subscribed to its broadcaster, and that is the readiness
         // contract the frontend relies on.
         fail_count = 0;
+        // #1842：新连接的编号。存进 entry 要在服务器的 `__ready__` 之前，补发
+        // 给新窗口的「已连上」才会带上它。
+        seq += 1;
+        entry
+            .connection_seq
+            .store(seq, std::sync::atomic::Ordering::Release);
+        if let Some(since) = down_since.take() {
+            tracing::warn!("{}", ws_reconnected_line(seq, since.elapsed()));
+        }
         // Frames queued before a disconnect belonged to the old socket. The
         // next ready reissues attaches with the current cursor; stale detach
         // frames must not cancel those renewed subscriptions.
@@ -2171,11 +2192,13 @@ async fn run_ws_connection<R, RFut, F, Fut>(
         // `server_info` says.
         let mut takes_shells = false;
         let mut last_received = tokio::time::Instant::now();
+        let connected_at = last_received;
         let mut ping = tokio::time::interval_at(last_received + WS_PING_INTERVAL, WS_PING_INTERVAL);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-        // Read loop. Exits on shutdown, error, or remote close.
-        loop {
+        // Read loop. Exits on shutdown, error, or remote close; the value is
+        // why the socket dropped.
+        let why = loop {
             tokio::select! {
                 biased;
                 changed = shutdown_rx.changed() => {
@@ -2184,16 +2207,17 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                     }
                 }
                 _ = ping.tick() => {
-                    if last_received.elapsed() >= WS_SILENCE_LIMIT
-                        || !send_ws_message(&mut socket, Message::Ping(Vec::new().into())).await
-                    {
-                        break;
+                    if last_received.elapsed() >= WS_SILENCE_LIMIT {
+                        break WsDrop::Silent;
+                    }
+                    if !send_ws_message(&mut socket, Message::Ping(Vec::new().into())).await {
+                        break WsDrop::SendFailed;
                     }
                 }
                 outbound = outbound_rx.recv() => match outbound {
                     Some(text) => {
                         if !send_ws_message(&mut socket, Message::Text(text.into())).await {
-                            break;
+                            break WsDrop::SendFailed;
                         }
                     }
                     None => {
@@ -2205,7 +2229,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                 // Never `None`: this loop holds a sender.
                 Some(text) = host_out_rx.recv() => {
                     if !send_ws_message(&mut socket, Message::Text(text.into())).await {
-                        break;
+                        break WsDrop::SendFailed;
                     }
                 }
                 () = next_host_change(&mut host_changes) => {
@@ -2213,7 +2237,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                         if entry.lends_host.load(std::sync::atomic::Ordering::Acquire) {
                             let register = ws_host::registration(&**host, takes_shells).await;
                             if !send_ws_message(&mut socket, Message::Text(register.into())).await {
-                                break;
+                                break WsDrop::SendFailed;
                             }
                         }
                     }
@@ -2222,7 +2246,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                     Some(Ok(Message::Text(text))) => {
                         last_received = tokio::time::Instant::now();
                         match serde_json::from_str::<Value>(&text) {
-                            Ok(frame) => {
+                            Ok(mut frame) => {
                                 if let Some(host) = &host {
                                     // Cowork fork: a tunnel to the shell
                                     // this app lends, dialed on its own task;
@@ -2281,7 +2305,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                                         let register =
                                             ws_host::registration(&**host, takes_shells).await;
                                         if !send_ws_message(&mut socket, Message::Text(register.into())).await {
-                                            break;
+                                            break WsDrop::SendFailed;
                                         }
                                         entry
                                             .lends_host
@@ -2290,6 +2314,8 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                                 }
                                 if frame.get("channel").and_then(Value::as_str) == Some(WS_READY_CHANNEL) {
                                     *entry.ready.write().await = true;
+                                    // #1842：转给界面前加上这条连接的编号。
+                                    frame = numbered_frame(frame, seq);
                                 }
                                 emit(frame).await;
                             }
@@ -2303,23 +2329,29 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                     Some(Ok(Message::Ping(payload))) => {
                         last_received = tokio::time::Instant::now();
                         if !send_ws_message(&mut socket, Message::Pong(payload)).await {
-                            break;
+                            break WsDrop::SendFailed;
                         }
                     }
                     Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {
                         last_received = tokio::time::Instant::now();
                     }
                     Some(Ok(Message::Close(_))) | None => {
-                        break;
+                        break WsDrop::ServerClosed;
                     }
-                    Some(Err(_)) => break,
+                    Some(Err(_)) => break WsDrop::ReadError,
                 },
             }
-        }
+        };
 
         // Disconnected (not via shutdown). Notify and try again.
         *entry.ready.write().await = false;
-        emit(lifecycle_frame(WS_DISCONNECTED_CHANNEL)).await;
+        tracing::warn!("{}", ws_dropped_line(seq, connected_at.elapsed(), why));
+        down_since = Some(tokio::time::Instant::now());
+        emit(numbered_frame(
+            lifecycle_frame(WS_DISCONNECTED_CHANNEL),
+            seq,
+        ))
+        .await;
         fail_count = fail_count.saturating_add(1);
         if backoff_sleep(shutdown_rx, fail_count).await {
             break;
@@ -2401,11 +2433,12 @@ fn lifecycle_frame(channel: &'static str) -> Value {
     serde_json::json!({ "channel": channel, "payload": Value::Null })
 }
 
-fn emit_internal_to_label(app: &AppHandle, label: &str, event_name: &str, channel: &'static str) {
-    let envelope = lifecycle_frame(channel);
-    if let Err(e) = app.emit_to(EventTarget::webview(label), event_name, &envelope) {
-        tracing::error!("[RemoteProxy] emit_to {label} for {event_name} ({channel}) failed: {e}");
+/// #1842：给生命周期帧加上连接编号（顶层 `connectionSeq`）。
+fn numbered_frame(mut frame: Value, seq: u64) -> Value {
+    if let Some(object) = frame.as_object_mut() {
+        object.insert(WS_CONNECTION_SEQ_KEY.to_string(), Value::from(seq));
     }
+    frame
 }
 
 async fn acknowledge_ready_subscriber(
@@ -2414,12 +2447,85 @@ async fn acknowledge_ready_subscriber(
     label: &str,
     event_name: &str,
 ) {
+    acknowledge_ready_with(entry, |envelope| {
+        if let Err(e) = app.emit_to(EventTarget::webview(label), event_name, &envelope) {
+            tracing::error!(
+                "[RemoteProxy] emit_to {label} for {event_name} ({WS_READY_CHANNEL}) failed: {e}"
+            );
+        }
+    })
+    .await;
+}
+
+/// 连接已经好了就把带当前编号的「已连上」交给 `send`。
+async fn acknowledge_ready_with(entry: &WsTaskEntry, send: impl FnOnce(Value)) {
     // Hold readiness through the acknowledgement so it cannot overtake a
     // disconnect notification. Also used after the slow-path insert race.
     let ready = entry.ready.read().await;
     if *ready {
-        emit_internal_to_label(app, label, event_name, WS_READY_CHANNEL);
+        let seq = entry
+            .connection_seq
+            .load(std::sync::atomic::Ordering::Acquire);
+        send(numbered_frame(lifecycle_frame(WS_READY_CHANNEL), seq));
     }
+}
+
+/// #1842：一条连接为什么断了，写进日志。
+#[derive(Clone, Copy, Debug)]
+enum WsDrop {
+    /// 太久收不到任何东西（静默判死）。
+    Silent,
+    /// 往服务器发东西失败。
+    SendFailed,
+    /// 服务器关掉了连接。
+    ServerClosed,
+    /// 读连接出错。
+    ReadError,
+}
+
+impl WsDrop {
+    fn describe(self) -> &'static str {
+        match self {
+            WsDrop::Silent => "nothing received for too long",
+            WsDrop::SendFailed => "send failed",
+            WsDrop::ServerClosed => "server closed",
+            WsDrop::ReadError => "read error",
+        }
+    }
+}
+
+fn ws_dropped_line(seq: u64, alive: Duration, why: WsDrop) -> String {
+    format!(
+        "[RemoteProxy] WS connection #{seq} dropped after {}s: {}",
+        alive.as_secs(),
+        why.describe()
+    )
+}
+
+fn ws_reconnected_line(seq: u64, down: Duration) -> String {
+    format!(
+        "[RemoteProxy] WS reconnected as connection #{seq} after {}s down",
+        down.as_secs()
+    )
+}
+
+/// 界面写进日志的一行最多这么多字。
+const UI_LOG_MAX_CHARS: usize = 200;
+
+/// #1842：界面要写进日志的一行：换行换成空格，截到 200 字。
+fn ui_log_line(message: &str) -> String {
+    message
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .take(UI_LOG_MAX_CHARS)
+        .collect()
+}
+
+/// #1842：界面（远程窗口的 transport）往桌面端日志文件写一行，记它处理
+/// 了一次重连或兜底刷新。用警告级别，默认日志级别下也看得到。
+#[tauri::command]
+pub fn remote_proxy_log(message: String) {
+    tracing::warn!("[RemoteDesktopTransport] {}", ui_log_line(&message));
 }
 
 /// Collect the unique labels to fan-out to. Deduplicates because two
@@ -2817,6 +2923,7 @@ mod tests {
             shutdown_tx,
             outbound_tx,
             lends_host: Default::default(),
+            connection_seq: Default::default(),
         })
     }
 
@@ -3227,6 +3334,7 @@ mod tests {
             shutdown_tx,
             outbound_tx,
             lends_host: Default::default(),
+            connection_seq: Default::default(),
         });
         proxy.tasks.lock().await.insert(1, entry);
 
@@ -3262,6 +3370,7 @@ mod tests {
             shutdown_tx,
             outbound_tx,
             lends_host: Default::default(),
+            connection_seq: Default::default(),
         });
         (entry, outbound_rx)
     }
@@ -3513,6 +3622,94 @@ mod tests {
         client.shutdown.send(true).unwrap();
         client.task.await.unwrap();
         server.await.unwrap();
+    }
+
+    /// #1842：每条新连上的连接都有自己的编号（同一个任务里从 1 递增），
+    /// 「已连上」带这一条的编号，「断线」带刚断掉那条的编号。界面靠编号变了
+    /// 认出重连，哪怕它漏掉了中间的「断线」。
+    #[tokio::test]
+    async fn ws_loop_numbers_each_new_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = accept_test_socket(stream).await;
+                socket
+                    .send(Message::Text(
+                        lifecycle_frame(WS_READY_CHANNEL).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+                if attempt == 0 {
+                    // 服务器重启：第一条连接被关掉。
+                    socket.close(None).await.unwrap();
+                    continue;
+                }
+                while socket.next().await.is_some() {}
+            }
+        });
+        let mut client = start_test_socket_loop(format!("ws://{address}/ws/events"));
+        let first = next_test_frame(&mut client.frames).await;
+        assert_eq!(first["channel"], WS_READY_CHANNEL);
+        assert_eq!(first[WS_CONNECTION_SEQ_KEY], 1);
+        let dropped = next_test_frame(&mut client.frames).await;
+        assert_eq!(dropped["channel"], WS_DISCONNECTED_CHANNEL);
+        assert_eq!(dropped[WS_CONNECTION_SEQ_KEY], 1);
+        let second = next_test_frame(&mut client.frames).await;
+        assert_eq!(second["channel"], WS_READY_CHANNEL);
+        assert_eq!(second[WS_CONNECTION_SEQ_KEY], 2);
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        server.await.unwrap();
+    }
+
+    /// #1842：新窗口订阅一条已经连好的连接时，代理补发的「已连上」带的是
+    /// 当前这条连接的编号；还没连好时不补发。
+    #[tokio::test]
+    async fn a_late_subscriber_hears_the_current_connection_number() {
+        let entry = test_entry(HashMap::new());
+        let mut sent = Vec::new();
+        acknowledge_ready_with(&entry, |frame| sent.push(frame)).await;
+        assert!(sent.is_empty(), "no ready before the socket is ready");
+
+        entry
+            .connection_seq
+            .store(3, std::sync::atomic::Ordering::Release);
+        *entry.ready.write().await = true;
+        acknowledge_ready_with(&entry, |frame| sent.push(frame)).await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["channel"], WS_READY_CHANNEL);
+        assert_eq!(sent[0][WS_CONNECTION_SEQ_KEY], 3);
+    }
+
+    /// #1842：断开和重连的日志行写明编号、时长和原因。
+    #[test]
+    fn drop_and_reconnect_log_lines_name_the_connection() {
+        let line = ws_dropped_line(4, Duration::from_secs(61), WsDrop::Silent);
+        assert!(line.contains("#4"), "{line}");
+        assert!(line.contains("61s"), "{line}");
+        assert!(line.contains("nothing received"), "{line}");
+        for (why, text) in [
+            (WsDrop::SendFailed, "send failed"),
+            (WsDrop::ServerClosed, "server closed"),
+            (WsDrop::ReadError, "read error"),
+        ] {
+            assert!(ws_dropped_line(1, Duration::ZERO, why).contains(text));
+        }
+        let line = ws_reconnected_line(5, Duration::from_secs(9));
+        assert!(line.contains("#5"), "{line}");
+        assert!(line.contains("9s"), "{line}");
+    }
+
+    /// #1842：界面写进日志的一行不超过 200 字，也不会拆成好几行。
+    #[test]
+    fn a_ui_log_line_is_one_line_of_at_most_200_chars() {
+        let long = "界".repeat(300);
+        let line = ui_log_line(&long);
+        assert_eq!(line.chars().count(), 200);
+        assert_eq!(ui_log_line("a\nb\r\nc"), "a b  c");
+        assert_eq!(ui_log_line("short"), "short");
     }
 
     /// Cowork fork: answers every browser call with the call it got.

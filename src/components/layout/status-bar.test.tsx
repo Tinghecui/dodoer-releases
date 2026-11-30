@@ -179,6 +179,17 @@ describe("StatusBar on a phone", () => {
     }
   })
 
+  it("铺到视口底边：自己为底部安全区留白，按钮仍在安全区以上", () => {
+    renderIntl(<StatusBar />)
+    const classes = screen
+      .getByTestId("status-bar-mobile")
+      .className.split(/\s+/)
+    expect(classes).toContain("pb-[env(safe-area-inset-bottom)]")
+    // 高度把留白加进去，按钮那一行仍是 2rem；没有安全区时和原来一样高。
+    expect(classes).toContain("h-[calc(2rem+env(safe-area-inset-bottom,0px))]")
+    expect(classes).not.toContain("h-8")
+  })
+
   it("keeps the bar to one row that cannot overflow at 390px", () => {
     renderIntl(<StatusBar />)
     const bar = screen.getByTestId("status-bar-mobile")

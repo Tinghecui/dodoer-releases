@@ -3,6 +3,7 @@
 import { Glass } from "@/components/ui/glass"
 import { RightChromePortal } from "@/components/layout/right-chrome-slot"
 import { cn } from "@/lib/utils"
+import { MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS } from "@/lib/mobile-safe-area"
 import { memo, useCallback, useState, type ReactNode } from "react"
 import {
   ChevronRight,
@@ -393,7 +394,9 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
       // line, 31px down, with the sidebar head and the corner capsule.
       className={cn(
         "relative z-20 flex h-[3.25rem] shrink-0 items-center",
-        !isMobile && "pt-2.5"
+        !isMobile && "pt-2.5",
+        // 手机布局竖屏时根容器不再让出左右安全区，这一行的按钮自己避开。
+        isMobile && MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS
       )}
     >
       {leadingReserve}

@@ -33,13 +33,16 @@ import { ResourceMeter } from "@/components/cowork/resource-meter"
  * Chrome（等待连接时琥珀色、暂停网站时琥珀点）、MCP 服务（停了红、不可用黄）、
  * 提醒铃（按最坏的一条红或黄）、资源表（吃紧黄、告急红）。其余的（快捷操作、
  * 工作区统计、更新、命令、网页服务、设备）只在弹层里才有颜色，收进「更多」。
+ *
+ * 底色铺到视口底边：工作区根容器手机布局不为底部安全区留白，这里自己加，
+ * 高度跟着加上，按钮那一行仍是 2rem、在安全区以上。
  */
 function MobileStatusBar() {
   const t = useTranslations("Folder.statusBar")
   return (
     <div
       data-testid="status-bar-mobile"
-      className="h-8 min-w-0 shrink-0 overflow-hidden border-t border-border ws-chrome-border ws-surface-muted px-3 flex items-center justify-between gap-3 text-xs text-muted-foreground"
+      className="h-[calc(2rem+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom)] min-w-0 shrink-0 overflow-hidden border-t border-border ws-chrome-border ws-surface-muted px-3 flex items-center justify-between gap-3 text-xs text-muted-foreground"
     >
       <Popover>
         <PopoverTrigger asChild>

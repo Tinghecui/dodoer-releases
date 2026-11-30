@@ -77,13 +77,33 @@ describe("WorkspaceViewportRoot", () => {
     expect(cls).not.toContain("inset-0")
   })
 
-  it("手机布局键盘收起：保留底部安全区留白，显示底部状态栏", () => {
+  it("手机布局键盘收起：根容器不为底部安全区留白（状态栏自己留），显示底部状态栏", () => {
     renderRoot(true)
-    expect(rootOf().className).toContain("pb-[env(safe-area-inset-bottom)]")
+    expect(rootOf().className).not.toContain("pb-[env(safe-area-inset-bottom)]")
     expect(screen.queryByTestId("status-bar")).not.toBeNull()
   })
 
-  it("手机布局键盘弹起：去掉底部安全区留白，隐藏底部状态栏；收起后恢复", () => {
+  it("手机布局：左右安全区只在横屏时由根容器整列让出，竖屏时铺满宽度", () => {
+    renderRoot(true)
+    const classes = rootOf().className.split(/\s+/)
+    expect(classes).toContain("landscape:pl-[env(safe-area-inset-left)]")
+    expect(classes).toContain("landscape:pr-[env(safe-area-inset-right)]")
+    expect(classes).not.toContain("pl-[env(safe-area-inset-left)]")
+    expect(classes).not.toContain("pr-[env(safe-area-inset-right)]")
+    // 顶部安全区照旧
+    expect(classes).toContain("pt-[env(safe-area-inset-top)]")
+  })
+
+  it("桌面布局：左右、底部安全区留白和原来一样", () => {
+    renderRoot(false)
+    const classes = rootOf().className.split(/\s+/)
+    expect(classes).toContain("pl-[env(safe-area-inset-left)]")
+    expect(classes).toContain("pr-[env(safe-area-inset-right)]")
+    expect(classes).toContain("pb-[env(safe-area-inset-bottom)]")
+    expect(classes).not.toContain("landscape:pl-[env(safe-area-inset-left)]")
+  })
+
+  it("手机布局键盘弹起：没有底部安全区留白，隐藏底部状态栏；收起后状态栏恢复", () => {
     renderRoot(true)
     setViewport(544, 100)
     expect(rootOf().className).not.toContain("pb-[env(safe-area-inset-bottom)]")
@@ -93,7 +113,7 @@ describe("WorkspaceViewportRoot", () => {
     )
 
     setViewport(844, 0)
-    expect(rootOf().className).toContain("pb-[env(safe-area-inset-bottom)]")
+    expect(rootOf().className).not.toContain("pb-[env(safe-area-inset-bottom)]")
     expect(screen.queryByTestId("status-bar")).not.toBeNull()
   })
 

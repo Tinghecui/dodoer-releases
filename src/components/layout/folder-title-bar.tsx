@@ -27,6 +27,7 @@ import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { WorkbenchRouteChromeActions } from "@/components/workbench/workbench-content"
 import { MAC_TRAFFIC_LIGHT_INSET } from "@/lib/window-chrome"
 import { cn } from "@/lib/utils"
+import { MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS } from "@/lib/mobile-safe-area"
 import { WindowControls } from "./window-controls"
 
 /**
@@ -82,7 +83,13 @@ export function FolderTitleBar() {
   }, [activeFolder, openChatModeTab, openNewConversationTab, openConversations])
 
   return (
-    <div className="flex h-10 shrink-0 items-stretch border-b border-border ws-chrome-border bg-muted/70 select-none">
+    // 竖屏时自己让出左右安全区（摄像头孔在这一行的高度），见 MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS。
+    <div
+      className={cn(
+        "flex h-10 shrink-0 items-stretch border-b border-border ws-chrome-border bg-muted/70 select-none",
+        MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS
+      )}
+    >
       {/* macOS traffic-light inset — a window-drag region so the left cluster
           clears the OS-drawn lights. */}
       {showMacInset && (

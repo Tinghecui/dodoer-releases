@@ -239,6 +239,41 @@ describe("ConversationDetailHeader share button (#1235)", () => {
     }
   })
 
+  it("手机布局竖屏时，会话标题行自己让出左右安全区；桌面布局不加", () => {
+    const { container, unmount } = render(
+      withIntl(<ConversationDetailHeader {...A} />)
+    )
+    const desktopBar = container.querySelector(
+      "[data-conversation-top-bar]"
+    ) as HTMLElement
+    expect(desktopBar.className).not.toContain("safe-area-inset")
+    unmount()
+
+    const real = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("max-width"),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia
+    try {
+      const { container: mobile } = render(
+        withIntl(<ConversationDetailHeader {...A} />)
+      )
+      const classes = (
+        mobile.querySelector("[data-conversation-top-bar]") as HTMLElement
+      ).className.split(/\s+/)
+      expect(classes).toContain("portrait:pl-[env(safe-area-inset-left)]")
+      expect(classes).toContain("portrait:pr-[env(safe-area-inset-right)]")
+    } finally {
+      window.matchMedia = real
+    }
+  })
+
   it("has no share button on an unsaved draft", () => {
     makeTeamAvailable()
     const { queryByRole } = render(

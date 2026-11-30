@@ -21,6 +21,11 @@ import { cn } from "@/lib/utils"
  * 键盘弹起时底部安全区（home indicator）本来就被键盘盖住，去掉那块留白；
  * 手机布局的底部状态栏（`mobileFooter`）也收起来，把高度留给消息列表。
  *
+ * 手机布局根容器不为底部安全区留白：状态栏的底色铺到视口底边，留白由状态栏
+ * 自己加，按钮仍在安全区以上。左右安全区只在横屏时整列让出（刘海在侧边中间）；
+ * 竖屏时铺满宽度，只让顶栏和会话标题行自己避开（MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS）。
+ * 桌面布局的安全区留白和原来一样。
+ *
  * 手机布局或触屏（粗指针）时都跟着键盘走：大屏折叠屏横着、平板走桌面布局，
  * 也会弹软键盘。电脑上（细指针、桌面布局）不跟踪，和原来一样。
  */
@@ -41,8 +46,11 @@ export function WorkspaceViewportRoot({
     <div
       data-keyboard-open={keyboardOpen || undefined}
       className={cn(
-        "fixed inset-x-0 top-[var(--app-vv-top,0px)] h-[var(--app-vvh,100dvh)] flex flex-col overflow-hidden bg-background text-foreground pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]",
-        !keyboardOpen && "pb-[env(safe-area-inset-bottom)]"
+        "fixed inset-x-0 top-[var(--app-vv-top,0px)] h-[var(--app-vvh,100dvh)] flex flex-col overflow-hidden bg-background text-foreground pt-[env(safe-area-inset-top)]",
+        isMobile
+          ? "landscape:pr-[env(safe-area-inset-right)] landscape:pl-[env(safe-area-inset-left)]"
+          : "pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]",
+        !isMobile && !keyboardOpen && "pb-[env(safe-area-inset-bottom)]"
       )}
     >
       {children}

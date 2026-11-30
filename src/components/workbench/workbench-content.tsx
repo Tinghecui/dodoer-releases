@@ -19,6 +19,10 @@ import {
   TokenUsagePage,
   TokenUsagePageTitle,
 } from "@/components/token-usage/token-usage-page"
+import {
+  DispatcherPage,
+  DispatcherPageTitle,
+} from "@/components/dispatcher/dispatcher-page"
 import { DesktopOnlyNotice } from "@/components/layout/desktop-only-notice"
 import { useHideDesktopOnly } from "@/hooks/use-hide-desktop-only"
 
@@ -39,6 +43,7 @@ const WORKBENCH_ROUTES: Partial<Record<WorkbenchRouteId, ComponentType>> = {
   forge: ForgePage,
   tokenUsage: TokenUsagePage,
   canvas: CanvasPage,
+  dispatcher: DispatcherPage,
 }
 
 /** Optional per-route content for the window-chrome strip above the page
@@ -51,6 +56,7 @@ const WORKBENCH_ROUTE_STRIPS: Partial<Record<WorkbenchRouteId, ComponentType>> =
     tokenUsage: TokenUsagePageTitle,
     canvas: CanvasPageTitle,
     apps: AppsPageTitle,
+    dispatcher: DispatcherPageTitle,
   }
 
 /** What a chrome cluster hands its route's buttons: the host's own button

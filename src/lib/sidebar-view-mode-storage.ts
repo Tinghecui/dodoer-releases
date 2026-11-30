@@ -84,6 +84,8 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   "forge",
   "canvas",
   "apps",
+  // #1730：调度员，放在「应用」下面
+  "dispatcher",
 ] as const
 
 export type SidebarNavItemId = (typeof SIDEBAR_NAV_ITEM_IDS)[number]

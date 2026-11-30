@@ -2469,6 +2469,7 @@
       "forge": "Panneau du dépôt",
       "canvas": "Canevas infini",
       "apps": "Applications",
+      "dispatcher": "Répartiteur",
       "folderGroup": {
         "newGroup": "Nouveau groupe",
         "newGroupTitle": "Nouveau groupe de dossiers",
@@ -8102,6 +8103,20 @@
       "refresh": "Actualiser",
       "close": "Fermer"
     }
+  },
+  "Dispatcher": {
+    "title": "Répartiteur",
+    "historyLabel": "Conversations du répartiteur",
+    "newConversation": "Nouvelle conversation",
+    "chooseAgent": "Choisir l'agent",
+    "newWithAgent": "Nouvelle conversation avec {agent}",
+    "untitled": "Conversation sans titre",
+    "empty": "Le répartiteur n'a encore aucune conversation",
+    "emptyHint": "Démarrez une conversation et dites au répartiteur ce que vous voulez faire. Il peut ouvrir des sessions dans vos projets, leur envoyer des messages et vous rendre compte.",
+    "loading": "Chargement…",
+    "loadFailed": "Impossible d'ouvrir le répartiteur",
+    "retry": "Réessayer",
+    "createFailed": "Impossible de démarrer une nouvelle conversation"
   },
   "JennyProgress": {
     "tabLabel": "Progression Jenny",

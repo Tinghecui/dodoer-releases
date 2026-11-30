@@ -2469,6 +2469,7 @@
       "forge": "Panel del repositorio",
       "canvas": "Lienzo infinito",
       "apps": "Apps",
+      "dispatcher": "Despachador",
       "folderGroup": {
         "newGroup": "Nuevo grupo",
         "newGroupTitle": "Nuevo grupo de carpetas",
@@ -8102,6 +8103,20 @@
       "refresh": "Actualizar",
       "close": "Cerrar"
     }
+  },
+  "Dispatcher": {
+    "title": "Despachador",
+    "historyLabel": "Conversaciones del despachador",
+    "newConversation": "Nueva conversación",
+    "chooseAgent": "Elegir el agente",
+    "newWithAgent": "Nueva conversación con {agent}",
+    "untitled": "Conversación sin título",
+    "empty": "El despachador aún no tiene conversaciones",
+    "emptyHint": "Inicia una conversación y dile al despachador lo que quieres hacer. Puede abrir sesiones en tus proyectos, enviarles mensajes e informarte.",
+    "loading": "Cargando…",
+    "loadFailed": "No se pudo abrir el despachador",
+    "retry": "Reintentar",
+    "createFailed": "No se pudo iniciar una nueva conversación"
   },
   "JennyProgress": {
     "tabLabel": "Progreso de Jenny",

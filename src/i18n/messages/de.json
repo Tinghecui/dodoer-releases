@@ -2469,6 +2469,7 @@
       "forge": "Repository-Panel",
       "canvas": "Unendlicher Canvas",
       "apps": "Apps",
+      "dispatcher": "Dispatcher",
       "folderGroup": {
         "newGroup": "Neue Gruppe",
         "newGroupTitle": "Neue Ordnergruppe",
@@ -8102,6 +8103,20 @@
       "refresh": "Aktualisieren",
       "close": "Schließen"
     }
+  },
+  "Dispatcher": {
+    "title": "Dispatcher",
+    "historyLabel": "Dispatcher-Unterhaltungen",
+    "newConversation": "Neue Unterhaltung",
+    "chooseAgent": "Agent auswählen",
+    "newWithAgent": "Neue Unterhaltung mit {agent}",
+    "untitled": "Unbenannte Unterhaltung",
+    "empty": "Der Dispatcher hat noch keine Unterhaltungen",
+    "emptyHint": "Starte eine Unterhaltung und sag dem Dispatcher, was erledigt werden soll. Er kann Sitzungen in deinen Projekten öffnen, ihnen Nachrichten senden und dir berichten.",
+    "loading": "Wird geladen…",
+    "loadFailed": "Der Dispatcher konnte nicht geöffnet werden",
+    "retry": "Erneut versuchen",
+    "createFailed": "Neue Unterhaltung konnte nicht gestartet werden"
   },
   "JennyProgress": {
     "tabLabel": "Jenny-Fortschritt",

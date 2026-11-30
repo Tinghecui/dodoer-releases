@@ -280,6 +280,11 @@ describe("QuickActionsDropdown", () => {
     await clickItem("Apps")
     expect(mocks.setRoute).toHaveBeenCalledWith("apps")
 
+    // #1730：侧栏里藏掉「调度员」以后，这里还能进
+    await reopen()
+    await clickItem("Dispatcher")
+    expect(mocks.setRoute).toHaveBeenCalledWith("dispatcher")
+
     await reopen()
     await clickItem("Show pet")
     expect(mocks.openPetWindow).toHaveBeenCalled()

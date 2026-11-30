@@ -761,6 +761,24 @@ export interface CreateChatConversationResult {
   folder: FolderDetail
 }
 
+/** 调度员（#1730）的全部对话，新建的在前（`list_dispatcher_conversations`）。 */
+export interface DispatcherConversations {
+  folder: FolderDetail
+  conversations: DbConversationSummary[]
+}
+
+/** 调度员的当前对话：最近聊过的那个（`updated_at` 最新），一个都没有时是 null。 */
+export interface DispatcherCurrentConversation {
+  folder: FolderDetail
+  conversation: DbConversationSummary | null
+}
+
+/** 新建的调度员对话（`create_dispatcher_conversation`）。 */
+export interface DispatcherCreatedConversation {
+  folder: FolderDetail
+  conversation: DbConversationSummary
+}
+
 /**
  * Result of `createChatDir`: a freshly created chat-mode scratch directory
  * (filesystem only — no DB rows). Used to connect ACP at a real cwd the instant
@@ -1436,8 +1454,10 @@ export type ConversationStatus =
 export type ConversationKind = "regular" | "chat" | "loop" | "delegate"
 
 /** Mirrors Rust `FolderKind` (src-tauri/src/db/entities/folder.rs).
- *  `loop_worktree` is reserved for M2+ — add it here when the variant lands. */
-export type FolderKind = "regular" | "chat"
+ *  `loop_worktree` is reserved for M2+ — add it here when the variant lands.
+ *  `dispatcher` 是全局唯一的调度员文件夹（#1730）：和 `chat` 一样不进任何文件夹
+ *  列表，只有调度员页面拿得到它。 */
+export type FolderKind = "regular" | "chat" | "dispatcher"
 
 export const STATUS_ORDER: ConversationStatus[] = [
   "in_progress",

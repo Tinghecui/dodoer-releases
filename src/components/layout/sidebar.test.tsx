@@ -672,6 +672,16 @@ describe("Sidebar — fixed nav region", () => {
     expect(spies.setRoute).toHaveBeenCalledWith("apps")
   })
 
+  // #1730 第 5 行：「调度员」在「应用」正下方，点了进调度员页面。
+  it("Dispatcher sits right under Apps and opens the dispatcher route", () => {
+    renderSidebar()
+    const apps = screen.getByRole("button", { name: "Apps" })
+    const dispatcher = screen.getByRole("button", { name: "Dispatcher" })
+    expect(apps.nextElementSibling).toBe(dispatcher)
+    fireEvent.click(dispatcher)
+    expect(spies.setRoute).toHaveBeenCalledWith("dispatcher")
+  })
+
   it("New chat returns to the conversation workspace", () => {
     const { getByText } = renderSidebar()
     fireEvent.click(getByText("New chat"))
@@ -1004,6 +1014,22 @@ describe("Sidebar — Navigation item visibility", () => {
     ).toEqual({ automations: false })
   })
 
+  // #1730 第 5 行：「调度员」和别的入口一样能在显示设置里关掉。
+  it("hides the Dispatcher row from its own menu toggle, and persists it", async () => {
+    renderSidebar()
+    expect(navRow("Dispatcher")).toBeTruthy()
+    await openViewOptionsGroup("Navigation items")
+    await userEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Dispatcher" })
+    )
+    await userEvent.keyboard("{Escape}")
+    expect(navRow("Dispatcher")).toBeNull()
+    expect(navRow("Apps")).toBeTruthy()
+    expect(
+      JSON.parse(localStorage.getItem("workspace:sidebar-nav-items") ?? "{}")
+    ).toEqual({ dispatcher: false })
+  })
+
   it("leaves the canvas row out on mobile (#1335)", () => {
     // 画布只认右键、中键拖动，手机上不做，入口不列
     mobileState.isMobile = true
@@ -1222,6 +1248,7 @@ describe("Sidebar — quick links fold", () => {
     "Repository panel",
     "Infinite Canvas",
     "Apps",
+    "Dispatcher",
   ]
   const NAV_FOLDED_KEY = "workspace:sidebar-nav-folded"
 
@@ -1394,6 +1421,7 @@ describe("Sidebar — quick links fold", () => {
       "To-dos",
       "Infinite Canvas",
       "Apps",
+      "Dispatcher",
     ])
   })
 

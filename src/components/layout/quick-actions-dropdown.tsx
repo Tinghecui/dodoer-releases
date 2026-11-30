@@ -3,6 +3,7 @@
 import { useCallback, useState } from "react"
 import {
   AppWindow,
+  BotMessageSquare,
   FolderGit2,
   FolderOpenDot,
   GamepadDirectional,
@@ -285,6 +286,11 @@ export function QuickActionsDropdown() {
           <DropdownMenuItem onSelect={() => setRoute("apps")}>
             <AppWindow />
             {tSidebar("apps")}
+          </DropdownMenuItem>
+          {/* #1730：侧栏里藏掉「调度员」以后，这里还能进 */}
+          <DropdownMenuItem onSelect={() => setRoute("dispatcher")}>
+            <BotMessageSquare />
+            {tSidebar("dispatcher")}
           </DropdownMenuItem>
 
           {desktop && (

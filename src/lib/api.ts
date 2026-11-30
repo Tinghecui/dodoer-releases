@@ -166,6 +166,9 @@ import type {
   CanvasNodeMovePayload,
   CanvasSnapshot,
   CreateChatConversationResult,
+  DispatcherConversations,
+  DispatcherCreatedConversation,
+  DispatcherCurrentConversation,
   CreateChatDirResult,
   WorktreeResolution,
   GitWorktreeRemoval,
@@ -4169,6 +4172,30 @@ export async function createChatConversation(
     agentType,
     title: title ?? null,
     existingDir: existingDir ?? null,
+  })
+}
+
+// -------- 调度员（#1730）-------------------------------------------------------
+// 三个接口第一次调用时都会建好调度员文件夹；文件夹路径被普通项目占着时报错。
+
+/** 调度员的全部对话，新建的在前。 */
+export async function listDispatcherConversations(): Promise<DispatcherConversations> {
+  return getTransport().call("list_dispatcher_conversations")
+}
+
+/** 调度员的当前对话（最近聊过的那个）。 */
+export async function getDispatcherCurrentConversation(): Promise<DispatcherCurrentConversation> {
+  return getTransport().call("get_dispatcher_current_conversation")
+}
+
+/** 在调度员文件夹里新建一个对话。agent 不给时用调度员文件夹的默认、再没有用全局默认。 */
+export async function createDispatcherConversation(params: {
+  agentType?: AgentType
+  model?: string
+}): Promise<DispatcherCreatedConversation> {
+  return getTransport().call("create_dispatcher_conversation", {
+    agentType: params.agentType ?? null,
+    model: params.model ?? null,
   })
 }
 

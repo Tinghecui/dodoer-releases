@@ -10,6 +10,7 @@ import {
 } from "react"
 import {
   AppWindow,
+  BotMessageSquare,
   ChevronDown,
   ChevronRight,
   Crosshair,
@@ -160,6 +161,7 @@ const NAV_ITEM_ICONS: Record<SidebarNavItemId, LucideIcon> = {
   forge: LayoutTemplate,
   canvas: MapIcon,
   apps: AppWindow,
+  dispatcher: BotMessageSquare,
 }
 
 /** `data-*` hooks a sidebar control hands through to its element, so tests can
@@ -980,6 +982,18 @@ export function Sidebar({
             onClick={() => {
               if (isMobile) toggle()
               setRoute("apps")
+            }}
+          />
+        )}
+        {/* #1730：全局调度员，紧跟在「应用」下面。 */}
+        {!navFolded && isNavItemVisible(navItems, "dispatcher") && (
+          <SidebarNavButton
+            icon={BotMessageSquare}
+            label={t("dispatcher")}
+            active={routeId === "dispatcher"}
+            onClick={() => {
+              if (isMobile) toggle()
+              setRoute("dispatcher")
             }}
           />
         )}

@@ -2469,6 +2469,7 @@
       "forge": "Repository panel",
       "canvas": "Infinite Canvas",
       "apps": "Apps",
+      "dispatcher": "Dispatcher",
       "folderGroup": {
         "newGroup": "New group",
         "newGroupTitle": "New folder group",
@@ -8102,6 +8103,20 @@
       "refresh": "Refresh",
       "close": "Close"
     }
+  },
+  "Dispatcher": {
+    "title": "Dispatcher",
+    "historyLabel": "Dispatcher conversations",
+    "newConversation": "New conversation",
+    "chooseAgent": "Choose the agent",
+    "newWithAgent": "New conversation with {agent}",
+    "untitled": "Untitled conversation",
+    "empty": "No dispatcher conversations yet",
+    "emptyHint": "Start a conversation and tell the dispatcher what you want done. It can open sessions in your projects, send them messages and report back.",
+    "loading": "Loading…",
+    "loadFailed": "Couldn't open the dispatcher",
+    "retry": "Retry",
+    "createFailed": "Couldn't start a new conversation"
   },
   "JennyProgress": {
     "tabLabel": "Jenny progress",

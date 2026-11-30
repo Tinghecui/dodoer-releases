@@ -86,6 +86,14 @@ use crate::workspace_transfer::{
 /// `acp_describe_agent_options` probe) pass an explicit `timeout_ms` to
 /// `remote_http_call`, which then uses `RequestBuilder::timeout` to override
 /// this default for that single request.
+///
+/// Cowork fork: on the shared clients this is a read timeout (no bytes for
+/// 30s), not a deadline for the whole exchange. A conversation whose last
+/// turns hold pasted screenshots answers `get_folder_conversation` with
+/// several MB of base64; over a slow or lossy link that body takes more than
+/// 30s to arrive, the deadline cut it off mid-body, and the session showed
+/// "error decoding response body" on every reload. A hung remote still fails
+/// after 30s of silence; [`HTTP_TIMEOUT_MAX`] bounds a remote that trickles.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Upper bound on per-request timeout overrides. Caps how much a caller can
@@ -321,7 +329,8 @@ impl ProxiedClients {
         Self {
             fingerprint,
             http: reqwest::Client::builder()
-                .timeout(HTTP_TIMEOUT)
+                .read_timeout(HTTP_TIMEOUT)
+                .timeout(HTTP_TIMEOUT_MAX)
                 .redirect(connection_redirect_policy())
                 .build()
                 .expect("failed to build reqwest client for remote proxy"),
@@ -347,7 +356,8 @@ impl RemoteProxyState {
             destroyed_window_instances: Mutex::new(HashSet::new()),
             proxied: std::sync::RwLock::new(None),
             loopback_http: reqwest::Client::builder()
-                .timeout(HTTP_TIMEOUT)
+                .read_timeout(HTTP_TIMEOUT)
+                .timeout(HTTP_TIMEOUT_MAX)
                 .redirect(connection_redirect_policy())
                 .no_proxy()
                 .build()
@@ -650,8 +660,11 @@ pub(crate) async fn call_api(
         );
     }
 
+    // The whole chain: a body cut off by a timeout or a dropped connection
+    // reads only "error decoding response body" at the top level.
     response.json::<Value>().await.map_err(|e| {
-        AppCommandError::network("Failed to parse remote response").with_detail(e.to_string())
+        AppCommandError::network("Failed to parse remote response")
+            .with_detail(request_error_detail(&e))
     })
 }
 

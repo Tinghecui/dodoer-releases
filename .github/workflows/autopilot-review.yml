@@ -10,6 +10,8 @@
 # AUTOPILOT_REVIEW_MODEL（默认 claude-opus-5-5，和执行员同一个模型；独立靠的是不同的提示词、看不到执行员的推理）、AUTOPILOT_DAILY_USD（默认 15，和执行员共用）。
 # Codex 试审（2026-11-17）：审查员审完再让 Codex 审一遍，结论只贴评论、不挡合并。AUTOPILOT_CODEX（off / shadow，默认 shadow）、
 # AUTOPILOT_CODEX_MODEL（默认 gpt-6.1-sol）；key 是 Environment「ai-qa」的 CODEX_RELAY_KEY，没配就不跑。
+# Antigravity（2026-11-30，源仓库 .cowork/journal/2026-11-30-agy-reviewer.md）：AUTOPILOT_AGY（on / shadow / off，默认 off；on 时它当审查员，没审成换 Codex / Claude）、
+# AUTOPILOT_AGY_MODEL（默认 gemini-4-neon-high）；凭证是 Environment「ai-qa」的 AGY_TOKEN_JSON（专用 Google 账号的 acp_token.json），没配就不跑。
 name: autopilot-review
 # 整个值要加引号：里面的「 #」不加引号会被 YAML 当成注释截掉
 run-name: "autopilot-review #${{ inputs.pr }}"
@@ -52,6 +54,8 @@ jobs:
       DAILY_USD: ${{ vars.AUTOPILOT_DAILY_USD || '15' }}
       CODEX: ${{ vars.AUTOPILOT_CODEX || 'shadow' }}
       CODEX_MODEL: ${{ vars.AUTOPILOT_CODEX_MODEL || 'gpt-6.1-sol' }}
+      AGY: ${{ vars.AUTOPILOT_AGY || 'off' }}
+      AGY_MODEL: ${{ vars.AUTOPILOT_AGY_MODEL || 'gemini-4-neon-high' }}
       W: /home/runner/autopilot-work
     steps:
       - name: 取源码
@@ -84,14 +88,16 @@ jobs:
           OAUTH_TOKEN: ${{ vars.AUTOPILOT_CLAUDE_AUTH != 'api' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           # Codex 试审走的中继（review.sh 末尾那一节）
           CODEX_KEY: ${{ secrets.CODEX_RELAY_KEY }}
+          # Antigravity 专用账号（review.sh 的 Antigravity 那一节）
+          AGY_TOKEN_JSON: ${{ secrets.AGY_TOKEN_JSON }}
         run: |
           set -euo pipefail
           # 凭证写进只有本用户能读的文件、从环境里拿掉再 exec（同 autopilot-fix.yml）
           d="$RUNNER_TEMP/autopilot-secrets"; rm -rf "$d"; mkdir -m 700 "$d"
           printf '%s' "$PRIVATE_TOKEN" > "$d/gh"; printf '%s' "$ANTHROPIC_KEY" > "$d/anthropic"; printf '%s' "$OAUTH_TOKEN" > "$d/oauth"
           printf '%s' "$APP_KEY" > "$d/app_key"; printf '%s' "$APP_ID" > "$d/app_id"
-          printf '%s' "$STATUS_TOKEN" > "$d/status"; printf '%s' "$CODEX_KEY" > "$d/codex"
-          unset PRIVATE_TOKEN APP_KEY APP_ID ANTHROPIC_KEY OAUTH_TOKEN STATUS_TOKEN CODEX_KEY
+          printf '%s' "$STATUS_TOKEN" > "$d/status"; printf '%s' "$CODEX_KEY" > "$d/codex"; printf '%s' "$AGY_TOKEN_JSON" > "$d/agy"
+          unset PRIVATE_TOKEN APP_KEY APP_ID ANTHROPIC_KEY OAUTH_TOKEN STATUS_TOKEN CODEX_KEY AGY_TOKEN_JSON
           export AUTOPILOT_SECRETS="$d"
           exec bash .cowork/autopilot/sealed.sh review
 

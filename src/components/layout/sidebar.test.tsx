@@ -235,6 +235,42 @@ describe("Sidebar — fixed nav region", () => {
     expect(spies.listProps?.sessionActivity).toBe(false)
   })
 
+  it("remembers the bell across remounts (#1879)", () => {
+    localStorage.clear()
+    const first = renderSidebar()
+    const bell = first.container.querySelector("[data-sidebar-bell]")!
+    expect(bell).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(bell)
+    expect(localStorage.getItem("workspace:sidebar-session-activity")).toBe(
+      "true"
+    )
+    first.unmount()
+
+    // 手机上关掉抽屉再打开 = 卸载再挂载：铃铛还是按下的，列表是按活动排的
+    const second = renderSidebar()
+    const bell2 = second.container.querySelector("[data-sidebar-bell]")!
+    expect(bell2).toHaveAttribute("aria-pressed", "true")
+    expect(spies.listProps?.sessionActivity).toBe(true)
+    fireEvent.click(bell2)
+    expect(bell2).toHaveAttribute("aria-pressed", "false")
+    expect(spies.listProps?.sessionActivity).toBe(false)
+    expect(localStorage.getItem("workspace:sidebar-session-activity")).toBe(
+      "false"
+    )
+    second.unmount()
+    localStorage.clear()
+  })
+
+  it("starts on the grouped view when nothing is stored (#1879)", () => {
+    localStorage.clear()
+    const { container } = renderSidebar()
+    expect(container.querySelector("[data-sidebar-bell]")).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    )
+    expect(spies.listProps?.sessionActivity).toBe(false)
+  })
+
   it("counts all projects and chats and reacts to read/status changes", () => {
     const summaries: Partial<DbConversationSummary>[] = [
       { id: 1, folder_id: 10, status: "in_progress" },

@@ -73,11 +73,13 @@ import {
   loadShowCompleted,
   loadShowRecent,
   loadShowWorktrees,
+  loadSessionActivity,
   loadSortMode,
   loadSectionOrder,
   moveSectionInOrder,
   saveNavFolded,
   saveNavItemVisibility,
+  saveSessionActivity,
   saveShowCompleted,
   saveShowRecent,
   saveShowWorktrees,
@@ -377,6 +379,8 @@ export function Sidebar({
   // folded away. Defaults to unfolded (the mount effect applies a persisted
   // fold), so a user who never folded them sees no flash.
   const [navFolded, setNavFolded] = useState(false)
+  // #1879：铃铛（按活动排的会话列表）开没开存在本机，默认关；挂载后由下面的
+  // effect 读回来。手机上侧栏是抽屉，关上就卸载，不存的话每次都回到分组视图。
   const [sessionActivity, setSessionActivity] = useState(false)
   // Cowork（#1235）：CoTeam 部署下的团队功能。探测和 summary 轮询从侧栏起；
   // 不可用时范围切换不画、一律是「我的」，下面的会话列表和原来完全一样。
@@ -424,6 +428,7 @@ export function Sidebar({
     setSectionOrder(loadSectionOrder())
     setRawTagFilter(loadTagFilter())
     setNavFolded(loadNavFolded())
+    setSessionActivity(loadSessionActivity())
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [])
 
@@ -439,6 +444,12 @@ export function Sidebar({
     setNavFolded(next)
     saveNavFolded(next)
   }, [navFolded])
+
+  const handleToggleSessionActivity = useCallback(() => {
+    const next = !sessionActivity
+    setSessionActivity(next)
+    saveSessionActivity(next)
+  }, [sessionActivity])
 
   /** Run `action` against the conversation list once it is mounted. */
   const runListAction = useCallback(
@@ -622,7 +633,7 @@ export function Sidebar({
         )}
         <SidebarBell
           pressed={sessionActivity}
-          onClick={() => setSessionActivity((value) => !value)}
+          onClick={handleToggleSessionActivity}
         />
         {/* Cowork（#1235）：团队收件箱，铃铛右边；团队功能不可用时不画。 */}
         {!isMobile && <TeamInbox onOpenOwnSession={openOwnTeamSession} />}

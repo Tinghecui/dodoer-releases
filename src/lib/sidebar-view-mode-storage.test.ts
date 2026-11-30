@@ -8,10 +8,12 @@ import {
   loadSectionOrder,
   loadShowRecent,
   loadNavFolded,
+  loadSessionActivity,
   loadTagFilter,
   moveSectionInOrder,
   normalizeSectionOrder,
   saveNavFolded,
+  saveSessionActivity,
   saveRecentFilter,
   saveSectionOrder,
   saveShowRecent,
@@ -24,6 +26,7 @@ const SHOW_RECENT_KEY = "workspace:sidebar-show-recent"
 const RECENT_FILTER_KEY = "workspace:sidebar-recent-filter"
 const TAG_FILTER_KEY = "workspace:sidebar-tag-filter"
 const NAV_FOLDED_KEY = "workspace:sidebar-nav-folded"
+const SESSION_ACTIVITY_KEY = "workspace:sidebar-session-activity"
 
 describe("normalizeSectionOrder", () => {
   it("passes a complete order through unchanged", () => {
@@ -163,6 +166,30 @@ describe("loadNavFolded", () => {
   it("keeps its own key, apart from the list fold", () => {
     saveNavFolded(true)
     expect(localStorage.getItem("workspace:sidebar-content-folded")).toBeNull()
+  })
+})
+
+describe("loadSessionActivity", () => {
+  beforeEach(() => localStorage.clear())
+
+  it("defaults to off (the grouped view) when nothing is stored", () => {
+    expect(loadSessionActivity()).toBe(false)
+  })
+
+  it("round-trips through its own key", () => {
+    saveSessionActivity(true)
+    expect(localStorage.getItem(SESSION_ACTIVITY_KEY)).toBe("true")
+    expect(loadSessionActivity()).toBe(true)
+    saveSessionActivity(false)
+    expect(localStorage.getItem(SESSION_ACTIVITY_KEY)).toBe("false")
+    expect(loadSessionActivity()).toBe(false)
+  })
+
+  it("reads a corrupt stored value as off", () => {
+    localStorage.setItem(SESSION_ACTIVITY_KEY, "yes")
+    expect(loadSessionActivity()).toBe(false)
+    localStorage.setItem(SESSION_ACTIVITY_KEY, "{")
+    expect(loadSessionActivity()).toBe(false)
   })
 })
 

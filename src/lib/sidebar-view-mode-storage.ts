@@ -15,6 +15,7 @@ const SECTION_COLLAPSED_KEY = "workspace:sidebar-section-collapsed"
 const CONVERSATION_EXPANDED_KEY = "workspace:sidebar-conversation-expanded"
 const TAG_FILTER_KEY = "workspace:sidebar-tag-filter"
 const NAV_FOLDED_KEY = "workspace:sidebar-nav-folded"
+const SESSION_ACTIVITY_KEY = "workspace:sidebar-session-activity"
 
 export type SidebarSortMode = "created" | "updated"
 
@@ -346,6 +347,28 @@ export function saveNavFolded(value: boolean): void {
   if (typeof window === "undefined") return
   try {
     localStorage.setItem(NAV_FOLDED_KEY, String(value))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** #1879：顶上铃铛（按活动排的会话列表）开着没有。默认关（分组视图），
+ *  只有明确存的 "true" 才打开，存的值坏了按关。手机上侧栏是抽屉，关上就卸载，
+ *  不存的话每次打开都回到分组视图。 */
+export function loadSessionActivity(): boolean {
+  if (typeof window === "undefined") return false
+  try {
+    return localStorage.getItem(SESSION_ACTIVITY_KEY) === "true"
+  } catch {
+    /* ignore */
+  }
+  return false
+}
+
+export function saveSessionActivity(value: boolean): void {
+  if (typeof window === "undefined") return
+  try {
+    localStorage.setItem(SESSION_ACTIVITY_KEY, String(value))
   } catch {
     /* ignore */
   }

@@ -63,6 +63,34 @@ pub fn same_origin(a: &Url, b: &Url) -> bool {
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
+/// 目标是不是当前服务器的「兄弟站点」：目标是 https，主机名 = 一段 + 「当前服务器主机名去掉第一段后的部分」，
+/// 而且这部分至少有两段。比如服务器是 `alice.team.example.org` 时放行 `portal.team.example.org`
+/// （门户登录页），不放行 `a.b.team.example.org`、`xteam.example.org`；服务器只有两段（`example.com`）
+/// 时上级只剩 `com`，什么都不放行。IP 地址和 `localhost` 不算。端口不比。
+pub fn same_site(target: &Url, server: &Url) -> bool {
+    if target.scheme() != "https" {
+        return false;
+    }
+    // 只认域名（`domain()` 遇到 IP 地址给 None）：IP 地址的「上级」没有意义
+    let (Some(target_host), Some(server_host)) = (target.domain(), server.domain()) else {
+        return false;
+    };
+    let Some((_, parent)) = server_host.split_once('.') else {
+        return false;
+    };
+    // 上级至少两段，不然会放行整个顶级域名下的站点
+    if !parent.contains('.') {
+        return false;
+    }
+    let Some(label) = target_host
+        .strip_suffix(parent)
+        .and_then(|rest| rest.strip_suffix('.'))
+    else {
+        return false;
+    };
+    !label.is_empty() && !label.contains('.')
+}
+
 /// 导航规则。`launcher` 是本地启动页的地址，`current_server` 是现在打开着的服务器（在启动页上时是 `None`）。
 pub fn decide(target: &Url, launcher: &Url, current_server: Option<&Url>) -> Navigation {
     if is_return_to_launcher(target) {
@@ -76,7 +104,9 @@ pub fn decide(target: &Url, launcher: &Url, current_server: Option<&Url>) -> Nav
         "http" | "https" => match current_server {
             // 在启动页上去 http/https 地址，就是选了这个服务器
             None => Navigation::OpenServer,
-            Some(server) if same_origin(target, server) => Navigation::Load,
+            Some(server) if same_origin(target, server) || same_site(target, server) => {
+                Navigation::Load
+            }
             Some(_) => Navigation::OpenExternal,
         },
         "about" | "blob" | "data" => Navigation::Load,
@@ -219,6 +249,112 @@ mod tests {
                 "{target}"
             );
         }
+    }
+
+    #[test]
+    fn sibling_site_under_same_parent_domain_loads() {
+        let server = url("https://alice.team.example.org/");
+        for target in [
+            "https://portal.team.example.org/login?next=%2Fworkspace",
+            "https://portal.team.example.org/",
+            // 端口不要求一样
+            "https://portal.team.example.org:8443/login",
+            "https://alice.team.example.org:8443/",
+        ] {
+            assert_eq!(
+                decide(&url(target), &launcher(), Some(&server)),
+                Navigation::Load,
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_sibling_sites_still_open_external() {
+        let server = url("https://alice.team.example.org/");
+        for target in [
+            "https://example.com/",
+            "https://example.org/",
+            "https://evil-team.example.org.attacker.net/",
+            "https://team.example.org/",
+            "https://xteam.example.org/",
+            "https://a.b.team.example.org/",
+            "http://portal.team.example.org/",
+        ] {
+            assert_eq!(
+                decide(&url(target), &launcher(), Some(&server)),
+                Navigation::OpenExternal,
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_label_server_allows_no_siblings() {
+        let server = url("https://example.com/");
+        for target in ["https://www.example.com/", "https://other.com/"] {
+            assert_eq!(
+                decide(&url(target), &launcher(), Some(&server)),
+                Navigation::OpenExternal,
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn ip_and_localhost_servers_only_same_origin() {
+        for (server, same, others) in [
+            (
+                "http://192.168.10.20:3080/",
+                "http://192.168.10.20:3080/ws",
+                vec![
+                    "https://192.168.10.21/",
+                    "https://1.168.10.20/",
+                    "http://192.168.10.20:8080/",
+                ],
+            ),
+            (
+                "http://localhost:3080/",
+                "http://localhost:3080/ws",
+                vec!["https://www.localhost/", "https://localhost/"],
+            ),
+            (
+                "https://[fd00::1]:3080/",
+                "https://[fd00::1]:3080/ws",
+                vec!["https://[fd00::2]:3080/"],
+            ),
+        ] {
+            let server = url(server);
+            assert_eq!(
+                decide(&url(same), &launcher(), Some(&server)),
+                Navigation::Load,
+                "{same}"
+            );
+            for target in others {
+                assert_eq!(
+                    decide(&url(target), &launcher(), Some(&server)),
+                    Navigation::OpenExternal,
+                    "{target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn navigator_keeps_server_through_portal_login() {
+        let nav = Navigator::new(launcher());
+        let server = url("https://alice.team.example.org/");
+        assert_eq!(nav.handle(&server), Navigation::OpenServer);
+        assert_eq!(
+            nav.handle(&url("https://portal.team.example.org/login")),
+            Navigation::Load
+        );
+        assert_eq!(nav.current_server(), Some(server.clone()));
+        assert_eq!(
+            nav.handle(&url("https://alice.team.example.org/workspace")),
+            Navigation::Load
+        );
+        assert_eq!(nav.current_server(), Some(server));
     }
 
     #[test]

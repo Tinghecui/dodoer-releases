@@ -2,7 +2,7 @@
 
 // 「设置 → 团队管理」（#1882）的外壳：兼管理员的员工看到「成员」「组」两个
 // 标签，只是组长的人只看到「组」。导航里的入口和直接开地址时的「这一页不可用」
-// 由设置外壳管（`settings-shell.tsx`）；两个标签里的内容另外接上。
+// 由设置外壳管（`settings-shell.tsx`）。「成员」的内容在 `team-admin-members.tsx`。
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
@@ -10,6 +10,7 @@ import { useTranslations } from "next-intl"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useTeamAdminAccess } from "@/lib/cowork/admin"
+import { TeamAdminMembers } from "./team-admin-members"
 
 type TeamAdminTab = "members" | "groups"
 
@@ -42,7 +43,12 @@ export function TeamAdminSettings() {
             <TabsTrigger value="groups">{t("adminTabGroups")}</TabsTrigger>
           </TabsList>
           {admin && (
-            <TabsContent value="members" data-team-admin-tab="members" />
+            <TabsContent value="members" data-team-admin-tab="members">
+              <TeamAdminMembers
+                me={access.me.name}
+                portalUrl={access.portalUrl}
+              />
+            </TabsContent>
           )}
           <TabsContent value="groups" data-team-admin-tab="groups" />
         </Tabs>

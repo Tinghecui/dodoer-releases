@@ -163,6 +163,7 @@ describe("每个 op 发出的参数和读回来的结果", () => {
       version: "1.2.3",
       loggedIn: false,
       enabled: true,
+      installing: false,
     }
     expect(await adminCcr("bob")).toEqual(read)
     expect(lastCall()[1]).toEqual({ op: "ccr", name: "bob" })
@@ -244,6 +245,7 @@ describe("宽容地读", () => {
       version: null,
       loggedIn: false,
       enabled: false,
+      installing: false,
     })
     expect(
       normalizeAdminGroup({ id: 3, members: [{ name: "bob", role: "boss" }] })
@@ -252,6 +254,13 @@ describe("宽容地读", () => {
       name: "3",
       members: [{ name: "bob", label: "bob", role: "member", disabled: false }],
     })
+  })
+
+  it("ccr 的 installing：只有 === true 才算还在安装", () => {
+    expect(
+      normalizeAdminCcr({ installed: false, installing: true }).installing
+    ).toBe(true)
+    expect(normalizeAdminCcr({ installing: "true" }).installing).toBe(false)
   })
 
   it("只有 === true 才算真", () => {

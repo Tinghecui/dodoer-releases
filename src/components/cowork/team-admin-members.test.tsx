@@ -1,0 +1,452 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import en from "@/i18n/messages/en.json"
+
+const env = vi.hoisted(() => ({ call: vi.fn(), copy: vi.fn() }))
+vi.mock("@/lib/transport", () => ({
+  getTransport: () => ({ call: env.call }),
+}))
+vi.mock("@/lib/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/utils")>()),
+  copyTextToClipboard: env.copy,
+}))
+
+import {
+  ADMIN_LONG_TIMEOUT_MS,
+  COWORK_ADMIN_COMMAND,
+  type AdminCcr,
+} from "@/lib/cowork/admin"
+import { CCR_INSTALL_POLL_MS, TeamAdminMembers } from "./team-admin-members"
+
+// 账户、组、门户地址、密码全是编的。
+const T = en.CoworkTeam
+const PORTAL = "https://portal.example.test/"
+const USERS = [
+  {
+    name: "alice",
+    label: "爱丽丝",
+    disabled: false,
+    admin: true,
+    groups: [{ id: 1, name: "预发测试组", role: "leader" }],
+  },
+  { name: "bob", label: "鲍勃", disabled: false, admin: false, groups: [] },
+  { name: "carol", label: "卡萝", disabled: true, admin: false, groups: [] },
+]
+
+type Handler = (args: Record<string, unknown>) => unknown
+
+/** 按 op 回数据；`users` 默认回上面三个人。回 Error 时当成调用失败。 */
+function route(handlers: Record<string, Handler> = {}) {
+  env.call.mockImplementation(
+    async (command: string, args: Record<string, unknown>) => {
+      expect(command).toBe(COWORK_ADMIN_COMMAND)
+      const op = String(args.op)
+      const handler =
+        handlers[op] ?? (op === "users" ? () => ({ users: USERS }) : null)
+      if (!handler) throw new Error(`没料到的 op ${op}`)
+      const out = handler(args)
+      if (out instanceof Error) throw out
+      return out
+    }
+  )
+}
+
+function failWith(code: string, message = "") {
+  return Object.assign(new Error(message), { error: { code, message } })
+}
+
+function calls(op: string) {
+  return env.call.mock.calls.filter(
+    ([, args]) => (args as Record<string, unknown>).op === op
+  )
+}
+
+function renderMembers(portalUrl: string | null = PORTAL) {
+  return render(
+    <NextIntlClientProvider locale="en" messages={en}>
+      <TeamAdminMembers me="alice" portalUrl={portalUrl} />
+    </NextIntlClientProvider>
+  )
+}
+
+async function rowOf(name: string) {
+  return (await screen.findByText(name)).closest(
+    "[data-admin-user]"
+  ) as HTMLElement
+}
+
+async function confirmDialog() {
+  const dialog = await screen.findByRole("alertdialog")
+  fireEvent.click(within(dialog).getByRole("button", { name: T.adminConfirm }))
+}
+
+// 服务端回的样子：平时不带 installing
+const CCR: Omit<AdminCcr, "installing"> = {
+  installed: true,
+  version: "1.2.3",
+  loggedIn: false,
+  enabled: false,
+}
+
+beforeEach(() => {
+  env.call.mockReset()
+  env.copy.mockReset()
+  env.copy.mockResolvedValue(true)
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe("成员列表（#1882 完成标准 4）", () => {
+  it("列出登录名、显示名、状态、兼管理员和所在的组", async () => {
+    route()
+    renderMembers()
+    const alice = await rowOf("alice")
+    expect(within(alice).getByText("爱丽丝")).toBeInTheDocument()
+    expect(within(alice).getByText(T.adminStatusActive)).toBeInTheDocument()
+    expect(within(alice).getByText(T.adminIsAdmin)).toBeInTheDocument()
+    expect(within(alice).getByText(/预发测试组/)).toBeInTheDocument()
+    const carol = await rowOf("carol")
+    expect(within(carol).getByText(T.adminStatusDisabled)).toBeInTheDocument()
+    expect(within(carol).queryByText(T.adminIsAdmin)).not.toBeInTheDocument()
+    // 默认超时：不带 timeoutMs
+    expect(calls("users")[0][2]).toEqual({ timeoutMs: undefined })
+  })
+
+  it("自己那一行没有「停用」", async () => {
+    route()
+    renderMembers()
+    const alice = await rowOf("alice")
+    expect(
+      within(alice).queryByRole("button", { name: T.adminDisable })
+    ).not.toBeInTheDocument()
+    const bob = await rowOf("bob")
+    expect(
+      within(bob).getByRole("button", { name: T.adminDisable })
+    ).toBeInTheDocument()
+  })
+})
+
+describe("开通员工", () => {
+  it("提交期间按钮禁用，成功后只显示一次初始密码，带复制按钮和提示", async () => {
+    let finish: (value: unknown) => void = () => {}
+    route({
+      user_add: () => new Promise((resolve) => (finish = resolve)),
+    })
+    renderMembers()
+    await rowOf("alice")
+    fireEvent.change(screen.getByLabelText(T.adminAddName), {
+      target: { value: "dave" },
+    })
+    fireEvent.change(screen.getByLabelText(T.adminAddLabel), {
+      target: { value: "大卫" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: T.adminAddSubmit }))
+    const pending = await screen.findByRole("button", {
+      name: T.adminAddSubmitting,
+    })
+    expect(pending).toBeDisabled()
+    const [, args, options] = calls("user_add")[0]
+    expect(args).toEqual({ op: "user_add", name: "dave", label: "大卫" })
+    expect(options).toEqual({ timeoutMs: ADMIN_LONG_TIMEOUT_MS })
+
+    await act(async () => {
+      finish({ name: "dave", label: "大卫", initialPassword: "假密码-甲乙丙" })
+    })
+    const secret = await screen.findByText("假密码-甲乙丙")
+    expect(secret).toHaveAttribute("dir", "ltr")
+    expect(screen.getByText(T.adminPasswordOnce)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: T.adminCopy }))
+    await waitFor(() => expect(env.copy).toHaveBeenCalledWith("假密码-甲乙丙"))
+    // 成功后重新拉一次列表
+    await waitFor(() => expect(calls("users")).toHaveLength(2))
+
+    fireEvent.click(screen.getByRole("button", { name: T.adminDismiss }))
+    expect(screen.queryByText("假密码-甲乙丙")).not.toBeInTheDocument()
+  })
+
+  it("exists 显示服务端给的 message", async () => {
+    route({ user_add: () => failWith("exists", "这个登录名已经有人用了") })
+    renderMembers()
+    await rowOf("alice")
+    fireEvent.change(screen.getByLabelText(T.adminAddName), {
+      target: { value: "bob" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: T.adminAddSubmit }))
+    expect(
+      await screen.findByText("这个登录名已经有人用了")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: T.adminAddSubmit })
+    ).not.toBeDisabled()
+  })
+})
+
+describe("停用 / 启用、重置密码", () => {
+  it("停用先弹确认，确认后才调用，并用返回值刷新状态", async () => {
+    route({ user_disable: () => ({ name: "bob", disabled: true }) })
+    renderMembers()
+    const bob = await rowOf("bob")
+    fireEvent.click(within(bob).getByRole("button", { name: T.adminDisable }))
+    expect(calls("user_disable")).toHaveLength(0)
+    await confirmDialog()
+    await waitFor(() => expect(calls("user_disable")).toHaveLength(1))
+    expect(calls("user_disable")[0][1]).toEqual({
+      op: "user_disable",
+      name: "bob",
+    })
+    expect(
+      await within(bob).findByText(T.adminStatusDisabled)
+    ).toBeInTheDocument()
+  })
+
+  it("已停用的显示「启用」，取消确认不调用", async () => {
+    route({ user_enable: () => ({ name: "carol", disabled: false }) })
+    renderMembers()
+    const carol = await rowOf("carol")
+    fireEvent.click(within(carol).getByRole("button", { name: T.adminEnable }))
+    const dialog = await screen.findByRole("alertdialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: T.adminCancel }))
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    )
+    expect(calls("user_enable")).toHaveLength(0)
+    fireEvent.click(within(carol).getByRole("button", { name: T.adminEnable }))
+    await confirmDialog()
+    expect(
+      await within(carol).findByText(T.adminStatusActive)
+    ).toBeInTheDocument()
+  })
+
+  it("重置密码确认后只显示一次新密码", async () => {
+    route({
+      user_reset_password: () => ({
+        name: "bob",
+        initialPassword: "假的新密码-丁戊",
+      }),
+    })
+    renderMembers()
+    const bob = await rowOf("bob")
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminResetPassword })
+    )
+    expect(calls("user_reset_password")).toHaveLength(0)
+    await confirmDialog()
+    expect(await screen.findByText("假的新密码-丁戊")).toBeInTheDocument()
+    expect(screen.getByText(T.adminPasswordOnce)).toBeInTheDocument()
+    expect(calls("user_reset_password")[0][2]).toEqual({
+      timeoutMs: undefined,
+    })
+  })
+
+  it("停用失败（invalid）显示服务端的 message", async () => {
+    route({ user_disable: () => failWith("invalid", "不能停用自己") })
+    renderMembers()
+    const bob = await rowOf("bob")
+    fireEvent.click(within(bob).getByRole("button", { name: T.adminDisable }))
+    await confirmDialog()
+    expect(await within(bob).findByText("不能停用自己")).toBeInTheDocument()
+  })
+})
+
+describe("ccr（#1882 完成标准 5）", () => {
+  async function expand(name: string) {
+    const row = await rowOf(name)
+    fireEvent.click(within(row).getByRole("button", { name: T.adminCcrShow }))
+    return row
+  }
+
+  it("展开时调 ccr，装了没登录时显示版本、没启用和登录说明", async () => {
+    route({ ccr: () => CCR })
+    renderMembers()
+    const bob = await expand("bob")
+    expect(
+      await within(bob).findByText(T.adminCcrNotLoggedIn)
+    ).toBeInTheDocument()
+    expect(calls("ccr")[0][1]).toEqual({ op: "ccr", name: "bob" })
+    expect(within(bob).getByText(/1\.2\.3/)).toBeInTheDocument()
+    expect(within(bob).getByText(T.adminCcrOff)).toBeInTheDocument()
+    expect(within(bob).getByText(T.adminCcrLoginHint)).toBeInTheDocument()
+  })
+
+  it("没装、装了已登录各显示各的", async () => {
+    route({
+      ccr: (args) =>
+        args.name === "bob"
+          ? { installed: false, loggedIn: false, enabled: false }
+          : { ...CCR, loggedIn: true, enabled: true },
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    expect(
+      await within(bob).findByText(T.adminCcrNotInstalled)
+    ).toBeInTheDocument()
+    expect(within(bob).queryByText(T.adminCcrLoginHint)).toBeNull()
+    const carol = await expand("carol")
+    expect(await within(carol).findByText(T.adminCcrLoggedIn)).toBeVisible()
+    expect(within(carol).getByText(T.adminCcrOn)).toBeInTheDocument()
+    expect(within(carol).queryByText(T.adminCcrLoginHint)).toBeNull()
+  })
+
+  it("安装带长超时，调用期间按钮禁用，完成后用返回值刷新", async () => {
+    let finish: (value: unknown) => void = () => {}
+    route({
+      ccr: () => ({ installed: false, loggedIn: false, enabled: false }),
+      ccr_install: () => new Promise((resolve) => (finish = resolve)),
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotInstalled)
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminCcrInstall })
+    )
+    await waitFor(() =>
+      expect(
+        within(bob).getByRole("button", { name: T.adminCcrInstall })
+      ).toBeDisabled()
+    )
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrEnable })
+    ).toBeDisabled()
+    expect(calls("ccr_install")[0][1]).toEqual({
+      op: "ccr_install",
+      name: "bob",
+    })
+    expect(calls("ccr_install")[0][2]).toEqual({
+      timeoutMs: ADMIN_LONG_TIMEOUT_MS,
+    })
+    await act(async () => {
+      finish({ ...CCR, enabled: true })
+    })
+    expect(
+      await within(bob).findByText(T.adminCcrNotLoggedIn)
+    ).toBeInTheDocument()
+    expect(within(bob).getByText(T.adminCcrOn)).toBeInTheDocument()
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrInstall })
+    ).not.toBeDisabled()
+  })
+
+  it("启用、停用分别调 ccr_enable、ccr_disable，用默认超时", async () => {
+    route({
+      ccr: () => CCR,
+      ccr_enable: () => ({ ...CCR, enabled: true }),
+      ccr_disable: () => ({ ...CCR, enabled: false }),
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrOff)
+    fireEvent.click(within(bob).getByRole("button", { name: T.adminCcrEnable }))
+    expect(await within(bob).findByText(T.adminCcrOn)).toBeInTheDocument()
+    expect(calls("ccr_enable")[0][1]).toEqual({ op: "ccr_enable", name: "bob" })
+    expect(calls("ccr_enable")[0][2]).toEqual({ timeoutMs: undefined })
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminCcrDisable })
+    )
+    expect(await within(bob).findByText(T.adminCcrOff)).toBeInTheDocument()
+    expect(calls("ccr_disable")[0][1]).toEqual({
+      op: "ccr_disable",
+      name: "bob",
+    })
+  })
+
+  it("安装回 installing：显示还在安装，隔一阵子调 ccr 直到装完", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let installing = false
+    route({
+      ccr: () =>
+        installing
+          ? { ...CCR, installed: false, installing: true }
+          : { ...CCR, enabled: true },
+      ccr_install: () => {
+        installing = true
+        return { ...CCR, installed: false, installing: true }
+      },
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotLoggedIn)
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminCcrInstall })
+    )
+    expect(
+      await within(bob).findByText(T.adminCcrInstalling)
+    ).toBeInTheDocument()
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrEnable })
+    ).toBeDisabled()
+    const before = calls("ccr").length
+    installing = false
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CCR_INSTALL_POLL_MS + 10)
+    })
+    await waitFor(() => expect(calls("ccr").length).toBeGreaterThan(before))
+    expect(
+      await within(bob).findByText(T.adminCcrNotLoggedIn)
+    ).toBeInTheDocument()
+    expect(within(bob).queryByText(T.adminCcrInstalling)).toBeNull()
+  })
+
+  it("busy 显示服务端的 message", async () => {
+    route({
+      ccr: () => CCR,
+      ccr_enable: () => failWith("busy", "正在安装，稍后再试"),
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrOff)
+    fireEvent.click(within(bob).getByRole("button", { name: T.adminCcrEnable }))
+    expect(
+      await within(bob).findByText("正在安装，稍后再试")
+    ).toBeInTheDocument()
+  })
+})
+
+describe("登录过期、没权限、服务器太老（#1882 完成标准 8）", () => {
+  it("signedOut：显示重新登录的提示和门户链接，不白屏", async () => {
+    route({ users: () => ({ signedOut: true }) })
+    renderMembers()
+    expect(await screen.findByText(T.adminSignedOut)).toBeInTheDocument()
+    expect(
+      screen.getByRole("link", { name: T.adminOpenPortal })
+    ).toHaveAttribute("href", PORTAL)
+  })
+
+  it("signedOut 没有门户地址时只显示提示", async () => {
+    route({ users: () => ({ signedOut: true }) })
+    renderMembers(null)
+    expect(await screen.findByText(T.adminSignedOut)).toBeInTheDocument()
+    expect(screen.queryByRole("link")).not.toBeInTheDocument()
+  })
+
+  it("操作时登录过期也提示", async () => {
+    route({ user_disable: () => ({ signedOut: true }) })
+    renderMembers()
+    const bob = await rowOf("bob")
+    fireEvent.click(within(bob).getByRole("button", { name: T.adminDisable }))
+    await confirmDialog()
+    expect(await screen.findByText(T.adminSignedOut)).toBeInTheDocument()
+  })
+
+  it("forbidden：显示「你没有这个权限」", async () => {
+    route({ users: () => failWith("forbidden", "服务端的原文") })
+    renderMembers()
+    expect(await screen.findByText(T.adminForbidden)).toBeInTheDocument()
+  })
+
+  it("not_implemented：显示服务器还不支持", async () => {
+    route({ users: () => failWith("not_implemented") })
+    renderMembers()
+    expect(await screen.findByText(T.adminNotImplemented)).toBeInTheDocument()
+  })
+})

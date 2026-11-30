@@ -67,6 +67,8 @@ export interface AdminCcr {
   version: string | null
   loggedIn: boolean
   enabled: boolean
+  /** `ccr_install` 等到头还没装完时为真：隔一阵子再调 `ccr` 看。 */
+  installing: boolean
 }
 
 export interface AdminGroupMember {
@@ -174,6 +176,7 @@ export function normalizeAdminCcr(raw: unknown): AdminCcr {
     version: str(r.version) || null,
     loggedIn: r.loggedIn === true,
     enabled: r.enabled === true,
+    installing: r.installing === true,
   }
 }
 

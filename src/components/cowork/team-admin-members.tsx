@@ -1,0 +1,656 @@
+"use client"
+
+// 「设置 → 团队管理」的「成员」标签（#1882 第 2 行），只有兼管理员的员工有：
+// 成员列表（登录名、显示名、在用 / 已停用、是不是兼管理员、所在的组）、开通
+// 员工、停用 / 启用、重置密码，展开一行看 ccr 并安装 / 启用 / 停用。
+//
+// 谁能做什么全由服务端判断；出错时 `forbidden`、`not_implemented`、登录过期
+// 给固定的一句，别的错误码一律显示服务端给的 message（给人看的中文）。
+// 初始密码、新密码只放在这个组件的内存里显示一次：不进 store、不落盘、不打
+// 日志，关掉提示或离开这一页就没了。
+
+import { useCallback, useEffect, useId, useRef, useState } from "react"
+import { ChevronRight } from "lucide-react"
+import { useTranslations } from "next-intl"
+
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { BrowserLink } from "@/components/ui/browser-link"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import {
+  adminCcr,
+  adminCcrDisable,
+  adminCcrEnable,
+  adminCcrInstall,
+  adminUserAdd,
+  adminUserDisable,
+  adminUserEnable,
+  adminUserResetPassword,
+  adminUsers,
+  type AdminCcr,
+  type AdminUser,
+} from "@/lib/cowork/admin"
+import {
+  TEAM_SIGNED_OUT_CODE,
+  toCoworkTeamError,
+  type CoworkTeamError,
+} from "@/lib/cowork/team"
+import { cn, copyTextToClipboard } from "@/lib/utils"
+
+/** `ccr_install` 回 `installing` 以后，隔多久调一次 `ccr` 看装完没有。 */
+export const CCR_INSTALL_POLL_MS = 3000
+
+/** 只显示一次的密码：开号的初始密码或重置后的新密码。 */
+interface OneTimeSecret {
+  kind: "created" | "reset"
+  name: string
+  password: string
+}
+
+type PendingAction = { kind: "disable" | "enable" | "reset"; user: AdminUser }
+
+/**
+ * 一次 `cowork_admin` 失败给人看的样子：登录过期带门户链接（有的话），
+ * `forbidden`、`not_implemented` 是固定的一句，别的用服务端给的 message。
+ */
+export function TeamAdminErrorNotice({
+  error,
+  portalUrl,
+  className,
+}: {
+  error: CoworkTeamError
+  portalUrl: string | null
+  className?: string
+}) {
+  const t = useTranslations("CoworkTeam")
+  let text: string
+  if (error.code === TEAM_SIGNED_OUT_CODE) text = t("adminSignedOut")
+  else if (error.code === "forbidden") text = t("adminForbidden")
+  else if (error.code === "not_implemented") text = t("adminNotImplemented")
+  else text = error.message || t("errorGeneric")
+  return (
+    <div role="alert" className={cn("text-xs text-destructive", className)}>
+      <p>{text}</p>
+      {error.code === TEAM_SIGNED_OUT_CODE && portalUrl && (
+        <BrowserLink href={portalUrl} className="underline underline-offset-2">
+          {t("adminOpenPortal")}
+        </BrowserLink>
+      )}
+    </div>
+  )
+}
+
+function SecretNotice({
+  secret,
+  onDismiss,
+}: {
+  secret: OneTimeSecret
+  onDismiss: () => void
+}) {
+  const t = useTranslations("CoworkTeam")
+  const [copied, setCopied] = useState(false)
+  return (
+    <section
+      role="status"
+      className="space-y-2 rounded-lg border border-border bg-muted/40 p-3"
+    >
+      <p className="text-xs font-medium">
+        {secret.kind === "created"
+          ? t("adminInitialPasswordFor", { name: secret.name })
+          : t("adminNewPasswordFor", { name: secret.name })}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <code
+          dir="ltr"
+          className="rounded bg-background px-2 py-1 font-mono text-sm select-all"
+        >
+          {secret.password}
+        </code>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          onClick={() => {
+            void copyTextToClipboard(secret.password).then((ok) => {
+              if (ok) setCopied(true)
+            })
+          }}
+        >
+          {copied ? t("adminCopied") : t("adminCopy")}
+        </Button>
+        <Button type="button" size="xs" variant="ghost" onClick={onDismiss}>
+          {t("adminDismiss")}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">{t("adminPasswordOnce")}</p>
+    </section>
+  )
+}
+
+function AddUserForm({
+  portalUrl,
+  onCreated,
+}: {
+  portalUrl: string | null
+  onCreated: (secret: OneTimeSecret) => void
+}) {
+  const t = useTranslations("CoworkTeam")
+  const nameId = useId()
+  const labelId = useId()
+  const [name, setName] = useState("")
+  const [label, setLabel] = useState("")
+  const [adding, setAdding] = useState(false)
+  const [error, setError] = useState<CoworkTeamError | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  const submit = () => {
+    const login = name.trim()
+    if (!login || adding) return
+    setAdding(true)
+    setError(null)
+    adminUserAdd(login, label.trim()).then(
+      (created) => {
+        if (!mounted.current) return
+        setAdding(false)
+        setName("")
+        setLabel("")
+        onCreated({
+          kind: "created",
+          name: created.name || login,
+          password: created.initialPassword,
+        })
+      },
+      (err: unknown) => {
+        if (!mounted.current) return
+        setAdding(false)
+        setError(toCoworkTeamError(err))
+      }
+    )
+  }
+
+  return (
+    <form
+      className="space-y-2 rounded-lg border border-border p-3"
+      onSubmit={(event) => {
+        event.preventDefault()
+        submit()
+      }}
+    >
+      <h2 className="text-xs font-semibold">{t("adminAddTitle")}</h2>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="space-y-1">
+          <Label htmlFor={nameId} className="text-xs">
+            {t("adminAddName")}
+          </Label>
+          <Input
+            id={nameId}
+            dir="ltr"
+            autoComplete="off"
+            value={name}
+            disabled={adding}
+            onChange={(event) => setName(event.target.value)}
+            className="h-8 w-40"
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor={labelId} className="text-xs">
+            {t("adminAddLabel")}
+          </Label>
+          <Input
+            id={labelId}
+            autoComplete="off"
+            value={label}
+            disabled={adding}
+            onChange={(event) => setLabel(event.target.value)}
+            className="h-8 w-40"
+          />
+        </div>
+        <Button type="submit" size="sm" disabled={adding || !name.trim()}>
+          {adding ? t("adminAddSubmitting") : t("adminAddSubmit")}
+        </Button>
+      </div>
+      {error && <TeamAdminErrorNotice error={error} portalUrl={portalUrl} />}
+    </form>
+  )
+}
+
+/** 展开一行时的 ccr：状态、三个按钮、装了没登录时的说明。 */
+function CcrPanel({
+  name,
+  portalUrl,
+}: {
+  name: string
+  portalUrl: string | null
+}) {
+  const t = useTranslations("CoworkTeam")
+  const [ccr, setCcr] = useState<AdminCcr | null>(null)
+  const [busy, setBusy] = useState(true)
+  const [error, setError] = useState<CoworkTeamError | null>(null)
+  const mounted = useRef(true)
+
+  const run = useCallback((call: () => Promise<AdminCcr>) => {
+    setBusy(true)
+    setError(null)
+    call().then(
+      (next) => {
+        if (!mounted.current) return
+        setCcr(next)
+        setBusy(false)
+      },
+      (err: unknown) => {
+        if (!mounted.current) return
+        setError(toCoworkTeamError(err))
+        setBusy(false)
+      }
+    )
+  }, [])
+
+  // 展开时看一次
+  useEffect(() => {
+    mounted.current = true
+    adminCcr(name).then(
+      (next) => {
+        if (mounted.current) {
+          setCcr(next)
+          setBusy(false)
+        }
+      },
+      (err: unknown) => {
+        if (mounted.current) {
+          setError(toCoworkTeamError(err))
+          setBusy(false)
+        }
+      }
+    )
+    return () => {
+      mounted.current = false
+    }
+  }, [name])
+
+  // 还在安装：隔一阵子再看，直到没有 `installing`
+  useEffect(() => {
+    if (!ccr?.installing) return
+    const timer = setTimeout(() => {
+      adminCcr(name).then(
+        (next) => {
+          if (mounted.current) setCcr(next)
+        },
+        (err: unknown) => {
+          if (!mounted.current) return
+          setError(toCoworkTeamError(err))
+          // 看不了就停在这里，不再一直调
+          setCcr((prev) => (prev ? { ...prev, installing: false } : prev))
+        }
+      )
+    }, CCR_INSTALL_POLL_MS)
+    return () => clearTimeout(timer)
+  }, [ccr, name])
+
+  const locked = busy || ccr?.installing === true
+
+  let state: string | null = null
+  if (ccr?.installing) state = t("adminCcrInstalling")
+  else if (ccr && !ccr.installed) state = t("adminCcrNotInstalled")
+  else if (ccr && !ccr.loggedIn) state = t("adminCcrNotLoggedIn")
+  else if (ccr) state = t("adminCcrLoggedIn")
+
+  return (
+    <div className="space-y-2 border-t border-border px-3 py-2">
+      {!ccr && busy && (
+        <p className="text-xs text-muted-foreground">{t("adminCcrLoading")}</p>
+      )}
+      {ccr && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {state && <span>{state}</span>}
+          <span className="text-muted-foreground">
+            {ccr.enabled ? t("adminCcrOn") : t("adminCcrOff")}
+          </span>
+          {ccr.version && (
+            <span dir="ltr" className="text-muted-foreground">
+              {t("adminCcrVersion", { version: ccr.version })}
+            </span>
+          )}
+        </div>
+      )}
+      {ccr && ccr.installed && !ccr.loggedIn && !ccr.installing && (
+        <p className="text-xs text-muted-foreground">
+          {t("adminCcrLoginHint")}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={locked}
+          onClick={() => run(() => adminCcrInstall(name))}
+        >
+          {t("adminCcrInstall")}
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={locked}
+          onClick={() => run(() => adminCcrEnable(name))}
+        >
+          {t("adminCcrEnable")}
+        </Button>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={locked}
+          onClick={() => run(() => adminCcrDisable(name))}
+        >
+          {t("adminCcrDisable")}
+        </Button>
+      </div>
+      {error && <TeamAdminErrorNotice error={error} portalUrl={portalUrl} />}
+    </div>
+  )
+}
+
+function MemberRow({
+  user,
+  self,
+  busy,
+  error,
+  portalUrl,
+  onAsk,
+}: {
+  user: AdminUser
+  self: boolean
+  busy: boolean
+  error: CoworkTeamError | null
+  portalUrl: string | null
+  onAsk: (action: PendingAction) => void
+}) {
+  const t = useTranslations("CoworkTeam")
+  const [open, setOpen] = useState(false)
+  const groups = user.groups.map((group) =>
+    group.role === "leader"
+      ? t("adminGroupLeader", { group: group.name })
+      : group.name
+  )
+  return (
+    <li data-admin-user={user.name} className="rounded-lg border border-border">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <ChevronRight
+            aria-hidden
+            className={cn("transition-transform", open && "rotate-90")}
+          />
+          {t("adminCcrShow")}
+        </Button>
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-x-2 text-sm">
+            <span className="font-medium">{user.label}</span>
+            <span dir="ltr" className="text-xs text-muted-foreground">
+              {user.name}
+            </span>
+            {user.admin && (
+              <span className="rounded bg-muted px-1.5 text-[0.6875rem]">
+                {t("adminIsAdmin")}
+              </span>
+            )}
+            <span
+              className={cn(
+                "text-xs",
+                user.disabled ? "text-destructive" : "text-muted-foreground"
+              )}
+            >
+              {user.disabled
+                ? t("adminStatusDisabled")
+                : t("adminStatusActive")}
+            </span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {groups.length > 0 ? groups.join(", ") : t("adminNoGroups")}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {/* 自己那一行不画「停用」：服务端也不让停用自己 */}
+          {!self && (
+            <Button
+              type="button"
+              size="xs"
+              variant={user.disabled ? "outline" : "destructive"}
+              disabled={busy}
+              onClick={() =>
+                onAsk({ kind: user.disabled ? "enable" : "disable", user })
+              }
+            >
+              {user.disabled ? t("adminEnable") : t("adminDisable")}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onAsk({ kind: "reset", user })}
+          >
+            {t("adminResetPassword")}
+          </Button>
+        </div>
+      </div>
+      {error && (
+        <TeamAdminErrorNotice
+          error={error}
+          portalUrl={portalUrl}
+          className="px-3 pb-2"
+        />
+      )}
+      {open && <CcrPanel name={user.name} portalUrl={portalUrl} />}
+    </li>
+  )
+}
+
+export function TeamAdminMembers({
+  me,
+  portalUrl,
+}: {
+  /** 自己的登录名：自己那一行不画「停用」。 */
+  me: string
+  portalUrl: string | null
+}) {
+  const t = useTranslations("CoworkTeam")
+  const [users, setUsers] = useState<AdminUser[] | null>(null)
+  const [loadError, setLoadError] = useState<CoworkTeamError | null>(null)
+  const [secret, setSecret] = useState<OneTimeSecret | null>(null)
+  const [pending, setPending] = useState<PendingAction | null>(null)
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set())
+  const [rowErrors, setRowErrors] = useState<
+    Readonly<Record<string, CoworkTeamError>>
+  >({})
+  const mounted = useRef(true)
+
+  const load = useCallback(() => {
+    adminUsers().then(
+      (next) => {
+        if (!mounted.current) return
+        setUsers(next)
+        setLoadError(null)
+      },
+      (err: unknown) => {
+        if (mounted.current) setLoadError(toCoworkTeamError(err))
+      }
+    )
+  }, [])
+
+  useEffect(() => {
+    mounted.current = true
+    load()
+    return () => {
+      mounted.current = false
+    }
+  }, [load])
+
+  const setRowBusy = (name: string, on: boolean) =>
+    setBusy((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(name)
+      else next.delete(name)
+      return next
+    })
+
+  const setRowError = (name: string, error: CoworkTeamError | null) =>
+    setRowErrors((prev) => {
+      const next = { ...prev }
+      if (error) next[name] = error
+      else delete next[name]
+      return next
+    })
+
+  const run = (action: PendingAction) => {
+    const name = action.user.name
+    setRowBusy(name, true)
+    setRowError(name, null)
+    const done = () => {
+      if (mounted.current) setRowBusy(name, false)
+    }
+    const fail = (err: unknown) => {
+      if (!mounted.current) return
+      setRowError(name, toCoworkTeamError(err))
+      done()
+    }
+    if (action.kind === "reset") {
+      adminUserResetPassword(name).then((reset) => {
+        if (!mounted.current) return
+        setSecret({
+          kind: "reset",
+          name: reset.name || name,
+          password: reset.initialPassword,
+        })
+        done()
+      }, fail)
+      return
+    }
+    const call = action.kind === "disable" ? adminUserDisable : adminUserEnable
+    call(name).then((state) => {
+      if (!mounted.current) return
+      setUsers((prev) =>
+        prev
+          ? prev.map((user) =>
+              user.name === name ? { ...user, disabled: state.disabled } : user
+            )
+          : prev
+      )
+      done()
+    }, fail)
+  }
+
+  const confirmTexts = pending
+    ? {
+        disable: [
+          t("adminConfirmDisableTitle", { name: pending.user.name }),
+          t("adminConfirmDisableBody"),
+        ],
+        enable: [
+          t("adminConfirmEnableTitle", { name: pending.user.name }),
+          t("adminConfirmEnableBody"),
+        ],
+        reset: [
+          t("adminConfirmResetTitle", { name: pending.user.name }),
+          t("adminConfirmResetBody"),
+        ],
+      }[pending.kind]
+    : null
+
+  return (
+    <div className="space-y-3">
+      {secret && (
+        <SecretNotice
+          // 换了一个密码时复制状态从头来
+          key={`${secret.kind}:${secret.name}:${secret.password}`}
+          secret={secret}
+          onDismiss={() => setSecret(null)}
+        />
+      )}
+      {loadError ? (
+        <TeamAdminErrorNotice error={loadError} portalUrl={portalUrl} />
+      ) : users === null ? (
+        <p className="text-xs text-muted-foreground">
+          {t("adminMembersLoading")}
+        </p>
+      ) : (
+        <>
+          <AddUserForm
+            portalUrl={portalUrl}
+            onCreated={(next) => {
+              setSecret(next)
+              load()
+            }}
+          />
+          {users.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              {t("adminMembersEmpty")}
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {users.map((user) => (
+                <MemberRow
+                  key={user.name}
+                  user={user}
+                  self={user.name === me}
+                  busy={busy.has(user.name)}
+                  error={rowErrors[user.name] ?? null}
+                  portalUrl={portalUrl}
+                  onAsk={setPending}
+                />
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      <AlertDialog
+        open={pending !== null}
+        onOpenChange={(open) => {
+          if (!open) setPending(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmTexts?.[0]}</AlertDialogTitle>
+            <AlertDialogDescription>{confirmTexts?.[1]}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("adminCancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const action = pending
+                setPending(null)
+                if (action) run(action)
+              }}
+            >
+              {t("adminConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
+}

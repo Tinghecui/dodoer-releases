@@ -1,3 +1,4 @@
+# Xcode 工程每次由 `tauri ios init` 按 tauri.conf.json 生成，不进 Git（见 scripts/testflight.sh）
+/gen/
+/node_modules/
 /target/
-# tauri-build 每次编译生成的权限 schema
-/gen/schemas/

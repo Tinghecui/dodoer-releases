@@ -55,8 +55,13 @@ const chrome = vi.hoisted(() => ({
 vi.mock("@/contexts/sidebar-context", () => ({
   useSidebarContext: () => ({ isOpen: chrome.sidebarOpen }),
 }))
+const auxSetOpen = vi.hoisted(() => vi.fn<(open: boolean) => void>())
 vi.mock("@/contexts/aux-panel-context", () => ({
   useAuxPanelContext: () => ({ isOpen: chrome.auxOpen }),
+  useOptionalAuxPanelContext: () => ({
+    isOpen: chrome.auxOpen,
+    setOpen: auxSetOpen,
+  }),
 }))
 vi.mock("@/hooks/use-appearance", () => ({
   useZoomLevel: () => ({ zoomLevel: 100, setZoomLevel: vi.fn() }),
@@ -206,6 +211,10 @@ beforeEach(() => {
   chrome.sidebarOpen = true
   chrome.auxOpen = false
   chrome.mode = "conversation"
+  auxSetOpen.mockReset()
+  auxSetOpen.mockImplementation((open) => {
+    chrome.auxOpen = open
+  })
 })
 
 afterEach(() => {
@@ -821,6 +830,66 @@ describe("SharedSessionHost", () => {
     expect(footer.style.paddingBottom).toBe("")
   })
 
+  // #1820：和自己会话的留言栏（#1649）一样，对话列加留言栏这一行太窄、辅助面板
+  // 又开着时，先收起辅助面板；关掉只读视图时再打开。
+  describe("room for the comments column (#1820)", () => {
+    function measureRow(width: number) {
+      return vi
+        .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: HTMLElement) {
+          const aside = this.querySelector(":scope > [data-comments-sidebar]")
+          const w = aside ? width : 0
+          return {
+            width: w,
+            height: 600,
+            top: 0,
+            left: 0,
+            right: w,
+            bottom: 600,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect
+        })
+    }
+
+    it("too narrow: closes the aux panel, and reopens it when the view closes", async () => {
+      chrome.auxOpen = true
+      const spy = measureRow(600)
+      try {
+        makeAvailable()
+        api.teamEntries.mockResolvedValue(page([]))
+        renderHost()
+        await open()
+        expect(auxSetOpen).toHaveBeenCalledWith(false)
+        expect(auxSetOpen).toHaveBeenCalledTimes(1)
+        act(() => {
+          useCoworkTeamStore.getState().closeSharedSession()
+        })
+        await flush()
+        expect(view()).toBeNull()
+        expect(auxSetOpen).toHaveBeenLastCalledWith(true)
+        expect(auxSetOpen).toHaveBeenCalledTimes(2)
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    it("wide enough: leaves the aux panel alone", async () => {
+      chrome.auxOpen = true
+      const spy = measureRow(1200)
+      try {
+        makeAvailable()
+        api.teamEntries.mockResolvedValue(page([]))
+        renderHost()
+        await open()
+        expect(auxSetOpen).not.toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+      }
+    })
+  })
+
   // 第 7 行：「让我的智能体接着做」只开我自己的草稿、预填输入框，不发送。
   describe("let my agent continue", () => {
     const openDraft = vi.fn()
@@ -1018,6 +1087,24 @@ describe("SharedSessionHost", () => {
         expect(text).not.toContain("team-read")
       }
     )
+
+    // #1823：复用到的预填草稿正好就是当前标签时，当前标签没变，只读视图
+    // 也要收起，不然草稿被盖在下面，看起来点了没反应。
+    it("closes the read-only view even when the reused draft is already the active tab", async () => {
+      useTabStore.setState({ activeTabId: "draft-1" })
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      renderHost()
+      await open()
+      expect(
+        document.querySelector("[data-shared-session-view]")
+      ).not.toBeNull()
+      clickContinue()
+      expect(useTabStore.getState().activeTabId).toBe("draft-1")
+      expect(useCoworkTeamStore.getState().viewing).toBeNull()
+      expect(document.querySelector("[data-shared-session-view]")).toBeNull()
+      expect(prompt()).toMatch(/member-a\/42/)
+    })
 
     it("falls back to a folderless chat draft when no project is open", async () => {
       useAppWorkspaceStore.setState({ activeFolderId: null, allFolders: [] })

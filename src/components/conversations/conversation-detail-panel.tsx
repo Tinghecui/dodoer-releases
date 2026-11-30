@@ -166,6 +166,7 @@ import { useCoworkText } from "@/lib/cowork/i18n"
 import { ModelSwitchContext } from "@/lib/cowork/model-switch"
 import { useCachedCoworkInfo } from "@/lib/cowork/info"
 import { openAgentSignIn, signInViaPortal } from "@/lib/cowork/sign-in"
+import { forwardAsPrompt } from "@/lib/cowork/forward-connect"
 import {
   createSessionLostRetry,
   sessionLostNeedsNotice,
@@ -3462,15 +3463,35 @@ const ConversationTabView = memo(function ConversationTabView({
   // "connected" — which would silently drop the note. The message queue holds it
   // (visible above the composer) and auto-flushes when the turn completes, so
   // the user's note is never lost.
+  //
+  // #1819：排队区只在连着的时候往外发、自己不连。智能体空闲被回收以后，
+  // 「交给我的智能体」放进排队区的话没人去连就一直卡着，所以入队以后连接
+  // 断着就顺手连上（当前标签 handleFocus，后台标签在后台连），连上由排队区发出。
   const feedbackEnabled = useFeedbackEnabled()
   const resendFeedbackAsPrompt = useCallback(
     (text: string) => {
-      mqEnqueue(
-        { blocks: [{ type: "text", text }], displayText: text },
-        selectedModeId
-      )
+      forwardAsPrompt({
+        enqueue: () =>
+          mqEnqueue(
+            { blocks: [{ type: "text", text }], displayText: text },
+            selectedModeId
+          ),
+        status: connStatusRef.current,
+        isActive,
+        canConnect: canAutoConnect && agentUnavailableReason == null,
+        focus: handleFocus,
+        reconnectInBackground,
+      })
     },
-    [mqEnqueue, selectedModeId]
+    [
+      mqEnqueue,
+      selectedModeId,
+      isActive,
+      canAutoConnect,
+      agentUnavailableReason,
+      handleFocus,
+      reconnectInBackground,
+    ]
   )
   const feedback = useSessionFeedback({
     connectionId: conn.connectionId,

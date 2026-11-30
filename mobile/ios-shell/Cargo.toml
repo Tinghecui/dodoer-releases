@@ -3,7 +3,7 @@
 # 本地验证：在这个目录下 `cargo test`（主机平台就能编，不需要 iOS 工具链）。
 [package]
 name = "coteam-ios-shell"
-version = "1.0.0"
+version = "1.1.0"
 description = "coteam iOS shell"
 edition = "2021"
 publish = false

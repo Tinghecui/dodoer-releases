@@ -7,7 +7,8 @@ import { describe, expect, it } from "vitest"
 // - 顶栏 actions 里放的是当前标签的「留言」入口；
 // - 留言栏「交给我的智能体」接的是实时反馈重发用的那个入队函数；
 // - 那个入队函数不看会话在不在跑，空闲和在跑都只是进排队区（排队区自己决定
-//   什么时候发），不会走只在「已连接」时才发的直接发送、把留言丢掉。
+//   什么时候发），不会走只在「已连接」时才发的直接发送、把留言丢掉；
+//   连接断着的（智能体空闲被回收），入队后顺手连上（#1819）。
 const source = readFileSync(
   resolve(
     process.cwd(),
@@ -44,12 +45,17 @@ describe("conversation detail panel: session comments wiring", () => {
   it("the enqueue only queues, the same whether the session is idle or running", () => {
     const body = sliceFrom(
       "const resendFeedbackAsPrompt = useCallback(",
-      "[mqEnqueue, selectedModeId]"
+      "reconnectInBackground,\n    ]"
     )
     expect(body).toMatch(
       /mqEnqueue\(\s*\{\s*blocks:\s*\[\{\s*type:\s*"text",\s*text\s*\}\],\s*displayText:\s*text\s*\},\s*selectedModeId\s*\)/
     )
-    // 不按连接状态分路，也不直接发送。
-    expect(body).not.toMatch(/connStatus|handleSend|sendPrompt/)
+    // 不直接发送，由排队区发。
+    expect(body).not.toMatch(/handleSend|sendPrompt/)
+    // #1819：入队后连接断着的顺手连上（规则在 forwardAsPrompt，有单测）。
+    expect(body).toMatch(/forwardAsPrompt\(\{/)
+    expect(body).toMatch(/status:\s*connStatusRef\.current/)
+    expect(body).toMatch(/focus:\s*handleFocus/)
+    expect(body).toMatch(/\breconnectInBackground,/)
   })
 })

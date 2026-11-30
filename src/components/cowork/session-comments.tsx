@@ -831,9 +831,9 @@ const MIN_CONVERSATION_PX = 420
  * #1649：留言栏和对话并排。这一行（留言栏的父元素）分给对话列的宽度不到
  * `MIN_CONVERSATION_PX`、右侧辅助面板又开着时，留言栏开着期间先把辅助面板收起，
  * 关掉留言栏（或切走会话）时再打开。一次打开只收一次：之后用户自己再打开辅助
- * 面板，不跟用户抢。
+ * 面板，不跟用户抢。同事会话的只读视图也用它（#1820）。
  */
-function useRoomForComments(asideRef: RefObject<HTMLElement | null>) {
+export function useRoomForComments(asideRef: RefObject<HTMLElement | null>) {
   const aux = useOptionalAuxPanelContext()
   const auxRef = useRef(aux)
   useEffect(() => {

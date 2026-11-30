@@ -62,6 +62,7 @@ import {
   CommentOnEntryButton,
   CommentsSidebar,
   entryPreview,
+  useRoomForComments,
   useSessionComments,
 } from "@/components/cowork/session-comments"
 import {
@@ -470,6 +471,9 @@ function SharedSessionView({
         ? t("sharedViewContinuePromptLeader", params)
         : t("sharedViewContinuePromptShared", params)
     )
+    // #1823：复用的预填草稿正好是当前标签时，当前标签没变，外壳不会因为
+    // 换标签收起只读视图，草稿被盖在下面像点了没反应。这里明确收起一次。
+    useCoworkTeamStore.getState().closeSharedSession()
   }, [id, owner, ownerLabel, reasons, t])
 
   return (
@@ -622,10 +626,25 @@ function SharedSessionView({
             </SharedCommentFooter>
           )}
         </div>
-        {!gone && <CommentsSidebar api={comments} />}
+        {!gone && <SharedCommentsSidebar api={comments} />}
       </div>
     </div>
   )
+}
+
+/**
+ * #1820：右侧留言栏。和自己会话的留言栏（#1649）一样，对话列加留言栏这一行
+ * 太窄、辅助面板又开着时先收起辅助面板，留言栏收起（视图关掉、会话不在了）时
+ * 再打开，免得 1024 宽下对话列被挤成一窄条。
+ */
+function SharedCommentsSidebar({
+  api,
+}: {
+  api: ReturnType<typeof useSessionComments>
+}) {
+  const asideRef = useRef<HTMLElement>(null)
+  useRoomForComments(asideRef)
+  return <CommentsSidebar api={api} asideRef={asideRef} />
 }
 
 /**

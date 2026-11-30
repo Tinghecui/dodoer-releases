@@ -58,4 +58,15 @@ describe("团队管理页的两个标签（#1882）", () => {
       screen.queryByRole("tab", { name: en.CoworkTeam.adminTabMembers })
     ).not.toBeInTheDocument()
   })
+
+  it("组标签里挂的是组列表，按组长视角读 groups", async () => {
+    renderPage({ ...STATUS, leaderOf: [{ id: 1, name: "预发测试组" }] })
+    expect(
+      await screen.findByText(en.CoworkTeam.adminGroupsEmpty)
+    ).toBeInTheDocument()
+    const ops = env.call.mock.calls
+      .filter(([command]) => command === "cowork_admin")
+      .map(([, args]) => (args as { op: string }).op)
+    expect(ops).toEqual(["groups"])
+  })
 })

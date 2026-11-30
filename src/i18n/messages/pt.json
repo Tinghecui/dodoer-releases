@@ -8154,17 +8154,9 @@
   },
   "Dispatcher": {
     "title": "Despachante",
-    "historyLabel": "Conversas do despachante",
-    "newConversation": "Nova conversa",
-    "chooseAgent": "Escolher o agente",
-    "newWithAgent": "Nova conversa com {agent}",
-    "untitled": "Conversa sem título",
-    "empty": "O despachante ainda não tem conversas",
-    "emptyHint": "Inicie uma conversa e diga ao despachante o que você quer fazer. Ele pode abrir sessões nos seus projetos, enviar mensagens a elas e informar você.",
     "loading": "Carregando…",
     "loadFailed": "Não foi possível abrir o despachante",
-    "retry": "Tentar novamente",
-    "createFailed": "Não foi possível iniciar uma nova conversa"
+    "retry": "Tentar novamente"
   },
   "JennyProgress": {
     "tabLabel": "Progresso do Jenny",

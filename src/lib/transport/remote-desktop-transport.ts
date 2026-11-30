@@ -6,6 +6,7 @@ import { WS_READY_CHANNEL } from "./constants"
 import type { AttachTransportHost } from "./web-event-stream"
 import { WebEventStream } from "./web-event-stream"
 import { ServerInfoChannel } from "./server-info"
+import { WakeWatcher, type WakeReason } from "./wake-watch"
 import type { ServerCompat } from "@/lib/cowork/compat"
 import { beginApiCall, type ApiResult } from "@/lib/telemetry"
 import { isRemoteTokenRejected } from "@/lib/app-error"
@@ -190,6 +191,11 @@ export class RemoteDesktopTransport implements Transport {
   /// `wsReadyCallbacks` after a short delay so `WebEventStream.reattachAll`
   /// runs once per failure burst rather than once per failed frame.
   private sendFailRetryTimer: ReturnType<typeof setTimeout> | null = null
+  /// #1842：睡醒、长时间后台回来时的兜底刷新（`wake-watch.ts`）。开始连服务器
+  /// 时才开始盯，销毁时停。
+  private wakeWatcher = new WakeWatcher((reason, gapMs) =>
+    this.refreshAfterWake(reason, gapMs)
+  )
 
   constructor(config: RemoteTransportConfig) {
     this.config = {
@@ -379,6 +385,36 @@ export class RemoteDesktopTransport implements Transport {
       clearTimeout(this.recoveryTimer)
       this.recoveryTimer = null
     }
+    this.runReconnectCallbacks()
+  }
+
+  /// #1842 兜底刷新：睡醒或长时间后台回来，不管连接看起来怎样，都通知各处
+  /// 重新拉数据；连着的话把打开着的对话订阅带着原来的进度重新发一遍。
+  /// 没连着时不动「下次连上要刷新」的标记，真连上时照常再刷新一次。
+  private refreshAfterWake(reason: WakeReason, gapMs: number): void {
+    if (this.destroyed) return
+    const why = `${reason === "visible" ? "back to foreground" : "sleep detected"} after ${Math.round(gapMs / 1000)}s`
+    if (this.wsOpen) {
+      this.logToDesktop(
+        `remote ${this.config.id}: fallback refresh on connection #${this.readySeq ?? "?"} (${why})`
+      )
+      this.recoveryNeeded = false
+      if (this.recoveryTimer !== null) {
+        clearTimeout(this.recoveryTimer)
+        this.recoveryTimer = null
+      }
+      this.runReconnectCallbacks()
+      this.runWsReadyCallbacks()
+    } else {
+      this.logToDesktop(
+        `remote ${this.config.id}: fallback refresh while ${this.connectionState}, last connection #${this.readySeq ?? "?"} (${why})`
+      )
+      this.runReconnectCallbacks()
+    }
+  }
+
+  private runReconnectCallbacks(): void {
+    this.wakeWatcher.noteRefreshed()
     for (const callback of this.reconnectCallbacks) {
       try {
         callback()
@@ -516,6 +552,7 @@ export class RemoteDesktopTransport implements Transport {
 
   private async startWs() {
     this.wsStarted = true
+    this.wakeWatcher.start()
     try {
       const unlisten = await getCurrentWebview().listen<WsFrame>(
         `remote-ws-event-${this.config.id}`,
@@ -560,6 +597,16 @@ export class RemoteDesktopTransport implements Transport {
       this.recoveryNeeded = true
       this.setConnectionState("disconnected")
       throw err
+    }
+  }
+
+  private runWsReadyCallbacks(): void {
+    for (const cb of this.wsReadyCallbacks) {
+      try {
+        cb()
+      } catch (err) {
+        console.error("[RemoteDesktopTransport] wsReady callback threw:", err)
+      }
     }
   }
 
@@ -610,13 +657,7 @@ export class RemoteDesktopTransport implements Transport {
       }
       // Notify EventStream so it can re-issue attach frames for any
       // active subscriptions. Fires on initial connect AND every reconnect.
-      for (const cb of this.wsReadyCallbacks) {
-        try {
-          cb()
-        } catch (err) {
-          console.error("[RemoteDesktopTransport] wsReady callback threw:", err)
-        }
-      }
+      this.runWsReadyCallbacks()
       if (shouldRefresh) {
         // Reconnect path: server-side receiver_count was 0 during the
         // disconnect window, so any event fired in that gap was dropped.
@@ -655,6 +696,7 @@ export class RemoteDesktopTransport implements Transport {
     if (this.destroyed) return
     this.destroyed = true
     this.wsOpen = false
+    this.wakeWatcher.destroy()
     if (this.recoveryTimer !== null) {
       clearTimeout(this.recoveryTimer)
       this.recoveryTimer = null

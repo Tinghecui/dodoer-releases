@@ -8154,17 +8154,9 @@
   },
   "Dispatcher": {
     "title": "調度員",
-    "historyLabel": "調度員的對話",
-    "newConversation": "新對話",
-    "chooseAgent": "選擇智慧體",
-    "newWithAgent": "用 {agent} 開新對話",
-    "untitled": "未命名對話",
-    "empty": "調度員還沒有對話",
-    "emptyHint": "開一個新對話，告訴調度員你要辦的事。它可以在你的專案裡開工作階段、給工作階段發話，再向你回報。",
     "loading": "正在載入…",
     "loadFailed": "打不開調度員",
-    "retry": "重試",
-    "createFailed": "沒能開新對話"
+    "retry": "重試"
   },
   "JennyProgress": {
     "tabLabel": "Jenny 進度",

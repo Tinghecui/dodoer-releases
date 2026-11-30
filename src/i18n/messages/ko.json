@@ -8154,17 +8154,9 @@
   },
   "Dispatcher": {
     "title": "디스패처",
-    "historyLabel": "디스패처 대화",
-    "newConversation": "새 대화",
-    "chooseAgent": "에이전트 선택",
-    "newWithAgent": "{agent}(으)로 새 대화",
-    "untitled": "제목 없는 대화",
-    "empty": "아직 디스패처 대화가 없습니다",
-    "emptyHint": "새 대화를 시작하고 디스패처에게 할 일을 알려 주세요. 프로젝트에서 세션을 열고, 메시지를 보내고, 결과를 보고합니다.",
     "loading": "불러오는 중…",
     "loadFailed": "디스패처를 열 수 없습니다",
-    "retry": "다시 시도",
-    "createFailed": "새 대화를 시작하지 못했습니다"
+    "retry": "다시 시도"
   },
   "JennyProgress": {
     "tabLabel": "Jenny 진행 상황",

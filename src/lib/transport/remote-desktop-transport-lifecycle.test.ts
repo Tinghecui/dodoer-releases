@@ -9,6 +9,7 @@ import {
 } from "vitest"
 import type { EventEnvelope, LiveSessionSnapshot } from "@/lib/types"
 import { RemoteDesktopTransport } from "./remote-desktop-transport"
+import { runningWakeWatcherCount } from "./wake-watch"
 import type { RemoteTransportConfig } from "./types"
 
 const { invokeMock, listenMock, getCurrentWebviewMock } = vi.hoisted(() => ({
@@ -91,6 +92,11 @@ function disconnect() {
  */
 function tokenRefused() {
   emit({ channel: "__unauthorized__", payload: null })
+}
+
+/** 还挂着的计时器，不算睡眠检测的（#1842，每个开始连接、没销毁的 transport 一个）。 */
+function pendingTimers() {
+  return vi.getTimerCount() - runningWakeWatcherCount()
 }
 
 async function flush() {
@@ -251,7 +257,7 @@ describe("RemoteDesktopTransport lifecycle", () => {
 
     // No 5s timeout should be needed to release the original promise.
     expect(resolved).toHaveBeenCalledTimes(1)
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 
   it("preserves reconnect waiters across repeated disconnect notifications", async () => {
@@ -273,7 +279,7 @@ describe("RemoteDesktopTransport lifecycle", () => {
 
     expect(subscribed).toHaveBeenCalledTimes(1)
     expect(readyWaiter).toHaveBeenCalledTimes(1)
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 
   it("bounds readiness waits for older servers that never emit __ready__", async () => {
@@ -347,7 +353,7 @@ describe("RemoteDesktopTransport lifecycle", () => {
     expect(onRestored).toHaveBeenCalledWith(restoredFolders)
     expect(commandCalls("remote_http_call")).toHaveLength(2)
     expect(transport.getConnectionSnapshot()).toBe("connected")
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 
   it.each(["__disconnected__", "__unauthorized__"])(
@@ -375,7 +381,7 @@ describe("RemoteDesktopTransport lifecycle", () => {
 
       expect(onReconnect).toHaveBeenCalledTimes(1)
       expect(subscribed).toHaveBeenCalledTimes(1)
-      expect(vi.getTimerCount()).toBe(0)
+      expect(pendingTimers()).toBe(0)
     }
   )
 
@@ -404,7 +410,7 @@ describe("RemoteDesktopTransport lifecycle", () => {
     await flush()
 
     expect(onReconnect).toHaveBeenCalledTimes(1)
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 
   it("cancels a late initial-read recovery callback when destroyed", async () => {
@@ -426,13 +432,13 @@ describe("RemoteDesktopTransport lifecycle", () => {
     ready()
     rejectRead(error)
     await failedRead
-    expect(vi.getTimerCount()).toBe(1)
+    expect(pendingTimers()).toBe(1)
 
     transport.destroy()
     await flush()
 
     expect(onReconnect).not.toHaveBeenCalled()
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 })
 
@@ -497,7 +503,7 @@ describe("RemoteDesktopTransport manual retry", () => {
     emit({ channel: "acp://event", payload: "recovered event" })
     expect(handlers.onReplay).toHaveBeenCalledWith(replay, 12)
     expect(legacyHandler).toHaveBeenCalledWith("recovered event")
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 
   it("awaits unsubscribe and coalesces repeated retry clicks into one subscribe", async () => {
@@ -567,7 +573,7 @@ describe("RemoteDesktopTransport manual retry", () => {
     expect(commandCalls("remote_ws_subscribe")).toHaveLength(1)
     expect(listenMock).toHaveBeenCalledTimes(1)
     expect(unlisten).toHaveBeenCalledTimes(1)
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 
   it.each(["remote_ws_unsubscribe", "remote_ws_subscribe"])(
@@ -916,7 +922,7 @@ describe("RemoteDesktopTransport attach stream", () => {
         since_seq: 20,
       },
     ])
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 
   it("leaves recovery to the next ready event when a rejected send is followed by disconnect", async () => {
@@ -969,7 +975,7 @@ describe("RemoteDesktopTransport destruction", () => {
     emit({ channel: "acp://event", payload: "late event" })
     expect(onEvent).not.toHaveBeenCalled()
     expect(onReconnect).not.toHaveBeenCalled()
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 
   it("cancels pending send-failure retries when destroyed", async () => {
@@ -979,7 +985,7 @@ describe("RemoteDesktopTransport destruction", () => {
     const handlers = attachHandlers()
     const sub = stream.attach("agent-connection", {}, handlers)
     await flush()
-    expect(vi.getTimerCount()).toBe(1)
+    expect(pendingTimers()).toBe(1)
 
     transport.destroy()
     await vi.advanceTimersByTimeAsync(1_000)
@@ -991,7 +997,7 @@ describe("RemoteDesktopTransport destruction", () => {
 
     expect(sentFrames()).toHaveLength(1)
     expect(handlers.onEvent).not.toHaveBeenCalled()
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 
   it("cleans up an in-flight listener without subscribing after destruction", async () => {
@@ -1014,7 +1020,7 @@ describe("RemoteDesktopTransport destruction", () => {
       invokeMock.mock.calls.filter(([c]) => c === "remote_ws_subscribe")
     ).toHaveLength(0)
     expect(resolved).toHaveBeenCalledTimes(1)
-    expect(vi.getTimerCount()).toBe(0)
+    expect(pendingTimers()).toBe(0)
   })
 
   it("reissues cleanup with the same subscription ID after an in-flight subscribe completes", async () => {
@@ -1049,6 +1055,131 @@ describe("RemoteDesktopTransport destruction", () => {
       })
     }
     expect(unlisten).toHaveBeenCalledTimes(1)
+    expect(pendingTimers()).toBe(0)
+  })
+})
+
+// #1842 第 5 条：睡醒、长时间后台回来的兜底刷新。
+describe("RemoteDesktopTransport wake fallback refresh", () => {
+  let visibility: DocumentVisibilityState
+  beforeEach(() => {
+    visibility = "visible"
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    })
+  })
+  afterEach(() => {
+    delete (document as { visibilityState?: unknown }).visibilityState
+  })
+
+  function setVisibility(next: DocumentVisibilityState) {
+    visibility = next
+    document.dispatchEvent(new Event("visibilitychange"))
+  }
+
+  function desktopLogs() {
+    return commandCalls("remote_proxy_log").map(
+      ([, args]) => args!.message as string
+    )
+  }
+
+  async function connectWithAttach() {
+    const transport = createTransport()
+    const onReconnect = vi.fn()
+    transport.onReconnect(onReconnect)
+    const stream = transport.eventStream()
+    await flush()
+    emit({ channel: "__ready__", payload: null, connectionSeq: 1 })
+    stream.attach("agent-connection", { sinceSeq: 7 }, attachHandlers())
+    return { transport, onReconnect }
+  }
+
+  function attachFrames() {
+    return sentFrames().filter((frame) => frame.action === "attach")
+  }
+
+  it("refreshes once and re-sends attaches with their cursor after 3 minutes hidden", async () => {
+    const { onReconnect } = await connectWithAttach()
+    expect(attachFrames()).toHaveLength(1)
+
+    setVisibility("hidden")
+    await vi.advanceTimersByTimeAsync(3 * 60_000)
+    expect(onReconnect).not.toHaveBeenCalled()
+    setVisibility("visible")
+
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    expect(attachFrames()).toHaveLength(2)
+    expect(attachFrames()[1].since_seq).toBe(7)
+    expect(desktopLogs().some((m) => m.includes("fallback"))).toBe(true)
+    expect(desktopLogs().some((m) => m.includes("#1"))).toBe(true)
+  })
+
+  it("does not refresh after only 30 seconds hidden", async () => {
+    const { onReconnect } = await connectWithAttach()
+    setVisibility("hidden")
+    await vi.advanceTimersByTimeAsync(30_000)
+    setVisibility("visible")
+    expect(onReconnect).not.toHaveBeenCalled()
+    expect(attachFrames()).toHaveLength(1)
+  })
+
+  it("refreshes once when the 30s timer jumps 10 minutes (the machine slept)", async () => {
+    const { onReconnect } = await connectWithAttach()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onReconnect).not.toHaveBeenCalled()
+
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    expect(attachFrames()).toHaveLength(2)
+  })
+
+  it("refreshes once when coming back to the foreground and the timer both notice the same sleep", async () => {
+    const { onReconnect } = await connectWithAttach()
+    setVisibility("hidden")
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    setVisibility("visible")
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    // 计时器醒来后的第一跳也看到隔了 10 分钟，两分钟内不再做。
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("skips the fallback when a normal reconnect just refreshed", async () => {
+    const { onReconnect } = await connectWithAttach()
+    setVisibility("hidden")
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    disconnect()
+    emit({ channel: "__ready__", payload: null, connectionSeq: 2 })
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    setVisibility("visible")
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("still refreshes while disconnected, without consuming the pending recovery", async () => {
+    const { onReconnect } = await connectWithAttach()
+    disconnect()
+    setVisibility("hidden")
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    setVisibility("visible")
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    // 没连着就不发订阅；真的连上时照常再按重连刷新、重新订阅。
+    expect(attachFrames()).toHaveLength(1)
+    emit({ channel: "__ready__", payload: null, connectionSeq: 2 })
+    expect(onReconnect).toHaveBeenCalledTimes(2)
+    expect(attachFrames()).toHaveLength(2)
+  })
+
+  it("stops watching once destroyed", async () => {
+    const { transport, onReconnect } = await connectWithAttach()
+    transport.destroy()
     expect(vi.getTimerCount()).toBe(0)
+    setVisibility("hidden")
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    setVisibility("visible")
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onReconnect).not.toHaveBeenCalled()
+    expect(attachFrames()).toHaveLength(1)
   })
 })

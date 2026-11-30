@@ -8154,17 +8154,9 @@
   },
   "Dispatcher": {
     "title": "ディスパッチャー",
-    "historyLabel": "ディスパッチャーの会話",
-    "newConversation": "新しい会話",
-    "chooseAgent": "エージェントを選択",
-    "newWithAgent": "{agent} で新しい会話",
-    "untitled": "無題の会話",
-    "empty": "ディスパッチャーの会話はまだありません",
-    "emptyHint": "新しい会話を始めて、やってほしいことをディスパッチャーに伝えてください。プロジェクトでセッションを開き、メッセージを送り、結果を報告します。",
     "loading": "読み込み中…",
     "loadFailed": "ディスパッチャーを開けませんでした",
-    "retry": "再試行",
-    "createFailed": "新しい会話を開始できませんでした"
+    "retry": "再試行"
   },
   "JennyProgress": {
     "tabLabel": "Jenny の進捗",

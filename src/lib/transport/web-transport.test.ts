@@ -736,3 +736,127 @@ describe("WebTransport.call when the server rate-limits (429)", () => {
     expect(await result).toEqual({ code: "rate_limited", message: "慢一点" })
   })
 })
+
+// #1842 第 5 条：睡醒、长时间后台回来的兜底刷新。
+describe("WebTransport wake fallback refresh", () => {
+  let visibility: DocumentVisibilityState
+  beforeEach(() => {
+    visibility = "visible"
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    })
+  })
+  afterEach(() => {
+    delete (document as { visibilityState?: unknown }).visibilityState
+  })
+
+  function setVisibility(next: DocumentVisibilityState) {
+    visibility = next
+    document.dispatchEvent(new Event("visibilitychange"))
+  }
+
+  function connectWithAttach() {
+    const { t, ws } = connectReady()
+    const onReconnect = vi.fn()
+    t.onReconnect(onReconnect)
+    t.eventStream().attach(
+      "agent-connection",
+      { sinceSeq: 7 },
+      {
+        onSnapshot: vi.fn(),
+        onReplay: vi.fn(),
+        onEvent: vi.fn(),
+        onDetached: vi.fn(),
+      }
+    )
+    return { t, ws, onReconnect }
+  }
+
+  function attachFrames(ws: MockWebSocket) {
+    return ws.sent
+      .map((text) => JSON.parse(text) as Record<string, unknown>)
+      .filter((frame) => frame.action === "attach")
+  }
+
+  it("refreshes once and re-sends attaches with their cursor after 3 minutes hidden", async () => {
+    const { ws, onReconnect } = connectWithAttach()
+    expect(attachFrames(ws)).toHaveLength(1)
+
+    setVisibility("hidden")
+    await vi.advanceTimersByTimeAsync(3 * 60_000)
+    expect(onReconnect).not.toHaveBeenCalled()
+    setVisibility("visible")
+
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    expect(attachFrames(ws)).toHaveLength(2)
+    expect(attachFrames(ws)[1].since_seq).toBe(7)
+  })
+
+  it("does not refresh after only 30 seconds hidden", async () => {
+    const { ws, onReconnect } = connectWithAttach()
+    setVisibility("hidden")
+    await vi.advanceTimersByTimeAsync(30_000)
+    setVisibility("visible")
+    expect(onReconnect).not.toHaveBeenCalled()
+    expect(attachFrames(ws)).toHaveLength(1)
+  })
+
+  it("refreshes once when the 30s timer jumps 10 minutes (the machine slept)", async () => {
+    const { ws, onReconnect } = connectWithAttach()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onReconnect).not.toHaveBeenCalled()
+
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    expect(attachFrames(ws)).toHaveLength(2)
+  })
+
+  it("refreshes once when coming back to the foreground and the timer both notice the same sleep", async () => {
+    const { onReconnect } = connectWithAttach()
+    setVisibility("hidden")
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    setVisibility("visible")
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    // 计时器醒来后的第一跳也看到隔了 10 分钟，两分钟内不再做。
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("skips the fallback when a normal reconnect just refreshed", async () => {
+    const { ws, onReconnect } = connectWithAttach()
+    fetchMock.mockResolvedValue(ok200())
+    setVisibility("hidden")
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    ws.drop()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const next = lastWs()
+    expect(next).not.toBe(ws)
+    next.open()
+    next.ready()
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    setVisibility("visible")
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not start watching before the event socket is used", async () => {
+    vi.clearAllTimers()
+    const t = new WebTransport("http://localhost")
+    expect(vi.getTimerCount()).toBe(0)
+    t.destroy()
+  })
+
+  it("stops watching once destroyed", async () => {
+    vi.clearAllTimers()
+    const { t, ws, onReconnect } = connectWithAttach()
+    t.destroy()
+    expect(vi.getTimerCount()).toBe(0)
+    setVisibility("hidden")
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    setVisibility("visible")
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onReconnect).not.toHaveBeenCalled()
+    expect(attachFrames(ws)).toHaveLength(1)
+  })
+})

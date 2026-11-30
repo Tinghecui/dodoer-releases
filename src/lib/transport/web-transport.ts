@@ -2,6 +2,7 @@ import { WS_READY_CHANNEL } from "./constants"
 import type { AttachTransportHost } from "./web-event-stream"
 import { WebEventStream } from "./web-event-stream"
 import { ServerInfoChannel } from "./server-info"
+import { WakeWatcher } from "./wake-watch"
 import type {
   CallOptions,
   EventStream,
@@ -197,6 +198,9 @@ export class WebTransport implements Transport {
   private proxyDiscoveryTimer: ReturnType<typeof setTimeout> | null = null
   private proxyDiscoveryAttempts = 0
   private proxyDiscoveryRefused = false
+  // #1842：睡醒、长时间后台回来时的兜底刷新（`wake-watch.ts`）。第一次开
+  // 事件连接时才开始盯，销毁时停。
+  private wakeWatcher = new WakeWatcher(() => this.refreshAfterWake())
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl
@@ -493,6 +497,37 @@ export class WebTransport implements Transport {
     this.probeController = null
   }
 
+  /**
+   * #1842 兜底刷新：睡醒或长时间后台回来，不管连接看起来怎样，都通知各处
+   * 重新拉数据；连着的话把打开着的对话订阅带着原来的进度重新发一遍。
+   */
+  private refreshAfterWake(): void {
+    if (this.destroyed) return
+    this.runReconnectCallbacks()
+    if (this.wsOpen) this.runWsReadyCallbacks()
+  }
+
+  private runReconnectCallbacks(): void {
+    this.wakeWatcher.noteRefreshed()
+    for (const cb of this.reconnectCallbacks) {
+      try {
+        cb()
+      } catch (err) {
+        console.error("[WebTransport] reconnect callback threw:", err)
+      }
+    }
+  }
+
+  private runWsReadyCallbacks(): void {
+    for (const cb of this.wsReadyCallbacks) {
+      try {
+        cb()
+      } catch (err) {
+        console.error("[WebTransport] wsReady callback threw:", err)
+      }
+    }
+  }
+
   private setConnState(next: WebConnState) {
     if (this.connState === next) return
     this.connState = next
@@ -601,6 +636,7 @@ export class WebTransport implements Transport {
     // moved on and corrupt the state machine / schedule a duplicate backoff.
     this.teardownWs()
 
+    this.wakeWatcher.start()
     const wsUrl = this.baseUrl.replace(/^http/, "ws") + "/ws/events"
     this.ws = new WebSocket(wsUrl, buildCodegWebSocketProtocols(token))
     noteWs({ type: "connecting" })
@@ -619,13 +655,7 @@ export class WebTransport implements Transport {
       // the EventStream uses each sub's running `lastAppliedSeq` so the
       // server can pick replay vs. snapshot. Errors in callbacks must not
       // break sibling callbacks.
-      for (const cb of this.wsReadyCallbacks) {
-        try {
-          cb()
-        } catch (err) {
-          console.error("[WebTransport] wsReady callback threw:", err)
-        }
-      }
+      this.runWsReadyCallbacks()
     }
 
     this.ws.onmessage = (msg) => {
@@ -666,13 +696,7 @@ export class WebTransport implements Transport {
             // disconnect window, so any event fired in that gap was dropped.
             // Notify consumers to recover state (e.g. refetch snapshots).
             // Errors in user callbacks must not break sibling callbacks.
-            for (const cb of this.reconnectCallbacks) {
-              try {
-                cb()
-              } catch (err) {
-                console.error("[WebTransport] reconnect callback threw:", err)
-              }
-            }
+            this.runReconnectCallbacks()
           } else {
             this.hasReadiedOnce = true
           }
@@ -828,6 +852,7 @@ export class WebTransport implements Transport {
 
   destroy() {
     this.destroyed = true
+    this.wakeWatcher.destroy()
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null

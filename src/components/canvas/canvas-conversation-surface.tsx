@@ -1298,6 +1298,9 @@ export function CanvasConversationSurface({
           // context-usage ring and connection dot in the picker row read it as
           // a contextKey (they showed nothing at all while it was undefined).
           attachmentTabId={contextKey}
+          // No tab row to find the conversation by, so the ring's saved
+          // session stats (shown until the live usage arrives) need its id.
+          contextConversationId={effectiveConversationId}
           folderPickerOverride={folderPickerOverride}
           isActive={isActive}
           feedbackList={

@@ -81,6 +81,8 @@ interface ChatInputProps {
   /** Pass-through: see `MessageInput.promptSuggestion`. */
   promptSuggestion?: string | null
   attachmentTabId?: string | null
+  /** Pass-through: see `MessageInput.contextConversationId`. */
+  contextConversationId?: number | null
   /** Pass-through: see `MessageInput`. */
   folderPickerOverride?: ConversationFolderPickerOverride
   draftStorageKey?: string | null
@@ -231,6 +233,7 @@ export const ChatInput = memo(function ChatInput({
   availableCommands,
   promptSuggestion,
   attachmentTabId,
+  contextConversationId,
   folderPickerOverride,
   draftStorageKey,
   getSentHistory,
@@ -730,6 +733,7 @@ export const ChatInput = memo(function ChatInput({
               promptSuggestion={promptSuggestion}
               commandsLoading={commandsLoading}
               attachmentTabId={attachmentTabId}
+              contextConversationId={contextConversationId}
               folderPickerOverride={folderPickerOverride}
               draftStorageKey={draftStorageKey}
               getSentHistory={getSentHistory}

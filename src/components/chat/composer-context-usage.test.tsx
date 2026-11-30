@@ -239,3 +239,43 @@ describe("ComposerContextUsage zeroed counters", () => {
     expect(valueFor(copy.total)).toBe("2.8K")
   })
 })
+
+describe("ComposerContextUsage outside a tab", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  // 画布卡片和调度员页面没有标签行，按 tabId 找不到会话；它们直接给会话号，
+  // 圆圈照样读会话存下来的用量（实时用量来之前就靠它）。
+  it("reads the saved session stats of the conversation it is given", () => {
+    const tabs: TabSlice = { tabs: [] }
+    const runtime: RuntimeSlice = {
+      byConversationId: new Map([
+        [
+          9,
+          {
+            sessionStats: {
+              total_usage: usage({ input_tokens: 1_000 }),
+              total_duration_ms: 0,
+              context_window_usage_percent: 42,
+            } as SessionStats,
+          },
+        ],
+      ]),
+    }
+    mockTabs.mockImplementation((sel: (s: TabSlice) => unknown) => sel(tabs))
+    mockRuntime.mockImplementation((sel: (s: RuntimeSlice) => unknown) =>
+      sel(runtime)
+    )
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ComposerContextUsage
+          tabId="dispatcher-conversation-9"
+          conversationId={9}
+        />
+      </NextIntlClientProvider>
+    )
+
+    expect(screen.getByText("42.0%")).toBeInTheDocument()
+  })
+})

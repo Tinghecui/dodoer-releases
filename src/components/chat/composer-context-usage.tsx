@@ -33,8 +33,16 @@ const ICON_CIRCUMFERENCE = 2 * Math.PI * ICON_RADIUS
  * window comes from that tab's connection (`contextKey`), and the fallback /
  * token breakdown from that conversation's own runtime-store session stats — so
  * every loaded/tiled composer shows its own context, not the active one's.
+ * A composer outside a tab (a canvas card, the dispatcher page) has no tab row,
+ * so it names its conversation through `conversationId` instead.
  */
-export function ComposerContextUsage({ tabId }: { tabId: string | null }) {
+export function ComposerContextUsage({
+  tabId,
+  conversationId = null,
+}: {
+  tabId: string | null
+  conversationId?: number | null
+}) {
   const t = useTranslations("Folder.statusBar.tokens")
   const store = useConnectionStore()
   // This tab's own conversation → its per-conversation session stats, read
@@ -43,11 +51,12 @@ export function ComposerContextUsage({ tabId }: { tabId: string | null }) {
   // for `effectiveConversationId`: runtimeConversationId ?? conversationId).
   // Reading per-conversation (rather than one shared "active session" value) is
   // what lets every loaded / tiled composer show its own context.
-  const runtimeConversationId = useTabStore((s) => {
+  const tabConversationId = useTabStore((s) => {
     const tab = s.tabs.find((x) => x.id === tabId)
     if (!tab || tab.kind !== "conversation") return null
     return tab.runtimeConversationId ?? tab.conversationId ?? null
   })
+  const runtimeConversationId = tabConversationId ?? conversationId
   const sessionStats = useConversationRuntimeStore((s) =>
     runtimeConversationId != null
       ? (s.byConversationId.get(runtimeConversationId)?.sessionStats ?? null)

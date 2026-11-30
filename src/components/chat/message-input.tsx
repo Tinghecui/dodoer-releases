@@ -244,6 +244,10 @@ interface MessageInputProps {
   commandsLoading?: boolean
   promptCapabilities: PromptCapabilitiesInfo
   attachmentTabId?: string | null
+  /** The conversation the context-usage circle reads its saved session stats
+   *  from when the composer isn't in a tab (a canvas card, the dispatcher
+   *  page): there is no tab row to look the conversation up by. */
+  contextConversationId?: number | null
   /** Identity + switching for a composer that isn't in a tab (a canvas card).
    *  Passed straight to the folder picker below the composer; without it that
    *  picker falls back to the workspace's active tab. */
@@ -429,6 +433,7 @@ export function MessageInput({
   commandsLoading = false,
   promptCapabilities,
   attachmentTabId,
+  contextConversationId,
   folderPickerOverride,
   draftStorageKey,
   isActive = false,
@@ -2777,7 +2782,10 @@ export function MessageInput({
             <div className="flex shrink-0 items-center gap-3 pr-px">
               {/* Cowork fork: the device this conversation's agent works on. */}
               <ConversationDeviceBadge tabId={attachmentTabId ?? null} />
-              <ComposerContextUsage tabId={attachmentTabId ?? null} />
+              <ComposerContextUsage
+                tabId={attachmentTabId ?? null}
+                conversationId={contextConversationId ?? null}
+              />
               <ComposerConnectionStatus tabId={attachmentTabId ?? null} />
             </div>
           </div>

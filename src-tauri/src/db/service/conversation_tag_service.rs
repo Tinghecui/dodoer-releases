@@ -494,6 +494,31 @@ pub async fn tag_ids_by_conversation(
     Ok(map)
 }
 
+/// 带标签 `tag_id` 的、没删除的会话编号，从小到大。只按标签查，会话是什么种类、
+/// 在哪个文件夹由调用的地方自己筛（调度员巡检的名单见
+/// `commands::dispatch_tools::watched_session_ids`）。
+pub async fn conversation_ids_with_tag(
+    conn: &DatabaseConnection,
+    tag_id: i32,
+) -> Result<Vec<i32>, DbErr> {
+    let links = conversation_tag_link::Entity::find()
+        .filter(conversation_tag_link::Column::TagId.eq(tag_id))
+        .order_by_asc(conversation_tag_link::Column::ConversationId)
+        .all(conn)
+        .await?;
+    let ids: Vec<i32> = links.into_iter().map(|l| l.conversation_id).collect();
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    let live = conversation::Entity::find()
+        .filter(conversation::Column::Id.is_in(ids))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .order_by_asc(conversation::Column::Id)
+        .all(conn)
+        .await?;
+    Ok(live.into_iter().map(|c| c.id).collect())
+}
+
 /// `app_metadata` key of the branch tag setting, one JSON object.
 const BRANCH_TAG_KEY: &str = "conversation_branch_tag";
 
@@ -1082,5 +1107,47 @@ mod tests {
             get_branch_tag(&db.conn).await.unwrap(),
             branch_tag(true, DEFAULT_BRANCH_TAG_COLOR)
         );
+    }
+
+    /// 调度员巡检的名单（#1910）：按标签列会话编号，删除的不列，摘了标签的不列。
+    #[tokio::test]
+    async fn conversation_ids_with_tag_lists_live_tagged_conversations() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/proj-tagged").await;
+        let tag = global(&db.conn, "调度").await;
+        let other = global(&db.conn, "别的").await;
+        let a = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let b = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let gone = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let untagged = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let elsewhere = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        for id in [a, b, gone] {
+            update_conversation_tags(&db.conn, id, &[tag.id], &[])
+                .await
+                .unwrap();
+        }
+        update_conversation_tags(&db.conn, elsewhere, &[other.id], &[])
+            .await
+            .unwrap();
+        conversation_service::soft_delete(&db.conn, gone)
+            .await
+            .unwrap();
+        assert_eq!(
+            conversation_ids_with_tag(&db.conn, tag.id).await.unwrap(),
+            vec![a, b]
+        );
+        let _ = untagged;
+        // 用户在侧栏摘掉标签以后就不再列出。
+        update_conversation_tags(&db.conn, a, &[], &[tag.id])
+            .await
+            .unwrap();
+        assert_eq!(
+            conversation_ids_with_tag(&db.conn, tag.id).await.unwrap(),
+            vec![b]
+        );
+        assert!(conversation_ids_with_tag(&db.conn, 9999)
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

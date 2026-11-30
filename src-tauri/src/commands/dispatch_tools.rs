@@ -407,8 +407,54 @@ impl DispatchTools {
                     Err(message) => DispatchAnswer::refused(message),
                 }
             }
+            DispatchOp::WatchSessions { add, remove } => {
+                match watch_sessions_core(
+                    &self.db,
+                    &self.emitter,
+                    caller,
+                    &add,
+                    &remove,
+                    self.sessions.as_ref(),
+                )
+                .await
+                {
+                    Ok(watched) => watch_answer(watched),
+                    Err(message) => DispatchAnswer::refused(message),
+                }
+            }
         }
     }
+}
+
+/// `watch_sessions` 的回答：有拒绝的编号、而且这次要加要减的一个都没处理成时算失败，
+/// 部分拒绝时照常返回、在文字里写明哪个编号为什么没处理。
+fn watch_answer(watched: WatchOutcome) -> DispatchAnswer {
+    let mut text = format!("Watching {} session(s).", watched.sessions.len());
+    if !watched.added.is_empty() {
+        text.push_str(&format!(" Added: {}.", join_ids(&watched.added)));
+    }
+    if !watched.removed.is_empty() {
+        text.push_str(&format!(" Removed: {}.", join_ids(&watched.removed)));
+    }
+    for refusal in &watched.refused {
+        text.push_str(&format!(
+            " Refused session {}: {}.",
+            refusal.session_id, refusal.reason
+        ));
+    }
+    let ok = watched.refused.is_empty() || !watched.added.is_empty() || !watched.removed.is_empty();
+    DispatchAnswer {
+        ok,
+        text,
+        result: Some(serde_json::to_value(&watched).unwrap_or_default()),
+    }
+}
+
+fn join_ids(ids: &[i32]) -> String {
+    ids.iter()
+        .map(i32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// `send_to_session` 回给调度员读的那句话。
@@ -780,6 +826,272 @@ pub async fn ensure_dispatch_tag(db: &AppDatabase, emitter: &EventEmitter) -> Re
         .await
         .map_err(|e| format!("record {DISPATCH_TAG_KEY}: {e}"))?;
     Ok(id)
+}
+
+// -------- 巡检名单和 watch_sessions（#1910） ---------------------------------
+
+/// `watch_sessions` 的 `add`、`remove` 每个最多这么多个会话编号。
+pub const WATCH_MAX_SESSIONS: usize = 50;
+
+/// 巡检名单上的一个会话（`watch_sessions` 返回的，`live` 和 `list_sessions` 同一结构）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WatchedSession {
+    pub session_id: i32,
+    pub title: Option<String>,
+    pub link: String,
+    pub live: crate::acp::session_info::SessionLive,
+}
+
+/// `watch_sessions` 没处理的一个编号和原因。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WatchRefusal {
+    pub session_id: i32,
+    pub reason: String,
+}
+
+/// `watch_sessions` 的结果：这次加进、移出的（已经在或本来就不在的也算处理过），
+/// 拒绝的，和改完以后的整个名单。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WatchOutcome {
+    pub added: Vec<i32>,
+    pub removed: Vec<i32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<WatchRefusal>,
+    pub sessions: Vec<WatchedSession>,
+}
+
+/// `app_metadata` 里记着的「调度」标签编号；没记过、记坏了是 `None`。不建标签。
+async fn recorded_dispatch_tag(conn: &DatabaseConnection) -> Result<Option<i32>, String> {
+    Ok(app_metadata_service::get_value(conn, DISPATCH_TAG_KEY)
+        .await
+        .map_err(|e| format!("read {DISPATCH_TAG_KEY}: {e}"))?
+        .and_then(|raw| raw.trim().parse::<i32>().ok()))
+}
+
+/// 巡检名单：带「调度」标签的、没删除的普通会话（`kind = regular`、不是子会话），
+/// 调度员文件夹里的对话就算被手动打了标签也不算。从小到大。
+pub async fn watched_session_ids(conn: &DatabaseConnection) -> Result<Vec<i32>, String> {
+    use crate::db::entities::conversation::{self as conv_entity, ConversationKind};
+    let Some(tag_id) = recorded_dispatch_tag(conn).await? else {
+        return Ok(Vec::new());
+    };
+    let ids = conversation_tag_service::conversation_ids_with_tag(conn, tag_id)
+        .await
+        .map_err(|e| format!("read the watch list: {e}"))?;
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    let rows = conv_entity::Entity::find()
+        .filter(conv_entity::Column::Id.is_in(ids))
+        .filter(conv_entity::Column::DeletedAt.is_null())
+        .all(conn)
+        .await
+        .map_err(|e| format!("read the watch list: {e}"))?;
+    let dispatcher_folders: std::collections::HashSet<i32> = folder::Entity::find()
+        .filter(folder::Column::Kind.eq(FolderKind::Dispatcher))
+        .all(conn)
+        .await
+        .map_err(|e| format!("read the watch list: {e}"))?
+        .into_iter()
+        .map(|f| f.id)
+        .collect();
+    let mut out: Vec<i32> = rows
+        .into_iter()
+        .filter(|r| {
+            r.kind == ConversationKind::Regular
+                && r.parent_id.is_none()
+                && !dispatcher_folders.contains(&r.folder_id)
+        })
+        .map(|r| r.id)
+        .collect();
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// 会话 `id` 能不能进出巡检名单；不能时是给调度员看的原因。
+async fn watch_refusal(conn: &DatabaseConnection, caller: i32, id: i32) -> Option<String> {
+    use crate::db::entities::conversation::{self as conv_entity, ConversationKind};
+    if id == caller {
+        return Some("it is your own conversation".to_string());
+    }
+    let row = match conv_entity::Entity::find_by_id(id)
+        .filter(conv_entity::Column::DeletedAt.is_null())
+        .one(conn)
+        .await
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return Some("it does not exist or was deleted".to_string()),
+        Err(e) => return Some(format!("could not read it: {e}")),
+    };
+    let in_dispatcher_folder = matches!(
+        folder::Entity::find_by_id(row.folder_id).one(conn).await,
+        Ok(Some(f)) if f.kind == FolderKind::Dispatcher
+    );
+    if in_dispatcher_folder {
+        return Some("it is a dispatcher conversation".to_string());
+    }
+    if row.parent_id.is_some() || row.kind == ConversationKind::Delegate {
+        return Some("it is a delegated sub-session; watch its parent session instead".to_string());
+    }
+    if row.kind != ConversationKind::Regular {
+        return Some("it is not an ordinary session".to_string());
+    }
+    None
+}
+
+/// 给会话打上「调度」标签（已经有就不动），并广播给侧栏。
+pub async fn tag_for_watch(
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+    conversation_id: i32,
+) -> Result<(), String> {
+    let tag_id = ensure_dispatch_tag(db, emitter).await?;
+    let row = conversation_service::get_by_id(&db.conn, conversation_id)
+        .await
+        .map_err(|e| format!("read session {conversation_id}: {e}"))?;
+    if row.tag_ids.contains(&tag_id) {
+        return Ok(());
+    }
+    crate::commands::conversation_tags::update_conversation_tags_core(
+        emitter,
+        db,
+        conversation_id,
+        vec![tag_id],
+        Vec::new(),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.message)
+}
+
+/// 摘掉会话的「调度」标签（没有就不动），标签本身不删。
+async fn untag_for_watch(
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+    conversation_id: i32,
+) -> Result<(), String> {
+    let Some(tag_id) = recorded_dispatch_tag(&db.conn).await? else {
+        return Ok(());
+    };
+    let row = conversation_service::get_by_id(&db.conn, conversation_id)
+        .await
+        .map_err(|e| format!("read session {conversation_id}: {e}"))?;
+    if !row.tag_ids.contains(&tag_id) {
+        return Ok(());
+    }
+    crate::commands::conversation_tags::update_conversation_tags_core(
+        emitter,
+        db,
+        conversation_id,
+        Vec::new(),
+        vec![tag_id],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.message)
+}
+
+/// `watch_sessions`：`add` 打标签、`remove` 只摘掉这个会话的「调度」标签（不删标签
+/// 本身），都没给时只列名单。`caller` 是调度员自己的对话。
+pub async fn watch_sessions_core(
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+    caller: i32,
+    add: &[i32],
+    remove: &[i32],
+    live: &dyn crate::acp::session_info::LiveSessionSource,
+) -> Result<WatchOutcome, String> {
+    for (key, ids) in [("add", add), ("remove", remove)] {
+        if ids.len() > WATCH_MAX_SESSIONS {
+            return Err(format!(
+                "`{key}` takes at most {WATCH_MAX_SESSIONS} session ids"
+            ));
+        }
+    }
+    if let Some(both) = add.iter().find(|id| remove.contains(id)) {
+        return Err(format!(
+            "Session {both} is in both `add` and `remove`; name it in only one of them"
+        ));
+    }
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut refused = Vec::new();
+    for (adding, ids) in [(false, remove), (true, add)] {
+        let mut seen = Vec::new();
+        for &id in ids {
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            if let Some(reason) = watch_refusal(&db.conn, caller, id).await {
+                refused.push(WatchRefusal {
+                    session_id: id,
+                    reason,
+                });
+                continue;
+            }
+            let done = if adding {
+                tag_for_watch(db, emitter, id).await
+            } else {
+                untag_for_watch(db, emitter, id).await
+            };
+            match (done, adding) {
+                (Ok(()), true) => added.push(id),
+                (Ok(()), false) => removed.push(id),
+                (Err(reason), _) => refused.push(WatchRefusal {
+                    session_id: id,
+                    reason,
+                }),
+            }
+        }
+    }
+    let sessions = watched_sessions(&db.conn, live).await?;
+    Ok(WatchOutcome {
+        added,
+        removed,
+        refused,
+        sessions,
+    })
+}
+
+/// 巡检名单上的会话，带标题、链接和 `live`（和 `list_sessions` 同一算法，等人含子会话
+/// 往上传的）。
+async fn watched_sessions(
+    conn: &DatabaseConnection,
+    live: &dyn crate::acp::session_info::LiveSessionSource,
+) -> Result<Vec<WatchedSession>, String> {
+    use crate::acp::session_info::{LiveSnapshot, SessionLive};
+    let ids = watched_session_ids(conn).await?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Ok(row) = conversation_service::get_by_id(conn, id).await {
+            rows.push(row);
+        }
+    }
+    let LiveSnapshot {
+        awaiting,
+        running,
+        background,
+    } = live.snapshot().await;
+    crate::acp::awaiting::fill_list_awaiting_from(awaiting, conn, &mut rows).await;
+    Ok(rows
+        .into_iter()
+        .map(|row| WatchedSession {
+            session_id: row.id,
+            title: row
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| t.chars().take(MAX_TITLE_CHARS).collect()),
+            link: format!("{SESSION_LINK_PREFIX}{}", row.id),
+            live: SessionLive::classify(
+                row.awaiting.as_ref(),
+                running.contains(&row.id),
+                background.contains(&row.id),
+            ),
+        })
+        .collect())
 }
 
 // -------- get_project_memory -------------------------------------------------
@@ -1562,5 +1874,300 @@ mod tests {
         let refused = serde_json::to_value(DispatchAnswer::refused("no")).unwrap();
         assert_eq!(refused, json!({ "ok": false, "text": "no" }));
         assert!(!DispatchAnswer::unavailable().ok);
+    }
+
+    // -------- 巡检名单和 watch_sessions（#1910） -----------------------------
+
+    /// 测试用的实时状态：给什么就是什么。
+    struct FixedLive(crate::acp::session_info::LiveSnapshot);
+
+    #[async_trait]
+    impl crate::acp::session_info::LiveSessionSource for FixedLive {
+        async fn snapshot(&self) -> crate::acp::session_info::LiveSnapshot {
+            self.0.clone()
+        }
+    }
+
+    fn idle() -> FixedLive {
+        FixedLive(Default::default())
+    }
+
+    /// 一个项目、调度员文件夹和里面调度员的对话。
+    struct WatchFixture {
+        db: AppDatabase,
+        folder_id: i32,
+        dispatcher: i32,
+        dispatcher_folder: i32,
+    }
+
+    async fn watch_fixture() -> WatchFixture {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/proj-watch").await;
+        let dispatcher_folder = seed_folder(&db, "/tmp/data/dispatcher").await;
+        set_folder(&db, dispatcher_folder, |am| {
+            am.kind = Set(FolderKind::Dispatcher)
+        })
+        .await;
+        let dispatcher = seed_conversation(&db, dispatcher_folder, AgentType::ClaudeCode).await;
+        WatchFixture {
+            db,
+            folder_id,
+            dispatcher,
+            dispatcher_folder,
+        }
+    }
+
+    impl WatchFixture {
+        async fn session(&self) -> i32 {
+            seed_conversation(&self.db, self.folder_id, AgentType::ClaudeCode).await
+        }
+
+        async fn edit(&self, id: i32, edit: impl FnOnce(&mut conv_entity::ActiveModel)) {
+            let row = conv_entity::Entity::find_by_id(id)
+                .one(&self.db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut am = row.into_active_model();
+            edit(&mut am);
+            am.update(&self.db.conn).await.unwrap();
+        }
+
+        /// 像用户在侧栏那样直接打上「调度」标签。
+        async fn tag(&self, id: i32) {
+            let tag = ensure_dispatch_tag(&self.db, &EventEmitter::Noop)
+                .await
+                .unwrap();
+            conversation_tag_service::update_conversation_tags(&self.db.conn, id, &[tag], &[])
+                .await
+                .unwrap();
+        }
+
+        async fn untag(&self, id: i32) {
+            let tag = ensure_dispatch_tag(&self.db, &EventEmitter::Noop)
+                .await
+                .unwrap();
+            conversation_tag_service::update_conversation_tags(&self.db.conn, id, &[], &[tag])
+                .await
+                .unwrap();
+        }
+
+        async fn watched(&self) -> Vec<i32> {
+            watched_session_ids(&self.db.conn).await.unwrap()
+        }
+
+        async fn watch(&self, add: &[i32], remove: &[i32]) -> Result<WatchOutcome, String> {
+            watch_sessions_core(
+                &self.db,
+                &EventEmitter::Noop,
+                self.dispatcher,
+                add,
+                remove,
+                &idle(),
+            )
+            .await
+        }
+    }
+
+    /// 完成标准 1：名单 = 带「调度」标签的、没删除的普通会话；删除的、委托子会话、
+    /// 调度员文件夹里的（即使被手动打了标签）不列；摘了标签就不再列出。
+    #[tokio::test]
+    async fn the_watch_list_is_the_dispatch_tag_minus_what_cannot_be_watched() {
+        let f = watch_fixture().await;
+        assert!(f.watched().await.is_empty(), "no tag yet, nothing watched");
+        let a = f.session().await;
+        let b = f.session().await;
+        let untagged = f.session().await;
+        let deleted = f.session().await;
+        let child = f.session().await;
+        f.edit(child, |am| {
+            am.parent_id = Set(Some(a));
+            am.kind = Set(ConversationKind::Delegate);
+        })
+        .await;
+        let other_dispatcher =
+            seed_conversation(&f.db, f.dispatcher_folder, AgentType::ClaudeCode).await;
+        for id in [a, b, deleted, child, f.dispatcher, other_dispatcher] {
+            f.tag(id).await;
+        }
+        conversation_service::soft_delete(&f.db.conn, deleted)
+            .await
+            .unwrap();
+        assert_eq!(f.watched().await, vec![a, b]);
+        assert!(!f.watched().await.contains(&untagged));
+
+        f.untag(a).await;
+        assert_eq!(f.watched().await, vec![b]);
+    }
+
+    /// 完成标准 3：`add` 打标签进名单，`remove` 只摘这个会话的标签（标签本身还在），
+    /// 都不给时只列名单；返回名单上每个会话的编号、标题、链接和 `live`。
+    #[tokio::test]
+    async fn watch_sessions_adds_removes_and_lists() {
+        let f = watch_fixture().await;
+        let a = f.session().await;
+        let b = f.session().await;
+        f.edit(a, |am| am.title = Set(Some("  登录页  ".to_string())))
+            .await;
+
+        let added = f.watch(&[a, b, a], &[]).await.expect("add");
+        assert_eq!(added.added, vec![a, b]);
+        assert!(added.removed.is_empty() && added.refused.is_empty());
+        assert_eq!(f.watched().await, vec![a, b]);
+        let first = &added.sessions[0];
+        assert_eq!(first.session_id, a);
+        assert_eq!(first.title.as_deref(), Some("登录页"));
+        assert_eq!(first.link, format!("codeg://session/{a}"));
+        assert_eq!(
+            first.live.state,
+            crate::acp::session_info::LiveStateKind::Idle
+        );
+
+        let removed = f.watch(&[], &[a]).await.expect("remove");
+        assert_eq!(removed.removed, vec![a]);
+        assert_eq!(
+            removed
+                .sessions
+                .iter()
+                .map(|s| s.session_id)
+                .collect::<Vec<_>>(),
+            vec![b]
+        );
+        // 只摘这个会话的标签，标签本身还在，别的会话照旧带着。
+        let tags = conversation_tag_service::list_tags(&f.db.conn)
+            .await
+            .unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].name, DISPATCH_TAG_NAME);
+
+        let listed = f.watch(&[], &[]).await.expect("list");
+        assert!(listed.added.is_empty() && listed.removed.is_empty());
+        assert_eq!(listed.sessions.len(), 1);
+        assert_eq!(listed.sessions[0].session_id, b);
+
+        // 实时状态和 list_sessions 同一结构：在跑的报 running。
+        let running = FixedLive(crate::acp::session_info::LiveSnapshot {
+            running: [b].into_iter().collect(),
+            ..Default::default()
+        });
+        let live =
+            watch_sessions_core(&f.db, &EventEmitter::Noop, f.dispatcher, &[], &[], &running)
+                .await
+                .unwrap();
+        assert_eq!(
+            live.sessions[0].live.state,
+            crate::acp::session_info::LiveStateKind::Running
+        );
+        let json = serde_json::to_value(&live.sessions[0]).unwrap();
+        assert_eq!(json["live"]["state"], "running");
+        assert_eq!(json["link"], format!("codeg://session/{b}"));
+    }
+
+    /// 完成标准 3：调度员自己的对话、调度员文件夹里的会话、委托子会话、已删除或不存在
+    /// 的会话都拒绝，写明编号和原因；同一次调用里合法的照常处理。
+    #[tokio::test]
+    async fn watch_sessions_refuses_what_cannot_be_watched() {
+        let f = watch_fixture().await;
+        let ok = f.session().await;
+        let other_dispatcher =
+            seed_conversation(&f.db, f.dispatcher_folder, AgentType::ClaudeCode).await;
+        let child = f.session().await;
+        f.edit(child, |am| {
+            am.parent_id = Set(Some(ok));
+            am.kind = Set(ConversationKind::Delegate);
+        })
+        .await;
+        let deleted = f.session().await;
+        conversation_service::soft_delete(&f.db.conn, deleted)
+            .await
+            .unwrap();
+
+        let out = f
+            .watch(
+                &[f.dispatcher, other_dispatcher, child, deleted, 9999, ok],
+                &[],
+            )
+            .await
+            .expect("the good one still goes through");
+        assert_eq!(out.added, vec![ok]);
+        assert_eq!(f.watched().await, vec![ok]);
+        let reason = |id: i32| {
+            out.refused
+                .iter()
+                .find(|r| r.session_id == id)
+                .unwrap_or_else(|| panic!("{id} should be refused: {:?}", out.refused))
+                .reason
+                .clone()
+        };
+        assert!(
+            reason(f.dispatcher).contains("your own"),
+            "{}",
+            reason(f.dispatcher)
+        );
+        assert!(
+            reason(other_dispatcher).contains("dispatcher"),
+            "{}",
+            reason(other_dispatcher)
+        );
+        assert!(reason(child).contains("sub-session"), "{}", reason(child));
+        assert!(reason(deleted).contains("does not exist or was deleted"));
+        assert!(reason(9999).contains("does not exist or was deleted"));
+        assert_eq!(out.refused.len(), 5);
+        // 没被打上标签。
+        for id in [f.dispatcher, other_dispatcher, child] {
+            let row = conversation_service::get_by_id(&f.db.conn, id)
+                .await
+                .unwrap();
+            assert!(row.tag_ids.is_empty(), "{id}");
+        }
+        // `remove` 同样查。
+        let out = f.watch(&[], &[9999]).await.unwrap();
+        assert!(out.removed.is_empty());
+        assert_eq!(out.refused[0].session_id, 9999);
+
+        // 回给调度员的话：全被拒是失败，写明编号；部分拒绝照常成功。
+        let all_refused = watch_answer(f.watch(&[child], &[]).await.unwrap());
+        assert!(!all_refused.ok);
+        assert!(
+            all_refused.text.contains(&format!("session {child}")),
+            "{}",
+            all_refused.text
+        );
+        let partly = watch_answer(f.watch(&[child, ok], &[]).await.unwrap());
+        assert!(partly.ok);
+        assert!(
+            partly.text.contains(&format!("session {child}")),
+            "{}",
+            partly.text
+        );
+    }
+
+    /// 每个列表最多 50 个；同一个编号不能又加又减。整次调用拒绝，什么都不改。
+    #[tokio::test]
+    async fn watch_sessions_caps_each_list() {
+        let f = watch_fixture().await;
+        let a = f.session().await;
+        let too_many: Vec<i32> = (1..=51).collect();
+        let error = f.watch(&too_many, &[]).await.unwrap_err();
+        assert!(error.contains("50"), "{error}");
+        let error = f.watch(&[], &too_many).await.unwrap_err();
+        assert!(error.contains("50"), "{error}");
+        let error = f.watch(&[a], &[a]).await.unwrap_err();
+        assert!(error.contains("both"), "{error}");
+        assert!(f.watched().await.is_empty());
+    }
+
+    /// 打标签已经有了就不动；打完名单里有它。
+    #[tokio::test]
+    async fn tag_for_watch_is_idempotent() {
+        let f = watch_fixture().await;
+        let a = f.session().await;
+        tag_for_watch(&f.db, &EventEmitter::Noop, a).await.unwrap();
+        tag_for_watch(&f.db, &EventEmitter::Noop, a).await.unwrap();
+        let row = conversation_service::get_by_id(&f.db.conn, a)
+            .await
+            .unwrap();
+        assert_eq!(row.tag_ids.len(), 1);
+        assert_eq!(f.watched().await, vec![a]);
     }
 }

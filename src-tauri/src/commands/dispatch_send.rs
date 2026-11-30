@@ -483,8 +483,28 @@ impl DispatchSessions {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// `send_to_session`。`caller` 是调度员自己的对话。
+    /// `send_to_session`。`caller` 是调度员自己的对话。发成了（`sent` / `queued` /
+    /// `steered` / `interrupted_and_sent`）就给目标打上「调度」标签，进巡检名单
+    /// （#1910）；打不上只记警告，不影响发话结果。被拒的不打。
     pub async fn send_to_session(
+        self: &Arc<Self>,
+        caller: i32,
+        session_id: i32,
+        text: &str,
+        mode: DispatchSendMode,
+    ) -> Result<SendOutcome, String> {
+        let sent = self
+            .send_to_session_untagged(caller, session_id, text, mode)
+            .await?;
+        if let Err(e) =
+            super::dispatch_tools::tag_for_watch(&self.db, &self.emitter, session_id).await
+        {
+            tracing::warn!(session_id, "[dispatcher] tag the session for watching: {e}");
+        }
+        Ok(sent)
+    }
+
+    async fn send_to_session_untagged(
         self: &Arc<Self>,
         caller: i32,
         session_id: i32,
@@ -956,6 +976,14 @@ impl DispatchSessions {
             })
             .collect();
         WaitOutcome { reason, sessions }
+    }
+}
+
+/// `watch_sessions` 返回名单时的 `live` 和 `wait_sessions` 同一份来源。
+#[async_trait]
+impl LiveSessionSource for DispatchSessions {
+    async fn snapshot(&self) -> LiveSnapshot {
+        self.driver.live().await
     }
 }
 
@@ -1735,5 +1763,113 @@ mod tests {
         waiter.abort();
         let _ = waiter.await;
         assert_eq!(f.driver.wakes.receiver_count(), before);
+    }
+
+    // -------- #1910：发成了就进巡检名单 --------------------------------------
+
+    impl Fixture {
+        /// 会话现在带着「调度」标签（标签编号按 `app_metadata` 里记着的）。
+        async fn tagged(&self, id: i32) -> bool {
+            let tag = crate::db::service::app_metadata_service::get_value(
+                &self.db.conn,
+                super::super::dispatch_tools::DISPATCH_TAG_KEY,
+            )
+            .await
+            .unwrap()
+            .and_then(|raw| raw.parse::<i32>().ok());
+            let Some(tag) = tag else {
+                return false;
+            };
+            conversation_service::get_by_id(&self.db.conn, id)
+                .await
+                .map(|row| row.tag_ids.contains(&tag))
+                .unwrap_or(false)
+        }
+
+        async fn mark(&self, id: i32, edit: impl FnOnce(&mut conv_entity::ActiveModel)) {
+            let row = conv_entity::Entity::find_by_id(id)
+                .one(&self.db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut am = row.into_active_model();
+            edit(&mut am);
+            am.update(&self.db.conn).await.unwrap();
+        }
+    }
+
+    /// 完成标准 2：`sent` / `queued` / `steered` / `interrupted_and_sent` 四种结果
+    /// 都给目标打上「调度」标签，已经有了不重复打。
+    #[tokio::test]
+    async fn every_successful_send_tags_the_target_for_watching() {
+        let f = fixture().await;
+        let cases = [
+            (false, DispatchSendMode::Queue, SendResult::Sent),
+            (true, DispatchSendMode::Queue, SendResult::Queued),
+            (true, DispatchSendMode::Steer, SendResult::Steered),
+            (
+                true,
+                DispatchSendMode::Interrupt,
+                SendResult::InterruptedAndSent,
+            ),
+        ];
+        for (running, mode, expected) in cases {
+            let id = f.live_target(running, false).await;
+            assert!(!f.tagged(id).await);
+            let out = f.send(id, "看一下", mode).await.expect("sent");
+            assert_eq!(out.result, expected, "{mode:?}");
+            assert!(f.tagged(id).await, "{expected:?} must tag session {id}");
+        }
+        // 再发一次：标签还是一个。
+        let id = f.live_target(false, false).await;
+        f.send(id, "一", DispatchSendMode::Queue).await.unwrap();
+        f.driver.set(id, |n| n.running = false);
+        f.send(id, "二", DispatchSendMode::Queue).await.unwrap();
+        let row = conversation_service::get_by_id(&f.db.conn, id)
+            .await
+            .unwrap();
+        assert_eq!(row.tag_ids.len(), 1, "{:?}", row.tag_ids);
+        // 调度员自己的对话不会因为发话被打上标签。
+        assert!(!f.tagged(f.caller).await);
+    }
+
+    /// 完成标准 2：被拒的（发给自己、子会话、已删除、空文字、发送失败）不打标签。
+    #[tokio::test]
+    async fn refused_sends_do_not_tag_the_target() {
+        let f = fixture().await;
+        assert!(f
+            .send(f.caller, "hi", DispatchSendMode::Queue)
+            .await
+            .is_err());
+        assert!(!f.tagged(f.caller).await);
+
+        let child = f.target().await;
+        f.mark(child, |am| {
+            am.parent_id = Set(Some(f.caller));
+            am.kind = Set(ConversationKind::Delegate);
+        })
+        .await;
+        assert!(f.send(child, "hi", DispatchSendMode::Queue).await.is_err());
+        assert!(!f.tagged(child).await);
+
+        let gone = f.target().await;
+        f.mark(gone, |am| am.deleted_at = Set(Some(Utc::now())))
+            .await;
+        assert!(f.send(gone, "hi", DispatchSendMode::Queue).await.is_err());
+        assert!(!f.tagged(gone).await);
+
+        let empty = f.live_target(false, false).await;
+        assert!(f.send(empty, "  ", DispatchSendMode::Queue).await.is_err());
+        assert!(!f.tagged(empty).await);
+
+        // 发送失败：在跑、没有活着的连接，插话不了，恢复以后发的时候后端说忙。
+        let failing = f.target().await;
+        f.driver.set(failing, |n| n.running = true);
+        let error = f
+            .send(failing, "hi", DispatchSendMode::Steer)
+            .await
+            .unwrap_err();
+        assert!(error.contains("busy"), "{error}");
+        assert!(!f.tagged(failing).await);
     }
 }

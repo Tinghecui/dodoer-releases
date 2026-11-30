@@ -42,14 +42,15 @@ pub const USER_RULE_FILES: [&str; 2] = ["CLAUDE.md", "AGENTS.md"];
 
 /// codeg-mcp `--features` 里调度员这一组的名字。
 pub const COMPANION_FEATURE: &str = "dispatch";
-/// `dispatch` 组的六个工具。
-pub const DISPATCH_TOOLS: [&str; 6] = [
+/// `dispatch` 组的七个工具。
+pub const DISPATCH_TOOLS: [&str; 7] = [
     "start_session",
     "send_to_session",
     "wait_sessions",
     "get_pending_prompt",
     "answer_session_prompt",
     "get_project_memory",
+    "watch_sessions",
 ];
 /// 不是调度员的会话调 `dispatch` 组的工具时回的错误。
 pub const DISPATCH_ONLY_ERROR: &str =

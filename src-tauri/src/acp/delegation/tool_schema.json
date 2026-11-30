@@ -1749,5 +1749,30 @@
         "user_authorization"
       ]
     }
+  },
+  {
+    "name": "watch_sessions",
+    "description": "Dispatcher only: see and change the list of sessions codeg watches for you. codeg's backend keeps an eye on the sessions on this list — the ones you started with start_session, the ones you sent a message to with send_to_session, and the ones you add here — and wakes you when one of them needs a look. The list is the sessions carrying the 「调度」 tag in the sidebar: when the user removes that tag from a session it is no longer watched. `add` (optional, at most 50 session ids) puts sessions on the list; `remove` (optional, at most 50) takes them off — it only takes the 「调度」 tag off those sessions, the tag itself stays. Give neither to just list it. Your own conversation and other dispatcher conversations, delegated sub-sessions and deleted or unknown sessions are refused, each with its id and the reason; the valid ones in the same call are still handled. Remove sessions you no longer need to follow. Returns `added`, `removed`, `refused` and `sessions`: every watched session's `session_id`, `title`, `link` (`codeg://session/<id>`) and `live` (the same structure as in list_sessions). Dispatcher rules: look before you act — use list_projects, list_sessions, get_session_info and get_project_memory first; continue an earlier session with send_to_session when it fits, and use start_session for a new one only when the old session has been idle for long or its context is very long, putting the old session's link and conclusions into the first message; when a session is busy, use `queue` as a rule, `steer` only to add to or correct what it is doing, and `interrupt` only when the user asked for it or its work no longer makes sense; on a question, permission or plan, pass its full text on to the user and strongly recommend they decide themselves — call answer_session_prompt only when the user explicitly authorized it in this conversation (or gave a standing authorization that covers it), quoting their words in user_authorization; after every start or send, tell the user which session you started or used, with its link; when a task is done, write what is worth remembering into your own memory (MEMORY.md).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "add": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "maxItems": 50,
+          "description": "Session ids to put on the watch list (see list_sessions)."
+        },
+        "remove": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "maxItems": 50,
+          "description": "Session ids to take off the watch list."
+        }
+      }
+    }
   }
 ]

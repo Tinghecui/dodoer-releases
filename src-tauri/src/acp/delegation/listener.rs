@@ -3688,6 +3688,25 @@ mod tests {
         assert_eq!(outcome["text"], denied);
     }
 
+    fn watch_sessions_op() -> crate::acp::delegation::transport::DispatchOp {
+        crate::acp::delegation::transport::DispatchOp::WatchSessions {
+            add: vec![5],
+            remove: Vec::new(),
+        }
+    }
+
+    /// 巡检（#1910）完成标准 3：普通会话调 `watch_sessions` 被拒，回的是
+    /// `DISPATCH_ONLY_ERROR`。
+    #[tokio::test]
+    async fn watch_sessions_from_a_regular_session_is_refused() {
+        let denied = crate::commands::dispatcher::DISPATCH_ONLY_ERROR;
+        let outcome = dispatch_outcome(&[2], "tok", watch_sessions_op()).await;
+        assert_eq!(outcome["ok"], false);
+        assert_eq!(outcome["text"], denied);
+        let outcome = dispatch_outcome(&[1], "bogus", watch_sessions_op()).await;
+        assert_eq!(outcome["text"], denied);
+    }
+
     /// 调度员自己调：过了身份检查（这个测试进程没接上工具，所以是 unavailable，
     /// 不是身份错误）。
     #[tokio::test]
@@ -3699,6 +3718,7 @@ mod tests {
             wait_sessions_op(),
             pending_prompt_op(),
             answer_prompt_op(),
+            watch_sessions_op(),
         ] {
             let outcome = dispatch_outcome(&[1], "tok", op).await;
             assert_ne!(

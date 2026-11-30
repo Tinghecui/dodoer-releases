@@ -634,6 +634,14 @@ pub enum DispatchOp {
         answer: Value,
         user_authorization: String,
     },
+    /// `watch_sessions`（#1910）：把会话加进（`add`）或移出（`remove`）巡检名单
+    /// （「调度」标签），都不给时只列名单。
+    WatchSessions {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add: Vec<i32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove: Vec<i32>,
+    },
 }
 
 /// `send_to_session` 的 `mode`：目标在忙时怎么办。

@@ -229,7 +229,8 @@ pub struct CompanionFeatures {
     /// Only from a process that serves them.
     pub relocate: bool,
     /// 调度员（#1730）：`start_session` / `send_to_session` / `wait_sessions` /
-    /// `get_pending_prompt` / `answer_session_prompt` / `get_project_memory`。
+    /// `get_pending_prompt` / `answer_session_prompt` / `get_project_memory` /
+    /// `watch_sessions`（#1910）。
     /// 只在父进程认出这条连接是调度员的对话时给（`commands::dispatcher`）；
     /// 调用时父进程还会按会话所在的文件夹再查一次身份。
     pub dispatch: bool,
@@ -360,7 +361,8 @@ impl CompanionFeatures {
             | "wait_sessions"
             | "get_pending_prompt"
             | "answer_session_prompt"
-            | "get_project_memory" => self.dispatch,
+            | "get_project_memory"
+            | "watch_sessions" => self.dispatch,
             "delegate_to_agent"
             | "get_delegation_status"
             | "cancel_delegation"
@@ -1422,6 +1424,41 @@ async fn build_tools_call_spawn(
             let req = BrokerDispatchRequest {
                 token: ctx.token.clone(),
                 op,
+            };
+            let round_trip =
+                Box::pin(async move { client_dispatch_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_dispatch_result).await
+        }
+        // 巡检（#1910）：`watch_sessions`。`add`、`remove` 都可选，各最多 50 个会话编号；
+        // 身份和每个编号能不能进名单由父进程在调用时查。
+        "watch_sessions" => {
+            use crate::acp::delegation::transport::{
+                client_dispatch_round_trip, BrokerDispatchRequest, DispatchOp,
+            };
+            let ids = |key: &str| -> Result<Vec<i32>, String> {
+                let bad = || format!("`{key}` must be a list of at most 50 session ids");
+                match arguments.get(key) {
+                    None | Some(Value::Null) => Ok(Vec::new()),
+                    Some(Value::Array(items)) if items.len() <= 50 => items
+                        .iter()
+                        .map(|v| {
+                            v.as_i64()
+                                .and_then(|v| i32::try_from(v).ok())
+                                .ok_or_else(bad)
+                        })
+                        .collect(),
+                    Some(_) => Err(bad()),
+                }
+            };
+            let (add, remove) = match (ids("add"), ids("remove")) {
+                (Ok(add), Ok(remove)) => (add, remove),
+                (Err(message), _) | (_, Err(message)) => {
+                    return LineAction::Respond(err(id, -32602, message));
+                }
+            };
+            let req = BrokerDispatchRequest {
+                token: ctx.token.clone(),
+                op: DispatchOp::WatchSessions { add, remove },
             };
             let round_trip =
                 Box::pin(async move { client_dispatch_round_trip(&socket, &req).await });
@@ -5922,7 +5959,8 @@ mod tests {
         assert_eq!(refused["isError"], true);
     }
 
-    /// 调度员（#1730）完成标准 4：六个工具属于 `dispatch` 组，组不开就一个都不给。
+    /// 调度员（#1730）完成标准 4：七个工具（#1910 加了 `watch_sessions`）属于 `dispatch`
+    /// 组，组不开就一个都不给。
     #[test]
     fn the_dispatch_tools_come_with_their_group_only() {
         let on = CompanionFeatures::parse(Some("sessions,dispatch"));
@@ -6725,6 +6763,59 @@ mod tests {
         }
     }
 
+    /// 巡检（#1910）：`watch_sessions` 的 `add`、`remove` 都可选，各是最多 50 个
+    /// 会话编号；都不给时只列名单。格式不对当场拒绝。
+    #[tokio::test]
+    async fn watch_sessions_takes_optional_add_and_remove() {
+        let fifty: Vec<i64> = (1..=50).collect();
+        for ok in [
+            json!({}),
+            json!({ "add": [1, 2] }),
+            json!({ "remove": [3] }),
+            json!({ "add": fifty.clone(), "remove": fifty, }),
+            json!({ "add": null }),
+        ] {
+            assert!(
+                matches!(
+                    dispatch_with_features(
+                        DISPATCH_ONLY,
+                        &dispatch_tool_line("watch_sessions", ok.clone())
+                    )
+                    .await,
+                    LineAction::Spawn(_)
+                ),
+                "{ok}"
+            );
+        }
+        let too_many: Vec<i64> = (1..=51).collect();
+        for (key, bad) in [
+            ("add", json!({ "add": too_many.clone() })),
+            ("remove", json!({ "remove": too_many })),
+            ("add", json!({ "add": ["a"] })),
+            ("remove", json!({ "remove": 5 })),
+        ] {
+            let resp = unwrap_respond(
+                dispatch_with_features(
+                    DISPATCH_ONLY,
+                    &dispatch_tool_line("watch_sessions", bad.clone()),
+                )
+                .await,
+            );
+            let e = resp.error.unwrap();
+            assert_eq!(e.code, -32602, "{bad}");
+            assert!(e.message.contains(key), "{bad}: {}", e.message);
+        }
+        // 组关着时按未知工具拒绝。
+        let resp = unwrap_respond(
+            dispatch_with_features(
+                SESSIONS_ONLY,
+                &dispatch_tool_line("watch_sessions", json!({})),
+            )
+            .await,
+        );
+        assert!(resp.error.unwrap().message.contains("unknown tool"));
+    }
+
     /// 两个新工具也只跟着 `dispatch` 组出现。
     #[tokio::test]
     async fn pending_and_answer_need_the_dispatch_group() {
@@ -6737,7 +6828,7 @@ mod tests {
         }
     }
 
-    /// 完成标准 11：六个工具的说明都写明调度员的规矩。
+    /// 完成标准 11：七个工具的说明都写明调度员的规矩。
     #[tokio::test]
     async fn every_dispatch_tool_description_states_the_rules() {
         let resp = unwrap_respond(

@@ -1638,5 +1638,70 @@
         "project"
       ]
     }
+  },
+  {
+    "name": "send_to_session",
+    "description": "Dispatcher only: send a message to an existing session (continue earlier work there rather than starting a new session when it still fits). The text is sent with a first line saying it comes from the dispatcher. `mode` decides what happens when the session is busy: `queue` — the usual choice — codeg keeps the message and sends it automatically once that session's turn has ended and nothing in it waits on the user (several queued messages go out in order; the queue lives in memory and is lost if codeg restarts); `steer` — only to add to or correct what it is doing right now: the text goes into the running turn, like the user's mid-turn note (if no turn is running it is sent as an ordinary message); `interrupt` — only when the user asked for it, or what it is doing no longer makes sense: its running turn is stopped first (any pending question, permission or plan card in it is dropped), and the message is sent once it has stopped (if it has not stopped within 30 seconds the call fails with `interrupt_timeout` and nothing is sent). When the session is idle every mode sends at once; a session with no live connection is resumed first, continuing its agent session. You cannot send to your own conversation, to a delegated sub-session or to a deleted session. There is no limit on how many sessions may run at once. Returns `result` (`sent`, `queued` with a `queue_id`, `steered` or `interrupted_and_sent`) and the session's `link`. Afterwards, tell the user which session you used, with its link; use wait_sessions to follow it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "integer",
+          "description": "The session to send to (see list_sessions)."
+        },
+        "text": {
+          "type": "string",
+          "description": "The message. Must not be empty."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "queue",
+            "steer",
+            "interrupt"
+          ],
+          "description": "What to do when the session is busy: `queue` (usual), `steer` (add to the running turn), `interrupt` (stop the running turn first)."
+        }
+      },
+      "required": [
+        "session_id",
+        "text",
+        "mode"
+      ]
+    }
+  },
+  {
+    "name": "wait_sessions",
+    "description": "Dispatcher only: wait until something happens in any of the given sessions — a turn ends, a session starts waiting on the user (a question, a permission or a plan), its connection reports an error, or one of your queued messages is sent or dropped — or until `wait_ms` runs out. Returns at once (`reason: nothing_running`) when none of them is running and none has a queued message. For every session it returns `title`, `live` (the same structure as in list_sessions), `turn_ended_at`, `last_reply` (the agent's last text of its latest turn, at most 2000 characters), `error` and `queue` (your queued messages there: `queue_id` and `status` `waiting`, `sent` or `dropped`). Pass the `queue_id`s you got from send_to_session in `queue_ids` to learn about messages lost to a codeg restart (reported `dropped`). When a session waits on the user, read it with get_pending_prompt and pass it on to the user; do not answer it yourself unless the user authorized that.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1,
+          "maxItems": 20,
+          "description": "1 to 20 session ids to watch."
+        },
+        "wait_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600000,
+          "description": "How long to wait at most, in milliseconds. Default 120000, at most 600000."
+        },
+        "queue_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional: queue ids from earlier send_to_session calls, to report ones lost to a restart."
+        }
+      },
+      "required": [
+        "session_ids"
+      ]
+    }
   }
 ]

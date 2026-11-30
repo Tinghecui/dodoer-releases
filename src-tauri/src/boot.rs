@@ -335,6 +335,19 @@ pub fn start_delegation_service(
             manager: daemon.connection_manager.clone_ref(),
             data_dir: daemon.data_dir.to_path_buf(),
         }),
+        // `send_to_session` / `wait_sessions` 和后端排队：连接事件从进程内的
+        // 事件总线来，订阅一次。
+        Arc::new(crate::commands::dispatch_send::DispatchSessions::new(
+            daemon.db(),
+            daemon.emitter.clone(),
+            Arc::new(crate::commands::dispatch_send::ManagerDriver::new(
+                daemon.db(),
+                daemon.emitter.clone(),
+                daemon.connection_manager.clone_ref(),
+                daemon.data_dir.to_path_buf(),
+                daemon.bus,
+            )),
+        )),
     );
     crate::commands::dispatch_tools::install(Arc::new(dispatch));
     let service = crate::acp::delegation::service::DelegationService::new(

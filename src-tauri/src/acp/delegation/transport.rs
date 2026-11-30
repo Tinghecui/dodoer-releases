@@ -608,6 +608,46 @@ pub enum DispatchOp {
     },
     /// `get_project_memory`：只读，`project` 的说明和记忆文件。
     GetProjectMemory { project: String },
+    /// `send_to_session`：给已有的会话 `session_id` 发 `text`，目标在忙时按 `mode` 办。
+    SendToSession {
+        session_id: i32,
+        text: String,
+        mode: DispatchSendMode,
+    },
+    /// `wait_sessions`：等这些会话里任何一个有动静（这一轮结束、开始等人、出错、
+    /// 排队的消息发出或丢弃），或者等到 `wait_ms` 超时。
+    WaitSessions {
+        session_ids: Vec<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_ms: Option<u64>,
+        /// 调度员以前拿到的排队编号：这个进程不认识的（codeg 重启过）报 `dropped`。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        queue_ids: Vec<String>,
+    },
+}
+
+/// `send_to_session` 的 `mode`：目标在忙时怎么办。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchSendMode {
+    /// 后端记下，等目标这一轮结束、没有卡着的提问时再发。
+    Queue,
+    /// 送进正在跑的这一轮（和界面上「这一轮中途补一句」同一条路）。
+    Steer,
+    /// 先停掉这一轮，等它停下再发。
+    Interrupt,
+}
+
+impl DispatchSendMode {
+    /// 工具参数里的 `mode`；不是三个值之一时 `None`。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "queue" => Some(Self::Queue),
+            "steer" => Some(Self::Steer),
+            "interrupt" => Some(Self::Interrupt),
+            _ => None,
+        }
+    }
 }
 
 /// The wrapped outcome the main process returns over the same socket.

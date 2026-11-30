@@ -2138,6 +2138,8 @@ mod tauri_app {
                 crate::commands::dispatcher::list_dispatcher_conversations,
                 crate::commands::dispatcher::get_dispatcher_current_conversation,
                 crate::commands::dispatcher::create_dispatcher_conversation,
+                crate::commands::dispatch_send::list_dispatch_queue,
+                crate::commands::dispatch_send::cancel_dispatch_queue_item,
                 chat_authoring_commands::get_chat_authoring_settings,
                 chat_authoring_commands::set_chat_authoring_settings,
                 crate::commands::host_ssh::host_ssh_status,

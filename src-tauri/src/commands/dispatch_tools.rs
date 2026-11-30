@@ -1,6 +1,7 @@
 //! 调度员（#1730）的 codeg-mcp 工具：`dispatch` 组里会动手的那几个。
 //!
-//! 这一步有两个：
+//! 这里有开会话和读记忆两个；`send_to_session`、`wait_sessions` 和后端排队在
+//! `commands::dispatch_send`，这里只把调用转过去：
 //!
 //!   * `start_session`（[`start_session_core`]）：在某个项目开一个普通会话
 //!     （`kind = regular`、不是子会话），打上全局标签「调度」，标题给了就锁住，
@@ -223,6 +224,8 @@ pub struct DispatchTools {
     db: AppDatabase,
     emitter: EventEmitter,
     launcher: Arc<dyn SessionLauncher>,
+    /// `send_to_session`、`wait_sessions` 和后端排队（`commands::dispatch_send`）。
+    sessions: Arc<crate::commands::dispatch_send::DispatchSessions>,
 }
 
 static TOOLS: OnceLock<Arc<DispatchTools>> = OnceLock::new();
@@ -239,19 +242,58 @@ pub fn installed() -> Option<&'static Arc<DispatchTools>> {
 }
 
 impl DispatchTools {
-    pub fn new(db: AppDatabase, emitter: EventEmitter, launcher: Arc<dyn SessionLauncher>) -> Self {
+    pub fn new(
+        db: AppDatabase,
+        emitter: EventEmitter,
+        launcher: Arc<dyn SessionLauncher>,
+        sessions: Arc<crate::commands::dispatch_send::DispatchSessions>,
+    ) -> Self {
         Self {
             db,
             emitter,
             launcher,
+            sessions,
         }
+    }
+
+    /// 调度员的发话和排队（界面上看、取消排队的消息用）。
+    pub fn sessions(&self) -> &Arc<crate::commands::dispatch_send::DispatchSessions> {
+        &self.sessions
     }
 
     /// 回答一次工具调用。`caller` 是查过身份的调度员对话。
     pub async fn answer(&self, caller: i32, op: DispatchOp) -> DispatchAnswer {
-        // 这一步的两个工具用不到调用者是谁；`send_to_session`（第 3 行）拿它拒绝发给自己。
-        let _ = caller;
         match op {
+            DispatchOp::SendToSession {
+                session_id,
+                text,
+                mode,
+            } => match self
+                .sessions
+                .send_to_session(caller, session_id, &text, mode)
+                .await
+            {
+                Ok(sent) => DispatchAnswer::done(
+                    send_answer_text(&sent),
+                    serde_json::to_value(&sent).unwrap_or_default(),
+                ),
+                Err(message) => DispatchAnswer::refused(message),
+            },
+            DispatchOp::WaitSessions {
+                session_ids,
+                wait_ms,
+                queue_ids,
+            } => match self
+                .sessions
+                .wait_sessions(&session_ids, wait_ms, &queue_ids)
+                .await
+            {
+                Ok(waited) => DispatchAnswer::done(
+                    wait_answer_text(&waited),
+                    serde_json::to_value(&waited).unwrap_or_default(),
+                ),
+                Err(message) => DispatchAnswer::refused(message),
+            },
             DispatchOp::StartSession {
                 project,
                 prompt,
@@ -299,6 +341,46 @@ impl DispatchTools {
             }
         }
     }
+}
+
+/// `send_to_session` 回给调度员读的那句话。
+fn send_answer_text(sent: &crate::commands::dispatch_send::SendOutcome) -> String {
+    use crate::commands::dispatch_send::SendResult;
+    let what = match sent.result {
+        SendResult::Sent => "Sent the message to session".to_string(),
+        SendResult::Queued => format!(
+            "Queued the message (queue_id {}) for session",
+            sent.queue_id.as_deref().unwrap_or("?")
+        ),
+        SendResult::Steered => "Added the message to the running turn of session".to_string(),
+        SendResult::InterruptedAndSent => {
+            "Stopped the running turn and sent the message to session".to_string()
+        }
+    };
+    let queued_hint = if sent.result == SendResult::Queued {
+        " It goes out once that session's turn ends and nothing waits on the user; \
+         wait_sessions reports when it is sent."
+    } else {
+        ""
+    };
+    format!(
+        "{what} {}: {}.{queued_hint} Tell the user which session you used, with this link.",
+        sent.session_id, sent.link
+    )
+}
+
+/// `wait_sessions` 回给调度员读的那句话。
+fn wait_answer_text(waited: &crate::commands::dispatch_send::WaitOutcome) -> String {
+    use crate::commands::dispatch_send::WaitReason;
+    match waited.reason {
+        WaitReason::Changed => "Something happened in at least one of the sessions.",
+        WaitReason::Timeout => "Nothing happened before wait_ms ran out.",
+        WaitReason::NothingRunning => {
+            "None of these sessions is running or has a queued message, so there was nothing \
+             to wait for."
+        }
+    }
+    .to_string()
 }
 
 /// Claude Code 按全局默认环境用的配置目录（和解析 Claude 会话记录时同一个函数）。

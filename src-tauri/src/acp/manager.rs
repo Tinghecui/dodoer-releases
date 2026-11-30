@@ -3756,6 +3756,35 @@ impl ConnectionManager {
             .collect()
     }
 
+    /// 调度员（#1730）：对话 `conversation_id` 最新那条没断开的连接（和
+    /// [`Self::read_newest_per_conversation`] 同一个口径）的编号，和在它的状态上
+    /// `read` 出来的东西。没有这样的连接时 `None`。
+    pub async fn read_newest_for_conversation<T>(
+        &self,
+        conversation_id: i32,
+        read: impl Fn(&crate::acp::session_state::SessionState) -> T,
+    ) -> Option<(String, T)> {
+        let connections = self.connections.lock().await;
+        let mut best: Option<(u64, String, T)> = None;
+        for (id, conn) in connections.iter() {
+            let state = conn.state.read().await;
+            if state.status == ConnectionStatus::Disconnected
+                || state.conversation_id != Some(conversation_id)
+            {
+                continue;
+            }
+            if best
+                .as_ref()
+                .is_some_and(|(have, _, _)| state.generation <= *have)
+            {
+                continue;
+            }
+            let session: &crate::acp::session_state::SessionState = &state;
+            best = Some((state.generation, id.clone(), read(session)));
+        }
+        best.map(|(_, id, value)| (id, value))
+    }
+
     /// Cowork 加的：计划内重启停机时记「后台任务会被杀」的对话（`restart_resume`）。
     /// 和侧栏的 [`Self::list_background_pending`] 不同：任何一条活着的连接上还有后台任务，
     /// 这个对话就算，不管它是不是最新那条（#530 侧栏改成较新的连接说了算以后，
@@ -9286,6 +9315,33 @@ mod tests {
             Some(&serde_json::json!("ExitPlanMode"))
         );
         assert!(entries[0].tool_call.is_none());
+    }
+
+    /// 调度员（#1730）：一个对话最新那条没断开的连接，断开的、别的对话的不算。
+    #[tokio::test]
+    async fn read_newest_for_conversation_picks_the_newest_live_connection() {
+        let mgr = ConnectionManager::new();
+        {
+            let mut map = mgr.connections.lock().await;
+            map.insert("old".into(), fake_connection("old", Some(42)));
+            let newer = fake_connection("newer", Some(42));
+            if let Ok(mut s) = newer.state.try_write() {
+                s.turn_in_flight = true;
+            }
+            map.insert("newer".into(), newer);
+            // 最新的一条已经断开：不算。
+            let gone = fake_connection("gone", Some(42));
+            if let Ok(mut s) = gone.state.try_write() {
+                s.status = ConnectionStatus::Disconnected;
+            }
+            map.insert("gone".into(), gone);
+            map.insert("other".into(), fake_connection("other", Some(43)));
+        }
+        let read = mgr
+            .read_newest_for_conversation(42, |s| s.turn_in_flight)
+            .await;
+        assert_eq!(read, Some(("newer".to_string(), true)));
+        assert_eq!(mgr.read_newest_for_conversation(44, |_| ()).await, None);
     }
 
     /// Cowork 加的：列表行上的 `awaiting`。自己在等的带自己的；不在列表里的孙对话在等，

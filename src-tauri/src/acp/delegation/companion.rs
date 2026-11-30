@@ -1288,6 +1288,88 @@ async fn build_tools_call_spawn(
                 Box::pin(async move { client_dispatch_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_dispatch_result).await
         }
+        // 调度员（#1730 第 3 行）：`send_to_session` / `wait_sessions`。同样只整理
+        // 参数，身份由父进程在调用时查。
+        "send_to_session" | "wait_sessions" => {
+            use crate::acp::delegation::transport::{
+                client_dispatch_round_trip, BrokerDispatchRequest, DispatchOp, DispatchSendMode,
+            };
+            let bad =
+                |message: &str| LineAction::Respond(err(id.clone(), -32602, message.to_string()));
+            let op = if name == "send_to_session" {
+                let Some(session_id) = arguments
+                    .get("session_id")
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok())
+                else {
+                    return bad("`session_id` is required: a session id (see list_sessions)");
+                };
+                let Some(text) = arguments
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string)
+                else {
+                    return bad("`text` is required and must not be empty");
+                };
+                let Some(mode) = arguments
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .and_then(DispatchSendMode::parse)
+                else {
+                    return bad("`mode` is required: one of `queue`, `steer`, `interrupt`");
+                };
+                DispatchOp::SendToSession {
+                    session_id,
+                    text,
+                    mode,
+                }
+            } else {
+                let ids = arguments.get("session_ids").and_then(Value::as_array);
+                let session_ids: Option<Vec<i32>> = ids.map(|ids| {
+                    ids.iter()
+                        .filter_map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()))
+                        .collect()
+                });
+                let Some(session_ids) = session_ids.filter(|parsed| {
+                    ids.is_some_and(|ids| ids.len() == parsed.len())
+                        && (1..=20).contains(&parsed.len())
+                }) else {
+                    return bad("`session_ids` is required: 1 to 20 session ids");
+                };
+                let wait_ms = match arguments.get("wait_ms") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => match v.as_u64() {
+                        Some(ms) => Some(ms),
+                        None => {
+                            return bad("`wait_ms` must be a non-negative number of milliseconds")
+                        }
+                    },
+                };
+                let queue_ids = match arguments.get("queue_ids") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(items)) if items.iter().all(Value::is_string) => items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect(),
+                    Some(_) => return bad("`queue_ids` must be a list of queue ids"),
+                };
+                DispatchOp::WaitSessions {
+                    session_ids,
+                    wait_ms,
+                    queue_ids,
+                }
+            };
+            let req = BrokerDispatchRequest {
+                token: ctx.token.clone(),
+                op,
+            };
+            let round_trip =
+                Box::pin(async move { client_dispatch_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_dispatch_result).await
+        }
         "browser_list_tabs" => {
             let req = BrokerBrowserTabsRequest {
                 token: ctx.token.clone(),
@@ -6435,6 +6517,94 @@ mod tests {
         let off = list_tool_names(dispatch_with_features(SESSIONS_ONLY, list).await);
         let on = list_tool_names(dispatch_with_features(DISPATCH_ONLY, list).await);
         for tool in ["start_session", "get_project_memory"] {
+            assert!(!off.contains(&tool.to_string()), "{tool}");
+            assert!(on.contains(&tool.to_string()), "{tool}");
+        }
+    }
+
+    /// 调度员（#1730 第 3 行）：`send_to_session` 要 `session_id`、非空的 `text` 和
+    /// 三个值之一的 `mode`，缺了或不对当场拒绝。
+    #[tokio::test]
+    async fn send_to_session_needs_id_text_and_a_known_mode() {
+        for mode in ["queue", "steer", "interrupt"] {
+            let ok = json!({ "session_id": 7, "text": "hi", "mode": mode });
+            assert!(
+                matches!(
+                    dispatch_with_features(
+                        DISPATCH_ONLY,
+                        &dispatch_tool_line("send_to_session", ok)
+                    )
+                    .await,
+                    LineAction::Spawn(_)
+                ),
+                "{mode}"
+            );
+        }
+        for bad in [
+            json!({ "text": "hi", "mode": "queue" }),
+            json!({ "session_id": "7", "text": "hi", "mode": "queue" }),
+            json!({ "session_id": 7, "text": "  ", "mode": "queue" }),
+            json!({ "session_id": 7, "text": "hi" }),
+            json!({ "session_id": 7, "text": "hi", "mode": "later" }),
+        ] {
+            let resp = unwrap_respond(
+                dispatch_with_features(
+                    DISPATCH_ONLY,
+                    &dispatch_tool_line("send_to_session", bad.clone()),
+                )
+                .await,
+            );
+            assert_eq!(resp.error.unwrap().code, -32602, "{bad}");
+        }
+    }
+
+    /// `wait_sessions` 要 1–20 个会话编号；`wait_ms` 可选、不能是负数；
+    /// `queue_ids` 可选。
+    #[tokio::test]
+    async fn wait_sessions_needs_one_to_twenty_ids() {
+        for ok in [
+            json!({ "session_ids": [1] }),
+            json!({ "session_ids": [1, 2], "wait_ms": 5000, "queue_ids": ["q1-x-1"] }),
+        ] {
+            assert!(
+                matches!(
+                    dispatch_with_features(
+                        DISPATCH_ONLY,
+                        &dispatch_tool_line("wait_sessions", ok.clone())
+                    )
+                    .await,
+                    LineAction::Spawn(_)
+                ),
+                "{ok}"
+            );
+        }
+        let too_many: Vec<i64> = (1..=21).collect();
+        for bad in [
+            json!({}),
+            json!({ "session_ids": [] }),
+            json!({ "session_ids": too_many }),
+            json!({ "session_ids": ["a"] }),
+            json!({ "session_ids": [1], "wait_ms": -5 }),
+            json!({ "session_ids": [1], "queue_ids": [3] }),
+        ] {
+            let resp = unwrap_respond(
+                dispatch_with_features(
+                    DISPATCH_ONLY,
+                    &dispatch_tool_line("wait_sessions", bad.clone()),
+                )
+                .await,
+            );
+            assert_eq!(resp.error.unwrap().code, -32602, "{bad}");
+        }
+    }
+
+    /// 两个新工具也只跟着 `dispatch` 组出现。
+    #[tokio::test]
+    async fn send_and_wait_need_the_dispatch_group() {
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let off = list_tool_names(dispatch_with_features(SESSIONS_ONLY, list).await);
+        let on = list_tool_names(dispatch_with_features(DISPATCH_ONLY, list).await);
+        for tool in ["send_to_session", "wait_sessions"] {
             assert!(!off.contains(&tool.to_string()), "{tool}");
             assert!(on.contains(&tool.to_string()), "{tool}");
         }

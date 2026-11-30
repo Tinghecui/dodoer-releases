@@ -37,3 +37,31 @@ pub async fn create_dispatcher_conversation(
         create_dispatcher_conversation_core(&state.db, &state.data_dir, params).await?,
     ))
 }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDispatchQueueParams {
+    pub conversation_id: i32,
+}
+
+/// 目标会话里调度员排着、还没发的消息（#1730 第 6 行的排队提示用）。
+pub async fn list_dispatch_queue(
+    Json(params): Json<ListDispatchQueueParams>,
+) -> Json<Vec<crate::commands::dispatch_send::QueuedMessage>> {
+    Json(crate::commands::dispatch_send::list_dispatch_queue_core(
+        params.conversation_id,
+    ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelDispatchQueueItemParams {
+    pub queue_id: String,
+}
+
+/// 取消一条还没发的排队消息；已经发出或不认识的返回 `false`。
+pub async fn cancel_dispatch_queue_item(
+    Json(params): Json<CancelDispatchQueueItemParams>,
+) -> Json<bool> {
+    Json(crate::commands::dispatch_send::cancel_dispatch_queue_item_core(&params.queue_id))
+}

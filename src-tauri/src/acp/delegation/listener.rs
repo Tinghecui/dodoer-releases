@@ -749,6 +749,21 @@ impl DelegationListener {
                         crate::commands::dispatch_tools::DispatchAnswer::refused(message)
                     }
                     Ok(caller) => match crate::commands::dispatch_tools::installed() {
+                        // `wait_sessions` 可能等上十分钟：和 `Status` 一样跟对端关闭赛跑，
+                        // 调用方不等了就丢掉这次等待（订阅随之退掉）。别的工具做到底。
+                        Some(tools)
+                            if matches!(
+                                req.op,
+                                crate::acp::delegation::transport::DispatchOp::WaitSessions { .. }
+                            ) =>
+                        {
+                            let mut probe = [0u8; 1];
+                            tokio::select! {
+                                biased;
+                                answer = tools.answer(caller, req.op) => answer,
+                                _ = conn.read(&mut probe) => return Ok(()),
+                            }
+                        }
                         Some(tools) => tools.answer(caller, req.op).await,
                         None => crate::commands::dispatch_tools::DispatchAnswer::unavailable(),
                     },
@@ -3604,11 +3619,52 @@ mod tests {
         assert_eq!(outcome["text"], denied);
     }
 
+    fn send_to_session_op() -> crate::acp::delegation::transport::DispatchOp {
+        crate::acp::delegation::transport::DispatchOp::SendToSession {
+            session_id: 5,
+            text: "hi".into(),
+            mode: crate::acp::delegation::transport::DispatchSendMode::Queue,
+        }
+    }
+
+    fn wait_sessions_op() -> crate::acp::delegation::transport::DispatchOp {
+        crate::acp::delegation::transport::DispatchOp::WaitSessions {
+            session_ids: vec![5],
+            wait_ms: Some(10),
+            queue_ids: Vec::new(),
+        }
+    }
+
+    /// 调度员（#1730 第 3 行）完成标准 4：普通会话调 `send_to_session` 被拒。
+    #[tokio::test]
+    async fn send_to_session_from_a_regular_session_is_refused() {
+        let denied = crate::commands::dispatcher::DISPATCH_ONLY_ERROR;
+        let outcome = dispatch_outcome(&[2], "tok", send_to_session_op()).await;
+        assert_eq!(outcome["ok"], false);
+        assert_eq!(outcome["text"], denied);
+        let outcome = dispatch_outcome(&[1], "bogus", send_to_session_op()).await;
+        assert_eq!(outcome["text"], denied);
+    }
+
+    /// 普通会话调 `wait_sessions` 也被拒。
+    #[tokio::test]
+    async fn wait_sessions_from_a_regular_session_is_refused() {
+        let denied = crate::commands::dispatcher::DISPATCH_ONLY_ERROR;
+        let outcome = dispatch_outcome(&[], "tok", wait_sessions_op()).await;
+        assert_eq!(outcome["ok"], false);
+        assert_eq!(outcome["text"], denied);
+    }
+
     /// 调度员自己调：过了身份检查（这个测试进程没接上工具，所以是 unavailable，
     /// 不是身份错误）。
     #[tokio::test]
     async fn dispatch_tools_from_the_dispatcher_pass_the_check() {
-        for op in [start_session_op(), project_memory_op()] {
+        for op in [
+            start_session_op(),
+            project_memory_op(),
+            send_to_session_op(),
+            wait_sessions_op(),
+        ] {
             let outcome = dispatch_outcome(&[1], "tok", op).await;
             assert_ne!(
                 outcome["text"],

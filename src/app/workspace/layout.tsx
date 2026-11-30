@@ -121,6 +121,7 @@ import {
 } from "@/lib/window-chrome"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { WorkspaceViewportRoot } from "./workspace-viewport-root"
+import { useCollapseDrawersOnMobileEntry } from "./use-mobile-drawer-entry"
 import { ConversationSeenTracker } from "@/components/conversations/conversation-seen-tracker"
 import { usePlatform } from "@/hooks/use-platform"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
@@ -674,6 +675,12 @@ function MobileFolderWorkspaceShell({
   } = useAuxPanelContext()
   const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
 
+  // 侧栏 / 辅助面板的开关和桌面布局共用：从桌面布局切过来时先把两个抽屉收起，
+  // 切回桌面再还原（见 useCollapseDrawersOnMobileEntry）。收起之前抽屉一律当关着。
+  const drawersReady = useCollapseDrawersOnMobileEntry()
+  const sidebarDrawerOpen = drawersReady && sidebarRestored && sidebarOpen
+  const auxDrawerOpen = drawersReady && auxRestored && auxOpen
+
   // A full-page route opened from inside the aux drawer — a work tab's "open
   // full page", a repository row's task chip — would otherwise land UNDER the
   // drawer, which on a phone covers nearly the whole screen. The desktop panel
@@ -689,8 +696,8 @@ function MobileFolderWorkspaceShell({
   // page. One pushed entry per open drawer lets back close the topmost one
   // (the entries stack in open order, so drawers open on top of each other
   // unwind top-down).
-  useHistoryBackDismiss(sidebarRestored && sidebarOpen, toggleSidebar)
-  useHistoryBackDismiss(auxRestored && auxOpen, toggleAux)
+  useHistoryBackDismiss(sidebarDrawerOpen, toggleSidebar)
+  useHistoryBackDismiss(auxDrawerOpen, toggleAux)
   useHistoryBackDismiss(terminalOpen, toggleTerminal)
 
   return (
@@ -702,7 +709,7 @@ function MobileFolderWorkspaceShell({
           and there is nothing behind them a user would want to click *through*
           to while they are open. */}
       <Drawer
-        open={sidebarRestored && sidebarOpen}
+        open={sidebarDrawerOpen}
         onOpenChange={toggleSidebar}
         swipeDirection="left"
         disablePointerDismissal={false}
@@ -724,7 +731,7 @@ function MobileFolderWorkspaceShell({
       </main>
 
       <Drawer
-        open={auxRestored && auxOpen}
+        open={auxDrawerOpen}
         onOpenChange={toggleAux}
         swipeDirection="right"
         disablePointerDismissal={false}

@@ -65,6 +65,8 @@ interface SidebarContextValue {
   minWidth: number
   maxWidth: number
   toggle: () => void
+  /** 直接设开关：手机布局进出时收起 / 还原侧栏抽屉用。 */
+  setOpen: (open: boolean) => void
   setWidth: (w: number) => void
 }
 
@@ -98,6 +100,8 @@ export function SidebarProvider({ children }: SidebarProviderProps) {
 
   const toggle = useCallback(() => setIsOpen((prev) => !prev), [])
 
+  const setOpen = useCallback((open: boolean) => setIsOpen(open), [])
+
   const setWidth = useCallback(
     (w: number) => {
       setWidthState(clampWidth(w, minWidth))
@@ -130,9 +134,10 @@ export function SidebarProvider({ children }: SidebarProviderProps) {
       minWidth,
       maxWidth: MAX_WIDTH,
       toggle,
+      setOpen,
       setWidth,
     }),
-    [isOpen, restored, width, minWidth, toggle, setWidth]
+    [isOpen, restored, width, minWidth, toggle, setOpen, setWidth]
   )
 
   return (

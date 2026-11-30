@@ -5911,6 +5911,7 @@
     "disconnectedTitle": "Verbindung getrennt",
     "reconnectingDescription": "Verbindung zum Server wird wiederhergestellt. Das geschieht normalerweise innerhalb weniger Sekunden automatisch.",
     "reconnectNow": "Jetzt neu verbinden",
+    "reconnectingBanner": "Verbindung unterbrochen, verbinde neu…",
     "sessionExpiredTitle": "Sitzung abgelaufen",
     "sessionExpiredDescription": "Deine Sitzung ist nicht mehr gültig. Bitte melde dich erneut an, um fortzufahren.",
     "proxySignInTitle": "Anmeldung abgelaufen",

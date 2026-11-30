@@ -5911,6 +5911,7 @@
     "disconnectedTitle": "Connection lost",
     "reconnectingDescription": "Trying to reconnect to the server. This usually recovers on its own within a few seconds.",
     "reconnectNow": "Reconnect now",
+    "reconnectingBanner": "Connection lost, reconnecting…",
     "sessionExpiredTitle": "Session expired",
     "sessionExpiredDescription": "Your session is no longer valid. Please sign in again to continue.",
     "proxySignInTitle": "Sign-in expired",

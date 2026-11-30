@@ -5911,6 +5911,7 @@
     "disconnectedTitle": "Conexión perdida",
     "reconnectingDescription": "Intentando volver a conectar con el servidor. Normalmente se recupera solo en unos segundos.",
     "reconnectNow": "Volver a conectar ahora",
+    "reconnectingBanner": "Conexión perdida, reconectando…",
     "sessionExpiredTitle": "Sesión caducada",
     "sessionExpiredDescription": "Tu sesión ya no es válida. Inicia sesión de nuevo para continuar.",
     "proxySignInTitle": "Inicio de sesión caducado",

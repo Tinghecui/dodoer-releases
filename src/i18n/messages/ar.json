@@ -5911,6 +5911,7 @@
     "disconnectedTitle": "انقطع الاتصال",
     "reconnectingDescription": "تتم محاولة إعادة الاتصال بالخادم. عادةً ما يُستعاد الاتصال تلقائيًا خلال ثوانٍ قليلة.",
     "reconnectNow": "إعادة الاتصال الآن",
+    "reconnectingBanner": "انقطع الاتصال، جارٍ إعادة الاتصال…",
     "sessionExpiredTitle": "انتهت الجلسة",
     "sessionExpiredDescription": "لم تعد جلستك صالحة. يُرجى تسجيل الدخول مرة أخرى للمتابعة.",
     "proxySignInTitle": "انتهت صلاحية تسجيل الدخول",

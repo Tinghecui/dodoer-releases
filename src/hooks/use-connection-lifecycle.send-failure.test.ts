@@ -233,6 +233,34 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
     consoleError.mockRestore()
   })
 
+  // #1888：网页版断线时不再有弹框挡着，人能点发送。智能体那边的连接状态
+  // 不跟着事件通道变，还是「已连上」，发送照常去请求，浏览器直接报网络错
+  // （Chrome 是 Failed to fetch，iPhone 的 Safari 是 Load failed）。这条要算
+  // 「没确认送达」交回调用方：会话面板把它放回排队区标成失败、带重试，
+  // 同时弹失败提示，消息不会悄悄消失。
+  it.each(["Failed to fetch", "Load failed"])(
+    "hands a send made while the web link is down (%s) back as undelivered",
+    async (message) => {
+      const error = new TypeError(message)
+      sendPrompt.mockRejectedValue(error)
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {})
+      const onSendFailed = vi.fn(() => undefined)
+
+      const { result } = renderLifecycle()
+      await act(async () => {
+        result.current.handleSend(draft(), null, { onSendFailed })
+        await flush()
+      })
+
+      expect(onSendFailed).toHaveBeenCalledTimes(1)
+      expect(onSendFailed).toHaveBeenCalledWith(error, { uncertain: true })
+      expect(toastError).toHaveBeenCalledTimes(1)
+      consoleError.mockRestore()
+    }
+  )
+
   it("does not toast a failure when the caller saw the server take the message", async () => {
     sendPrompt.mockRejectedValue({
       code: "network_error",

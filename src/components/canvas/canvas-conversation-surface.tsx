@@ -9,10 +9,13 @@ import {
   useState,
 } from "react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import { ConversationShell } from "@/components/chat/conversation-shell"
 import type { ConversationFolderPickerOverride } from "@/components/chat/conversation-context-bar"
+import { FeedbackNotesDisplay } from "@/components/chat/feedback-notes-display"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
+import type { QueueFailedHeadNotice } from "@/components/chat/message-queue-display"
 import {
   MessageListView,
   type LiveRunsSource,
@@ -21,6 +24,14 @@ import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
+import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
+import {
+  deliveredClientMessageIds,
+  firstUserTurnText,
+  messageQueueStorageKey,
+  useMessageQueue,
+} from "@/hooks/use-message-queue"
+import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import {
   acpStopAsyncTask,
   createChatConversation,
@@ -30,12 +41,20 @@ import {
 import { toErrorMessage } from "@/lib/app-error"
 import { notify } from "@/lib/notify"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { useCoworkText } from "@/lib/cowork/i18n"
+import {
+  appendToStoredQueue,
+  liveQueueRegistered,
+} from "@/lib/cowork/message-queue-storage"
 import { ModelSwitchContext } from "@/lib/cowork/model-switch"
 import {
+  buildSteerPayload,
   extractUserImagesFromDraft,
   getPromptDraftDisplayText,
   promptDraftTitleSeed,
 } from "@/lib/prompt-draft"
+import { flushRetryDelayMs, shouldQueueDirectSend } from "@/lib/queue-flush"
+import { deliverQueuedSteer } from "@/lib/queued-steer"
 import { saveModePreference } from "@/lib/selector-prefs-storage"
 import type {
   AgentType,
@@ -43,6 +62,7 @@ import type {
   MessageTurn,
   PlanApprovalAnswer,
   PromptDraft,
+  PromptInputBlock,
   QuestionAnswer,
 } from "@/lib/types"
 import { cn, randomUUID } from "@/lib/utils"
@@ -72,13 +92,21 @@ import { useShallow } from "zustand/react/shallow"
  *   `registerLiveMessageSink` streaming deltas → the runtime store
  *   `MessageListView`         the transcript (reads turns by conversation id)
  *   `ConversationShell`       composer + the three interrupt dialogs
+ *   `useMessageQueue`         the send queue (+ `queue-flush` helpers)
+ *   `useSessionFeedback`      steering a message into the running turn
  *
- * What it deliberately leaves out: the message queue, live-feedback steering,
- * transcript export and the welcome-page quick actions. Those belong
- * to the full workspace surface, which the card's "open in workspace" menu
- * entry is one click away from. Without a queue, a message written while the
- * agent is still answering stays in the composer (`MessageInput` holds it), and
- * one that bounces off a turn the card hadn't heard of yet is handed back there.
+ * A bound conversation queues and steers like a workspace tab: a message
+ * written while the agent answers waits in the queue above the composer (edit,
+ * delete, reorder, retry) and goes out one per turn end; the composer's steer
+ * button and a queued row's steer insert into the running turn where the
+ * session has a channel for it. A DRAFT card has no queue (see `queueEnabled`):
+ * a message written while it answers stays in the composer, and its first
+ * send, if bounced, is handed back there.
+ *
+ * What it deliberately leaves out: transcript export, the welcome-page quick
+ * actions, and the queue's slow-connect / stale-target timers. Those belong to
+ * the full workspace surface, which the card's "open in workspace" menu entry
+ * is one click away from.
  *
  * `contextKey` is the ACP connection key and must be STABLE for the card's
  * lifetime; when this conversation is also open in a workspace tab, the two
@@ -153,6 +181,33 @@ export function draftRuntimeConversationId(contextKey: string): number {
   return -(Math.abs(hash) + 1)
 }
 
+/**
+ * The stored-queue key this surface may use, or `null` to keep its queue in
+ * memory only.
+ *
+ * The storage claim (`acquireStoredQueue`) is per WINDOW, so it cannot tell a
+ * card from a workspace tab of the same window showing the same conversation —
+ * and the workspace stays mounted under the canvas and the dispatcher page.
+ * Both would take the key: each would read the other's waiting messages back
+ * as failed copies with a retry button (the same message sent twice, one click
+ * away), and each change would overwrite the other's stored copy. So the
+ * surface that got there first keeps the key, and a card that finds a live
+ * queue already registered under it queues in memory only. Decided once per
+ * key: this card's own queue registers under it right after.
+ */
+function useUncontestedQueueKey(key: string | null): string | null {
+  const [decision, setDecision] = useState(() => ({
+    key,
+    free: key != null && !liveQueueRegistered(key),
+  }))
+  if (decision.key !== key) {
+    // Adjusting state during render (the React-sanctioned form): the queue
+    // hook below must see the decided key on this very render.
+    setDecision({ key, free: key != null && !liveQueueRegistered(key) })
+  }
+  return decision.key === key && decision.free ? key : null
+}
+
 function buildOptimisticUserTurn(draft: PromptDraft, fallback: string) {
   const text = getPromptDraftDisplayText(draft, fallback)
   const blocks: ContentBlock[] = []
@@ -190,6 +245,7 @@ export function CanvasConversationSurface({
   const sharedT = useTranslations("Folder.chat.shared")
   const tAsyncTasks = useTranslations("Folder.chat.asyncTasks")
   const tComposer = useTranslations("Folder.chat.messageInput")
+  const coworkT = useCoworkText()
   const acpActions = useAcpActions()
   const {
     appendOptimisticTurn,
@@ -561,6 +617,152 @@ export function CanvasConversationSurface({
   }, [completeTurn, connStatus, effectiveConversationId, syncTurnMetadata])
   useEffect(() => () => syncCancelRef.current?.(), [])
 
+  // The send queue, the same hook and flush rules as the tab view's
+  // (`ConversationTabView`). Only for a bound conversation: a draft has no
+  // conversation to key a stored queue on, and its first send has to create
+  // the row before anything can go out — it keeps the composer hand-back in
+  // `handleSend` and gets the queue once the row exists.
+  const queueEnabled = dbConversationId != null
+  const queueStorageKey = useUncontestedQueueKey(
+    dbConversationId != null ? messageQueueStorageKey(dbConversationId) : null
+  )
+  const {
+    queue: msgQueue,
+    enqueue: mqEnqueue,
+    requeueFront: mqRequeueFront,
+    requeueFailed: mqRequeueFailed,
+    retry: mqRetry,
+    retryAll: mqRetryAll,
+    getQueueLength: mqGetQueueLength,
+    dequeue: mqDequeue,
+    settle: mqSettle,
+    stampInFlight: mqStampInFlight,
+    dropDelivered: mqDropDelivered,
+    remove: mqRemove,
+    reorder: mqReorder,
+    moveToFront: mqMoveToFront,
+    updateItem: mqUpdateItem,
+    editingItemId: mqEditingItemId,
+    startEditing: mqStartEditing,
+    cancelEditing: mqCancelEditing,
+  } = useMessageQueue(queueStorageKey)
+  // A memory-only queue (another surface holds the stored one) would die with
+  // this card — and leaving the canvas unmounts every card. Whatever is still
+  // waiting is handed to the stored queue on the way out, where the surface
+  // holding it picks it up at once, failed with a retry: it never went out.
+  const handOverRef = useRef<{ key: string | null; queue: typeof msgQueue }>({
+    key: null,
+    queue: [],
+  })
+  useEffect(() => {
+    handOverRef.current = {
+      key:
+        dbConversationId != null && queueStorageKey == null
+          ? messageQueueStorageKey(dbConversationId)
+          : null,
+      queue: msgQueue,
+    }
+  }, [dbConversationId, queueStorageKey, msgQueue])
+  useEffect(
+    () => () => {
+      const { key, queue } = handOverRef.current
+      if (key == null) return
+      appendToStoredQueue(
+        key,
+        queue.map((item) => ({ ...item, failure: "send_failed" as const }))
+      )
+    },
+    []
+  )
+  // #970, as in the tab view: a message read back as failed after a reload
+  // that the conversation shows it already received is dropped, not offered
+  // for a second send.
+  const pendingUserMessageId = conn.pendingUserMessage?.messageId ?? null
+  const deliveredUserTurnIds = useMemo(
+    () => deliveredClientMessageIds(pendingUserMessageId, detail?.turns),
+    [pendingUserMessageId, detail?.turns]
+  )
+  const deliveredFirstUserText = useMemo(
+    () =>
+      firstUserTurnText(
+        detail?.turns,
+        detail?.turns_offset,
+        pendingUserMessageId
+      ),
+    [detail?.turns, detail?.turns_offset, pendingUserMessageId]
+  )
+  useEffect(() => {
+    mqDropDelivered(deliveredUserTurnIds, deliveredFirstUserText)
+  }, [msgQueue, deliveredUserTurnIds, deliveredFirstUserText, mqDropDelivered])
+
+  // Ready for a send from THIS card. The tab view's `isConnectionReady` also
+  // compares the connection's cwd, for a chat draft that retargets; a card's
+  // cwd never moves once it connects, so the agent check is the one that
+  // applies (a draft card switching agents keeps the old one's connection).
+  const connectionReady = connStatus === "connected" && !connIsForOtherAgent
+  const connectionReadyRef = useRef(connectionReady)
+  useEffect(() => {
+    connectionReadyRef.current = connectionReady
+  }, [connectionReady])
+  const runtimeSyncState = useConversationRuntimeStore(
+    (s) => s.byConversationId.get(effectiveConversationId)?.syncState
+  )
+  const dequeueRef = useRef(mqDequeue)
+  useEffect(() => {
+    dequeueRef.current = mqDequeue
+  }, [mqDequeue])
+  const handleSendRef = useRef<
+    (
+      draft: PromptDraft,
+      modeId?: string | null,
+      opts?: { fromQueueFlush?: boolean; queueItemId?: string }
+    ) => void
+  >(() => {})
+  const selectedModeIdRef = useRef<string | null>(null)
+  // Stamped when a send bounces off a turn already running, so the flush
+  // backs off instead of re-sending once per round trip.
+  const lastFlushBounceAtRef = useRef(0)
+  // A queued row being steered into the running turn is still queued until
+  // the backend confirms; the turn-end flush must not send it as well.
+  const [queueSteerInFlight, setQueueSteerInFlight] = useState(false)
+  const queueHeadFailed = msgQueue[0]?.failed === true
+  const queueHeadEditing =
+    mqEditingItemId != null && msgQueue[0]?.id === mqEditingItemId
+
+  // Flush the head whenever the agent is idle: after the turn it was queued
+  // behind (declared after the prompting → idle edge above, so it runs
+  // second), and after a bounce re-queued it. `awaiting_persist` holds the
+  // next item until the one just sent settles, so exactly one goes per turn.
+  // A failed head waits for retry, and one open in the editor for Save/Cancel.
+  useEffect(() => {
+    if (!queueEnabled || !connectionReady) return
+    if (runtimeSyncState === "awaiting_persist") return
+    if (queueSteerInFlight) return
+    if (msgQueue.length === 0 || queueHeadFailed || queueHeadEditing) return
+    if (selectorsLoading) return
+    const wait = flushRetryDelayMs(Date.now(), lastFlushBounceAtRef.current)
+    const timer = setTimeout(() => {
+      if (!connectionReadyRef.current) return
+      const next = dequeueRef.current()
+      if (!next) return
+      handleSendRef.current(
+        next.draft,
+        next.adoptSendTimeMode ? selectedModeIdRef.current : next.modeId,
+        { fromQueueFlush: true, queueItemId: next.id }
+      )
+    }, wait)
+    return () => clearTimeout(timer)
+  }, [
+    queueEnabled,
+    connectionReady,
+    runtimeSyncState,
+    queueSteerInFlight,
+    msgQueue.length,
+    queueHeadFailed,
+    queueHeadEditing,
+    selectorsLoading,
+  ])
+
   const handleModeChange = useCallback(
     (nextModeId: string) => {
       setModeId(nextModeId)
@@ -579,7 +781,14 @@ export function CanvasConversationSurface({
   )
 
   const handleSend = useCallback(
-    (draft: PromptDraft, selectedModeIdArg?: string | null) => {
+    (
+      draft: PromptDraft,
+      selectedModeIdArg?: string | null,
+      // `fromQueueFlush`: the flush above sending the dequeued head — it
+      // always sends, and a bounce puts it back at the FRONT. A direct send
+      // joins the tail while anything is queued, so it never overtakes.
+      opts?: { fromQueueFlush?: boolean; queueItemId?: string }
+    ) => {
       // Bail BEFORE the optimistic turn exists. A second submit while the first
       // one is still minting the conversation row cannot be sent (there is no
       // row to send it against yet), and painting it into the transcript first
@@ -587,9 +796,41 @@ export function CanvasConversationSurface({
       // never rolled back.
       const alreadyPersisted = dbConversationIdRef.current != null
       if (!alreadyPersisted && (creatingRef.current || !draftTarget)) return
-      // The composer already reads as not ready while the connection belongs
-      // to another agent; this catches a submit that races the switch.
-      if (connIsForOtherAgent) return
+
+      const fromQueueFlush = opts?.fromQueueFlush ?? false
+      const queueModeId = selectedModeIdArg ?? null
+      const queueItemId = opts?.queueItemId
+      // A dequeued item stays in storage until it has an outcome (#650): the
+      // backend took it, or it is back in the queue under a new id.
+      const settleQueued = () => {
+        if (queueItemId) mqSettle(queueItemId)
+      }
+      if (alreadyPersisted) {
+        // With a queue the composer stays open while the agent is not ready
+        // (connecting, reconnecting, the other agent's connection still up);
+        // the message waits there and the flush sends it once it is.
+        if (!connectionReady) {
+          if (fromQueueFlush) {
+            mqRequeueFront(draft, queueModeId)
+            settleQueued()
+          } else {
+            mqEnqueue(draft, queueModeId)
+          }
+          // Gated on the lifecycle's own readiness, and a no-op unless the
+          // connection is down.
+          handleFocus()
+          return
+        }
+        if (shouldQueueDirectSend(fromQueueFlush, mqGetQueueLength())) {
+          mqEnqueue(draft, queueModeId)
+          return
+        }
+      } else if (connIsForOtherAgent) {
+        // The composer already reads as not ready while the connection
+        // belongs to another agent; this catches a submit that races the
+        // switch.
+        return
+      }
 
       const optimisticTurn = buildOptimisticUserTurn(
         draft,
@@ -602,6 +843,9 @@ export function CanvasConversationSurface({
       )
       setSendSignal((prev) => prev + 1)
       setSyncState(effectiveConversationId, "awaiting_persist")
+      // #970: the copy kept in storage learns this send's message id, so a
+      // reload can tell it was delivered.
+      if (queueItemId) mqStampInFlight(queueItemId, optimisticTurn.id)
       // Rolled back against BOTH ids the turn can be filed under. A rejection
       // is a round trip of its own, so it can land after the row has arrived
       // and the card that replaced this one has adopted the session onto the
@@ -611,36 +855,12 @@ export function CanvasConversationSurface({
       // typing indicator, with `awaiting_persist` pinned so no refetch clears
       // it either. Both calls ignore a turn that isn't there, so this is
       // unconditional rather than a guess about which one won.
-      //
-      // 输入框发送时已经清空了，撤掉消息以后把原话还回输入框（#1818），不然
-      // 用户打的话就没了。失败提示发送那一层已经弹过了，这里不再弹。没等到回应
-      // 的也一样还回去：宁可多留一份用户能删掉的副本，也不丢消息。
-      const onSendFailed = () => {
+      const rollBack = () => {
         removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
         const persistedId = dbConversationIdRef.current
         if (persistedId != null && persistedId !== effectiveConversationId) {
           removeOptimisticTurn(persistedId, optimisticTurn.id)
         }
-        setComposerHandBacks((pending) => [
-          ...pending,
-          { handBack: draft.blocks },
-        ])
-      }
-      // No message queue on this surface, so a send the backend bounces (a
-      // turn already in flight) has nowhere to wait. The composer holds one
-      // written while the card can SEE the agent answering; what lands here is
-      // a turn it hadn't heard of yet — started from another surface, or its
-      // `prompting` still on the way. Rolling the message back used to be all
-      // that happened, and the composer had cleared itself when it went out, so
-      // it was simply gone, with no notice either. Hand it back (done by
-      // `onSendFailed`) and say why.
-      const onTurnInProgress = () => {
-        onSendFailed()
-        notify({
-          level: "info",
-          key: `held-while-responding:${contextKey}`,
-          title: tComposer("heldWhileResponding"),
-        })
       }
 
       const persistedId = dbConversationIdRef.current
@@ -649,10 +869,50 @@ export function CanvasConversationSurface({
           folderId: boundFolderId ?? undefined,
           conversationId: persistedId,
           clientMessageId: optimisticTurn.id,
-          onTurnInProgress,
-          onSendFailed,
+          // A turn already running that this card hadn't seen yet (started on
+          // another surface, or its `prompting` still on the way): the message
+          // waits in the queue — at the front if it was the head — and the
+          // flush backs off before trying again.
+          onTurnInProgress: () => {
+            lastFlushBounceAtRef.current = Date.now()
+            rollBack()
+            if (fromQueueFlush) mqRequeueFront(draft, queueModeId)
+            else mqEnqueue(draft, queueModeId)
+            settleQueued()
+          },
+          // Any other failure (the lifecycle already said so): back at the
+          // front, failed, with retry and delete; the rest wait behind it.
+          onSendFailed: () => {
+            rollBack()
+            mqRequeueFailed(draft, queueModeId)
+            settleQueued()
+          },
+          onSendAccepted: settleQueued,
         })
         return
+      }
+
+      // A draft card has no queue yet, so its first send, bounced or failed,
+      // has nowhere to wait. 输入框发送时已经清空了，撤掉消息以后把原话还回
+      // 输入框（#1818），不然用户打的话就没了。失败提示发送那一层已经弹过了，
+      // 这里不再弹。没等到回应的也一样还回去：宁可多留一份用户能删掉的副本，
+      // 也不丢消息。
+      const onSendFailed = () => {
+        rollBack()
+        setComposerHandBacks((pending) => [
+          ...pending,
+          { handBack: draft.blocks },
+        ])
+      }
+      // A bounce (a turn already in flight) is handed back the same way, and
+      // says why — the composer had cleared itself when the message went out.
+      const onTurnInProgress = () => {
+        onSendFailed()
+        notify({
+          level: "info",
+          key: `held-while-responding:${contextKey}`,
+          title: tComposer("heldWhileResponding"),
+        })
       }
 
       // Draft: create the row BEFORE the prompt goes out, so the backend adopts
@@ -726,10 +986,18 @@ export function CanvasConversationSurface({
       boundFolderId,
       connIsForOtherAgent,
       connSessionId,
+      connectionReady,
       contextKey,
       draftTarget,
       effectiveConversationId,
+      handleFocus,
       lifecycleSend,
+      mqEnqueue,
+      mqGetQueueLength,
+      mqRequeueFailed,
+      mqRequeueFront,
+      mqSettle,
+      mqStampInFlight,
       onConversationCreated,
       refreshConversations,
       removeOptimisticTurn,
@@ -742,6 +1010,9 @@ export function CanvasConversationSurface({
       upsertFolder,
     ]
   )
+  useEffect(() => {
+    handleSendRef.current = handleSend
+  }, [handleSend])
 
   const handleAnswerQuestion = useCallback(
     (answer: string) => {
@@ -849,6 +1120,115 @@ export function CanvasConversationSurface({
     }
     return effectiveModes?.current_mode_id ?? connectionModes[0]?.id ?? null
   }, [effectiveModes, connectionModes, modeId])
+  useEffect(() => {
+    selectedModeIdRef.current = selectedModeId
+  }, [selectedModeId])
+
+  // The queue's retry buttons: clear the flag and let the flush send it, and
+  // bring a dropped connection back up for it (a no-op otherwise).
+  const handleQueueRetry = useCallback(
+    (id: string) => {
+      mqRetry(id)
+      handleFocus()
+    },
+    [mqRetry, handleFocus]
+  )
+  const handleQueueRetryAll = useCallback(() => {
+    if (mqRetryAll() > 0) handleFocus()
+  }, [mqRetryAll, handleFocus])
+  // Read back after a reload (#159): it may or may not have been about to go,
+  // so it waits for the user rather than being sent twice.
+  const queueFailedHeadNotice = useMemo<QueueFailedHeadNotice | null>(
+    () =>
+      queueHeadFailed && msgQueue[0]?.failure === "restored"
+        ? { reason: coworkT("queueRestoredReason") }
+        : null,
+    [queueHeadFailed, msgQueue, coworkT]
+  )
+  const editingQueueDraft = useMemo(
+    () =>
+      mqEditingItemId == null
+        ? null
+        : (msgQueue.find((m) => m.id === mqEditingItemId)?.draft ?? null),
+    [mqEditingItemId, msgQueue]
+  )
+  const handleSaveQueueEdit = useCallback(
+    (draft: PromptDraft) => {
+      if (mqEditingItemId) mqUpdateItem(mqEditingItemId, draft)
+    },
+    [mqEditingItemId, mqUpdateItem]
+  )
+
+  // Steering, the same channel as the tab view's: a native push inserts into
+  // the running turn, the pull tool leaves a note the agent reads on its next
+  // check. A note the turn ended before reading can be resent as a message,
+  // which joins the queue.
+  const feedbackEnabled = useFeedbackEnabled()
+  const resendFeedbackAsPrompt = useCallback(
+    (text: string) => {
+      mqEnqueue({ blocks: [{ type: "text", text }], displayText: text }, null)
+      handleFocus()
+    },
+    [mqEnqueue, handleFocus]
+  )
+  const feedback = useSessionFeedback({
+    connectionId: conn.connectionId,
+    connStatus,
+    enabled: feedbackEnabled,
+    steeredMessageIds: conn.steeredMessageIds,
+    onResendAsPrompt: queueEnabled ? resendFeedbackAsPrompt : undefined,
+  })
+  const feedbackSteer = feedback.steer
+  // Rethrows: the composer owns the turn-end fallback (into the queue).
+  const handleSteer = useCallback(
+    async (text: string, blocks?: PromptInputBlock[]) => {
+      await feedbackSteer(text, blocks)
+    },
+    [feedbackSteer]
+  )
+  const steerAvailable = feedback.featureEnabled && feedback.steerAvailable
+  // A queued row steered into the running turn leaves the queue once the
+  // backend confirms; if the turn ended first it moves to the front and goes
+  // out as the next turn instead (`deliverQueuedSteer`).
+  const handleQueueSteer = useCallback(
+    async (id: string) => {
+      const item = msgQueue.find((m) => m.id === id)
+      if (!item) return
+      const payload = buildSteerPayload(item.draft)
+      if (!payload) return
+      // Before the first await, so the flush is already held when the
+      // turn-end edge lands mid-round-trip.
+      setQueueSteerInFlight(true)
+      try {
+        const delivered = await deliverQueuedSteer(
+          () => feedbackSteer(payload.text, payload.blocks),
+          () => mqMoveToFront(id)
+        )
+        if (delivered) mqRemove(id)
+        else toast.info(tComposer("steerQueuedInstead"))
+      } catch (err: unknown) {
+        notify({
+          level: "error",
+          key: `steer-failed:${contextKey}`,
+          title: tComposer(
+            feedback.channel === "pull" ? "steerNoteFailed" : "steerFailed"
+          ),
+          description: toErrorMessage(err),
+        })
+      } finally {
+        setQueueSteerInFlight(false)
+      }
+    },
+    [
+      msgQueue,
+      feedbackSteer,
+      mqMoveToFront,
+      mqRemove,
+      tComposer,
+      contextKey,
+      feedback.channel,
+    ]
+  )
 
   // Arrow-key history source, read lazily on the first Up/Down (see
   // `MessageInput.getSentHistory`) so streaming tokens cost nothing here.
@@ -920,6 +1300,41 @@ export function CanvasConversationSurface({
           attachmentTabId={contextKey}
           folderPickerOverride={folderPickerOverride}
           isActive={isActive}
+          feedbackList={
+            feedback.showList ? (
+              <FeedbackNotesDisplay
+                notes={feedback.notes}
+                expired={feedback.notesExpired}
+                onResend={feedback.resendNote}
+                onDismiss={feedback.dismissNote}
+              />
+            ) : null
+          }
+          // No queue for a draft card (see `queueEnabled`): without
+          // `onEnqueue` its composer keeps a message written mid-turn.
+          queue={queueEnabled ? msgQueue : undefined}
+          onEnqueue={queueEnabled ? mqEnqueue : undefined}
+          onQueueReorder={mqReorder}
+          onQueueEdit={mqStartEditing}
+          onQueueDelete={mqRemove}
+          onQueueRetry={handleQueueRetry}
+          onQueueRetryAll={handleQueueRetryAll}
+          queueFailedHeadNotice={queueFailedHeadNotice}
+          onQueueSteer={
+            // Only into a turn that is actually running; an idle session has
+            // the flush for that.
+            steerAvailable && connStatus === "prompting"
+              ? handleQueueSteer
+              : undefined
+          }
+          editingItemId={mqEditingItemId}
+          editingDraftText={editingQueueDraft?.displayText ?? null}
+          editingDraftBlocks={editingQueueDraft?.blocks ?? null}
+          isEditingQueueItem={mqEditingItemId != null}
+          onSaveQueueEdit={handleSaveQueueEdit}
+          onCancelQueueEdit={mqCancelEditing}
+          onSteer={steerAvailable ? handleSteer : undefined}
+          steerChannel={feedback.channel}
         >
           {isDraft && onAgentTypeChange && (
             <div className="flex shrink-0 justify-center border-b border-border/60 px-3 py-2">

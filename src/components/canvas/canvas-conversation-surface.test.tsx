@@ -22,6 +22,7 @@ import type {
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
+  useLocale: () => "en",
 }))
 
 const shell = vi.hoisted(() => ({
@@ -119,6 +120,37 @@ vi.mock("@/lib/api", () => api)
 
 vi.mock("@/lib/notify", () => ({ notify: vi.fn() }))
 
+vi.mock("@/hooks/use-feedback-enabled", () => ({
+  useFeedbackEnabled: () => true,
+}))
+
+// The steering channel as the session reports it; `steer` is what the
+// composer's steer button and a queued row's steer reach.
+const feedback = vi.hoisted(() => ({
+  steerAvailable: false,
+  channel: "native" as "native" | "pull",
+  steer: vi.fn(),
+}))
+vi.mock("@/hooks/use-session-feedback", () => ({
+  useSessionFeedback: () => ({
+    notes: [],
+    featureEnabled: true,
+    canSubmit: false,
+    channel: feedback.channel,
+    steerAvailable: feedback.steerAvailable,
+    showList: false,
+    notesExpired: false,
+    resendNote: vi.fn(),
+    dismissNote: vi.fn(),
+    submitting: false,
+    dialogOpen: false,
+    openDialog: vi.fn(),
+    closeDialog: vi.fn(),
+    submit: vi.fn(),
+    steer: feedback.steer,
+  }),
+}))
+
 const prefs = vi.hoisted(() => ({
   getSavedModeId: vi.fn((): string | null => null),
   saveModePreference: vi.fn(),
@@ -126,6 +158,14 @@ const prefs = vi.hoisted(() => ({
 vi.mock("@/lib/selector-prefs-storage", () => prefs)
 
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
+import {
+  messageQueueStorageKey,
+  type QueuedMessage,
+} from "@/hooks/use-message-queue"
+import {
+  readStoredQueue,
+  registerLiveQueue,
+} from "@/lib/cowork/message-queue-storage"
 import { notify } from "@/lib/notify"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
@@ -309,12 +349,12 @@ describe("a draft card whose connection still belongs to the previous agent", ()
   })
 })
 
-// A card has no message queue. Its composer holds a message written while the
-// card can SEE the agent answering, but a send can still meet a turn the card
-// hadn't heard of yet — one started from another surface, or its `prompting`
-// still on the way — and the backend turns it away. That bounce used to roll
-// the message back and stop there: no notice, and the composer had already
-// cleared itself for it, so the message was simply gone (#991).
+// A send can meet a turn the card hadn't heard of yet — one started from
+// another surface, or its `prompting` still on the way — and the backend turns
+// it away. The composer had already cleared itself for it, so the message used
+// to be simply gone (#991). A bound card now keeps it in its queue, like a
+// workspace tab; a draft card, which has no queue yet, hands it back to the
+// composer and says why.
 describe("a send the running turn turns away", () => {
   beforeEach(() => {
     shell.props = null
@@ -324,6 +364,7 @@ describe("a send the running turn turns away", () => {
     api.createConversation.mockReset()
     vi.mocked(notify).mockReset()
     resetConversationRuntimeStore()
+    window.localStorage.clear()
   })
   afterEach(() => cleanup())
 
@@ -365,7 +406,11 @@ describe("a send the running turn turns away", () => {
     })
   }
 
-  it("hands the message back to the composer and says why", async () => {
+  function queued() {
+    return (shell.props?.queue ?? []) as QueuedMessage[]
+  }
+
+  it("keeps a bounced message in the queue, out of the transcript", async () => {
     sendEndsIn("turn-in-progress")
     renderPinnedCard()
     const message: PromptDraft = {
@@ -381,18 +426,15 @@ describe("a send the running turn turns away", () => {
     expect(
       useConversationRuntimeStore.getState().byConversationId.get(5)?.syncState
     ).toBe("idle")
-    // ...and back in the composer, whole, with the reason on screen.
-    expect(shell.props?.injectContent).toEqual({ handBack: message.blocks })
-    expect(notify).toHaveBeenCalledWith(
-      expect.objectContaining({ level: "info", title: "heldWhileResponding" })
-    )
-
-    // Handed back once: the composer has it now.
-    act(() => (shell.props?.onInjectConsumed as () => void)())
+    // ...and waiting in the queue to go out after the running turn, not
+    // handed back to the composer.
+    expect(queued()).toHaveLength(1)
+    expect(queued()[0]).toMatchObject({ draft: message })
+    expect(queued()[0].failed).toBeFalsy()
     expect(shell.props?.injectContent).toBeNull()
   })
 
-  it("offers a second bounced message once the composer has taken the first", async () => {
+  it("queues a second message behind a bounced one instead of sending it", async () => {
     sendEndsIn("turn-in-progress")
     renderPinnedCard()
     const first: PromptDraft = {
@@ -405,17 +447,11 @@ describe("a send the running turn turns away", () => {
     }
 
     await send(first)
-    const offered = shell.props?.injectContent
     await send(second)
 
-    // The first stays on offer, the SAME object: a new one would cancel the
-    // frame the composer scheduled to take it.
-    expect(shell.props?.injectContent).toBe(offered)
-    expect(offered).toEqual({ handBack: first.blocks })
-    act(() => (shell.props?.onInjectConsumed as () => void)())
-    expect(shell.props?.injectContent).toEqual({ handBack: second.blocks })
-    act(() => (shell.props?.onInjectConsumed as () => void)())
-    expect(shell.props?.injectContent).toBeNull()
+    // FIFO: the second never overtakes the first.
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+    expect(queued().map((item) => item.draft)).toEqual([first, second])
   })
 
   it("hands back a draft card's first message the same way", async () => {
@@ -427,6 +463,9 @@ describe("a send the running turn turns away", () => {
 
     expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
     expect(shell.props?.injectContent).toEqual({ handBack: draft.blocks })
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "info", title: "heldWhileResponding" })
+    )
   })
 
   // #1818: the dispatcher page shows its conversations in this surface, but
@@ -445,16 +484,189 @@ describe("a send the running turn turns away", () => {
   })
 
   // #1818：别的失败（后端拒收、413、断线）原来只撤掉消息，输入框发送时已经
-  // 清空了，用户打的话就没了。失败提示由发送那一层弹过了，这里只把原话还回去。
-  it("hands any other failed send back to the composer too, without a second notice", async () => {
+  // 清空了，用户打的话就没了。失败提示由发送那一层弹过了，这里不再弹；
+  // 消息留在排队区队首，标成失败，带重试和删除。
+  it("keeps any other failed send at the head of the queue as failed, without a second notice", async () => {
     sendEndsIn("error")
     renderPinnedCard()
 
     await send(draft)
 
     expect(getTimelineTurns(5)).toHaveLength(0)
-    expect(shell.props?.injectContent).toEqual({ handBack: draft.blocks })
+    expect(queued()).toHaveLength(1)
+    expect(queued()[0]).toMatchObject({ draft, failed: true })
+    expect(shell.props?.injectContent).toBeNull()
     expect(notify).not.toHaveBeenCalled()
+  })
+})
+
+// Queue and steering on a bound card, the same as in a workspace tab: the
+// canvas and the dispatcher page show ordinary sessions.
+describe("a bound card's queue and steering", () => {
+  beforeEach(() => {
+    shell.props = null
+    registry.agents = [agent("codex", "2.0.0")]
+    lifecycle.handleSend.mockReset()
+    feedback.steerAvailable = false
+    feedback.channel = "native"
+    feedback.steer.mockReset()
+    resetConversationRuntimeStore()
+    window.localStorage.clear()
+  })
+  afterEach(() => cleanup())
+
+  // A fresh element per render: `rerender` with the same one would bail out
+  // and never read the new connection.
+  const card = () => (
+    <CanvasConversationSurface
+      contextKey="canvas-node-7"
+      conversationId={7}
+      agentType="codex"
+      isActive
+    />
+  )
+
+  type Enqueue = (draft: PromptDraft, modeId: string | null) => void
+  type QueueSteer = (id: string) => Promise<void>
+
+  function queued() {
+    return (shell.props?.queue ?? []) as QueuedMessage[]
+  }
+
+  async function enqueue(message: PromptDraft) {
+    const onEnqueue = shell.props?.onEnqueue as Enqueue
+    await act(async () => {
+      onEnqueue(message, null)
+    })
+  }
+
+  /** Let the flush's zero-delay timer run. */
+  async function flush() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+
+  it("queues a message written while the agent answers instead of sending it", async () => {
+    lifecycle.conn = connection("codex", "prompting")
+    render(card())
+
+    // The composer enqueues through this while prompting.
+    expect(shell.props?.onEnqueue).toEqual(expect.any(Function))
+    await enqueue(draft)
+    await flush()
+
+    expect(lifecycle.handleSend).not.toHaveBeenCalled()
+    expect(queued()).toHaveLength(1)
+    expect(queued()[0]).toMatchObject({ draft })
+  })
+
+  it("queues a send while the connection is not ready yet", async () => {
+    lifecycle.conn = connection("codex", "connecting")
+    render(card())
+
+    const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+    await act(async () => {
+      onSend(draft)
+    })
+
+    expect(lifecycle.handleSend).not.toHaveBeenCalled()
+    expect(queued()).toHaveLength(1)
+  })
+
+  it("sends the head once the turn ends, one per turn", async () => {
+    const second: PromptDraft = {
+      blocks: [{ type: "text", text: "second" }],
+      displayText: "second",
+    }
+    lifecycle.conn = connection("codex", "prompting")
+    const { rerender } = render(card())
+    await enqueue(draft)
+    await enqueue(second)
+
+    lifecycle.conn = connection("codex", "connected")
+    rerender(card())
+    await flush()
+
+    // The head went out with the card's conversation; the second waits behind
+    // the send it just made (`awaiting_persist`), for the next turn end.
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+    expect(lifecycle.handleSend.mock.calls[0][0]).toEqual(draft)
+    expect(lifecycle.handleSend.mock.calls[0][2]).toMatchObject({
+      conversationId: 7,
+    })
+    expect(queued().map((item) => item.draft)).toEqual([second])
+  })
+
+  it("offers no queue on a draft card", () => {
+    lifecycle.conn = connection("codex", "prompting")
+    renderDraftCard()
+
+    expect(shell.props?.onEnqueue).toBeUndefined()
+    expect(shell.props?.queue).toBeUndefined()
+  })
+
+  it("wires the composer's steer and a queued row's steer when the session can steer", async () => {
+    feedback.steerAvailable = true
+    feedback.steer.mockResolvedValue({ id: "note-1", status: "delivered" })
+    lifecycle.conn = connection("codex", "prompting")
+    render(card())
+
+    expect(shell.props?.steerChannel).toBe("native")
+    const onSteer = shell.props?.onSteer as (text: string) => Promise<void>
+    await act(async () => {
+      await onSteer("look at the tests")
+    })
+    expect(feedback.steer).toHaveBeenCalledWith("look at the tests", undefined)
+
+    await enqueue(draft)
+    const onQueueSteer = shell.props?.onQueueSteer as QueueSteer
+    await act(async () => {
+      await onQueueSteer(queued()[0].id)
+    })
+    // Delivered into the running turn, so it leaves the queue.
+    expect(feedback.steer).toHaveBeenLastCalledWith("hello", undefined)
+    expect(queued()).toHaveLength(0)
+  })
+
+  it("offers no steer when the session has no channel for it", () => {
+    lifecycle.conn = connection("codex", "prompting")
+    render(card())
+
+    expect(shell.props?.onSteer).toBeUndefined()
+    expect(shell.props?.onQueueSteer).toBeUndefined()
+  })
+
+  // The same conversation open in a workspace tab of this window already
+  // holds the stored queue; the card queues in memory only, so neither reads
+  // the other's messages back as failed copies.
+  it("keeps its queue in memory when another surface holds the stored one", async () => {
+    const key = messageQueueStorageKey(7)
+    const unregister = registerLiveQueue(key, () => [])
+    lifecycle.conn = connection("codex", "prompting")
+    render(card())
+
+    await enqueue(draft)
+
+    expect(queued()).toHaveLength(1)
+    expect(readStoredQueue(key)).toHaveLength(0)
+
+    // Leaving the canvas hands what still waits to the stored queue, so the
+    // surface holding it shows it (failed, with a retry) instead of losing it.
+    cleanup()
+    expect(readStoredQueue(key)).toEqual([
+      expect.objectContaining({ draft, failed: true }),
+    ])
+    unregister()
+  })
+
+  it("stores its queue when no other surface holds it", async () => {
+    lifecycle.conn = connection("codex", "prompting")
+    render(card())
+
+    await enqueue(draft)
+
+    expect(readStoredQueue(messageQueueStorageKey(7))).toHaveLength(1)
   })
 })
 

@@ -459,6 +459,21 @@ function noteStoredQueueLanded(key: string): void {
   for (const listener of [...(landedListeners.get(key) ?? [])]) listener()
 }
 
+/** 把 `items` 接在 `key` 存着的排队消息后面（已经有的 id 不重复），挂着这个
+ *  key 的排队区当场读进来（读回的都算失败、带重试）。画布卡片和同一窗口的
+ *  标签共用一个会话、卡片的排队区只放内存时，卡片卸载前用它把没发的交出去，
+ *  不然就丢了（见 `canvas-conversation-surface.tsx`）。 */
+export function appendToStoredQueue(key: string, items: QueuedMessage[]): void {
+  if (items.length === 0) return
+  const stored = readStoredQueue(key)
+  const ids = new Set(stored.map((item) => item.id))
+  writeStoredQueue(key, [
+    ...stored,
+    ...items.filter((item) => !ids.has(item.id)),
+  ])
+  noteStoredQueueLanded(key)
+}
+
 // #1191 返工：反过来，挂着的排队区的消息被搬走了（草稿翻成聊天草稿，消息
 // 寄存到项目名下），那边要放下这几条，不然还显示着，下次改队列又写回来。
 const leftListeners = new Map<string, Set<(ids: Set<string>) => void>>()
@@ -511,6 +526,13 @@ export function registerLiveQueue(
     current.delete(read)
     if (current.size === 0) liveQueueReaders.delete(key)
   }
+}
+
+/** 这个窗口里已经有挂着的排队区用着 `key`（比如工作区标签开着同一个会话）。
+ *  认领按窗口算，同一个窗口里的两处分不出来，画布卡片靠它让开（见
+ *  `canvas-conversation-surface.tsx`）。 */
+export function liveQueueRegistered(key: string): boolean {
+  return (liveQueueReaders.get(key)?.size ?? 0) > 0
 }
 
 /** 草稿标签 `tabId` 挂着的排队区内存里的消息 id（存没存进存储都算）。 */

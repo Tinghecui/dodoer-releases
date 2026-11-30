@@ -128,10 +128,13 @@ describe("DispatcherPage", () => {
     expect(
       screen.queryByRole("button", { name: "New conversation" })
     ).toBeNull()
-    // 开着的这个对话登记成在用的界面，空闲回收不会把它的智能体关掉
-    expect(spies.registerLiveSurfaceKeys).toHaveBeenLastCalledWith(
-      "dispatcher",
-      new Set([surface()!.getAttribute("data-context-key")])
+    // 开着的这个对话登记成在用的界面，空闲回收不会把它的智能体关掉。登记在
+    // effect 里，画面出来时可能还没跑，所以也要等。
+    await waitFor(() =>
+      expect(spies.registerLiveSurfaceKeys).toHaveBeenLastCalledWith(
+        "dispatcher",
+        new Set([surface()!.getAttribute("data-context-key")])
+      )
     )
   })
 

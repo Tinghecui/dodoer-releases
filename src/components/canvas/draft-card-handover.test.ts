@@ -101,14 +101,20 @@ describe("a draft card's runtime session", () => {
     // against the mounted id would no-op there and strand the failed message
     // on the card that took over, dimmed under a typing indicator with
     // `awaiting_persist` pinned so no refetch clears it.
+    // 撤回写在 `rollBack` 里，发送失败的两条路（排队的和草稿卡片的）都调它。
     const surface = read(SURFACE)
-    const start = surface.indexOf("const onSendFailed = () => {")
+    const start = surface.indexOf("const rollBack = () => {")
     expect(start).toBeGreaterThan(-1)
     const body = surface.slice(start, surface.indexOf("\n      }", start))
     expect(body).toContain(
       "removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)"
     )
     expect(body).toContain("dbConversationIdRef.current")
+    const failStart = surface.indexOf("const onSendFailed = () => {")
+    expect(failStart).toBeGreaterThan(-1)
+    expect(
+      surface.slice(failStart, surface.indexOf("\n      }", failStart))
+    ).toContain("rollBack()")
   })
 
   it("drops the draft card even though its send is still in flight", () => {

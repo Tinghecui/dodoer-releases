@@ -8,6 +8,91 @@ import Foundation
 /// （和 `src/lib/transport/detect.ts` 读的标记一致）。
 public let shellMarkerScript = #"window.__CODEG_SHELL__ = "ios";"#
 
+/// 每个页面加载后注入：把页面缩放锁在 1 倍。iOS 在字号小于 16px 的输入框获得焦点时会自动放大整页
+/// （网页界面的输入框是 14px，放大到 1.14 倍），放大后整页往左上偏、边上被切掉、键盘上面空出黑块，
+/// 点的位置也对不上（2026-11-30 真机诊断记录）；双指捏合也会把页面缩到 0.8 倍。工作台按桌面应用的样子排版，
+/// 不需要缩放。网页自己改了 viewport（Next.js 换页时会重写 head）也再补上。
+public let noZoomScript = """
+(function () {
+  var LOCK = "minimum-scale=1, maximum-scale=1, user-scalable=no"
+  function fix() {
+    var head = document.head
+    if (!head) return
+    // 页面里可能不止一个 viewport（WebKit 用最后一个），每个都补上
+    var metas = head.querySelectorAll('meta[name="viewport"]')
+    if (metas.length === 0) {
+      var meta = document.createElement("meta")
+      meta.name = "viewport"
+      meta.content = "width=device-width, initial-scale=1, viewport-fit=cover"
+      head.appendChild(meta)
+      metas = [meta]
+    }
+    for (var i = 0; i < metas.length; i++) {
+      var content = metas[i].getAttribute("content") || ""
+      if (content.indexOf(LOCK) !== -1) continue
+      content = content.replace(/,?\\s*(minimum-scale|maximum-scale|user-scalable)=[^,]*/g, "")
+      metas[i].setAttribute("content", content + (content ? ", " : "") + LOCK)
+    }
+  }
+  fix()
+  new MutationObserver(fix).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["content"] })
+})();
+"""
+
+/// 每个页面加载前注入：网页用一个没挂到页面上的 `<input type="file">` 打开选择器时，先把它挂到页面上
+/// （看不见），选完或取消再拿下来。没挂上的元素在 iOS 打开相册、相机期间可能被回收，选完点勾以后
+/// change 事件没人收，附件不出现（2026-11-30 用户遇到；网页界面 use-composer-attachments.ts 就是这样建的）。
+public let fileInputScript = """
+(function () {
+  var click = HTMLInputElement.prototype.click
+  HTMLInputElement.prototype.click = function () {
+    var input = this
+    if (input.type === "file" && !input.isConnected && document.body) {
+      input.style.display = "none"
+      document.body.appendChild(input)
+      var done = function () {
+        input.removeEventListener("change", done)
+        input.removeEventListener("cancel", done)
+        setTimeout(function () { if (input.parentNode) input.parentNode.removeChild(input) }, 0)
+      }
+      input.addEventListener("change", done)
+      input.addEventListener("cancel", done)
+    }
+    return click.apply(this, arguments)
+  }
+})();
+"""
+
+/// 每个页面加载后注入：页面本身不滚（工作台是一个铺满屏幕的固定容器，内容在里面各自滚）时，
+/// 把整页的滚动位置钉在 0。键盘弹起时 iOS 会把整页往下滚、让输入框露出来（真机记录里滚到 499px），
+/// 网页又按可见区域的偏移（visualViewport.offsetTop）把容器往下挪一次，两次叠在一起：
+/// 大屏横着时输入框飘到上面、侧栏底部那条停在中间、键盘上面空出黑块（2026-11-30）。
+/// 页面自己比屏幕高（比如服务器很多的启动页）时不管。
+public let noPageScrollScript = """
+(function () {
+  var base = 0
+  var width = 0
+  function remember() {
+    // 同一个方向下见过的最高窗口高度（键盘收起时的高度）；转屏、展开折叠屏后重新算
+    if (innerWidth !== width) { width = innerWidth; base = 0 }
+    if (innerHeight > base) base = innerHeight
+  }
+  function pin() {
+    remember()
+    if (!scrollX && !scrollY) return
+    var body = document.body
+    if (body && body.scrollHeight <= base + 1) window.scrollTo(0, 0)
+  }
+  remember()
+  addEventListener("scroll", pin, { passive: true })
+  addEventListener("resize", pin)
+  if (window.visualViewport) {
+    visualViewport.addEventListener("scroll", pin)
+    visualViewport.addEventListener("resize", pin)
+  }
+})();
+"""
+
 /// 本地启动页的地址。沿用 Tauri 壳的 `tauri://localhost/`：同一个应用编号下网页数据按来源存，
 /// 换了地址，启动页 localStorage 里已经存的服务器列表就读不到了。
 public let launcherURL = URL(string: "tauri://localhost/")!

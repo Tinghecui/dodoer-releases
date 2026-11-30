@@ -68,7 +68,11 @@
   </head>
   <body>
     <h1>coteam</h1>
-    <p class="hint">选择一个服务器，或者按地址添加。</p>
+    <p class="hint" id="hint">选择一个服务器，或者按地址添加。</p>
+    <div id="opening" hidden>
+      <p class="hint" id="opening-text"></p>
+      <button type="button" id="choose-other">换一个服务器</button>
+    </div>
     <ul id="servers"></ul>
     <p id="empty" hidden>还没有服务器。</p>
     <form id="add-form">

@@ -214,6 +214,30 @@ describe("启动页界面", () => {
     const { assign, opened } = mount()
     expect(opened).toBe("https://team.example.com")
     expect(assign).toHaveBeenCalledWith("https://team.example.com")
+    // 等服务器网页出来之前只显示「正在打开」，不摆空的添加表单
+    expect(document.getElementById("opening")?.hidden).toBe(false)
+    expect(document.getElementById("opening-text")?.textContent).toContain(
+      "https://team.example.com"
+    )
+    expect(document.getElementById("add-form")?.hidden).toBe(true)
+    expect(document.getElementById("hint")?.hidden).toBe(true)
+  })
+
+  it("自动打开时服务器连不上：点「换一个服务器」回到列表", () => {
+    addServer(localStorage, "team.example.com")
+    addServer(localStorage, "second.example.net")
+    rememberServer(localStorage, "https://team.example.com")
+    const { assign } = mount()
+    expect(serverButtons()).toHaveLength(0)
+    document.getElementById("choose-other")?.click()
+    expect(document.getElementById("opening")?.hidden).toBe(true)
+    expect(document.getElementById("add-form")?.hidden).toBe(false)
+    expect(serverButtons().map((b) => b.dataset.url)).toEqual([
+      "https://team.example.com",
+      "https://second.example.net",
+    ])
+    serverButtons()[1].click()
+    expect(assign).toHaveBeenLastCalledWith("https://second.example.net")
   })
 
   it("从服务器回到启动页时留在启动页，可以手动换另一个", () => {

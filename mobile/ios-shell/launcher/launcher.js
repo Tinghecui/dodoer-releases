@@ -26,17 +26,45 @@ export function start(win) {
     win.location.assign(url)
   }
 
-  const auto = serverToAutoOpen(storage, win.sessionStorage)
-  if (auto !== null) {
-    open(auto)
-    return auto
-  }
-
   const list = /** @type {HTMLUListElement} */ (doc.getElementById("servers"))
   const empty = /** @type {HTMLElement} */ (doc.getElementById("empty"))
   const form = /** @type {HTMLFormElement} */ (doc.getElementById("add-form"))
   const input = /** @type {HTMLInputElement} */ (doc.getElementById("address"))
   const error = /** @type {HTMLElement} */ (doc.getElementById("error"))
+  const hint = /** @type {HTMLElement} */ (doc.getElementById("hint"))
+  const opening = /** @type {HTMLElement} */ (doc.getElementById("opening"))
+  const openingText = /** @type {HTMLElement} */ (
+    doc.getElementById("opening-text")
+  )
+  const chooseOther = /** @type {HTMLButtonElement} */ (
+    doc.getElementById("choose-other")
+  )
+
+  /**
+   * 选服务器的界面：提示、列表、添加表单（自动打开时先藏起来）
+   * @param {boolean} show
+   */
+  function showPicker(show) {
+    hint.hidden = !show
+    list.hidden = !show
+    form.hidden = !show
+    opening.hidden = show
+  }
+
+  const auto = serverToAutoOpen(storage, win.sessionStorage)
+  if (auto !== null) {
+    // 服务器的网页加载出来之前一直停在这页：只写「正在打开」，不摆一个空的添加表单。
+    // 服务器连不上时网页视图停在这里，留一个按钮回到选服务器的界面
+    openingText.textContent = `正在打开 ${auto}…`
+    showPicker(false)
+    chooseOther.addEventListener("click", () => {
+      showPicker(true)
+      render()
+    })
+    open(auto)
+    return auto
+  }
+  showPicker(true)
 
   function render() {
     const servers = loadServers(storage)

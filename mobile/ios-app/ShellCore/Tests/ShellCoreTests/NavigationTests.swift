@@ -168,6 +168,21 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(nav.currentServer, url("https://team.example.com/"))
     }
 
+    func testNoZoomScriptLocksScale() {
+        XCTAssertTrue(noZoomScript.contains("maximum-scale=1"))
+        XCTAssertTrue(noZoomScript.contains("minimum-scale=1"))
+    }
+
+    func testFileInputScriptAttachesDetachedInputs() {
+        XCTAssertTrue(fileInputScript.contains("isConnected"))
+        XCTAssertTrue(fileInputScript.contains("\"cancel\""))
+    }
+
+    func testNoPageScrollScriptOnlyPinsPagesThatFitTheScreen() {
+        XCTAssertTrue(noPageScrollScript.contains("scrollTo(0, 0)"))
+        XCTAssertTrue(noPageScrollScript.contains("body.scrollHeight <= base"))
+    }
+
     func testDefaultLauncherKeepsTauriOrigin() {
         // 换成别的地址，启动页里已经存的服务器列表就读不到了
         XCTAssertEqual(launcherURL.absoluteString, "tauri://localhost/")

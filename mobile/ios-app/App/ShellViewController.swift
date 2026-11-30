@@ -17,11 +17,26 @@ final class ShellViewController: UIViewController {
         config.userContentController.addUserScript(
             WKUserScript(source: shellMarkerScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
+        config.userContentController.addUserScript(
+            WKUserScript(source: fileInputScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
+        config.userContentController.addUserScript(
+            WKUserScript(source: noPageScrollScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
+        config.userContentController.addUserScript(
+            WKUserScript(source: noZoomScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
         config.allowsInlineMediaPlayback = true
         // 页面异步调 window.open（比如等完接口再开外链）也要走到 createWebViewWith，不被当成弹窗拦掉
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
+        #if DEBUG
+        KeyboardDiag.shared.install(on: config)
+        #endif
         let webView = WKWebView(frame: .zero, configuration: config)
+        #if DEBUG
+        KeyboardDiag.shared.webView = webView
+        #endif
         webView.navigationDelegate = self
         webView.uiDelegate = self
         // 铺满整个屏幕，安全区由网页自己用 env(safe-area-inset-*) 让开

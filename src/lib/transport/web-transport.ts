@@ -105,6 +105,12 @@ type CallOutcome<T> =
 // permanently lock the UI. On timeout we proceed without confirmation — the
 // pre-fix race window reopens, but the UI stays responsive.
 const READY_TIMEOUT_MS = 5_000
+
+// #1842：网页版心跳。浏览器不会替我们发心跳，电脑睡醒后事件连接常常已经死了，
+// 页面却还以为连着。页面在前台时每 25 秒发一次服务器已有的 ping，发出后 10 秒
+// 内服务器什么都没回，就当作网络丢了、走 `noteNetworkLost` 重连。
+const WEB_HEARTBEAT_INTERVAL_MS = 25_000
+const WEB_HEARTBEAT_TIMEOUT_MS = 10_000
 // Exponential backoff bounds, in milliseconds: 1s → 2s → 4s → … capped at
 // 32s. Cap matches the Rust-side WS_BACKOFF_MAX_SECS. We never stop retrying:
 // a dropped WS is treated as a transient connectivity problem (server
@@ -201,6 +207,11 @@ export class WebTransport implements Transport {
   // #1842：睡醒、长时间后台回来时的兜底刷新（`wake-watch.ts`）。第一次开
   // 事件连接时才开始盯，销毁时停。
   private wakeWatcher = new WakeWatcher(() => this.refreshAfterWake())
+  // #1842：心跳的定时器、等回复的超时，和回前台 / 网络恢复时立刻补发一次的
+  // 监听。第一次开事件连接时装上，销毁时清掉。
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private heartbeatTimeout: ReturnType<typeof setTimeout> | null = null
+  private heartbeatListening = false
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl
@@ -505,6 +516,81 @@ export class WebTransport implements Transport {
     if (this.destroyed) return
     this.runReconnectCallbacks()
     if (this.wsOpen) this.runWsReadyCallbacks()
+    // 睡醒后连接多半已经假死：立刻试一下，不等下一次常规心跳。
+    this.sendHeartbeat()
+  }
+
+  /** 开始定时发心跳，并在回前台、网络恢复时立刻补发；重复调用无害。 */
+  private startHeartbeat(): void {
+    if (this.destroyed || this.heartbeatTimer !== null) return
+    this.heartbeatTimer = setInterval(() => {
+      // 后台标签页的计时器会被浏览器压慢，判不准；回前台时再补一次。
+      if (isPageHidden()) return
+      this.sendHeartbeat()
+    }, WEB_HEARTBEAT_INTERVAL_MS)
+    if (typeof window !== "undefined" && !this.heartbeatListening) {
+      this.heartbeatListening = true
+      window.addEventListener("online", this.heartbeatNow)
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", this.heartbeatOnVisible)
+      }
+    }
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    this.clearHeartbeatTimeout()
+    if (this.heartbeatListening) {
+      this.heartbeatListening = false
+      window.removeEventListener("online", this.heartbeatNow)
+      if (typeof document !== "undefined") {
+        document.removeEventListener(
+          "visibilitychange",
+          this.heartbeatOnVisible
+        )
+      }
+    }
+  }
+
+  private heartbeatNow = (): void => {
+    this.sendHeartbeat()
+  }
+
+  private heartbeatOnVisible = (): void => {
+    if (!isPageHidden()) this.sendHeartbeat()
+  }
+
+  private clearHeartbeatTimeout(): void {
+    if (this.heartbeatTimeout !== null) {
+      clearTimeout(this.heartbeatTimeout)
+      this.heartbeatTimeout = null
+    }
+  }
+
+  /**
+   * 发一次 ping。只在「已连接」且连接开着时发；已经有一个在等回复的不叠加。
+   * 10 秒内服务器什么都没回（任何一帧都算回了），而且还是这条连接、还是
+   * 「已连接」，就当作网络丢了。
+   */
+  private sendHeartbeat(): void {
+    if (this.destroyed || this.connState !== "connected" || !this.wsOpen) return
+    if (this.heartbeatTimeout !== null) return
+    const ws = this.ws
+    // 先挂超时再发：回复再快也落在超时挂好之后。
+    this.heartbeatTimeout = setTimeout(() => {
+      this.heartbeatTimeout = null
+      if (this.destroyed || this.connState !== "connected" || this.ws !== ws) {
+        return
+      }
+      console.warn(
+        `[WebTransport] no answer to heartbeat within ${WEB_HEARTBEAT_TIMEOUT_MS}ms; reconnecting`
+      )
+      this.noteNetworkLost()
+    }, WEB_HEARTBEAT_TIMEOUT_MS)
+    if (!this.sendWsFrame({ action: "ping" })) this.clearHeartbeatTimeout()
   }
 
   private runReconnectCallbacks(): void {
@@ -637,6 +723,7 @@ export class WebTransport implements Transport {
     this.teardownWs()
 
     this.wakeWatcher.start()
+    this.startHeartbeat()
     const wsUrl = this.baseUrl.replace(/^http/, "ws") + "/ws/events"
     this.ws = new WebSocket(wsUrl, buildCodegWebSocketProtocols(token))
     noteWs({ type: "connecting" })
@@ -659,6 +746,8 @@ export class WebTransport implements Transport {
     }
 
     this.ws.onmessage = (msg) => {
+      // 服务器回了任何东西都说明连接活着，心跳不用再等。
+      this.clearHeartbeatTimeout()
       try {
         const parsed = JSON.parse(msg.data) as unknown
         // Attach-protocol frames carry a `type` discriminator; legacy
@@ -723,6 +812,7 @@ export class WebTransport implements Transport {
       })
       this.ws = null
       this.wsOpen = false
+      this.clearHeartbeatTimeout()
       this.serverInfo.reset()
       // New subscribers (and any concurrent subscribe() calls in flight)
       // must wait for the next connection's `__ready__` before resolving.
@@ -847,12 +937,14 @@ export class WebTransport implements Transport {
       this.ws = null
     }
     this.wsOpen = false
+    this.clearHeartbeatTimeout()
     this.serverInfo.reset()
   }
 
   destroy() {
     this.destroyed = true
     this.wakeWatcher.destroy()
+    this.stopHeartbeat()
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -882,4 +974,10 @@ export class WebTransport implements Transport {
     // resolving an already-settled Promise is a no-op.
     this.readyResolve?.()
   }
+}
+
+function isPageHidden(): boolean {
+  return (
+    typeof document !== "undefined" && document.visibilityState === "hidden"
+  )
 }

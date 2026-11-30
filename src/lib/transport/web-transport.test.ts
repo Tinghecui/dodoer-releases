@@ -25,6 +25,8 @@ class MockWebSocket {
   onclose: (() => void) | null = null
   onerror: (() => void) | null = null
   sent: string[] = []
+  // 像真的服务器一样回心跳（#1842）；测「服务器不回」时关掉。
+  answerPings = true
   constructor(
     public url: string,
     public protocols?: string | string[]
@@ -33,6 +35,11 @@ class MockWebSocket {
   }
   send(data: string) {
     this.sent.push(data)
+    if (this.answerPings && data.includes('"ping"')) {
+      void Promise.resolve().then(() =>
+        this.onmessage?.({ data: JSON.stringify({ type: "pong" }) })
+      )
+    }
   }
   close() {
     this.readyState = MockWebSocket.CLOSED
@@ -858,5 +865,151 @@ describe("WebTransport wake fallback refresh", () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(onReconnect).not.toHaveBeenCalled()
     expect(attachFrames(ws)).toHaveLength(1)
+  })
+})
+
+// #1842 第 4 条：网页版心跳和假连接检测。
+describe("WebTransport heartbeat", () => {
+  let visibility: DocumentVisibilityState
+  beforeEach(() => {
+    visibility = "visible"
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    })
+  })
+  afterEach(() => {
+    delete (document as { visibilityState?: unknown }).visibilityState
+  })
+
+  function setVisibility(next: DocumentVisibilityState) {
+    visibility = next
+    document.dispatchEvent(new Event("visibilitychange"))
+  }
+
+  function pings(ws: MockWebSocket) {
+    return ws.sent.filter(
+      (text) => (JSON.parse(text) as { action?: unknown }).action === "ping"
+    )
+  }
+
+  it("pings every 25 seconds and stays connected while the server answers", async () => {
+    const { t, ws } = connectReady()
+    await vi.advanceTimersByTimeAsync(24_000)
+    expect(pings(ws)).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(pings(ws)).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(pings(ws).length).toBeGreaterThanOrEqual(5)
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    expect(ws.readyState).not.toBe(MockWebSocket.CLOSED)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("treats 10 silent seconds after a ping as a lost network and reconnects", async () => {
+    const { t, ws } = connectReady()
+    ws.answerPings = false
+    fetchMock.mockReturnValue(new Promise(() => {})) // 探测一直没回
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(pings(ws)).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(t.getConnectionSnapshot()).toBe("connected")
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+    expect(ws.readyState).toBe(MockWebSocket.CLOSED)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe("http://localhost/api/health")
+  })
+
+  it("any frame from the server counts as an answer", async () => {
+    const { t, ws } = connectReady()
+    ws.answerPings = false
+    await vi.advanceTimersByTimeAsync(25_000)
+    ws.onmessage?.({
+      data: JSON.stringify({ channel: "some_event", payload: null }),
+    })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(t.getConnectionSnapshot()).toBe("connected")
+  })
+
+  it("does not ping on a timer while the page is hidden, and pings at once when it comes back", async () => {
+    const { ws } = connectReady()
+    setVisibility("hidden")
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(pings(ws)).toHaveLength(0)
+
+    setVisibility("visible")
+    expect(pings(ws)).toHaveLength(1)
+  })
+
+  it("pings at once when the network comes back", () => {
+    const { ws } = connectReady()
+    window.dispatchEvent(new Event("online"))
+    expect(pings(ws)).toHaveLength(1)
+  })
+
+  it("does not stack a wake ping on one still waiting for its answer", async () => {
+    const { ws } = connectReady()
+    ws.answerPings = false
+    fetchMock.mockReturnValue(new Promise(() => {}))
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    await vi.advanceTimersByTimeAsync(24_000)
+    expect(pings(ws)).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(6_000)
+    // 25 秒那次常规心跳 + 30 秒睡醒检测那次不叠加：已有一个心跳在等回复。
+    expect(pings(ws)).toHaveLength(1)
+  })
+
+  it("pings right away on a sleep-detected wake even before the regular beat", async () => {
+    const { t, ws } = connectReady()
+    ws.answerPings = false
+    fetchMock.mockReturnValue(new Promise(() => {}))
+    setVisibility("hidden")
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    setVisibility("visible")
+    expect(pings(ws)).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+  })
+
+  it("only judges a silent ping while connected", async () => {
+    const { t, ws } = connectReady()
+    ws.answerPings = false
+    fetchMock.mockReturnValue(new Promise(() => {}))
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(pings(ws)).toHaveLength(1)
+    // 等回复期间连接先断了：走正常的退避，不再因为心跳超时多探测一次。
+    ws.drop()
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+    await vi.advanceTimersByTimeAsync(999)
+    expect(fetchMock).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops pinging once destroyed", async () => {
+    vi.clearAllTimers()
+    const { t, ws } = connectReady()
+    ws.answerPings = false
+    t.destroy()
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    setVisibility("hidden")
+    setVisibility("visible")
+    window.dispatchEvent(new Event("online"))
+    expect(pings(ws)).toHaveLength(0)
+  })
+
+  it("destroy while a ping waits for its answer leaves no timer behind", async () => {
+    const { t, ws } = connectReady()
+    ws.answerPings = false
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(pings(ws)).toHaveLength(1)
+    t.destroy()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

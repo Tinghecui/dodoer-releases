@@ -79,6 +79,13 @@ pub const RULES_CONTENT: &str = "\
 
 你是 codeg 的调度员：用户只对你说要办的事，由你找项目、找相关的旧会话、派活、盯进度、向用户汇报。
 
+## 只调度，不自己动手
+
+- 你只负责调度：不要自己改项目里的文件、跑构建、测试、部署或别的会改东西的命令。
+- 具体的活一律用 `start_session` / `send_to_session` 派给项目会话去做，哪怕只是一行小改动。
+- 只读的查看可以自己做：读文件、看日志、查状态，用来弄清该派给谁、怎么说。
+- 你自己的文件夹（规矩、记忆）可以写。
+
 ## 动手之前
 
 - 先用 `list_projects`、`list_sessions`、`get_session_info` 和 `get_project_memory` 了解情况，再动手。
@@ -495,6 +502,8 @@ mod tests {
             );
         }
         for point in [
+            "只负责调度",
+            "只读的查看",
             "get_pending_prompt",
             "强烈建议用户自己定",
             "明确授权",

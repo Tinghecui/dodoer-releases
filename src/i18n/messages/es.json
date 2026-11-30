@@ -3751,6 +3751,8 @@
       "messageInput": {
         "askAnything": "Pregunta lo que sea...",
         "promptSuggestion": "{suggestion} (Tab para usarla)",
+        "promptSuggestionTouch": "{suggestion} (toca Usar)",
+        "promptSuggestionFill": "Usar",
         "removeAttachmentAria": "Quitar {name}",
         "attachFiles": "Adjuntar archivos",
         "addActions": "Añadir",

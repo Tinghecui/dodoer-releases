@@ -505,9 +505,6 @@ export function MessageInput({
     !isPrompting && !disabled && !isEditingQueueItem
       ? promptSuggestion?.trim() || null
       : null
-  const shownPlaceholder = offeredSuggestion
-    ? t("promptSuggestion", { suggestion: offeredSuggestion })
-    : resolvedPlaceholder
   const editorRef = useRef<RichComposerHandle>(null)
   // Prompt-history navigation. `historyRef` is seeded from `getSentHistory`
   // lazily, the first time the user steps into history, so a session that never
@@ -604,6 +601,12 @@ export function MessageInput({
   // 手指当主指针（手机、平板）时也不启用自定义右键菜单：长按要留给系统自带的
   // 选字、粘贴菜单，自定义菜单会把它拦掉。随指针变化（平板接上鼠标）跟着切换。
   const isCoarsePointer = useIsCoarsePointer()
+  // 触屏没有 Tab 键：提示改成点输入框里的「填入」按钮（RichComposer 画按钮）。
+  const shownPlaceholder = offeredSuggestion
+    ? t(isCoarsePointer ? "promptSuggestionTouch" : "promptSuggestion", {
+        suggestion: offeredSuggestion,
+      })
+    : resolvedPlaceholder
   // Snapshotted when the custom right-click menu opens: whether the editor holds
   // a non-empty selection, which gates the Cut/Copy items. Read from the editor's
   // ProseMirror state (not the DOM Selection) so it stays correct after the radix
@@ -2594,6 +2597,7 @@ export function MessageInput({
                 placeholder={shownPlaceholder}
                 ariaLabel={ariaLabel ?? resolvedPlaceholder}
                 promptSuggestion={offeredSuggestion}
+                promptSuggestionFillLabel={t("promptSuggestionFill")}
                 autoFocus={autoFocus}
                 referenceSearch={referenceSearch}
                 mentionUiLabels={mentionUiLabels}

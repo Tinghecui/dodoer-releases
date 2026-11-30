@@ -4448,3 +4448,81 @@ describe("MessageInput 接住新建会话那一下打的字", () => {
     ).not.toBeNull()
   })
 })
+
+// 触屏没有 Tab：预测的下一句在触屏上提示「点填入」，输入框里有「填入」按钮。
+describe("MessageInput predicted follow-up on a coarse pointer", () => {
+  let pointerCoarse = true
+  beforeEach(() => {
+    pointerCoarse = true
+    const desktop = window.matchMedia
+    vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      query === "(pointer: coarse)"
+        ? ({
+            media: query,
+            get matches() {
+              return pointerCoarse
+            },
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          } as unknown as MediaQueryList)
+        : desktop(query)
+    )
+  })
+  afterEach(() => {
+    vi.mocked(window.matchMedia).mockRestore()
+    cleanup()
+  })
+
+  const fillButton = () =>
+    document.querySelector<HTMLButtonElement>(
+      '[data-slot="composer-suggestion-fill"]'
+    )
+
+  async function mountComposer(
+    props: Partial<React.ComponentProps<typeof MessageInput>>
+  ) {
+    const onSend = vi.fn()
+    renderInput({ onSend, ...props })
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+    return { onSend }
+  }
+
+  it("offers a fill button and a tap hint, and fills without sending", async () => {
+    const { onSend } = await mountComposer({
+      promptSuggestion: "Run the tests",
+    })
+    await waitFor(() => expect(fillButton()).not.toBeNull())
+    expect(fillButton()).toHaveTextContent("Use")
+    expect(
+      document.querySelector('[data-placeholder="Run the tests (tap Use)"]')
+    ).not.toBeNull()
+
+    act(() => fillButton()!.click())
+    expect(composerHandle.current?.getText()).toBe("Run the tests")
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it("offers no fill button while a turn runs or the composer is disabled", async () => {
+    await mountComposer({
+      promptSuggestion: "Run the tests",
+      isPrompting: true,
+    })
+    expect(fillButton()).toBeNull()
+    cleanup()
+
+    await mountComposer({ promptSuggestion: "Run the tests", disabled: true })
+    expect(fillButton()).toBeNull()
+  })
+
+  it("keeps the Tab hint and no button with a mouse", async () => {
+    pointerCoarse = false
+    await mountComposer({ promptSuggestion: "Run the tests" })
+    expect(
+      document.querySelector('[data-placeholder="Run the tests (Tab to use)"]')
+    ).not.toBeNull()
+    expect(fillButton()).toBeNull()
+  })
+})

@@ -896,3 +896,121 @@ describe("RichComposer on a touch device with a menu open", () => {
     expect(onExternalMenuKeyDown).toHaveBeenCalledTimes(1)
   })
 })
+
+// 触屏没有 Tab 键：输入框为空、有预测的下一句时，输入框里出现「填入」按钮，
+// 点一下和按 Tab 一样。
+describe("RichComposer fill button for the predicted follow-up (touch)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const fillButton = (container: HTMLElement) =>
+    container.querySelector<HTMLButtonElement>(
+      '[data-slot="composer-suggestion-fill"]'
+    )
+
+  it("shows the button on a coarse pointer while the composer is empty and a suggestion is offered", async () => {
+    stubCoarsePointer()
+    const { container } = await mount({
+      promptSuggestion: "Run the tests",
+      promptSuggestionFillLabel: "Use",
+    })
+    await waitFor(() => expect(fillButton(container)).not.toBeNull())
+    expect(fillButton(container)).toHaveTextContent("Use")
+  })
+
+  it("hides the button once the composer has text, with no suggestion, or while disabled", async () => {
+    stubCoarsePointer()
+    const typed = await mount({
+      promptSuggestion: "Run the tests",
+      promptSuggestionFillLabel: "Use",
+    })
+    await waitFor(() => expect(fillButton(typed.container)).not.toBeNull())
+    act(() => typed.ref.current?.setText("my own words"))
+    await waitFor(() => expect(fillButton(typed.container)).toBeNull())
+    // 删空了，按钮回来
+    act(() => typed.ref.current?.clear())
+    await waitFor(() => expect(fillButton(typed.container)).not.toBeNull())
+    typed.unmount()
+
+    const none = await mount({
+      promptSuggestion: null,
+      promptSuggestionFillLabel: "Use",
+    })
+    expect(fillButton(none.container)).toBeNull()
+    none.unmount()
+
+    const blank = await mount({
+      promptSuggestion: "   ",
+      promptSuggestionFillLabel: "Use",
+    })
+    expect(fillButton(blank.container)).toBeNull()
+    blank.unmount()
+
+    const disabled = await mount({
+      promptSuggestion: "Run the tests",
+      promptSuggestionFillLabel: "Use",
+      disabled: true,
+    })
+    expect(fillButton(disabled.container)).toBeNull()
+  })
+
+  it("never shows the button with a mouse", async () => {
+    const { container, ref } = await mount({
+      promptSuggestion: "Run the tests",
+      promptSuggestionFillLabel: "Use",
+    })
+    expect(fillButton(container)).toBeNull()
+    // Tab 照旧能填入
+    dispatchKey(ref, { key: "Tab" })
+    expect(ref.current?.getText()).toBe("Run the tests")
+  })
+
+  it("fills the suggestion like Tab on tap, caret at the end, sending nothing", async () => {
+    stubCoarsePointer()
+    const onSubmit = vi.fn()
+    const onChange = vi.fn()
+    const { container, ref } = await mount({
+      onSubmit,
+      onChange,
+      promptSuggestion: "Run the tests",
+      promptSuggestionFillLabel: "Use",
+    })
+    await waitFor(() => expect(fillButton(container)).not.toBeNull())
+    const button = fillButton(container)!
+    act(() => button.click())
+    expect(ref.current?.getText()).toBe("Run the tests")
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onChange).toHaveBeenLastCalledWith("Run the tests")
+    const { selection, doc } = ref.current!.getEditor()!.state
+    expect(selection.empty).toBe(true)
+    expect(selection.to).toBe(doc.content.size - 1)
+    // 填进去了，输入框不再为空，按钮消失
+    await waitFor(() => expect(fillButton(container)).toBeNull())
+  })
+
+  it("keeps focus in the composer when the button is pressed", async () => {
+    stubCoarsePointer()
+    const { container } = await mount({
+      promptSuggestion: "Run the tests",
+      promptSuggestionFillLabel: "Use",
+    })
+    await waitFor(() => expect(fillButton(container)).not.toBeNull())
+    const button = fillButton(container)!
+    // 按下时不抢焦点：软键盘不先收起再弹起
+    const pointerDown = new Event("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    const mouseDown = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => {
+      button.dispatchEvent(pointerDown)
+      button.dispatchEvent(mouseDown)
+    })
+    expect(pointerDown.defaultPrevented).toBe(true)
+    expect(mouseDown.defaultPrevented).toBe(true)
+  })
+})

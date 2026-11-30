@@ -3751,6 +3751,8 @@
       "messageInput": {
         "askAnything": "무엇이든 물어보세요...",
         "promptSuggestion": "{suggestion} (Tab 키로 입력)",
+        "promptSuggestionTouch": "{suggestion} (입력 버튼을 탭)",
+        "promptSuggestionFill": "입력",
         "removeAttachmentAria": "{name} 제거",
         "attachFiles": "파일 첨부",
         "addActions": "추가",

@@ -16,7 +16,10 @@ import { Selection } from "@tiptap/pm/state"
 import { EditorContent, useEditor } from "@tiptap/react"
 import { exitSuggestion } from "@tiptap/suggestion"
 
-import { isPrimaryPointerCoarse } from "@/hooks/use-is-coarse-pointer"
+import {
+  isPrimaryPointerCoarse,
+  useIsCoarsePointer,
+} from "@/hooks/use-is-coarse-pointer"
 import type { HistoryDirection } from "@/lib/composer-history"
 import { isImeCompositionKey } from "@/lib/ime-composition"
 import {
@@ -243,6 +246,12 @@ export interface RichComposerProps {
    * editor rebuild.
    */
   promptSuggestion?: string | null
+  /**
+   * 触屏（粗指针）上「填入」按钮的文字。软键盘没有 Tab：给了它，输入框为空、
+   * 有 `promptSuggestion`、没禁用时，输入框右上角出现这个按钮，点一下和按 Tab
+   * 一样填入预测的下一句。不给就不出按钮（电脑上永远不出）。
+   */
+  promptSuggestionFillLabel?: string
 }
 
 /**
@@ -280,6 +289,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       onDropFiles,
       onPlainPaste,
       promptSuggestion,
+      promptSuggestionFillLabel,
     },
     ref
   ) {
@@ -382,6 +392,25 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       []
     )
 
+    /**
+     * 输入框为空时把预测的下一句填进去、光标放到末尾，什么都不发送。裸 Tab 和
+     * 触屏的「填入」按钮共用这一个。填了返回 true；有内容或没有预测时不动。
+     */
+    const fillPromptSuggestion = useCallback((): boolean => {
+      const suggestion = promptSuggestionRef.current?.trim()
+      const ed = editorInstanceRef.current
+      if (!suggestion || !ed?.isEmpty) return false
+      ed.chain()
+        .setContent(textToSeededDoc(suggestion, known()))
+        .focus("end")
+        .run()
+      return true
+    }, [known])
+
+    // 输入框此刻是不是空的：决定触屏的「填入」按钮出不出。每次改动后更新。
+    const [docEmpty, setDocEmpty] = useState(true)
+    const isCoarsePointer = useIsCoarsePointer()
+
     const editor = useEditor({
       // Static export / SSR safety: never render on the server.
       immediatelyRender: false,
@@ -467,15 +496,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             !event.ctrlKey &&
             !event.metaKey
           ) {
-            const suggestion = promptSuggestionRef.current?.trim()
-            const ed = editorInstanceRef.current
-            if (suggestion && ed?.isEmpty) {
-              ed.chain()
-                .setContent(textToSeededDoc(suggestion, known()))
-                .focus("end")
-                .run()
-              return true
-            }
+            if (fillPromptSuggestion()) return true
           }
           // Prompt history (chat composer only): a bare Up/Down at the
           // document's first/last position steps through sent prompts; anywhere
@@ -593,6 +614,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             emitUpdate: false,
           })
         }
+        setDocEmpty(editor.isEmpty)
         // The imperative handle is now usable; let the host hydrate a draft /
         // queue-edit document that a plain `defaultText` can't represent.
         onReadyRef.current?.()
@@ -601,6 +623,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
         editorInstanceRef.current = null
       },
       onUpdate: ({ editor }) => {
+        setDocEmpty(editor.isEmpty)
         onChangeRef.current?.(serializeDocToText(editor.state.doc))
       },
       onFocus: () => onFocusRef.current?.(),
@@ -748,10 +771,21 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       [editor]
     )
 
+    // 触屏没有 Tab 键：空输入框、有预测、能编辑时给一个「填入」按钮。
+    const showSuggestionFill =
+      isCoarsePointer &&
+      !!promptSuggestionFillLabel &&
+      !!promptSuggestion?.trim() &&
+      !disabled &&
+      docEmpty
+
     return (
       <div
         ref={rootRef}
-        className={cn("codeg-composer flex min-h-0 flex-col", className)}
+        className={cn(
+          "codeg-composer relative flex min-h-0 flex-col",
+          className
+        )}
         style={style}
         data-disabled={disabled || undefined}
       >
@@ -775,8 +809,27 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             equivalent for. */}
         <EditorContent
           editor={editor}
-          className="codeg-composer-scroll flex min-h-0 grow flex-col overflow-y-auto px-3 py-2 text-base md:text-sm"
+          className={cn(
+            "codeg-composer-scroll flex min-h-0 grow flex-col overflow-y-auto px-3 py-2 text-base md:text-sm",
+            // 给右上角的「填入」按钮让出位置，占位文字不钻到按钮底下
+            showSuggestionFill && "pr-16"
+          )}
         />
+        {showSuggestionFill && (
+          <button
+            type="button"
+            data-slot="composer-suggestion-fill"
+            className="bg-secondary text-secondary-foreground hover:bg-secondary/80 absolute top-1.5 right-2 rounded-md px-2 py-1 text-xs font-medium"
+            // 按下时不抢焦点：输入框保持焦点，软键盘不先收起再弹起
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              fillPromptSuggestion()
+            }}
+          >
+            {promptSuggestionFillLabel}
+          </button>
+        )}
         {referenceSearch && mentionState && (
           <SuggestionPopup
             // Remount per `@` session so panel state (active/pinned tab,

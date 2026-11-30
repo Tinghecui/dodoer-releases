@@ -67,6 +67,7 @@
       "office_tools": "办公工具",
       "skill_packs": "技能包",
       "collaboration": "协作",
+      "team_admin": "团队管理",
       "browser": "浏览器操作",
       "computer_use": "电脑操作",
       "quick_messages": "快捷消息",
@@ -8687,7 +8688,11 @@
     "inboxNewComments": "你的会话有 {count} 条新留言",
     "inboxReplies": "{owner}的会话里有 {count} 条对你的回复",
     "inboxGroupAdded": "你被加入{group}，组长{leaders}可以看到你的全部会话",
-    "inboxGroupAddedNoLeader": "你被加入{group}，组长可以看到你的全部会话"
+    "inboxGroupAddedNoLeader": "你被加入{group}，组长可以看到你的全部会话",
+    "adminTitle": "团队管理",
+    "adminDescription": "给同事开号、管组、装 ccr。「成员」只有管理员看得到；组长只看到自己当组长的组。",
+    "adminTabMembers": "成员",
+    "adminTabGroups": "组"
   },
   "DesktopOnly": {
     "message": "这个功能请在电脑上使用",

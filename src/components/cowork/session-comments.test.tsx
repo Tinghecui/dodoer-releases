@@ -156,6 +156,7 @@ function makeAvailable() {
       me: { name: "member-c", label: "Chen" },
       leaderOf: [],
       portalUrl: "https://portal.example.com",
+      admin: false,
     })
   })
 }
@@ -716,6 +717,7 @@ describe("comments in the read-only view", () => {
         me: { name: "member-d", label: "Du" },
         leaderOf: [],
         portalUrl: "https://portal.example.com",
+        admin: false,
       })
     })
     await flush()

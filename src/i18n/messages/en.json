@@ -67,6 +67,7 @@
       "office_tools": "Office Tools",
       "skill_packs": "Skill Packs",
       "collaboration": "Collaboration",
+      "team_admin": "Team admin",
       "browser": "Browser Use",
       "computer_use": "Computer Use",
       "quick_messages": "Quick Messages",
@@ -8687,7 +8688,11 @@
     "inboxNewComments": "{count, plural, one {# new comment on your session} other {# new comments on your session}}",
     "inboxReplies": "{count, plural, one {# reply to you in {owner}'s session} other {# replies to you in {owner}'s session}}",
     "inboxGroupAdded": "You were added to {group}. {leaders} (group leader) can see all your sessions",
-    "inboxGroupAddedNoLeader": "You were added to {group}. The group leader can see all your sessions"
+    "inboxGroupAddedNoLeader": "You were added to {group}. The group leader can see all your sessions",
+    "adminTitle": "Team admin",
+    "adminDescription": "Add colleagues, manage groups and set up ccr. Only administrators see the Members tab; group leaders see only their own groups.",
+    "adminTabMembers": "Members",
+    "adminTabGroups": "Groups"
   },
   "DesktopOnly": {
     "message": "This feature is available on a computer",

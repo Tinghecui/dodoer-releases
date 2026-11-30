@@ -188,6 +188,7 @@ describe("ConversationDetailHeader share button (#1235)", () => {
       me: { name: "member-c", label: "C" },
       leaderOf: [],
       portalUrl: null,
+      admin: false,
     })
   }
 

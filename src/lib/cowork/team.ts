@@ -54,6 +54,8 @@ export interface CoworkTeamStatus {
   me: TeamUser
   leaderOf: TeamGroupRef[]
   portalUrl: string | null
+  /** 员工兼管理员（#1882）：只有服务端回 `admin: true` 才算；老服务器不回，按假算。 */
+  admin: boolean
 }
 
 export interface TeamCommentUnreadSession {
@@ -359,6 +361,7 @@ export function normalizeTeamStatus(raw: unknown): CoworkTeamStatus {
     me: user(r.me) ?? { name: "", label: "" },
     leaderOf: compact(arr(r.leaderOf).map(group)),
     portalUrl: strOrNull(r.portalUrl),
+    admin: r.admin === true,
   }
 }
 

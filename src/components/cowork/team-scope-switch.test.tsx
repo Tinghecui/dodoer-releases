@@ -24,6 +24,7 @@ function status(leaderOf: CoworkTeamStatus["leaderOf"] = []): CoworkTeamStatus {
     me: { name: "member-a", label: "甲" },
     leaderOf,
     portalUrl: "https://portal.example.com",
+    admin: false,
   }
 }
 

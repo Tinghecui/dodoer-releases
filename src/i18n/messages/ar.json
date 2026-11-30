@@ -67,6 +67,7 @@
       "office_tools": "أدوات المكتب",
       "skill_packs": "حزم المهارات",
       "collaboration": "التعاون",
+      "team_admin": "إدارة الفريق",
       "browser": "استخدام المتصفح",
       "computer_use": "استخدام الحاسوب",
       "quick_messages": "رسائل سريعة",
@@ -8687,7 +8688,11 @@
     "inboxNewComments": "تعليقات جديدة على جلستك: {count}",
     "inboxReplies": "ردود عليك في جلسة {owner}: {count}",
     "inboxGroupAdded": "تمت إضافتك إلى {group}. يمكن لقائد المجموعة {leaders} رؤية جميع جلساتك",
-    "inboxGroupAddedNoLeader": "تمت إضافتك إلى {group}. يمكن لقائد المجموعة رؤية جميع جلساتك"
+    "inboxGroupAddedNoLeader": "تمت إضافتك إلى {group}. يمكن لقائد المجموعة رؤية جميع جلساتك",
+    "adminTitle": "إدارة الفريق",
+    "adminDescription": "أنشئ حسابات لزملائك وأدِر المجموعات وثبّت ccr. لا يرى علامة تبويب الأعضاء إلا المسؤولون، ويرى قادة المجموعات مجموعاتهم فقط.",
+    "adminTabMembers": "الأعضاء",
+    "adminTabGroups": "المجموعات"
   },
   "DesktopOnly": {
     "message": "استخدم هذه الميزة على جهاز كمبيوتر",

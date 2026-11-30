@@ -1494,6 +1494,7 @@ describe("Sidebar — CoTeam scope switch", () => {
         me: { name: "member-a", label: "甲" },
         leaderOf,
         portalUrl: null,
+        admin: false,
       })
     })
   }

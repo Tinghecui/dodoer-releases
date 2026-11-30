@@ -20,6 +20,7 @@ function makeAvailable() {
       me: { name: "member-c", label: "Chen" },
       leaderOf: [],
       portalUrl: null,
+      admin: false,
     })
   })
 }

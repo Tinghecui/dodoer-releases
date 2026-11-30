@@ -80,6 +80,7 @@ function makeAvailable(leaderOf: TeamGroupRef[]) {
       me: { name: "leader-c", label: "老陈" },
       leaderOf,
       portalUrl: null,
+      admin: false,
     })
     useCoworkTeamStore.getState().setSummary({
       sharedNew: 0,

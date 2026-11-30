@@ -142,8 +142,15 @@ describe("团队功能可不可用（status）", () => {
     expect(await probeCoworkTeam()).toBe(true)
     const state = useCoworkTeamStore.getState()
     expect(state.available).toBe(true)
-    expect(state.status).toEqual(STATUS)
+    expect(state.status).toEqual({ ...STATUS, admin: false })
     expect(env.call).toHaveBeenCalledWith(COWORK_TEAM_COMMAND, { op: "status" })
+  })
+
+  it("admin：只有 === true 才算兼管理员，老服务器不回时为假（#1882）", () => {
+    expect(normalizeTeamStatus(STATUS).admin).toBe(false)
+    expect(normalizeTeamStatus({ ...STATUS, admin: true }).admin).toBe(true)
+    expect(normalizeTeamStatus({ ...STATUS, admin: "true" }).admin).toBe(false)
+    expect(normalizeTeamStatus({ ...STATUS, admin: 1 }).admin).toBe(false)
   })
 
   it("可用之后再变成不可用：清掉 status 和 summary", async () => {

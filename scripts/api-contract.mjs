@@ -39,6 +39,7 @@ export const FORWARDERS = ["src/lib/transport/local-daemon-transport.ts"]
  */
 export const FRONT_PROXY_COMMANDS = {
   cowork_team: "CoTeam 的 nginx（会话分享，src/lib/cowork/team.ts）",
+  cowork_admin: "CoTeam 的 nginx（团队管理，src/lib/cowork/admin.ts）",
 }
 
 const read = (root, rel) => readFileSync(join(root, rel), "utf8")

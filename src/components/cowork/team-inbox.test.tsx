@@ -106,6 +106,7 @@ function makeAvailable(
       me: { name: "member-c", label: "丙" },
       leaderOf,
       portalUrl: null,
+      admin: false,
     })
     useCoworkTeamStore.getState().setSummary(summary)
   })

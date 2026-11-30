@@ -1,0 +1,364 @@
+import { renderHook, waitFor } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const env = vi.hoisted(() => ({ call: vi.fn() }))
+vi.mock("@/lib/transport", () => ({
+  getTransport: () => ({ call: env.call }),
+}))
+
+import { useCoworkTeamStore } from "@/stores/cowork-team-store"
+import {
+  ADMIN_LONG_TIMEOUT_MS,
+  COWORK_ADMIN_COMMAND,
+  adminCcr,
+  adminCcrDisable,
+  adminCcrEnable,
+  adminCcrInstall,
+  adminGroupCreate,
+  adminGroupDelete,
+  adminGroupLeaderSet,
+  adminGroupMemberAdd,
+  adminGroupMemberRemove,
+  adminGroupRename,
+  adminGroups,
+  adminUserAdd,
+  adminUserDisable,
+  adminUserEnable,
+  adminUserResetPassword,
+  adminUsers,
+  callCoworkAdmin,
+  canManageTeam,
+  normalizeAdminCcr,
+  normalizeAdminGroup,
+  normalizeAdminUsers,
+  resetTeamAdminAccessForTests,
+  useTeamAdminAccess,
+} from "./admin"
+import { CoworkTeamError, normalizeTeamStatus } from "./team"
+
+// 账户都是编的：alice（爱丽丝）、bob（鲍勃），组「预发测试组」编号 7。
+const GROUP = {
+  id: 7,
+  name: "预发测试组",
+  members: [
+    { name: "alice", label: "爱丽丝", role: "leader", disabled: false },
+    { name: "bob", label: "鲍勃", role: "member", disabled: true },
+  ],
+}
+
+const GROUP_READ = {
+  id: "7",
+  name: "预发测试组",
+  members: [
+    { name: "alice", label: "爱丽丝", role: "leader", disabled: false },
+    { name: "bob", label: "鲍勃", role: "member", disabled: true },
+  ],
+}
+
+const CCR = {
+  installed: true,
+  version: "1.2.3",
+  loggedIn: false,
+  enabled: true,
+}
+
+beforeEach(() => {
+  env.call.mockReset()
+  resetTeamAdminAccessForTests()
+  useCoworkTeamStore.getState().reset()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+/** 最近一次调用：[命令, 参数, 选项]。 */
+function lastCall(): [string, Record<string, unknown>, unknown] {
+  const calls = env.call.mock.calls
+  return calls[calls.length - 1] as [string, Record<string, unknown>, unknown]
+}
+
+describe("每个 op 发出的参数和读回来的结果", () => {
+  it("users", async () => {
+    env.call.mockResolvedValue({
+      users: [
+        {
+          name: "alice",
+          label: "爱丽丝",
+          disabled: false,
+          admin: true,
+          groups: [{ id: 7, name: "预发测试组", role: "leader" }],
+          extra: "忽略",
+        },
+        { name: "bob" },
+        { label: "没有登录名的丢掉" },
+      ],
+    })
+    expect(await adminUsers()).toEqual([
+      {
+        name: "alice",
+        label: "爱丽丝",
+        disabled: false,
+        admin: true,
+        groups: [{ id: "7", name: "预发测试组", role: "leader" }],
+      },
+      { name: "bob", label: "bob", disabled: false, admin: false, groups: [] },
+    ])
+    const [command, args, options] = lastCall()
+    expect(command).toBe(COWORK_ADMIN_COMMAND)
+    expect(args).toEqual({ op: "users" })
+    expect(options).toEqual({ timeoutMs: undefined })
+  })
+
+  it("user_add 用长超时，只回一次初始密码", async () => {
+    env.call.mockResolvedValue({
+      name: "carol",
+      label: "卡萝",
+      initialPassword: "fake-pass-1",
+    })
+    expect(await adminUserAdd("carol", "卡萝")).toEqual({
+      name: "carol",
+      label: "卡萝",
+      initialPassword: "fake-pass-1",
+    })
+    expect(lastCall()).toEqual([
+      COWORK_ADMIN_COMMAND,
+      { op: "user_add", name: "carol", label: "卡萝" },
+      { timeoutMs: 180_000 },
+    ])
+    expect(ADMIN_LONG_TIMEOUT_MS).toBe(180_000)
+  })
+
+  it("user_disable / user_enable", async () => {
+    env.call.mockResolvedValue({ name: "bob", disabled: true })
+    expect(await adminUserDisable("bob")).toEqual({
+      name: "bob",
+      disabled: true,
+    })
+    expect(lastCall()[1]).toEqual({ op: "user_disable", name: "bob" })
+    expect(lastCall()[2]).toEqual({ timeoutMs: undefined })
+
+    env.call.mockResolvedValue({ name: "bob" })
+    expect(await adminUserEnable("bob")).toEqual({
+      name: "bob",
+      disabled: false,
+    })
+    expect(lastCall()[1]).toEqual({ op: "user_enable", name: "bob" })
+  })
+
+  it("user_reset_password", async () => {
+    env.call.mockResolvedValue({ name: "bob", initialPassword: "fake-pass-2" })
+    expect(await adminUserResetPassword("bob")).toEqual({
+      name: "bob",
+      initialPassword: "fake-pass-2",
+    })
+    expect(lastCall()[1]).toEqual({ op: "user_reset_password", name: "bob" })
+    expect(lastCall()[2]).toEqual({ timeoutMs: undefined })
+  })
+
+  it("ccr 和三个操作；只有安装用长超时", async () => {
+    env.call.mockResolvedValue(CCR)
+    const read = {
+      installed: true,
+      version: "1.2.3",
+      loggedIn: false,
+      enabled: true,
+    }
+    expect(await adminCcr("bob")).toEqual(read)
+    expect(lastCall()[1]).toEqual({ op: "ccr", name: "bob" })
+    expect(lastCall()[2]).toEqual({ timeoutMs: undefined })
+
+    expect(await adminCcrInstall("bob")).toEqual(read)
+    expect(lastCall()[1]).toEqual({ op: "ccr_install", name: "bob" })
+    expect(lastCall()[2]).toEqual({ timeoutMs: 180_000 })
+
+    expect(await adminCcrEnable("bob")).toEqual(read)
+    expect(lastCall()[1]).toEqual({ op: "ccr_enable", name: "bob" })
+    expect(lastCall()[2]).toEqual({ timeoutMs: undefined })
+
+    expect(await adminCcrDisable("bob")).toEqual(read)
+    expect(lastCall()[1]).toEqual({ op: "ccr_disable", name: "bob" })
+    expect(lastCall()[2]).toEqual({ timeoutMs: undefined })
+  })
+
+  it("groups", async () => {
+    env.call.mockResolvedValue({ groups: [GROUP, { name: "没有编号的丢掉" }] })
+    expect(await adminGroups()).toEqual([GROUP_READ])
+    expect(lastCall()[1]).toEqual({ op: "groups" })
+  })
+
+  it("组的各个操作：组号发成 JSON 数字，读回来的组号是文字", async () => {
+    env.call.mockResolvedValue(GROUP)
+
+    expect(await adminGroupCreate("预发测试组")).toEqual(GROUP_READ)
+    expect(lastCall()[1]).toEqual({ op: "group_create", name: "预发测试组" })
+
+    expect(await adminGroupRename("7", "新名字")).toEqual(GROUP_READ)
+    expect(lastCall()[1]).toEqual({
+      op: "group_rename",
+      id: 7,
+      name: "新名字",
+    })
+
+    expect(await adminGroupMemberAdd("7", "bob")).toEqual(GROUP_READ)
+    expect(lastCall()[1]).toEqual({
+      op: "group_member_add",
+      id: 7,
+      name: "bob",
+    })
+
+    expect(await adminGroupMemberRemove("7", "bob")).toEqual(GROUP_READ)
+    expect(lastCall()[1]).toEqual({
+      op: "group_member_remove",
+      id: 7,
+      name: "bob",
+    })
+
+    expect(await adminGroupLeaderSet("7", "bob", true)).toEqual(GROUP_READ)
+    expect(lastCall()[1]).toEqual({
+      op: "group_leader_set",
+      id: 7,
+      name: "bob",
+      leader: true,
+    })
+    expect(lastCall()[2]).toEqual({ timeoutMs: undefined })
+
+    env.call.mockResolvedValue({ ok: true })
+    await adminGroupDelete("7")
+    expect(lastCall()[1]).toEqual({ op: "group_delete", id: 7 })
+  })
+
+  it("坏组号不发请求", async () => {
+    await expect(adminGroupDelete("abc")).rejects.toMatchObject({
+      code: "invalid",
+    })
+    expect(env.call).not.toHaveBeenCalled()
+  })
+})
+
+describe("宽容地读", () => {
+  it("缺字段当空，不认识的 role 当普通成员", () => {
+    expect(normalizeAdminUsers(null)).toEqual([])
+    expect(normalizeAdminCcr("乱的")).toEqual({
+      installed: false,
+      version: null,
+      loggedIn: false,
+      enabled: false,
+    })
+    expect(
+      normalizeAdminGroup({ id: 3, members: [{ name: "bob", role: "boss" }] })
+    ).toEqual({
+      id: "3",
+      name: "3",
+      members: [{ name: "bob", label: "bob", role: "member", disabled: false }],
+    })
+  })
+
+  it("只有 === true 才算真", () => {
+    expect(
+      normalizeAdminUsers({
+        users: [{ name: "bob", disabled: "true", admin: 1 }],
+      })
+    ).toEqual([
+      { name: "bob", label: "bob", disabled: false, admin: false, groups: [] },
+    ])
+  })
+})
+
+describe("错误", () => {
+  it("服务端的错误码和中文说明原样透传", async () => {
+    env.call.mockRejectedValue({
+      error: { code: "exists", message: "登录名已经有人用了" },
+    })
+    const err = await adminUserAdd("bob", "鲍勃").catch((e) => e)
+    expect(err).toBeInstanceOf(CoworkTeamError)
+    expect(err).toMatchObject({ code: "exists", message: "登录名已经有人用了" })
+  })
+
+  it("forbidden 也透传", async () => {
+    env.call.mockRejectedValue({
+      error: { code: "forbidden", message: "没有权限" },
+    })
+    await expect(adminUsers()).rejects.toMatchObject({ code: "forbidden" })
+  })
+
+  it("signedOut 抛 signed_out，不去动团队 store", async () => {
+    useCoworkTeamStore.getState().setStatus(
+      normalizeTeamStatus({
+        applicable: true,
+        enabled: true,
+        me: { name: "alice" },
+      })
+    )
+    env.call.mockResolvedValue({ signedOut: true })
+    await expect(callCoworkAdmin("users")).rejects.toMatchObject({
+      code: "signed_out",
+    })
+    expect(useCoworkTeamStore.getState().available).toBe(true)
+  })
+})
+
+describe("谁能进团队管理", () => {
+  const base = {
+    applicable: true,
+    enabled: true,
+    me: { name: "alice", label: "爱丽丝" },
+    leaderOf: [],
+  }
+
+  it("兼管理员的员工能进，分享总开关关着也能进", () => {
+    expect(canManageTeam(normalizeTeamStatus({ ...base, admin: true }))).toBe(
+      true
+    )
+    expect(
+      canManageTeam(
+        normalizeTeamStatus({ ...base, enabled: false, admin: true })
+      )
+    ).toBe(true)
+  })
+
+  it("组长能进", () => {
+    expect(
+      canManageTeam(
+        normalizeTeamStatus({ ...base, leaderOf: [{ id: 1, name: "组" }] })
+      )
+    ).toBe(true)
+  })
+
+  it("普通员工、个人模式、没有状态都不能进", () => {
+    expect(canManageTeam(normalizeTeamStatus(base))).toBe(false)
+    expect(
+      canManageTeam(
+        normalizeTeamStatus({ ...base, applicable: false, admin: true })
+      )
+    ).toBe(false)
+    expect(canManageTeam(null)).toBe(false)
+  })
+
+  it("设置窗口自己探一次 status，几处一起用只调一次", async () => {
+    env.call.mockResolvedValue({ ...base, admin: true })
+    const first = renderHook(() => useTeamAdminAccess())
+    const second = renderHook(() => useTeamAdminAccess())
+    expect(first.result.current).toBeUndefined()
+    await waitFor(() => expect(first.result.current?.admin).toBe(true))
+    await waitFor(() => expect(second.result.current?.admin).toBe(true))
+    expect(env.call).toHaveBeenCalledTimes(1)
+    expect(env.call).toHaveBeenCalledWith("cowork_team", { op: "status" })
+  })
+
+  it("status 调不通、signedOut、普通员工：给 null", async () => {
+    env.call.mockRejectedValue(new Error("网络断了"))
+    const failed = renderHook(() => useTeamAdminAccess())
+    await waitFor(() => expect(failed.result.current).toBeNull())
+
+    resetTeamAdminAccessForTests()
+    env.call.mockResolvedValue({ signedOut: true })
+    const signedOut = renderHook(() => useTeamAdminAccess())
+    await waitFor(() => expect(signedOut.result.current).toBeNull())
+
+    resetTeamAdminAccessForTests()
+    env.call.mockResolvedValue(base)
+    const member = renderHook(() => useTeamAdminAccess())
+    await waitFor(() => expect(member.result.current).toBeNull())
+  })
+})

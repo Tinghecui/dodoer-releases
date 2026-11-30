@@ -67,6 +67,7 @@
       "office_tools": "Ferramentas de escritório",
       "skill_packs": "Pacotes de habilidades",
       "collaboration": "Colaboração",
+      "team_admin": "Gestão da equipe",
       "browser": "Uso do navegador",
       "computer_use": "Uso do computador",
       "quick_messages": "Mensagens rápidas",
@@ -8687,7 +8688,11 @@
     "inboxNewComments": "{count, plural, one {# novo comentário na sua sessão} other {# novos comentários na sua sessão}}",
     "inboxReplies": "{count, plural, one {# resposta para você na sessão de {owner}} other {# respostas para você na sessão de {owner}}}",
     "inboxGroupAdded": "Você foi adicionado a {group}. {leaders} (líder do grupo) pode ver todas as suas sessões",
-    "inboxGroupAddedNoLeader": "Você foi adicionado a {group}. O líder do grupo pode ver todas as suas sessões"
+    "inboxGroupAddedNoLeader": "Você foi adicionado a {group}. O líder do grupo pode ver todas as suas sessões",
+    "adminTitle": "Gestão da equipe",
+    "adminDescription": "Crie contas para colegas, gerencie grupos e instale o ccr. Só administradores veem a aba Membros; líderes de grupo veem apenas os próprios grupos.",
+    "adminTabMembers": "Membros",
+    "adminTabGroups": "Grupos"
   },
   "DesktopOnly": {
     "message": "Use este recurso em um computador",

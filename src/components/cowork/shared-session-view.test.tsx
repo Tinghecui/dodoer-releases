@@ -153,6 +153,7 @@ function makeAvailable(
       me: { name: "member-c", label: "Chen" },
       leaderOf,
       portalUrl,
+      admin: false,
     })
   })
 }

@@ -67,6 +67,7 @@
       "office_tools": "辦公工具",
       "skill_packs": "技能包",
       "collaboration": "協作",
+      "team_admin": "團隊管理",
       "browser": "瀏覽器操作",
       "computer_use": "電腦操作",
       "quick_messages": "快捷訊息",
@@ -8687,7 +8688,11 @@
     "inboxNewComments": "你的會話有 {count} 則新留言",
     "inboxReplies": "{owner}的會話裡有 {count} 則對你的回覆",
     "inboxGroupAdded": "你被加入{group}，組長{leaders}可以看到你的全部會話",
-    "inboxGroupAddedNoLeader": "你被加入{group}，組長可以看到你的全部會話"
+    "inboxGroupAddedNoLeader": "你被加入{group}，組長可以看到你的全部會話",
+    "adminTitle": "團隊管理",
+    "adminDescription": "為同事開帳號、管理群組、安裝 ccr。「成員」只有管理員看得到；組長只看到自己擔任組長的群組。",
+    "adminTabMembers": "成員",
+    "adminTabGroups": "群組"
   },
   "DesktopOnly": {
     "message": "這個功能請在電腦上使用",

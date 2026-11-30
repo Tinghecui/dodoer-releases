@@ -295,6 +295,7 @@ describe("SidebarConversationCard share item (#1235)", () => {
       me: { name: "member-c", label: "C" },
       leaderOf: [],
       portalUrl: null,
+      admin: false,
     })
     useCoworkTeamStore.getState().setSummary({
       sharedNew: 0,
@@ -361,6 +362,7 @@ describe("SidebarConversationCard share item (#1235)", () => {
       me: { name: "member-c", label: "C" },
       leaderOf: [],
       portalUrl: null,
+      admin: false,
     })
     const real = window.matchMedia
     window.matchMedia = ((query: string) => ({
@@ -390,6 +392,7 @@ describe("SidebarConversationCard share item (#1235)", () => {
       me: { name: "member-c", label: "C" },
       leaderOf: [],
       portalUrl: null,
+      admin: false,
     })
     const call = vi.spyOn(transport, "getTransport").mockReturnValue({
       call: vi.fn(async (_cmd: string, args?: Record<string, unknown>) =>

@@ -26,6 +26,7 @@ import {
   Server,
   Settings,
   SlidersHorizontal,
+  UserCog,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { usePathname } from "next/navigation"
@@ -45,6 +46,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { useHideDesktopOnly } from "@/hooks/use-hide-desktop-only"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { SettingsPageUnavailable } from "@/components/cowork/settings-page-unavailable"
+import { useTeamAdminAccess } from "@/lib/cowork/admin"
 import { brandTitle } from "@/lib/cowork/brand"
 import { useDocumentTitle } from "@/lib/cowork/document-title"
 import {
@@ -70,6 +72,7 @@ interface SettingsNavItem {
     | "skills"
     | "skill_packs"
     | "collaboration"
+    | "team_admin"
     | "browser"
     | "computer_use"
     | "quick_messages"
@@ -159,6 +162,14 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     icon: Bubbles,
     scope: "server",
   },
+  // CoTeam 的团队管理（#1882）：只有兼管理员的员工和组长看得到，见
+  // `settingsNavItemsFor` 的 `teamAdmin`。
+  {
+    href: "/settings/team-admin",
+    labelKey: "team_admin",
+    icon: UserCog,
+    scope: "server",
+  },
   {
     href: "/settings/quick-messages",
     labelKey: "quick_messages",
@@ -213,15 +224,20 @@ interface SettingsShellProps {
  *
  * `mobile`：手机布局（不含桌面版的窄窗口，见 `useHideDesktopOnly`），再去掉
  * 只在电脑上有用的几页（{@link DESKTOP_ONLY_SETTINGS}，#1335）。
+ *
+ * `teamAdmin`：CoTeam 的 `status` 说「我」是兼管理员或组长（#1882，
+ * `canManageTeam`）；不是时没有「团队管理」这一项。
  */
 export function settingsNavItemsFor(
   env: TransportEnvironment,
   target: SettingsTarget = settingsTargetFor(env, null, null),
-  mobile = false
+  mobile = false,
+  teamAdmin = false
 ): SettingsNavItem[] {
   return SETTINGS_NAV_ITEMS.filter(
     (item) =>
       !(item.labelKey === "web_service" && env === "web") &&
+      !(item.labelKey === "team_admin" && !teamAdmin) &&
       !(mobile && DESKTOP_ONLY_SETTINGS.has(item.labelKey)) &&
       // An app running without a local daemon (`CODEG_DESKTOP_DAEMON=
       // client`): only the app's own pages are anyone's settings there.
@@ -245,16 +261,23 @@ export function isSettingsPageHidden(
   pathname: string,
   env: TransportEnvironment,
   target: SettingsTarget = settingsTargetFor(env, null, null),
-  mobile = false
+  mobile = false,
+  teamAdmin = false
 ): boolean {
   const path = normalizePath(pathname)
-  const isPage = (item: SettingsNavItem) =>
-    path === item.href || path.startsWith(`${item.href}/`)
   return (
-    SETTINGS_NAV_ITEMS.some(isPage) &&
-    !settingsNavItemsFor(env, target, mobile).some(isPage)
+    SETTINGS_NAV_ITEMS.some((item) => isNavPage(path, item.href)) &&
+    !settingsNavItemsFor(env, target, mobile, teamAdmin).some((item) =>
+      isNavPage(path, item.href)
+    )
   )
 }
+
+function isNavPage(path: string, href: string): boolean {
+  return path === href || path.startsWith(`${href}/`)
+}
+
+const TEAM_ADMIN_HREF = "/settings/team-admin"
 
 function isWindowsRuntime(): boolean {
   if (typeof navigator === "undefined") return false
@@ -285,6 +308,9 @@ export function SettingsShell({ children }: SettingsShellProps) {
   const isMobile = useIsMobile()
   const hideDesktopOnly = useHideDesktopOnly()
   const [navOpen, setNavOpen] = useState(false)
+  // 设置窗口自己探一次 CoTeam 的 status（#1882）：undefined 是还在探
+  const teamAccess = useTeamAdminAccess()
+  const teamAdmin = Boolean(teamAccess)
 
   const target = useSettingsTarget()
   const serverLabel = useServerLabel(target)
@@ -332,16 +358,25 @@ export function SettingsShell({ children }: SettingsShellProps) {
   )
 
   const env = detectEnvironment()
-  const filteredNavItems = settingsNavItemsFor(env, target, hideDesktopOnly)
+  const filteredNavItems = settingsNavItemsFor(
+    env,
+    target,
+    hideDesktopOnly,
+    teamAdmin
+  )
   const pageHidden = isSettingsPageHidden(
     pathname,
     env,
     target,
-    hideDesktopOnly
+    hideDesktopOnly,
+    teamAdmin
   )
+  // 直接打开团队管理、status 还没探回来：先什么都不画，不闪「不可用」
+  const pageProbing =
+    teamAccess === undefined && isNavPage(normalizedPathname, TEAM_ADMIN_HREF)
   // 只因为是手机才藏的页：说「请在电脑上使用」，不说「这里不可用」
   const pageDesktopOnly =
-    pageHidden && !isSettingsPageHidden(pathname, env, target)
+    pageHidden && !isSettingsPageHidden(pathname, env, target, false, teamAdmin)
   const navGroups: { scope: SettingsScope; label: string }[] = [
     { scope: "app", label: appLabel },
     { scope: "server", label: serverLabel },
@@ -477,7 +512,7 @@ export function SettingsShell({ children }: SettingsShellProps) {
         )}
 
         <section className="flex-1 min-w-0 min-h-0 overflow-hidden">
-          {pageDesktopOnly ? (
+          {pageProbing ? null : pageDesktopOnly ? (
             <DesktopOnlyNotice />
           ) : pageHidden ? (
             <SettingsPageUnavailable managed={env === "web"} />

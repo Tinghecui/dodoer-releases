@@ -67,6 +67,7 @@
       "office_tools": "Outils bureautiques",
       "skill_packs": "Packs de compétences",
       "collaboration": "Collaboration",
+      "team_admin": "Gestion de l'équipe",
       "browser": "Utilisation du navigateur",
       "computer_use": "Utilisation de l'ordinateur",
       "quick_messages": "Messages rapides",
@@ -8687,7 +8688,11 @@
     "inboxNewComments": "{count, plural, one {# nouveau commentaire sur votre session} other {# nouveaux commentaires sur votre session}}",
     "inboxReplies": "{count, plural, one {# réponse pour vous dans la session de {owner}} other {# réponses pour vous dans la session de {owner}}}",
     "inboxGroupAdded": "Vous avez été ajouté à {group}. {leaders} (responsable du groupe) peut voir toutes vos sessions",
-    "inboxGroupAddedNoLeader": "Vous avez été ajouté à {group}. Le responsable du groupe peut voir toutes vos sessions"
+    "inboxGroupAddedNoLeader": "Vous avez été ajouté à {group}. Le responsable du groupe peut voir toutes vos sessions",
+    "adminTitle": "Gestion de l'équipe",
+    "adminDescription": "Créez des comptes pour vos collègues, gérez les groupes et installez ccr. Seuls les administrateurs voient l'onglet Membres ; les responsables de groupe ne voient que leurs propres groupes.",
+    "adminTabMembers": "Membres",
+    "adminTabGroups": "Groupes"
   },
   "DesktopOnly": {
     "message": "Utilisez cette fonction sur un ordinateur",

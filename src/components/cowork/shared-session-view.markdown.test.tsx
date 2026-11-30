@@ -66,6 +66,7 @@ beforeEach(() => {
       me: { name: "member-c", label: "Chen" },
       leaderOf: [],
       portalUrl: "https://portal.example.com/",
+      admin: false,
     })
   })
   api.teamEntries.mockReset()

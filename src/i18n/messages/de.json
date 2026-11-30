@@ -67,6 +67,7 @@
       "office_tools": "Office-Tools",
       "skill_packs": "Skill-Pakete",
       "collaboration": "Zusammenarbeit",
+      "team_admin": "Teamverwaltung",
       "browser": "Browsernutzung",
       "computer_use": "Computernutzung",
       "quick_messages": "Schnellnachrichten",
@@ -8687,7 +8688,11 @@
     "inboxNewComments": "{count, plural, one {# neuer Kommentar zu deiner Sitzung} other {# neue Kommentare zu deiner Sitzung}}",
     "inboxReplies": "{count, plural, one {# Antwort an dich in der Sitzung von {owner}} other {# Antworten an dich in der Sitzung von {owner}}}",
     "inboxGroupAdded": "Du wurdest zu {group} hinzugefügt. {leaders} (Gruppenleitung) kann alle deine Sitzungen sehen",
-    "inboxGroupAddedNoLeader": "Du wurdest zu {group} hinzugefügt. Die Gruppenleitung kann alle deine Sitzungen sehen"
+    "inboxGroupAddedNoLeader": "Du wurdest zu {group} hinzugefügt. Die Gruppenleitung kann alle deine Sitzungen sehen",
+    "adminTitle": "Teamverwaltung",
+    "adminDescription": "Kollegen anlegen, Gruppen verwalten und ccr einrichten. Nur Administratoren sehen den Reiter Mitglieder; Gruppenleiter sehen nur ihre eigenen Gruppen.",
+    "adminTabMembers": "Mitglieder",
+    "adminTabGroups": "Gruppen"
   },
   "DesktopOnly": {
     "message": "Diese Funktion bitte am Computer verwenden",

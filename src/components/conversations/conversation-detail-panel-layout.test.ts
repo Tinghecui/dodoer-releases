@@ -237,9 +237,9 @@ describe("ConversationDetailPanel new conversation layout", () => {
     expect(messageInputSource).not.toContain("attachFolderBranchPickerToInput")
     expect(messageInputSource).not.toContain("rounded-b-none")
 
-    const pickerStart = messageInputSource.indexOf(
-      "{hasFolderBranchPicker && ("
-    )
+    // The row shows for the picker, or for a composer outside a tab that only
+    // has a conversation id (the dispatcher page), so it opens on that flag.
+    const pickerStart = messageInputSource.indexOf("{showStatusRow && (")
     // The picker row is the last thing inside the composer wrapper; the
     // server-file dialog that follows it sits outside, so it anchors the slice.
     const pickerEnd = messageInputSource.indexOf(

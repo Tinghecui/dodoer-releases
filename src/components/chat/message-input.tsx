@@ -1172,6 +1172,9 @@ export function MessageInput({
     attachmentTabId,
     folderPickerOverride
   )
+  // 调度员页面的文件夹不在文件夹列表里，选择器不画；但这一行右边的上下文
+  // 圆圈和连接状态照样要有，所以有会话号（不在标签页里的输入框）时也显示这一行。
+  const showStatusRow = hasFolderBranchPicker || contextConversationId != null
   const imageAttachments = attach.imageAttachments
   const hasAttachments = attachments.length > 0
   const hasSendableContent = !composerEmpty || hasAttachments
@@ -2754,7 +2757,7 @@ export function MessageInput({
             </ContextMenuSub>
           </ContextMenuContent>
         </ContextMenu>
-        {hasFolderBranchPicker && (
+        {showStatusRow && (
           // `px-2` mirrors the action bar so this row lines up with the composer
           // above; the folder icon then aligns with the centered "+" icon (both
           // add the same 1px transparent border, paired with the picker buttons'
@@ -2768,10 +2771,12 @@ export function MessageInput({
                 那组底下（右边那组在后面、叠在上面，点击会落到圈上）。-m/p 各 3px
                 给按钮的聚焦外圈留地方，不被裁掉，位置不变。 */}
             <div className="-m-[3px] flex min-w-0 items-center gap-1 overflow-hidden p-[3px]">
-              <ConversationFolderBranchPicker
-                tabId={attachmentTabId}
-                override={folderPickerOverride}
-              />
+              {hasFolderBranchPicker && (
+                <ConversationFolderBranchPicker
+                  tabId={attachmentTabId}
+                  override={folderPickerOverride}
+                />
+              )}
             </div>
             {/* `pr-px` offsets the composer chrome's 1px border: the send button
                 sits INSIDE that border while this status row sits outside it, so

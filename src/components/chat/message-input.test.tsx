@@ -104,7 +104,16 @@ vi.mock("@/components/chat/conversation-context-bar", () => ({
   useConversationFolderBranchPickerVisible: folderPickerVisible,
 }))
 vi.mock("./composer-context-usage", () => ({
-  ComposerContextUsage: () => null,
+  ComposerContextUsage: ({
+    conversationId,
+  }: {
+    conversationId?: number | null
+  }) => (
+    <span
+      data-testid="context-usage"
+      data-conversation-id={conversationId ?? ""}
+    />
+  ),
 }))
 vi.mock("./composer-connection-status", () => ({
   ComposerConnectionStatus: () => null,
@@ -3861,6 +3870,40 @@ describe("MessageInput folder/branch row in a narrow pane", () => {
     // 部分被裁掉（overflow-hidden），不会画到右边上下文圈那组底下去抢点击。
     const group = picker!.parentElement!
     expect(group).toHaveClass("min-w-0", "overflow-hidden")
+  })
+  // 调度员页面：文件夹不在文件夹列表里，选择器不画，但右边的上下文圆圈要在。
+  it("keeps the row for the context circle when only a conversation id is given", async () => {
+    const { container } = render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          contextConversationId={9}
+        />
+      </NextIntlClientProvider>
+    )
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    expect(
+      container.querySelector('[data-testid="folder-branch-picker"]')
+    ).toBeNull()
+    expect(screen.getByTestId("context-usage")).toHaveAttribute(
+      "data-conversation-id",
+      "9"
+    )
+  })
+
+  it("leaves the row out with neither a picker nor a conversation id", async () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput onSend={vi.fn()} promptCapabilities={CAPS} />
+      </NextIntlClientProvider>
+    )
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    expect(screen.queryByTestId("context-usage")).toBeNull()
   })
 })
 

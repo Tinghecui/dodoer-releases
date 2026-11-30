@@ -7,6 +7,8 @@ import {
 } from "@/lib/cowork/message-queue-storage"
 import {
   buildNewConversationDraftStorageKey,
+  clearMessageInputDraftV2,
+  loadMessageInputDraftV2,
   registerPendingDraftSave,
   saveMessageInputDraftV2,
   setLiveComposerContent,
@@ -292,6 +294,57 @@ describe("untouched continue draft", () => {
     const next = useTabStore.getState().openNewConversationTab(1, "/demo")
     expect(next.tabId).toBe(blank.tabId)
     expect(draftIds()).toContain(typed.tabId)
+  })
+
+  it("#1793: a draft just emptied whose clear is still in the save debounce counts as blank", () => {
+    const typed = useTabStore.getState().openNewConversationTab(1, "/demo")
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(typed.tabId), {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "我的草稿" }] },
+      ],
+    })
+    const emptied = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { freshDraft: true })
+    expect(emptied.tabId).not.toBe(typed.tabId)
+    const key = buildNewConversationDraftStorageKey(emptied.tabId)
+    // 存下的还是删之前的「草稿A」，用户已经把字删光，清空这次保存还在防抖里
+    saveMessageInputDraftV2(key, {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "草稿A" }] },
+      ],
+    })
+    registerPendingDraftSave(key, "composer-1", () => {
+      registerPendingDraftSave(key, "composer-1", null)
+      clearMessageInputDraftV2(key)
+    })
+    const next = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(next.tabId).toBe(emptied.tabId)
+    expect(loadMessageInputDraftV2(key)).toBeNull()
+  })
+
+  it("#1793: switching away from a just-emptied draft lands the pending clear at once", () => {
+    useTabStore.getState().openTab(1, 7, "claude_code" as AgentType, true)
+    const conversationTabId = useTabStore.getState().activeTabId!
+    const draft = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(useTabStore.getState().activeTabId).toBe(draft.tabId)
+    const key = buildNewConversationDraftStorageKey(draft.tabId)
+    saveMessageInputDraftV2(key, {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "草稿A" }] },
+      ],
+    })
+    registerPendingDraftSave(key, "composer-1", () => {
+      registerPendingDraftSave(key, "composer-1", null)
+      clearMessageInputDraftV2(key)
+    })
+    // 删光后立刻点另一个会话：不等 300 毫秒防抖，缓存里就该是清空后的
+    useTabStore.getState().switchTab(conversationTabId)
+    expect(useTabStore.getState().activeTabId).toBe(conversationTabId)
+    expect(loadMessageInputDraftV2(key)).toBeNull()
   })
 
   it("a replacement draft inheriting the prefilled text is still skipped by new conversation", () => {

@@ -1922,6 +1922,9 @@ function focusTab(tabId: string) {
 function isBlankDraft(tab: TabItemInternal): boolean {
   if (tab.conversationId != null) return false
   const key = buildNewConversationDraftStorageKey(tab.id)
+  // #1793：用户刚删光的字，「清掉草稿」那次保存可能还在防抖里，先落下来再读，
+  // 不然会按删之前的旧内容把空草稿当成有字的留下
+  flushPendingDraftSave(key)
   return (
     loadMessageInputDraftV2(key) == null &&
     !hasLiveComposerContent(key) &&
@@ -4382,6 +4385,15 @@ function enforceConversationTabCap() {
     }
   }
 }
+
+// #1793：焦点离开一个新会话草稿时（点别的会话、切文件夹、关标签……所有改
+// activeTabId 的路径），把它还在防抖里的保存当场落下。不然刚删光字就切走，
+// 存下的还是删之前的旧字，读草稿的地方会把它当成有字的。
+useTabStore.subscribe((state, prev) => {
+  const left = prev.activeTabId
+  if (left == null || left === state.activeTabId) return
+  flushPendingDraftSave(buildNewConversationDraftStorageKey(left))
+})
 
 useTabStore.subscribe((state, prev) => {
   if (

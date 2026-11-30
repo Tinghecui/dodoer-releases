@@ -1059,7 +1059,7 @@ where
             && s.status != ConnectionStatus::Disconnected)
             .then(|| {
                 let tasks = if disconnected {
-                    s.background_pending_tasks()
+                    s.uncertain_or_pending_tasks()
                 } else {
                     Vec::new()
                 };
@@ -1087,7 +1087,7 @@ where
                 (s.background_pending(), s.process_watch.uncertain)
             };
             let after_tasks = if after.0 > 0 || after_reason.is_some() {
-                s.background_pending_tasks()
+                s.uncertain_or_pending_tasks()
             } else {
                 Vec::new()
             };
@@ -1329,7 +1329,7 @@ pub(crate) fn publish_process_observation(
     let after_reason = s.process_watch.uncertain;
     let reading = s.background_pending();
     let after_tasks = if reading.0 > 0 || after_reason.is_some() {
-        s.background_pending_tasks()
+        s.uncertain_or_pending_tasks()
     } else {
         Vec::new()
     };
@@ -2085,6 +2085,34 @@ mod tests {
         )
         .await;
         assert!(background_events(&mut rx).is_empty());
+    }
+
+    /// #1795：Claude 进程被杀，计数先归零、任务名单清空，下一次观察才判出「?」：广播的「?」
+    /// 带上等后台时记下的任务名（悬停写「任务：…」）。
+    #[tokio::test]
+    async fn an_agent_exited_mark_after_the_count_drops_keeps_the_remembered_tasks() {
+        use crate::acp::types::{BackgroundPendingTask, BackgroundUncertainReason};
+        let state = fresh_state();
+        state.write().await.conversation_id = Some(7);
+        let (_broadcaster, emitter, mut rx) = web_emitter();
+        {
+            let mut s = state.write().await;
+            s.process_watch.last_waiting_tasks = vec![BackgroundPendingTask {
+                task_id: "b1".into(),
+                name: "Run sleep 600 in background".into(),
+                ..Default::default()
+            }];
+            s.process_watch.uncertain = Some(BackgroundUncertainReason::AgentExited);
+            publish_process_observation(&emitter, &s, None);
+        }
+        let marked = background_events(&mut rx);
+        assert_eq!(marked.len(), 1);
+        assert_eq!(marked[0]["state"], "uncertain");
+        assert_eq!(marked[0]["count"], 0);
+        assert_eq!(
+            marked[0]["tasks"],
+            serde_json::json!([{ "task_id": "b1", "name": "Run sleep 600 in background" }])
+        );
     }
 
     /// 在跑、没有后台活的连接被标了「?」（`count` 是 0）以后断开：不留「?」，清成 `idle`

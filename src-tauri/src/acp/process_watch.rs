@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 
-use crate::acp::types::BackgroundUncertainReason;
+use crate::acp::types::{BackgroundPendingTask, BackgroundUncertainReason};
 
 /// 生产上读的进程目录。
 pub(crate) const PROC_ROOT: &str = "/proc";
@@ -306,6 +306,10 @@ pub(crate) struct ProcessWatch {
     pub was_waiting: bool,
     /// 上一次观察的结论：`Some` 是「?」。有进展时清掉。
     pub uncertain: Option<BackgroundUncertainReason>,
+    /// #1795：最近一次在等后台时（[`remember_waiting_tasks`]）的后台任务。Claude 进程被杀后
+    /// 计数先归零、任务名单跟着清空，下一次观察才判出「?」，那时只能从这里拿任务名给悬停。
+    /// 只留到刚等完的那一次观察：判出了「智能体进程已经退出」就一直留着，否则清掉（[`observe`]）。
+    pub last_waiting_tasks: Vec<BackgroundPendingTask>,
 }
 
 /// 一个要看写进程的后台任务：还没完、`task_type` 是 `shell` / `monitor`、带输出文件。
@@ -579,6 +583,18 @@ pub(crate) fn record_idle_claude(
     }
 }
 
+/// #1795：这次采样时在等后台，就记下这时的后台任务（`pending` 是连接上现读的任务），
+/// 计数归零后判出「?」时悬停还能写任务名。不在等后台的不动，由 [`observe`] 决定清不清。
+pub(crate) fn remember_waiting_tasks(
+    watch: &mut ProcessWatch,
+    input: &WatchInput,
+    pending: Vec<BackgroundPendingTask>,
+) {
+    if input.waiting {
+        watch.last_waiting_tasks = pending;
+    }
+}
+
 /// 把一次（没过期的）采样记进 `watch`，返回新的结论（也写进 `watch.uncertain`）。
 /// `tasks` 是采样时要看的任务，不在里面的任务的绑定丢掉。
 pub(crate) fn observe(
@@ -588,6 +604,15 @@ pub(crate) fn observe(
     sample: &WatchSample,
 ) -> Option<BackgroundUncertainReason> {
     let reason = judge(watch, input, sample);
+    // #1795：刚等完就判出「智能体进程已经退出」的，记下的任务留给「?」的悬停；
+    // 其余不在等后台的观察都清掉，免得以后别的「?」带上早就不相干的任务名。
+    let settled_by_exit = !input.running
+        && !input.waiting
+        && watch.was_waiting
+        && reason == Some(BackgroundUncertainReason::AgentExited);
+    if !input.waiting && !settled_by_exit {
+        watch.last_waiting_tasks.clear();
+    }
     if input.pid != 0 {
         if watch.seen_pid != input.pid {
             watch.agent = None;
@@ -1527,6 +1552,63 @@ mod tests {
         // 上一次就不在等后台（一轮正常跑完）：不看。
         let plain = watched_with_claude();
         assert_eq!(judge(&plain, &idle, &gone), None);
+    }
+
+    /// #1795：等后台时记下的任务，Claude 进程被杀、计数归零后判出「?」的那次观察还留着
+    /// （悬停要写任务名）；等完了、没出事的观察清掉，不在等后台时不记。
+    #[test]
+    fn waiting_tasks_survive_the_observation_that_finds_the_claude_child_gone() {
+        let idle = WatchInput {
+            running: false,
+            waiting: false,
+            ..input()
+        };
+        let gone = WatchSample {
+            claude_child_alive: Some(false),
+            ..healthy()
+        };
+        let task = BackgroundPendingTask {
+            task_id: "bg1".into(),
+            name: "Run sleep 600 in background".into(),
+            ..Default::default()
+        };
+        let mut watch = watched_with_claude();
+        remember_waiting_tasks(&mut watch, &waiting(), vec![task.clone()]);
+        assert_eq!(observe(&mut watch, &waiting(), &[], &healthy()), None);
+        assert_eq!(watch.last_waiting_tasks, vec![task.clone()]);
+        // 计数归零（任务名单已经空了）：不在等后台的不记，旧的不被空名单盖掉。
+        remember_waiting_tasks(&mut watch, &idle, Vec::new());
+        assert_eq!(
+            observe(&mut watch, &idle, &[], &gone),
+            Some(BackgroundUncertainReason::AgentExited)
+        );
+        assert_eq!(watch.last_waiting_tasks, vec![task.clone()]);
+
+        // Claude 进程还活着、后台任务正常做完：清掉。
+        let mut watch = watched_with_claude();
+        remember_waiting_tasks(&mut watch, &waiting(), vec![task.clone()]);
+        observe(&mut watch, &waiting(), &[], &healthy());
+        let alive = WatchSample {
+            claude_child_alive: Some(true),
+            ..healthy()
+        };
+        assert_eq!(observe(&mut watch, &idle, &[], &alive), None);
+        assert!(watch.last_waiting_tasks.is_empty());
+
+        // 在跑、不等后台时判出的「?」不带以前留下的任务。
+        let mut watch = ProcessWatch {
+            last_waiting_tasks: vec![task],
+            ..watched()
+        };
+        let dead = WatchSample {
+            agent: ProcessProbe::Gone,
+            ..healthy()
+        };
+        assert_eq!(
+            observe(&mut watch, &input(), &[], &dead),
+            Some(BackgroundUncertainReason::AgentExited)
+        );
+        assert!(watch.last_waiting_tasks.is_empty());
     }
 
     /// #1554：一轮回完、空闲的 Claude 连接，记下的 Claude 进程留着；它确定不在了（转接进程

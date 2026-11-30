@@ -3656,7 +3656,7 @@ impl ConnectionManager {
             // Cowork 加的：进程观察标了「?」的连接即使 `count` 是 0 也列出来。
             let uncertain = state.process_watch.uncertain;
             let entry = (count > 0 || uncertain.is_some()).then(|| {
-                let tasks = state.background_pending_tasks();
+                let tasks = state.uncertain_or_pending_tasks();
                 let mut entry = crate::acp::types::BackgroundPendingEntry::reading(
                     conversation_id,
                     count,
@@ -4039,6 +4039,16 @@ impl ConnectionManager {
                     }
                 }
                 (Some(target), Some(sample)) => {
+                    let pending = if plan.input.waiting {
+                        s.background_pending_tasks()
+                    } else {
+                        Vec::new()
+                    };
+                    crate::acp::process_watch::remember_waiting_tasks(
+                        &mut s.process_watch,
+                        &plan.input,
+                        pending,
+                    );
                     crate::acp::process_watch::observe(
                         &mut s.process_watch,
                         &plan.input,

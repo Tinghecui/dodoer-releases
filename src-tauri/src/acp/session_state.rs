@@ -2119,6 +2119,20 @@ impl SessionState {
         (count, names)
     }
 
+    /// #1795：给「?」写悬停用的后台任务：先看连接上现在的（[`Self::background_pending_tasks`]）；
+    /// 没有了、又判的是「智能体进程已经退出」（Claude 进程被杀后计数先归零、名单清空），
+    /// 用等后台时记下的（[`crate::acp::process_watch::ProcessWatch::last_waiting_tasks`]）。
+    pub fn uncertain_or_pending_tasks(&self) -> Vec<crate::acp::types::BackgroundPendingTask> {
+        let tasks = self.background_pending_tasks();
+        if tasks.is_empty()
+            && self.process_watch.uncertain
+                == Some(crate::acp::types::BackgroundUncertainReason::AgentExited)
+        {
+            return self.process_watch.last_waiting_tasks.clone();
+        }
+        tasks
+    }
+
     /// Cowork 加的：还没完的后台任务，来源和 [`Self::background_pending`] 的名字一样：
     /// 有活着的 AIR async task 就用它们（`name`，空的用 `description`），没有就用 watcher
     /// 的任务（`description`，空的用 `task_id`）。按 `task_id` 排，最多

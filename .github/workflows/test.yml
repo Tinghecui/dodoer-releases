@@ -42,6 +42,7 @@ jobs:
       editions: ${{ steps.filter.outputs.editions }}
       workflows: ${{ steps.filter.outputs.workflows }}
       ios_shell: ${{ steps.filter.outputs.ios_shell }}
+      ios_app: ${{ steps.filter.outputs.ios_app }}
       # main 上和哪个提交比（PR 上是空的）；Rust fmt 只查这之后改了的行
       base: ${{ steps.base.outputs.base }}
     steps:
@@ -106,6 +107,9 @@ jobs:
               - "mobile/ios-shell/**"
               - "rust-toolchain.toml"
               - "pnpm-lock.yaml"
+              - ".github/workflows/test.yml"
+            ios_app:
+              - "mobile/ios-app/**"
               - ".github/workflows/test.yml"
             install:
               - "install.sh"
@@ -403,6 +407,21 @@ jobs:
         if: ${{ success() || steps.test.outcome == 'failure' }}
         working-directory: mobile/ios-shell
         run: cargo clippy --all-targets -- -D warnings
+
+  # iOS 壳的 Swift 版（mobile/ios-app/）：导航规则在只依赖 Foundation 的 ShellCore 包里，Linux 的 Swift 容器里就能测。
+  # 应用本身（UIKit、WKWebView）、Xcode 工程、真机验收在 Mac 上做，不在这里
+  ios-app:
+    name: iOS app (Swift)
+    needs: changes
+    if: needs.changes.outputs.ios_app == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    container: swift:6.2-jammy
+    steps:
+      - uses: actions/checkout@v4
+      - name: swift test
+        working-directory: mobile/ios-app/ShellCore
+        run: swift test
 
   # 桌面包（只有一种，完整版）的 Tauri 配置叠法：externalBin、updater、identifier，以及去掉的纯客户端版没有留下 feature / 配置。
   # 不编译，几秒。编出来的包在 desktop-macos.yml 核对：tag、每晚的 main、PR 打 macos-build 标签

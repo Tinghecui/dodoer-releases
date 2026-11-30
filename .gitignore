@@ -75,9 +75,10 @@ src-tauri/binaries/
 !.env.example
 *.pem
 *.key
-# mobile/ 下除了 iOS 壳（mobile/ios-shell/，要进仓库）都是本地的。
+# mobile/ 下除了 iOS 壳（mobile/ios-shell/ 是 Tauri 版，mobile/ios-app/ 是 Swift 版，要进仓库）都是本地的。
 /mobile/*
 !/mobile/ios-shell/
+!/mobile/ios-app/
 /tasks/
 /local-history/
 /SOURCE-INDEX.md

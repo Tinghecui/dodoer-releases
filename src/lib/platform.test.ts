@@ -399,9 +399,10 @@ describe("leaveProjectBoot 在手机布局下", () => {
     expect(back).not.toHaveBeenCalled()
   })
 
+  // 原标签还开着停在工作区、带另开标记，手机布局也照旧回工作区，不交给原标签
   it("带 opener 的链接打开的：手机上也回到工作区", async () => {
     stubMobile(true)
-    vi.stubGlobal("opener", {})
+    openedAsPopup(liveWorkspace)
     vi.spyOn(window.history, "length", "get").mockReturnValue(1)
     await leaveProjectBoot()
     vi.unstubAllGlobals()
@@ -476,6 +477,33 @@ describe("leaveProjectBoot 在手机布局下", () => {
   it("宽屏网页版只有 opener、没有另开标记（设置页里改地址过来的）：回到工作区", async () => {
     stubMobile(false)
     vi.stubGlobal("opener", liveWorkspace)
+    const close = vi.spyOn(window, "close").mockImplementation(() => {})
+    await leaveProjectBoot()
+    vi.unstubAllGlobals()
+    expect(close).not.toHaveBeenCalled()
+    expect(router.push).toHaveBeenCalledWith("/workspace")
+  })
+
+  // #1634：原标签这会儿停在设置页（或已经关了），收不到打开新项目的广播。
+  // 启动器标签不关，自己回工作区，由它的工作区接着打开新项目
+  it.each([
+    [
+      "原标签停在设置页",
+      { closed: false, location: { pathname: "/settings/appearance" } },
+    ],
+    ["原标签已经关了", { closed: true, location: { pathname: "/workspace" } }],
+    [
+      "读不到原标签的地址（不同源）",
+      {
+        closed: false,
+        get location(): never {
+          throw new Error("SecurityError")
+        },
+      },
+    ],
+  ])("宽屏网页版另开的、%s：不关，自己回工作区", async (_name, opener) => {
+    stubMobile(false)
+    openedAsPopup(opener)
     const close = vi.spyOn(window, "close").mockImplementation(() => {})
     await leaveProjectBoot()
     vi.unstubAllGlobals()

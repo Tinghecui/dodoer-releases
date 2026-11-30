@@ -269,8 +269,13 @@ describe("openFolderInWorkspace", () => {
 
   it("手机上带 opener 的链接另开的新建项目页也记下来（建好会回到工作区）", async () => {
     stubMatchMedia(true)
-    vi.stubGlobal("opener", {})
-    window.history.replaceState({}, "", "/project-boot")
+    // 原标签还开着停在工作区、带另开标记，手机布局也照旧记下来
+    window.history.replaceState({}, "", "/project-boot?popup=1")
+    captureProjectBootPopupMarker()
+    vi.stubGlobal("opener", {
+      closed: false,
+      location: { pathname: "/workspace" },
+    })
     mocks.call.mockResolvedValue(detail)
     await openFolderInWorkspace("/tmp/demo-app")
     vi.unstubAllGlobals()
@@ -297,6 +302,21 @@ describe("openFolderInWorkspace", () => {
     await openFolderInWorkspace("/tmp/demo-app")
     vi.unstubAllGlobals()
     expect(takePendingWorkspaceFolder()).toBeNull()
+  })
+
+  // #1634：原标签这会儿停在设置页，收不到广播；启动器会自己回工作区，
+  // 要把文件夹记下来给它的工作区接着打开
+  it("另开窗口、原标签停在设置页：也记下来", async () => {
+    window.history.replaceState({}, "", "/project-boot?popup=1")
+    captureProjectBootPopupMarker()
+    vi.stubGlobal("opener", {
+      closed: false,
+      location: { pathname: "/settings/appearance" },
+    })
+    mocks.call.mockResolvedValue(detail)
+    await openFolderInWorkspace("/tmp/demo-app")
+    vi.unstubAllGlobals()
+    expect(takePendingWorkspaceFolder()).toEqual(detail)
   })
 
   // #1595：宽屏网页版直接打开的新建项目页，建好以后在这一页回到工作区，

@@ -675,11 +675,12 @@ function MobileFolderWorkspaceShell({
   } = useAuxPanelContext()
   const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
 
-  // 侧栏 / 辅助面板的开关和桌面布局共用：从桌面布局切过来时先把两个抽屉收起，
+  // 侧栏 / 辅助面板 / 终端的开关和桌面布局共用：从桌面布局切过来时先把三个抽屉收起，
   // 切回桌面再还原（见 useCollapseDrawersOnMobileEntry）。收起之前抽屉一律当关着。
   const drawersReady = useCollapseDrawersOnMobileEntry()
   const sidebarDrawerOpen = drawersReady && sidebarRestored && sidebarOpen
   const auxDrawerOpen = drawersReady && auxRestored && auxOpen
+  const terminalDrawerOpen = drawersReady && terminalOpen
 
   // A full-page route opened from inside the aux drawer — a work tab's "open
   // full page", a repository row's task chip — would otherwise land UNDER the
@@ -698,7 +699,7 @@ function MobileFolderWorkspaceShell({
   // unwind top-down).
   useHistoryBackDismiss(sidebarDrawerOpen, toggleSidebar)
   useHistoryBackDismiss(auxDrawerOpen, toggleAux)
-  useHistoryBackDismiss(terminalOpen, toggleTerminal)
+  useHistoryBackDismiss(terminalDrawerOpen, toggleTerminal)
 
   return (
     <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -749,7 +750,7 @@ function MobileFolderWorkspaceShell({
       </Drawer>
 
       <Drawer
-        open={terminalOpen}
+        open={terminalDrawerOpen}
         onOpenChange={toggleTerminal}
         swipeDirection="down"
         disablePointerDismissal={false}

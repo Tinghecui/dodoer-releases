@@ -193,6 +193,9 @@ interface TerminalContextValue {
   minHeight: number
   maxHeight: number
   toggle: () => void
+  /** 只改面板开关，不建也不杀终端：收起时终端照常在后台跑。切到手机布局时
+   *  收起终端抽屉、切回桌面还原用它（见 useCollapseDrawersOnMobileEntry）。 */
+  setOpen: (open: boolean) => void
   setHeight: (h: number) => void
   tabs: TerminalTab[]
   /** 终端栏里该列出来的终端：「标签页跟随文件夹」开着、有当前项目时只有这个
@@ -858,6 +861,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       minHeight: MIN_HEIGHT,
       maxHeight: MAX_HEIGHT,
       toggle,
+      setOpen: setIsOpen,
       setHeight,
       tabs,
       visibleTabs,

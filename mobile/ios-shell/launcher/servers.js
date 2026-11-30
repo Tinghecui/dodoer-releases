@@ -5,6 +5,8 @@
 export const SERVERS_KEY = "coteam.servers"
 /** 上次打开的服务器地址 */
 export const LAST_SERVER_KEY = "coteam.lastServer"
+/** 服务器的名字（JSON 对象：地址 → 名字）。没起名字的显示主机名 */
+export const NAMES_KEY = "coteam.serverNames"
 /** 这次启动已经自动打开过上次的服务器（存 sessionStorage，应用重新启动就没了） */
 export const AUTO_OPENED_KEY = "coteam.autoOpened"
 
@@ -81,18 +83,103 @@ function saveServers(storage, servers) {
  * 按地址添加一个服务器，返回整理后的地址；地址不对返回 null。已经有了的不重复加。
  * @param {Storage} storage
  * @param {string} input
+ * @param {string} [name] 名字，可以不填
  * @returns {string | null}
  */
-export function addServer(storage, input) {
+export function addServer(storage, input, name = "") {
   const url = normalizeServerUrl(input)
   if (url === null) return null
   const servers = loadServers(storage)
   if (!servers.includes(url)) saveServers(storage, [...servers, url])
+  if (String(name).trim() !== "") setServerName(storage, url, name)
   return url
 }
 
 /**
- * 删除一个服务器；删的是上次打开的那个，也一起忘掉。
+ * @param {Storage} storage
+ * @returns {Record<string, string>}
+ */
+function loadNames(storage) {
+  try {
+    const parsed = JSON.parse(storage.getItem(NAMES_KEY) ?? "{}")
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * 服务器起的名字；没起的返回 null。
+ * @param {Storage} storage
+ * @param {string} url
+ * @returns {string | null}
+ */
+export function customServerName(storage, url) {
+  const name = loadNames(storage)[url]
+  return typeof name === "string" && name.trim() !== "" ? name : null
+}
+
+/**
+ * 列表里显示的名字：起了名字用名字，没起的用主机名（带端口）。
+ * @param {Storage} storage
+ * @param {string} url
+ */
+export function serverName(storage, url) {
+  const custom = customServerName(storage, url)
+  if (custom !== null) return custom
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}
+
+/**
+ * 给服务器起名字；空的就是去掉名字。
+ * @param {Storage} storage
+ * @param {string} url
+ * @param {string} name
+ */
+export function setServerName(storage, url, name) {
+  const names = loadNames(storage)
+  const trimmed = String(name ?? "").trim()
+  if (trimmed === "") delete names[url]
+  else names[url] = trimmed
+  storage.setItem(NAMES_KEY, JSON.stringify(names))
+}
+
+/**
+ * 改一个服务器的地址和名字，位置不变；改的是上次打开的那个，记录跟着改。
+ * 新地址不对返回 { error: "invalid" }，和列表里另一个重复返回 { error: "duplicate" }，成功返回 { url }。
+ * @param {Storage} storage
+ * @param {string} oldUrl
+ * @param {string} input
+ * @param {string} name
+ * @returns {{ url: string } | { error: "invalid" | "duplicate" }}
+ */
+export function updateServer(storage, oldUrl, input, name) {
+  const url = normalizeServerUrl(input)
+  if (url === null) return { error: "invalid" }
+  const servers = loadServers(storage)
+  if (url !== oldUrl && servers.includes(url)) return { error: "duplicate" }
+  const index = servers.indexOf(oldUrl)
+  if (index === -1) servers.push(url)
+  else servers[index] = url
+  saveServers(storage, servers)
+  if (url !== oldUrl) {
+    setServerName(storage, oldUrl, "")
+    if (storage.getItem(LAST_SERVER_KEY) === oldUrl) {
+      storage.setItem(LAST_SERVER_KEY, url)
+    }
+  }
+  setServerName(storage, url, name)
+  return { url }
+}
+
+/**
+ * 删除一个服务器（连同它的名字）；删的是上次打开的那个，也一起忘掉。
  * @param {Storage} storage
  * @param {string} url
  */
@@ -104,6 +191,7 @@ export function removeServer(storage, url) {
   if (storage.getItem(LAST_SERVER_KEY) === url) {
     storage.removeItem(LAST_SERVER_KEY)
   }
+  setServerName(storage, url, "")
 }
 
 /**

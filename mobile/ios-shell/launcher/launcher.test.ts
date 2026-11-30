@@ -6,12 +6,16 @@ import { start } from "./launcher.js"
 import {
   AUTO_OPENED_KEY,
   addServer,
+  customServerName,
   lastServer,
   loadServers,
   normalizeServerUrl,
   rememberServer,
   removeServer,
+  serverName,
   serverToAutoOpen,
+  setServerName,
+  updateServer,
 } from "./servers.js"
 
 const html = readFileSync(path.join(__dirname, "index.html"), "utf8")
@@ -119,8 +123,56 @@ describe("服务器列表的存储", () => {
   })
 })
 
+describe("服务器的名字和修改", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    sessionStorage.clear()
+  })
+
+  it("没起名字显示主机名（带端口），起了显示名字；删服务器名字也去掉", () => {
+    const url = addServer(localStorage, "team.example.com:8443") as string
+    expect(serverName(localStorage, url)).toBe("team.example.com:8443")
+    expect(customServerName(localStorage, url)).toBeNull()
+    setServerName(localStorage, url, "  公司  ")
+    expect(serverName(localStorage, url)).toBe("公司")
+    setServerName(localStorage, url, "")
+    expect(customServerName(localStorage, url)).toBeNull()
+    addServer(localStorage, "devbox:3080", "家里")
+    expect(serverName(localStorage, "http://devbox:3080")).toBe("家里")
+    removeServer(localStorage, "http://devbox:3080")
+    expect(customServerName(localStorage, "http://devbox:3080")).toBeNull()
+  })
+
+  it("改地址：位置不变，名字和「上次打开」跟着走；重复、不对的地址不改", () => {
+    addServer(localStorage, "a.example.com")
+    addServer(localStorage, "b.example.com", "B")
+    rememberServer(localStorage, "https://b.example.com")
+    expect(
+      updateServer(localStorage, "https://b.example.com", "c.example.com", "C")
+    ).toEqual({ url: "https://c.example.com" })
+    expect(loadServers(localStorage)).toEqual([
+      "https://a.example.com",
+      "https://c.example.com",
+    ])
+    expect(serverName(localStorage, "https://c.example.com")).toBe("C")
+    expect(customServerName(localStorage, "https://b.example.com")).toBeNull()
+    expect(lastServer(localStorage)).toBe("https://c.example.com")
+    expect(
+      updateServer(localStorage, "https://c.example.com", "a.example.com", "")
+    ).toEqual({ error: "duplicate" })
+    expect(
+      updateServer(localStorage, "https://c.example.com", "ftp://x", "")
+    ).toEqual({ error: "invalid" })
+    // 只改名字
+    expect(
+      updateServer(localStorage, "https://a.example.com", "a.example.com", "A")
+    ).toEqual({ url: "https://a.example.com" })
+    expect(serverName(localStorage, "https://a.example.com")).toBe("A")
+  })
+})
+
 describe("启动页界面", () => {
-  function mount() {
+  function mount(confirm = () => true) {
     document.documentElement.innerHTML = html
     const assign = vi.fn()
     const win = {
@@ -128,20 +180,28 @@ describe("启动页界面", () => {
       localStorage,
       sessionStorage,
       location: { assign },
+      confirm: vi.fn(confirm),
     } as unknown as Window
     const opened = start(win)
-    return { assign, opened }
+    return { assign, opened, win }
   }
 
-  function serverButtons() {
-    return [...document.querySelectorAll<HTMLButtonElement>("button.open")]
+  const byId = (id: string) => document.getElementById(id) as HTMLElement
+
+  function openButtons() {
+    return [...byId("servers").querySelectorAll<HTMLButtonElement>("button")]
   }
 
-  function addViaForm(address: string) {
-    const input = document.getElementById("address") as HTMLInputElement
-    input.value = address
-    const form = document.getElementById("add-form") as HTMLFormElement
-    form.dispatchEvent(new Event("submit", { cancelable: true }))
+  function editButtons() {
+    return [
+      ...byId("manage-list").querySelectorAll<HTMLButtonElement>("button"),
+    ]
+  }
+
+  function submitForm(address: string, name = "") {
+    ;(byId("address") as HTMLInputElement).value = address
+    ;(byId("server-name") as HTMLInputElement).value = name
+    byId("server-form").dispatchEvent(new Event("submit", { cancelable: true }))
   }
 
   beforeEach(() => {
@@ -149,78 +209,104 @@ describe("启动页界面", () => {
     sessionStorage.clear()
   })
 
-  it("没有服务器时显示空状态；按地址添加后列出来", () => {
+  it("没有服务器时显示空状态；在管理里新建以后列出来", () => {
     const { opened } = mount()
     expect(opened).toBeNull()
-    expect(document.getElementById("empty")?.hidden).toBe(false)
-    addViaForm("team.example.com/")
-    expect(serverButtons().map((b) => b.dataset.url)).toEqual([
+    expect(byId("picker").hidden).toBe(false)
+    expect(byId("empty").hidden).toBe(false)
+    byId("manage").click()
+    expect(byId("manager").hidden).toBe(false)
+    // 一个都没有时直接给出新建表单
+    expect(byId("server-form").hidden).toBe(false)
+    expect(byId("delete-server").hidden).toBe(true)
+    submitForm("team.example.com/", "公司")
+    expect(byId("server-form").hidden).toBe(true)
+    expect(editButtons().map((b) => b.dataset.url)).toEqual([
       "https://team.example.com",
     ])
-    expect(document.getElementById("empty")?.hidden).toBe(true)
-    expect((document.getElementById("address") as HTMLInputElement).value).toBe(
-      ""
-    )
+    byId("manage-done").click()
+    expect(byId("picker").hidden).toBe(false)
+    expect(byId("empty").hidden).toBe(true)
+    expect(openButtons().map((b) => b.dataset.url)).toEqual([
+      "https://team.example.com",
+    ])
+    expect(byId("servers").querySelector(".name")?.textContent).toBe("公司")
   })
 
-  it("地址不对时提示，不加进列表", () => {
+  it("地址不对或者重复时提示，不加进列表", () => {
+    addServer(localStorage, "team.example.com")
     mount()
-    addViaForm("ftp://files.example.com")
-    expect(serverButtons()).toHaveLength(0)
-    const error = document.getElementById("error") as HTMLElement
-    expect(error.hidden).toBe(false)
-    expect(error.textContent).not.toBe("")
+    byId("manage").click()
+    byId("new-server").click()
+    submitForm("ftp://files.example.com")
+    expect(byId("error").hidden).toBe(false)
+    expect(byId("error").textContent).not.toBe("")
+    submitForm("https://team.example.com/", "另一个名字")
+    expect(byId("error").hidden).toBe(false)
+    expect(loadServers(localStorage)).toEqual(["https://team.example.com"])
+    expect(
+      customServerName(localStorage, "https://team.example.com")
+    ).toBeNull()
   })
 
-  it("点一个服务器：记住它，并在同一个网页视图里打开它", () => {
+  it("点「打开」：记住它，并在同一个网页视图里打开它", () => {
     addServer(localStorage, "team.example.com")
     addServer(localStorage, "devbox:3080")
     const { assign } = mount()
-    serverButtons()[1].click()
+    openButtons()[1].click()
     expect(assign).toHaveBeenCalledWith("http://devbox:3080")
     expect(lastServer(localStorage)).toBe("http://devbox:3080")
   })
 
-  it("删除按钮把服务器从列表里去掉", () => {
+  it("编辑：改名字和地址；删除要确认，取消确认就不删", () => {
     addServer(localStorage, "team.example.com")
     addServer(localStorage, "devbox:3080")
-    mount()
-    document.querySelector<HTMLButtonElement>("button.remove")?.click()
-    expect(serverButtons().map((b) => b.dataset.url)).toEqual([
+    let answer = false
+    const { win } = mount(() => answer)
+    byId("manage").click()
+    editButtons()[0].click()
+    expect((byId("address") as HTMLInputElement).value).toBe(
+      "https://team.example.com"
+    )
+    submitForm("team2.example.com", "公司")
+    expect(loadServers(localStorage)).toEqual([
+      "https://team2.example.com",
       "http://devbox:3080",
     ])
-    expect(loadServers(localStorage)).toEqual(["http://devbox:3080"])
+    editButtons()[1].click()
+    byId("delete-server").click()
+    expect(win.confirm).toHaveBeenCalled()
+    expect(loadServers(localStorage)).toHaveLength(2)
+    answer = true
+    byId("delete-server").click()
+    expect(loadServers(localStorage)).toEqual(["https://team2.example.com"])
+    expect(byId("server-form").hidden).toBe(true)
   })
 
   it("同一主机的 http 和 https 两个服务器在列表里分得清", () => {
     addServer(localStorage, "http://team.example.com/coteam")
     addServer(localStorage, "https://team.example.com/coteam")
     mount()
-    // 没有「上次打开」标记，按钮上的字就是显示出来的地址
-    const labels = serverButtons().map((b) => b.textContent?.trim())
-    expect(labels).toEqual([
+    const urls = [...byId("servers").querySelectorAll(".url")].map(
+      (u) => u.textContent
+    )
+    expect(urls).toEqual([
       "http://team.example.com/coteam",
       "https://team.example.com/coteam",
     ])
-    const removeLabels = [
-      ...document.querySelectorAll<HTMLButtonElement>("button.remove"),
-    ].map((b) => b.getAttribute("aria-label"))
-    expect(new Set(removeLabels).size).toBe(2)
+    expect(new Set(openButtons().map((b) => b.dataset.url)).size).toBe(2)
   })
 
-  it("应用再次启动时直接打开上次的服务器", () => {
-    addServer(localStorage, "team.example.com")
+  it("应用再次启动时直接打开上次的服务器，网页出来之前只显示「正在打开」", () => {
+    addServer(localStorage, "team.example.com", "公司")
     rememberServer(localStorage, "https://team.example.com")
     const { assign, opened } = mount()
     expect(opened).toBe("https://team.example.com")
     expect(assign).toHaveBeenCalledWith("https://team.example.com")
-    // 等服务器网页出来之前只显示「正在打开」，不摆空的添加表单
-    expect(document.getElementById("opening")?.hidden).toBe(false)
-    expect(document.getElementById("opening-text")?.textContent).toContain(
-      "https://team.example.com"
-    )
-    expect(document.getElementById("add-form")?.hidden).toBe(true)
-    expect(document.getElementById("hint")?.hidden).toBe(true)
+    expect(byId("opening").hidden).toBe(false)
+    expect(byId("opening-text").textContent).toContain("公司")
+    expect(byId("picker").hidden).toBe(true)
+    expect(byId("manager").hidden).toBe(true)
   })
 
   it("自动打开时服务器连不上：点「换一个服务器」回到列表", () => {
@@ -228,19 +314,14 @@ describe("启动页界面", () => {
     addServer(localStorage, "second.example.net")
     rememberServer(localStorage, "https://team.example.com")
     const { assign } = mount()
-    expect(serverButtons()).toHaveLength(0)
-    document.getElementById("choose-other")?.click()
-    expect(document.getElementById("opening")?.hidden).toBe(true)
-    expect(document.getElementById("add-form")?.hidden).toBe(false)
-    expect(serverButtons().map((b) => b.dataset.url)).toEqual([
-      "https://team.example.com",
-      "https://second.example.net",
-    ])
-    serverButtons()[1].click()
+    byId("choose-other").click()
+    expect(byId("opening").hidden).toBe(true)
+    expect(byId("picker").hidden).toBe(false)
+    openButtons()[1].click()
     expect(assign).toHaveBeenLastCalledWith("https://second.example.net")
   })
 
-  it("从服务器回到启动页时留在启动页，可以手动换另一个", () => {
+  it("从服务器回到启动页时留在启动页，上次打开的那个有标记", () => {
     addServer(localStorage, "team.example.com")
     addServer(localStorage, "second.example.net")
     rememberServer(localStorage, "https://team.example.com")
@@ -248,16 +329,17 @@ describe("启动页界面", () => {
     const { assign, opened } = mount()
     expect(opened).toBeNull()
     expect(assign).not.toHaveBeenCalled()
-    // 上次打开的那个有标记
-    expect(serverButtons()[0].querySelector(".badge")).not.toBeNull()
-    expect(serverButtons()[1].querySelector(".badge")).toBeNull()
-    serverButtons()[1].click()
-    expect(assign).toHaveBeenCalledWith("https://second.example.net")
-    expect(lastServer(localStorage)).toBe("https://second.example.net")
+    const rows = [...byId("servers").querySelectorAll("li")]
+    expect(rows[0].querySelector(".badge")).not.toBeNull()
+    expect(rows[1].querySelector(".badge")).toBeNull()
   })
 
   it("页面入口不写内联脚本（CSP 是 default-src 'self'）", () => {
     expect(html).toMatch(/<script type="module" src="main\.js"><\/script>/)
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/)
+  })
+
+  it("输入框字号不小于 16px（小了 iOS 会把整页放大）", () => {
+    expect(html).toMatch(/input \{[^}]*font-size: 16px/)
   })
 })

@@ -7,88 +7,333 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>coteam</title>
+    <!-- 样子照桌面版的开始页（src/components/cowork/start-home.tsx）：居中一栏、服务器列表、「添加或管理服务器」 -->
     <style>
       :root {
         color-scheme: light dark;
         font-family: -apple-system, system-ui, sans-serif;
+        font-size: 14px;
+        --bg: #ffffff;
+        --fg: #0a0a0a;
+        --muted: #737373;
+        --border: #e5e5e5;
+        --accent: #f5f5f5;
+        --primary: #171717;
+        --primary-fg: #fafafa;
+        --danger: #dc2626;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0a0a0a;
+          --fg: #fafafa;
+          --muted: #a3a3a3;
+          --border: #262626;
+          --accent: #171717;
+          --primary: #fafafa;
+          --primary-fg: #171717;
+          --danger: #f87171;
+        }
+      }
+      * {
+        box-sizing: border-box;
       }
       body {
         margin: 0;
-        padding: calc(env(safe-area-inset-top) + 24px) 20px
-          calc(env(safe-area-inset-bottom) + 24px);
+        min-height: 100vh;
+        background: var(--bg);
+        color: var(--fg);
+        display: flex;
+        justify-content: center;
+        padding: calc(env(safe-area-inset-top) + 48px)
+          calc(env(safe-area-inset-right) + 20px)
+          calc(env(safe-area-inset-bottom) + 24px)
+          calc(env(safe-area-inset-left) + 20px);
+      }
+      [hidden] {
+        display: none !important;
+      }
+      main {
+        width: 100%;
+        max-width: 28rem;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+      #opening,
+      #picker,
+      #manager {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+      header {
+        text-align: center;
       }
       h1 {
-        font-size: 28px;
-        margin: 0 0 4px;
+        font-size: 18px;
+        font-weight: 600;
+        margin: 0 0 8px;
       }
-      p.hint {
-        margin: 0 0 20px;
-        opacity: 0.7;
+      .muted {
+        color: var(--muted);
+        margin: 0;
+        line-height: 1.5;
       }
-      ul {
-        list-style: none;
-        margin: 0 0 24px;
-        padding: 0;
+      .small {
+        font-size: 12px;
       }
-      li {
+      section {
         display: flex;
+        flex-direction: column;
         gap: 8px;
-        margin-bottom: 8px;
+      }
+      .section-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0;
+        font-size: 12px;
+        font-weight: 500;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+      }
+      .section-title svg {
+        width: 14px;
+        height: 14px;
+      }
+      ul.list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+      ul.list li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px;
+      }
+      ul.list li + li {
+        border-top: 1px solid var(--border);
+      }
+      .info {
+        min-width: 0;
+      }
+      .name {
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .url {
+        font-size: 12px;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .badge {
+        font-size: 11px;
+        font-weight: 400;
+        color: var(--muted);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 0 6px;
+        margin-left: 6px;
+      }
+      .empty {
+        border: 1px dashed var(--border);
+        border-radius: 8px;
+        padding: 16px;
+        text-align: center;
       }
       button,
       input {
         font: inherit;
-        border-radius: 10px;
-        border: 1px solid rgba(127, 127, 127, 0.4);
-        padding: 12px;
-        background: transparent;
         color: inherit;
       }
-      button.open {
-        flex: 1;
-        text-align: left;
-        overflow-wrap: anywhere;
+      .btn {
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: transparent;
+        padding: 8px 14px;
+        white-space: nowrap;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
       }
-      .badge {
-        font-size: 12px;
-        opacity: 0.7;
+      .btn:active {
+        background: var(--accent);
+      }
+      .btn svg {
+        width: 16px;
+        height: 16px;
+      }
+      .btn.primary {
+        background: var(--primary);
+        border-color: var(--primary);
+        color: var(--primary-fg);
+      }
+      .btn.danger {
+        color: var(--danger);
+      }
+      .btn.full {
+        width: 100%;
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .bar h2 {
+        font-size: 16px;
+        font-weight: 600;
+        margin: 0;
       }
       form {
         display: flex;
+        flex-direction: column;
+        gap: 12px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 16px;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-weight: 500;
+      }
+      /* 16px：小于 16px 的输入框获得焦点时 iOS 会把整页放大 */
+      input {
+        font-size: 16px;
+        font-weight: 400;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px 12px;
+        background: transparent;
+      }
+      .actions {
+        display: flex;
         gap: 8px;
       }
-      form input {
+      .actions .grow {
         flex: 1;
-        min-width: 0;
       }
       #error {
-        color: #d33;
+        color: var(--danger);
+        margin: 0;
       }
     </style>
   </head>
   <body>
-    <h1>coteam</h1>
-    <p class="hint" id="hint">选择一个服务器，或者按地址添加。</p>
-    <div id="opening" hidden>
-      <p class="hint" id="opening-text"></p>
-      <button type="button" id="choose-other">换一个服务器</button>
-    </div>
-    <ul id="servers"></ul>
-    <p id="empty" hidden>还没有服务器。</p>
-    <form id="add-form">
-      <input
-        id="address"
-        type="text"
-        inputmode="url"
-        autocapitalize="off"
-        autocorrect="off"
-        spellcheck="false"
-        placeholder="服务器地址，例如 team.example.com"
-        aria-label="服务器地址"
-      />
-      <button type="submit">添加</button>
-    </form>
-    <p id="error" role="alert" hidden></p>
+    <main>
+      <div id="opening" hidden>
+        <header>
+          <h1>coteam</h1>
+          <p class="muted" id="opening-text"></p>
+        </header>
+        <button type="button" class="btn full" id="choose-other">
+          换一个服务器
+        </button>
+      </div>
+
+      <div id="picker" hidden>
+        <header>
+          <h1>在哪台服务器上工作？</h1>
+          <p class="muted">
+            每台服务器是一个 CoTeam
+            工作区。打开过一次以后，启动应用会直接进上次那台。
+          </p>
+        </header>
+        <section aria-labelledby="servers-title">
+          <h2 class="section-title" id="servers-title">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="2" y="3" width="20" height="14" rx="2" />
+              <path d="M8 21h8M12 17v4" />
+            </svg>
+            服务器
+          </h2>
+          <p class="muted empty" id="empty" hidden>还没有添加服务器。</p>
+          <ul class="list" id="servers"></ul>
+          <button type="button" class="btn full" id="manage">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20 7h-9M14 17H5" />
+              <circle cx="17" cy="17" r="3" />
+              <circle cx="7" cy="7" r="3" />
+            </svg>
+            添加或管理服务器
+          </button>
+        </section>
+        <p class="muted small">
+          在工作区的账户菜单里点「切换服务器」，可以回到这一页。
+        </p>
+      </div>
+
+      <div id="manager" hidden>
+        <div class="bar">
+          <h2>添加或管理服务器</h2>
+          <button type="button" class="btn" id="manage-done">完成</button>
+        </div>
+        <section>
+          <ul class="list" id="manage-list"></ul>
+          <button type="button" class="btn full" id="new-server">
+            新建连接
+          </button>
+        </section>
+        <form id="server-form" hidden novalidate>
+          <label>
+            名称
+            <input
+              id="server-name"
+              type="text"
+              autocomplete="off"
+              placeholder="可以不填，默认显示地址"
+            />
+          </label>
+          <label>
+            服务地址
+            <input
+              id="address"
+              type="text"
+              inputmode="url"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="例如 team.example.com"
+            />
+          </label>
+          <p id="error" role="alert" hidden></p>
+          <div class="actions">
+            <button type="button" class="btn danger" id="delete-server">
+              删除
+            </button>
+            <span class="grow"></span>
+            <button type="button" class="btn" id="cancel-edit">取消</button>
+            <button type="submit" class="btn primary">保存</button>
+          </div>
+        </form>
+      </div>
+    </main>
     <script type="module" src="main.js"></script>
   </body>
 </html>

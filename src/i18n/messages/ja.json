@@ -2461,6 +2461,7 @@
       "noRecent": "最近の会話はありません",
       "showMoreRecent": "さらに表示（{count}）",
       "showMoreInFolder": "さらに {count} 件表示（残り {remaining} 件）",
+      "unsentDraft": "未送信の下書き",
       "resetRecentLimit": "最初の{count}件に戻す",
       "noFolders": "開いているフォルダがありません",
       "newChatAction": "新しいチャット",

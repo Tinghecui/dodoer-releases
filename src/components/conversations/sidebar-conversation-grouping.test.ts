@@ -2254,6 +2254,7 @@ describe("buildRows under a tag filter (hideEmptyFolders)", () => {
     hideEmptyFolders: boolean
     containerChildren?: Map<number, number[]>
     layout?: Parameters<typeof buildRows>[0]["layout"]
+    unsentDrafts?: Parameters<typeof buildRows>[0]["unsentDrafts"]
   }): SidebarRow[] {
     const rows = buildRows({
       pinned: [],
@@ -2268,6 +2269,7 @@ describe("buildRows under a tag filter (hideEmptyFolders)", () => {
       containerChildren: args.containerChildren,
       layout: args.layout,
       hideEmptyFolders: args.hideEmptyFolders,
+      unsentDrafts: args.unsentDrafts,
     })
     const chatsIdx = rows.findIndex(
       (r) => r.kind === "section" && r.section === "chats"
@@ -2287,6 +2289,31 @@ describe("buildRows under a tag filter (hideEmptyFolders)", () => {
               ? `conv:${r.conversation.id}`
               : r.kind
     )
+
+  // #1639：筛选时没有匹配会话、但有没发出去的草稿的项目照样显示，草稿行
+  // 是用户找回那份草稿的入口。
+  it("keeps a folder holding only unsent drafts under the filter", () => {
+    const byFolder = new Map([
+      [10, [conv(1, 10)]],
+      [20, []],
+    ])
+    expect(
+      shape(
+        rowsFor({
+          orderedFolderIds: [10, 20, 30],
+          byFolder,
+          hideEmptyFolders: true,
+          unsentDrafts: new Map([[20, [{ tabId: "new-b", preview: "草稿B" }]]]),
+        })
+      )
+    ).toEqual([
+      "section:folders:2",
+      "folder:10",
+      "conv:1",
+      "folder:20",
+      "unsent-draft",
+    ])
+  })
 
   it("drops folders with no match and counts only the folders shown", () => {
     const byFolder = new Map([

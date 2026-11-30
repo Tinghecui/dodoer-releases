@@ -5,6 +5,7 @@ import {
   draftMessageQueueStorageKey,
   readStoredQueue,
 } from "@/lib/cowork/message-queue-storage"
+import { listOpenedTabs } from "@/lib/api"
 import {
   buildNewConversationDraftStorageKey,
   clearMessageInputDraftV2,
@@ -19,7 +20,7 @@ import {
   useAppWorkspaceStore,
 } from "./app-workspace-store"
 import { resetFolderTabsStore } from "./folder-tabs-store"
-import { resetTabStore, useTabStore } from "./tab-store"
+import { listUnsentDrafts, resetTabStore, useTabStore } from "./tab-store"
 import { openContinueDraft } from "@/components/cowork/shared-session-view"
 import {
   consumeContinuePrompt,
@@ -168,6 +169,94 @@ describe("openContinueDraft", () => {
     const active = st.rawTabs.find((t) => t.id === st.activeTabId)
     expect(active?.conversationId).toBeNull()
     expect(active?.agentType).toBe("gemini")
+  })
+})
+
+// #1639：「接着做」另开的第二份草稿要在侧栏找得到。两份带字的草稿都列出来，
+// 预览是草稿开头的字；刷新（重新读标签）以后两份都还在。
+describe("listUnsentDrafts", () => {
+  const typeDraft = (tabId: string, text: string) =>
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(tabId), {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    })
+
+  it("lists every draft holding text, the fresh one too", () => {
+    const old = useTabStore.getState().openNewConversationTab(1, "/demo")
+    typeDraft(old.tabId, "草稿A")
+    const fresh = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { freshDraft: true })
+    typeDraft(fresh.tabId, "接着做这件事 草稿B")
+    useTabStore.getState().openTab(1, 7, "claude_code", true)
+
+    const drafts = listUnsentDrafts(useTabStore.getState().rawTabs)
+    expect(drafts).toEqual([
+      { tabId: old.tabId, folderId: 1, isChat: false, preview: "草稿A" },
+      {
+        tabId: fresh.tabId,
+        folderId: 1,
+        isChat: false,
+        preview: "接着做这件事 草稿B",
+      },
+    ])
+    // 新建会话照旧回到原来那份，第二份不被它覆盖。
+    const back = useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(back.tabId).toBe(old.tabId)
+    expect(listUnsentDrafts(useTabStore.getState().rawTabs)).toHaveLength(2)
+  })
+
+  // 第 2 次返工：没有字、只有没发的图片（输入框还挂着）或排队区里没发的消息，
+  // 也算没发的内容，照样列一行，预览为空（侧栏只显示「未发送的草稿」）。
+  it("lists a draft holding only images or queued messages, with no preview", () => {
+    const withImage = useTabStore.getState().openNewConversationTab(1, "/demo")
+    const imageKey = buildNewConversationDraftStorageKey(withImage.tabId)
+    setLiveComposerContent(imageKey, "composer-1", true)
+    const withQueue = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { freshDraft: true })
+    storeQueue(withQueue.tabId)
+    try {
+      expect(listUnsentDrafts(useTabStore.getState().rawTabs)).toEqual([
+        { tabId: withImage.tabId, folderId: 1, isChat: false, preview: "" },
+        { tabId: withQueue.tabId, folderId: 1, isChat: false, preview: "" },
+      ])
+    } finally {
+      setLiveComposerContent(imageKey, "composer-1", false)
+    }
+  })
+
+  it("leaves blank drafts out", () => {
+    useTabStore.getState().openNewConversationTab(1, "/demo")
+    expect(listUnsentDrafts(useTabStore.getState().rawTabs)).toEqual([])
+  })
+
+  it("both drafts come back after a reload", async () => {
+    vi.mocked(listOpenedTabs).mockResolvedValue({
+      version: 1,
+      items: [],
+    } as never)
+    useTabStore.setState({ tabsHydrated: false })
+    useTabStore.getState().hydrate()
+    await vi.waitFor(() =>
+      expect(useTabStore.getState().tabsRestoring).toBe(false)
+    )
+    const old = useTabStore.getState().openNewConversationTab(1, "/demo")
+    typeDraft(old.tabId, "草稿A")
+    const fresh = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { freshDraft: true })
+    typeDraft(fresh.tabId, "草稿B")
+    useTabStore.getState().runSaveEffect()
+
+    resetTabStore()
+    useTabStore.getState().hydrate()
+    await vi.waitFor(() =>
+      expect(useTabStore.getState().tabsRestoring).toBe(false)
+    )
+    expect(
+      listUnsentDrafts(useTabStore.getState().rawTabs).map((d) => d.preview)
+    ).toEqual(["草稿A", "草稿B"])
   })
 })
 

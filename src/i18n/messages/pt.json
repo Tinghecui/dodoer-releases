@@ -2461,6 +2461,7 @@
       "noRecent": "Sem conversas recentes",
       "showMoreRecent": "Mostrar mais ({count})",
       "showMoreInFolder": "Mostrar mais {count} ({remaining} restantes)",
+      "unsentDraft": "Rascunho não enviado",
       "resetRecentLimit": "Redefinir para as primeiras {count}",
       "noFolders": "Nenhuma pasta aberta",
       "newChatAction": "Novo chat",

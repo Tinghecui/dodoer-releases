@@ -2461,6 +2461,7 @@
       "noRecent": "暂无最近会话",
       "showMoreRecent": "显示更多（{count}）",
       "showMoreInFolder": "再显示 {count} 条（剩余 {remaining} 条）",
+      "unsentDraft": "未发送的草稿",
       "resetRecentLimit": "重置为前 {count} 条",
       "noFolders": "没有打开的文件夹",
       "newChatAction": "新建聊天",

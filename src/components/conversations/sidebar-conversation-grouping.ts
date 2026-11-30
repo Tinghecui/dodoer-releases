@@ -1174,6 +1174,26 @@ export interface FolderMoreRow {
 }
 
 /**
+ * 一份没发出去的草稿（#1639），列在它所在项目会话的最前面。点了打开那个草稿
+ * 标签：「让我的智能体接着做」另开的第二份草稿，「新建会话」回不到它。
+ */
+export interface UnsentDraftRow {
+  kind: "unsent-draft"
+  folderId: number
+  tabId: string
+  /** 草稿开头的字；空字符串时显示「未发送的草稿」。 */
+  preview: string
+  /** Indent level of the folder's session rows (0 plain, 1 nested). */
+  depth: number
+}
+
+/** 侧栏一个项目下要列的草稿（{@link UnsentDraftRow} 的数据）。 */
+export interface UnsentDraftEntry {
+  tabId: string
+  preview: string
+}
+
+/**
  * A collapsible section heading. Four exist: "pinned" (always on top, shown only
  * when there are pinned conversations) plus the three user-reorderable ones —
  * "folders" (wraps the whole folder list), "chats" (a flat list of folderless
@@ -1248,6 +1268,7 @@ export type SidebarRow =
   | RecentEmptyRow
   | RecentMoreRow
   | FolderMoreRow
+  | UnsentDraftRow
   | SubsessionLoadingRow
 
 const MAX_RENDER_DEPTH = 32
@@ -1270,6 +1291,8 @@ const EMPTY_CONVERSATIONS: readonly DbConversationSummary[] = []
 // `folderExpanded`. Shared so the group-free path allocates nothing.
 const EMPTY_GROUP_EXPANDED: Record<number, boolean> = {}
 const EMPTY_FOLDER_LIMITS: Readonly<Record<number, number>> = {}
+const EMPTY_UNSENT_DRAFTS: ReadonlyMap<number, readonly UnsentDraftEntry[]> =
+  new Map()
 
 /**
  * Merge a freshly-fetched children snapshot with child summaries already applied
@@ -1491,6 +1514,9 @@ export function buildRows(args: {
    * omitted keeps every folder, as before.
    */
   hideEmptyFolders?: boolean
+  /** 没发出去的草稿，按显示它的项目（工作树不单独显示时是它的仓库）分好
+   *  （#1639）。列在那个项目会话的最前面。Optional — 不给就没有草稿行。 */
+  unsentDrafts?: ReadonlyMap<number, readonly UnsentDraftEntry[]>
 }): SidebarRow[] {
   const {
     pinned,
@@ -1517,13 +1543,16 @@ export function buildRows(args: {
     layout,
     groupExpanded = EMPTY_GROUP_EXPANDED,
     hideEmptyFolders = false,
+    unsentDrafts = EMPTY_UNSENT_DRAFTS,
   } = args
   const rows: SidebarRow[] = []
 
   // Under `hideEmptyFolders`: does this display bucket hold any row, and does
   // this folder entry — a container counts its worktrees too — hold any?
+  // 没发出去的草稿也算（#1639）：筛选不能把找回草稿的入口藏起来。
   const bucketHasRows = (folderId: number) =>
-    (byFolder.get(folderId)?.length ?? 0) > 0
+    (byFolder.get(folderId)?.length ?? 0) > 0 ||
+    (unsentDrafts.get(folderId)?.length ?? 0) > 0
   const entryHasRows = (folderId: number) =>
     bucketHasRows(folderId) ||
     (containerChildren.get(folderId) ?? []).some(bucketHasRows)
@@ -1591,8 +1620,20 @@ export function buildRows(args: {
   // sub-group or a worktree sub-group. The empty hint carries no depth; the
   // renderer derives its indent from the folder id (worktree/container → 1).
   const pushFolderBody = (folderId: number, baseDepth: number) => {
+    const drafts = unsentDrafts.get(folderId) ?? []
+    for (const draft of drafts) {
+      rows.push({
+        kind: "unsent-draft",
+        folderId,
+        tabId: draft.tabId,
+        preview: draft.preview,
+        depth: baseDepth,
+      })
+    }
     const convs = byFolder.get(folderId)
     if (!convs || convs.length === 0) {
+      // 只有草稿时不再写「暂无会话」：草稿行已经在这里了。
+      if (drafts.length > 0) return
       rows.push({
         kind: "empty",
         folderId,

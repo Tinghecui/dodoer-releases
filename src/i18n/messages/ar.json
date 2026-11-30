@@ -2461,6 +2461,7 @@
       "noRecent": "لا توجد محادثات حديثة",
       "showMoreRecent": "عرض المزيد ({count})",
       "showMoreInFolder": "عرض {count} إضافية (المتبقي {remaining})",
+      "unsentDraft": "مسودة غير مرسلة",
       "resetRecentLimit": "إعادة التعيين إلى أول {count}",
       "noFolders": "لا توجد مجلدات مفتوحة",
       "newChatAction": "محادثة جديدة",

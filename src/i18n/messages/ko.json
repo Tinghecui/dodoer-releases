@@ -2461,6 +2461,7 @@
       "noRecent": "최근 대화 없음",
       "showMoreRecent": "더 보기 ({count})",
       "showMoreInFolder": "{count}개 더 보기 ({remaining}개 남음)",
+      "unsentDraft": "보내지 않은 초안",
       "resetRecentLimit": "처음 {count}개로 되돌리기",
       "noFolders": "열린 폴더 없음",
       "newChatAction": "새 채팅",

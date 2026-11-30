@@ -31,6 +31,11 @@ import {
 } from "@/stores/app-workspace-store"
 import enMessages from "@/i18n/messages/en.json"
 import {
+  buildNewConversationDraftStorageKey,
+  clearMessageInputDraftV2,
+  saveMessageInputDraftV2,
+} from "@/lib/message-input-draft"
+import {
   replaceServerBackgroundPending,
   useBackgroundPendingStore,
 } from "@/stores/background-pending-store"
@@ -80,6 +85,7 @@ const stableWorkspaceFns = vi.hoisted(() => ({
 }))
 
 const stableTabFns = vi.hoisted(() => ({
+  switchTab: vi.fn(),
   openTab: () => {},
   closeConversationTab: () => {},
   closeTabsByFolder: () => {},
@@ -289,6 +295,7 @@ vi.mock("@/contexts/tab-context", () => ({
       selector: (s: {
         activeTabId: string | null
         tabs: Array<Record<string, unknown>>
+        rawTabs: typeof store.tabSpec
       }) => unknown
     ) =>
       selector({
@@ -297,6 +304,7 @@ vi.mock("@/contexts/tab-context", () => ({
         // what the list's reuseSelected/reuseSet must absorb to keep folders
         // memoized.
         tabs: store.tabSpec.map((t) => ({ ...t })),
+        rawTabs: store.tabSpec,
       }),
     {
       // A card's context menu reads it on open.
@@ -541,6 +549,75 @@ describe("SidebarConversationList — first conversations load", () => {
     const { getAllByText, queryByText } = render(tree())
     expect(getAllByText("conv-11").length).toBeGreaterThan(0)
     expect(queryByText(loadingText)).toBeNull()
+  })
+})
+
+// #1639：「让我的智能体接着做」在已有草稿有字时另开第二份草稿，界面上没有
+// 标签栏、「新建会话」只回到第一份：侧栏要把每份带字的草稿都列出来，点了打开。
+describe("SidebarConversationList — unsent drafts", () => {
+  const typeDraft = (tabId: string, text: string) =>
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(tabId), {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    })
+  const draftTab = (id: string, folderId: number) => ({
+    id,
+    conversationId: null,
+    agentType: "claude_code",
+    folderId,
+    title: "New conversation",
+    isPinned: true,
+  })
+
+  beforeEach(() => {
+    stableTabFns.switchTab.mockClear()
+    const folders = [folder(1, "demo")]
+    useAppWorkspaceStore.setState({
+      folders,
+      allFolders: folders,
+      conversations: [conv(11, 1)],
+      conversationsLoaded: true,
+    })
+  })
+  afterEach(() => {
+    clearMessageInputDraftV2(buildNewConversationDraftStorageKey("new-a"))
+    clearMessageInputDraftV2(buildNewConversationDraftStorageKey("new-b"))
+    store.tabSpec = []
+    store.activeTabId = null
+  })
+
+  it("lists both drafts holding text and opens the second one on click", () => {
+    typeDraft("new-a", "草稿A")
+    typeDraft("new-b", "接着做这件事 草稿B")
+    store.tabSpec = [
+      draftTab("new-a", 1),
+      draftTab("new-b", 1),
+      draftTab("new-blank", 1),
+      {
+        id: "conv-11",
+        conversationId: 11,
+        agentType: "claude_code",
+        folderId: 1,
+        title: "conv-11",
+        isPinned: true,
+      },
+    ]
+    store.activeTabId = "conv-11"
+    const { container, getByText } = render(tree())
+    const rows = container.querySelectorAll("[data-unsent-draft]")
+    expect([...rows].map((r) => r.getAttribute("data-unsent-draft"))).toEqual([
+      "new-a",
+      "new-b",
+    ])
+    expect(getByText("草稿A")).not.toBeNull()
+    fireEvent.click(getByText("接着做这件事 草稿B"))
+    expect(stableTabFns.switchTab).toHaveBeenCalledWith("new-b")
+  })
+
+  it("shows no draft row when every draft is blank", () => {
+    store.tabSpec = [draftTab("new-blank", 1)]
+    const { container } = render(tree())
+    expect(container.querySelectorAll("[data-unsent-draft]")).toHaveLength(0)
   })
 })
 

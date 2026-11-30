@@ -360,6 +360,32 @@ export function clearMessageInputDraftV2(draftKey: string): void {
   }
 }
 
+/** 草稿开头的字，给侧栏「未发送的草稿」那一行当预览（#1639）：文字、引用
+ *  标签按顺序连起来，换行和段落都当一个空格。没存下字（只有图片，或者还在
+ *  保存的防抖里）时是空字符串。 */
+export function loadDraftPreviewText(draftKey: string, maxLength = 80): string {
+  const loaded = loadMessageInputDraftV2(draftKey)
+  if (!loaded) return ""
+  let text: string
+  if (loaded.kind === "legacyMarkdown") {
+    text = loaded.markdown
+  } else {
+    const parts: string[] = []
+    const walk = (node: JSONContent) => {
+      if (typeof node.text === "string") parts.push(node.text)
+      else if (typeof node.attrs?.label === "string")
+        parts.push(node.attrs.label)
+      else if (node.type === "hardBreak") parts.push(" ")
+      for (const child of node.content ?? []) walk(child)
+      if (node.type === "paragraph") parts.push(" ")
+    }
+    walk(loaded.doc)
+    text = parts.join("")
+  }
+  const flat = text.replace(/\s+/g, " ").trim()
+  return flat.length > maxLength ? flat.slice(0, maxLength) : flat
+}
+
 /**
  * Mounted composers holding content their saved draft may not show (yet):
  * text still inside the save debounce, or image attachments, which are never

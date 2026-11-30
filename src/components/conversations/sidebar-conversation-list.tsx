@@ -43,6 +43,7 @@ import {
   MonitorCloud,
   MoreHorizontal,
   Palette,
+  PenLine,
   Rocket,
   RotateCw,
   Settings,
@@ -58,6 +59,7 @@ import { useHideDesktopOnly } from "@/hooks/use-hide-desktop-only"
 import { armComposerTypeahead } from "@/lib/composer-typeahead"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions, useTabStore } from "@/contexts/tab-context"
+import { listUnsentDrafts } from "@/stores/tab-store"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useTerminalContext } from "@/contexts/terminal-context"
 import { useThemeColor, useZoomLevel } from "@/hooks/use-appearance"
@@ -158,6 +160,7 @@ import {
   type SidebarEntry,
   type SidebarLayout,
   type SidebarRow,
+  type UnsentDraftEntry,
 } from "./sidebar-conversation-grouping"
 import { useRemoteWorkspaceConnections } from "@/hooks/use-remote-workspace-connections"
 import { useSubsessionSync } from "@/hooks/use-subsession-sync"
@@ -1082,7 +1085,9 @@ export function SidebarConversationList({
 
   const activeTabId = useTabStore((s) => s.activeTabId)
   const tabs = useTabStore((s) => s.tabs)
+  const rawTabs = useTabStore((s) => s.rawTabs)
   const {
+    switchTab,
     openTab,
     closeConversationTab,
     closeTabsByFolder,
@@ -1741,6 +1746,31 @@ export function SidebarConversationList({
     [showWorktrees, childToParent]
   )
 
+  // #1639：每个项目下没发出去的草稿。「接着做」另开的第二份草稿只有这里能
+  // 找回来（界面上没有标签栏，「新建会话」回到分组里第一份）。草稿里的字存在
+  // 标签之外，切标签（activeTabId）时重读一遍：用户切走以后，刚打的字就列出来了。
+  // 内容没变时沿用上一次的 Map，不让行模型白白重建。
+  const unsentDraftsRef = useRef<{
+    key: string
+    map: Map<number, UnsentDraftEntry[]>
+  }>({ key: "", map: new Map() })
+  const unsentDrafts = useMemo(() => {
+    void activeTabId
+    const map = new Map<number, UnsentDraftEntry[]>()
+    for (const draft of listUnsentDrafts(rawTabs)) {
+      // 聊天草稿不属于任何项目。
+      if (draft.isChat || draft.folderId === 0) continue
+      const shownIn = displayChildToParent.get(draft.folderId) ?? draft.folderId
+      const list = map.get(shownIn) ?? []
+      list.push({ tabId: draft.tabId, preview: draft.preview })
+      map.set(shownIn, list)
+    }
+    const key = JSON.stringify([...map.entries()])
+    if (key === unsentDraftsRef.current.key) return unsentDraftsRef.current.map
+    unsentDraftsRef.current = { key, map }
+    return map
+  }, [rawTabs, activeTabId, displayChildToParent])
+
   // Hold the previous grouping so unchanged folders keep their bucket array
   // reference across renders (lets memoized FolderGroupItems bail out). Updating
   // the ref inside the memo factory is a deliberate cache, idempotent under
@@ -1925,6 +1955,7 @@ export function SidebarConversationList({
         layout,
         groupExpanded: folderGroupExpanded,
         hideEmptyFolders: tagFilterActive,
+        unsentDrafts,
       }),
     [
       sessionActivity,
@@ -1953,6 +1984,7 @@ export function SidebarConversationList({
       layout,
       folderGroupExpanded,
       tagFilterActive,
+      unsentDrafts,
     ]
   )
 
@@ -3809,6 +3841,56 @@ export function SidebarConversationList({
         </div>
       )
     }
+    if (row.kind === "unsent-draft") {
+      // #1639：没发出去的草稿，和会话卡片同样的缩进；点了打开那个草稿标签。
+      const axis = `calc(var(--conv-rail-axis, 0.875rem) + ${row.depth} * ${CONV_RAIL_DEPTH_STEP})`
+      const selected = row.tabId === activeTabId
+      return (
+        <div className="relative h-[2rem]">
+          <SubsessionAncestorRails depth={row.depth} />
+          <button
+            type="button"
+            data-unsent-draft={row.tabId}
+            aria-current={selected ? "true" : undefined}
+            title={
+              row.preview
+                ? `${t("unsentDraft")}: ${row.preview}`
+                : t("unsentDraft")
+            }
+            onClick={() => {
+              switchTab(row.tabId)
+              openConversations()
+            }}
+            className={cn(
+              "relative flex h-[1.9375rem] w-full items-center gap-1.5 rounded-[0.625rem] pr-[0.25rem] text-left text-[0.8125rem] outline-none transition-colors duration-[120ms] hover:bg-[var(--g-hover)] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              selected
+                ? "bg-[var(--g-hover)] text-sidebar-foreground"
+                : "text-sidebar-foreground/80"
+            )}
+            style={{ paddingLeft: `calc(${axis} + 0.875rem)` }}
+          >
+            <span
+              aria-hidden
+              className="pointer-events-none absolute top-1/2 flex items-center justify-center text-muted-foreground"
+              style={{
+                left: axis,
+                width: "0.875rem",
+                height: "0.875rem",
+                transform: "translate(-50%, -50%)",
+              }}
+            >
+              <PenLine className="h-[0.75rem] w-[0.75rem]" />
+            </span>
+            <span className="shrink-0 text-[0.6875rem] text-muted-foreground">
+              {t("unsentDraft")}
+            </span>
+            {row.preview ? (
+              <span className="min-w-0 truncate">{row.preview}</span>
+            ) : null}
+          </button>
+        </div>
+      )
+    }
     if (row.kind === "subsession-loading") {
       // Transient spinner at the child indent while children are fetched. The
       // left inset matches a depth-`row.depth` card's text start: rail axis
@@ -3883,6 +3965,7 @@ export function SidebarConversationList({
     if (row.kind === "recent-empty") return "recent-empty"
     if (row.kind === "recent-more") return "recent-more"
     if (row.kind === "folder-more") return `foldermore-${row.folderId}`
+    if (row.kind === "unsent-draft") return `draft-${row.tabId}`
     const prefix = row.recent ? "recent-" : ""
     if (row.kind === "subsession-loading") {
       return `${prefix}subloading-${row.parentId}`

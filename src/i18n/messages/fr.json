@@ -2461,6 +2461,7 @@
       "noRecent": "Aucune conversation récente",
       "showMoreRecent": "Afficher plus ({count})",
       "showMoreInFolder": "Afficher {count} de plus ({remaining} restantes)",
+      "unsentDraft": "Brouillon non envoyé",
       "resetRecentLimit": "Revenir aux {count} premières",
       "noFolders": "Aucun dossier ouvert",
       "newChatAction": "Nouvelle discussion",

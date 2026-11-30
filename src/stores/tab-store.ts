@@ -45,6 +45,7 @@ import {
   flushPendingDraftSave,
   hasLiveComposerContent,
   hasLiveComposerUnsavedAttachments,
+  loadDraftPreviewText,
   loadMessageInputDraftV2,
   moveMessageInputDraft,
   sweepOrphanDraftKeys,
@@ -1919,7 +1920,9 @@ function focusTab(tabId: string) {
 /** A draft holding nothing to lose: no saved text, and its composer reports
  *  no unsaved typing or image attachment either. Cowork（#833）：排队区存着
  *  没发出去的消息（新工作树没建成时就是这样，输入框已经清空）也不算空。 */
-function isBlankDraft(tab: TabItemInternal): boolean {
+function isBlankDraft(
+  tab: Pick<TabItemInternal, "id" | "conversationId">
+): boolean {
   if (tab.conversationId != null) return false
   const key = buildNewConversationDraftStorageKey(tab.id)
   // #1793：用户刚删光的字，「清掉草稿」那次保存可能还在防抖里，先落下来再读，
@@ -4340,8 +4343,46 @@ let tabCapScheduled = false
 /** A draft tab whose composer holds something the user has not sent (saved
  *  text, or typing and attachments not saved yet). Closing it would discard
  *  that, so the cap leaves it open. */
-function hasUnsentDraft(tab: TabItemInternal): boolean {
+function hasUnsentDraft(
+  tab: Pick<TabItemInternal, "id" | "conversationId">
+): boolean {
   return tab.conversationId == null && !isBlankDraft(tab)
+}
+
+/** 一份没发出去的草稿，侧栏「未发送的草稿」一行一份（#1639）。 */
+export interface UnsentDraft {
+  tabId: string
+  folderId: number
+  isChat: boolean
+  /** 草稿开头的字；没存下字（只有图片，或者还在保存的防抖里）时为空。 */
+  preview: string
+}
+
+/**
+ * 所有带着没发内容的草稿，按标签顺序。「让我的智能体接着做」在已有草稿有字时
+ * 另开一份（freshDraft），而「新建会话」只回到分组里第一份，界面上又没有标签栏：
+ * 侧栏靠这份清单把每一份都列出来，点了就打开。草稿标签随分组状态落盘，刷新后
+ * 清单跟着回来。
+ */
+export function listUnsentDrafts(
+  rawTabs: readonly Pick<
+    TabItemInternal,
+    "id" | "folderId" | "conversationId" | "isChat"
+  >[]
+): UnsentDraft[] {
+  const out: UnsentDraft[] = []
+  for (const tab of rawTabs) {
+    if (!hasUnsentDraft(tab)) continue
+    out.push({
+      tabId: tab.id,
+      folderId: tab.folderId,
+      isChat: tab.isChat === true,
+      preview: loadDraftPreviewText(
+        buildNewConversationDraftStorageKey(tab.id)
+      ),
+    })
+  }
+  return out
 }
 
 function enforceConversationTabCap() {

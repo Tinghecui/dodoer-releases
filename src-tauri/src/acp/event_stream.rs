@@ -15,13 +15,16 @@ const BROADCAST_CAPACITY: usize = 4096;
 /// even an active streaming session with several tool-call updates fits
 /// comfortably; oversized images push past this bound and force a snapshot
 /// fallback on the next attach (see `RecentEventsBuffer::push`).
-pub const RECENT_BUFFER_MAX_BYTES: usize = 128 * 1024;
+/// 256 KiB：让正在跑的一轮断线几十秒回来还能按事件补（#1899），每个连接
+/// 最多多占 128 KiB；员工进程内存有上限，不要再调大。
+pub const RECENT_BUFFER_MAX_BYTES: usize = 256 * 1024;
 
 /// Hard cap on event count regardless of byte total. Defends against a
 /// pathological flood of tiny events filling the buffer past the byte limit
 /// (each event has a small overhead — connection_id, seq — that doesn't
 /// contribute meaningfully to byte_total but does to memory).
-pub const RECENT_BUFFER_MAX_COUNT: usize = 128;
+/// 512 条：配合 `REPLAY_BATCH_THRESHOLD`（256）留出余量（#1899）。
+pub const RECENT_BUFFER_MAX_COUNT: usize = 512;
 
 /// Single-event size threshold above which we refuse to store the event.
 /// Stored events would be replayed on reconnect; an oversized event blows

@@ -27,7 +27,8 @@ use crate::acp::types::EventEnvelope;
 /// gaps fall through to a `snapshot` even when the ring buffer can satisfy
 /// them — past this many events, snapshot serialization is comparable in
 /// size and avoids forcing the client to apply the events one-by-one.
-pub const REPLAY_BATCH_THRESHOLD: usize = 32;
+/// 256 条：正在跑的一轮断线几十秒以内回来按事件补，不用整轮重发快照（#1899）。
+pub const REPLAY_BATCH_THRESHOLD: usize = 256;
 
 /// Capacity of the per-WS-connection outbound mpsc channel. Backpressure
 /// from a slow WS write naturally throttles per-subscription forwarders;
@@ -509,6 +510,89 @@ mod tests {
                 }
             })
         );
+    }
+
+    /// 起一个假连接，往它的回放缓冲里推 `count` 条小事件（序号 1..=count），
+    /// 和 `emit_with_state` 一样先加 `event_seq` 再入缓冲。
+    async fn manager_with_events(count: u64) -> ConnectionManager {
+        use crate::acp::types::AcpEvent;
+        use crate::models::agent::AgentType;
+        use crate::web::event_bridge::EventEmitter;
+
+        let manager = ConnectionManager::new();
+        manager
+            .insert_test_connection("c1", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        let state = manager.get_state("c1").await.expect("test connection");
+        let mut s = state.write().await;
+        for _ in 0..count {
+            s.event_seq += 1;
+            let envelope = Arc::new(EventEnvelope {
+                seq: s.event_seq,
+                connection_id: "c1".into(),
+                payload: AcpEvent::ContentDelta {
+                    text: "片段".into(),
+                    parent_tool_use_id: None,
+                },
+            });
+            let _ = s.push_recent_event(envelope);
+        }
+        drop(s);
+        manager
+    }
+
+    async fn attach_since(manager: &ConnectionManager, since: u64) -> ServerMsg {
+        let metrics = EventBusMetrics::default();
+        handle_attach(manager, &metrics, "s1".into(), "c1".into(), Some(since))
+            .await
+            .unwrap_or_else(|_| panic!("attach failed"))
+            .initial_msg
+    }
+
+    #[test]
+    fn replay_caps_are_sized_for_tens_of_seconds_offline() {
+        assert_eq!(REPLAY_BATCH_THRESHOLD, 256);
+        assert_eq!(crate::acp::event_stream::RECENT_BUFFER_MAX_COUNT, 512);
+        assert_eq!(
+            crate::acp::event_stream::RECENT_BUFFER_MAX_BYTES,
+            256 * 1024
+        );
+    }
+
+    #[tokio::test]
+    async fn attach_replays_a_200_event_gap_held_in_the_buffer() {
+        let manager = manager_with_events(400).await;
+        match attach_since(&manager, 200).await {
+            ServerMsg::Replay {
+                events,
+                high_water_seq,
+                ..
+            } => {
+                assert_eq!(events.len(), 200);
+                assert_eq!(events.first().map(|e| e.seq), Some(201));
+                assert_eq!(high_water_seq, 400);
+            }
+            _ => panic!("200 条缺口在缓冲里时应当回 replay"),
+        }
+    }
+
+    #[tokio::test]
+    async fn attach_snapshots_a_300_event_gap() {
+        let manager = manager_with_events(400).await;
+        assert!(matches!(
+            attach_since(&manager, 100).await,
+            ServerMsg::Snapshot { event_seq: 400, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn attach_snapshots_a_cursor_older_than_the_buffer() {
+        // 推满 600 条，缓冲只留最近的 512 条（89..=600）；游标 80 落在缓冲外。
+        let manager = manager_with_events(600).await;
+        assert!(matches!(
+            attach_since(&manager, 80).await,
+            ServerMsg::Snapshot { event_seq: 600, .. }
+        ));
     }
 
     #[test]

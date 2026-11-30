@@ -1988,7 +1988,15 @@ impl AgentParser for ClaudeParser {
         let file_path = find_session_file_in_roots(&self.base_dirs, conversation_id)
             .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
         // History reads are exact. Only the live watcher may follow /clear.
-        self.parse_conversation_detail(&file_path, conversation_id)
+        // 记录文件和 subagents 目录都没变时复用上次的解析（返回克隆，缓存里那份不动）。
+        let key = super::transcript_cache::CacheKey {
+            path: file_path.clone(),
+            conversation_id: conversation_id.to_string(),
+            context_window_cap: self.context_window_cap,
+        };
+        super::transcript_cache::get_or_parse(key, || {
+            self.parse_conversation_detail(&file_path, conversation_id)
+        })
     }
 }
 
@@ -3108,6 +3116,8 @@ impl ClaudeParser {
         // and an over-claiming watermark makes the frontend retire background-
         // overlay turns whose content this detail does NOT include — silent
         // loss. An exact length risks at most a transient duplicate.
+        #[cfg(test)]
+        tests::DETAIL_PARSES.with(|n| n.set(n.get() + 1));
         let bytes = fs::read(path)?;
         let transcript_watermark = bytes.len() as u64;
 
@@ -11046,5 +11056,77 @@ mod tests {
             ClaudeParser::for_env(&env).base_dirs,
             vec![PathBuf::from("/relocated/claude").join("projects")]
         );
+    }
+
+    thread_local! {
+        /// 这个线程上 `parse_conversation_detail` 跑了几次（测试并行跑，按线程计数）。
+        pub(super) static DETAIL_PARSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    fn detail_parses() -> u32 {
+        DETAIL_PARSES.with(|n| n.get())
+    }
+
+    #[test]
+    fn get_conversation_reuses_the_parse_until_the_transcript_or_subagents_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("-Users-test-proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let session = proj.join("sess-cache.jsonl");
+        let first = [
+            user_line("sess-cache", "hello").to_string(),
+            subagent_line("a1", "msg_1", "2026-03-01T10:00:01Z", 5),
+        ];
+        std::fs::write(&session, first.join("\n") + "\n").unwrap();
+        let parser = ClaudeParser::with_base_dir(dir.path().to_path_buf());
+
+        let start = detail_parses();
+        let a = parser.get_conversation("sess-cache").unwrap();
+        let b = parser.get_conversation("sess-cache").unwrap();
+        assert_eq!(detail_parses() - start, 1, "文件没变，第二次读不该再解析");
+        assert_eq!(
+            serde_json::to_value(&a).unwrap(),
+            serde_json::to_value(&b).unwrap(),
+            "命中缓存返回的内容和解析出来的一样"
+        );
+
+        // 主记录追加一行：重新解析，读到新内容。
+        let mut f = fs::OpenOptions::new().append(true).open(&session).unwrap();
+        writeln!(f, "{}", user_line("sess-cache", "second question")).unwrap();
+        drop(f);
+        let c = parser.get_conversation("sess-cache").unwrap();
+        assert_eq!(detail_parses() - start, 2);
+        assert!(
+            c.transcript_watermark > a.transcript_watermark,
+            "追加的那一行要读出来：{:?} → {:?}",
+            a.transcript_watermark,
+            c.transcript_watermark
+        );
+
+        // subagents 目录里加一个文件：重新解析。
+        let sub_dir = proj.join("sess-cache").join("subagents");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let child = sub_dir.join("agent-x1.jsonl");
+        std::fs::write(
+            &child,
+            subagent_line("s1", "sub_1", "2026-03-01T10:00:02Z", 7) + "\n",
+        )
+        .unwrap();
+        parser.get_conversation("sess-cache").unwrap();
+        assert_eq!(detail_parses() - start, 3, "新加 subagent 文件要重新解析");
+        parser.get_conversation("sess-cache").unwrap();
+        assert_eq!(detail_parses() - start, 3);
+
+        // 改 subagent 文件：重新解析。
+        let mut f = fs::OpenOptions::new().append(true).open(&child).unwrap();
+        writeln!(
+            f,
+            "{}",
+            subagent_line("s2", "sub_2", "2026-03-01T10:00:03Z", 9)
+        )
+        .unwrap();
+        drop(f);
+        parser.get_conversation("sess-cache").unwrap();
+        assert_eq!(detail_parses() - start, 4, "改了 subagent 文件要重新解析");
     }
 }

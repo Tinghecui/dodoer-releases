@@ -24,6 +24,7 @@ pub mod pi;
 pub mod qoder;
 mod summary_cache;
 mod trae_usage;
+mod transcript_cache;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

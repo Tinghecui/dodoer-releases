@@ -11,12 +11,22 @@
 # 用法：sealed.sh <unit|linux|bundle>
 # 环境：W（工作目录）、SHA（要测的提交，40 位）、PR（可选：按 SHA 取不到时退回 refs/pull/<PR>/merge）、
 #       COWORK_TOKEN（只读：cowork；打包时还能读 cowork-runtime 的 Release）、VERSION（bundle）、
-#       TOOLS_SHA（可选，bundle：被测的老提交里还没有 deploy/ci/bundle.sh 时，用这个提交里的那份，发版预演用）
+#       TOOLS_SHA（可选，bundle：被测的老提交里还没有 deploy/ci/bundle.sh 时，用这个提交里的那份，发版预演用）、
+#       REPO_NAME（可选，默认 cowork：克隆 Tinghecui 下的哪个仓库，只认 cowork、cowork-codeg）、
+#       SUBDIR（可选，默认空：克隆后进这个子目录再跑，只认 control。2026-12-01 控制面并进 cowork-codeg 的 control/ 以后用；
+#       这时只取那一个提交，不拉历史。只管 unit、linux，打包还是从 cowork 仓库来）
 set -uo pipefail
 
 MODE=${1:-}
 case "$MODE" in unit | linux | bundle) ;; *) echo "用法：sealed.sh <unit|linux|bundle>"; exit 2 ;; esac
 : "${W:?}" "${SHA:?}"
+REPO_NAME=${REPO_NAME:-cowork}
+SUBDIR=${SUBDIR:-}
+case "$REPO_NAME" in cowork | cowork-codeg) ;; *) echo "REPO_NAME 只认 cowork、cowork-codeg"; exit 2 ;; esac
+case "$SUBDIR" in "" | control) ;; *) echo "SUBDIR 只认空或 control"; exit 2 ;; esac
+if [[ "$MODE" == bundle && -n "$SUBDIR" ]]; then echo "bundle 还不支持 SUBDIR"; exit 2; fi
+# 这两个只给本脚本用，不传给被测的代码（它的环境和原来一样）
+export -n REPO_NAME SUBDIR
 mkdir -p "$W/out" "$W/st"
 rm -f "$W/st/rc-$MODE"
 
@@ -49,15 +59,20 @@ stage() {
 }
 
 auth() { printf 'AUTHORIZATION: basic %s' "$(printf 'x-access-token:%s' "$COWORK_TOKEN" | base64 -w0)"; }
-URL=https://github.com/Tinghecui/cowork.git
+URL=https://github.com/Tinghecui/$REPO_NAME.git
+# 进子目录跑的那个仓库很大：只取要测的那一个提交
+DEPTH=""
+[[ -z "$SUBDIR" ]] || DEPTH=--depth=1
 
 clone() {
   rm -rf "$W/src" && git init -q "$W/src" && cd "$W/src" || return 1
   # 令牌走请求头，不进 URL、不进 .git/config（git 报错时会把 URL 打出来）
-  if ! git -c http.extraHeader="$(auth)" fetch -q "$URL" "$SHA"; then
+  # shellcheck disable=SC2086 # DEPTH 是空或一个参数，故意不加引号
+  if ! git -c http.extraHeader="$(auth)" fetch -q $DEPTH "$URL" "$SHA"; then
     [[ "${PR:-}" =~ ^[0-9]+$ ]] || return 1
     echo "按 SHA 取不到（PR 又推了新提交？），改取 refs/pull/$PR/merge"
-    git -c http.extraHeader="$(auth)" fetch -q "$URL" "refs/pull/$PR/merge" || return 1
+    # shellcheck disable=SC2086
+    git -c http.extraHeader="$(auth)" fetch -q $DEPTH "$URL" "refs/pull/$PR/merge" || return 1
   fi
   git checkout -q --detach FETCH_HEAD || return 1
   echo "被测：$(git rev-parse HEAD)（要的是 $SHA）"
@@ -102,7 +117,8 @@ cleanup() {
 rc=0
 stage clone clone || rc=$?
 if ((rc == 0)); then
-  cd "$W/src" || rc=1
+  # SUBDIR 给了就进去再跑；被测的提交里没有这个目录算失败（日志在私有的那份里）
+  cd "$W/src${SUBDIR:+/$SUBDIR}" || rc=1
   # 测试用不着令牌，不传给它（打包要用它下载 cowork-runtime 的包）
   [[ "$MODE" == bundle ]] || unset COWORK_TOKEN
   case "$MODE" in

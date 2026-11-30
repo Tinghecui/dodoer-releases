@@ -14,7 +14,11 @@
  */
 import { act, cleanup, render } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { AcpAgentInfo, PromptDraft } from "@/lib/types"
+import type {
+  AcpAgentInfo,
+  DbConversationSummary,
+  PromptDraft,
+} from "@/lib/types"
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -123,6 +127,7 @@ vi.mock("@/lib/selector-prefs-storage", () => prefs)
 
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
 import { notify } from "@/lib/notify"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
   getTimelineTurns,
   resetConversationRuntimeStore,
@@ -439,14 +444,71 @@ describe("a send the running turn turns away", () => {
     })
   })
 
-  it("leaves any other failed send to the error already raised for it", async () => {
+  // #1818：别的失败（后端拒收、413、断线）原来只撤掉消息，输入框发送时已经
+  // 清空了，用户打的话就没了。失败提示由发送那一层弹过了，这里只把原话还回去。
+  it("hands any other failed send back to the composer too, without a second notice", async () => {
     sendEndsIn("error")
     renderPinnedCard()
 
     await send(draft)
 
     expect(getTimelineTurns(5)).toHaveLength(0)
-    expect(shell.props?.injectContent).toBeNull()
+    expect(shell.props?.injectContent).toEqual({ handBack: draft.blocks })
     expect(notify).not.toHaveBeenCalled()
+  })
+})
+
+// #1818：store 里没有这条会话时回落到调用方给的文件夹（上面那组测了）；
+// 这一组测 store 里有这条会话时，仍以 store 记的文件夹为准（会话可能已经移走）。
+describe("a persisted conversation the workspace store does list", () => {
+  beforeEach(() => {
+    shell.props = null
+    registry.agents = [agent("claude_code", "1.0.0")]
+    lifecycle.conn = connection("claude_code", "connected")
+    lifecycle.handleSend.mockReset()
+    resetConversationRuntimeStore()
+    useAppWorkspaceStore.setState({ conversations: [] })
+  })
+  afterEach(() => {
+    cleanup()
+    useAppWorkspaceStore.setState({ conversations: [] })
+  })
+
+  function renderDispatcherCard() {
+    return render(
+      <CanvasConversationSurface
+        contextKey="dispatcher-conversation-2"
+        conversationId={2}
+        agentType="claude_code"
+        draftTarget={{
+          kind: "folder",
+          folderId: 6,
+          workingDir: "/tmp/dispatcher",
+        }}
+        isActive
+      />
+    )
+  }
+
+  async function sendDraft() {
+    const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+    await act(async () => {
+      onSend(draft)
+    })
+  }
+
+  it("still prefers the folder the store files it under", async () => {
+    useAppWorkspaceStore.setState({
+      conversations: [
+        { id: 2, folder_id: 9 } as unknown as DbConversationSummary,
+      ],
+    })
+    renderDispatcherCard()
+
+    await sendDraft()
+
+    expect(lifecycle.handleSend.mock.calls[0][2]).toEqual(
+      expect.objectContaining({ folderId: 9, conversationId: 2 })
+    )
   })
 })

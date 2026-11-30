@@ -611,12 +611,20 @@ export function CanvasConversationSurface({
       // typing indicator, with `awaiting_persist` pinned so no refetch clears
       // it either. Both calls ignore a turn that isn't there, so this is
       // unconditional rather than a guess about which one won.
+      //
+      // 输入框发送时已经清空了，撤掉消息以后把原话还回输入框（#1818），不然
+      // 用户打的话就没了。失败提示发送那一层已经弹过了，这里不再弹。没等到回应
+      // 的也一样还回去：宁可多留一份用户能删掉的副本，也不丢消息。
       const onSendFailed = () => {
         removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
         const persistedId = dbConversationIdRef.current
         if (persistedId != null && persistedId !== effectiveConversationId) {
           removeOptimisticTurn(persistedId, optimisticTurn.id)
         }
+        setComposerHandBacks((pending) => [
+          ...pending,
+          { handBack: draft.blocks },
+        ])
       }
       // No message queue on this surface, so a send the backend bounces (a
       // turn already in flight) has nowhere to wait. The composer holds one
@@ -624,13 +632,10 @@ export function CanvasConversationSurface({
       // a turn it hadn't heard of yet — started from another surface, or its
       // `prompting` still on the way. Rolling the message back used to be all
       // that happened, and the composer had cleared itself when it went out, so
-      // it was simply gone, with no notice either. Hand it back instead.
+      // it was simply gone, with no notice either. Hand it back (done by
+      // `onSendFailed`) and say why.
       const onTurnInProgress = () => {
         onSendFailed()
-        setComposerHandBacks((pending) => [
-          ...pending,
-          { handBack: draft.blocks },
-        ])
         notify({
           level: "info",
           key: `held-while-responding:${contextKey}`,

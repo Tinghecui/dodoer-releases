@@ -15,10 +15,15 @@
 ; runs goes with it (the driver lives in the user's cache, not here, but is
 ; the helper's child and has no business outliving it).
 ;
-; Stop the companion and helper processes running from $INSTDIR before the
-; installer writes new binaries (or removes the existing ones on uninstall)
-; — only those: a codeg-server installed in a folder of its own runs copies
-; under the same names, and they are not this installer's to stop.
+; codeg-server.exe is the desktop app's own local daemon, a sidecar codeg.exe
+; starts and keeps running beside it (local_daemon). It exits once codeg.exe
+; closes its stdin, but Windows has no Job Object holding it to codeg, so one
+; can outlive the app — and hold its file just the same.
+;
+; Stop the companion, helper and server processes running from $INSTDIR
+; before the installer writes new binaries (or removes the existing ones on
+; uninstall) — only those: a codeg-server installed in a folder of its own
+; runs copies under the same names, and they are not this installer's to stop.
 ; The installer finds them itself, through the Windows API: it lists the
 ; processes, asks each one of those names which file it runs (the answer
 ; does not depend on this installer's bitness), and ends those running from
@@ -135,10 +140,10 @@
   ${EndIf}
 !macroend
 
-; Ends the codeg-mcp and codeg-computer-helper processes running from
-; $INSTDIR, and the processes they started.
+; Ends the codeg-mcp, codeg-computer-helper and codeg-server processes
+; running from $INSTDIR, and the processes they started.
 !macro CODEG_STOP_SIDECARS
-  DetailPrint "Stopping codeg-mcp and codeg-computer-helper processes running from $INSTDIR..."
+  DetailPrint "Stopping codeg-mcp, codeg-computer-helper and codeg-server processes running from $INSTDIR..."
   System::Call 'kernel32::GetCurrentProcessId() i .r4'
   System::Call 'kernel32::CreateToolhelp32Snapshot(i ${CODEG_TH32CS_SNAPPROCESS}, i 0) p .r0'
   ${If} $0 P<> -1
@@ -149,6 +154,7 @@
         System::Call '*$1(i, i, i .r3, p, i, i, i, i, i, &w260 .r5)'
         ${If} $5 == "codeg-mcp.exe"
         ${OrIf} $5 == "codeg-computer-helper.exe"
+        ${OrIf} $5 == "codeg-server.exe"
           System::Call 'kernel32::OpenProcess(i ${CODEG_PROCESS_STOP_ACCESS}, i 0, i r3) p .r6'
           ${If} $6 P<> 0
             System::Call 'kernel32::QueryFullProcessImageNameW(p r6, i 0, w .r7, *i ${NSIS_MAX_STRLEN}) i .r9'
@@ -206,6 +212,7 @@
   ${EndIf}
   Delete "$INSTDIR\codeg-mcp.exe.*.old"
   Delete "$INSTDIR\codeg-computer-helper.exe.*.old"
+  Delete "$INSTDIR\codeg-server.exe.*.old"
   Delete "$INSTDIR\codeg-cli.exe.*.old"
   Delete "$INSTDIR\bin\codeg-cli.exe.*.old"
 !macroend
@@ -356,6 +363,7 @@ FunctionEnd
   ${If} $R9 = 1
     !insertmacro CODEG_MOVE_ASIDE_IF_IN_USE "codeg-mcp.exe"
     !insertmacro CODEG_MOVE_ASIDE_IF_IN_USE "codeg-computer-helper.exe"
+    !insertmacro CODEG_MOVE_ASIDE_IF_IN_USE "codeg-server.exe"
     !insertmacro CODEG_MOVE_ASIDE_IF_IN_USE "codeg-cli.exe"
   ${EndIf}
   ${If} $UpdateMode = 1

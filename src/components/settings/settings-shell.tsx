@@ -27,6 +27,7 @@ import {
   Settings,
   SlidersHorizontal,
   UserCog,
+  UserRound,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { usePathname } from "next/navigation"
@@ -37,6 +38,7 @@ import { AppToaster } from "@/components/ui/app-toaster"
 import { cn } from "@/lib/utils"
 import {
   detectEnvironment,
+  isIosShell,
   type TransportEnvironment,
 } from "@/lib/transport/detect"
 import { AppTitleBar } from "@/components/layout/app-title-bar"
@@ -47,6 +49,7 @@ import { useHideDesktopOnly } from "@/hooks/use-hide-desktop-only"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { SettingsPageUnavailable } from "@/components/cowork/settings-page-unavailable"
 import { useTeamAdminAccess } from "@/lib/cowork/admin"
+import { useCoworkInfo, useCoworkInfoLoaded } from "@/lib/cowork/info"
 import { brandTitle } from "@/lib/cowork/brand"
 import { useDocumentTitle } from "@/lib/cowork/document-title"
 import {
@@ -64,6 +67,7 @@ import {
 interface SettingsNavItem {
   href: string
   labelKey:
+    | "account"
     | "general"
     | "appearance"
     | "agents"
@@ -90,6 +94,14 @@ interface SettingsNavItem {
 // computer's app first, then the daemon the window talks to. The nav shows
 // the two groups under their own headings, in this order.
 const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
+  // CoTeam 的账户和 iOS 壳里的服务器管理（#1986）：只在门户模式或 iOS 壳里
+  // 有，见 `settingsNavItemsFor` 的 `account`。
+  {
+    href: "/settings/account",
+    labelKey: "account",
+    icon: UserRound,
+    scope: "app",
+  },
   {
     href: "/settings/appearance",
     labelKey: "appearance",
@@ -227,17 +239,22 @@ interface SettingsShellProps {
  *
  * `teamAdmin`：CoTeam 的 `status` 说「我」是兼管理员或组长（#1882，
  * `canManageTeam`）；不是时没有「团队管理」这一项。
+ *
+ * `account`：门户模式或在 iOS 壳里（#1986，和账户菜单 `CoworkAccountMenu`
+ * 显示的条件一样）；不是时没有「账户」这一项。
  */
 export function settingsNavItemsFor(
   env: TransportEnvironment,
   target: SettingsTarget = settingsTargetFor(env, null, null),
   mobile = false,
-  teamAdmin = false
+  teamAdmin = false,
+  account = false
 ): SettingsNavItem[] {
   return SETTINGS_NAV_ITEMS.filter(
     (item) =>
       !(item.labelKey === "web_service" && env === "web") &&
       !(item.labelKey === "team_admin" && !teamAdmin) &&
+      !(item.labelKey === "account" && !account) &&
       !(mobile && DESKTOP_ONLY_SETTINGS.has(item.labelKey)) &&
       // An app running without a local daemon (`CODEG_DESKTOP_DAEMON=
       // client`): only the app's own pages are anyone's settings there.
@@ -262,12 +279,13 @@ export function isSettingsPageHidden(
   env: TransportEnvironment,
   target: SettingsTarget = settingsTargetFor(env, null, null),
   mobile = false,
-  teamAdmin = false
+  teamAdmin = false,
+  account = false
 ): boolean {
   const path = normalizePath(pathname)
   return (
     SETTINGS_NAV_ITEMS.some((item) => isNavPage(path, item.href)) &&
-    !settingsNavItemsFor(env, target, mobile, teamAdmin).some((item) =>
+    !settingsNavItemsFor(env, target, mobile, teamAdmin, account).some((item) =>
       isNavPage(path, item.href)
     )
   )
@@ -278,6 +296,7 @@ function isNavPage(path: string, href: string): boolean {
 }
 
 const TEAM_ADMIN_HREF = "/settings/team-admin"
+const ACCOUNT_HREF = "/settings/account"
 
 function isWindowsRuntime(): boolean {
   if (typeof navigator === "undefined") return false
@@ -311,6 +330,11 @@ export function SettingsShell({ children }: SettingsShellProps) {
   // 设置窗口自己探一次 CoTeam 的 status（#1882）：undefined 是还在探
   const teamAccess = useTeamAdminAccess()
   const teamAdmin = Boolean(teamAccess)
+  // 「账户」（#1986）：门户模式或 iOS 壳里才有，和账户菜单的条件一样
+  const coworkInfo = useCoworkInfo()
+  const coworkInfoLoaded = useCoworkInfoLoaded()
+  const iosShell = isIosShell()
+  const account = coworkInfo?.portal === true || iosShell
 
   const target = useSettingsTarget()
   const serverLabel = useServerLabel(target)
@@ -362,21 +386,29 @@ export function SettingsShell({ children }: SettingsShellProps) {
     env,
     target,
     hideDesktopOnly,
-    teamAdmin
+    teamAdmin,
+    account
   )
   const pageHidden = isSettingsPageHidden(
     pathname,
     env,
     target,
     hideDesktopOnly,
-    teamAdmin
+    teamAdmin,
+    account
   )
-  // 直接打开团队管理、status 还没探回来：先什么都不画，不闪「不可用」
+  // 直接打开团队管理、status 还没探回来：先什么都不画，不闪「不可用」。
+  // 「账户」同理：服务器信息还没回来、又不在 iOS 壳里时还不知道是不是门户。
   const pageProbing =
-    teamAccess === undefined && isNavPage(normalizedPathname, TEAM_ADMIN_HREF)
+    (teamAccess === undefined &&
+      isNavPage(normalizedPathname, TEAM_ADMIN_HREF)) ||
+    (!account &&
+      !coworkInfoLoaded &&
+      isNavPage(normalizedPathname, ACCOUNT_HREF))
   // 只因为是手机才藏的页：说「请在电脑上使用」，不说「这里不可用」
   const pageDesktopOnly =
-    pageHidden && !isSettingsPageHidden(pathname, env, target, false, teamAdmin)
+    pageHidden &&
+    !isSettingsPageHidden(pathname, env, target, false, teamAdmin, account)
   const navGroups: { scope: SettingsScope; label: string }[] = [
     { scope: "app", label: appLabel },
     { scope: "server", label: serverLabel },

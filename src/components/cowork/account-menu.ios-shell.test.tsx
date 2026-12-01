@@ -52,6 +52,9 @@ describe("CoworkAccountMenu in the iOS shell (real account helpers)", () => {
   })
   afterEach(() => {
     delete (window as unknown as Record<string, unknown>).__CODEG_SHELL__
+    delete (window as unknown as Record<string, unknown>)
+      .__CODEG_SHELL_SERVERS__
+    delete (window as unknown as Record<string, unknown>).webkit
     Object.defineProperty(window, "location", {
       configurable: true,
       value: original,
@@ -74,6 +77,27 @@ describe("CoworkAccountMenu in the iOS shell (real account helpers)", () => {
     )
     // 和壳的导航规则拦的地址一致（mobile/ios-shell/src/navigation.rs）。
     expect(assign).toHaveBeenCalledWith("https://coteam-shell.invalid/launcher")
+  })
+
+  it("opens Settings → Account at the servers section when the shell manages servers", async () => {
+    const w = window as unknown as Record<string, unknown>
+    w.__CODEG_SHELL__ = "ios"
+    w.__CODEG_SHELL_SERVERS__ = 1
+    w.webkit = {
+      messageHandlers: {
+        coteamShell: { postMessage: vi.fn(async () => ({ ok: true })) },
+      },
+    }
+    renderMenu()
+    await userEvent.click(screen.getByRole("button", { name: "Account" }))
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Switch server" })
+    )
+    // #1986：新版壳的服务器管理在设置里，不再回启动页
+    expect(assign).toHaveBeenCalledWith("/settings/account?focus=servers")
+    expect(assign).not.toHaveBeenCalledWith(
+      "https://coteam-shell.invalid/launcher"
+    )
   })
 
   it("keeps Open in desktop app and has no Switch server in a plain browser", async () => {

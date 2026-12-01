@@ -315,6 +315,30 @@ const en = {
   // The picker's mark on the row of the model a switch under way goes to.
   modelSwitchNextMark: "From next message",
   modelSwitchPendingMark: "Switching",
+  // Settings → Account (`account-settings.tsx`, #1986): the account menu's
+  // entries, and in the iOS app the servers saved on this phone.
+  accountDescription: "Your CoTeam account on this server.",
+  servers: "Servers",
+  serversDescription: "Servers saved in this app. Tap one to switch to it.",
+  serversCurrent: "In use",
+  serversEmpty: "No server saved yet.",
+  serversAdd: "Add server",
+  serversEdit: "Edit {name}",
+  serversRemove: "Delete {name}",
+  serversSwitchTo: "Switch to {name}",
+  serversUrl: "Address",
+  serversName: "Name",
+  serversNamePlaceholder: "Optional",
+  serversSave: "Save",
+  serversCancel: "Cancel",
+  serversRemoveConfirm:
+    'Delete "{name}"? It is only removed from this phone; the server itself is not affected.',
+  serversRemoveAction: "Delete",
+  serversErrorInvalid: "That address isn't valid.",
+  serversErrorDuplicate: "That server is already saved.",
+  serversErrorCurrent: "The server in use can't be deleted.",
+  serversErrorNotFound: "That server can't be found.",
+  serversErrorFailed: "Couldn't do that: {message}",
 }
 
 export type CoworkTextKey = keyof typeof en
@@ -566,6 +590,28 @@ const zhCN: Record<CoworkTextKey, string> = {
   modelSwitchNotAdopted: "agent 没有采用",
   modelSwitchNextMark: "下一条起用",
   modelSwitchPendingMark: "正在切换",
+  accountDescription: "你在这台服务器上的 CoTeam 账户。",
+  servers: "服务器",
+  serversDescription: "这个应用里保存的服务器，点一台就切过去。",
+  serversCurrent: "正在用",
+  serversEmpty: "还没有保存服务器。",
+  serversAdd: "添加服务器",
+  serversEdit: "编辑 {name}",
+  serversRemove: "删除 {name}",
+  serversSwitchTo: "切换到 {name}",
+  serversUrl: "地址",
+  serversName: "名字",
+  serversNamePlaceholder: "可不填",
+  serversSave: "保存",
+  serversCancel: "取消",
+  serversRemoveConfirm:
+    "删除「{name}」？只是从这台手机上去掉，服务器本身不受影响。",
+  serversRemoveAction: "删除",
+  serversErrorInvalid: "地址不对",
+  serversErrorDuplicate: "这台服务器已经有了",
+  serversErrorCurrent: "正在用的服务器不能删",
+  serversErrorNotFound: "找不到这台服务器",
+  serversErrorFailed: "没做成：{message}",
 }
 
 const zhTW: Record<CoworkTextKey, string> = {
@@ -817,6 +863,28 @@ const zhTW: Record<CoworkTextKey, string> = {
   modelSwitchNotAdopted: "agent 沒有採用",
   modelSwitchNextMark: "下一則起用",
   modelSwitchPendingMark: "正在切換",
+  accountDescription: "你在這台伺服器上的 CoTeam 帳戶。",
+  servers: "伺服器",
+  serversDescription: "這個應用程式裡儲存的伺服器，點一台就切過去。",
+  serversCurrent: "使用中",
+  serversEmpty: "還沒有儲存伺服器。",
+  serversAdd: "新增伺服器",
+  serversEdit: "編輯 {name}",
+  serversRemove: "刪除 {name}",
+  serversSwitchTo: "切換到 {name}",
+  serversUrl: "位址",
+  serversName: "名稱",
+  serversNamePlaceholder: "可不填",
+  serversSave: "儲存",
+  serversCancel: "取消",
+  serversRemoveConfirm:
+    "刪除「{name}」？只是從這支手機上移除，伺服器本身不受影響。",
+  serversRemoveAction: "刪除",
+  serversErrorInvalid: "位址不對",
+  serversErrorDuplicate: "這台伺服器已經有了",
+  serversErrorCurrent: "使用中的伺服器不能刪",
+  serversErrorNotFound: "找不到這台伺服器",
+  serversErrorFailed: "沒做成：{message}",
 }
 
 const CATALOGS: Record<string, Record<CoworkTextKey, string>> = {

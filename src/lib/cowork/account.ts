@@ -14,7 +14,9 @@
 
 import { isDesktop, isRemoteDesktopWindow, openUrl } from "@/lib/platform"
 import { getServerBaseUrl } from "@/lib/transport"
+import { navigateInPage } from "@/lib/in-page-navigation"
 import { isIosShell } from "@/lib/transport/detect"
+import { hasShellServers } from "./shell-servers"
 import { clearStoredToken } from "./sso"
 
 export const COWORK_ACCOUNT_URL = "/_cowork/account"
@@ -84,7 +86,17 @@ export function coworkCanSwitchServer(): boolean {
   return isIosShell()
 }
 
-/** 回到 iOS 壳的启动页，换一个服务器。 */
+/** 「设置 → 账户」里「服务器」一节的地址（#1986），打开时滚到那一节。 */
+export const COWORK_ACCOUNT_SERVERS_PATH = "/settings/account?focus=servers"
+
+/**
+ * 换一个服务器。壳带服务器管理接口时（#1986）去「设置 → 账户」的服务器一节；
+ * 旧版壳没有这个接口，照旧回壳的启动页。
+ */
 export function switchCoworkServer(): void {
+  if (hasShellServers()) {
+    navigateInPage(COWORK_ACCOUNT_SERVERS_PATH)
+    return
+  }
   window.location.assign(COWORK_SHELL_LAUNCHER_URL)
 }

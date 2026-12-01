@@ -7,7 +7,7 @@ final class ShellViewController: UIViewController {
     private let navigator = Navigator()
     private var webView: WKWebView!
     /// 已保存的服务器（2026-12-01 起存在应用里，见 ShellCore/ServerList.swift）
-    private let servers = ServerList(storage: UserDefaults.standard)
+    private let servers = ServerList(storage: UserDefaults.standard, secrets: Keychain())
     private lazy var bridge = ShellBridge(servers: servers)
     /// 壳自己发起的「打开某台服务器」那次导航：它连不上时回启动页，让人换一台或改地址
     private var serverOpening: WKNavigation?
@@ -19,28 +19,8 @@ final class ShellViewController: UIViewController {
         let config = WKWebViewConfiguration()
         let launcherDir = Bundle.main.url(forResource: "launcher", withExtension: nil)!
         config.setURLSchemeHandler(LauncherSchemeHandler(root: launcherDir), forURLScheme: launcherURL.scheme!)
-        config.userContentController.addUserScript(
-            WKUserScript(source: shellMarkerScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-        )
-        config.userContentController.addUserScript(
-            WKUserScript(source: serversMarkerScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-        )
         config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: ShellBridge.name)
-        config.userContentController.addUserScript(
-            WKUserScript(source: fileInputScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-        )
-        config.userContentController.addUserScript(
-            WKUserScript(source: drawerTapScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-        )
-        config.userContentController.addUserScript(
-            WKUserScript(source: noPageScrollScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        )
-        config.userContentController.addUserScript(
-            WKUserScript(source: noZoomScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        )
-        config.userContentController.addUserScript(
-            WKUserScript(source: ShellWebView.cornerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        )
+        installUserScripts(config.userContentController)
         config.allowsInlineMediaPlayback = true
         // 页面异步调 window.open（比如等完接口再开外链）也要走到 createWebViewWith，不被当成弹窗拦掉
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -68,6 +48,33 @@ final class ShellViewController: UIViewController {
         view = webView
         bridge.currentPage = { [weak webView] in webView?.url }
         bridge.open = { [weak self] url in self?.openServer(url) }
+        bridge.credentialsChanged = { [weak self] in
+            guard let self, let controller = self.webView?.configuration.userContentController else { return }
+            self.installUserScripts(controller)
+        }
+    }
+
+    /// 页面加载前后注入的脚本。记着的登录变了要整套重装（WKUserContentController 只能全删），下次加载页面起生效。
+    private func installUserScripts(_ controller: WKUserContentController) {
+        controller.removeAllUserScripts()
+        let start: [String] = [shellMarkerScript, serversMarkerScript, credentialsMarkerScript, fileInputScript, drawerTapScript]
+        for source in start {
+            controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        // 令牌表放在壳自己的隔离环境里跑：页面脚本拿不到别的服务器的令牌
+        controller.addUserScript(WKUserScript(
+            source: credentialScript(servers.credentialsByOrigin()),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true,
+            in: .defaultClient
+        ))
+        var end = [noPageScrollScript, noZoomScript, ShellWebView.cornerScript]
+        #if DEBUG
+        end.append(KeyboardDiag.script)
+        #endif
+        for source in end {
+            controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
     }
 
     // 有上次打开的服务器就直接打开它，不经过启动页；一台都没有（第一次用）才去启动页添加。

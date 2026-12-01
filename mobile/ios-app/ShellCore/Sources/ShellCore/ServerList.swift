@@ -5,15 +5,31 @@
 
 import Foundation
 
-/// 一台保存了的服务器。`name` 没起名字时是空字符串。
+/// 一台保存了的服务器。`name` 没起名字时是空字符串。`account`：手机上记着这台的登录时是登录的名字
+/// （手动填令牌的是空字符串），没记着是 nil；令牌本身不在这里，在 `SecretStorage`（钥匙串）里。
 public struct SavedServer: Codable, Equatable {
     public var url: String
     public var name: String
+    public var account: String?
 
-    public init(url: String, name: String = "") {
+    public init(url: String, name: String = "", account: String? = nil) {
         self.url = url
         self.name = name
+        self.account = account
     }
+}
+
+/// 存登录令牌的地方；应用里是钥匙串（App/Keychain.swift），测试里换成内存的。
+public protocol SecretStorage: AnyObject {
+    func secret(forKey key: String) -> String?
+    func setSecret(_ value: String?, forKey key: String)
+}
+
+public final class MemorySecretStorage: SecretStorage {
+    public private(set) var values: [String: String] = [:]
+    public init() {}
+    public func secret(forKey key: String) -> String? { values[key] }
+    public func setSecret(_ value: String?, forKey key: String) { values[key] = value }
 }
 
 /// 操作没做成的原因，原样（rawValue）告诉网页。
@@ -38,11 +54,13 @@ public final class ServerList {
     }
 
     private let storage: ServerListStorage
+    private let secrets: SecretStorage
     public private(set) var servers: [SavedServer]
     private var lastURL: String?
 
-    public init(storage: ServerListStorage) {
+    public init(storage: ServerListStorage, secrets: SecretStorage = MemorySecretStorage()) {
         self.storage = storage
+        self.secrets = secrets
         let stored = storage.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
         servers = stored?.servers ?? []
         lastURL = stored?.last
@@ -71,11 +89,13 @@ public final class ServerList {
         return servers.first { URL(string: $0.url).map { sameOrigin($0, page) } ?? false }?.url
     }
 
-    /// 添加一台，返回整理后的地址。
-    public func add(_ input: String, name: String = "") -> Result<String, ServerListError> {
+    /// 添加一台，返回整理后的地址。带了令牌（没有门户的服务器，手动填的）就同时记下这台的登录。
+    public func add(_ input: String, name: String = "", token: String = "") -> Result<String, ServerListError> {
         guard let url = Self.normalize(input) else { return .failure(.invalid) }
         guard !servers.contains(where: { $0.url == url }) else { return .failure(.duplicate) }
-        servers.append(SavedServer(url: url, name: Self.trimmed(name)))
+        let token = Self.trimmed(token)
+        servers.append(SavedServer(url: url, name: Self.trimmed(name), account: token.isEmpty ? nil : ""))
+        if !token.isEmpty { secrets.setSecret(token, forKey: Self.tokenKey(url)) }
         save()
         return .success(url)
     }
@@ -85,7 +105,15 @@ public final class ServerList {
         guard let index = servers.firstIndex(where: { $0.url == url }) else { return .failure(.notFound) }
         guard let newURL = Self.normalize(newInput) else { return .failure(.invalid) }
         if newURL != url, servers.contains(where: { $0.url == newURL }) { return .failure(.duplicate) }
-        servers[index] = SavedServer(url: newURL, name: Self.trimmed(name))
+        servers[index].url = newURL
+        servers[index].name = Self.trimmed(name)
+        if newURL != url {
+            // 登录跟着这一条走（改地址多半是同一台换了个写法）
+            for key in [Self.tokenKey, Self.previousKey] {
+                secrets.setSecret(secrets.secret(forKey: key(url)), forKey: key(newURL))
+                secrets.setSecret(nil, forKey: key(url))
+            }
+        }
         if lastURL == url { lastURL = newURL }
         save()
         return .success(newURL)
@@ -96,9 +124,63 @@ public final class ServerList {
         guard servers.contains(where: { $0.url == url }) else { return .failure(.notFound) }
         guard url != current else { return .failure(.current) }
         servers.removeAll { $0.url == url }
+        secrets.setSecret(nil, forKey: Self.tokenKey(url))
+        secrets.setSecret(nil, forKey: Self.previousKey(url))
         if lastURL == url { lastURL = nil }
         save()
         return .success(())
+    }
+
+    // MARK: 每台服务器自己记住的登录（cowork-codeg#2064）
+
+    static func tokenKey(_ url: String) -> String { "token:\(url)" }
+    static func previousKey(_ url: String) -> String { "previous:\(url)" }
+
+    /// 记下这台的登录：网页换到「我的设备」令牌后交过来。`account` 是登录的名字。
+    public func setCredential(_ url: String, token: String, account: String) -> Result<Void, ServerListError> {
+        guard let index = servers.firstIndex(where: { $0.url == url }) else { return .failure(.notFound) }
+        let token = Self.trimmed(token)
+        guard !token.isEmpty else { return .failure(.invalid) }
+        secrets.setSecret(token, forKey: Self.tokenKey(url))
+        servers[index].account = Self.trimmed(account)
+        save()
+        return .success(())
+    }
+
+    /// 忘记这台的登录。令牌留作「上次的」：下次在这台登录时交给门户沿用「我的设备」里的同一条，
+    /// 不会每退出一次就多一台设备。
+    public func clearCredential(_ url: String) -> Result<Void, ServerListError> {
+        guard let index = servers.firstIndex(where: { $0.url == url }) else { return .failure(.notFound) }
+        if let token = secrets.secret(forKey: Self.tokenKey(url)) {
+            secrets.setSecret(token, forKey: Self.previousKey(url))
+            secrets.setSecret(nil, forKey: Self.tokenKey(url))
+        }
+        servers[index].account = nil
+        save()
+        return .success(())
+    }
+
+    /// 这台现在记着的、或者上次忘记的令牌（换新令牌时的 previous）。
+    public func previousCredential(_ url: String) -> String? {
+        secrets.secret(forKey: Self.tokenKey(url)) ?? secrets.secret(forKey: Self.previousKey(url))
+    }
+
+    /// 记着登录的服务器：来源（`location.origin` 的写法）→ 令牌。地址整理过（小写、去掉默认端口），
+    /// 来源就是地址里路径前面那一段。
+    public func credentialsByOrigin() -> [String: String] {
+        var result: [String: String] = [:]
+        for server in servers where server.account != nil {
+            guard let token = secrets.secret(forKey: Self.tokenKey(server.url)) else { continue }
+            result[Self.origin(of: server.url)] = token
+        }
+        return result
+    }
+
+    static func origin(of url: String) -> String {
+        guard let range = url.range(of: "://") else { return url }
+        let rest = url[range.upperBound...]
+        let end = rest.firstIndex { "/?#".contains($0) } ?? rest.endIndex
+        return String(url[..<end])
     }
 
     /// 把启动页 localStorage 里旧的列表搬过来（升级后第一次打开启动页时）。已经有的不重复加，

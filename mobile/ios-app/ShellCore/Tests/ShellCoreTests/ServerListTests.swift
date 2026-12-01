@@ -103,6 +103,66 @@ final class ServerListTests: XCTestCase {
         XCTAssertNil(list.server(matching: nil))
     }
 
+    func testCredentialsFollowTheServer() {
+        let secrets = MemorySecretStorage()
+        let storage = MemoryStorage()
+        let list = ServerList(storage: storage, secrets: secrets)
+        _ = list.add("https://alice.example.com")
+        _ = list.add("devbox:3080", token: " cwdev_manual ")
+        XCTAssertEqual(list.servers.map(\.account), [nil, ""])
+        XCTAssertEqual(list.credentialsByOrigin(), ["http://devbox:3080": "cwdev_manual"])
+
+        XCTAssertNil(errorOf(list.setCredential("https://alice.example.com", token: "cwdev_a1", account: "Alice")))
+        XCTAssertEqual(errorOf(list.setCredential("https://alice.example.com", token: "  ", account: "Alice")), .invalid)
+        XCTAssertEqual(errorOf(list.setCredential("https://gone.example.com", token: "t", account: "")), .notFound)
+        XCTAssertEqual(list.servers[0].account, "Alice")
+        XCTAssertEqual(list.credentialsByOrigin()["https://alice.example.com"], "cwdev_a1")
+        // 名字记在列表里，令牌只在钥匙串里
+        XCTAssertEqual(ServerList(storage: storage, secrets: secrets).servers[0].account, "Alice")
+        XCTAssertFalse(String(decoding: storage.data(forKey: ServerList.key) ?? Data(), as: UTF8.self).contains("cwdev_"))
+
+        // 忘记登录：不再放令牌，但留作下次换令牌时的 previous
+        XCTAssertNil(errorOf(list.clearCredential("https://alice.example.com")))
+        XCTAssertNil(list.servers[0].account)
+        XCTAssertNil(list.credentialsByOrigin()["https://alice.example.com"])
+        XCTAssertEqual(list.previousCredential("https://alice.example.com"), "cwdev_a1")
+        XCTAssertEqual(errorOf(list.clearCredential("https://gone.example.com")), .notFound)
+        XCTAssertNil(list.previousCredential("https://bob.example.com"))
+
+        // 改地址：登录跟着走
+        XCTAssertEqual(list.update("http://devbox:3080", newInput: "devbox:3081", name: "盒子"), .success("http://devbox:3081"))
+        XCTAssertEqual(list.servers[1].account, "")
+        XCTAssertEqual(list.credentialsByOrigin(), ["http://devbox:3081": "cwdev_manual"])
+
+        // 删掉：令牌和上次的都清掉
+        XCTAssertNil(errorOf(list.remove("https://alice.example.com", current: nil)))
+        XCTAssertNil(list.previousCredential("https://alice.example.com"))
+        XCTAssertEqual(secrets.values.keys.sorted(), ["token:http://devbox:3081"])
+    }
+
+    func testOldListWithoutAccountsStillLoads() {
+        let storage = MemoryStorage()
+        storage.set(Data(#"{"servers":[{"url":"https://a.example.com","name":"A"}],"last":"https://a.example.com"}"#.utf8),
+                    forKey: ServerList.key)
+        let list = ServerList(storage: storage)
+        XCTAssertEqual(list.servers, [SavedServer(url: "https://a.example.com", name: "A")])
+        XCTAssertEqual(list.last, "https://a.example.com")
+    }
+
+    func testOriginOfServerURL() {
+        XCTAssertEqual(ServerList.origin(of: "https://team.example.com/coteam"), "https://team.example.com")
+        XCTAssertEqual(ServerList.origin(of: "http://[2001:db8::1]:3080"), "http://[2001:db8::1]:3080")
+        XCTAssertEqual(ServerList.origin(of: "http://devbox:3080?x=1"), "http://devbox:3080")
+    }
+
+    func testCredentialScriptOnlyTouchesMatchingOrigin() {
+        XCTAssertEqual(credentialsMarkerScript, "window.__CODEG_SHELL_CREDENTIALS__ = 1;")
+        let script = credentialScript(["https://alice.example.com": "cwdev_\"x"])
+        XCTAssertTrue(script.contains(#"{"https://alice.example.com":"cwdev_\"x"}[location.origin]"#), script)
+        XCTAssertTrue(script.contains(#"localStorage.setItem("codeg_token", token)"#))
+        XCTAssertTrue(credentialScript([:]).contains("{}[location.origin]"))
+    }
+
     private func errorOf(_ result: Result<Void, ServerListError>) -> ServerListError? {
         if case .failure(let error) = result { return error }
         return nil

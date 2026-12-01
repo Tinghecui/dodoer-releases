@@ -2,6 +2,8 @@
 // 和本地启动页都经它读写列表、切换服务器。网页这样调：
 //   window.webkit.messageHandlers.coteamShell.postMessage({op: "list"})  // 返回 Promise
 // 请求和返回的格式写在 #1986 的「已定的决定」第 3 条；"import" 只给启动页搬旧数据用。
+// 每台服务器记住的登录（setCredential / clearCredential / previousCredential、list 里的 account、add 带 token）
+// 见 #2064 的「已定的决定」第 6 条。
 import ShellCore
 import UIKit
 import WebKit
@@ -14,6 +16,8 @@ final class ShellBridge: NSObject, WKScriptMessageHandlerWithReply {
     var currentPage: () -> URL? = { nil }
     /// 切到一台服务器（壳记下、导航过去）
     var open: (URL) -> Void = { _ in }
+    /// 记着的登录变了：壳重新生成页面加载前放令牌的脚本
+    var credentialsChanged: () -> Void = {}
 
     init(servers: ServerList) {
         self.servers = servers
@@ -34,20 +38,33 @@ final class ShellBridge: NSObject, WKScriptMessageHandlerWithReply {
         switch op {
         case "list":
             replyHandler([
-                "servers": servers.servers.map { ["url": $0.url, "name": $0.name] },
+                "servers": servers.servers.map {
+                    ["url": $0.url, "name": $0.name, "account": $0.account as Any]
+                },
                 "current": servers.server(matching: currentPage()) as Any,
                 "last": servers.last as Any,
             ], nil)
         case "add":
-            replyHandler(Self.reply(servers.add(string("url"), name: string("name"))), nil)
+            replyHandler(Self.reply(servers.add(string("url"), name: string("name"), token: string("token"))), nil)
+            if !string("token").isEmpty { credentialsChanged() }
         case "update":
             replyHandler(Self.reply(servers.update(string("url"), newInput: string("newUrl"), name: string("name"))), nil)
+            credentialsChanged()
         case "remove":
             let current = servers.server(matching: currentPage())
-            switch servers.remove(string("url"), current: current) {
-            case .success: replyHandler(["ok": true], nil)
-            case .failure(let error): replyHandler(["ok": false, "error": error.rawValue], nil)
-            }
+            replyHandler(Self.reply(servers.remove(string("url"), current: current)), nil)
+            credentialsChanged()
+        case "setCredential":
+            replyHandler(
+                Self.reply(servers.setCredential(string("url"), token: string("token"), account: string("account"))),
+                nil
+            )
+            credentialsChanged()
+        case "clearCredential":
+            replyHandler(Self.reply(servers.clearCredential(string("url"))), nil)
+            credentialsChanged()
+        case "previousCredential":
+            replyHandler(["token": servers.previousCredential(string("url")) as Any], nil)
         case "open":
             let url = string("url")
             guard servers.servers.contains(where: { $0.url == url }), let target = URL(string: url) else {
@@ -66,6 +83,13 @@ final class ShellBridge: NSObject, WKScriptMessageHandlerWithReply {
             replyHandler(["ok": true], nil)
         default:
             replyHandler(nil, "unknown op \(op)")
+        }
+    }
+
+    private static func reply(_ result: Result<Void, ServerListError>) -> [String: Any] {
+        switch result {
+        case .success: return ["ok": true]
+        case .failure(let error): return ["ok": false, "error": error.rawValue]
         }
     }
 

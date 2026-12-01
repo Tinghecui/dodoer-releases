@@ -94,10 +94,8 @@ final class KeyboardDiag: NSObject, WKScriptMessageHandler {
     """
 
     func install(on config: WKWebViewConfiguration) {
+        // 脚本（Self.script）由 ShellViewController.installUserScripts 和别的脚本一起装
         config.userContentController.add(self, name: "kbdDiag")
-        config.userContentController.addUserScript(
-            WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        )
         for name in [UIResponder.keyboardWillShowNotification, UIResponder.keyboardDidShowNotification,
                      UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in

@@ -13,6 +13,7 @@ import {
 import { notify } from "@/lib/notify"
 import {
   isConnectionBusy,
+  systemTeardownDetachesOnly,
   type ConnectionWork,
 } from "@/lib/connection-teardown"
 import { TurnBusyError } from "@/lib/turn-busy"
@@ -155,6 +156,8 @@ export interface UseConnectionLifecycleReturn {
  * owners nor viewers tear down.
  * Shares `isConnectionBusy` with the preview-replacement release
  * (`disconnectIfIdle`) and the sweeps so the teardown paths can't drift apart.
+ * #2101 第 3 行：网页模式下「拆」只是解除这个窗口自己（`detach`），不关进程，
+ * 见 `systemTeardownDetachesOnly`；这里只决定这个窗口的条目放不放下。
  * Exported for tests.
  */
 export function shouldDisconnectOnUnmount(
@@ -184,7 +187,8 @@ export function useConnectionLifecycle({
   isTransientUnmount,
 }: UseConnectionLifecycleOptions): UseConnectionLifecycleReturn {
   const t = useTranslations("Folder.chat.connectionLifecycle")
-  const { setActiveKey, releaseActiveKey, touchActivity } = useAcpActions()
+  const { setActiveKey, releaseActiveKey, touchActivity, detach } =
+    useAcpActions()
   const { addTask, updateTask, removeTask } = useTaskContext()
   const conn = useConnection(contextKey)
 
@@ -473,6 +477,10 @@ export function useConnectionLifecycle({
   useEffect(() => {
     releaseActiveKeyRef.current = releaseActiveKey
   }, [releaseActiveKey])
+  const detachRef = useRef(detach)
+  useEffect(() => {
+    detachRef.current = detach
+  }, [detach])
   const isTransientUnmountRef = useRef(isTransientUnmount)
   useEffect(() => {
     isTransientUnmountRef.current = isTransientUnmount
@@ -507,7 +515,14 @@ export function useConnectionLifecycle({
           transientUnmount,
         })
       ) {
-        connDisconnectRef.current().catch(() => {})
+        // #2101 第 3 行：网页模式下只解除这个窗口自己，进程留给服务器的空闲
+        // 回收：本人别的窗口、刷新后的页面、手机可能还开着这个会话。桌面 App
+        // 照旧断开空闲的进程。
+        if (systemTeardownDetachesOnly()) {
+          detachRef.current(contextKeyRef.current).catch(() => {})
+        } else {
+          connDisconnectRef.current().catch(() => {})
+        }
       }
       // The active key names the view on screen, and this one is gone. Left
       // claimed, it would hold the busy owner kept running above out of both

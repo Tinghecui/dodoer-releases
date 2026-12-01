@@ -22,6 +22,15 @@ const acp = vi.hoisted(() => ({
   setActiveKey: (() => {}) as (key: string | null) => void,
   releaseActiveKey: (() => {}) as (key: string) => void,
   touchActivity: (() => {}) as (key: string) => void,
+  detach: (() => Promise.resolve()) as (key: string) => Promise<void>,
+}))
+
+// #2101 第 3 行：桌面 App 关标签照旧断开空闲的进程；网页模式只解除自己。
+const platform = vi.hoisted(() => ({ desktop: true }))
+
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  isDesktop: () => platform.desktop,
 }))
 
 vi.mock("@/contexts/acp-connections-context", () => ({
@@ -100,9 +109,13 @@ function closeView(opts: { isActive?: boolean; transient?: boolean } = {}) {
 
 describe("useConnectionLifecycle unmount teardown", () => {
   let disconnect: ReturnType<typeof vi.fn>
+  let detach: ReturnType<typeof vi.fn>
   let releaseActiveKey: ReturnType<typeof vi.fn>
 
   beforeEach(() => {
+    platform.desktop = true
+    detach = vi.fn().mockResolvedValue(undefined)
+    acp.detach = detach as unknown as (key: string) => Promise<void>
     disconnect = vi.fn().mockResolvedValue(undefined)
     conn.disconnect = disconnect as unknown as () => Promise<void>
     conn.isViewer = false
@@ -192,5 +205,60 @@ describe("useConnectionLifecycle unmount teardown", () => {
 
     expect(disconnect).not.toHaveBeenCalled()
     expect(releaseActiveKey).not.toHaveBeenCalled()
+  })
+})
+
+// #2101 第 3 行：网页模式下关掉、刷新任何窗口都只断开这个窗口自己，进程什么时候
+// 回收只看服务器的空闲回收。本人别的窗口、手机可能还开着这个会话。
+describe("useConnectionLifecycle unmount teardown in web mode", () => {
+  let disconnect: ReturnType<typeof vi.fn>
+  let detach: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    platform.desktop = false
+    disconnect = vi.fn().mockResolvedValue(undefined)
+    conn.disconnect = disconnect as unknown as () => Promise<void>
+    detach = vi.fn().mockResolvedValue(undefined)
+    acp.detach = detach as unknown as (key: string) => Promise<void>
+    conn.isViewer = false
+    conn.asyncTasks = []
+    conn.remoteControl = null
+    conn.delegatedChildren = []
+    conn.goalActive = false
+    acp.setActiveKey = vi.fn()
+    acp.releaseActiveKey = vi.fn()
+    acp.touchActivity = vi.fn()
+  })
+
+  it("only detaches an idle owner, never disconnects its process", () => {
+    closeView()
+
+    expect(disconnect).not.toHaveBeenCalled()
+    expect(detach).toHaveBeenCalledWith(KEY)
+  })
+
+  it("only detaches a viewer", () => {
+    conn.isViewer = true
+
+    closeView()
+
+    expect(disconnect).not.toHaveBeenCalled()
+    expect(detach).toHaveBeenCalledWith(KEY)
+  })
+
+  it("keeps a busy owner's entry so its turn still reports back", () => {
+    conn.asyncTasks = [backgroundTerminal("running")]
+
+    closeView()
+
+    expect(disconnect).not.toHaveBeenCalled()
+    expect(detach).not.toHaveBeenCalled()
+  })
+
+  it("does nothing on a transient (reparent) unmount", () => {
+    closeView({ transient: true })
+
+    expect(disconnect).not.toHaveBeenCalled()
+    expect(detach).not.toHaveBeenCalled()
   })
 })

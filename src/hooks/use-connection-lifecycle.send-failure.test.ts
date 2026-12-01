@@ -43,6 +43,7 @@ vi.mock("@/contexts/acp-connections-context", () => ({
     setActiveKey: vi.fn(),
     releaseActiveKey: vi.fn(),
     touchActivity: vi.fn(),
+    detach: vi.fn().mockResolvedValue(undefined),
   }),
 }))
 

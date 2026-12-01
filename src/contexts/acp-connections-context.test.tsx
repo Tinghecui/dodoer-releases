@@ -81,6 +81,9 @@ const h = vi.hoisted(() => {
     // getEventStream() returns this — default the web/attach stub; set to null
     // per-test to exercise the desktop firehose path.
     eventStreamValue: stream as { attach: typeof attach } | null,
+    // `isDesktop()`. #2101 第 3 行：网页模式下没人要求的拆除只解除订阅；桌面
+    // App 照旧断开空闲的进程。默认网页，测桌面那套的 describe 自己打开。
+    isDesktop: false,
     actions: null as unknown as ReturnType<typeof useAcpActions> | null,
     store: null as unknown as ReturnType<typeof useConnectionStore> | null,
     // api spies
@@ -132,7 +135,7 @@ vi.mock("next-intl", () => ({
 vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn(async () => () => {}),
   getEventStream: () => h.eventStreamValue,
-  isDesktop: () => false,
+  isDesktop: () => h.isDesktop,
   isRemoteDesktopWindow: () => false,
   openUrl: h.openUrl,
 }))
@@ -238,6 +241,7 @@ beforeEach(() => {
   h.store = null
   resetModelSwitchesForTest()
   h.eventStreamValue = h.stream
+  h.isDesktop = false
   h.buildDelegationSeedEnvelopes.mockClear()
   h.acpGetAgentStatus.mockReset()
   h.acpFindConnectionForConversation.mockReset()
@@ -854,6 +858,8 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
   // on the AIR async-task channel and nowhere else, so the watcher's count stays
   // 0 while it runs — the gate has to read the task table as well.
   it("keeps an owner alive while an AIR async task is still running", async () => {
+    // 桌面 App 照旧关进程；网页模式只解除订阅（#2101 第 3 行，见上面那组）。
+    h.isDesktop = true
     const handlers = await connectOwner()
     emitAcpEvent(handlers, {
       seq: 1,
@@ -912,6 +918,8 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
   // Ending a parent cancels every codeg sub-agent it has in flight, and an
   // async delegation keeps running after the parent's turn is over.
   it("keeps the parent of a running delegation alive until it completes", async () => {
+    // 桌面 App 照旧关进程；网页模式只解除订阅（#2101 第 3 行，见上面那组）。
+    h.isDesktop = true
     const handlers = await connectOwner()
     emitAcpEvent(handlers, {
       seq: 1,
@@ -967,6 +975,8 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
   })
 
   it("disconnects an IDLE owner right away (the reclaim this release exists for)", async () => {
+    // 桌面 App 照旧关进程；网页模式只解除订阅（#2101 第 3 行，见上面那组）。
+    h.isDesktop = true
     const handlers = await connectOwner()
     emitAcpEvent(handlers, {
       seq: 1,
@@ -1020,6 +1030,7 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
 // so its provider unmount detaches streams and disconnects nothing.
 describe("AcpConnectionsProvider unmount teardown (desktop)", () => {
   beforeEach(() => {
+    h.isDesktop = true
     h.eventStreamValue = null
     vi.mocked(subscribe).mockClear()
   })
@@ -1110,6 +1121,147 @@ describe("AcpConnectionsProvider unmount teardown (desktop)", () => {
   })
 })
 
+// #2101 第 3 行：网页模式下关掉、刷新任何窗口都只断开这个窗口自己。本人别的
+// 窗口、手机可能还开着同一个会话，进程什么时候回收只由服务器的空闲回收决定。
+// 用户明确要求的（重启、换智能体、删除会话、重新应用配置）照旧关进程。
+describe("web mode: teardowns nobody asked for only detach (#2101)", () => {
+  function Pane({ contextKey }: { contextKey: string }) {
+    useConnectionLifecycle({
+      contextKey,
+      agentType: "claude_code",
+      isActive: true,
+      workingDir: "/tmp/x",
+      sessionId: "sess-1",
+      conversationId: 42,
+    })
+    return null
+  }
+
+  function tree(panes: string[]) {
+    return (
+      <AcpConnectionsProvider>
+        <TaskProvider>
+          <Probe />
+          {panes.map((key) => (
+            <Pane key={key} contextKey={key} />
+          ))}
+        </TaskProvider>
+      </AcpConnectionsProvider>
+    )
+  }
+
+  async function connectOwner(): Promise<{ detach: ReturnType<typeof vi.fn> }> {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    const handlers = latestAttachHandlers()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "connected",
+    })
+    const sub = h.attach.mock.results[h.attach.mock.results.length - 1]!
+      .value as { detach: ReturnType<typeof vi.fn> }
+    return sub
+  }
+
+  it("a replaced preview tab only detaches an idle owner", async () => {
+    const sub = await connectOwner()
+
+    await act(async () => {
+      await h.actions!.disconnectIfIdle(TAB)
+    })
+
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+    expect(sub.detach).toHaveBeenCalled()
+    expect(h.store!.getConnection(TAB)).toBeUndefined()
+  })
+
+  it("the idle sweep only detaches a connection no tab shows", async () => {
+    vi.useFakeTimers()
+    try {
+      const sub = await connectOwner()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(
+          CONNECTION_IDLE_TIMEOUT_MS + IDLE_SWEEP_INTERVAL_MS + 1000
+        )
+      })
+
+      expect(h.acpDisconnect).not.toHaveBeenCalled()
+      expect(sub.detach).toHaveBeenCalled()
+      expect(h.store!.getConnection(TAB)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("closing the tab only detaches an idle owner", async () => {
+    vi.useFakeTimers()
+    try {
+      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      const view = render(tree([TAB]))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(h.acpConnect).toHaveBeenCalledTimes(1)
+      emitAcpEvent(latestAttachHandlers(), {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "connected",
+      })
+      const sub = h.attach.mock.results[h.attach.mock.results.length - 1]!
+        .value as { detach: ReturnType<typeof vi.fn> }
+
+      view.rerender(tree([]))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+
+      expect(h.acpDisconnect).not.toHaveBeenCalled()
+      expect(sub.detach).toHaveBeenCalled()
+      expect(h.store!.getConnection(TAB)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("unmounting the whole provider disconnects nothing", async () => {
+    // 走桌面那条「事件总线」路由的连接也一样：网页模式下卸载只解除订阅。
+    h.eventStreamValue = null
+    vi.mocked(subscribe).mockClear()
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    const view = render(
+      <AcpConnectionsProvider>
+        <Probe />
+      </AcpConnectionsProvider>
+    )
+    await act(async () => {})
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    expect(h.store!.getConnection(TAB)).toBeTruthy()
+
+    view.unmount()
+
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+  })
+
+  it("an explicit disconnect still ends the process", async () => {
+    await connectOwner()
+
+    await act(async () => {
+      await h.actions!.disconnect(TAB)
+    })
+
+    expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
+  })
+})
+
 // A view claims the active key while it is the one on screen, and has to give
 // the claim back once it is gone for good. A stale active key is touched by the
 // keepalive and skipped by the idle sweep, so the busy owner a closed view left
@@ -1149,6 +1301,8 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
   }
 
   it("reclaims the busy owner a closed view left running once its work settles", async () => {
+    // 桌面 App 照旧关进程；网页模式只解除订阅（#2101 第 3 行，见上面那组）。
+    h.isDesktop = true
     vi.useFakeTimers()
     try {
       h.acpFindConnectionForConversation.mockResolvedValue(null)
@@ -1200,6 +1354,8 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
   })
 
   it("keeps a closed view's parent until its delegated sub-agent reports back", async () => {
+    // 桌面 App 照旧关进程；网页模式只解除订阅（#2101 第 3 行，见上面那组）。
+    h.isDesktop = true
     vi.useFakeTimers()
     try {
       h.acpFindConnectionForConversation.mockResolvedValue(null)
@@ -7373,6 +7529,8 @@ describe("Claude Code's Remote Control (claude-agent-acp 0.93.0)", () => {
   })
 
   it("keeps the idle sweep off the connection while it is on", async () => {
+    // 桌面 App 照旧关进程；网页模式只解除订阅（#2101 第 3 行，见上面那组）。
+    h.isDesktop = true
     vi.useFakeTimers()
     try {
       const handlers = await connectOwner()
@@ -7501,6 +7659,8 @@ describe("a running goal (goal_active)", () => {
   })
 
   it("keeps an owner alive when its preview tab is replaced", async () => {
+    // 桌面 App 照旧关进程；网页模式只解除订阅（#2101 第 3 行，见上面那组）。
+    h.isDesktop = true
     const handlers = await connectOwner()
     setGoal(handlers, 1, true)
 
@@ -7517,6 +7677,8 @@ describe("a running goal (goal_active)", () => {
   })
 
   it("keeps the idle sweep off the connection while it runs", async () => {
+    // 桌面 App 照旧关进程；网页模式只解除订阅（#2101 第 3 行，见上面那组）。
+    h.isDesktop = true
     vi.useFakeTimers()
     try {
       const handlers = await connectOwner()
@@ -9641,6 +9803,8 @@ describe("live surfaces that are not tabs", () => {
   }
 
   it("reclaims an idle connection nothing claims to be showing", async () => {
+    // 桌面 App 照旧关进程；网页模式只解除订阅（#2101 第 3 行，见上面那组）。
+    h.isDesktop = true
     vi.useFakeTimers()
     try {
       await connectOwner()
@@ -9653,6 +9817,8 @@ describe("live surfaces that are not tabs", () => {
   })
 
   it("spares one a registered non-tab surface is still holding open", async () => {
+    // 桌面 App 照旧关进程；网页模式只解除订阅（#2101 第 3 行，见上面那组）。
+    h.isDesktop = true
     vi.useFakeTimers()
     try {
       await connectOwner()

@@ -58,6 +58,7 @@ import { buildDelegationSeedEnvelopes } from "@/lib/delegation-seed"
 import {
   isConnectionBusy,
   isConnectionGoneError,
+  systemTeardownDetachesOnly,
 } from "@/lib/connection-teardown"
 import {
   getConversationIdByExternalIdFromStore,
@@ -3820,6 +3821,12 @@ export interface AcpActionsValue {
    * stop.
    */
   disconnectIfIdle(contextKey: string): Promise<void>
+  /**
+   * #2101 第 3 行：放下这个界面自己的那一份（订阅、路由、本地条目），不关进程。
+   * 网页模式下关标签用它：本人别的窗口可能还开着这个会话，进程留给服务器的空闲
+   * 回收。和 `disconnect` 一样先作废还在途的 `connect()`、记下会话身份。
+   */
+  detach(contextKey: string): Promise<void>
   disconnectAll(): Promise<void>
   sendPrompt(
     contextKey: string,
@@ -7756,8 +7763,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         }
       }
 
+      // #2101 第 3 行：网页模式下只解除这个窗口自己，进程留给服务器的空闲回收
+      // （本人别的窗口可能还开着它）。
+      const detachOnly = systemTeardownDetachesOnly()
       for (const { contextKey, connectionId } of toDisconnect) {
-        acpDisconnect(connectionId).catch(() => {})
+        if (!detachOnly) acpDisconnect(connectionId).catch(() => {})
         releaseConnectionRoute(connectionId, contextKey)
         teardownAttachSubscription(contextKey)
         lastActivityRef.current.delete(contextKey)
@@ -7791,6 +7801,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     // because in the general case a ref's `.current` can be replaced).
     const store = storeRef.current
     return () => {
+      // #2101 第 3 行：网页模式下卸载只解除订阅，不关任何进程。
+      const detachOnly = systemTeardownDetachesOnly()
       // Cancelled waits settle immediately; their finally blocks must not
       // replay a queued connect into a Provider that has just unmounted.
       pendingConnectRequests.clear()
@@ -7823,7 +7835,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // its work settles — the same rule as a closed tab.
           if (conn && isConnectionBusy(conn)) busy = true
         }
-        if (owned && !busy) acpDisconnect(connectionId).catch(() => {})
+        if (owned && !busy && !detachOnly) {
+          acpDisconnect(connectionId).catch(() => {})
+        }
       }
       for (const [, sub] of attachSubs) {
         try {
@@ -8711,8 +8725,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const disconnect = useCallback(
-    async (contextKey: string): Promise<boolean> => {
+  // `disconnect` 和 `detach` 共用的拆除。`endProcess` 为 false 时（#2101 第 3 行，
+  // 网页模式下关标签这类没人要求的拆除）只放下这个界面自己的那一份，和旁观者的
+  // 拆除一样，不调 `acpDisconnect`。
+  const teardownSurface = useCallback(
+    async (contextKey: string, endProcess: boolean): Promise<boolean> => {
       pendingConnectRequestsRef.current.delete(contextKey)
       clearRateLimitedConnectRetry(contextKey)
       clearConnectionRediscovery(contextKey)
@@ -8742,7 +8759,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         ([key, other]) =>
           key !== contextKey && other.connectionId === conn.connectionId
       )
-      if (!conn.isViewer || !connectionStillShown) {
+      const endsProcess = endProcess && !conn.isViewer
+      if (endsProcess || !connectionStillShown) {
         retireTurnFailures(conn.connectionId)
       }
       // Before either branch drops the entry: an explicit teardown is also how
@@ -8750,12 +8768,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // been known to the entry (cold attach hydrates it from the snapshot,
       // never from a replayed `session_started`).
       captureIdentityBeforeRemoval(contextKey)
-      if (conn.isViewer) {
+      if (!endsProcess) {
         // Viewer teardown: drop our read-only attachment WITHOUT
         // `acpDisconnect` — the backend connection belongs to another client,
         // and disconnecting it would kill the owner's agent mid-turn. Mirrors
         // detachDelegationChild. The owner's own disconnect / the idle sweep
         // governs the connection's real lifetime.
+        // #2101 第 3 行：网页模式下关标签的拥有者也走这里，进程留给服务器的
+        // 空闲回收（本人别的窗口可能还开着它）。
         teardownAttachSubscription(contextKey)
         releaseConnectionRoute(conn.connectionId, contextKey)
         pendingUnmappedEventsRef.current.delete(conn.connectionId)
@@ -8801,6 +8821,18 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     ]
   )
 
+  const disconnect = useCallback(
+    (contextKey: string): Promise<boolean> => teardownSurface(contextKey, true),
+    [teardownSurface]
+  )
+
+  const detach = useCallback(
+    async (contextKey: string): Promise<void> => {
+      await teardownSurface(contextKey, false)
+    },
+    [teardownSurface]
+  )
+
   // Lifecycle release for a surface that vanished on its own — currently the
   // preview tab replaced by the next single-click in the sidebar. `disconnect`
   // stays unconditional because its other callers express user INTENT (agent
@@ -8816,9 +8848,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // acpDisconnects), and leaving one attached would leak its subscription
       // — the idle sweep skips viewers.
       if (conn && !conn.isViewer && isConnectionBusy(conn)) return
-      await disconnect(contextKey)
+      // #2101 第 3 行：网页模式下被替换的预览标签只解除自己，不关进程。
+      if (systemTeardownDetachesOnly()) await detach(contextKey)
+      else await disconnect(contextKey)
     },
-    [disconnect]
+    [detach, disconnect]
   )
 
   // #2101：这个页面发起过、「已重启」广播还没到的重启。广播带回同一个 id 时就知道
@@ -9560,6 +9594,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       connect,
       disconnect,
       disconnectIfIdle,
+      detach,
       disconnectAll,
       sendPrompt,
       setMode,
@@ -9589,6 +9624,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       connect,
       disconnect,
       disconnectIfIdle,
+      detach,
       disconnectAll,
       sendPrompt,
       setMode,

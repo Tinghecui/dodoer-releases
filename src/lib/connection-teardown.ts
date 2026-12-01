@@ -11,10 +11,15 @@
  *
  * The reconnect popover reads it too, to warn before a reconnect destroys the
  * same work.
+ *
+ * #2101 第 3 行：网页模式下这几条拆除都只解除这个窗口自己的订阅，不再关进程
+ * （`systemTeardownDetachesOnly`）。上面这道「忙」的关只决定这个窗口的条目
+ * 什么时候放下：忙着的留着，好让这一轮结束时照样提醒。
  */
 
 import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import { isAsyncTaskTerminal } from "@/lib/async-tasks"
+import { isDesktop } from "@/lib/platform"
 import type { AsyncTaskRecord, RemoteControlInfo } from "@/lib/types"
 
 /**
@@ -75,6 +80,25 @@ export function isConnectionBusy(conn: ConnectionWork): boolean {
     conn.delegatedChildren.length > 0 ||
     conn.goalActive
   )
+}
+
+/**
+ * #2101 第 3 行：没人要求的拆除（关标签、预览被替换、界面自己的空闲清理、整个
+ * 连接管理层卸载）能不能关进程。
+ *
+ * 网页模式下不能：同一个人别的窗口、刷新后的页面、手机可能还开着这个会话，
+ * 关掉、刷新哪个窗口都只断开它自己，进程什么时候回收只由服务器的空闲回收决定
+ * （打开着的窗口每 30 秒续命一次，全关了几分钟内回收）。返回 true 时这些路径
+ * 只解除订阅、放下本地条目。
+ *
+ * 桌面 App 保持原样：只有一个主窗口，没有刷新丢身份的问题，关会话标签时空闲就
+ * 断开；退出 App 时后端关掉本机全部进程。
+ *
+ * 用户明确要求的（重启、换智能体、删除会话、重新应用配置）走 `disconnect` 或
+ * 后端的重启接口，不看这里，照旧关进程。
+ */
+export function systemTeardownDetachesOnly(): boolean {
+  return !isDesktop()
 }
 
 // Must mirror `AcpError::ConnectionNotFound`'s code in

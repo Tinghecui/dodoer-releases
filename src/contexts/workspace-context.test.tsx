@@ -6242,12 +6242,13 @@ it("retains mobile conversation identity, connection and runtime through A(files
   expect(api.acpConnect).toHaveBeenCalledOnce()
   expect(api.acpDisconnect).not.toHaveBeenCalled()
   expect(filesUnmounted).toHaveBeenCalledTimes(2)
-  // A real teardown still releases both resources after the retained view closes.
+  // 真正关掉以后才释放这个窗口自己的资源。手机走网页模式（#2101）：
+  // 只解除自己，不断开智能体进程，进程交给服务器的空闲回收。
   await act(async () => {
     view.unmount()
   })
   expect(unmounted).toHaveBeenCalledOnce()
-  expect(api.acpDisconnect).toHaveBeenCalledWith("mobile-connection")
+  expect(api.acpDisconnect).not.toHaveBeenCalled()
   expect(useConversationRuntimeStore.getState().byConversationId.has(42)).toBe(
     false
   )

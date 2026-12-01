@@ -71,6 +71,7 @@ const stubs = vi.hoisted(() => {
       setActiveKey: vi.fn(),
       releaseActiveKey: vi.fn(),
       touchActivity: vi.fn(),
+      detach: vi.fn().mockResolvedValue(undefined),
     },
     tasks: { addTask: vi.fn(), updateTask: vi.fn(), removeTask: vi.fn() },
     t: Object.assign((key: string) => key, { rich: (key: string) => key }),

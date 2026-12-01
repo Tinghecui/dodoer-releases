@@ -1,12 +1,13 @@
 import { StrictMode, type ReactElement } from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import { EMPTY_TOOL_APPROVALS } from "@/lib/activity/approval"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { ActivityLiveProvider } from "./activity/activity-live-context"
+import { resetDisclosureStore } from "./activity/disclosure-store"
 import {
   CompletedTurnContent,
   splitAssistantTurnParts,
@@ -979,5 +980,205 @@ describe("CompletedTurnContent: the turning mark while the agent works", () => {
     expect(
       row.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
+  })
+})
+
+describe("CompletedTurnContent: folded, the prose stays out of the fold", () => {
+  afterEach(() => resetDisclosureStore())
+
+  const LESSON_LINE = "训练在跑，趁这会儿讲讲这一课的原理。"
+  const LESSON = `## 第 1 课\n\n${LESSON_LINE}\n\n\`\`\`python\nfit()\n\`\`\``
+  const CLOSING = "超时了，换个参数重跑。"
+  const call = (
+    id: string,
+    toolName: string,
+    input: Record<string, string>,
+    failed = false
+  ): AdaptedContentPart =>
+    failed
+      ? {
+          type: "tool-call",
+          toolCallId: id,
+          toolName,
+          input: JSON.stringify(input),
+          state: "output-error",
+          errorText: "exit 1",
+        }
+      : {
+          type: "tool-call",
+          toolCallId: id,
+          toolName,
+          input: JSON.stringify(input),
+          state: "output-available",
+          output: "ok",
+        }
+  /** 工具调用 → 带标题和代码块的长段文字 → 工具调用 → 工具调用 → 结尾文字 */
+  const lessonTurn = (prefix: string, failSecond = false) => [
+    { type: "text", text: "先开始训练：" } as AdaptedContentPart,
+    call(`${prefix}-1`, "Read", { file_path: `src/${prefix}-train.py` }),
+    { type: "text", text: LESSON } as AdaptedContentPart,
+    call(`${prefix}-2`, "Bash", { command: `python ${prefix}-eval.py` }),
+    call(
+      `${prefix}-3`,
+      "Read",
+      { file_path: `src/${prefix}-log.txt` },
+      failSecond
+    ),
+    { type: "text", text: CLOSING } as AdaptedContentPart,
+  ]
+  const segmentButton = (name: string) =>
+    screen.getByRole("button", { name, expanded: false })
+
+  it("shows the lesson in full, between its steps and before the closing words", () => {
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={lessonTurn("ls1")}
+        durationMs={9_000}
+        completed
+      />
+    )
+
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    const lesson = screen.getByText(LESSON_LINE)
+    expect(screen.getAllByText(LESSON_LINE)).toHaveLength(1)
+    expect(screen.getByText("第 1 课")).toBeInTheDocument()
+    expect(lesson.closest(".activity-timeline")).toBeNull()
+    const closing = screen.getByText(CLOSING)
+    expect(
+      lesson.compareDocumentPosition(closing) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    // 前后的工具步骤各收成一个条目，讲解夹在中间。
+    const before = segmentButton("1 step")
+    const after = segmentButton("2 steps")
+    expect(
+      before.compareDocumentPosition(lesson) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(
+      lesson.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    // 过渡句跟着步骤收起来。
+    expect(screen.queryByText("先开始训练：")).toBeNull()
+  })
+
+  it("folds the steps between two pieces of prose into one entry that opens", () => {
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={lessonTurn("ls2")}
+        durationMs={9_000}
+        completed
+      />
+    )
+
+    expect(screen.queryByText("python ls2-eval.py")).toBeNull()
+    expect(screen.queryByText("src/ls2-log.txt")).toBeNull()
+    fireEvent.click(segmentButton("2 steps"))
+    expect(screen.getByText("python ls2-eval.py")).toBeInTheDocument()
+    expect(screen.getByText("src/ls2-log.txt")).toBeInTheDocument()
+    // 只开这一个，前面那个条目还收着，整轮也还折叠着。
+    expect(screen.queryByText("src/ls2-train.py")).toBeNull()
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+  })
+
+  it("keeps the header's count of the whole turn, and its failure link opens that step's entry", () => {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0)
+    try {
+      renderWithIntl(
+        <CompletedTurnContent
+          parts={lessonTurn("ls3", true)}
+          durationMs={9_000}
+          completed
+        />
+      )
+
+      const capsule = document.querySelector("div.activity-capsule")!
+      expect(capsule.textContent).toContain("3 steps")
+      expect(screen.queryByText("src/ls3-log.txt")).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "1 failed" }))
+      expect(screen.getByText("src/ls3-log.txt")).toBeInTheDocument()
+      expect(
+        screen.getByRole("button", { name: "2 steps", expanded: true })
+      ).toBeInTheDocument()
+      // 讲解照旧在外面，整轮不必展开。
+      expect(screen.getAllByText(LESSON_LINE)).toHaveLength(1)
+      expect(toggle()).toHaveAttribute("aria-expanded", "false")
+      expect(capsule.textContent).toContain("3 steps")
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  it("opens to the whole timeline from the header, and folds back to the entries", () => {
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={lessonTurn("ls4")}
+        durationMs={9_000}
+        completed
+      />
+    )
+
+    fireEvent.click(toggle())
+    expect(toggle()).toHaveAttribute("aria-expanded", "true")
+    // 展开就是原来的时间线：讲解是轨道上的一步，步骤都在。
+    expect(screen.getAllByText(LESSON_LINE)).toHaveLength(1)
+    expect(
+      screen.getByText(LESSON_LINE).closest(".activity-timeline")
+    ).not.toBeNull()
+    expect(screen.getByText("先开始训练：")).toBeInTheDocument()
+    expect(screen.getByText("src/ls4-train.py")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "2 steps" })).toBeNull()
+
+    fireEvent.click(toggle())
+    expect(screen.getAllByText(LESSON_LINE)).toHaveLength(1)
+    expect(
+      screen.getByText(LESSON_LINE).closest(".activity-timeline")
+    ).toBeNull()
+    expect(segmentButton("2 steps")).toBeInTheDocument()
+  })
+
+  it("folds a reply with only short asides between its steps as before", () => {
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={freshCompletedParts()}
+        durationMs={9_000}
+        completed
+      />
+    )
+    expect(document.querySelector("[data-folded-segments]")).toBeNull()
+    expect(screen.queryByRole("button", { name: "1 step" })).toBeNull()
+    expect(screen.queryByText("I found the relevant component.")).toBeNull()
+    expect(screen.getByText("The fix is complete.")).toBeInTheDocument()
+  })
+
+  it("moves the lesson out when the current round settles and folds", () => {
+    const parts = lessonTurn("ls5")
+    const view = renderWithIntl(
+      <CompletedTurnContent
+        parts={parts}
+        durationMs={null}
+        completed={false}
+        currentRound
+        roundOpen
+      />
+    )
+    expect(
+      screen.getByText(writing(LESSON_LINE)).closest(".activity-timeline")
+    ).not.toBeNull()
+
+    view.rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <CompletedTurnContent
+          parts={parts}
+          durationMs={9_000}
+          completed
+          currentRound
+          roundOpen={false}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.getAllByText(LESSON_LINE)).toHaveLength(1)
+    expect(
+      screen.getByText(LESSON_LINE).closest(".activity-timeline")
+    ).toBeNull()
+    expect(screen.getByText(CLOSING)).toBeInTheDocument()
   })
 })

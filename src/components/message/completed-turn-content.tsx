@@ -14,12 +14,14 @@ import {
   CollapsibleContent,
 } from "@/components/ui/instant-collapsible"
 import { buildActivity, hasVisibleAnswer } from "@/lib/activity/build-activity"
+import { foldSegments, segmentHolding } from "@/lib/activity/fold-segments"
 import { disclosureKeysFor } from "@/lib/activity/group"
 import { ActivityParts, ContentPartsRenderer } from "./content-parts-renderer"
 import { ActivityHeader } from "./activity/activity-header"
 import { useActivityLive } from "./activity/activity-live-context"
 import { openDisclosures } from "./activity/disclosure-store"
 import { useFoldBack } from "./activity/fold-back"
+import { FoldedSegments } from "./activity/folded-segments"
 import { WorkingMark } from "./activity/rail-icon"
 import { ReplyMotion } from "./reply-motion"
 
@@ -228,13 +230,42 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
     () => buildActivity(parts, { isStreaming, keepAnswer: proseOnRail }),
     [parts, isStreaming, proseOnRail]
   )
+  // 一轮已结束、折叠着：成段文字留在外面，中间的步骤各收成一个条目
+  // （`fold-segments.ts`）。展开时还是整条时间线；正在写的回复不这样排。
+  // 没有一段要留在外面的，照原来整块折叠（只露还在跑的行）。
+  const segments = useMemo(() => {
+    if (!completed || !foldable) return null
+    const all = foldSegments(activity.items)
+    return all.some((s) => s.type === "prose") ? all : null
+  }, [completed, foldable, activity])
+  const segmented = segments !== null && !bodyOpen
+  // 折叠时，时间线里不再画留在外面的成段文字：时间线滑着收起的那一下，
+  // 同一段字不会在两处各出现一次。
+  const bodyModel = useMemo(() => {
+    if (!segments || bodyOpen) return activity
+    const outside = new Set(
+      segments.flatMap((s) => (s.type === "prose" ? [s.key] : []))
+    )
+    return {
+      ...activity,
+      items: activity.items.filter((item) => !outside.has(item.key)),
+    }
+  }, [segments, bodyOpen, activity])
+
   // The header's red "N failed": open the turn at the first failure nothing
   // redid — the row, and the group it is folded into.
   const failureKey = activity.summary.firstUnrecoveredKey
   const jumpToFailure = useCallback(() => {
     if (!failureKey) return
-    openDisclosures(disclosureKeysFor(activity.items, failureKey))
-    if (!bodyOpen) handleOpenChange(true)
+    const keys = disclosureKeysFor(activity.items, failureKey)
+    // 折叠着时只打开那一步所在的条目，讲解照旧在外面。
+    const segment = segmented ? segmentHolding(segments, failureKey) : null
+    if (segment) {
+      openDisclosures([segment.key, ...keys])
+    } else {
+      openDisclosures(keys)
+      if (!bodyOpen) handleOpenChange(true)
+    }
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         const escaped = CSS.escape(failureKey)
@@ -245,7 +276,7 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
           ?.scrollIntoView({ block: "center", behavior: "smooth" })
       })
     )
-  }, [activity, failureKey, bodyOpen, handleOpenChange])
+  }, [activity, failureKey, bodyOpen, handleOpenChange, segmented, segments])
 
   // An open fold's steps end on a foot. While its agent is at work — not
   // while it waits on the user to answer a permission request — that is the
@@ -344,6 +375,7 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
     working,
     footShown,
     answerShown,
+    segmented,
     activity.items.length,
     activity.summary.steps,
   ].join("|")
@@ -369,9 +401,14 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
           onOpenChange={handleOpenChange}
         >
           {header}
+          {/* 已结束、折叠着：成段文字和收起来的步骤条目，按原来的顺序。 */}
+          {segmented ? (
+            <FoldedSegments segments={segments} model={activity} />
+          ) : null}
           {/* Folded: what can outlive the turn — a delegation or sub-agent
-              still running — stays in view under the header. */}
-          {!bodyOpen ? (
+              still running — stays in view under the header. (Segmented,
+              each entry keeps its own in view.) */}
+          {!bodyOpen && !segmented ? (
             <ActivityParts
               model={activity}
               isStreaming={isStreaming}
@@ -393,7 +430,7 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
           >
             <div>
               <ActivityParts
-                model={activity}
+                model={bodyModel}
                 isStreaming={isStreaming}
                 foot={foldable || working ? foot : undefined}
                 headed

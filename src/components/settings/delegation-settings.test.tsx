@@ -281,6 +281,80 @@ describe("DelegationSettingsSection", () => {
     })
   })
 
+  /** 超出 1–8、小于 1、不是整数的深度：就地报错、不保存、不弹「已保存」，
+   * 而不是悄悄夹到边界值再提示保存成功。 */
+  it.each(["99", "0", "2.5", ""])(
+    "refuses to save an out-of-range depth (%s) and says so inline",
+    async (value) => {
+      mockGetDelegationSettings.mockResolvedValue(settings({ enabled: true }))
+      mockSetDelegationSettings.mockImplementation(async (next) => next)
+      const { toast } = await import("sonner")
+      vi.mocked(toast.success).mockClear()
+
+      renderWithIntl()
+      await loaded()
+
+      const depthInput = screen.getByLabelText("Maximum delegation depth")
+      fireEvent.change(depthInput, { target: { value } })
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Enter a whole number from 1 to 8."
+      )
+      expect(depthInput).toHaveAttribute("aria-invalid", "true")
+      expect(mockSetDelegationSettings).not.toHaveBeenCalled()
+      expect(toast.success).not.toHaveBeenCalled()
+
+      // 改回范围内就能保存，提示也跟着消失。
+      fireEvent.change(depthInput, { target: { value: "8" } })
+      expect(screen.queryByRole("alert")).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+      await waitFor(() =>
+        expect(mockSetDelegationSettings).toHaveBeenCalledWith(
+          expect.objectContaining({ depth_limit: 8 })
+        )
+      )
+    }
+  )
+
+  it("keeps a cleared depth blank instead of turning it into 0", async () => {
+    mockGetDelegationSettings.mockResolvedValue(settings({ enabled: true }))
+    renderWithIntl()
+    await loaded()
+
+    const depthInput = screen.getByLabelText("Maximum delegation depth")
+    fireEvent.change(depthInput, { target: { value: "" } })
+    expect(depthInput).toHaveValue(null)
+    expect(screen.getByRole("alert")).toBeInTheDocument()
+  })
+
+  /** 深度填错以后又关掉委托：输入框已经禁用，不该再报错、也不该拦住保存；
+   * 存的深度沿用已保存的值，不把无效值发给后端。 */
+  it("lets an invalid depth go once delegation is switched off", async () => {
+    mockGetDelegationSettings.mockResolvedValue(
+      settings({ enabled: true, depth_limit: 3 })
+    )
+    mockSetDelegationSettings.mockImplementation(async (next) => next)
+    renderWithIntl()
+    await loaded()
+
+    const depthInput = screen.getByLabelText("Maximum delegation depth")
+    fireEvent.change(depthInput, { target: { value: "99" } })
+    expect(screen.getByRole("alert")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByLabelText("Enable delegation"))
+    expect(depthInput).toBeDisabled()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(depthInput).not.toHaveAttribute("aria-invalid")
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(mockSetDelegationSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ enabled: false, depth_limit: 3 })
+      )
+    )
+  })
+
   it("reflects backend default (disabled): switch off, depth input disabled", async () => {
     // Regression for the "default off" UX guarantee: when persistence has
     // never been written, the backend returns `enabled: false` and the
@@ -337,6 +411,27 @@ describe("DelegationSettingsSection — tabs and the saved record", () => {
     await user.click(tab(/^Assistants/))
     await screen.findByText(/No assistants yet/)
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull()
+  })
+
+  /** 深度无效时在「智能体默认」页点保存：切回「通用」页，让用户看到红字。 */
+  it("switches back to General when saving an invalid depth from Agent defaults", async () => {
+    mockGetDelegationSettings.mockResolvedValue(settings({ enabled: true }))
+    const user = userEvent.setup()
+    renderWithIntl()
+    await loaded()
+
+    fireEvent.change(screen.getByLabelText("Maximum delegation depth"), {
+      target: { value: "99" },
+    })
+    await user.click(tab(/^Agent defaults/))
+    expect(tab(/^Agent defaults/)).toHaveAttribute("data-state", "active")
+    await user.click(screen.getByRole("button", { name: "Save" }))
+
+    expect(tab(/^General/)).toHaveAttribute("data-state", "active")
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Enter a whole number from 1 to 8."
+    )
+    expect(mockSetDelegationSettings).not.toHaveBeenCalled()
   })
 
   it("explains the disabled agent defaults while the switch is off, and leads to it", async () => {

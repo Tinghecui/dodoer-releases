@@ -76,9 +76,10 @@ const DEPTH_MIN = 1
 const DEPTH_MAX = 8
 const DEFAULT_CACHE_MB = 512
 
-function clamp(n: number, lo: number, hi: number): number {
-  if (!Number.isFinite(n)) return lo
-  return Math.min(hi, Math.max(lo, Math.trunc(n)))
+/** 深度只收 1–8 的整数。越界、小数、清空（NaN）都不夹到边界值，而是就地
+ * 报错、不让保存：悄悄把 99 存成 8 再提示「已保存」，用户不会知道改了值。 */
+function depthValid(n: number): boolean {
+  return Number.isInteger(n) && n >= DEPTH_MIN && n <= DEPTH_MAX
 }
 
 /** Cache budget in MB: floor at 0 (= unlimited), drop fractional MB, no upper
@@ -233,10 +234,22 @@ export function DelegationSettingsSection() {
     }
   }, [])
 
+  // 委托关着时深度输入框是禁用的：不报错、不拦保存（不然用户填错深度后
+  // 想直接关掉委托都存不了），存的时候沿用已保存的深度。
+  const depthInvalid = enabled && !depthValid(depth)
+
   const save = useCallback(async () => {
+    if (depthInvalid) {
+      // 错误提示在「通用」页的输入框下面；从「智能体默认」页点保存时切过去，
+      // 不然按钮按了没反应、也看不到原因。
+      setTab("general")
+      return
+    }
     const payload: DelegationSettings = {
       enabled,
-      depth_limit: clamp(depth, DEPTH_MIN, DEPTH_MAX),
+      depth_limit: depthValid(depth)
+        ? depth
+        : (persisted?.depth_limit ?? DEPTH_MIN),
       completed_cache_max_mb: clampCacheMb(cacheMb),
       agent_defaults: agentDefaults,
     }
@@ -268,12 +281,12 @@ export function DelegationSettingsSection() {
     } finally {
       setSaving(false)
     }
-  }, [enabled, depth, cacheMb, agentDefaults, t])
+  }, [enabled, depth, depthInvalid, persisted, cacheMb, agentDefaults, t])
 
   const generalDirty =
     persisted !== null &&
     (enabled !== persisted.enabled ||
-      clamp(depth, DEPTH_MIN, DEPTH_MAX) !== persisted.depth_limit ||
+      depth !== persisted.depth_limit ||
       clampCacheMb(cacheMb) !== persisted.completed_cache_max_mb)
   const defaultsDirty =
     persisted !== null &&
@@ -357,13 +370,33 @@ export function DelegationSettingsSection() {
                   type="number"
                   min={DEPTH_MIN}
                   max={DEPTH_MAX}
-                  value={depth}
-                  onChange={(e) => setDepth(Number(e.target.value))}
+                  step={1}
+                  value={Number.isNaN(depth) ? "" : depth}
+                  onChange={(e) => {
+                    const raw = e.target.value
+                    // 清空记成 NaN（而不是 Number("") 的 0），输入框保持空白，
+                    // 保存时按无效处理。
+                    setDepth(raw === "" ? NaN : Number(raw))
+                  }}
+                  aria-invalid={depthInvalid || undefined}
+                  aria-describedby={
+                    depthInvalid ? "delegation-depth-error" : undefined
+                  }
                   disabled={locked || !enabled}
                   className="h-8 w-24 bg-background text-xs"
                 />
               }
-            />
+            >
+              {depthInvalid && (
+                <p
+                  id="delegation-depth-error"
+                  role="alert"
+                  className="text-xs text-destructive"
+                >
+                  {t("depthInvalid", { min: DEPTH_MIN, max: DEPTH_MAX })}
+                </p>
+              )}
+            </SettingRow>
             <SettingRow
               icon={HardDrive}
               title={t("completedCacheLabel")}

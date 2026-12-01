@@ -887,6 +887,7 @@
       "withheldByHostTools": "{agents} erhalten die Delegationswerkzeuge nicht: Ihr agentenspezifischer Schalter „Dateien und Befehle vom Agenten selbst ausführen lassen“ ist aktiv.",
       "depthLimit": "Maximale Delegationstiefe",
       "depthHint": "Zulässiger Bereich: {min}–{max}. Begrenzt, wie tief eine Delegationskette (Root → Kind → Enkel …) rekursieren kann.",
+      "depthInvalid": "Gib eine ganze Zahl von {min} bis {max} ein.",
       "completedCacheLabel": "Cache abgeschlossener Ergebnisse (MB)",
       "completedCacheHint": "In-Memory-Cache abgeschlossener Subagent-Ergebnisse, der nur gehalten wird, solange die Delegationssitzung läuft, und beim Ende dieser Sitzung automatisch freigegeben wird. Bei Überschreitung dieses Budgets werden die ältesten Ergebnisse zuerst aus dem Speicher verworfen (weiterhin in der eigenen Sitzung des Subagenten einsehbar); 0 = unbegrenzt (wird trotzdem beim Sitzungsende freigegeben).",
       "save": "Speichern",

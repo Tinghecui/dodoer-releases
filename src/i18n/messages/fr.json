@@ -887,6 +887,7 @@
       "withheldByHostTools": "{agents} ne recevront pas les outils de délégation : leur interrupteur par agent « Laisser l’agent gérer les fichiers et les commandes » est activé.",
       "depthLimit": "Profondeur maximale de délégation",
       "depthHint": "Plage autorisée : {min}–{max}. Limite la profondeur de récursion d’une chaîne de délégation (racine → enfant → petit-enfant …).",
+      "depthInvalid": "Saisissez un nombre entier entre {min} et {max}.",
       "completedCacheLabel": "Cache des résultats terminés (MB)",
       "completedCacheHint": "Cache en mémoire des résultats terminés des sous-agents, conservé uniquement tant que la session de délégation est en cours et libéré automatiquement à la fin de cette session. Au-delà de ce budget, les résultats les plus anciens sont supprimés de la mémoire en premier (toujours consultables dans la session du sous-agent) ; 0 = illimité (libéré quand même à la fin de la session).",
       "save": "Enregistrer",

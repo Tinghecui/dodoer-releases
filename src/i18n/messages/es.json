@@ -887,6 +887,7 @@
       "withheldByHostTools": "{agents} no recibirán las herramientas de delegación: su interruptor por agente «Deja que el agente gestione archivos y comandos» está activado.",
       "depthLimit": "Profundidad máxima de delegación",
       "depthHint": "Rango permitido: {min}–{max}. Limita la profundidad de recursión de una cadena de delegación (raíz → hijo → nieto …).",
+      "depthInvalid": "Introduce un número entero entre {min} y {max}.",
       "completedCacheLabel": "Caché de resultados completados (MB)",
       "completedCacheHint": "Caché en memoria de los resultados completados de subagentes, que se conserva solo mientras la sesión de delegación está en ejecución y se libera automáticamente cuando esa sesión termina. Al superar este presupuesto, los resultados más antiguos se descartan primero de la memoria (aún visibles en la sesión propia del subagente); 0 = sin límite (igualmente se libera al terminar la sesión).",
       "save": "Guardar",

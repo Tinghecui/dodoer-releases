@@ -887,6 +887,7 @@
       "withheldByHostTools": "{agents} will not get the delegation tools: their per-agent “Let the agent handle files and commands” switch is on.",
       "depthLimit": "Maximum delegation depth",
       "depthHint": "Allowed range: {min}–{max}. Caps how deep a chain (root → child → grandchild …) can recurse.",
+      "depthInvalid": "Enter a whole number from {min} to {max}.",
       "completedCacheLabel": "Completed-result cache (MB)",
       "completedCacheHint": "In-memory cache of finished sub-agent results, held only while the delegating session is running and cleared automatically when it ends. Over this budget the oldest results are dropped from memory first (still viewable in the sub-agent's own session); 0 = unlimited (still cleared when the session ends).",
       "save": "Save",

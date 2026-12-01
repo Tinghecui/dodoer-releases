@@ -2680,8 +2680,9 @@
         "triggerAria": "에이전트 연결: {status}",
         "workingDir": "작업 디렉터리",
         "sessionId": "세션 ID",
-        "viewerNote": "다른 클라이언트가 소유한 세션에 연결되어 있습니다. 다시 연결해도 이 보기만 다시 연결됩니다.",
         "reconnectInterrupts": "다시 연결하면 에이전트가 재시작되어 진행 중인 작업이 중단됩니다.",
+        "reconnectConfirm": "그래도 다시 시작",
+        "reconnectCancel": "취소",
         "reconnect": "다시 연결",
         "reconnecting": "다시 연결하는 중...",
         "reconnectUnavailable": "아직 다시 연결할 세션이 없습니다."
@@ -3660,6 +3661,7 @@
         "prompt": "이전 턴이 완료되기 전에 중단되었습니다. 먼저 이미 완료된 작업을 확인한 다음, 거기서부터 이어서 진행하세요."
       },
       "acpConnections": {
+        "restartedElsewhere": "다른 창에서 다시 시작되었습니다",
         "actions": {
           "openAgentsSettings": "에이전트 설정 열기",
           "retry": "다시 시도"

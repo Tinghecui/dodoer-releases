@@ -2680,8 +2680,9 @@
         "triggerAria": "智慧體連線：{status}",
         "workingDir": "工作目錄",
         "sessionId": "工作階段 ID",
-        "viewerNote": "已接入其他用戶端擁有的工作階段——重新連線只會重新接入目前檢視。",
         "reconnectInterrupts": "重新連線會重啟智慧體，並中斷進行中的工作。",
+        "reconnectConfirm": "仍然重啟",
+        "reconnectCancel": "取消",
         "reconnect": "重新連線",
         "reconnecting": "正在重新連線...",
         "reconnectUnavailable": "目前沒有可重新連線的工作階段。"
@@ -3660,6 +3661,7 @@
         "prompt": "上一輪還沒跑完就被打斷了。請先檢查已經做了哪些，再從那裡接著做完。"
       },
       "acpConnections": {
+        "restartedElsewhere": "已在另一個視窗重啟",
         "actions": {
           "openAgentsSettings": "打開 Agents 管理",
           "retry": "重試"

@@ -2680,8 +2680,9 @@
         "triggerAria": "エージェント接続: {status}",
         "workingDir": "作業ディレクトリ",
         "sessionId": "セッション ID",
-        "viewerNote": "他のクライアントが所有するセッションに接続しています。再接続してもこのビューが接続し直されるだけです。",
         "reconnectInterrupts": "再接続するとエージェントが再起動し、進行中の処理が中断されます。",
+        "reconnectConfirm": "それでも再起動",
+        "reconnectCancel": "キャンセル",
         "reconnect": "再接続",
         "reconnecting": "再接続中...",
         "reconnectUnavailable": "再接続できるセッションがまだありません。"
@@ -3660,6 +3661,7 @@
         "prompt": "前回のターンは完了する前に中断されました。まず、すでに完了した作業を確認し、そこから続けてください。"
       },
       "acpConnections": {
+        "restartedElsewhere": "別のウィンドウで再起動されました",
         "actions": {
           "openAgentsSettings": "エージェント設定を開く",
           "retry": "再試行"

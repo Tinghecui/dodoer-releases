@@ -10,6 +10,11 @@ import type { AgentType } from "@/lib/types"
 const mockConnection = vi.hoisted(() => ({
   value: {
     status: "connected" as string | null,
+    backgroundOutstanding: 0,
+    asyncTasks: [] as unknown[],
+    remoteControl: null as unknown,
+    delegatedChildren: [] as string[],
+    goalActive: false,
     isViewer: false,
     isDelegationChild: false,
     reapplyConfig: vi.fn(async () => true),
@@ -32,6 +37,19 @@ vi.mock("@/lib/api", () => ({
   acpPiSetProjectTrust: api.acpPiSetProjectTrust,
   acpPiAcknowledgeProjectTrust: api.acpPiAcknowledgeProjectTrust,
 }))
+
+// #2130 给忙时判断加了「目标在跑」（goalActive）。这里照那条规则补上，测的是
+// 横幅把连接上的整份状态交给忙时判断、没有自己挑字段漏掉这一种。
+vi.mock("@/lib/connection-teardown", async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import("@/lib/connection-teardown")>()
+  return {
+    ...real,
+    isConnectionBusy: (conn: Parameters<typeof real.isConnectionBusy>[0]) =>
+      real.isConnectionBusy(conn) ||
+      (conn as { goalActive?: boolean }).goalActive === true,
+  }
+})
 
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
@@ -87,12 +105,18 @@ function renderBanner(
 }
 
 const copy = enMessages.Folder.chat.piProjectTrust
+const connCopy = enMessages.Folder.statusBar.connection
 
 describe("PiProjectTrustBanner", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockConnection.value = {
       status: "connected",
+      backgroundOutstanding: 0,
+      asyncTasks: [],
+      remoteControl: null,
+      delegatedChildren: [],
+      goalActive: false,
       isViewer: false,
       isDelegationChild: false,
       reapplyConfig: vi.fn(async () => true),
@@ -168,10 +192,22 @@ describe("PiProjectTrustBanner", () => {
     ).toBeInTheDocument()
   })
 
-  // Viewers don't own the backend process, so neither the decision nor the
-  // restart that applies it is theirs to make.
-  it("stays silent for viewers", async () => {
+  // #2101：权限按人不按标签页。刷新后、另一个标签页、手机上接入别的窗口起的
+  // 进程的，和起进程的窗口一样能做决定、重启应用。
+  it("shows the notice in a window that attached to another window's process", async () => {
     mockConnection.value = { ...mockConnection.value, isViewer: true }
+    api.acpPiProjectTrustState.mockResolvedValue(inheritedGrant())
+    renderBanner()
+
+    expect(
+      await screen.findByText(copy.grantInheritedDescription)
+    ).toBeInTheDocument()
+  })
+
+  // Delegation children are the broker's: neither the decision nor the restart
+  // that applies it is theirs to make.
+  it("stays silent for delegation children", async () => {
+    mockConnection.value = { ...mockConnection.value, isDelegationChild: true }
     renderBanner()
 
     await waitFor(() =>
@@ -250,6 +286,80 @@ describe("PiProjectTrustBanner", () => {
       expect(api.acpPiSetProjectTrust).toHaveBeenCalledWith("/repo", true)
     )
     expect(mockConnection.value.reapplyConfig).toHaveBeenCalled()
+  })
+
+  // #2101 完成标准 4：信任、撤销、保留授权都要重启 pi。有后台任务、远程控制、
+  // 委托在跑时，先问一句，确认了才记下决定并重启。
+  it.each([
+    ["background work", { backgroundOutstanding: 1 }],
+    ["Remote Control", { remoteControl: { url: "rc-link" } }],
+    ["a running delegation", { delegatedChildren: ["child-conn"] }],
+    ["a running goal", { goalActive: true }],
+  ])(
+    "asks before restarting pi with %s, and goes ahead once confirmed",
+    async (_label, busy) => {
+      mockConnection.value = { ...mockConnection.value, ...busy }
+      const user = userEvent.setup()
+      renderBanner()
+
+      await user.click(await screen.findByRole("button", { name: copy.review }))
+      await user.click(await screen.findByRole("button", { name: copy.trust }))
+
+      expect(
+        await screen.findByText(connCopy.reconnectInterrupts)
+      ).toBeInTheDocument()
+      expect(api.acpPiSetProjectTrust).not.toHaveBeenCalled()
+      expect(mockConnection.value.reapplyConfig).not.toHaveBeenCalled()
+
+      await user.click(
+        screen.getByRole("button", { name: connCopy.reconnectConfirm })
+      )
+      await waitFor(() =>
+        expect(api.acpPiSetProjectTrust).toHaveBeenCalledWith("/repo", true)
+      )
+      expect(mockConnection.value.reapplyConfig).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("changes nothing when the restart confirmation is cancelled", async () => {
+    mockConnection.value = { ...mockConnection.value, backgroundOutstanding: 1 }
+    api.acpPiProjectTrustState.mockResolvedValue(inheritedGrant())
+    const user = userEvent.setup()
+    renderBanner()
+
+    await user.click(await screen.findByRole("button", { name: copy.review }))
+    await user.click(
+      await screen.findByRole("button", { name: copy.keepTrusted })
+    )
+    await user.click(
+      await screen.findByRole("button", { name: connCopy.reconnectCancel })
+    )
+
+    expect(api.acpPiAcknowledgeProjectTrust).not.toHaveBeenCalled()
+    expect(mockConnection.value.reapplyConfig).not.toHaveBeenCalled()
+    expect(
+      screen.queryByText(connCopy.reconnectInterrupts)
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: copy.keepTrusted })
+    ).toBeInTheDocument()
+  })
+
+  // 拒绝不重启 pi，忙也不用问。
+  it("declines without asking even while the agent is busy", async () => {
+    mockConnection.value = { ...mockConnection.value, backgroundOutstanding: 1 }
+    const user = userEvent.setup()
+    renderBanner()
+
+    await user.click(await screen.findByRole("button", { name: copy.review }))
+    await user.click(await screen.findByRole("button", { name: copy.decline }))
+
+    await waitFor(() =>
+      expect(api.acpPiSetProjectTrust).toHaveBeenCalledWith("/repo", false)
+    )
+    expect(
+      screen.queryByText(connCopy.reconnectInterrupts)
+    ).not.toBeInTheDocument()
   })
 
   // Declining is a real answer that must be recorded as `false`, not merely a

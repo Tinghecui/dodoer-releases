@@ -21,6 +21,7 @@ import {
 } from "react"
 import { useTranslations } from "next-intl"
 import { subscribe, getEventStream } from "@/lib/platform"
+import { CONNECTION_RESTARTED_EVENT } from "@/lib/types"
 import type {
   AttachHandlers,
   EventStreamSubscription,
@@ -49,6 +50,7 @@ import {
   acpTouchConnection,
   acpGetSessionSnapshot,
   acpFindConnectionForConversation,
+  acpRestartConnection,
   openSettingsWindow,
 } from "@/lib/api"
 import { denormalizeSnapshot } from "@/lib/snapshot-denormalize"
@@ -79,6 +81,8 @@ import type {
   ConnectionStatus,
   ContentBlock,
   ConversationConnectionInfo,
+  AcpRestartOutcome,
+  ConnectionRestartedEvent,
   EventEnvelope,
   PlanEntryInfo,
   PermissionOptionInfo,
@@ -535,6 +539,13 @@ export interface ConnectionState {
    * `isDelegationChild`, viewers are skipped by the idle sweep's disconnect
    * path. Distinct from `isDelegationChild` (broker-owned child bookkeeping);
    * a plain viewer is the lighter cousin with no delegation state.
+   *
+   * #2101: NOT a permission. Every surface of this user — a refreshed tab, a
+   * phone, a canvas card — may restart, recover, stop background work, drive
+   * goals and turn off Remote Control exactly like the surface that spawned
+   * the process. This flag only answers "did THIS surface spawn it?", to keep
+   * one page from spawning a second agent on the same session and to decide
+   * what a teardown may kill.
    */
   isViewer: boolean
   /**
@@ -644,6 +655,19 @@ type ConnectRequest = {
   // (sessionId already distinguishes), but carried so a re-fired pending
   // request still runs discovery.
   conversationId?: number
+}
+
+/**
+ * #2101：`reconnect` / `reapplyConfig` 交给 `connect()` 的重启请求。带上它时
+ * `connect()` 不找已有连接、不认领别的界面的连接，起进程那一步换成后端按会话
+ * 串行的重启接口；结果写回 `outcome`。
+ */
+type ConnectRestart = {
+  /** 这个界面重启前看到的连接。 */
+  expectedConnectionId: string
+  /** 这个页面自编的 id，后端原样放进「已重启」广播，凭它认出是自己发起的。 */
+  restartId: string
+  outcome?: AcpRestartOutcome
 }
 
 function sameConnectRequest(a: ConnectRequest, b: ConnectRequest) {
@@ -1026,6 +1050,10 @@ export const RATE_LIMITED_CONNECT_RETRY_MS = 5_000
  *  最多问这么多次（约一分钟，后端接一个对话要起智能体，几个之间还隔两秒）。 */
 export const CONNECTION_REDISCOVERY_INTERVAL_MS = 3_000
 export const CONNECTION_REDISCOVERY_ATTEMPTS = 20
+
+/** #2101：记着多少条「attach 流报没了」的连接，等它的「已重启」广播（见
+ *  `goneConnectionKeysRef`）。广播在断开后几秒内就到，几条足够。 */
+const GONE_CONNECTIONS_REMEMBERED = 16
 
 /** One display frame: the narrowest window streaming deltas coalesce into. */
 export const STREAM_FLUSH_FRAME_MS = 16
@@ -3900,23 +3928,26 @@ export interface AcpActionsValue {
   detachDelegationChild(connectionId: string): void
   /**
    * Restart the session at `contextKey` so it picks up the latest agent/model
-   * settings: disconnect the running process, then reconnect with the same
-   * `sessionId` (the agent resumes the conversation — history is preserved).
-   * The freshly spawned process reads current config, so its recomputed
-   * fingerprint matches and `configStale` clears. Wired to the "restart to
-   * apply" banner button. Returns `true` if it actually restarted, `false` if
-   * it was a no-op (no connection, or a viewer / delegation child that doesn't
-   * own the backend process) — callers gate their "applied" confirmation on it.
+   * settings: the backend's per-session restart closes the running process and
+   * spawns one with the same `sessionId` (the agent resumes the conversation —
+   * history is preserved). The freshly spawned process reads current config, so
+   * its recomputed fingerprint matches and `configStale` clears. Wired to the
+   * "restart to apply" banner button, from any surface of this user (#2101).
+   * Returns `true` once the session is on the restarted process, `false` if it
+   * was a no-op (no connection, a delegation child, or the restart was dropped)
+   * — callers gate their "applied" confirmation on it.
    */
   reapplyConfig(contextKey: string): Promise<boolean>
   /**
    * User-driven reconnect for the composer's connection-status popover, usable
-   * in ANY state — unlike `reapplyConfig`, which only restarts a live owner.
+   * in ANY state — unlike `reapplyConfig`, which only restarts a live connection.
    *
-   *   * live owner  → disconnect + connect (a restart; a prompting turn dies
-   *     with the agent CLI, which is why the popover warns before offering it)
-   *   * viewer      → detach + re-run discovery, so it re-attaches (or spawns
-   *     its own agent if the previous owner is gone). Never `acpDisconnect`s.
+   *   * an entry    → a real restart through the backend's per-session restart
+   *     (#2101), whether this surface spawned the process or attached to one
+   *     another window spawned. Two windows restarting together get the same
+   *     new process; the others move over on the restart broadcast. A
+   *     prompting turn dies with the agent CLI, which is why the popover asks
+   *     before restarting a busy agent.
    *   * no entry    → connect with the params `connect()` last recorded for
    *     this key, which is what makes the button work from `disconnected` /
    *     `error`, where the store holds nothing at all.
@@ -4331,7 +4362,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // in `pendingConnectRequestsRef` and its `finally` then DROPS it as a
   // duplicate, so a reconnect landing mid-connect would vanish silently.
   const connectSettledWaitersRef = useRef(new Map<string, Array<() => void>>())
-  const connectRef = useRef<AcpActionsValue["connect"] | null>(null)
+  // 比公开的 `connect` 多一个内部用的重启参数（见 `ConnectRestart`）。
+  const connectRef = useRef<
+    | ((
+        ...args: [
+          ...Parameters<AcpActionsValue["connect"]>,
+          restart?: ConnectRestart,
+        ]
+      ) => ReturnType<AcpActionsValue["connect"]>)
+    | null
+  >(null)
   // Cowork (#872): 限流后等着自己重连的计时器，一个界面最多一个。
   const rateLimitRetryTimersRef = useRef(
     new Map<string, ReturnType<typeof setTimeout>>()
@@ -4343,19 +4383,22 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     rateLimitRetryTimersRef.current.delete(contextKey)
   }, [])
   const scheduleRateLimitedConnectRetry = useCallback(
-    (contextKey: string, request: ConnectRequest) => {
+    (contextKey: string, request: ConnectRequest, restart?: ConnectRestart) => {
       clearRateLimitedConnectRetry(contextKey)
       const timer = setTimeout(() => {
         rateLimitRetryTimersRef.current.delete(contextKey)
         // 用记下的最新参数：后端解析出的会话身份会折进这里。
         const next = lastConnectParamsRef.current.get(contextKey) ?? request
+        // #2101：被限流的是一次重启，重试也还是重启。退回普通连接的话，发现
+        // 逻辑会把还活着的旧进程接回来，用户要的重启就悄悄没了。
         void connectRef
           .current?.(
             contextKey,
             next.agentType,
             next.workingDir,
             next.sessionId,
-            next.conversationId
+            next.conversationId,
+            restart
           )
           .catch(() => {
             // 再失败时 connect() 自己处理：限流就再排一次，别的照常提示。
@@ -4372,6 +4415,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       timers.clear()
     }
   }, [])
+  // #2101：attach 流报 connection_gone 时被拿掉的界面，按那条连接记下。那条连接
+  // 要是别的窗口重启掉的，「已重启」广播随后才到，到时候凭这里找到这些界面，把它们
+  // 接到新连接上。只留最近的几条，广播用掉就删。
+  const goneConnectionKeysRef = useRef(new Map<string, Set<string>>())
   // #1501：连接没了以后，去找这个对话有没有别的活连接的计时器，一个界面最多一个。
   const rediscoveryTimersRef = useRef(
     new Map<string, ReturnType<typeof setTimeout>>()
@@ -6438,8 +6485,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                 agent: getAgentLabel(failureConn.agentType),
               }),
               evidence: joinEvidence(e.record.title, e.record.details),
+              // #2101：本人的任何界面都能重试；委托子会话由代理管，不给。
               actions:
-                failureConn.isViewer || !idle
+                failureConn.isDelegationChild || !idle
                   ? []
                   : [
                       {
@@ -6483,8 +6531,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             recordId: e.record.id,
             title,
             description,
-            // A viewer watches the session; recovering it is the owner's call.
-            actions: failureConn.isViewer
+            // #2101: any surface of this user may recover the session; only a
+            // delegation child (the broker's) is left without the actions.
+            actions: failureConn.isDelegationChild
               ? []
               : sessionFailureNotifyActions(
                   connKey,
@@ -6817,7 +6866,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               kind: "verdict",
               title: text,
               evidence,
-              actions: nc?.isViewer
+              actions: nc?.isDelegationChild
                 ? undefined
                 : [
                     {
@@ -7364,6 +7413,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // button has to resume the session rather than start a new one.
           captureIdentityBeforeRemoval(contextKey)
           dispatch({ type: "CONNECTION_REMOVED", contextKey })
+          // 是别的窗口重启掉的话，「已重启」广播会凭这条找回这个界面（#2101）。
+          const goneKeys = goneConnectionKeysRef.current
+          const keys = goneKeys.get(connectionId) ?? new Set<string>()
+          keys.add(contextKey)
+          goneKeys.delete(connectionId)
+          goneKeys.set(connectionId, keys)
+          while (goneKeys.size > GONE_CONNECTIONS_REMEMBERED) {
+            const oldest = goneKeys.keys().next().value
+            if (oldest === undefined) break
+            goneKeys.delete(oldest)
+          }
           // 计划内重启后，后端可能已经（或马上会）用新连接把对话接上（#1501）。
           scheduleConnectionRediscovery(contextKey)
         },
@@ -7946,7 +8006,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       agentType: AgentType,
       workingDir?: string,
       sessionId?: string,
-      conversationId?: number
+      conversationId?: number,
+      // #2101：只有 `reconnect` / `reapplyConfig` 传（见 `ConnectRestart`）。
+      restart?: ConnectRestart
     ) => {
       const request: ConnectRequest = {
         agentType,
@@ -8163,7 +8225,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // {agent}-{convId}"), and the orphaned connection holds the
         // in-flight live state (live_message, pending_permission, etc.)
         // that we want to preserve across the remount.
-        if (!existing && sessionId) {
+        // 重启（#2101）不认领：别的界面挂着的正是要换掉的那条旧连接。
+        if (!existing && sessionId && !restart) {
           let orphanKey: string | null = null
           let orphanConn: ConnectionState | null = null
           for (const [key, conn] of storeRef.current.connections) {
@@ -8233,7 +8296,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // streaming). Only for real persisted conversations (id > 0) — a
         // brand-new conversation has no live owner yet, so we spawn + own.
         // Best-effort: a discovery failure falls through to the owner spawn.
-        if (conversationId != null && conversationId > 0) {
+        // 重启（#2101）不找：要的就是换掉现在那条连接，找到的只会是它。
+        if (!restart && conversationId != null && conversationId > 0) {
           let discovered: ConversationConnectionInfo | null = null
           try {
             // Pass sessionId so discovery can fall back to external_id when the
@@ -8314,13 +8378,34 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // re-open (the snapshot frame doesn't carry a `session_modes` event,
         // so the apply-on-event hook never fired).
         const savedPrefs = getSavedPrefsForConnect(agentType)
-        const connectionId = await acpConnect(
-          agentType,
-          workingDir,
-          sessionId,
-          savedPrefs.modeId,
-          savedPrefs.configValues
-        )
+        let connectionId: string
+        // 这个界面起了这条连接（防同一页面重复起进程、决定拆不拆它用，见
+        // `isViewer`）。重启时别的窗口抢先重启过的，给回来的是它起的连接。
+        let spawnedHere = true
+        if (restart) {
+          // #2101：后端按会话串行地断开旧进程、起新进程；这个界面看到的已经
+          // 不是当前连接时（别的窗口刚重启过）不重启，直接给当前连接。
+          const outcome = await acpRestartConnection({
+            agentType,
+            workingDir,
+            sessionId,
+            expectedConnectionId: restart.expectedConnectionId,
+            restartId: restart.restartId,
+            preferredModeId: savedPrefs.modeId,
+            preferredConfigValues: savedPrefs.configValues,
+          })
+          restart.outcome = outcome
+          connectionId = outcome.connectionId
+          spawnedHere = outcome.restarted
+        } else {
+          connectionId = await acpConnect(
+            agentType,
+            workingDir,
+            sessionId,
+            savedPrefs.modeId,
+            savedPrefs.configValues
+          )
+        }
 
         // If disconnect was requested while connect was in flight, tear down
         // immediately instead of registering the connection — but tear down
@@ -8332,15 +8417,18 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // key and is reclaimed by the sweeps.
         // Peek, don't consume: the `finally` clears the flag, and it has to
         // still see it to know this call established nothing (see there).
+        // A restart's connection (#2101) is not torn down here either: the
+        // other windows on this session are moving onto it right now, and the
+        // backend sweep reclaims it if nobody does.
         if (abandonedKeysRef.current.has(contextKey)) {
-          if (!isConnectionReferencedLocally(connectionId)) {
+          if (!restart && !isConnectionReferencedLocally(connectionId)) {
             acpDisconnect(connectionId).catch(() => {})
           }
           return
         }
         const pendingRequest = pendingConnectRequestsRef.current.get(contextKey)
         if (pendingRequest && !sameConnectRequest(pendingRequest, request)) {
-          if (!isConnectionReferencedLocally(connectionId)) {
+          if (!restart && !isConnectionReferencedLocally(connectionId)) {
             acpDisconnect(connectionId).catch(() => {})
           }
           return
@@ -8353,6 +8441,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           connectionId,
           agentType,
           workingDir: nextWorkingDir,
+          isViewer: !spawnedHere,
         })
 
         // Subscribe-with-Snapshot path. When the active transport supports
@@ -8451,7 +8540,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               status: "disconnected",
             })
           }
-          scheduleRateLimitedConnectRetry(contextKey, request)
+          scheduleRateLimitedConnectRetry(contextKey, request, restart)
         } else if (!superseded && !isAlertedError(err)) {
           const message = toErrorMessage(err)
           const agentLabel = getAgentLabel(agentType)
@@ -8732,32 +8821,41 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [disconnect]
   )
 
-  const reapplyConfig = useCallback(
-    async (contextKey: string): Promise<boolean> => {
-      const conn = storeRef.current.connections.get(contextKey)
-      // Viewers / delegation children don't own the backend process — restarting
-      // would kill another client's (or the broker's) agent. The banner hides
-      // its restart button for them, but guard here too. Return false so the
-      // caller doesn't show a false "applied" confirmation on this no-op.
-      if (!conn || conn.isViewer || conn.isDelegationChild) return false
-      // Capture identity BEFORE teardown. `sessionId` is what makes the new
-      // process resume this conversation (session/load) rather than start fresh.
-      const { agentType, workingDir, sessionId } = conn
-      const tornDown = await disconnect(contextKey)
-      await connect(
-        contextKey,
-        agentType,
-        workingDir ?? undefined,
-        sessionId ?? undefined
-      )
-      // Reconnect regardless — the user is left with a working connection
-      // either way — but an unconfirmed teardown means the old process may
-      // still be alive and holding the OLD config, and `connect()` can land
-      // right back on it. Returning false keeps the caller from showing an
-      // "applied" confirmation it can't stand behind.
-      return tornDown
+  // #2101：这个页面发起过、「已重启」广播还没到的重启。广播带回同一个 id 时就知道
+  // 是自己发起的，不提示「已在另一个窗口重启」。
+  const ownRestartIdsRef = useRef(new Set<string>())
+
+  // #2101：把一个界面从它现在的连接上放下来，准备经后端的重启接口换一条。只在
+  // 本地放：断开旧进程是后端重启接口的事（按会话串行，别的窗口同时点的只断一次）。
+  // 和 `disconnect` 一样先记下身份，重启要接着这个会话。
+  const releaseForRestart = useCallback(
+    (contextKey: string, conn: ConnectionState): ConnectRestart => {
+      const restartId = randomUUID()
+      const own = ownRestartIdsRef.current
+      own.add(restartId)
+      // 广播没到（接口失败、窗口断网）的不会被删，只留最近的。
+      while (own.size > GONE_CONNECTIONS_REMEMBERED) {
+        const oldest = own.values().next().value
+        if (oldest === undefined) break
+        own.delete(oldest)
+      }
+      // 旧连接就要没了，它的失败提示也一起收掉。
+      retireTurnFailures(conn.connectionId)
+      captureIdentityBeforeRemoval(contextKey)
+      teardownAttachSubscription(contextKey)
+      releaseConnectionRoute(conn.connectionId, contextKey)
+      pendingUnmappedEventsRef.current.delete(conn.connectionId)
+      lastActivityRef.current.delete(contextKey)
+      dispatch({ type: "CONNECTION_REMOVED", contextKey })
+      return { expectedConnectionId: conn.connectionId, restartId }
     },
-    [connect, disconnect]
+    [
+      captureIdentityBeforeRemoval,
+      dispatch,
+      releaseConnectionRoute,
+      retireTurnFailures,
+      teardownAttachSubscription,
+    ]
   )
 
   // Params a reconnect would use: the LIVE connection wins (it carries what the
@@ -8831,6 +8929,19 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     []
   )
 
+  // Waits out the connect() calls in flight on a key, a bounded number of times
+  // (see `reconnectOnce`). `false` when one never answered.
+  const waitForConnectsToSettle = useCallback(
+    async (contextKey: string): Promise<boolean> => {
+      for (let i = 0; i < MAX_RECONNECT_SETTLE_WAITS; i++) {
+        if (!connectingKeysRef.current.has(contextKey)) break
+        if (!(await waitForConnectSettled(contextKey))) return false
+      }
+      return true
+    },
+    [waitForConnectSettled]
+  )
+
   // #1551：同一个会话正在跑的重连。弹窗的「重试」连点两次时，第二次接着等第一
   // 次，不再自己拆一遍：它的 disconnect 晚一步落地，会把第一次刚建好的连接的
   // 事件订阅和记录一起拆掉，之后智能体再断开前端什么都收不到。
@@ -8854,36 +8965,37 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // behind may never answer at all. Rebuilding anyway would be worse than
       // useless — connect() would park it as a duplicate and drop it — so give
       // up and hand the button back instead of spinning on a wedged IPC.
-      for (let i = 0; i < MAX_RECONNECT_SETTLE_WAITS; i++) {
-        if (!connectingKeysRef.current.has(contextKey)) break
-        if (!(await waitForConnectSettled(contextKey))) return false
-      }
+      if (!(await waitForConnectsToSettle(contextKey))) return false
       // Resolved AFTER the wait: the connect we just waited on may have minted
       // the sessionId that makes this a resume rather than a fresh session.
       const request = resolveReconnectRequest(contextKey)
       if (!request) return false
-      // Tear down first even though connect() would: its "same params, still
-      // alive → no-op" fast path would otherwise swallow the whole thing, and
-      // this button exists precisely to rebuild a connection whose params did
-      // NOT change. `disconnect` detaches viewers without killing the owner's
-      // agent, so this stays safe for them too.
-      //
-      // An unconfirmed teardown is deliberately NOT fatal here: the local entry
-      // is released either way, and refusing to reconnect would strand the user
-      // on the dead connection this button exists to replace.
-      if (storeRef.current.connections.has(contextKey)) {
-        await disconnect(contextKey)
-      }
+      // #2101：this surface still shows a connection — the one it spawned, or
+      // one another window / tab spawned that it attached to. Either way the
+      // button restarts the agent for real, through the backend's per-session
+      // restart: it closes the old process once, spawns one new one (two
+      // windows clicking together get the same new connection), and tells the
+      // other windows to move over. Releasing the entry first also keeps
+      // connect()'s "same params, still alive → no-op" fast path from
+      // swallowing a rebuild whose params did NOT change.
+      const conn = storeRef.current.connections.get(contextKey)
+      const restart = conn ? releaseForRestart(contextKey, conn) : undefined
       await connect(
         contextKey,
         request.agentType,
         request.workingDir,
         request.sessionId,
-        request.conversationId
+        request.conversationId,
+        restart
       )
       return true
     },
-    [connect, disconnect, resolveReconnectRequest, waitForConnectSettled]
+    [
+      connect,
+      releaseForRestart,
+      resolveReconnectRequest,
+      waitForConnectsToSettle,
+    ]
   )
 
   const reconnect = useCallback(
@@ -8902,6 +9014,143 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   )
 
   reconnectRef.current = reconnect
+
+  const reapplyConfig = useCallback(
+    async (contextKey: string): Promise<boolean> => {
+      // Same reason as `reconnectOnce`: a connect() still in flight on this key
+      // would park the restart behind it as a same-parameter duplicate and
+      // drop it, landing right back on the old process and its old config.
+      if (!(await waitForConnectsToSettle(contextKey))) return false
+      const conn = storeRef.current.connections.get(contextKey)
+      // Delegation children are the broker's: restarting would kill a child the
+      // user never spawned. Return false so the caller doesn't show a false
+      // "applied" confirmation on this no-op. Any other surface of this user —
+      // including one that attached to a connection another window spawned —
+      // may restart (#2101: permissions follow the person, not the tab).
+      if (!conn || conn.isDelegationChild) return false
+      // Capture identity BEFORE teardown. `sessionId` is what makes the new
+      // process resume this conversation (session/load) rather than start fresh.
+      const { agentType, workingDir, sessionId } = conn
+      const conversationId =
+        lastConnectParamsRef.current.get(contextKey)?.conversationId
+      const restart = releaseForRestart(contextKey, conn)
+      await connect(
+        contextKey,
+        agentType,
+        workingDir ?? undefined,
+        sessionId ?? undefined,
+        conversationId,
+        restart
+      )
+      // The backend restart reports which connection the session is on now. No
+      // outcome means the restart was dropped (the surface closed, another
+      // request replaced it): nothing the caller can call "applied".
+      return restart.outcome != null
+    },
+    [connect, releaseForRestart, waitForConnectsToSettle]
+  )
+
+  // #2101：另一个窗口（或这个页面的另一个界面）重启了智能体。还挂在旧连接上的
+  // 界面接到新连接上；不是这个页面发起的，提示一句「已在另一个窗口重启」。
+  // 旧连接在广播之前就断了：网页那边 attach 流已经报了 connection_gone、把界面
+  // 拿掉（`goneConnectionKeysRef` 记着），桌面那边条目还在、状态是断开。
+  const handleConnectionRestarted = useCallback(
+    (event: ConnectionRestartedEvent) => {
+      const oldId = event.oldConnectionId
+      const newId = event.newConnectionId
+      if (!oldId || !newId || oldId === newId) return
+      const ours =
+        event.restartId != null &&
+        ownRestartIdsRef.current.delete(event.restartId)
+      const keys = new Set<string>()
+      for (const [key, conn] of storeRef.current.connections) {
+        if (conn.connectionId === oldId) keys.add(key)
+      }
+      for (const key of goneConnectionKeysRef.current.get(oldId) ?? []) {
+        keys.add(key)
+      }
+      goneConnectionKeysRef.current.delete(oldId)
+      let moved = false
+      for (const key of keys) {
+        // 这个界面自己正在连（就是发起重启的那个，或者用户刚点了别的）：
+        // 让那次连接自己定。
+        if (connectingKeysRef.current.has(key)) continue
+        const conn = storeRef.current.connections.get(key)
+        // 委托子会话由代理管，不跟着换。
+        if (conn?.isDelegationChild) continue
+        // 已经换到别的连接上了。
+        if (conn && conn.connectionId !== oldId) continue
+        // 被拿掉的界面已经关了的，不再接。
+        if (
+          !conn &&
+          !heldOpenKeys().has(key) &&
+          storeRef.current.activeKey !== key
+        ) {
+          continue
+        }
+        const remembered = lastConnectParamsRef.current.get(key)
+        const agentType = conn?.agentType ?? remembered?.agentType
+        if (!agentType) continue
+        const workingDir = conn?.workingDir ?? remembered?.workingDir ?? null
+        clearConnectionRediscovery(key)
+        if (conn) {
+          captureIdentityBeforeRemoval(key)
+          teardownAttachSubscription(key)
+          releaseConnectionRoute(oldId, key)
+          pendingUnmappedEventsRef.current.delete(oldId)
+          dispatch({ type: "CONNECTION_REMOVED", contextKey: key })
+        }
+        void connectAsViewer(key, newId, agentType, workingDir).catch(
+          (error: unknown) => {
+            console.warn("[Acp] attach to restarted connection failed:", error)
+          }
+        )
+        moved = true
+      }
+      if (moved && !ours) {
+        notify({
+          level: "info",
+          key: `acp-restarted:${newId}`,
+          title: t("restartedElsewhere"),
+        })
+      }
+    },
+    [
+      captureIdentityBeforeRemoval,
+      clearConnectionRediscovery,
+      connectAsViewer,
+      dispatch,
+      heldOpenKeys,
+      releaseConnectionRoute,
+      t,
+      teardownAttachSubscription,
+    ]
+  )
+  const handleConnectionRestartedRef = useRef(handleConnectionRestarted)
+  useEffect(() => {
+    handleConnectionRestartedRef.current = handleConnectionRestarted
+  }, [handleConnectionRestarted])
+  useEffect(() => {
+    let disposed = false
+    let unlisten: (() => void) | null = null
+    void subscribe<ConnectionRestartedEvent>(
+      CONNECTION_RESTARTED_EVENT,
+      (event) => {
+        handleConnectionRestartedRef.current(event)
+      }
+    )
+      .then((stop) => {
+        if (disposed) stop()
+        else unlisten = stop
+      })
+      .catch(() => {
+        // 收不到广播时，30 秒一次的续命会发现旧连接没了、重新找到新连接。
+      })
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [])
 
   const dismissConfigStale = useCallback(
     (contextKey: string) => {

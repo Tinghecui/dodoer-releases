@@ -334,13 +334,62 @@ describe("ComposerConnectionStatus", () => {
     ).toBeInTheDocument()
   })
 
-  it("skips the warning for a viewer, whose reconnect only re-attaches", async () => {
+  // #2101：智能体在忙时，点「重新连接」先确认，确认了才重启。
+  it("asks before restarting a busy agent, and restarts once confirmed", async () => {
+    fake.state.conn = connected({ status: "prompting" })
+    renderStatus()
+    await openPopover()
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: copy.reconnect })
+    )
+    // Not yet: the first click only asks.
+    expect(fake.state.reconnectedKeys).toEqual([])
+    expect(screen.getByText(copy.reconnectInterrupts)).toBeInTheDocument()
+
+    await userEvent.click(
+      screen.getByRole("button", { name: copy.reconnectConfirm })
+    )
+    expect(fake.state.reconnectedKeys).toEqual(["tab-1"])
+  })
+
+  it("restarts nothing when the confirmation is cancelled", async () => {
+    fake.state.conn = connected({ backgroundOutstanding: 1 })
+    renderStatus()
+    await openPopover()
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: copy.reconnect })
+    )
+    await userEvent.click(
+      screen.getByRole("button", { name: copy.reconnectCancel })
+    )
+
+    expect(fake.state.reconnectedKeys).toEqual([])
+    expect(
+      screen.queryByRole("button", { name: copy.reconnectConfirm })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: copy.reconnect })).toBeEnabled()
+  })
+
+  // #2101：权限按人：接入别的窗口起的进程的窗口，重新连接一样会重启智能体，
+  // 所以一样要警告、要确认，也不再写「只会重新接入当前视图」。
+  it("warns and asks in a window that attached to another window's process too", async () => {
     fake.state.conn = connected({ status: "prompting", isViewer: true })
     renderStatus()
     await openPopover()
 
-    expect(await screen.findByText(copy.viewerNote)).toBeInTheDocument()
-    expect(screen.queryByText(copy.reconnectInterrupts)).not.toBeInTheDocument()
+    expect(
+      await screen.findByText(copy.reconnectInterrupts)
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/re-attaches this view/)).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: copy.reconnect }))
+    expect(fake.state.reconnectedKeys).toEqual([])
+    await userEvent.click(
+      screen.getByRole("button", { name: copy.reconnectConfirm })
+    )
+    expect(fake.state.reconnectedKeys).toEqual(["tab-1"])
   })
 
   it("shows progress and blocks a double-click while reconnecting", async () => {

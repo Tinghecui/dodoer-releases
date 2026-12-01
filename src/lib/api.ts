@@ -114,6 +114,7 @@ import type {
   AwaitingUserEntry,
   BackgroundPendingEntry,
   ConversationConnectionInfo,
+  AcpRestartOutcome,
   LiveSessionSnapshot,
   FeedbackItem,
   QuestionAnswer,
@@ -318,6 +319,32 @@ export async function acpConnect(
     sessionId: sessionId ?? null,
     preferredModeId: preferredModeId ?? null,
     preferredConfigValues: preferredConfigValues ?? null,
+  })
+}
+
+/**
+ * #2101：重启这个会话的智能体。后端按会话串行：`expectedConnectionId` 已经不是
+ * 这个会话当前的连接（别的窗口刚重启过）时不重启，直接给当前连接；真起了新进程
+ * 时向所有窗口广播「已重启」（`CONNECTION_RESTARTED_EVENT`），带上 `restartId`，
+ * 发起的窗口凭它认出是自己。
+ */
+export async function acpRestartConnection(params: {
+  agentType: AgentType
+  workingDir?: string
+  sessionId?: string
+  expectedConnectionId: string | null
+  restartId: string
+  preferredModeId?: string | null
+  preferredConfigValues?: Record<string, string> | null
+}): Promise<AcpRestartOutcome> {
+  return getTransport().call("acp_restart_connection", {
+    agentType: params.agentType,
+    workingDir: params.workingDir ?? null,
+    sessionId: params.sessionId ?? null,
+    expectedConnectionId: params.expectedConnectionId,
+    restartId: params.restartId,
+    preferredModeId: params.preferredModeId ?? null,
+    preferredConfigValues: params.preferredConfigValues ?? null,
   })
 }
 

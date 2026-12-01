@@ -51,6 +51,7 @@ import {
 } from "@/stores/app-workspace-store"
 import { useAwaitingUserStore } from "@/stores/awaiting-user-store"
 import type {
+  ConnectionRestartedEvent,
   DbConversationSummary,
   EventEnvelope,
   FolderDetail,
@@ -87,6 +88,7 @@ const h = vi.hoisted(() => {
     acpFindConnectionForConversation: vi.fn(),
     acpConnect: vi.fn(),
     acpDisconnect: vi.fn(),
+    acpRestartConnection: vi.fn(),
     acpGetSessionSnapshot: vi.fn(),
     acpTouchConnection: vi.fn(),
     acpCancel: vi.fn(),
@@ -189,6 +191,7 @@ vi.mock("@/lib/api", () => ({
   acpFindConnectionForConversation: h.acpFindConnectionForConversation,
   acpConnect: h.acpConnect,
   acpDisconnect: h.acpDisconnect,
+  acpRestartConnection: h.acpRestartConnection,
   acpGetSessionSnapshot: h.acpGetSessionSnapshot,
   acpPrompt: vi.fn(),
   acpSetMode: vi.fn(),
@@ -240,6 +243,12 @@ beforeEach(() => {
   h.acpFindConnectionForConversation.mockReset()
   h.acpConnect.mockReset()
   h.acpDisconnect.mockReset()
+  h.acpRestartConnection.mockReset()
+  h.acpRestartConnection.mockResolvedValue({
+    connectionId: "respawned-conn",
+    previousConnectionId: null,
+    restarted: true,
+  })
   h.acpGetSessionSnapshot.mockReset()
   h.denormalizeSnapshot.mockReset()
   h.denormalizeSnapshot.mockReturnValue({
@@ -2032,9 +2041,8 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
     })
   }
 
-  it("restarts a live owner with the same identity", async () => {
+  it("restarts a live owner with the same identity, through the backend restart", async () => {
     await connectOwner()
-    h.acpConnect.mockResolvedValue("respawned-conn")
 
     let result: boolean | undefined
     await act(async () => {
@@ -2042,41 +2050,53 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
     })
 
     expect(result).toBe(true)
-    expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
     // Same agent / cwd / session — the point is a fresh PROCESS, not new params,
     // which is exactly what connect()'s "nothing changed" fast path would skip.
-    expect(h.acpConnect).toHaveBeenLastCalledWith(
-      "claude_code",
-      "/tmp/x",
-      "sess-1",
-      undefined,
-      {}
+    // #2101: the backend restart closes the old process (once, serialized per
+    // session), so the page itself neither disconnects nor spawns.
+    expect(h.acpRestartConnection).toHaveBeenCalledTimes(1)
+    expect(h.acpRestartConnection).toHaveBeenCalledWith({
+      agentType: "claude_code",
+      workingDir: "/tmp/x",
+      sessionId: "sess-1",
+      expectedConnectionId: "spawned-conn",
+      restartId: expect.any(String),
+      preferredModeId: undefined,
+      preferredConfigValues: {},
+    })
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    const conn = h.store!.getConnection(TAB)
+    expect(conn?.connectionId).toBe("respawned-conn")
+    // It spawned the new process, so it is the one that may tear it down.
+    expect(conn?.isViewer).toBe(false)
+    expect(h.attach).toHaveBeenLastCalledWith(
+      "respawned-conn",
+      { sinceSeq: undefined },
+      expect.anything()
     )
-    expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
   })
 
-  it("rebuilds even when the backend no longer knows the connection", async () => {
+  it("leaves the tab reconnectable when the backend restart fails", async () => {
     await connectOwner()
-    // The single most important case for this button: the agent process is
-    // already gone (reaped by another window, crashed, backend restarted), so
-    // the teardown 404s. That must not abort the respawn.
-    h.acpDisconnect.mockRejectedValue(new Error("Connection not found"))
-    h.acpConnect.mockResolvedValue("respawned-conn")
+    h.acpRestartConnection.mockRejectedValue(new Error("spawn failed"))
 
-    let result: boolean | undefined
+    let failed = false
     await act(async () => {
-      result = await h.actions!.reconnect(TAB)
+      await h.actions!.reconnect(TAB).catch(() => {
+        failed = true
+      })
     })
 
-    expect(result).toBe(true)
-    expect(h.acpConnect).toHaveBeenLastCalledWith(
-      "claude_code",
-      "/tmp/x",
-      "sess-1",
-      undefined,
-      {}
-    )
-    expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
+    expect(failed).toBe(true)
+    // The failure is told like any failed connect, and the next click can
+    // still resume the same session.
+    expect(h.store!.getConnectError(TAB)?.detail).toBe("spawn failed")
+    expect(h.actions!.getReconnectInfo(TAB)).toEqual({
+      agentType: "claude_code",
+      workingDir: "/tmp/x",
+      sessionId: "sess-1",
+    })
   })
 
   it("reconnects a tab whose connection is gone entirely", async () => {
@@ -2151,7 +2171,9 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
     )
   })
 
-  it("re-attaches a viewer without killing the owner's agent", async () => {
+  // #2101：刷新后、另一个标签页、手机上的窗口接入的是别的窗口起的进程，
+  // 「重新连接」照样真的重启它，不再只是重新接入。
+  it("restarts the agent from a window that attached to another window's process (#2101)", async () => {
     h.acpFindConnectionForConversation.mockResolvedValue({
       connection_id: "owner-conn",
       event_seq: 0,
@@ -2166,9 +2188,39 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       await h.actions!.reconnect(TAB)
     })
 
+    expect(h.acpRestartConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentType: "claude_code",
+        sessionId: "sess-1",
+        expectedConnectionId: "owner-conn",
+      })
+    )
+    // The backend closes the old process; the page never kills or spawns.
     expect(h.acpDisconnect).not.toHaveBeenCalled()
     expect(h.acpConnect).not.toHaveBeenCalled()
-    expect(h.store!.getConnection(TAB)?.isViewer).toBe(true)
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
+    expect(h.store!.getConnection(TAB)?.isViewer).toBe(false)
+  })
+
+  it("joins the connection another window restarted first (#2101)", async () => {
+    await connectOwner()
+    // The other window's restart won the race: the backend hands back ITS new
+    // connection instead of restarting again.
+    h.acpRestartConnection.mockResolvedValue({
+      connectionId: "other-new-conn",
+      previousConnectionId: "spawned-conn",
+      restarted: false,
+    })
+
+    await act(async () => {
+      await h.actions!.reconnect(TAB)
+    })
+
+    const conn = h.store!.getConnection(TAB)
+    expect(conn?.connectionId).toBe("other-new-conn")
+    // Not spawned here: closing this tab must not kill the other window's agent.
+    expect(conn?.isViewer).toBe(true)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
   })
 
   it("is a no-op for a key that was never connected", async () => {
@@ -2259,14 +2311,12 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
     })
 
     expect(await reconnectResult).toBe(true)
-    // Waited for the hung attempt to settle, then rebuilt what it produced.
-    expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
-    expect(h.acpConnect).toHaveBeenLastCalledWith(
-      "claude_code",
-      "/tmp/x",
-      "sess-1",
-      undefined,
-      {}
+    // Waited for the hung attempt to settle, then restarted what it produced.
+    expect(h.acpRestartConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: "sess-1",
+        expectedConnectionId: "spawned-conn",
+      })
     )
     expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
   })
@@ -2277,14 +2327,18 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
   it("joins a reconnect that is already running instead of tearing down twice (#1551)", async () => {
     await connectOwner()
     let releaseTeardown: () => void = () => {}
-    h.acpDisconnect.mockImplementationOnce(
+    h.acpRestartConnection.mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
-          releaseTeardown = resolve
+        new Promise((resolve) => {
+          releaseTeardown = () =>
+            resolve({
+              connectionId: "respawned-conn",
+              previousConnectionId: "spawned-conn",
+              restarted: true,
+            })
         })
     )
     h.acpConnect.mockClear()
-    h.acpConnect.mockResolvedValue("respawned-conn")
     const attachesBefore = h.attach.mock.calls.length
 
     let first: Promise<boolean> | undefined
@@ -2303,10 +2357,10 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
 
     expect(await first).toBe(true)
     expect(await second).toBe(true)
-    // 只拆了旧的那一条、只起了一条新的。
-    expect(h.acpDisconnect).toHaveBeenCalledTimes(1)
-    expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
-    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    // 只请后端重启了一次（拆旧的、起新的都在那一次里）。
+    expect(h.acpRestartConnection).toHaveBeenCalledTimes(1)
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+    expect(h.acpConnect).not.toHaveBeenCalled()
     expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
     // 新连接的订阅还在：它的事件照样落到这个会话上。
     expect(h.attach.mock.calls.length).toBe(attachesBefore + 1)
@@ -2449,6 +2503,226 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
   })
 })
 
+// #2101：一个窗口重启了智能体，其他开着这个会话的窗口自动接到新进程上，
+// 并提示「已在另一个窗口重启」；发起重启的那个页面自己不提示。
+describe("AcpConnectionsProvider restarted in another window (#2101)", () => {
+  /** The provider's listener for the backend's restart broadcast. */
+  function restartedListener(): (event: ConnectionRestartedEvent) => void {
+    const calls = vi.mocked(subscribe).mock.calls as unknown as Array<
+      [string, (event: ConnectionRestartedEvent) => void]
+    >
+    const call = [...calls]
+      .reverse()
+      .find(([name]) => name === "acp://connection-restarted")
+    if (!call) throw new Error("no acp://connection-restarted listener")
+    return call[1]
+  }
+
+  function emitRestarted(event: ConnectionRestartedEvent) {
+    const listener = restartedListener()
+    act(() => {
+      listener(event)
+    })
+  }
+
+  async function connectViewer() {
+    h.acpFindConnectionForConversation.mockResolvedValue({
+      connection_id: "owner-conn",
+      event_seq: 0,
+    })
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("owner-conn")
+  }
+
+  const restartedTexts = () =>
+    h.toastInfo.mock.calls.filter(([title]) => title === "restartedElsewhere")
+
+  it("moves a window still on the old connection to the new one and says so", async () => {
+    await connectViewer()
+
+    emitRestarted({
+      oldConnectionId: "owner-conn",
+      newConnectionId: "other-new-conn",
+      conversationId: 42,
+      restartId: "another-page",
+    })
+    await act(async () => {})
+
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("other-new-conn")
+    expect(h.attach).toHaveBeenLastCalledWith(
+      "other-new-conn",
+      { sinceSeq: undefined },
+      expect.anything()
+    )
+    // Moving over never kills or spawns anything.
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+    expect(h.acpConnect).not.toHaveBeenCalled()
+    expect(restartedTexts()).toHaveLength(1)
+  })
+
+  it("finds a window whose old connection was already reported gone", async () => {
+    // Web: the backend closes the old process before the new one is up, so the
+    // attach stream reports `connection_gone` — and the entry is dropped —
+    // before the broadcast arrives.
+    await connectViewer()
+    act(() => {
+      h.actions!.registerOpenTabKeys(new Set([TAB]))
+    })
+    const handlers = latestAttachHandlers()
+    act(() => {
+      handlers.onDetached("connection_gone")
+    })
+    expect(h.store!.getConnection(TAB)).toBeUndefined()
+
+    emitRestarted({
+      oldConnectionId: "owner-conn",
+      newConnectionId: "other-new-conn",
+      conversationId: 42,
+      restartId: "another-page",
+    })
+    await act(async () => {})
+
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("other-new-conn")
+    expect(restartedTexts()).toHaveLength(1)
+  })
+
+  it("does not tell the page that restarted it, but still moves its other surfaces", async () => {
+    // The tab owns the process; a canvas card on the same page watches it.
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    h.acpFindConnectionForConversation.mockResolvedValue({
+      connection_id: "spawned-conn",
+      event_seq: 0,
+    })
+    await act(async () => {
+      await h.actions!.connect(
+        "canvas-node-7",
+        "claude_code",
+        "/tmp/x",
+        "sess-1",
+        42
+      )
+    })
+
+    await act(async () => {
+      await h.actions!.reconnect(TAB)
+    })
+    const [{ restartId }] = h.acpRestartConnection.mock.calls[0] as [
+      { restartId: string },
+    ]
+    emitRestarted({
+      oldConnectionId: "spawned-conn",
+      newConnectionId: "respawned-conn",
+      conversationId: 42,
+      restartId,
+    })
+    await act(async () => {})
+
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
+    expect(h.store!.getConnection("canvas-node-7")?.connectionId).toBe(
+      "respawned-conn"
+    )
+    expect(restartedTexts()).toHaveLength(0)
+  })
+
+  it("leaves windows on other connections alone", async () => {
+    await connectViewer()
+
+    emitRestarted({
+      oldConnectionId: "some-other-conn",
+      newConnectionId: "other-new-conn",
+      conversationId: 7,
+      restartId: "another-page",
+    })
+    await act(async () => {})
+
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("owner-conn")
+    expect(restartedTexts()).toHaveLength(0)
+  })
+})
+
+// #2101：本人的任何窗口都能恢复、重试；委托子会话不行。
+describe("AcpConnectionsProvider recovery from a window that did not spawn the agent (#2101)", () => {
+  it("offers Retry on a lost connection to a window attached to another window's process", async () => {
+    h.acpFindConnectionForConversation.mockResolvedValue({
+      connection_id: "owner-conn",
+      event_seq: 0,
+    })
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    const handlers = latestAttachHandlers()
+    expect(h.store!.getConnection(TAB)?.isViewer).toBe(true)
+
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "owner-conn",
+      type: "session_failure",
+      record: {
+        id: "t1:lost",
+        revision: 1,
+        category: "connection",
+        severity: "error",
+        title: "The connection to Claude was lost.",
+        actions: ["new_session"],
+      },
+    } as unknown as EventEnvelope)
+
+    const call = h.toastError.mock.calls[h.toastError.mock.calls.length - 1]
+    const options = call?.[1] as { action?: { label: string } } | undefined
+    expect(options?.action?.label).toBe("actions.retry")
+  })
+
+  it("restarts a viewer's agent to apply changed settings", async () => {
+    h.acpFindConnectionForConversation.mockResolvedValue({
+      connection_id: "owner-conn",
+      event_seq: 0,
+    })
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+
+    let applied: boolean | undefined
+    await act(async () => {
+      applied = await h.actions!.reapplyConfig(TAB)
+    })
+
+    expect(applied).toBe(true)
+    expect(h.acpRestartConnection).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedConnectionId: "owner-conn" })
+    )
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
+  })
+
+  it("still refuses to restart a delegation child", async () => {
+    await mountProvider()
+    act(() => {
+      h.actions!.attachDelegationChild({
+        connectionId: "child-conn",
+        parentConnectionId: "parent-conn",
+        parentToolUseId: "tool-1",
+        agentType: "claude_code",
+      })
+    })
+
+    let applied: boolean | undefined
+    await act(async () => {
+      applied = await h.actions!.reapplyConfig("child-conn")
+    })
+
+    expect(applied).toBe(false)
+    expect(h.acpRestartConnection).not.toHaveBeenCalled()
+  })
+})
+
 // The local entry is always released — a stranded one sends the next connect()
 // down its "already connected" fast path onto a possibly-dead session — but a
 // teardown that did NOT happen must not be reported as one.
@@ -2475,7 +2749,7 @@ describe("AcpConnectionsProvider disconnect teardown confirmation", () => {
     expect(h.store!.getConnection(TAB)).toBeUndefined()
   })
 
-  it("reports an unconfirmed teardown, and reapplyConfig stops claiming success", async () => {
+  it("reapplyConfig restarts through the backend and never claims a failed restart applied", async () => {
     await connectOwner()
     // reapplyConfig resumes off the LIVE entry's session, which the backend
     // only supplies here.
@@ -2485,27 +2759,35 @@ describe("AcpConnectionsProvider disconnect teardown confirmation", () => {
       type: "session_started",
       session_id: "sess-1",
     })
-    // A transport blip, not a missing connection: the agent process may still
-    // be alive and still holding the OLD config.
-    h.acpDisconnect.mockRejectedValue(new Error("request timed out"))
-    h.acpConnect.mockResolvedValue("respawned-conn")
-
     let applied: boolean | undefined
     await act(async () => {
       applied = await h.actions!.reapplyConfig(TAB)
     })
-
-    // Still reconnected — the user is not left stranded...
-    expect(h.acpConnect).toHaveBeenLastCalledWith(
-      "claude_code",
-      "/tmp/x",
-      "sess-1",
-      undefined,
-      {}
+    expect(h.acpRestartConnection).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: "sess-1",
+        expectedConnectionId: "spawned-conn",
+      })
     )
-    // ...but the caller must not show an "applied" confirmation for a restart
-    // that may have landed right back on the process it meant to replace.
-    expect(applied).toBe(false)
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+    expect(applied).toBe(true)
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
+
+    // The backend could not confirm the old process is gone: the caller must
+    // not show an "applied" confirmation for it.
+    h.acpRestartConnection.mockRejectedValue(new Error("request timed out"))
+    let failed = false
+    await act(async () => {
+      await h.actions!.reapplyConfig(TAB).then(
+        (ok) => {
+          applied = ok
+        },
+        () => {
+          failed = true
+        }
+      )
+    })
+    expect(failed).toBe(true)
   })
 
   it("confirms an ordinary teardown", async () => {
@@ -9191,17 +9473,20 @@ describe("connect() teardown races", () => {
     // entry down — which abandons the parked generation — then asks for the
     // SAME connection back. That request can only be queued, because the
     // abandoned generation still holds the key.
-    h.acpConnect.mockResolvedValue("replacement-conn")
+    h.acpRestartConnection.mockResolvedValue({
+      connectionId: "replacement-conn",
+      previousConnectionId: "spawned-conn",
+      restarted: true,
+    })
     let reapply: Promise<boolean> | undefined
     await act(async () => {
       reapply = h.actions!.reapplyConfig(TAB)
-      await reapply
+      await Promise.resolve()
     })
-    expect(h.store!.getConnection(TAB)).toBeUndefined()
 
-    // Let the abandoned generation finish. Its finalizer used to drop the
-    // queued request as a "duplicate" of the connection it never established,
-    // leaving the tab with nothing at all.
+    // Let the parked generation finish. The restart waits for it (#2101): a
+    // restart parked behind it as a same-parameter duplicate would be dropped
+    // and land right back on the old process.
     h.acpGetAgentStatus.mockImplementation(async () => ({
       agent_type: "claude_code",
       enabled: true,
@@ -9221,11 +9506,13 @@ describe("connect() teardown races", () => {
       })
       await inflight
     })
-    // The re-dispatch runs on a microtask, then awaits its own preflight.
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 0))
+      expect(await reapply).toBe(true)
     })
 
+    expect(h.acpRestartConnection).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedConnectionId: "spawned-conn" })
+    )
     expect(h.store!.getConnection(TAB)?.connectionId).toBe("replacement-conn")
   })
 })
@@ -10016,6 +10303,43 @@ describe("connect failures land on the surface that asked", () => {
         })
         expect(h.store!.getConnection(TAB)?.status).not.toBe("error")
         expect(h.store!.getConnection(TAB)?.connectionId).toBe("spawned-conn")
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    // #2101 审查：重启被限流后，自动重试还得是重启。退回普通连接的话，发现逻辑会
+    // 把还活着的旧进程接回来，用户点的重启悄悄没了。
+    it("retries a rate-limited restart as a restart, not a plain connect", async () => {
+      vi.useFakeTimers()
+      try {
+        h.acpFindConnectionForConversation.mockResolvedValue(null)
+        await mountProvider()
+        await act(async () => {
+          await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+        })
+        expect(h.acpConnect).toHaveBeenCalledTimes(1)
+        // 旧进程还活着：普通连接会找到它、接回去。
+        h.acpFindConnectionForConversation.mockResolvedValue({
+          connection_id: "spawned-conn",
+          event_seq: 5,
+        })
+        h.acpRestartConnection.mockRejectedValueOnce(rateLimited)
+        await act(async () => {
+          await h.actions!.reconnect(TAB).catch(() => {})
+        })
+        expect(h.acpRestartConnection).toHaveBeenCalledTimes(1)
+        expect(h.toastError).not.toHaveBeenCalled()
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(RATE_LIMITED_CONNECT_RETRY_MS)
+        })
+        expect(h.acpRestartConnection).toHaveBeenCalledTimes(2)
+        expect(h.acpRestartConnection).toHaveBeenLastCalledWith(
+          expect.objectContaining({ expectedConnectionId: "spawned-conn" })
+        )
+        expect(h.acpConnect).toHaveBeenCalledTimes(1)
+        expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
       } finally {
         vi.useRealTimers()
       }
@@ -10931,9 +11255,9 @@ describe("AIR session failures are told as notifications", () => {
     expect(toastOptions(second).id).not.toBe(toastOptions(first).id)
   })
 
-  it("tells a viewer what happened, without the owner's recovery buttons", async () => {
-    // A viewer watches another client's session; recovering it is the owner's
-    // call (the same gate as goal control).
+  it("gives a window that attached to another window's process the recovery buttons too (#2101)", async () => {
+    // Permissions follow the person, not the tab: a refreshed tab or a phone is
+    // the same user as the window that spawned the agent.
     h.acpFindConnectionForConversation.mockResolvedValue({
       connection_id: "owner-conn",
       event_seq: 5,
@@ -10956,8 +11280,9 @@ describe("AIR session failures are told as notifications", () => {
     } as unknown as EventEnvelope)
 
     expect(h.toastError).toHaveBeenCalledTimes(1)
-    expect(toastOptions(h.toastError.mock.calls[0]).action).toBeUndefined()
-    expect(h.recordAlert.mock.calls[0][0]).not.toHaveProperty("actions")
+    expect(toastOptions(h.toastError.mock.calls[0]).action?.label).toBe(
+      "action.login"
+    )
   })
 
   it("heads a failure passed through whole with its first line", async () => {

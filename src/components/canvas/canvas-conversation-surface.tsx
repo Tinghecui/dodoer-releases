@@ -66,6 +66,7 @@ import type {
   QuestionAnswer,
 } from "@/lib/types"
 import { cn, randomUUID } from "@/lib/utils"
+import { canControlConnection } from "@/lib/connection-control"
 import { userPromptHistory } from "@/lib/composer-history"
 import { turnEndedSince, type TurnEndObserved } from "@/lib/turn-end-signal"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -1303,9 +1304,8 @@ export function CanvasConversationSurface({
           connectionId={conn.connectionId}
           remoteControl={connIsForOtherAgent ? null : conn.remoteControl}
           onRemoteControlOff={
-            conn.connectionId !== null && !conn.isViewer
-              ? handleRemoteControlOff
-              : undefined
+            // #2101: any surface of this user, like the conversation panel.
+            canControlConnection(conn) ? handleRemoteControlOff : undefined
           }
           pendingPermission={conn.pendingPermission}
           pendingQuestion={conn.pendingQuestion}

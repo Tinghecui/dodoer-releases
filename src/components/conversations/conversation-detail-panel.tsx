@@ -64,6 +64,7 @@ import {
 import { computeRects, leafIds } from "@/lib/tab-group-layout"
 import { useTaskContext } from "@/contexts/task-context"
 import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
+import { canControlConnection } from "@/lib/connection-control"
 import { buildAskPrompt, buildQuotedMarkdown } from "@/lib/message-quote"
 import {
   ASK_SELECTION_PARKED_EVENT,
@@ -1192,11 +1193,8 @@ const ConversationTabView = memo(function ConversationTabView({
     }
     // #1647：连接层在发消息的这一轮里收到 `session_lost` 时不弹提示（第一次会自动
     // 重发，用户什么都不用做）；不再自动重发的，这里提示，带排队区的「重试」。
-    // 只读观看的标签不登记失败按钮，连接层照旧自己提示，这里不再弹第二条。
-    if (
-      sessionLostNeedsNotice(sessionLost, autoResend) &&
-      !isViewerRef.current
-    ) {
+    // #2101：本人的任何界面都登记了失败按钮（见 `canRecoverSession`），都在这里提示。
+    if (sessionLostNeedsNotice(sessionLost, autoResend)) {
       const retryId = requeuedId
       notify({
         level: "warning",
@@ -3377,11 +3375,12 @@ const ConversationTabView = memo(function ConversationTabView({
   // isn't decided until that response lands.
   const goalActions = useAdvertisedGoalActions(conn.connectionId, connStatus)
 
+  // #2101: any surface of this user, not just the one that spawned the agent.
+  const goalControlAllowed = canControlConnection(conn)
   const goalControlValue = useMemo<GoalControlValue>(() => {
     const live =
-      conn.connectionId !== null &&
-      (connStatus === "connected" || connStatus === "prompting") &&
-      !conn.isViewer
+      goalControlAllowed &&
+      (connStatus === "connected" || connStatus === "prompting")
     return {
       onGoalControl: live
         ? (action) => {
@@ -3390,14 +3389,7 @@ const ConversationTabView = memo(function ConversationTabView({
         : null,
       actions: goalActions,
     }
-  }, [
-    conn.connectionId,
-    conn.isViewer,
-    connStatus,
-    acpActions,
-    tabId,
-    goalActions,
-  ])
+  }, [goalControlAllowed, connStatus, acpActions, tabId, goalActions])
 
   // AIR session-failure recovery actions — the buttons on a failed turn's
   // notification (the provider raises it; this view answers it). `retry`
@@ -3458,10 +3450,10 @@ const ConversationTabView = memo(function ConversationTabView({
     ]
   )
   // Offered to this session's failure notifications while the view is
-  // mounted (see `AcpActionsValue.registerSessionFailureActions`). Owners of a
-  // live connection only — mirrors the goal-control gate: a viewer watches the
-  // session, and recovering it is the owner's call.
-  const canRecoverSession = conn.connectionId !== null && !conn.isViewer
+  // mounted (see `AcpActionsValue.registerSessionFailureActions`). Any surface
+  // of this user with a live connection (#2101) — mirrors the goal-control
+  // gate; only a delegation child is left out.
+  const canRecoverSession = canControlConnection(conn)
   useEffect(() => {
     if (!canRecoverSession) return
     return acpActions.registerSessionFailureActions(
@@ -3511,10 +3503,9 @@ const ConversationTabView = memo(function ConversationTabView({
   )
 
   // The work this connection has running beyond the turn, for the "N running"
-  // chip on the live activity row. The stop is for owners of a live connection
-  // only — same gate as the failure actions: a viewer has no connection to send
-  // it on.
-  const canStopAsyncTask = conn.connectionId !== null && !conn.isViewer
+  // chip on the live activity row. The stop is for any surface of this user with
+  // a live connection (#2101) — same gate as the failure actions.
+  const canStopAsyncTask = canControlConnection(conn)
   const runsAgentName = getAgentLabel(selectedAgent)
   const liveRuns = useMemo<LiveRunsSource>(
     () => ({
@@ -3955,10 +3946,8 @@ const ConversationTabView = memo(function ConversationTabView({
       connectionId={conn.connectionId}
       remoteControl={connIsForOtherAgent ? null : conn.remoteControl}
       onRemoteControlOff={
-        // Owners of a live connection only, like the stop above.
-        conn.connectionId !== null && !conn.isViewer
-          ? handleRemoteControlOff
-          : undefined
+        // Any surface of this user with a live connection, like the stop above.
+        canControlConnection(conn) ? handleRemoteControlOff : undefined
       }
       pendingPermission={conn.pendingPermission}
       pendingQuestion={conn.pendingQuestion}

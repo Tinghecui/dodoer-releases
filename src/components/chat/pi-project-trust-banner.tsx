@@ -31,9 +31,12 @@
  *
  * Behaviour:
  * - Only for pi, and only when the repo actually ships trust-gated resources.
- * - Owners only — viewers and delegation children don't own the backend process,
- *   so neither the decision nor the restart is theirs to make. Same rule as
- *   `SessionConfigStaleBanner`, whose layout and restart mechanics this mirrors.
+ * - Any surface of this user (#2101); only delegation children are left out —
+ *   the broker owns their process, so neither the decision nor the restart is
+ *   theirs to make. Same rule as `SessionConfigStaleBanner`, whose layout and
+ *   restart mechanics this mirrors.
+ * - An answer that restarts a live pi while it still has work running
+ *   (background tasks, Remote Control, a delegation) asks first (#2101).
  * - Renders with or without a live connection, since the gate's whole job is to
  *   stop the connection from existing until this is answered.
  * - Every answer restarts pi, because it resolves trust once at process startup:
@@ -67,6 +70,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useConnection } from "@/hooks/use-connection"
+import { isConnectionBusy } from "@/lib/connection-teardown"
 import type { AgentType } from "@/lib/types"
 import {
   acpPiAcknowledgeProjectTrust,
@@ -100,19 +104,27 @@ export function PiProjectTrustBanner({
   workingDir: string | undefined
 }) {
   const t = useTranslations("Folder.chat.piProjectTrust")
-  const { status, isViewer, isDelegationChild, reapplyConfig, connect } =
-    useConnection(contextKey)
+  // 忙时确认的文案和连接状态弹窗里的「重新连接」共用。
+  const tConn = useTranslations("Folder.statusBar.connection")
+  const connection = useConnection(contextKey)
+  const { status, isDelegationChild, reapplyConfig, connect } = connection
 
   const [probed, setProbed] = useState<Probed | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [dismissed, setDismissed] = useState(false)
   const [applying, setApplying] = useState(false)
+  // #2101：要重启 pi、而重启会打断正在跑的工作时，先记下用户点的是哪个答案，
+  // 问一句「仍然重启 / 取消」，确认了才去做。
+  const [pendingAnswer, setPendingAnswer] = useState<
+    (() => Promise<void>) | null
+  >(null)
 
-  // Owners only. Deliberately does NOT require a live connection: the launch
-  // gate refuses to start pi in a folder whose grant nobody confirmed, so the
-  // notice has to be reachable while disconnected in order to resolve it.
-  const eligible =
-    agentType === "pi" && !!workingDir && !isViewer && !isDelegationChild
+  // Any surface of this user (#2101: permissions follow the person, not the
+  // tab); delegation children are the broker's. Deliberately does NOT require
+  // a live connection: the launch gate refuses to start pi in a folder whose
+  // grant nobody confirmed, so the notice has to be reachable while
+  // disconnected in order to resolve it.
+  const eligible = agentType === "pi" && !!workingDir && !isDelegationChild
 
   // Every probe carries the generation it was issued in. Switching folders (or
   // disconnecting) bumps it, so a slow reply for the PREVIOUS workspace can't
@@ -164,6 +176,31 @@ export function PiProjectTrustBanner({
   const turnInFlight = status === "prompting"
   const busy = applying || status === "connecting"
   const actionDisabled = turnInFlight || busy
+  // 只有活着的进程才会被重启打断（`applyToPi` 只重启活连接）。
+  const restartInterrupts =
+    !!status &&
+    status !== "disconnected" &&
+    status !== "error" &&
+    // 整个连接状态交给忙时判断，不自己挑字段，以后加的工作种类（比如在跑的
+    // 目标）自动算进来。
+    isConnectionBusy(connection)
+  // 问过以后工作已经忙完：作废这次询问。
+  if (pendingAnswer && !restartInterrupts) setPendingAnswer(null)
+  /** 会重启 pi 的答案走这里：忙时先问，不忙直接做。 */
+  const answerWithRestart = (answer: () => Promise<void>) => {
+    if (actionDisabled) return
+    if (restartInterrupts) {
+      // 函数放进 state 要包一层，不然 React 当它是更新函数。
+      setPendingAnswer(() => answer)
+      return
+    }
+    void answer()
+  }
+  const handleDialogOpenChange = (open: boolean) => {
+    setDialogOpen(open)
+    // 关了再开，问过的不算数。
+    if (!open) setPendingAnswer(null)
+  }
 
   /**
    * Bring pi in line with a decision just made. pi reads trust once, at startup,
@@ -198,7 +235,7 @@ export function PiProjectTrustBanner({
       // grant counts as answered, a decline or revoke clears the record so a
       // later grant is disclosed again instead of riding on a stale "seen".
       await acpPiSetProjectTrust(current.workspace, trusted)
-      setDialogOpen(false)
+      handleDialogOpenChange(false)
 
       if (trusted === false) {
         // Declining changes nothing about the running process — it was already
@@ -236,7 +273,7 @@ export function PiProjectTrustBanner({
     setApplying(true)
     try {
       await acpPiAcknowledgeProjectTrust(current.workspace)
-      setDialogOpen(false)
+      handleDialogOpenChange(false)
       await applyToPi()
       await refresh()
     } catch (error) {
@@ -300,7 +337,7 @@ export function PiProjectTrustBanner({
         </div>
       </div>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Dialog open={dialogOpen} onOpenChange={handleDialogOpenChange}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
@@ -358,12 +395,34 @@ export function PiProjectTrustBanner({
           </div>
 
           <DialogFooter className="gap-2 sm:gap-2">
-            {undisclosedGrant ? (
+            {pendingAnswer && !actionDisabled ? (
+              <>
+                <p className="mr-auto self-center text-xs text-amber-600 dark:text-amber-500">
+                  {tConn("reconnectInterrupts")}
+                </p>
+                <Button
+                  variant="outline"
+                  onClick={() => setPendingAnswer(null)}
+                >
+                  {tConn("reconnectCancel")}
+                </Button>
+                <Button
+                  variant="destructive"
+                  onClick={() => {
+                    const answer = pendingAnswer
+                    setPendingAnswer(null)
+                    void answer()
+                  }}
+                >
+                  {tConn("reconnectConfirm")}
+                </Button>
+              </>
+            ) : undisclosedGrant ? (
               <>
                 <Button
                   variant="outline"
                   disabled={actionDisabled}
-                  onClick={() => void decide(null)}
+                  onClick={() => answerWithRestart(() => decide(null))}
                 >
                   {busy && (
                     <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -372,7 +431,7 @@ export function PiProjectTrustBanner({
                 </Button>
                 <Button
                   disabled={actionDisabled}
-                  onClick={() => void keepGrant()}
+                  onClick={() => answerWithRestart(keepGrant)}
                 >
                   {t("keepTrusted")}
                 </Button>
@@ -394,7 +453,7 @@ export function PiProjectTrustBanner({
                       <span>
                         <Button
                           disabled={actionDisabled}
-                          onClick={() => void decide(true)}
+                          onClick={() => answerWithRestart(() => decide(true))}
                         >
                           {busy && (
                             <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />

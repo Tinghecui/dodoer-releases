@@ -4674,6 +4674,29 @@ export interface ConversationConnectionInfo {
   event_seq: number
 }
 
+/** #2101：`acp_restart_connection` 的结果（后端 `RestartOutcome`）。 */
+export interface AcpRestartOutcome {
+  /** 这个会话现在的连接。 */
+  connectionId: string
+  /** 请求带去的旧连接 id。 */
+  previousConnectionId: string | null
+  /** 这次请求真的断开旧进程、起了新进程；`false` 是别的窗口已经重启过，
+   *  直接给了当前连接。 */
+  restarted: boolean
+}
+
+/** #2101：重启完成后后端广播的频道（后端 `CONNECTION_RESTARTED_EVENT`）。 */
+export const CONNECTION_RESTARTED_EVENT = "acp://connection-restarted"
+
+/** #2101：[`CONNECTION_RESTARTED_EVENT`] 的载荷（后端 `ConnectionRestartedEvent`）。 */
+export interface ConnectionRestartedEvent {
+  oldConnectionId: string
+  newConnectionId: string
+  conversationId: number | null
+  /** 发起重启的窗口自编的 id，用来认出是不是自己发起的。 */
+  restartId: string | null
+}
+
 // ACP agent info returned by acp_list_agents
 export interface AcpAgentInfo {
   agent_type: AgentType

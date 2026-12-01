@@ -2680,8 +2680,9 @@
         "triggerAria": "Agent-Verbindung: {status}",
         "workingDir": "Arbeitsverzeichnis",
         "sessionId": "Sitzungs-ID",
-        "viewerNote": "Mit einer Sitzung verbunden, die einem anderen Client gehört – ein Neuverbinden hängt nur diese Ansicht erneut an.",
         "reconnectInterrupts": "Neu verbinden startet den Agenten neu und unterbricht die laufende Arbeit.",
+        "reconnectConfirm": "Trotzdem neu starten",
+        "reconnectCancel": "Abbrechen",
         "reconnect": "Neu verbinden",
         "reconnecting": "Verbinde neu...",
         "reconnectUnavailable": "Noch keine Sitzung zum Neuverbinden."
@@ -3660,6 +3661,7 @@
         "prompt": "Der letzte Durchlauf wurde unterbrochen, bevor er fertig war. Prüfe zuerst, was bereits erledigt ist, und mach dann dort weiter."
       },
       "acpConnections": {
+        "restartedElsewhere": "In einem anderen Fenster neu gestartet",
         "actions": {
           "openAgentsSettings": "Agenten-Einstellungen öffnen",
           "retry": "Erneut versuchen"

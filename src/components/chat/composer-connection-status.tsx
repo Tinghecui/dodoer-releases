@@ -113,6 +113,8 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
   const { reconnect, getReconnectInfo } = useAcpActions()
   const [open, setOpen] = useState(false)
   const [pending, setPending] = useState(false)
+  // #2101：智能体在忙时，第一次点「重新连接」只问一句，确认了才重启。
+  const [confirming, setConfirming] = useState(false)
 
   const subscribeConn = useCallback(
     (cb: () => void) => {
@@ -216,16 +218,22 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
     reconnectInfo?.workingDir ??
     null
   const sessionId = conn?.sessionId ?? reconnectInfo?.sessionId ?? null
-  // A reconnect on a busy OWNER kills the agent CLI and the work running in it;
-  // a viewer's only detaches and re-attaches, leaving the owner's agent alone —
-  // so only the former is worth warning about.
+  // A reconnect restarts the agent CLI and kills the work running in it — from
+  // ANY window of this user, including one that attached to a process another
+  // window spawned (#2101: the restart is real everywhere now).
   // 进程已经退出时没有活在跑，留下的后台任务数是它死前说的，不用警告。
-  const destructive =
-    conn != null && !conn.isViewer && !agentExited && isConnectionBusy(conn)
+  const destructive = conn != null && !agentExited && isConnectionBusy(conn)
   const canReconnect = reconnectInfo !== null
+
+  const handleOpenChange = useCallback((next: boolean) => {
+    setOpen(next)
+    // 关了再开，问过的不算数：那时智能体可能已经忙完了，也可能又忙起来了。
+    if (!next) setConfirming(false)
+  }, [])
 
   const handleReconnect = useCallback(() => {
     if (!tabId) return
+    setConfirming(false)
     setPending(true)
     void reconnect(tabId)
       .catch(() => {
@@ -238,7 +246,7 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
   // The trigger keeps the native `title` (hover tooltip) it had as a plain span,
   // so the detail is still one hover away now that a click opens the popover.
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -299,29 +307,47 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
           </dl>
         ) : null}
 
-        {conn?.isViewer ? (
-          <p className="text-2xs leading-snug text-muted-foreground">
-            {t("viewerNote")}
-          </p>
-        ) : null}
-
         {canReconnect && destructive ? (
           <p className="text-2xs leading-snug text-amber-600 dark:text-amber-500">
             {t("reconnectInterrupts")}
           </p>
         ) : null}
 
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          className="w-full"
-          disabled={!canReconnect || pending}
-          onClick={handleReconnect}
-        >
-          <RefreshCw className={cn(pending && "animate-spin")} />
-          {pending ? t("reconnecting") : t("reconnect")}
-        </Button>
+        {confirming && destructive && !pending ? (
+          <div className="flex gap-1.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="destructive"
+              className="flex-1"
+              onClick={handleReconnect}
+            >
+              <RefreshCw />
+              {t("reconnectConfirm")}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="flex-1"
+              onClick={() => setConfirming(false)}
+            >
+              {t("reconnectCancel")}
+            </Button>
+          </div>
+        ) : (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="w-full"
+            disabled={!canReconnect || pending}
+            onClick={destructive ? () => setConfirming(true) : handleReconnect}
+          >
+            <RefreshCw className={cn(pending && "animate-spin")} />
+            {pending ? t("reconnecting") : t("reconnect")}
+          </Button>
+        )}
 
         {!canReconnect ? (
           <p className="text-2xs leading-snug text-muted-foreground">

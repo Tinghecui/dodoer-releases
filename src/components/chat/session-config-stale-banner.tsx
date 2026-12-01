@@ -12,6 +12,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useConnection } from "@/hooks/use-connection"
+import { isConnectionBusy } from "@/lib/connection-teardown"
 import { cn } from "@/lib/utils"
 
 /**
@@ -21,12 +22,16 @@ import { cn } from "@/lib/utils"
  * renders its own banner, so the user can spot and resolve them one by one.
  *
  * Behaviour:
- * - Owners only — viewers and delegation children don't own the backend
- *   process, so reconnecting isn't theirs to do.
+ * - Any surface of this user (#2101: permissions follow the person, not the
+ *   tab — a refreshed tab, a phone, a canvas card). Only delegation children
+ *   are left out: the broker owns their process.
  * - "Reconnect to apply" disconnects + resumes the same session (history kept),
  *   so the new process reads current config and the banner clears.
  * - Disabled while a turn is in flight (`prompting`) — reconnecting would
  *   interrupt it — with a tooltip explaining why.
+ * - Other work the restart would kill (background tasks, Remote Control, a
+ *   running delegation) asks first (#2101): the first click swaps the button
+ *   for a warning plus "Restart anyway" / "Cancel".
  * - The X dismisses the banner for the CURRENT drift only; a later settings
  *   change re-shows it.
  * - Responsive via container queries: in a narrow panel (small screen or a
@@ -41,30 +46,37 @@ export function SessionConfigStaleBanner({
   contextKey: string
 }) {
   const t = useTranslations("Folder.chat.configStale")
+  // 忙时确认的文案和连接状态弹窗里的「重新连接」共用。
+  const tConn = useTranslations("Folder.statusBar.connection")
+  const connection = useConnection(contextKey)
   const {
     configStale,
     configStaleKind,
     configStaleDismissed,
-    isViewer,
     isDelegationChild,
     status,
     reapplyConfig,
     dismissConfigStale,
-  } = useConnection(contextKey)
+  } = connection
   // Our own "reconnect in flight" flag. Kept distinct from the connection's
   // `connecting` status because `reapplyConfig` briefly disconnects first.
   const [reconnecting, setReconnecting] = useState(false)
+  // #2101：重启会打断正在跑的工作时，第一次点只问一句，确认了才重启。
+  const [confirming, setConfirming] = useState(false)
 
-  // Owners only: viewers and delegation children don't own the backend process,
-  // so "reconnect to apply" isn't theirs to do.
-  if (!configStale || configStaleDismissed || isViewer || isDelegationChild)
-    return null
+  // Delegation children are the broker's: "reconnect to apply" isn't theirs.
+  if (!configStale || configStaleDismissed || isDelegationChild) return null
 
   const turnInFlight = status === "prompting"
   // Spinner while our reconnect is in flight OR the connection is
   // (re)establishing — `connecting` covers the reconnect `reapplyConfig` fires.
   const busy = reconnecting || status === "connecting"
   const actionDisabled = turnInFlight || busy
+  // 整个连接状态交给忙时判断，不自己挑字段：`ConnectionWork` 以后加了哪种
+  // 工作（比如在跑的目标），这里自动跟上，不会漏问。
+  const interrupts = isConnectionBusy(connection)
+  // 问过以后工作已经忙完：作废这次询问，下次又忙起来时得重新点一次才问。
+  if (confirming && !interrupts) setConfirming(false)
 
   const title =
     configStaleKind === "model_provider"
@@ -73,6 +85,7 @@ export function SessionConfigStaleBanner({
 
   const handleReconnect = async () => {
     if (actionDisabled) return
+    setConfirming(false)
     setReconnecting(true)
     try {
       const reconnected = await reapplyConfig()
@@ -103,38 +116,70 @@ export function SessionConfigStaleBanner({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1 self-end @lg:self-auto">
-          <TooltipProvider>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                {/* Wrapper span so the tooltip still fires while the button is
-                    disabled (disabled elements don't emit pointer events). */}
-                <span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 gap-1.5 border-amber-500/40 bg-transparent text-amber-700 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200"
-                    disabled={actionDisabled}
-                    onClick={handleReconnect}
-                  >
-                    <RefreshCw
-                      className={cn("h-3.5 w-3.5", busy && "animate-spin")}
-                    />
-                    {busy ? t("reconnecting") : t("reconnect")}
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              {turnInFlight && (
-                <TooltipContent>
-                  {t("reconnectDisabledDuringTurn")}
-                </TooltipContent>
-              )}
-            </Tooltip>
-          </TooltipProvider>
+          {confirming && interrupts && !actionDisabled ? (
+            <>
+              <span className="text-amber-700 dark:text-amber-300">
+                {tConn("reconnectInterrupts")}
+              </span>
+              <Button
+                size="sm"
+                variant="destructive"
+                className="h-7 gap-1.5"
+                onClick={() => void handleReconnect()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {tConn("reconnectConfirm")}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 border-amber-500/40 bg-transparent text-amber-700 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200"
+                onClick={() => setConfirming(false)}
+              >
+                {tConn("reconnectCancel")}
+              </Button>
+            </>
+          ) : (
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  {/* Wrapper span so the tooltip still fires while the button is
+                      disabled (disabled elements don't emit pointer events). */}
+                  <span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 gap-1.5 border-amber-500/40 bg-transparent text-amber-700 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200"
+                      disabled={actionDisabled}
+                      onClick={
+                        interrupts
+                          ? () => setConfirming(true)
+                          : () => void handleReconnect()
+                      }
+                    >
+                      <RefreshCw
+                        className={cn("h-3.5 w-3.5", busy && "animate-spin")}
+                      />
+                      {busy ? t("reconnecting") : t("reconnect")}
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                {turnInFlight && (
+                  <TooltipContent>
+                    {t("reconnectDisabledDuringTurn")}
+                  </TooltipContent>
+                )}
+              </Tooltip>
+            </TooltipProvider>
+          )}
           <Button
             size="icon"
             variant="ghost"
             className="h-6 w-6 shrink-0 text-amber-700/70 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300/70 dark:hover:text-amber-200"
-            onClick={dismissConfigStale}
+            onClick={() => {
+              setConfirming(false)
+              dismissConfigStale()
+            }}
             aria-label={t("dismiss")}
           >
             <X className="h-3.5 w-3.5" />

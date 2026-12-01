@@ -2680,8 +2680,9 @@
         "triggerAria": "Agent connection: {status}",
         "workingDir": "Working directory",
         "sessionId": "Session ID",
-        "viewerNote": "Attached to a session another client owns — reconnecting only re-attaches this view.",
         "reconnectInterrupts": "Reconnecting restarts the agent and interrupts the work in progress.",
+        "reconnectConfirm": "Restart anyway",
+        "reconnectCancel": "Cancel",
         "reconnect": "Reconnect",
         "reconnecting": "Reconnecting...",
         "reconnectUnavailable": "Nothing to reconnect to yet."
@@ -3660,6 +3661,7 @@
         "prompt": "The last turn was interrupted before it finished. First check what was already done, then continue from there."
       },
       "acpConnections": {
+        "restartedElsewhere": "Restarted in another window",
         "actions": {
           "openAgentsSettings": "Open Agents settings",
           "retry": "Retry"

@@ -2680,8 +2680,9 @@
         "triggerAria": "Conexión del agente: {status}",
         "workingDir": "Directorio de trabajo",
         "sessionId": "ID de sesión",
-        "viewerNote": "Conectado a una sesión que pertenece a otro cliente: reconectar solo vuelve a adjuntar esta vista.",
         "reconnectInterrupts": "Reconectar reinicia el agente e interrumpe el trabajo en curso.",
+        "reconnectConfirm": "Reiniciar de todos modos",
+        "reconnectCancel": "Cancelar",
         "reconnect": "Reconectar",
         "reconnecting": "Reconectando...",
         "reconnectUnavailable": "Aún no hay ninguna sesión a la que reconectar."
@@ -3660,6 +3661,7 @@
         "prompt": "El último turno se interrumpió antes de terminar. Primero revisa lo que ya se hizo y luego continúa desde ahí."
       },
       "acpConnections": {
+        "restartedElsewhere": "Reiniciado en otra ventana",
         "actions": {
           "openAgentsSettings": "Abrir ajustes de agentes",
           "retry": "Reintentar"

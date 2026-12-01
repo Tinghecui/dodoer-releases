@@ -7,7 +7,8 @@
 #   加上不带版本号的 dodoer-macos-arm64.zip 和门户下载链接用的 dodoer-client-macos-arm64.zip，内容一样；Intel 的是 *-macos-x64.zip，
 #   没有 client 那个别名，每天北京时间 5 点由 desktop-macos-intel.yml 单独编、挂到当时最新的 Release 上）、
 #   自动更新用的 .app.tar.gz + .sig、latest.json 和 latest-client.json（darwin-aarch64，两个都指这个包：装过纯客户端版的 app 从
-#   latest-client.json 查更新，这样就更新成完整版），以及原样带上的上一版 latest-x64.json（Intel 的 app 查它）。
+#   latest-client.json 查更新，这样就更新成完整版），以及原样带上的上一版 latest-x64.json（Intel 的 app 查它）
+#   和 latest-windows-x64.json（Windows 的 app 查它，desktop-windows.yml）。
 #   装好的 app 从 releases/latest/download/latest(-client|-x64).json 查更新
 # - 每晚（北京时间 02:37）编一次 main，冒烟、不发：PR 上只查配置（test.yml 的 Desktop editions），编出来的包最晚第二天知道。
 #   main 的这个提交已经有一次成功的 desktop-macos（前一晚、或者打 tag 发版那次）就跳过
@@ -675,6 +676,14 @@ jobs:
           else
             echo "::notice::上一个 Release 里没有 latest-x64.json（还没发过 Intel 包）"
           fi
+          # Windows 包同理（desktop-windows.yml，一天一版，app 查 latest-windows-x64.json）
+          WIN_MANIFEST=""
+          if gh release download -R "$RELEASE_REPO" -p latest-windows-x64.json -D "$RUNNER_TEMP/win" 2>/dev/null; then
+            cp "$RUNNER_TEMP/win/latest-windows-x64.json" dist/latest-windows-x64.json && WIN_MANIFEST=dist/latest-windows-x64.json
+            echo "带上上一版的 latest-windows-x64.json：$(jq -c '{version, url: .platforms["windows-x86_64"].url}' dist/latest-windows-x64.json)"
+          else
+            echo "::notice::上一个 Release 里没有 latest-windows-x64.json（还没发过 Windows 包）"
+          fi
           rel="v$VERSION"
           if [[ -n "$NOTES_INPUT" ]]; then
             notes="$NOTES_INPUT"
@@ -703,6 +712,7 @@ jobs:
                  "dist/$CLIENT_ALIAS" "dist/$CLIENT_ALIAS.sha256"
                  "dist/$UPDATER" "dist/$UPDATER.sig" dist/latest.json dist/latest-client.json)
           if [[ -n "$X64_MANIFEST" ]]; then files+=("$X64_MANIFEST"); fi
+          if [[ -n "$WIN_MANIFEST" ]]; then files+=("$WIN_MANIFEST"); fi
           if gh release view "$rel" -R "$RELEASE_REPO" >/dev/null 2>&1; then
             gh release upload "$rel" -R "$RELEASE_REPO" --clobber "${files[@]}"
           else

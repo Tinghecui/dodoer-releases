@@ -194,19 +194,21 @@ jobs:
       contents: write
     steps:
       # Intel 包一天才编一次（desktop-macos-intel.yml），挂在当天的某个版本上；一天十几个版本，30 个只够两天多，
-      # 所以带 Intel 包的版本另外留最近 3 个（Intel 用户回退到上一版要用）
-      - name: server 包、桌面包各留最近 30 个，带 Intel 包的再多留 3 个，稳定版用得着的不删
+      # 所以带 Intel 包的版本另外留最近 3 个（Intel 用户回退到上一版要用）；Windows 包同理（desktop-windows.yml）
+      - name: server 包、桌面包各留最近 30 个，带 Intel 包、带 Windows 包的各再多留 3 个，稳定版用得着的不删
         env:
           GH_TOKEN: ${{ github.token }}
           KEEP: "30"
           KEEP_X64: "3"
+          KEEP_WIN: "3"
         run: |
           set -euo pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select((.body // "") | contains("<!-- release-train -->"))
-                  | "\(.created_at) \(.tag_name) \(any(.assets[]; .name | endswith("-macos-x64.app.tar.gz")))"' \
+                  | "\(.created_at) \(.tag_name) \(any(.assets[]; .name | endswith("-macos-x64.app.tar.gz"))) \(any(.assets[]; .name | endswith("-windows-x64-setup.exe")))"' \
             | sort -r > "$RUNNER_TEMP/auto.txt"
           awk '$3 == "true" { print $2 }' "$RUNNER_TEMP/auto.txt" | head -n "$KEEP_X64" > "$RUNNER_TEMP/keep-x64.txt"
+          awk '$4 == "true" { print $2 }' "$RUNNER_TEMP/auto.txt" | head -n "$KEEP_WIN" > "$RUNNER_TEMP/keep-win.txt"
           # 稳定版（stable 这个 Release，promote-stable.yml）用得着的也留着：清单里的下载地址指向的版本、最近 3 个稳定版
           # （桌面包和配对的 server 包；稳定通道上的「回退到上一版」从 history.json 里挑）。读不到稳定版就整步失败、什么都不删
           mkdir -p "$RUNNER_TEMP/stable"
@@ -222,6 +224,7 @@ jobs:
             awk -v p="$prefix" 'index($2, p) == 1 { print $2 }' "$RUNNER_TEMP/auto.txt" | tail -n "+$((KEEP + 1))" \
               | while read -r t; do
                   if grep -qxF "$t" "$RUNNER_TEMP/keep-x64.txt"; then echo "留着 $t（带 Intel 包）"; continue; fi
+                  if grep -qxF "$t" "$RUNNER_TEMP/keep-win.txt"; then echo "留着 $t（带 Windows 包）"; continue; fi
                   if grep -qxF "$t" "$RUNNER_TEMP/keep-stable.txt"; then echo "留着 $t（稳定版用得着）"; continue; fi
                   gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag && echo "删了 $t"
                 done

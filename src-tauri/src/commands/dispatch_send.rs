@@ -266,6 +266,18 @@ impl SessionDriver for ManagerDriver {
         crate::commands::acp::verify_agent_installed(conversation.agent_type)
             .await
             .map_err(|e| e.to_string())?;
+        // 和页面重连同一个口径（`session_prefs`）：接着的会话套它自己记下的
+        // 模型和模式。不套的话连接起在智能体的默认模型上，`record_current`
+        // 又把这个默认记成会话自己的，下次页面重连也跟着变（调度员一直回到
+        // Fable）。
+        let prefs = crate::acp::session_prefs::resolve_connect_prefs(
+            &self.db.conn,
+            conversation.agent_type,
+            conversation.external_id.as_deref(),
+            None,
+            BTreeMap::new(),
+        )
+        .await;
         self.manager
             .spawn_agent(
                 conversation.agent_type,
@@ -274,8 +286,8 @@ impl SessionDriver for ManagerDriver {
                 runtime_env,
                 OWNER_LABEL.to_string(),
                 self.emitter.clone(),
-                None,
-                BTreeMap::new(),
+                prefs.mode_id,
+                prefs.config_values,
             )
             .await
             .map_err(|e| e.to_string())

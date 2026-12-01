@@ -154,7 +154,17 @@ impl SessionLauncher for ManagerLauncher {
         crate::commands::acp::verify_agent_installed(agent)
             .await
             .map_err(|e| e.to_string())?;
-        let mut config = std::collections::BTreeMap::new();
+        // 新会话和页面上新开的一样，套这个智能体的默认模型和模式
+        // （`session_prefs`）；调度员指定了模型时用它指定的。
+        let prefs = crate::acp::session_prefs::resolve_connect_prefs(
+            &self.db.conn,
+            agent,
+            None,
+            None,
+            std::collections::BTreeMap::new(),
+        )
+        .await;
+        let mut config = prefs.config_values;
         if let Some(model) = model {
             config.insert("model".to_string(), model.to_string());
         }
@@ -166,7 +176,7 @@ impl SessionLauncher for ManagerLauncher {
                 runtime_env,
                 OWNER_LABEL.to_string(),
                 self.emitter.clone(),
-                None,
+                prefs.mode_id,
                 config,
             )
             .await

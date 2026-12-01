@@ -3848,7 +3848,8 @@
         "sentHeadHint": "As mensagens abaixo estão esperando por ela. Tente novamente ou remova-a para continuar.",
         "sentSingleHint": "Tente novamente ou remova-a.",
         "agentNotInstalledHint": "{agent} ainda não está instalado ou habilitado.",
-        "agentConnectFailedHint": "Falha na conexão de {agent}."
+        "agentConnectFailedHint": "Falha na conexão de {agent}.",
+        "emptyEditNotSaved": "O conteúdo está vazio e não foi salvo. Para excluir esta mensagem, clique em ×."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "Configurações > Agentes",

@@ -3848,7 +3848,8 @@
         "sentHeadHint": "Les messages suivants l’attendent. Réessayez ou supprimez-le pour continuer.",
         "sentSingleHint": "Réessayez ou supprimez-le.",
         "agentNotInstalledHint": "{agent} n’est pas encore installé ou activé.",
-        "agentConnectFailedHint": "Échec de la connexion de {agent}."
+        "agentConnectFailedHint": "Échec de la connexion de {agent}.",
+        "emptyEditNotSaved": "Le contenu est vide et n'a pas été enregistré. Pour supprimer ce message, cliquez sur ×."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "Paramètres > Agents",

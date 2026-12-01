@@ -3848,7 +3848,8 @@
         "sentHeadHint": "The messages below are waiting for it. Retry it or remove it to continue.",
         "sentSingleHint": "Retry it or remove it.",
         "agentNotInstalledHint": "{agent} is not installed or enabled yet.",
-        "agentConnectFailedHint": "{agent} failed to connect."
+        "agentConnectFailedHint": "{agent} failed to connect.",
+        "emptyEditNotSaved": "The message is empty, so it wasn't saved. To delete it, click ×."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "Settings > Agents",

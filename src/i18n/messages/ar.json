@@ -3848,7 +3848,8 @@
         "sentHeadHint": "الرسائل التي تليها تنتظرها. أعد المحاولة أو احذفها للمتابعة.",
         "sentSingleHint": "أعد المحاولة أو احذفها.",
         "agentNotInstalledHint": "{agent} غير مثبّت أو غير مفعّل بعد.",
-        "agentConnectFailedHint": "فشل اتصال {agent}."
+        "agentConnectFailedHint": "فشل اتصال {agent}.",
+        "emptyEditNotSaved": "المحتوى فارغ، لم يتم الحفظ. لحذف هذه الرسالة انقر على ×."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "الإعدادات > الوكلاء",

@@ -1182,6 +1182,65 @@ describe("MessageInput mid-turn send with no queue", () => {
   })
 })
 
+// #1788：编辑排队消息时删光再回车，原来什么都不做——那条在排队区藏着、
+// 输入框也空了，看着像删掉了，刷新后又回来。现在不接受空内容：提示要删请点 ×，
+// 把原文放回输入框，继续停在编辑里。
+describe("MessageInput empty queue-edit save", () => {
+  const MQ = enMessages.Folder.chat.messageQueue
+
+  afterEach(() => {
+    cleanup()
+    composerHandle.current = null
+    vi.clearAllMocks()
+  })
+
+  it("keeps the queued text and says to use × instead of saving nothing", async () => {
+    const onSaveQueueEdit = vi.fn()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          isEditingQueueItem
+          editingItemId="q-empty"
+          editingDraftBlocks={[{ type: "text", text: "queued words" }]}
+          onSaveQueueEdit={onSaveQueueEdit}
+          onCancelQueueEdit={vi.fn()}
+        />
+      </NextIntlClientProvider>
+    )
+    await waitFor(
+      () => expect(composerHandle.current?.getText()).toBe("queued words"),
+      { timeout: 5000 }
+    )
+    const editor = composerHandle.current!.getEditor()!
+
+    // Ctrl+A 删光
+    act(() => {
+      editor.commands.clearContent(true)
+    })
+    expect(composerHandle.current?.getText()).toBe("")
+
+    act(() => {
+      ;(editor.view.dom as HTMLElement).dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
+
+    expect(onSaveQueueEdit).not.toHaveBeenCalled()
+    expect(toast.info).toHaveBeenCalledWith(MQ.emptyEditNotSaved, {
+      id: expect.any(String),
+    })
+    await waitFor(() =>
+      expect(composerHandle.current?.getText()).toBe("queued words")
+    )
+  })
+})
+
 // The sidebar's "add to session" drops a session mention — the same reference the
 // `@` panel's Sessions group builds — into the active tab's composer.
 describe("MessageInput session-mention attach", () => {

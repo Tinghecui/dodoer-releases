@@ -3848,7 +3848,8 @@
         "sentHeadHint": "Los mensajes de abajo lo están esperando. Reinténtalo o elimínalo para continuar.",
         "sentSingleHint": "Reinténtalo o elimínalo.",
         "agentNotInstalledHint": "{agent} aún no está instalado o habilitado.",
-        "agentConnectFailedHint": "Falló la conexión de {agent}."
+        "agentConnectFailedHint": "Falló la conexión de {agent}.",
+        "emptyEditNotSaved": "El contenido está vacío y no se guardó. Para eliminar este mensaje, haz clic en ×."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "Ajustes > Agentes",

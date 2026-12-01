@@ -3848,7 +3848,8 @@
         "sentHeadHint": "後ろのメッセージが待機しています。再試行するか削除すると、続きが送信されます。",
         "sentSingleHint": "再試行するか、削除してください。",
         "agentNotInstalledHint": "{agent} はまだインストールまたは有効化されていません。",
-        "agentConnectFailedHint": "{agent} の接続に失敗しました。"
+        "agentConnectFailedHint": "{agent} の接続に失敗しました。",
+        "emptyEditNotSaved": "内容が空のため保存しませんでした。このメッセージを削除するには × をクリックしてください。"
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "設定 > エージェント",

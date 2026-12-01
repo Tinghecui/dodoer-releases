@@ -3848,7 +3848,8 @@
         "sentHeadHint": "後面的訊息在等它。重試或刪除它，才會繼續傳送。",
         "sentSingleHint": "可以重試，或刪除它。",
         "agentNotInstalledHint": "{agent} 尚未安裝或啟用。",
-        "agentConnectFailedHint": "{agent} 連線失敗。"
+        "agentConnectFailedHint": "{agent} 連線失敗。",
+        "emptyEditNotSaved": "內容是空的，沒有儲存。要刪掉這則請點 ×。"
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "設定 > Agents",

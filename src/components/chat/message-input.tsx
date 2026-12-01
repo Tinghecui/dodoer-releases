@@ -397,6 +397,8 @@ function stripEmbeddedReferences(doc: JSONContent): JSONContent {
  *  `handleSend`), under one id: pressing Enter into the hold again updates the
  *  toast on screen instead of stacking another copy of it. */
 const HELD_WHILE_RESPONDING_TOAST = "composer-held-while-responding"
+/** 编辑排队消息时删光再回车的提示（#1788），同一个 id 连按不叠。 */
+const EMPTY_QUEUE_EDIT_TOAST = "composer-empty-queue-edit"
 
 function SelectorLoadingChip({ label }: { label: string }) {
   return (
@@ -1994,7 +1996,35 @@ export function MessageInput({
       return
     }
     const draft = buildDraft()
-    if (!draft) return
+    if (!draft) {
+      // #1788：编辑排队消息时删光再回车，不能什么都不做——那条在排队区藏着、
+      // 输入框又空了，看着像删掉了，其实存着的排队数据没动，刷新后又回来、
+      // 点重试还会照原文发出去。空内容不保存：提示要删请点 ×，把原文放回
+      // 输入框，继续停在编辑里。放回下一帧做，理由同上面的还原 effect
+      // （带引用标记的内容会触发 flushSync）。
+      if (isEditingQueueItem) {
+        toast.info(tQueue("emptyEditNotSaved"), {
+          id: EMPTY_QUEUE_EDIT_TOAST,
+        })
+        requestAnimationFrame(() => {
+          const ed = editorRef.current
+          if (!ed) return
+          const editor = ed.getEditor()
+          if (editingDraftBlocks && editingDraftBlocks.length > 0 && editor) {
+            hydrateFromBlocks(
+              editor,
+              editingDraftBlocks,
+              knownInvocationsRef.current
+            )
+          } else if (editingDraftText != null) {
+            ed.setText(editingDraftText)
+          }
+          setComposerEmpty(editor ? isComposerEmpty(editor) : true)
+          ed.focus()
+        })
+      }
+      return
+    }
 
     // Edit mode: save back to queue item
     if (isEditingQueueItem && onSaveQueueEdit) {
@@ -2031,8 +2061,12 @@ export function MessageInput({
     hasUploadingImage,
     tAttach,
     t,
+    tQueue,
     buildDraft,
     isEditingQueueItem,
+    editingDraftBlocks,
+    editingDraftText,
+    hydrateFromBlocks,
     isPrompting,
     onSaveQueueEdit,
     onEnqueue,

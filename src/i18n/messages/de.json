@@ -3848,7 +3848,8 @@
         "sentHeadHint": "Die Nachrichten darunter warten auf sie. Versuche es erneut oder entferne sie, um fortzufahren.",
         "sentSingleHint": "Versuche es erneut oder entferne sie.",
         "agentNotInstalledHint": "{agent} ist noch nicht installiert oder aktiviert.",
-        "agentConnectFailedHint": "Verbindung zu {agent} fehlgeschlagen."
+        "agentConnectFailedHint": "Verbindung zu {agent} fehlgeschlagen.",
+        "emptyEditNotSaved": "Der Inhalt ist leer und wurde nicht gespeichert. Zum Löschen dieser Nachricht auf × klicken."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "Einstellungen > Agenten",

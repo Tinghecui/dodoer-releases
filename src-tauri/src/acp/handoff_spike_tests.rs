@@ -14,10 +14,8 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::PathBuf;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use agent_client_protocol::schema::v1::{
@@ -30,112 +28,22 @@ use agent_client_protocol::{
     on_receive_notification, on_receive_request, Agent, ByteStreams, Client, ConnectionTo,
     Dispatch, Lines, Responder,
 };
-use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use futures::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use serde_json::{json, Value};
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::acp::agent_session::AgentSession;
+use crate::acp::handoff_lines::{HandoffControl, HandoffLines, Handover, NoClose};
 
 const SESSION: &str = "sess-handoff";
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ───────────────────────────── 传输：可交接的读端、不关流的写端 ─────────────────────────────
-
-/// 写端包一层：`close` 只 flush，不 `shutdown`。
-///
-/// 协议库的 `ByteStreams` 在连接正常结束时会 `close` 写端，落到 socket 上就是
-/// `shutdown(SHUT_WR)`，那是作用在整条流上的（不是只关这一个 fd），下一代就再也写不
-/// 进去了。交接用的写端必须不往下传 close。
-struct NoShutdown<W>(W);
-
-impl<W: AsyncWrite + Unpin> AsyncWrite for NoShutdown<W> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
-    }
-
-    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
-    }
-}
-
-/// 交接时留给下一代的东西：读端本身，加上已经从内核读上来、还没切成整行交出去的字节。
-struct Handover<R> {
-    reader: R,
-    leftover: Vec<u8>,
-}
-
-type HandoverSlot<R> = Arc<Mutex<Option<Handover<R>>>>;
-
-/// 自己切行的读端，用来回答完成标准第 3 条「停在整行位置、把还没读的留给下一代」。
-///
-/// 协议库自带的 `ByteStreams` 用 `futures::io::BufReader::lines()`：8 KiB 缓冲加上
-/// 拼了一半的行都在它自己的结构里，连接一丢就跟着丢了。这里把这两样都放在自己手里：
-/// - `pause` 置位以后不再交出任何一行（停在整行处），也不再从内核读；
-/// - 被丢掉（`Drop`）时把读端和缓冲里剩下的字节一起放进 `slot`，下一代用
-///   `Cursor(leftover).chain(reader)` 接着读。
-///
-/// 真的 `execve` 时，`leftover` 要跨过 exec（例如写进一个不带 close-on-exec 的
-/// memfd 或者交接文件，新程序读回来接在前面）；进程内的测试里直接从 `slot` 拿。
-struct HandoffLines<R> {
-    reader: Option<R>,
-    buf: Vec<u8>,
-    pause: Arc<AtomicBool>,
-    emitted: Arc<AtomicUsize>,
-    slot: HandoverSlot<R>,
-}
-
-impl<R: AsyncRead + Unpin> futures::Stream for HandoffLines<R> {
-    type Item = std::io::Result<String>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        loop {
-            if this.pause.load(Ordering::Acquire) {
-                // 不登记唤醒：停下来的这一代接下来只会被丢掉。
-                return Poll::Pending;
-            }
-            if let Some(pos) = this.buf.iter().position(|b| *b == b'\n') {
-                let mut line: Vec<u8> = this.buf.drain(..=pos).collect();
-                line.pop();
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                this.emitted.fetch_add(1, Ordering::AcqRel);
-                return Poll::Ready(Some(
-                    String::from_utf8(line)
-                        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err)),
-                ));
-            }
-            let Some(reader) = this.reader.as_mut() else {
-                return Poll::Ready(None);
-            };
-            let mut chunk = [0u8; 8192];
-            match Pin::new(reader).poll_read(cx, &mut chunk) {
-                Poll::Ready(Ok(0)) => return Poll::Ready(None),
-                Poll::Ready(Ok(n)) => this.buf.extend_from_slice(&chunk[..n]),
-                Poll::Ready(Err(err)) => return Poll::Ready(Some(Err(err))),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-    }
-}
-
-impl<R> Drop for HandoffLines<R> {
-    fn drop(&mut self) {
-        if let Some(reader) = self.reader.take() {
-            let leftover = std::mem::take(&mut self.buf);
-            *self.slot.lock().unwrap() = Some(Handover { reader, leftover });
-        }
-    }
-}
+//
+// 第一代用的是产品代码（`crate::acp::handoff_lines`）：自己切行的 `HandoffLines` 和
+// close 不往下传的 `NoClose`，和每条智能体连接走的是同一套（#1982 第 2 行）。
+// 真的 `execve` 时，`leftover` 要跨过 exec（写进交接清单），新程序读回来接在前面；
+// 进程内的测试里直接从控制柄取。
 
 type TokioCompat = Compat<tokio::net::UnixStream>;
 
@@ -152,7 +60,7 @@ fn line_sink(
     sock: &StdUnixStream,
 ) -> impl futures::Sink<String, Error = std::io::Error> + Send + 'static {
     futures::sink::unfold(
-        NoShutdown(dup_for_tokio(sock).compat_write()),
+        NoClose(dup_for_tokio(sock).compat_write()),
         async move |mut writer, line: String| {
             let mut bytes = line.into_bytes();
             bytes.push(b'\n');
@@ -164,21 +72,17 @@ fn line_sink(
 }
 
 struct FirstGenTransport {
-    pause: Arc<AtomicBool>,
-    emitted: Arc<AtomicUsize>,
-    slot: HandoverSlot<TokioCompat>,
+    control: Mutex<Option<HandoffControl<TokioCompat>>>,
 }
 
 impl FirstGenTransport {
     fn new() -> Self {
         Self {
-            pause: Arc::new(AtomicBool::new(false)),
-            emitted: Arc::new(AtomicUsize::new(0)),
-            slot: Arc::new(Mutex::new(None)),
+            control: Mutex::new(None),
         }
     }
 
-    /// 第一代的传输：自己切行的读端 + 不关流的写端。
+    /// 第一代的传输：产品代码里自己切行的读端 + 不关流的写端。
     fn lines(
         &self,
         sock: &StdUnixStream,
@@ -186,23 +90,22 @@ impl FirstGenTransport {
         impl futures::Sink<String, Error = std::io::Error> + Send + 'static,
         HandoffLines<TokioCompat>,
     > {
-        Lines::new(
-            line_sink(sock),
-            HandoffLines {
-                reader: Some(dup_for_tokio(sock).compat()),
-                buf: Vec::new(),
-                pause: Arc::clone(&self.pause),
-                emitted: Arc::clone(&self.emitted),
-                slot: Arc::clone(&self.slot),
-            },
-        )
+        let (lines, control) = HandoffLines::new(dup_for_tokio(sock).compat());
+        *self.control.lock().unwrap() = Some(control);
+        Lines::new(line_sink(sock), lines)
+    }
+
+    fn control(&self) -> HandoffControl<TokioCompat> {
+        self.control
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("第一代的传输已经建好")
     }
 
     fn take_handover(&self) -> Handover<TokioCompat> {
-        self.slot
-            .lock()
-            .unwrap()
-            .take()
+        self.control()
+            .take_handover()
             .expect("第一代被丢掉时应该把读端交出来")
     }
 }
@@ -211,10 +114,10 @@ impl FirstGenTransport {
 fn second_gen_transport(
     sock: &StdUnixStream,
     handover: Handover<TokioCompat>,
-) -> ByteStreams<NoShutdown<TokioCompat>, impl AsyncRead + Send + 'static> {
+) -> ByteStreams<NoClose<TokioCompat>, impl AsyncRead + Send + 'static> {
     let Handover { reader, leftover } = handover;
     ByteStreams::new(
-        NoShutdown(dup_for_tokio(sock).compat_write()),
+        NoClose(dup_for_tokio(sock).compat_write()),
         futures::io::Cursor::new(leftover).chain(reader),
     )
 }
@@ -629,13 +532,13 @@ async fn lines_written_during_the_switch_arrive_exactly_once() {
     .await;
     // 停在整行处：读端不再交出行。已经交出去的行都要被第一代处理完再丢掉它，
     // 不然它们在协议库内部的队列里，会跟着这一代一起没了。
-    first.pause.store(true, Ordering::Release);
+    first.control().pause();
     assert!(
         !writer_done.load(Ordering::Acquire),
         "换代时 agent 应该还在写"
     );
     wait_until("第一代处理完已经交出去的行", || {
-        gen1_seen.lock().unwrap().len() == first.emitted.load(Ordering::Acquire)
+        gen1_seen.lock().unwrap().len() == first.control().emitted()
     })
     .await;
     drop_generation(gen1).await;

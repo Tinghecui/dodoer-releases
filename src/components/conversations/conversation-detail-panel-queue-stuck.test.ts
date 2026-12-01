@@ -846,4 +846,17 @@ describe("undelivered first message ends the turn as not finished", () => {
       'updateConversationLocal(id, { status: "cancelled" })'
     )
   })
+
+  // #1821：队首失败种类要传进判断（restored、offline 不标），也要进依赖，
+  // 不然种类变了 effect 不重跑；参数在类型上是可选的，漏传编译不报错
+  it("passes the head failure kind and depends on it", () => {
+    const effect = between("shouldMarkUndeliveredFirstMessage({", "}, [\n")
+    expect(effect).toContain("queueHeadFailure: queueHeadFailureKind,")
+    const deps = between(
+      "shouldMarkUndeliveredFirstMessage({",
+      "// Cowork fork（#792）"
+    )
+    const depList = deps.slice(deps.indexOf("}, [\n"))
+    expect(depList).toContain("queueHeadFailureKind,")
+  })
 })

@@ -74,6 +74,9 @@ pub mod work_task_tools;
 pub mod zcode;
 pub(crate) mod zcode_turn;
 
+// 可交出的 stdio 读写端（#1982）：自己切行的读端、close 不往下传的写端。
+pub(crate) mod handoff_lines;
+
 // 技术验证（#1981）：原地换程序时接上已经握过手的连接。只有测试。
 #[cfg(all(test, unix))]
 mod handoff_spike_tests;

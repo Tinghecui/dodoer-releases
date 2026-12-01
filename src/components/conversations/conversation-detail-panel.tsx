@@ -1495,6 +1495,7 @@ const ConversationTabView = memo(function ConversationTabView({
     if (
       !shouldMarkUndeliveredFirstMessage({
         queueHeadFailed,
+        // #1821 刷新后读回的、#1962 断网待重发的队首都不算没送达
         queueHeadFailure: queueHeadFailureKind,
         rowStatus,
         rowMessageCount,

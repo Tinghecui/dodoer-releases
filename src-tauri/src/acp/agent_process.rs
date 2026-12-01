@@ -30,6 +30,8 @@ use agent_client_protocol::{Client, Conductor, ConnectTo, Lines, Role};
 use tokio::process::Child;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+use super::handoff_lines::{HandoffLines, NoClose};
+
 // 认领传输（#1982）：服务端原地换程序以后，用上一代交过来的 pid 和管道 fd
 // 接回智能体。等退出要用 pidfd，只有 Linux。
 #[cfg(target_os = "linux")]
@@ -1478,6 +1480,9 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
 /// 智能体 stdio 上的一行一行的 JSON-RPC：读端按行切、经过 `omit_null_error_data`，
 /// 写端每行补换行。有 `debug_callback` 时每一行经过都调一次。
 /// 自己起的智能体和认领回来的（见 [`adopted`]）共用这一份。
+///
+/// 读端用自己切行的 [`HandoffLines`]、写端包 [`NoClose`]（#1982）：切出来的行和
+/// `BufReader::lines()` 一样，只是缓冲在自己手里、连接结束时不关写端，交出连接时用得上。
 fn stdio_lines<W, R>(
     child_stdin: W,
     child_stdout: R,
@@ -1490,31 +1495,30 @@ where
     W: tokio::io::AsyncWrite + Send + Unpin + 'static,
     R: tokio::io::AsyncRead + Send + Unpin + 'static,
 {
-    use futures::io::BufReader;
-    use futures::AsyncBufReadExt;
     use futures::AsyncWriteExt;
     use futures::StreamExt;
 
+    // 还没有人去停它、取剩下的字节（交出连接是 #1982 第 3 行），控制柄先丢掉。
+    let (stdout_lines, _control) = HandoffLines::new(child_stdout.compat());
+    let child_stdin = NoClose(child_stdin.compat_write());
+
     // Convert stdio to line streams with optional debug inspection
     let incoming_lines = if let Some(callback) = debug_callback.clone() {
-        Box::pin(
-            BufReader::new(child_stdout.compat())
-                .lines()
-                .inspect(move |result| {
-                    if let Ok(line) = result {
-                        callback(line, LineDirection::Stdout);
-                    }
-                }),
-        ) as std::pin::Pin<Box<dyn futures::Stream<Item = std::io::Result<String>> + Send>>
+        Box::pin(stdout_lines.inspect(move |result| {
+            if let Ok(line) = result {
+                callback(line, LineDirection::Stdout);
+            }
+        }))
+            as std::pin::Pin<Box<dyn futures::Stream<Item = std::io::Result<String>> + Send>>
     } else {
-        Box::pin(BufReader::new(child_stdout.compat()).lines())
+        Box::pin(stdout_lines)
     };
     let incoming_lines = incoming_lines.map(|line| line.map(omit_null_error_data));
 
     // Create a sink that writes lines (with newlines) to stdin with optional debug logging
     let outgoing_sink = if let Some(callback) = debug_callback {
         Box::pin(futures::sink::unfold(
-            (child_stdin.compat_write(), callback),
+            (child_stdin, callback),
             async move |(mut writer, callback), line: String| {
                 callback(&line, LineDirection::Stdin);
                 let mut bytes = line.into_bytes();
@@ -1525,7 +1529,7 @@ where
         )) as std::pin::Pin<Box<dyn futures::Sink<String, Error = std::io::Error> + Send>>
     } else {
         Box::pin(futures::sink::unfold(
-            child_stdin.compat_write(),
+            child_stdin,
             async move |mut writer, line: String| {
                 let mut bytes = line.into_bytes();
                 bytes.push(b'\n');
@@ -2266,6 +2270,65 @@ read -r _"#;
             .expect_err("the agent refused initialize");
         assert_eq!(error.data, None);
         assert_eq!(error.to_string(), "Authentication required");
+    }
+
+    /// 读端换成自己切行的（#1982）以后，经过真的智能体管道的行和以前一样：
+    /// 一行几百 KB、带多字节字符，最后一行没有换行、agent 关掉 stdout 以后照样到，
+    /// debug 回调两行都看得到，`\r\n` 结尾的行去掉了 `\r`。
+    #[cfg(unix)]
+    #[test]
+    fn a_long_unterminated_last_line_reaches_the_client_whole() {
+        use agent_client_protocol::schema::v1::InitializeRequest;
+        use agent_client_protocol::schema::ProtocolVersion;
+        use agent_client_protocol::{Agent, ConnectionTo};
+
+        // 先答一个带 `data: null` 的错误（以 \r\n 结尾），再答 initialize：
+        // `_meta.pad` 是 300000 个 x 加上 「行」，整行没有换行；然后关掉 stdout、留着进程。
+        let script = r#"read -r line
+id=$(printf '%s' "$line" | sed -E 's/.*"id":"([^"]*)".*/\1/')
+printf '{"jsonrpc": "2.0", "id": "other", "error": {"code": 1, "message": "x", "data": null}}\r\n'
+pad=$(head -c 300000 /dev/zero | tr '\0' x)
+printf '{"jsonrpc":"2.0","id":"%s","result":{"protocolVersion":1,"_meta":{"pad":"%s行"}}}' "$id" "$pad"
+exec 1>&-
+read -r _"#;
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_in = Arc::clone(&seen);
+        let agent = AcpAgent::from_args(["/bin/sh", "-c", script])
+            .unwrap()
+            .with_debug(move |line, direction| {
+                if matches!(direction, LineDirection::Stdout) {
+                    seen_in.lock().unwrap().push(line.to_string());
+                }
+            });
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let response = rt
+            .block_on(
+                Client
+                    .builder()
+                    .connect_with(agent, async |cx: ConnectionTo<Agent>| {
+                        cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
+                            .block_task()
+                            .await
+                    }),
+            )
+            .expect("initialize answered");
+        let pad = response
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get("pad"))
+            .and_then(|pad| pad.as_str())
+            .expect("_meta.pad")
+            .to_string();
+        assert_eq!(pad.len(), 300_000 + "行".len());
+        assert!(pad.ends_with("x行"));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "两行都经过 debug 回调");
+        assert!(
+            !seen[0].ends_with('\r'),
+            "\\r\\n 结尾的行去掉了 \\r：{}",
+            seen[0]
+        );
+        assert!(seen[1].ends_with("行\"}}}"));
     }
 
     /// 进程还在跑（僵尸不算：被过继给 1 号进程以后，收尸可能慢一拍）。

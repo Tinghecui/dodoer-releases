@@ -175,17 +175,24 @@ describe("开通员工", () => {
     expect(screen.queryByText("假密码-甲乙丙")).not.toBeInTheDocument()
   })
 
-  it("exists 显示服务端给的 message", async () => {
-    route({ user_add: () => failWith("exists", "这个登录名已经有人用了") })
+  it("exists 显示自己的一句（跟界面语言），不照搬服务端那句（#1965）", async () => {
+    route({
+      user_add: () =>
+        failWith(
+          "exists",
+          "bob 已经开通了；要修复用员工列表里的「检查修复」（命令行 cowork user add bob）"
+        ),
+    })
     renderMembers()
     await rowOf("alice")
     fireEvent.change(screen.getByLabelText(T.adminAddName), {
-      target: { value: "bob" },
+      target: { value: " bob " },
     })
     fireEvent.click(screen.getByRole("button", { name: T.adminAddSubmit }))
     expect(
-      await screen.findByText("这个登录名已经有人用了")
+      await screen.findByText(T.adminAddExists.replace("{name}", "bob"))
     ).toBeInTheDocument()
+    expect(screen.queryByText(/检查修复/)).toBeNull()
     expect(
       screen.getByRole("button", { name: T.adminAddSubmit })
     ).not.toBeDisabled()
@@ -292,10 +299,22 @@ describe("ccr（#1882 完成标准 5）", () => {
       await within(bob).findByText(T.adminCcrNotInstalled)
     ).toBeInTheDocument()
     expect(within(bob).queryByText(T.adminCcrLoginHint)).toBeNull()
+    // 没装时「启用」点不了，旁边写先安装（#1965）
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrEnable })
+    ).toBeDisabled()
+    expect(within(bob).getByText(T.adminCcrInstallFirst)).toBeInTheDocument()
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrInstall })
+    ).not.toBeDisabled()
     const carol = await expand("carol")
     expect(await within(carol).findByText(T.adminCcrLoggedIn)).toBeVisible()
     expect(within(carol).getByText(T.adminCcrOn)).toBeInTheDocument()
     expect(within(carol).queryByText(T.adminCcrLoginHint)).toBeNull()
+    expect(
+      within(carol).getByRole("button", { name: T.adminCcrEnable })
+    ).not.toBeDisabled()
+    expect(within(carol).queryByText(T.adminCcrInstallFirst)).toBeNull()
   })
 
   it("安装带长超时，调用期间按钮禁用，完成后用返回值刷新", async () => {

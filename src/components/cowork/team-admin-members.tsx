@@ -62,21 +62,27 @@ type PendingAction = { kind: "disable" | "enable" | "reset"; user: AdminUser }
 /**
  * 一次 `cowork_admin` 失败给人看的样子：登录过期带门户链接（有的话），
  * `forbidden`、`not_implemented` 是固定的一句，别的用服务端给的 message。
+ * 开号时给了 `existsName`：`exists` 也换成自己的一句（服务端那句叫人去用
+ * 门户的「检查修复」和命令行，这个页面上都没有，而且总是中文）。
  */
 export function TeamAdminErrorNotice({
   error,
   portalUrl,
   className,
+  existsName,
 }: {
   error: CoworkTeamError
   portalUrl: string | null
   className?: string
+  existsName?: string
 }) {
   const t = useTranslations("CoworkTeam")
   let text: string
   if (error.code === TEAM_SIGNED_OUT_CODE) text = t("adminSignedOut")
   else if (error.code === "forbidden") text = t("adminForbidden")
   else if (error.code === "not_implemented") text = t("adminNotImplemented")
+  else if (error.code === "exists" && existsName)
+    text = t("adminAddExists", { name: existsName })
   else text = error.message || t("errorGeneric")
   return (
     <div role="alert" className={cn("text-xs text-destructive", className)}>
@@ -151,6 +157,8 @@ function AddUserForm({
   const [label, setLabel] = useState("")
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState<CoworkTeamError | null>(null)
+  // 出错那次提交的登录名：`exists` 的提示里用它，不跟着输入框改
+  const [failedName, setFailedName] = useState("")
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
@@ -180,6 +188,7 @@ function AddUserForm({
         if (!mounted.current) return
         setAdding(false)
         setError(toCoworkTeamError(err))
+        setFailedName(login)
       }
     )
   }
@@ -225,7 +234,13 @@ function AddUserForm({
           {adding ? t("adminAddSubmitting") : t("adminAddSubmit")}
         </Button>
       </div>
-      {error && <TeamAdminErrorNotice error={error} portalUrl={portalUrl} />}
+      {error && (
+        <TeamAdminErrorNotice
+          error={error}
+          portalUrl={portalUrl}
+          existsName={failedName}
+        />
+      )}
     </form>
   )
 }
@@ -303,6 +318,8 @@ function CcrPanel({
   }, [ccr, name])
 
   const locked = busy || ccr?.installing === true
+  // 没装时「启用」点不了：服务端那句报错给的是命令行，这里改成提示先点安装
+  const needsInstall = ccr !== null && !ccr.installed && !ccr.installing
 
   let state: string | null = null
   if (ccr?.installing) state = t("adminCcrInstalling")
@@ -347,7 +364,7 @@ function CcrPanel({
           type="button"
           size="xs"
           variant="outline"
-          disabled={locked}
+          disabled={locked || needsInstall}
           onClick={() => run(() => adminCcrEnable(name))}
         >
           {t("adminCcrEnable")}
@@ -362,6 +379,11 @@ function CcrPanel({
           {t("adminCcrDisable")}
         </Button>
       </div>
+      {needsInstall && (
+        <p className="text-xs text-muted-foreground">
+          {t("adminCcrInstallFirst")}
+        </p>
+      )}
       {error && <TeamAdminErrorNotice error={error} portalUrl={portalUrl} />}
     </div>
   )

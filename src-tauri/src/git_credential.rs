@@ -61,14 +61,17 @@ pub fn absolutize(p: &Path) -> PathBuf {
 
 /// Replace an executable script in one step (a staging file, then a rename),
 /// so a git command running it never reads half of it.
-#[cfg(unix)]
 fn write_script(path: &Path, content: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let staging = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let written = std::fs::write(&staging, content)
-        .and_then(|()| std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)))
-        .and_then(|()| std::fs::rename(&staging, path));
+    let written = std::fs::write(&staging, content);
+    #[cfg(unix)]
+    let written = written.and_then(|()| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755))
+    });
+    // Windows 上 rename 会替换已有的文件。
+    let written = written.and_then(|()| std::fs::rename(&staging, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&staging);
     }
@@ -364,20 +367,69 @@ esac
     #[cfg(windows)]
     {
         let script_path = app_data_dir.join("git-askpass.bat");
-        if !script_path.exists() {
-            let content = r#"@echo off
-echo %1 | findstr /i "username" >nul
-if %errorlevel% equ 0 (
-    echo %CODEG_GIT_USERNAME%
-    exit /b
+        // 和上面 git-askpass.sh 一样：设了 CODEG_GIT_ORIGIN 时，只有提问里的
+        // scheme 和主机（去掉 user@、默认端口，比较不分大小写）等于它才回答。
+        // 提问先在不开延迟展开时存进变量，之后都用 !var! 取值：用户名、口令里的
+        // & % ^ ! 不会被 cmd 再解释一遍。echo( 在值为空时也只输出空行。
+        // 拆 URL 不用 for /f：它默认跳过 ; 开头的行、跳过开头的分隔符，在开着
+        // 延迟展开时还会把值里成对的 ! 当变量展开掉，构造的地址（https://;x@evil/@host、
+        // https:///@host、https://host!@evil/!）能让拆出来的主机不是 git 真正连的
+        // 那台。这里一个字符一个字符地取：scheme 是第一个 :// 之前的，主机是它之后到
+        // 第一个 / 或 ' 之前的；没有 :// 、主机为空都不回答。
+        let content = r#"@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+set "ask=%~1"
+setlocal EnableDelayedExpansion
+if not defined ask exit /b 0
+if not defined CODEG_GIT_ORIGIN goto codeg_answer
+set "url=!ask:*'=!"
+if "!url!"=="!ask!" exit /b 0
+if not defined url exit /b 0
+set "rest=!url:*://=!"
+if "!rest!"=="!url!" exit /b 0
+set "scheme="
+set "s=!url!"
+:codeg_scheme
+if "!s:~0,3!"=="://" goto codeg_host_start
+set "scheme=!scheme!!s:~0,1!"
+set "s=!s:~1!"
+goto codeg_scheme
+:codeg_host_start
+set "rest="
+set "s=!url:*://=!"
+:codeg_host
+if not defined s goto codeg_user
+set "c=!s:~0,1!"
+if "!c!"=="/" goto codeg_user
+if "!c!"=="'" goto codeg_user
+set "rest=!rest!!c!"
+set "s=!s:~1!"
+goto codeg_host
+:codeg_user
+if not defined rest exit /b 0
+if not "!rest:*@=!"=="!rest!" (
+  set "rest=!rest:*@=!"
+  goto codeg_user
 )
-echo %1 | findstr /i "password" >nul
-if %errorlevel% equ 0 (
-    echo %CODEG_GIT_PASSWORD%
-    exit /b
+if /i "!scheme!"=="https" if "!rest:~-4!"==":443" set "rest=!rest:~0,-4!"
+if /i "!scheme!"=="http" if "!rest:~-3!"==":80" set "rest=!rest:~0,-3!"
+if /i not "!scheme!://!rest!"=="!CODEG_GIT_ORIGIN!" exit /b 0
+:codeg_answer
+if /i not "!ask:username=!"=="!ask!" (
+  echo(!CODEG_GIT_USERNAME!
+  exit /b 0
 )
-"#;
-            std::fs::write(&script_path, content)?;
+if /i not "!ask:password=!"=="!ask!" (
+  echo(!CODEG_GIT_PASSWORD!
+  exit /b 0
+)
+exit /b 0
+"#
+        .replace('\n', "\r\n");
+        // 批处理用 CRLF：只有 LF 时 cmd 找 goto 的标签可能找错。
+        // 内容和现在的不一样（旧版本写的、崩溃留下的空文件）就整个换掉。
+        if std::fs::read_to_string(&script_path).ok().as_deref() != Some(content.as_str()) {
+            write_script(&script_path, &content)?;
         }
         Ok(script_path)
     }
@@ -809,6 +861,7 @@ mod tests {
 
     // git names the host as the remote spells it: capitals, a written-out
     // default port. That is still the token's host.
+    #[cfg(unix)]
     #[test]
     fn the_askpass_script_matches_the_host_however_it_is_spelled() {
         let dir = tempfile::tempdir().unwrap();
@@ -842,6 +895,7 @@ mod tests {
 
     // A git user name may itself hold an `@` (`alice@corp.com`): the host is
     // what follows the last `@` before the path.
+    #[cfg(unix)]
     #[test]
     fn the_askpass_script_answers_a_user_name_with_an_at_sign() {
         let dir = tempfile::tempdir().unwrap();
@@ -854,6 +908,127 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "ghp_STORED");
+    }
+
+    // Windows 的 git-askpass.bat：设了 CODEG_GIT_ORIGIN 时只回答那台主机的提问
+    // （主机大小写不同、写出默认端口也算同一台），别的主机什么都不输出；没设时
+    // 照旧回答。旧版本留下的脚本会被换掉。
+    #[cfg(windows)]
+    fn ask_windows_askpass(origin: Option<&str>, prompt: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("git-askpass.bat"),
+            "@echo off\r\necho %CODEG_GIT_PASSWORD%\r\n",
+        )
+        .unwrap();
+        let script = ensure_askpass_script(dir.path()).unwrap();
+        let mut cmd = std::process::Command::new(&script);
+        cmd.arg(prompt)
+            .env("CODEG_GIT_USERNAME", "alice")
+            .env("CODEG_GIT_PASSWORD", "ghp_STORED&x%y^z");
+        match origin {
+            Some(origin) => cmd.env("CODEG_GIT_ORIGIN", origin),
+            None => cmd.env_remove("CODEG_GIT_ORIGIN"),
+        };
+        let out = cmd.output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_askpass_script_answers_only_the_token_host() {
+        let github = Some("https://github.com");
+        assert_eq!(
+            ask_windows_askpass(github, "Password for 'https://alice@github.com': "),
+            "ghp_STORED&x%y^z"
+        );
+        assert_eq!(
+            ask_windows_askpass(github, "Username for 'https://github.com': "),
+            "alice"
+        );
+        assert_eq!(
+            ask_windows_askpass(github, "Password for 'https://alice@gitlab.example': "),
+            ""
+        );
+        assert_eq!(
+            ask_windows_askpass(github, "Password for 'http://alice@github.com': "),
+            ""
+        );
+        assert_eq!(
+            ask_windows_askpass(github, "Password for 'https://github.com.evil.test': "),
+            ""
+        );
+    }
+
+    // 构造的地址不能让脚本拆出 git 并不连的主机：; 开头的用户名、路径里的 @、
+    // 没有 // 、主机为空、成对的 !（开着延迟展开时会被当变量吃掉）。
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_askpass_script_is_not_fooled_by_a_crafted_address() {
+        let github = Some("https://github.com");
+        for prompt in [
+            "Password for 'https://;x@evil.test/@github.com': ",
+            "Password for 'https://evil.test/@github.com': ",
+            "Password for 'https:@github.com': ",
+            "Password for 'https:///@github.com': ",
+            "Password for 'https://github.com!@evil.test/!': ",
+        ] {
+            assert_eq!(ask_windows_askpass(github, prompt), "", "{prompt}");
+        }
+        // 用户名带 ! 的同一台主机照旧回答
+        assert_eq!(
+            ask_windows_askpass(github, "Password for 'https://a!b@github.com/x/y.git': "),
+            "ghp_STORED&x%y^z"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_askpass_script_matches_the_host_however_it_is_spelled() {
+        let github = Some("https://github.com");
+        assert_eq!(
+            ask_windows_askpass(github, "Password for 'https://alice@GitHub.com': "),
+            "ghp_STORED&x%y^z"
+        );
+        assert_eq!(
+            ask_windows_askpass(github, "Password for 'https://github.com:443': "),
+            "ghp_STORED&x%y^z"
+        );
+        assert_eq!(
+            ask_windows_askpass(
+                Some("https://git.corp.test"),
+                "Password for 'https://alice@corp.com@git.corp.test': "
+            ),
+            "ghp_STORED&x%y^z"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_askpass_script_answers_without_a_host_limit() {
+        assert_eq!(
+            ask_windows_askpass(None, "Password for 'https://alice@gitlab.example': "),
+            "ghp_STORED&x%y^z"
+        );
+        assert_eq!(
+            ask_windows_askpass(None, "Username for 'https://gitlab.example': "),
+            "alice"
+        );
+    }
+
+    // 内容和代码里的不一样就重写（Windows 上原来只在文件不存在时写）。
+    #[test]
+    fn the_askpass_script_replaces_an_older_one() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let name = "git-askpass.sh";
+        #[cfg(windows)]
+        let name = "git-askpass.bat";
+        std::fs::write(dir.path().join(name), "old").unwrap();
+        let script = ensure_askpass_script(dir.path()).unwrap();
+        let content = std::fs::read_to_string(&script).unwrap();
+        assert!(content.contains("CODEG_GIT_ORIGIN"), "{content}");
+        assert_eq!(ensure_askpass_script(dir.path()).unwrap(), script);
     }
 
     // A forge address that doesn't parse must not leave the token to any

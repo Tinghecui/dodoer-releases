@@ -8761,7 +8761,7 @@
     "adminCcrInstallFirst": "먼저 설치한 뒤 사용하세요",
     "adminCcrDisable": "ccr 비활성화",
     "adminCcrInstalling": "아직 설치 중…",
-    "adminCcrInstallingNow": "ccr 설치 중… 10~20초 정도 걸립니다.",
+    "adminCcrInstallingNow": "ccr 설치 중… 1분 정도 걸릴 수 있습니다.",
     "adminCcrInstalledEnabled": "ccr이 설치되고 활성화되었습니다: 이 동료의 작업 공간은 이제 ccr을 통해 Claude를 사용합니다.",
     "adminCcrInstalledNotEnabled": "ccr이 설치되었지만 아직 활성화되지 않았습니다: 작업 공간은 기존 Claude를 그대로 사용합니다. 전환하려면 ccr 활성화를 누르세요.",
     "adminCcrLoginHint": "로그인은 본인이 자신의 터미널에서 ccr을 실행한 뒤 /login을 입력해야 합니다. 관리자가 대신할 수 없습니다.",

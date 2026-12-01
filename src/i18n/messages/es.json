@@ -8761,7 +8761,7 @@
     "adminCcrInstallFirst": "Instala ccr primero y luego actívalo",
     "adminCcrDisable": "Desactivar ccr",
     "adminCcrInstalling": "Todavía instalando…",
-    "adminCcrInstallingNow": "Instalando ccr… puede tardar entre 10 y 20 segundos.",
+    "adminCcrInstallingNow": "Instalando ccr… puede tardar alrededor de un minuto.",
     "adminCcrInstalledEnabled": "ccr está instalado y activado: el espacio de trabajo de esta persona ahora usa Claude a través de ccr.",
     "adminCcrInstalledNotEnabled": "ccr está instalado pero no activado: su espacio de trabajo sigue usando el Claude habitual. Pulsa Activar ccr para cambiarlo.",
     "adminCcrLoginHint": "Para iniciar sesión, el compañero debe ejecutar ccr en su propia terminal y escribir /login. Un administrador no puede hacerlo por él.",

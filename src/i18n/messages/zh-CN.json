@@ -8761,7 +8761,7 @@
     "adminCcrInstallFirst": "先点安装，装好再启用",
     "adminCcrDisable": "停用 ccr",
     "adminCcrInstalling": "还在安装…",
-    "adminCcrInstallingNow": "正在安装 ccr…大约要 10～20 秒。",
+    "adminCcrInstallingNow": "正在安装 ccr…可能要一分钟左右。",
     "adminCcrInstalledEnabled": "ccr 装好了，并且已经启用：这位同事的工作区现在通过 ccr 使用 Claude。",
     "adminCcrInstalledNotEnabled": "ccr 装好了，但还没启用：这位同事的工作区仍走原来的 Claude。要切换请点「启用 ccr」。",
     "adminCcrLoginHint": "登录要本人在自己的终端里运行 ccr 再输入 /login，管理员代替不了。",

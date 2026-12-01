@@ -8761,7 +8761,7 @@
     "adminCcrInstallFirst": "先にインストールしてから有効にしてください",
     "adminCcrDisable": "ccr を無効にする",
     "adminCcrInstalling": "まだインストール中…",
-    "adminCcrInstallingNow": "ccr をインストール中…10〜20 秒ほどかかります。",
+    "adminCcrInstallingNow": "ccr をインストール中…1 分ほどかかることがあります。",
     "adminCcrInstalledEnabled": "ccr をインストールし、有効にしました：この同僚のワークスペースは今後 ccr 経由で Claude を使います。",
     "adminCcrInstalledNotEnabled": "ccr はインストール済みですが、まだ有効ではありません：ワークスペースは従来の Claude のままです。切り替えるには「ccr を有効にする」を押してください。",
     "adminCcrLoginHint": "ログインは本人が自分のターミナルで ccr を実行し /login と入力する必要があります。管理者は代わりにできません。",

@@ -8761,7 +8761,7 @@
     "adminCcrInstallFirst": "ثبّت ccr أولًا ثم فعّله",
     "adminCcrDisable": "تعطيل ccr",
     "adminCcrInstalling": "لا يزال التثبيت جاريًا…",
-    "adminCcrInstallingNow": "جارٍ تثبيت ccr… قد يستغرق ذلك من 10 إلى 20 ثانية.",
+    "adminCcrInstallingNow": "جارٍ تثبيت ccr… قد يستغرق ذلك دقيقة تقريبًا.",
     "adminCcrInstalledEnabled": "تم تثبيت ccr وتفعيله: مساحة عمل هذا الزميل تستخدم Claude الآن عبر ccr.",
     "adminCcrInstalledNotEnabled": "تم تثبيت ccr لكنه غير مفعّل: لا تزال مساحة العمل تستخدم Claude المعتاد. انقر على تفعيل ccr للتبديل.",
     "adminCcrLoginHint": "لتسجيل الدخول، يجب على الزميل تشغيل ccr في الطرفية الخاصة به ثم كتابة /login. لا يمكن للمسؤول فعل ذلك نيابة عنه.",

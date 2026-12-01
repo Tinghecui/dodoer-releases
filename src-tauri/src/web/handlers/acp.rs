@@ -129,6 +129,50 @@ pub async fn acp_connect(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AcpRestartConnectionParams {
+    pub agent_type: AgentType,
+    pub working_dir: Option<String>,
+    pub session_id: Option<String>,
+    /// 发请求的窗口看到的连接 id（#2101）。
+    #[serde(default)]
+    pub expected_connection_id: Option<String>,
+    /// 发起重启的窗口自己编的 id，原样放进「已重启」广播。
+    #[serde(default)]
+    pub restart_id: Option<String>,
+    #[serde(default)]
+    pub preferred_mode_id: Option<String>,
+    #[serde(default)]
+    pub preferred_config_values: Option<BTreeMap<String, String>>,
+}
+
+/// #2101：按会话串行地重启智能体（[`crate::acp::manager::ConnectionManager::restart_agent`]）。
+pub async fn acp_restart_connection(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpRestartConnectionParams>,
+) -> Result<Json<crate::acp::manager::RestartOutcome>, AppCommandError> {
+    let outcome = acp_commands::acp_restart_connection_core(
+        &state.connection_manager,
+        &state.db,
+        &state.data_dir,
+        acp_commands::RestartConnectionRequest {
+            agent_type: params.agent_type,
+            working_dir: params.working_dir,
+            session_id: params.session_id,
+            expected_connection_id: params.expected_connection_id,
+            restart_id: params.restart_id,
+            preferred_mode_id: params.preferred_mode_id,
+            preferred_config_values: params.preferred_config_values.unwrap_or_default(),
+        },
+        "web".to_string(),
+        state.emitter.clone(),
+    )
+    .await
+    .map_err(AppCommandError::from)?;
+    Ok(Json(outcome))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AcpDisconnectParams {
     pub connection_id: String,
 }

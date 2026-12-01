@@ -12677,6 +12677,98 @@ pub async fn acp_answer_plan_approval(
         .await
 }
 
+/// #2101：重启请求里除了起进程的窗口标签和事件发射器以外的部分。
+pub struct RestartConnectionRequest {
+    pub agent_type: AgentType,
+    pub working_dir: Option<String>,
+    pub session_id: Option<String>,
+    pub expected_connection_id: Option<String>,
+    pub restart_id: Option<String>,
+    pub preferred_mode_id: Option<String>,
+    pub preferred_config_values: BTreeMap<String, String>,
+}
+
+/// #2101：重启这个会话的智能体，网页和桌面共用。环境、安装检查、选项的取法和
+/// `acp_connect` 一样，新进程照现在的配置起。按会话串行、过期 id 不重启、
+/// 广播「已重启」都在 [`ConnectionManager::restart_agent`] 里。
+pub async fn acp_restart_connection_core(
+    manager: &ConnectionManager,
+    db: &AppDatabase,
+    data_dir: &Path,
+    req: RestartConnectionRequest,
+    owner_window_label: String,
+    emitter: EventEmitter,
+) -> Result<crate::acp::manager::RestartOutcome, AcpError> {
+    let runtime_env =
+        build_session_runtime_env(db, req.agent_type, req.session_id.as_deref(), data_dir).await?;
+    verify_agent_installed(req.agent_type).await?;
+    let prefs = crate::acp::session_prefs::resolve_connect_prefs(
+        &db.conn,
+        req.agent_type,
+        req.session_id.as_deref(),
+        req.preferred_mode_id,
+        req.preferred_config_values,
+    )
+    .await;
+    manager
+        .restart_agent(
+            crate::acp::manager::RestartTarget {
+                agent_type: req.agent_type,
+                working_dir: req.working_dir,
+                session_id: req.session_id,
+                expected_connection_id: req.expected_connection_id,
+                restart_id: req.restart_id,
+            },
+            runtime_env,
+            owner_window_label,
+            emitter,
+            prefs.mode_id,
+            prefs.config_values,
+        )
+        .await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
+pub async fn acp_restart_connection(
+    agent_type: AgentType,
+    working_dir: Option<String>,
+    session_id: Option<String>,
+    expected_connection_id: Option<String>,
+    restart_id: Option<String>,
+    preferred_mode_id: Option<String>,
+    preferred_config_values: Option<BTreeMap<String, String>>,
+    manager: State<'_, ConnectionManager>,
+    db: State<'_, AppDatabase>,
+    app_handle: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<crate::acp::manager::RestartOutcome, AcpError> {
+    // 数据目录的取法同 `acp_connect`。
+    let app_data_dir = app_handle
+        .path()
+        .app_data_dir()
+        .map(|p| crate::paths::resolve_effective_data_dir(&p))
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    acp_restart_connection_core(
+        &manager,
+        &db,
+        &app_data_dir,
+        RestartConnectionRequest {
+            agent_type,
+            working_dir,
+            session_id,
+            expected_connection_id,
+            restart_id,
+            preferred_mode_id,
+            preferred_config_values: preferred_config_values.unwrap_or_default(),
+        },
+        window.label().to_string(),
+        EventEmitter::from_app(&app_handle),
+    )
+    .await
+}
+
 /// Disconnecting is idempotent: a connection that is already gone (deleting
 /// a conversation disconnects it server-side before the client closes its tab,
 /// another window reaped it, the agent exited) is the outcome the caller asked

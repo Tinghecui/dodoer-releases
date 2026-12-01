@@ -565,6 +565,14 @@ pub struct ConnectionManager {
     /// to-do task's retry still resumes its session wherever the task put it.
     /// Bounded by the number of conversations moved in one process lifetime.
     relocated: Arc<std::sync::Mutex<std::collections::HashSet<i32>>>,
+    /// #2101：按会话串行的重启锁（[`ConnectionManager::restart_agent`]）。
+    /// 键见 [`restart_lock_key`]；和 `spawn_locks` 一样只增不删，条数以
+    /// 本进程里重启过的会话数为限。
+    restart_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    /// #2101：重启过的旧连接 id → 替它的新连接 id。晚到的、还拿着旧 id 的
+    /// 重启请求靠它直接拿到新连接，不再起第二个进程。每次记新的时，把新连接
+    /// 已经不在的条目删掉。
+    restarted_to: Arc<std::sync::Mutex<HashMap<String, String>>>,
 }
 
 /// A parked `ask_user_question` awaiting its answer. The `sender` resolves the
@@ -744,6 +752,62 @@ impl ConversationConnectionsLock {
     }
 }
 
+/// #2101：重启完成后向所有客户端广播的频道，载荷是 [`ConnectionRestartedEvent`]。
+pub const CONNECTION_RESTARTED_EVENT: &str = "acp://connection-restarted";
+
+/// #2101：要重启哪个会话（[`ConnectionManager::restart_agent`]）。
+#[derive(Debug, Clone)]
+pub struct RestartTarget {
+    pub agent_type: AgentType,
+    pub working_dir: Option<String>,
+    pub session_id: Option<String>,
+    /// 发请求的窗口看到的连接 id；不再是当前连接时不重启。
+    pub expected_connection_id: Option<String>,
+    /// 发起重启的窗口自己编的 id，原样放进 [`ConnectionRestartedEvent`]，
+    /// 让发起的窗口认出是自己。
+    pub restart_id: Option<String>,
+}
+
+/// #2101：重启的结果。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestartOutcome {
+    /// 这个会话现在的连接。
+    pub connection_id: String,
+    /// 请求带来的旧连接 id。
+    pub previous_connection_id: Option<String>,
+    /// 这次请求真的断开旧进程、起了新进程；`false` 是别的窗口已经重启过，
+    /// 直接给了当前连接。
+    pub restarted: bool,
+}
+
+/// #2101：[`CONNECTION_RESTARTED_EVENT`] 的载荷。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionRestartedEvent {
+    pub old_connection_id: String,
+    pub new_connection_id: String,
+    pub conversation_id: Option<i32>,
+    pub restart_id: Option<String>,
+}
+
+/// #2101：重启锁的键。有会话 id 时按（智能体、目录、会话 id），和起进程的去重
+/// 是同一个会话；没有时只能按请求带来的连接 id。
+fn restart_lock_key(target: &RestartTarget) -> String {
+    match target.session_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(sid) => format!(
+            "session|{:?}|{}|{}",
+            target.agent_type,
+            target.working_dir.as_deref().unwrap_or(""),
+            sid
+        ),
+        None => format!(
+            "connection|{}",
+            target.expected_connection_id.as_deref().unwrap_or("")
+        ),
+    }
+}
+
 /// What [`ConnectionManager::spawn_agent_with_outcome`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnOutcome {
@@ -774,6 +838,8 @@ impl ConnectionManager {
             question_registration: Arc::new(Mutex::new(())),
             pending_plan_approvals: Arc::new(Mutex::new(HashMap::new())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
+            restart_locks: Arc::new(Mutex::new(HashMap::new())),
+            restarted_to: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -793,6 +859,8 @@ impl ConnectionManager {
             question_registration: self.question_registration.clone(),
             pending_plan_approvals: self.pending_plan_approvals.clone(),
             relocated: self.relocated.clone(),
+            restart_locks: self.restart_locks.clone(),
+            restarted_to: self.restarted_to.clone(),
         }
     }
 
@@ -848,6 +916,8 @@ impl ConnectionManager {
             question_registration: Arc::new(Mutex::new(())),
             pending_plan_approvals: Arc::new(Mutex::new(HashMap::new())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
+            restart_locks: Arc::new(Mutex::new(HashMap::new())),
+            restarted_to: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -1160,6 +1230,179 @@ impl ConnectionManager {
             connection_id,
             reused: false,
         })
+    }
+
+    /// #2101：重启一个会话的智能体，按会话串行。
+    ///
+    /// `target.expected_connection_id` 是发请求的窗口看到的连接。它还是这个会话
+    /// 当前的连接，才断开它、起新进程；已经不是了（别的窗口刚重启过，或者别的
+    /// 连接已经接上了这个会话），就不重启，直接返回当前连接。所以两个窗口同时点
+    /// 重启，只关一次旧进程、只起一个新进程，两个请求拿到同一个新连接 id。
+    ///
+    /// 起了新进程以后，向所有客户端广播 [`CONNECTION_RESTARTED_EVENT`]（带新旧
+    /// 连接 id），别的窗口据此接到新连接上。走全局广播而不是旧连接自己的事件流：
+    /// 旧连接已经断了，窗口那边可能已经退订它。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn restart_agent(
+        &self,
+        target: RestartTarget,
+        runtime_env: BTreeMap<String, String>,
+        owner_window_label: String,
+        emitter: EventEmitter,
+        preferred_mode_id: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+    ) -> Result<RestartOutcome, AcpError> {
+        let spawn_emitter = emitter.clone();
+        let agent_type = target.agent_type;
+        let working_dir = target.working_dir.clone();
+        let session_id = target.session_id.clone();
+        self.restart_with(&target, &emitter, move || async move {
+            self.spawn_agent_with_outcome(
+                agent_type,
+                working_dir,
+                session_id,
+                runtime_env,
+                owner_window_label,
+                spawn_emitter,
+                preferred_mode_id,
+                preferred_config_values,
+            )
+            .await
+            .map(|outcome| outcome.connection_id)
+        })
+        .await
+    }
+
+    /// [`Self::restart_agent`] 的主体，起进程的那一步由 `spawn` 给（测试里换成
+    /// 不起真进程的假连接）。
+    pub(crate) async fn restart_with<F, Fut>(
+        &self,
+        target: &RestartTarget,
+        emitter: &EventEmitter,
+        spawn: F,
+    ) -> Result<RestartOutcome, AcpError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<String, AcpError>>,
+    {
+        let key = restart_lock_key(target);
+        let mu = {
+            let mut locks = self.restart_locks.lock().await;
+            locks
+                .entry(key)
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let _guard = mu.lock().await;
+
+        let expected = target.expected_connection_id.as_deref();
+
+        // 别的请求已经把这个旧连接重启过了：直接给它起的那个新连接。
+        if let Some(old) = expected {
+            let replaced_by = self
+                .restarted_to
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(old)
+                .cloned();
+            if let Some(new_id) = replaced_by {
+                if self.is_live(&new_id).await {
+                    return Ok(RestartOutcome {
+                        connection_id: new_id,
+                        previous_connection_id: Some(old.to_string()),
+                        restarted: false,
+                    });
+                }
+            }
+        }
+
+        // 这个会话现在的连接：有会话 id 时和起进程的去重找的是同一个；没有时
+        // 只能认请求带来的那个 id。
+        let current = if target.session_id.as_deref().is_some_and(|s| !s.is_empty()) {
+            let wd = target.working_dir.as_ref().map(PathBuf::from);
+            self.find_connection_for_reuse(
+                target.agent_type,
+                wd.as_ref(),
+                target.session_id.as_deref(),
+            )
+            .await
+        } else {
+            match expected {
+                Some(id) if self.is_live(id).await => Some(id.to_string()),
+                _ => None,
+            }
+        };
+
+        if let Some(current_id) = current.as_deref() {
+            if Some(current_id) != expected {
+                // 请求看到的已经不是当前连接：不重启。
+                return Ok(RestartOutcome {
+                    connection_id: current_id.to_string(),
+                    previous_connection_id: expected.map(str::to_string),
+                    restarted: false,
+                });
+            }
+        }
+
+        // 断开旧连接（有的话），再起新的。断开先于起进程：不然起进程的去重
+        // 会把旧连接原样交回来。
+        let conversation_id = match current.as_deref() {
+            Some(old) => {
+                let conversation_id = match self.get_state(old).await {
+                    Some(state) => state.read().await.conversation_id,
+                    None => None,
+                };
+                match self.disconnect(old).await {
+                    Ok(()) | Err(AcpError::ConnectionNotFound(_)) => {}
+                    Err(e) => return Err(e),
+                }
+                conversation_id
+            }
+            None => None,
+        };
+
+        let new_id = spawn().await?;
+        tracing::info!(
+            "[ACP] restart old={} new={}",
+            expected.unwrap_or(""),
+            new_id
+        );
+
+        if let Some(old) = expected {
+            let live: std::collections::HashSet<String> =
+                self.connections.lock().await.keys().cloned().collect();
+            let mut map = self.restarted_to.lock().unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, to| live.contains(to));
+            map.insert(old.to_string(), new_id.clone());
+            crate::web::event_bridge::emit_event(
+                emitter,
+                CONNECTION_RESTARTED_EVENT,
+                ConnectionRestartedEvent {
+                    old_connection_id: old.to_string(),
+                    new_connection_id: new_id.clone(),
+                    conversation_id,
+                    restart_id: target.restart_id.clone(),
+                },
+            );
+        }
+
+        Ok(RestartOutcome {
+            connection_id: new_id,
+            previous_connection_id: expected.map(str::to_string),
+            restarted: true,
+        })
+    }
+
+    /// 连接还在表里，而且不是已断开、出错的状态。
+    async fn is_live(&self, conn_id: &str) -> bool {
+        let Some(state) = self.get_state(conn_id).await else {
+            return false;
+        };
+        let s = state.read().await;
+        !matches!(
+            s.status,
+            ConnectionStatus::Disconnected | ConnectionStatus::Error
+        )
     }
 
     /// Every live connection that belongs to the CLI run `run_id`: its root and
@@ -7467,6 +7710,252 @@ mod tests {
     ) {
         mgr.insert_test_connection(id, agent_type, working_dir, emitter)
             .await;
+    }
+
+    // ---- #2101：按会话串行的重启 ----
+
+    const RESTART_WD: &str = "/tmp/restart-wd";
+    const RESTART_SID: &str = "ext-restart";
+
+    fn restart_target(expected: Option<&str>, restart_id: Option<&str>) -> RestartTarget {
+        RestartTarget {
+            agent_type: AgentType::ClaudeCode,
+            working_dir: Some(RESTART_WD.to_string()),
+            session_id: Some(RESTART_SID.to_string()),
+            expected_connection_id: expected.map(str::to_string),
+            restart_id: restart_id.map(str::to_string),
+        }
+    }
+
+    /// 放一个代表 `RESTART_SID` 会话的假连接（已连接、外部会话 id 已写上）。
+    async fn insert_restart_session(
+        mgr: &ConnectionManager,
+        id: &str,
+        emitter: EventEmitter,
+        conversation_id: Option<i32>,
+    ) {
+        insert_fake_connection(
+            mgr,
+            id,
+            AgentType::ClaudeCode,
+            Some(PathBuf::from(RESTART_WD)),
+            emitter,
+        )
+        .await;
+        let state = mgr.get_state(id).await.unwrap();
+        let mut s = state.write().await;
+        s.external_id = Some(RESTART_SID.into());
+        s.conversation_id = conversation_id;
+    }
+
+    /// 广播里所有「已重启」事件的载荷。
+    fn restarted_events(rx: &mut broadcast::Receiver<WebEvent>) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.channel == CONNECTION_RESTARTED_EVENT {
+                out.push((*ev.payload).clone());
+            }
+        }
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restart_concurrent_requests_spawn_once_and_share_new_connection() {
+        let mgr = Arc::new(ConnectionManager::new());
+        let (broadcaster, mut rx) = make_test_broadcaster();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        insert_restart_session(&mgr, "old", emitter.clone(), Some(7)).await;
+
+        let spawns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let run = |restart_id: &'static str| {
+            let mgr = mgr.clone();
+            let emitter = emitter.clone();
+            let spawns = spawns.clone();
+            tokio::spawn(async move {
+                let target = restart_target(Some("old"), Some(restart_id));
+                let spawn_mgr = mgr.clone();
+                let spawn_emitter = emitter.clone();
+                mgr.restart_with(&target, &emitter, move || async move {
+                    let n = spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    // 让另一个请求有机会在起进程的中途插进来。
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let id = format!("new-{n}");
+                    insert_restart_session(&spawn_mgr, &id, spawn_emitter, Some(7)).await;
+                    Ok(id)
+                })
+                .await
+            })
+        };
+        let a = run("window-a");
+        let b = run("window-b");
+        let a = a.await.unwrap().expect("restart a");
+        let b = b.await.unwrap().expect("restart b");
+
+        assert_eq!(
+            spawns.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "two concurrent restarts must start exactly one new process"
+        );
+        assert_eq!(
+            a.connection_id, b.connection_id,
+            "both get the same new connection"
+        );
+        assert_eq!(a.connection_id, "new-0");
+        assert_eq!(
+            [a.restarted, b.restarted].iter().filter(|r| **r).count(),
+            1,
+            "exactly one request reports it started the process"
+        );
+        assert!(
+            mgr.get_state("old").await.is_none(),
+            "old connection disconnected"
+        );
+        assert!(mgr.get_state("new-0").await.is_some());
+
+        let events = restarted_events(&mut rx);
+        assert_eq!(events.len(), 1, "one restarted broadcast: {events:?}");
+        assert_eq!(events[0]["oldConnectionId"], "old");
+        assert_eq!(events[0]["newConnectionId"], "new-0");
+        assert_eq!(events[0]["conversationId"], 7);
+        assert!(
+            events[0]["restartId"] == "window-a" || events[0]["restartId"] == "window-b",
+            "carries the initiator's restart id: {:?}",
+            events[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_with_stale_expected_id_returns_current_without_restarting() {
+        let mgr = ConnectionManager::new();
+        let (broadcaster, mut rx) = make_test_broadcaster();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        // 另一个窗口已经把会话接到 `current` 上了；请求还拿着早没了的 `stale`。
+        insert_restart_session(&mgr, "current", emitter.clone(), None).await;
+
+        let spawned = std::sync::atomic::AtomicBool::new(false);
+        let out = mgr
+            .restart_with(&restart_target(Some("stale"), None), &emitter, || async {
+                spawned.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok("should-not-exist".to_string())
+            })
+            .await
+            .expect("restart");
+
+        assert!(
+            !spawned.load(std::sync::atomic::Ordering::SeqCst),
+            "no new process"
+        );
+        assert_eq!(
+            out,
+            RestartOutcome {
+                connection_id: "current".into(),
+                previous_connection_id: Some("stale".into()),
+                restarted: false,
+            }
+        );
+        assert!(
+            mgr.get_state("current").await.is_some(),
+            "current left running"
+        );
+        assert!(
+            restarted_events(&mut rx).is_empty(),
+            "nothing restarted, nothing broadcast"
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_disconnects_old_connection_and_broadcasts_ids() {
+        let mgr = ConnectionManager::new();
+        let (broadcaster, mut rx) = make_test_broadcaster();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        insert_restart_session(&mgr, "old", emitter.clone(), Some(221)).await;
+
+        let spawn_emitter = emitter.clone();
+        let out = mgr
+            .restart_with(
+                &restart_target(Some("old"), Some("r-1")),
+                &emitter,
+                || async {
+                    // 起新进程的时候旧连接必须已经断开，不然去重会把它交回来。
+                    assert!(
+                        mgr.get_state("old").await.is_none(),
+                        "old gone before spawn"
+                    );
+                    insert_restart_session(&mgr, "fresh", spawn_emitter, Some(221)).await;
+                    Ok("fresh".to_string())
+                },
+            )
+            .await
+            .expect("restart");
+
+        assert_eq!(
+            out,
+            RestartOutcome {
+                connection_id: "fresh".into(),
+                previous_connection_id: Some("old".into()),
+                restarted: true,
+            }
+        );
+        assert!(
+            mgr.get_state("old").await.is_none(),
+            "old connection disconnected"
+        );
+        let events = restarted_events(&mut rx);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(
+            events[0],
+            serde_json::json!({
+                "oldConnectionId": "old",
+                "newConnectionId": "fresh",
+                "conversationId": 221,
+                "restartId": "r-1",
+            })
+        );
+
+        // 晚到的、还拿着旧 id 的请求：直接拿到新连接，不再起进程。
+        let late = mgr
+            .restart_with(&restart_target(Some("old"), None), &emitter, || async {
+                panic!("a late restart of the same old connection must not spawn")
+            })
+            .await
+            .expect("late restart");
+        assert_eq!(late.connection_id, "fresh");
+        assert!(!late.restarted);
+    }
+
+    #[tokio::test]
+    async fn restart_without_session_id_serializes_on_the_connection_id() {
+        // 还没拿到会话 id 的新会话：靠记下的「旧 → 新」认出别的窗口已经重启过。
+        let mgr = ConnectionManager::new();
+        let (broadcaster, _rx) = make_test_broadcaster();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        insert_fake_connection(&mgr, "old", AgentType::ClaudeCode, None, emitter.clone()).await;
+        let target = RestartTarget {
+            agent_type: AgentType::ClaudeCode,
+            working_dir: None,
+            session_id: None,
+            expected_connection_id: Some("old".into()),
+            restart_id: None,
+        };
+        let spawn_emitter = emitter.clone();
+        let first = mgr
+            .restart_with(&target, &emitter, || async {
+                insert_fake_connection(&mgr, "new", AgentType::ClaudeCode, None, spawn_emitter)
+                    .await;
+                Ok("new".to_string())
+            })
+            .await
+            .unwrap();
+        assert!(first.restarted);
+        assert!(mgr.get_state("old").await.is_none());
+        let second = mgr
+            .restart_with(&target, &emitter, || async {
+                panic!("must not spawn a second process")
+            })
+            .await
+            .unwrap();
+        assert_eq!(second.connection_id, "new");
+        assert!(!second.restarted);
     }
 
     #[tokio::test]

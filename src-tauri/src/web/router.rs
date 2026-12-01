@@ -1200,6 +1200,10 @@ pub fn build_router_with_proxy_auth(
         .route("/acp_connect", post(handlers::acp::acp_connect))
         .route("/acp_disconnect", post(handlers::acp::acp_disconnect))
         .route(
+            "/acp_restart_connection",
+            post(handlers::acp::acp_restart_connection),
+        )
+        .route(
             "/acp_touch_connection",
             post(handlers::acp::acp_touch_connection),
         )

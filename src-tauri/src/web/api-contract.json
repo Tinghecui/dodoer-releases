@@ -79,6 +79,7 @@
     "POST /api/acp_reclaim_leaked_temp": "web",
     "POST /api/acp_reorder_agents": "web",
     "POST /api/acp_respond_permission": "web",
+    "POST /api/acp_restart_connection": "网页前端的重新连接（#2101 第 2 行接上，接上后脚本会改成 web）",
     "POST /api/acp_save_agent_skill": "web",
     "POST /api/acp_save_custom_agent": "web",
     "POST /api/acp_scan_leaked_temp": "web",

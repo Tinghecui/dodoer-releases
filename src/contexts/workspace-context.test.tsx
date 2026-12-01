@@ -129,10 +129,12 @@ const foldersMock = vi.hoisted(() => {
 // A window bound to a remote codeg-server, when a test says so.
 const remoteMock = vi.hoisted(() => ({
   remote: false,
+  desktop: false,
   serverBaseUrl: "https://dev.example.com",
 }))
 vi.mock(import("@/lib/transport"), async (importOriginal) => ({
   ...(await importOriginal()),
+  isDesktop: () => remoteMock.desktop,
   isRemoteDesktopMode: () => remoteMock.remote,
   getServerBaseUrl: () => remoteMock.serverBaseUrl,
 }))
@@ -534,6 +536,39 @@ describe("file panel toggle", () => {
     await act(async () => {})
     expect(state().tabs).toHaveLength(0)
     confirm.mockRestore()
+  })
+
+  // #1762：有没保存的文件时，网页版刷新或关页面先弹浏览器的离开确认
+  function fireBeforeUnload(): boolean {
+    const event = new Event("beforeunload", { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+
+  it("asks before leaving the page while a file tab has unsaved edits", async () => {
+    await click("open")
+    expect(fireBeforeUnload()).toBe(false)
+    await click("edit")
+    expect(state().tabs[0]).toMatchObject({ isDirty: true })
+    expect(fireBeforeUnload()).toBe(true)
+    // 关掉带 * 的标签以后不再拦
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
+    await click("close")
+    confirm.mockRestore()
+    expect(state().tabs).toHaveLength(0)
+    expect(fireBeforeUnload()).toBe(false)
+  })
+
+  it("does not register the leave prompt in the desktop app", async () => {
+    remoteMock.desktop = true
+    try {
+      await click("open")
+      await click("edit")
+      expect(state().tabs[0]).toMatchObject({ isDirty: true })
+      expect(fireBeforeUnload()).toBe(false)
+    } finally {
+      remoteMock.desktop = false
+    }
   })
 
   it("collapses a maximized panel and reveals it on explicit file opening", async () => {

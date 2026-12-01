@@ -127,6 +127,7 @@ import {
   remoteConnectionOfProfile,
 } from "@/lib/browser/remote-host"
 import { confirmDialog } from "@/lib/platform"
+import { isDesktop } from "@/lib/transport"
 import { randomUUID } from "@/lib/utils"
 
 export type WorkspaceMode = "conversation" | "fusion"
@@ -897,6 +898,20 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       }
     }
   }, [fileTabs])
+
+  // 有带 * 的文件标签时，网页版刷新或关页面先弹浏览器自带的「离开此页？」确认（#1762）。
+  // 没保存的内容刷新后不恢复（#426 的决定），所以至少要先问一声。桌面版关窗另有流程，不注册。
+  const hasDirtyFileTab = fileTabs.some(isDirtyFileTab)
+  useEffect(() => {
+    if (!hasDirtyFileTab || isDesktop()) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      // 老一些的浏览器要设 returnValue 才弹确认
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload)
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload)
+  }, [hasDirtyFileTab])
 
   useEffect(() => {
     activeFileTabIdRef.current = activeFileTabId

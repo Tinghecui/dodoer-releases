@@ -20,6 +20,8 @@ import { isWindowedDetail } from "@/lib/turn-window"
 import { CompletedTurnContent } from "./completed-turn-content"
 import { ContextCompactionCard } from "./context-compaction-card"
 import { CollapsibleUserMessage } from "./collapsible-user-message"
+import { watchNoticeBody } from "./watch-notice"
+import { WatchNoticeCapsule } from "./watch-notice-capsule"
 import { CollapsibleSystemMessage } from "./collapsible-system-message"
 import { ContentPartsRenderer } from "./content-parts-renderer"
 import {
@@ -1378,6 +1380,12 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
       )
     }
     return <CollapsibleSystemMessage parts={group.parts} />
+  }
+
+  // 调度员巡检的提醒：后端以用户消息发进来，但不是用户说的话，画成「执行过程」那样的胶囊。
+  const watchBody = group.role === "user" ? watchNoticeBody(group.parts) : null
+  if (watchBody) {
+    return <WatchNoticeCapsule parts={watchBody} />
   }
 
   // The fork point is the group's LAST turn: forking is "up to and including

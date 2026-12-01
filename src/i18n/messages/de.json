@@ -4084,6 +4084,8 @@
         "errorActionCommandCopied": "Kopiert",
         "emptyConversation": "Keine Nachrichten in dieser Unterhaltung.",
         "systemMessage": "Systemnachricht",
+        "watchNotice": "Kontrollhinweis",
+        "watchNoticeHint": "automatisch von codeg gesendet",
         "turnFailed": "Runde fehlgeschlagen: {message}",
         "copyMessage": "Kopieren",
         "forkFromHere": "Ab hier verzweigen",

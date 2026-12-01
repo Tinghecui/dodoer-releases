@@ -4084,6 +4084,8 @@
         "errorActionCommandCopied": "تم النسخ",
         "emptyConversation": "لا توجد رسائل في هذه المحادثة.",
         "systemMessage": "رسالة النظام",
+        "watchNotice": "تذكير المراقبة",
+        "watchNoticeHint": "أرسله codeg تلقائيًا",
         "turnFailed": "فشلت هذه الجولة: {message}",
         "copyMessage": "نسخ",
         "forkFromHere": "تفريع من هنا",

@@ -4084,6 +4084,8 @@
         "errorActionCommandCopied": "已复制",
         "emptyConversation": "当前会话暂无消息。",
         "systemMessage": "系统消息",
+        "watchNotice": "巡检提醒",
+        "watchNoticeHint": "codeg 自动发送",
         "turnFailed": "本轮失败：{message}",
         "copyMessage": "复制",
         "forkFromHere": "从此处分叉",

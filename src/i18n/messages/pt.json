@@ -4084,6 +4084,8 @@
         "errorActionCommandCopied": "Copiado",
         "emptyConversation": "Nenhuma mensagem nesta conversa.",
         "systemMessage": "Mensagem do sistema",
+        "watchNotice": "Aviso de supervisão",
+        "watchNoticeHint": "enviado automaticamente pelo codeg",
         "turnFailed": "O turno falhou: {message}",
         "copyMessage": "Copiar",
         "forkFromHere": "Bifurcar a partir daqui",

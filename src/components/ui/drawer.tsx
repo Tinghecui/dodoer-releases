@@ -341,12 +341,66 @@ function DrawerSwipeHandle({
   )
 }
 
+/**
+ * 抽屉里按下去一定算点击、不当成滑动起点的元素。输入框、文本域不在里面：
+ * 它们有自己的触摸处理，Base UI 的虚拟键盘逻辑也在看它们。
+ */
+const SWIPE_IGNORED_INTERACTIVE_SELECTOR = [
+  "button",
+  "a[href]",
+  "summary",
+  "select",
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
+  '[role="option"]',
+  '[role="tab"]',
+  '[role="switch"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+].join(",")
+
+type PopupTouchEvent = Parameters<
+  NonNullable<DrawerPrimitive.Popup.Props["onTouchStartCapture"]>
+>[0]
+
+/** Base UI 自己认的「这里开始的触摸不参与滑动」属性（`internals/constants`）。 */
+const BASE_UI_SWIPE_IGNORE_ATTRIBUTE = "data-base-ui-swipe-ignore"
+
+/**
+ * 触摸从抽屉里的可交互元素上开始时，给它标上 Base UI 的滑动忽略属性。
+ *
+ * Base UI 的抽屉在不能滚动的地方，对每个 touchmove 都 preventDefault（没有
+ * 最小位移），iOS WebKit 见到就不再发 click：抽屉里的按钮手指稍一动就点不
+ * 动。Base UI 在 touchstart 里看触点下的元素有没有 `[data-base-ui-swipe-ignore]`
+ * 祖先，有就整次手势不参与滑动。这里在弹层的 capture 阶段先给最近的可交互
+ * 祖先加上这个属性，比 Viewport 冒泡阶段的判断早。属性留着不摘：鼠标拖动
+ * 本来就不从内容区开始滑，它只影响触摸。
+ */
+function markSwipeIgnoredInteractive(event: React.TouchEvent<HTMLDivElement>) {
+  const target = event.target
+  if (!(target instanceof Element)) {
+    return
+  }
+  const interactive = target.closest(SWIPE_IGNORED_INTERACTIVE_SELECTOR)
+  if (
+    interactive &&
+    event.currentTarget.contains(interactive) &&
+    !interactive.hasAttribute(BASE_UI_SWIPE_IGNORE_ATTRIBUTE)
+  ) {
+    interactive.setAttribute(BASE_UI_SWIPE_IGNORE_ATTRIBUTE, "")
+  }
+}
+
 function DrawerContent({
   className,
   children,
   closeButtonClassName,
   showCloseButton = true,
   nativeSurfaceHost = false,
+  onTouchStartCapture,
   ref,
   ...props
 }: DrawerPrimitive.Popup.Props & {
@@ -385,6 +439,13 @@ function DrawerContent({
     },
     [ref, nativeSurfaceHost, attachPopup]
   )
+  const handleTouchStartCapture = React.useCallback(
+    (event: PopupTouchEvent) => {
+      markSwipeIgnoredInteractive(event)
+      onTouchStartCapture?.(event)
+    },
+    [onTouchStartCapture]
+  )
 
   return (
     <DrawerPortal data-slot="drawer-portal">
@@ -418,6 +479,7 @@ function DrawerContent({
           data-swipe-axis={swipeAxis}
           data-snap-points={hasSnapPoints ? "" : undefined}
           ref={setPopupRef}
+          onTouchStartCapture={handleTouchStartCapture}
           className={cn(
             // Base. Upstream draws its edge with `border-popover` (plus
             // `dark:border-border`), which is invisible in light mode — there

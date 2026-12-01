@@ -16,10 +16,22 @@ import {
   useState,
   type KeyboardEvent,
 } from "react"
-import { Loader2, Pencil, RotateCw, Send, Trash2 } from "lucide-react"
+import {
+  ArrowRight,
+  FileText,
+  Loader2,
+  Pencil,
+  RotateCw,
+  Send,
+  Trash2,
+} from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
+import {
+  brainstormHandoffText,
+  queueDispatcherHandoff,
+} from "@/components/dispatcher/dispatcher-handoff"
 import {
   ListDetailSplit,
   SplitPane,
@@ -39,6 +51,7 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
 import { useAcpActions } from "@/contexts/acp-connections-context"
+import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import {
   createBrainstormSession,
   deleteConversation,
@@ -51,6 +64,7 @@ import { subscribe } from "@/lib/platform"
 import {
   BRAINSTORM_RESULTS_CHANGED_EVENT,
   CONVERSATION_CHANGED_EVENT,
+  type BrainstormResult,
   type BrainstormResultsChanged,
   type BrainstormSession,
   type ConversationChange,
@@ -140,6 +154,7 @@ type LoadState =
 export function BrainstormPage() {
   const t = useTranslations("Brainstorm")
   const { registerLiveSurfaceKeys } = useAcpActions()
+  const { setRoute } = useWorkbenchRoute()
   const [load, setLoad] = useState<LoadState>({ kind: "loading" })
   const [sessions, setSessions] = useState<BrainstormSession[]>([])
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -321,6 +336,16 @@ export function BrainstormPage() {
       prev[id] ? prev : { ...prev, [id]: { id: `brainstorm-${id}`, text } }
     )
   }, [])
+
+  // 「交给调度员」：把那句话记成待填，切到调度员页面；调度员页面拿到当前
+  // 对话后把它接到输入框的草稿后面。不替用户发。
+  const handToDispatcher = useCallback(
+    (result: BrainstormResult) => {
+      queueDispatcherHandoff(brainstormHandoffText(result.project, result.path))
+      setRoute("dispatcher")
+    },
+    [setRoute]
+  )
 
   // 正在改名的会话。回车提交以后输入框卸掉时还会来一次失焦，靠它只提交一次。
   const renamingIdRef = useRef<number | null>(null)
@@ -505,6 +530,12 @@ export function BrainstormPage() {
         <SplitPane defaultSize={72}>
           {selected ? (
             <div className="flex h-full min-h-0 flex-col">
+              {selected.results.length > 0 ? (
+                <BrainstormResultsCard
+                  results={selected.results}
+                  onHandToDispatcher={handToDispatcher}
+                />
+              ) : null}
               {showNote ? (
                 <div
                   data-testid="brainstorm-note"
@@ -695,6 +726,69 @@ function BrainstormRow({
           </Button>
         </div>
       ) : null}
+    </div>
+  )
+}
+
+/** 结果文件的文件名（路径最后一段）。 */
+function fileNameOf(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] ?? path
+}
+
+/** 会话上方的结果卡片：每份结果一行（项目、文件名、已勾/总项数）和「交给调度员」。 */
+function BrainstormResultsCard({
+  results,
+  onHandToDispatcher,
+}: {
+  results: BrainstormResult[]
+  onHandToDispatcher: (result: BrainstormResult) => void
+}) {
+  const t = useTranslations("Brainstorm")
+  return (
+    <div
+      data-testid="brainstorm-results"
+      className="shrink-0 space-y-1.5 border-b p-3"
+    >
+      <div className="text-xs font-medium text-muted-foreground">
+        {t("resultsHeading")}
+      </div>
+      <ul className="space-y-1">
+        {results.map((r) => (
+          <li
+            key={r.path}
+            data-testid="brainstorm-result"
+            className="flex items-center gap-2 rounded-md border px-2 py-1.5 text-sm"
+          >
+            <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+            <div className="min-w-0 flex-1" title={r.path}>
+              <div className="truncate">
+                <span className="font-medium">{r.project}</span>
+                <span className="text-muted-foreground"> · </span>
+                <span>{fileNameOf(r.path)}</span>
+              </div>
+              {r.title ? (
+                <div className="truncate text-[0.6875rem] text-muted-foreground">
+                  {r.title}
+                </div>
+              ) : null}
+            </div>
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+              {t("resultProgress", { done: r.done, total: r.total })}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              onClick={() => onHandToDispatcher(r)}
+            >
+              <ArrowRight className="size-3.5" />
+              {t("handToDispatcher")}
+            </Button>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

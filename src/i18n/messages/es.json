@@ -8207,7 +8207,10 @@
     "deleteTitle": "¿Eliminar esta idea?",
     "deleteDescription": "Se elimina la conversación. Los archivos de resultados ya escritos en proyectos se quedan donde están.",
     "deleteFailed": "No se pudo eliminar: {error}",
-    "cancel": "Cancelar"
+    "cancel": "Cancelar",
+    "resultsHeading": "Results",
+    "resultProgress": "{done}/{total} done",
+    "handToDispatcher": "Hand to dispatcher"
   },
   "Dispatcher": {
     "title": "Despachador",

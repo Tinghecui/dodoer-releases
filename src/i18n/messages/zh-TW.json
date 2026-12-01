@@ -8207,7 +8207,10 @@
     "deleteTitle": "刪除這個點子？",
     "deleteDescription": "會話會被刪除。已經寫進專案的結果檔案不動。",
     "deleteFailed": "刪除沒成功：{error}",
-    "cancel": "取消"
+    "cancel": "取消",
+    "resultsHeading": "結果",
+    "resultProgress": "已勾 {done}/{total}",
+    "handToDispatcher": "交給調度員"
   },
   "Dispatcher": {
     "title": "調度員",

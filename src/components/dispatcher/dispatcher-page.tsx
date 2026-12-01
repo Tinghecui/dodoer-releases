@@ -25,12 +25,19 @@ import {
 import { toErrorMessage } from "@/lib/app-error"
 import type { DbConversationSummary, FolderDetail } from "@/lib/types"
 
+import { applyPendingDispatcherHandoff } from "./dispatcher-handoff"
+
 /** 登记在用界面时的来源名（`registerLiveSurfaceKeys`），和画布的分开。 */
 const LIVE_SURFACE_SOURCE = "dispatcher"
 
 /** 调度员对话的连接键：按对话固定，换对话时整个对话界面重新挂。 */
 export function dispatcherContextKey(conversationId: number): string {
   return `dispatcher-conversation-${conversationId}`
+}
+
+/** 调度员对话输入框的草稿 key：对话界面按连接键存草稿（`canvas-draft:<键>`）。 */
+export function dispatcherDraftKey(conversationId: number): string {
+  return `canvas-draft:${dispatcherContextKey(conversationId)}`
 }
 
 export function DispatcherPageTitle() {
@@ -60,6 +67,9 @@ export function DispatcherPage() {
       const { folder, conversation } = current.conversation
         ? { folder: current.folder, conversation: current.conversation }
         : await createDispatcherConversation({})
+      // 别的页面「交给调度员」的话（#2067）：在对话界面挂上之前接到这个对话
+      // 的草稿后面，输入框挂上时读出来。只填不发，原来的字不动。
+      applyPendingDispatcherHandoff(dispatcherDraftKey(conversation.id))
       setLoad({ kind: "ready", folder, conversation })
     } catch (e) {
       setLoad({ kind: "error", message: toErrorMessage(e) })

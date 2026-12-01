@@ -8207,7 +8207,10 @@
     "deleteTitle": "حذف هذه الفكرة؟",
     "deleteDescription": "ستُحذف المحادثة. تبقى ملفات النتائج المكتوبة في المشاريع كما هي.",
     "deleteFailed": "تعذّر الحذف: {error}",
-    "cancel": "إلغاء"
+    "cancel": "إلغاء",
+    "resultsHeading": "Results",
+    "resultProgress": "{done}/{total} done",
+    "handToDispatcher": "Hand to dispatcher"
   },
   "Dispatcher": {
     "title": "المُوزِّع",

@@ -8207,7 +8207,10 @@
     "deleteTitle": "删除这个点子？",
     "deleteDescription": "会话会被删除。已经写进项目的结果文件不动。",
     "deleteFailed": "删除没成功：{error}",
-    "cancel": "取消"
+    "cancel": "取消",
+    "resultsHeading": "结果",
+    "resultProgress": "已勾 {done}/{total}",
+    "handToDispatcher": "交给调度员"
   },
   "Dispatcher": {
     "title": "调度员",

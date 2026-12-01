@@ -8207,7 +8207,10 @@
     "deleteTitle": "Diese Idee löschen?",
     "deleteDescription": "Die Unterhaltung wird gelöscht. Ergebnisdateien, die bereits in Projekte geschrieben wurden, bleiben erhalten.",
     "deleteFailed": "Löschen fehlgeschlagen: {error}",
-    "cancel": "Abbrechen"
+    "cancel": "Abbrechen",
+    "resultsHeading": "Results",
+    "resultProgress": "{done}/{total} done",
+    "handToDispatcher": "Hand to dispatcher"
   },
   "Dispatcher": {
     "title": "Dispatcher",

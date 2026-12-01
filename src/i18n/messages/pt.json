@@ -8207,7 +8207,10 @@
     "deleteTitle": "Excluir esta ideia?",
     "deleteDescription": "A conversa é excluída. Os arquivos de resultado já gravados nos projetos permanecem.",
     "deleteFailed": "Não foi possível excluir: {error}",
-    "cancel": "Cancelar"
+    "cancel": "Cancelar",
+    "resultsHeading": "Results",
+    "resultProgress": "{done}/{total} done",
+    "handToDispatcher": "Hand to dispatcher"
   },
   "Dispatcher": {
     "title": "Despachante",

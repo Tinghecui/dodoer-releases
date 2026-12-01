@@ -8,7 +8,17 @@ import {
   createDispatcherConversation,
   getDispatcherCurrentConversation,
 } from "@/lib/api"
+import {
+  clearMessageInputDraftV2,
+  loadMessageInputDraftV2,
+  saveMessageInputDraftV2,
+} from "@/lib/message-input-draft"
 import type { DbConversationSummary, FolderDetail } from "@/lib/types"
+
+import {
+  DISPATCHER_HANDOFF_STORAGE_KEY,
+  queueDispatcherHandoff,
+} from "./dispatcher-handoff"
 
 import { DispatcherPage, DispatcherPageTitle } from "./dispatcher-page"
 
@@ -39,6 +49,7 @@ vi.mock("@/components/canvas/canvas-conversation-surface", () => ({
     conversationId: number
     agentType: string
     draftTarget?: { kind: string; folderId?: number; workingDir?: string }
+    sendRequest?: { id: string; text: string } | null
   }) => (
     <div
       data-testid="dispatcher-surface"
@@ -46,6 +57,7 @@ vi.mock("@/components/canvas/canvas-conversation-surface", () => ({
       data-context-key={props.contextKey}
       data-agent={props.agentType}
       data-working-dir={props.draftTarget?.workingDir}
+      data-send-text={props.sendRequest?.text ?? ""}
     />
   ),
 }))
@@ -108,7 +120,21 @@ beforeEach(() => {
   mockCurrent.mockReset()
   mockCreate.mockReset()
   spies.registerLiveSurfaceKeys.mockReset()
+  localStorage.clear()
+  clearMessageInputDraftV2(DRAFT_KEY)
 })
+
+/** 调度员当前对话（11）输入框的草稿 key：对话界面按连接键存草稿。 */
+const DRAFT_KEY = "canvas-draft:dispatcher-conversation-11"
+
+/** 草稿里每一段的文字。 */
+function draftParagraphs(): string[] {
+  const loaded = loadMessageInputDraftV2(DRAFT_KEY)
+  if (loaded?.kind !== "doc") return []
+  return (loaded.doc.content ?? []).map((p) =>
+    (p.content ?? []).map((n) => n.text ?? "").join("")
+  )
+}
 
 describe("DispatcherPage", () => {
   it("opens the current conversation full-page, with no history or new-conversation controls", async () => {
@@ -167,5 +193,48 @@ describe("DispatcherPage", () => {
     await waitFor(() =>
       expect(surface()).toHaveAttribute("data-conversation-id", "11")
     )
+  })
+
+  it("fills a handed-off sentence into the current conversation's input without sending", async () => {
+    queueDispatcherHandoff("处理 alpha 的头脑风暴结果 /work/alpha/plan.md")
+    mockCurrent.mockResolvedValue({ folder: FOLDER, conversation: CURRENT })
+    renderPage()
+    await waitFor(() =>
+      expect(surface()).toHaveAttribute("data-conversation-id", "11")
+    )
+    expect(draftParagraphs()).toEqual([
+      "处理 alpha 的头脑风暴结果 /work/alpha/plan.md",
+    ])
+    // 只填不发，填过一次就不再填
+    expect(surface()).toHaveAttribute("data-send-text", "")
+    expect(localStorage.getItem(DISPATCHER_HANDOFF_STORAGE_KEY)).toBeNull()
+  })
+
+  it("appends the handed-off sentence on a new line after an existing draft", async () => {
+    saveMessageInputDraftV2(DRAFT_KEY, {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "my notes" }] },
+      ],
+    })
+    queueDispatcherHandoff("处理 alpha 的头脑风暴结果 /work/alpha/plan.md")
+    mockCurrent.mockResolvedValue({ folder: FOLDER, conversation: CURRENT })
+    renderPage()
+    await waitFor(() =>
+      expect(surface()).toHaveAttribute("data-conversation-id", "11")
+    )
+    expect(draftParagraphs()).toEqual([
+      "my notes",
+      "处理 alpha 的头脑风暴结果 /work/alpha/plan.md",
+    ])
+  })
+
+  it("leaves the draft alone when nothing was handed off", async () => {
+    mockCurrent.mockResolvedValue({ folder: FOLDER, conversation: CURRENT })
+    renderPage()
+    await waitFor(() =>
+      expect(surface()).toHaveAttribute("data-conversation-id", "11")
+    )
+    expect(loadMessageInputDraftV2(DRAFT_KEY)).toBeNull()
   })
 })

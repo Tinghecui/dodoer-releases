@@ -8207,7 +8207,10 @@
     "deleteTitle": "このアイデアを削除しますか？",
     "deleteDescription": "会話は削除されます。プロジェクトに書き込まれた結果ファイルはそのまま残ります。",
     "deleteFailed": "削除できませんでした：{error}",
-    "cancel": "キャンセル"
+    "cancel": "キャンセル",
+    "resultsHeading": "Results",
+    "resultProgress": "{done}/{total} done",
+    "handToDispatcher": "Hand to dispatcher"
   },
   "Dispatcher": {
     "title": "ディスパッチャー",

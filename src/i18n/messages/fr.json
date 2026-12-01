@@ -8207,7 +8207,10 @@
     "deleteTitle": "Supprimer cette idée ?",
     "deleteDescription": "La conversation est supprimée. Les fichiers de résultats déjà écrits dans les projets restent en place.",
     "deleteFailed": "Impossible de supprimer : {error}",
-    "cancel": "Annuler"
+    "cancel": "Annuler",
+    "resultsHeading": "Results",
+    "resultProgress": "{done}/{total} done",
+    "handToDispatcher": "Hand to dispatcher"
   },
   "Dispatcher": {
     "title": "Répartiteur",

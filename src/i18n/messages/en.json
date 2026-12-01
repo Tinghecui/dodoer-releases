@@ -8207,7 +8207,10 @@
     "deleteTitle": "Delete this idea?",
     "deleteDescription": "The conversation is deleted. Result files already written into projects stay where they are.",
     "deleteFailed": "Couldn't delete: {error}",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "resultsHeading": "Results",
+    "resultProgress": "{done}/{total} done",
+    "handToDispatcher": "Hand to dispatcher"
   },
   "Dispatcher": {
     "title": "Dispatcher",

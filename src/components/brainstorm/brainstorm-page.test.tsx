@@ -16,6 +16,7 @@ import type {
   FolderDetail,
 } from "@/lib/types"
 import { useAwaitingUserStore } from "@/stores/awaiting-user-store"
+import { DISPATCHER_HANDOFF_STORAGE_KEY } from "@/components/dispatcher/dispatcher-handoff"
 
 import {
   BrainstormPage,
@@ -25,6 +26,7 @@ import {
 
 const spies = vi.hoisted(() => ({
   registerLiveSurfaceKeys: vi.fn(),
+  setRoute: vi.fn(),
   listeners: new Map<string, (payload: unknown) => void>(),
 }))
 
@@ -51,6 +53,7 @@ vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({
     routeId: "brainstorm",
+    setRoute: spies.setRoute,
     openConversations: vi.fn(),
   }),
 }))
@@ -423,6 +426,111 @@ describe("BrainstormPage", () => {
       )
     )
     expect(screen.queryByText("Goner")).toBeNull()
+  })
+
+  it("shows a result card with each result's project, file and progress", async () => {
+    mockList.mockResolvedValue({
+      folder: FOLDER,
+      sessions: [
+        session(conv(5, "Split it", { message_count: 4 }), {
+          results: [
+            {
+              project: "alpha",
+              path: "/work/alpha/.cowork/brainstorm/2026-12-01-split.md",
+              title: "Split it",
+              total: 3,
+              done: 1,
+              registeredAt: "2026-12-01T01:00:00Z",
+            },
+          ],
+        }),
+      ],
+    })
+    renderPage()
+    const card = await screen.findByTestId("brainstorm-results")
+    const rows = within(card).getAllByTestId("brainstorm-result")
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveTextContent("alpha")
+    expect(rows[0]).toHaveTextContent("2026-12-01-split.md")
+    expect(rows[0]).toHaveTextContent("1/3")
+    expect(
+      within(rows[0]).getByRole("button", { name: "Hand to dispatcher" })
+    ).toBeInTheDocument()
+  })
+
+  it("a session without results shows no result card", async () => {
+    mockList.mockResolvedValue({
+      folder: FOLDER,
+      sessions: [session(conv(5, "Talking", { message_count: 2 }))],
+    })
+    renderPage()
+    await screen.findByTestId("brainstorm-surface")
+    expect(screen.queryByTestId("brainstorm-results")).toBeNull()
+  })
+
+  it("Hand to dispatcher queues the sentence and opens the dispatcher without sending", async () => {
+    mockList.mockResolvedValue({
+      folder: FOLDER,
+      sessions: [
+        session(conv(5, "Split it", { message_count: 4 }), {
+          results: [
+            {
+              project: "alpha",
+              path: "/work/alpha/.cowork/brainstorm/2026-12-01-split.md",
+              title: "Split it",
+              total: 3,
+              done: 0,
+              registeredAt: "2026-12-01T01:00:00Z",
+            },
+          ],
+        }),
+      ],
+    })
+    renderPage()
+    await screen.findByTestId("brainstorm-results")
+    await userEvent.click(
+      screen.getByRole("button", { name: "Hand to dispatcher" })
+    )
+    expect(spies.setRoute).toHaveBeenCalledWith("dispatcher")
+    expect(localStorage.getItem(DISPATCHER_HANDOFF_STORAGE_KEY)).toBe(
+      "处理 alpha 的头脑风暴结果 /work/alpha/.cowork/brainstorm/2026-12-01-split.md"
+    )
+    // 这边的对话一句也没替用户发
+    expect(screen.getByTestId("brainstorm-surface")).toHaveAttribute(
+      "data-send-text",
+      ""
+    )
+  })
+
+  it("refreshes the result card when a result is registered", async () => {
+    mockList.mockResolvedValue({
+      folder: FOLDER,
+      sessions: [session(conv(5, "Talking", { message_count: 2 }))],
+    })
+    renderPage()
+    await screen.findByTestId("brainstorm-surface")
+    await waitFor(() =>
+      expect(spies.listeners.has("brainstorm://results-changed")).toBe(true)
+    )
+    act(() =>
+      spies.listeners.get("brainstorm://results-changed")!({
+        conversationId: 5,
+        results: [
+          {
+            project: "beta",
+            path: "/work/beta/.cowork/brainstorm/2026-12-01-plan.md",
+            title: "Plan",
+            total: 4,
+            done: 2,
+            registeredAt: "2026-12-01T02:00:00Z",
+          },
+        ],
+      })
+    )
+    const card = await screen.findByTestId("brainstorm-results")
+    expect(card).toHaveTextContent("beta")
+    expect(card).toHaveTextContent("2026-12-01-plan.md")
+    expect(card).toHaveTextContent("2/4")
   })
 
   it("shows a retry when the list cannot be read", async () => {

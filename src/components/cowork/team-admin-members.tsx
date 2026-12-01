@@ -10,7 +10,7 @@
 // 日志，关掉提示或离开这一页就没了。
 
 import { useCallback, useEffect, useId, useRef, useState } from "react"
-import { ChevronRight } from "lucide-react"
+import { ChevronRight, Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import {
@@ -58,6 +58,9 @@ interface OneTimeSecret {
 }
 
 type PendingAction = { kind: "disable" | "enable" | "reset"; user: AdminUser }
+
+/** ccr 面板上正在等服务端回的那一个按钮。 */
+type CcrAction = "install" | "enable" | "disable"
 
 /**
  * 一次 `cowork_admin` 失败给人看的样子：登录过期带门户链接（有的话），
@@ -251,7 +254,13 @@ function AddUserForm({
   )
 }
 
-/** 展开一行时的 ccr：状态、三个按钮、装了没登录时的说明。 */
+/**
+ * 展开一行时的 ccr：状态、三个按钮、装了没登录时的说明。
+ *
+ * `ccr_install` 在服务端要等十几秒才回（#1966）：等的这段时间显示「正在安装」
+ * 和转圈；装完说清楚现在是不是已经启用（服务端装完可能顺手启用，会改掉这位
+ * 同事的工作区走哪个 Claude）。启用、停用只能点和当前状态相反的那个。
+ */
 function CcrPanel({
   name,
   portalUrl,
@@ -262,25 +271,36 @@ function CcrPanel({
   const t = useTranslations("CoworkTeam")
   const [ccr, setCcr] = useState<AdminCcr | null>(null)
   const [busy, setBusy] = useState(true)
+  const [pending, setPending] = useState<CcrAction | null>(null)
+  // 最近一次操作是这里点的安装：装完（包括轮询到装完）要说清楚启用没有
+  const [afterInstall, setAfterInstall] = useState(false)
   const [error, setError] = useState<CoworkTeamError | null>(null)
   const mounted = useRef(true)
 
-  const run = useCallback((call: () => Promise<AdminCcr>) => {
-    setBusy(true)
-    setError(null)
-    call().then(
-      (next) => {
-        if (!mounted.current) return
-        setCcr(next)
-        setBusy(false)
-      },
-      (err: unknown) => {
-        if (!mounted.current) return
-        setError(toCoworkTeamError(err))
-        setBusy(false)
-      }
-    )
-  }, [])
+  const run = useCallback(
+    (action: CcrAction, call: () => Promise<AdminCcr>) => {
+      setBusy(true)
+      setPending(action)
+      setAfterInstall(false)
+      setError(null)
+      call().then(
+        (next) => {
+          if (!mounted.current) return
+          setCcr(next)
+          setAfterInstall(action === "install")
+          setPending(null)
+          setBusy(false)
+        },
+        (err: unknown) => {
+          if (!mounted.current) return
+          setError(toCoworkTeamError(err))
+          setPending(null)
+          setBusy(false)
+        }
+      )
+    },
+    []
+  )
 
   // 展开时看一次
   useEffect(() => {
@@ -315,6 +335,8 @@ function CcrPanel({
         (err: unknown) => {
           if (!mounted.current) return
           setError(toCoworkTeamError(err))
+          // 没看到装完，不能说「装好了」
+          setAfterInstall(false)
           // 看不了就停在这里，不再一直调
           setCcr((prev) => (prev ? { ...prev, installing: false } : prev))
         }
@@ -324,14 +346,17 @@ function CcrPanel({
   }, [ccr, name])
 
   const locked = busy || ccr?.installing === true
+  // 点下安装、还没回：用「正在安装」；回了 `installing`、在轮询：用「还在安装」
+  const installing = pending === "install" || ccr?.installing === true
   // 没装时「启用」点不了：服务端那句报错给的是命令行，这里改成提示先点安装
   const needsInstall = ccr !== null && !ccr.installed && !ccr.installing
 
+  // 还在安装时状态由转圈的那行说明代替
   let state: string | null = null
-  if (ccr?.installing) state = t("adminCcrInstalling")
-  else if (ccr && !ccr.installed) state = t("adminCcrNotInstalled")
-  else if (ccr && !ccr.loggedIn) state = t("adminCcrNotLoggedIn")
-  else if (ccr) state = t("adminCcrLoggedIn")
+  if (!ccr || ccr.installing) state = null
+  else if (!ccr.installed) state = t("adminCcrNotInstalled")
+  else if (!ccr.loggedIn) state = t("adminCcrNotLoggedIn")
+  else state = t("adminCcrLoggedIn")
 
   return (
     <div className="space-y-2 border-t border-border px-3 py-2">
@@ -351,6 +376,24 @@ function CcrPanel({
           )}
         </div>
       )}
+      {installing && (
+        <p
+          role="status"
+          className="flex items-center gap-1.5 text-xs text-muted-foreground"
+        >
+          <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+          {pending === "install"
+            ? t("adminCcrInstallingNow")
+            : t("adminCcrInstalling")}
+        </p>
+      )}
+      {afterInstall && !installing && ccr?.installed && (
+        <p role="status" className="text-xs">
+          {ccr.enabled
+            ? t("adminCcrInstalledEnabled")
+            : t("adminCcrInstalledNotEnabled")}
+        </p>
+      )}
       {ccr && ccr.installed && !ccr.loggedIn && !ccr.installing && (
         <p className="text-xs text-muted-foreground">
           {t("adminCcrLoginHint")}
@@ -362,7 +405,7 @@ function CcrPanel({
           size="xs"
           variant="outline"
           disabled={locked}
-          onClick={() => run(() => adminCcrInstall(name))}
+          onClick={() => run("install", () => adminCcrInstall(name))}
         >
           {t("adminCcrInstall")}
         </Button>
@@ -370,8 +413,8 @@ function CcrPanel({
           type="button"
           size="xs"
           variant="outline"
-          disabled={locked || needsInstall}
-          onClick={() => run(() => adminCcrEnable(name))}
+          disabled={locked || !ccr || ccr.enabled || needsInstall}
+          onClick={() => run("enable", () => adminCcrEnable(name))}
         >
           {t("adminCcrEnable")}
         </Button>
@@ -379,8 +422,8 @@ function CcrPanel({
           type="button"
           size="xs"
           variant="outline"
-          disabled={locked}
-          onClick={() => run(() => adminCcrDisable(name))}
+          disabled={locked || !ccr || !ccr.enabled}
+          onClick={() => run("disable", () => adminCcrDisable(name))}
         >
           {t("adminCcrDisable")}
         </Button>

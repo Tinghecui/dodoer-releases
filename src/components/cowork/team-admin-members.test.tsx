@@ -326,9 +326,10 @@ describe("ccr（#1882 完成标准 5）", () => {
     expect(await within(carol).findByText(T.adminCcrLoggedIn)).toBeVisible()
     expect(within(carol).getByText(T.adminCcrOn)).toBeInTheDocument()
     expect(within(carol).queryByText(T.adminCcrLoginHint)).toBeNull()
+    // 已经启用：「启用」点不了（#1966），也不写先安装
     expect(
       within(carol).getByRole("button", { name: T.adminCcrEnable })
-    ).not.toBeDisabled()
+    ).toBeDisabled()
     expect(within(carol).queryByText(T.adminCcrInstallFirst)).toBeNull()
   })
 
@@ -429,6 +430,102 @@ describe("ccr（#1882 完成标准 5）", () => {
       await within(bob).findByText(T.adminCcrNotLoggedIn)
     ).toBeInTheDocument()
     expect(within(bob).queryByText(T.adminCcrInstalling)).toBeNull()
+  })
+
+  it("点安装后马上显示正在安装和转圈，装完说清楚已经帮他启用（#1966）", async () => {
+    let finish: (value: unknown) => void = () => {}
+    route({
+      ccr: () => ({ installed: false, loggedIn: false, enabled: false }),
+      ccr_install: () => new Promise((resolve) => (finish = resolve)),
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotInstalled)
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminCcrInstall })
+    )
+    const progress = await within(bob).findByRole("status")
+    expect(progress).toHaveTextContent(T.adminCcrInstallingNow)
+    expect(progress.querySelector(".animate-spin")).not.toBeNull()
+    await act(async () => {
+      finish({ ...CCR, enabled: true })
+    })
+    expect(
+      await within(bob).findByText(T.adminCcrInstalledEnabled)
+    ).toBeInTheDocument()
+    expect(within(bob).queryByText(T.adminCcrInstallingNow)).toBeNull()
+  })
+
+  it("装完没启用时说明还没启用（#1966）", async () => {
+    route({
+      ccr: () => ({ installed: false, loggedIn: false, enabled: false }),
+      ccr_install: () => CCR,
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotInstalled)
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminCcrInstall })
+    )
+    expect(
+      await within(bob).findByText(T.adminCcrInstalledNotEnabled)
+    ).toBeInTheDocument()
+    expect(within(bob).queryByText(T.adminCcrInstalledEnabled)).toBeNull()
+  })
+
+  it("轮询装没装完时出错，不说「装好了」（#1966）", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let polling = false
+    route({
+      ccr: () => {
+        if (polling) return failWith("busy", "看不了状态")
+        return CCR
+      },
+      ccr_install: () => {
+        polling = true
+        return { ...CCR, installing: true }
+      },
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotLoggedIn)
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminCcrInstall })
+    )
+    expect(
+      await within(bob).findByText(T.adminCcrInstalling)
+    ).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CCR_INSTALL_POLL_MS + 10)
+    })
+    expect(await within(bob).findByText("看不了状态")).toBeInTheDocument()
+    expect(within(bob).queryByText(T.adminCcrInstalling)).toBeNull()
+    expect(within(bob).queryByText(T.adminCcrInstalledEnabled)).toBeNull()
+    expect(within(bob).queryByText(T.adminCcrInstalledNotEnabled)).toBeNull()
+  })
+
+  it("启用、停用跟着当前状态，只能点有意义的那个（#1966）", async () => {
+    route({
+      ccr: () => CCR,
+      ccr_enable: () => ({ ...CCR, enabled: true }),
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrOff)
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrEnable })
+    ).not.toBeDisabled()
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrDisable })
+    ).toBeDisabled()
+    fireEvent.click(within(bob).getByRole("button", { name: T.adminCcrEnable }))
+    await within(bob).findByText(T.adminCcrOn)
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrEnable })
+    ).toBeDisabled()
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrDisable })
+    ).not.toBeDisabled()
   })
 
   it("busy 显示服务端的 message", async () => {

@@ -160,10 +160,15 @@ describe("MarkdownLink", () => {
       expect(badge.querySelector(".rounded-full")).toBeNull()
     })
 
-    it("renders a legacy numeric session link as a session badge", () => {
+    it("renders a numeric session link as a clickable session badge", () => {
       render(<MarkdownLink href="codeg://session/123">Login</MarkdownLink>)
       const badge = screen.getByRole("img", { name: "session: Login" })
       expect(badge).toHaveAttribute("data-ref-type", "session")
+      // 现在的格式带对话编号：点了打开那个会话（session-reference-link.test.tsx）。
+      expect(badge.closest("button")).toHaveAttribute(
+        "data-session-link",
+        "123"
+      )
     })
 
     it("renders a commit link as a commit badge", () => {

@@ -4087,6 +4087,7 @@
         "systemMessage": "Message système",
         "watchNotice": "Rappel de surveillance",
         "watchNoticeHint": "envoyé automatiquement par codeg",
+        "openSessionFailed": "Impossible d'ouvrir cette session",
         "turnFailed": "Échec du tour : {message}",
         "copyMessage": "Copier",
         "forkFromHere": "Bifurquer d'ici",

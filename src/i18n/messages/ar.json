@@ -4087,6 +4087,7 @@
         "systemMessage": "رسالة النظام",
         "watchNotice": "تذكير المراقبة",
         "watchNoticeHint": "أرسله codeg تلقائيًا",
+        "openSessionFailed": "تعذّر فتح هذه الجلسة",
         "turnFailed": "فشلت هذه الجولة: {message}",
         "copyMessage": "نسخ",
         "forkFromHere": "تفريع من هنا",

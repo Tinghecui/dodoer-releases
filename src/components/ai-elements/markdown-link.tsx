@@ -8,6 +8,10 @@ import type { Components, LinkSafetyModalProps } from "streamdown"
 import { ReferenceBadge } from "@/components/chat/composer/badges/reference-badge"
 import { parseCodegReferenceUri } from "@/components/chat/composer/reference-uri"
 import { FileReferenceActions } from "@/components/message/file-reference-actions"
+import {
+  SessionReferenceLink,
+  sessionReferenceConversationId,
+} from "./session-reference-link"
 import type { ReferenceAttrs } from "@/components/chat/composer/types"
 import { classifyResourceKind, type ResourceKind } from "@/lib/resource-kind"
 import { cn } from "@/lib/utils"
@@ -114,7 +118,19 @@ export function MarkdownLink({
   // text is the label.
   if (href.toLowerCase().startsWith("codeg:")) {
     const reference = parseCodegReferenceUri(href, nodeText(children))
-    if (reference) return <ReferenceBadge data={reference} />
+    if (reference) {
+      // 会话标记点了打开那个会话；别的标记只是个标记。
+      const conversationId = sessionReferenceConversationId(reference)
+      if (conversationId != null) {
+        return (
+          <SessionReferenceLink
+            data={reference}
+            conversationId={conversationId}
+          />
+        )
+      }
+      return <ReferenceBadge data={reference} />
+    }
   }
 
   const kind = classifyResourceKind(href)

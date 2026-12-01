@@ -4087,6 +4087,7 @@
         "systemMessage": "Mensagem do sistema",
         "watchNotice": "Aviso de supervisão",
         "watchNoticeHint": "enviado automaticamente pelo codeg",
+        "openSessionFailed": "Não foi possível abrir a sessão",
         "turnFailed": "O turno falhou: {message}",
         "copyMessage": "Copiar",
         "forkFromHere": "Bifurcar a partir daqui",

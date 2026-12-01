@@ -4087,6 +4087,7 @@
         "systemMessage": "System message",
         "watchNotice": "Watch reminder",
         "watchNoticeHint": "sent by codeg automatically",
+        "openSessionFailed": "Couldn't open that session",
         "turnFailed": "Turn failed: {message}",
         "copyMessage": "Copy",
         "forkFromHere": "Fork from here",

@@ -19,6 +19,7 @@ const account = vi.hoisted(() => ({
   openCoworkInDesktop: vi.fn(() => Promise.resolve()),
   switchCoworkServer: vi.fn(),
   COWORK_SHELL_LAUNCHER_URL: "https://coteam-shell.invalid/launcher",
+  COWORK_DESKTOP_LINK_URL: "/_cowork/desktop-link",
 }))
 vi.mock("@/lib/cowork/account", () => account)
 
@@ -44,6 +45,7 @@ vi.mock("next/navigation", () => ({
     new URLSearchParams(nav.focus ? `focus=${nav.focus}` : ""),
 }))
 
+import { resetShellRememberForTests } from "@/lib/cowork/shell-credentials"
 import { CoworkAccountSettings } from "./account-settings"
 
 const portalInfo: CoworkInfo = {
@@ -82,6 +84,8 @@ function renderPage(locale: "en" | "zh-CN" = "zh-CN") {
 }
 
 beforeEach(() => {
+  resetShellRememberForTests()
+  localStorage.clear()
   vi.clearAllMocks()
   post.mockReset()
   state.info = null
@@ -91,8 +95,10 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   delete win.__CODEG_SHELL__
   delete win.__CODEG_SHELL_SERVERS__
+  delete win.__CODEG_SHELL_CREDENTIALS__
   delete win.webkit
 })
 
@@ -312,5 +318,178 @@ describe("CoworkAccountSettings — iOS 壳里的「服务器」", () => {
     renderPage()
     await serversRegion()
     await waitFor(() => expect(scroll).toHaveBeenCalled())
+  })
+})
+
+// #2064：壳还带凭证接口时，每一行显示这台记没记着登录，能忘记、添加时能填令牌，
+// 门户模式下自动记住当前那台的登录。
+describe("CoworkAccountSettings — 服务器记住登录", () => {
+  const CRED_SERVERS = {
+    servers: [
+      { url: "https://alpha.example.test", name: "阿尔法", account: "小明" },
+      { url: "http://beta.example.test:8080", name: "", account: null },
+      { url: "https://gamma.example.test", name: "伽马", account: "小红" },
+      { url: "https://delta.example.test", name: "德尔塔", account: "" },
+    ],
+    current: "https://alpha.example.test",
+  }
+  const fetchMock = vi.fn()
+
+  function installCredentials(listAnswer: unknown = CRED_SERVERS) {
+    installShell(listAnswer)
+    win.__CODEG_SHELL_CREDENTIALS__ = 1
+    vi.stubGlobal("fetch", fetchMock)
+  }
+
+  beforeEach(() => {
+    fetchMock.mockReset()
+  })
+
+  async function rows() {
+    const region = await screen.findByRole("region", { name: "服务器" })
+    await within(region).findByText("阿尔法")
+    return { region, rows: within(region).getAllByRole("listitem") }
+  }
+
+  it("每一行按 account 显示「已登录 · 名字」或「未登录」", async () => {
+    installCredentials()
+    renderPage()
+    const { rows: items } = await rows()
+    expect(items[0]).toHaveTextContent("已登录 · 小明")
+    expect(items[1]).toHaveTextContent("未登录")
+    expect(items[2]).toHaveTextContent("已登录 · 小红")
+    // 手动填令牌的没有名字
+    expect(items[3]).toHaveTextContent("已登录")
+    expect(items[3]).not.toHaveTextContent("已登录 ·")
+  })
+
+  it("没有凭证接口时不显示登录状态，也没有忘记登录", async () => {
+    installShell(CRED_SERVERS)
+    renderPage()
+    const { region } = await rows()
+    expect(region).not.toHaveTextContent("已登录")
+    expect(region).not.toHaveTextContent("未登录")
+    expect(within(region).queryByRole("button", { name: /忘记/ })).toBeNull()
+  })
+
+  it("没在用、记着登录的行能忘记登录，正在用的和没记着的没有", async () => {
+    installCredentials()
+    renderPage()
+    const { region } = await rows()
+    expect(
+      within(region).queryByRole("button", { name: "忘记 阿尔法 的登录" })
+    ).toBeNull()
+    expect(
+      within(region).queryByRole("button", {
+        name: "忘记 beta.example.test:8080 的登录",
+      })
+    ).toBeNull()
+    expect(
+      within(region).getByRole("button", { name: "忘记 德尔塔 的登录" })
+    ).toBeInTheDocument()
+    post.mockClear()
+    await userEvent.click(
+      within(region).getByRole("button", { name: "忘记 伽马 的登录" })
+    )
+    expect(post).toHaveBeenCalledWith({
+      op: "clearCredential",
+      url: "https://gamma.example.test",
+    })
+    await waitFor(() => expect(post).toHaveBeenCalledWith({ op: "list" }))
+  })
+
+  it("添加时可以填访问令牌（密码样式），填了带 token，没填不带", async () => {
+    installCredentials()
+    renderPage()
+    const { region } = await rows()
+    await userEvent.click(
+      within(region).getByRole("button", { name: "添加服务器" })
+    )
+    const tokenInput = within(region).getByLabelText("访问令牌")
+    expect(tokenInput).toHaveAttribute("type", "password")
+    await userEvent.type(within(region).getByLabelText("地址"), "e.test")
+    await userEvent.type(tokenInput, "tok-123")
+    post.mockClear()
+    await userEvent.click(within(region).getByRole("button", { name: "保存" }))
+    expect(post).toHaveBeenCalledWith({
+      op: "add",
+      url: "e.test",
+      name: "",
+      token: "tok-123",
+    })
+
+    await userEvent.click(
+      await within(region).findByRole("button", { name: "添加服务器" })
+    )
+    expect(within(region).getByLabelText("访问令牌")).toHaveValue("")
+    await userEvent.type(within(region).getByLabelText("地址"), "f.test")
+    post.mockClear()
+    await userEvent.click(within(region).getByRole("button", { name: "保存" }))
+    expect(post).toHaveBeenCalledWith({ op: "add", url: "f.test", name: "" })
+  })
+
+  it("没有凭证接口时添加表单没有访问令牌", async () => {
+    installShell(CRED_SERVERS)
+    renderPage()
+    const { region } = await rows()
+    await userEvent.click(
+      within(region).getByRole("button", { name: "添加服务器" })
+    )
+    expect(within(region).queryByLabelText("访问令牌")).toBeNull()
+  })
+
+  it("门户模式下自动记住当前那台；失败时那一行显示原因和重试，重试成功后显示已登录", async () => {
+    let account: string | null = null
+    const answer = () => ({
+      servers: [{ url: "https://alpha.example.test", name: "阿尔法", account }],
+      current: "https://alpha.example.test",
+    })
+    installCredentials()
+    post.mockImplementation(async (request) => {
+      if (request.op === "list") return answer()
+      if (request.op === "previousCredential") return { token: null }
+      if (request.op === "setCredential") account = request.account as string
+      return { ok: true }
+    })
+    localStorage.setItem("codeg_token", "cowork-sso")
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: { message: "设备数满了" } }),
+    })
+    state.info = portalInfo
+    renderPage()
+    const { region } = await rows()
+    expect(
+      await within(region).findByText("没记住登录：设备数满了")
+    ).toBeInTheDocument()
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    fetchMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url === "/_cowork/desktop-link"
+          ? { link: "codeg://cowork/connect?url=x&code=c1" }
+          : { token: "cwdev_new", name: "小明" },
+    }))
+    await userEvent.click(within(region).getByRole("button", { name: "重试" }))
+    expect(await within(region).findByText("已登录 · 小明")).toBeInTheDocument()
+    expect(within(region).queryByText(/没记住登录/)).toBeNull()
+    expect(localStorage.getItem("codeg_token")).toBe("cwdev_new")
+  })
+
+  it("不在门户模式时不自动记住", async () => {
+    installCredentials({
+      servers: [
+        { url: "https://alpha.example.test", name: "阿尔法", account: null },
+      ],
+      current: "https://alpha.example.test",
+    })
+    localStorage.setItem("codeg_token", "cowork-sso")
+    renderPage()
+    await rows()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

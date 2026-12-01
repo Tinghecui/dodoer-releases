@@ -16,7 +16,11 @@ import { isDesktop, isRemoteDesktopWindow, openUrl } from "@/lib/platform"
 import { getServerBaseUrl } from "@/lib/transport"
 import { navigateInPage } from "@/lib/in-page-navigation"
 import { isIosShell } from "@/lib/transport/detect"
-import { hasShellServers } from "./shell-servers"
+import {
+  forgetCurrentShellCredential,
+  hasShellCredentials,
+  hasShellServers,
+} from "./shell-servers"
 import { clearStoredToken } from "./sso"
 
 export const COWORK_ACCOUNT_URL = "/_cowork/account"
@@ -36,9 +40,21 @@ export function coworkCanSignOut(): boolean {
   return !isRemoteDesktopWindow()
 }
 
-export function coworkSignOut(): void {
-  clearStoredToken()
-  window.location.assign(COWORK_LOGOUT_URL)
+/**
+ * 退出登录。iOS 壳带凭证接口时（#2064）先让手机忘记这一台记着的登录（不然下次
+ * 打开壳又把令牌设回来、自动登录进去），不管成没成功再照旧退出；别的服务器记着
+ * 的登录不动。没有凭证接口时同步走完，和原来一样。
+ */
+export function coworkSignOut(): Promise<void> {
+  const finish = () => {
+    clearStoredToken()
+    window.location.assign(COWORK_LOGOUT_URL)
+  }
+  if (!hasShellCredentials()) {
+    finish()
+    return Promise.resolve()
+  }
+  return forgetCurrentShellCredential().then(finish)
 }
 
 /** Whether "open in desktop app" makes sense here (see the header comment). */

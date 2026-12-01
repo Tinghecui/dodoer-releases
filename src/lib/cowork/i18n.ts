@@ -345,6 +345,17 @@ const en = {
   serversErrorCurrent: "The server in use can't be deleted.",
   serversErrorNotFound: "That server can't be found.",
   serversErrorFailed: "Couldn't do that: {message}",
+  // #2064: per-server sign-in remembered on the phone (iOS app).
+  serversSignedIn: "Signed in · {account}",
+  serversSignedInNoName: "Signed in",
+  serversSignedOut: "Not signed in",
+  serversRemembering: "Remembering sign-in…",
+  serversRememberFailed: "Sign-in not remembered: {message}",
+  serversRememberRetry: "Retry",
+  serversForget: "Forget sign-in",
+  serversForgetLabel: "Forget sign-in for {name}",
+  serversToken: "Access token",
+  serversTokenPlaceholder: "Optional, for a server without the portal",
 }
 
 export type CoworkTextKey = keyof typeof en
@@ -620,6 +631,16 @@ const zhCN: Record<CoworkTextKey, string> = {
   serversErrorCurrent: "正在用的服务器不能删",
   serversErrorNotFound: "找不到这台服务器",
   serversErrorFailed: "没做成：{message}",
+  serversSignedIn: "已登录 · {account}",
+  serversSignedInNoName: "已登录",
+  serversSignedOut: "未登录",
+  serversRemembering: "正在记住登录…",
+  serversRememberFailed: "没记住登录：{message}",
+  serversRememberRetry: "重试",
+  serversForget: "忘记登录",
+  serversForgetLabel: "忘记 {name} 的登录",
+  serversToken: "访问令牌",
+  serversTokenPlaceholder: "可不填，没有门户的服务器用",
 }
 
 const zhTW: Record<CoworkTextKey, string> = {
@@ -895,6 +916,16 @@ const zhTW: Record<CoworkTextKey, string> = {
   serversErrorCurrent: "使用中的伺服器不能刪",
   serversErrorNotFound: "找不到這台伺服器",
   serversErrorFailed: "沒做成：{message}",
+  serversSignedIn: "已登入 · {account}",
+  serversSignedInNoName: "已登入",
+  serversSignedOut: "未登入",
+  serversRemembering: "正在記住登入…",
+  serversRememberFailed: "沒記住登入：{message}",
+  serversRememberRetry: "重試",
+  serversForget: "忘記登入",
+  serversForgetLabel: "忘記 {name} 的登入",
+  serversToken: "存取權杖",
+  serversTokenPlaceholder: "可不填，沒有入口網站的伺服器用",
 }
 
 const CATALOGS: Record<string, Record<CoworkTextKey, string>> = {

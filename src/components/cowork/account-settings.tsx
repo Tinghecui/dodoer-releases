@@ -6,16 +6,23 @@
 // 列表，添加、改名改地址、删除，点一台不是当前的就切过去（接口见
 // `lib/cowork/shell-servers.ts`）。导航里的入口和直接开地址时的「这一页不可用」
 // 由设置外壳管（`settings-shell.tsx`）。
+//
+// 壳还带凭证接口时（#2064，`hasShellCredentials()`），每一行多显示这台在手机上
+// 记没记着登录，没在用、记着的那几台可以「忘记登录」，添加时可以填访问令牌；
+// 门户模式下当前那台还没记着时自动换一个「我的设备」令牌记住
+// （`lib/cowork/shell-credentials.ts`），没做成的在那一行显示原因和「重试」。
 
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import {
   ArrowUpCircle,
   Check,
+  KeyRound,
   LogOut,
   MessageSquareWarning,
   MonitorDown,
   Pencil,
   Plus,
+  RotateCcw,
   Server,
   Trash2,
   UserRound,
@@ -52,7 +59,14 @@ import {
 import { useCoworkText, type CoworkTextKey } from "@/lib/cowork/i18n"
 import { useCoworkInfo } from "@/lib/cowork/info"
 import {
+  maybeRememberShellLogin,
+  retryRememberShellLogin,
+  useShellRememberState,
+} from "@/lib/cowork/shell-credentials"
+import {
   addShellServer,
+  clearShellCredential,
+  hasShellCredentials,
   hasShellServers,
   listShellServers,
   openShellServer,
@@ -146,7 +160,7 @@ export function CoworkAccountSettings() {
                 <Button
                   variant="outline"
                   className="justify-start"
-                  onClick={() => coworkSignOut()}
+                  onClick={() => void coworkSignOut()}
                 >
                   <LogOut className="h-3.5 w-3.5 shrink-0" />
                   {t("signOut")}
@@ -159,7 +173,7 @@ export function CoworkAccountSettings() {
             />
           </section>
         )}
-        {shellServers && <ShellServersSection t={t} />}
+        {shellServers && <ShellServersSection t={t} portal={portal} />}
         {/* 旧版 iOS 壳没有服务器管理接口：留一个回启动页换服务器的入口 */}
         {legacyShell && (
           <div className="max-w-md">
@@ -190,12 +204,21 @@ function errorText(t: Text, error: string): string {
   return key ? t(key) : t("serversErrorFailed", { message: error })
 }
 
+/** 自动记住登录失败的原因：壳的错误代码换成中文说明，门户、网络的原话照登。 */
+function rememberErrorText(t: Text, error: string): string {
+  const key = ERROR_TEXT[error]
+  return key ? t(key) : error
+}
+
 type ServerForm = { mode: "add" } | { mode: "edit"; url: string }
 
-function ShellServersSection({ t }: { t: Text }) {
+function ShellServersSection({ t, portal }: { t: Text; portal: boolean }) {
   const headingId = useId()
   const urlId = useId()
   const nameId = useId()
+  const tokenId = useId()
+  const [credentials] = useState(() => hasShellCredentials())
+  const remember = useShellRememberState()
   const sectionRef = useRef<HTMLElement | null>(null)
   const scrolled = useRef(false)
   // 账户菜单的「切换服务器」带 `?focus=servers` 打开本页，滚到这一节
@@ -206,6 +229,7 @@ function ShellServersSection({ t }: { t: Text }) {
   const [form, setForm] = useState<ServerForm | null>(null)
   const [formUrl, setFormUrl] = useState("")
   const [formName, setFormName] = useState("")
+  const [formToken, setFormToken] = useState("")
   const [pendingRemove, setPendingRemove] = useState<ShellServer | null>(null)
 
   const failed = useCallback(
@@ -229,6 +253,17 @@ function ShellServersSection({ t }: { t: Text }) {
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  // 门户模式下当前那台还没记着登录时自动记住（一个页面加载最多一次）
+  useEffect(() => {
+    if (credentials) void maybeRememberShellLogin(portal)
+  }, [credentials, portal])
+
+  // 记住了：重新 list，那一行换成「已登录」
+  const rememberedUrl = remember.status === "done" ? remember.url : null
+  useEffect(() => {
+    if (rememberedUrl) void refresh()
+  }, [rememberedUrl, refresh])
 
   useEffect(() => {
     if (!focusServers || !list || scrolled.current) return
@@ -263,6 +298,7 @@ function ShellServersSection({ t }: { t: Text }) {
     setForm(next)
     setFormUrl(server?.url ?? "")
     setFormName(server?.name ?? "")
+    setFormToken("")
   }
 
   const save = () => {
@@ -270,7 +306,9 @@ function ShellServersSection({ t }: { t: Text }) {
     void run(
       () =>
         form.mode === "add"
-          ? addShellServer(formUrl, formName)
+          ? credentials
+            ? addShellServer(formUrl, formName, formToken)
+            : addShellServer(formUrl, formName)
           : updateShellServer(form.url, formUrl, formName),
       () => setForm(null)
     )
@@ -319,6 +357,22 @@ function ShellServersSection({ t }: { t: Text }) {
           onChange={(event) => setFormName(event.target.value)}
         />
       </div>
+      {credentials && form.mode === "add" && (
+        <div className="space-y-1">
+          <Label htmlFor={tokenId}>{t("serversToken")}</Label>
+          <Input
+            id={tokenId}
+            type="password"
+            value={formToken}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            autoComplete="off"
+            placeholder={t("serversTokenPlaceholder")}
+            onChange={(event) => setFormToken(event.target.value)}
+          />
+        </div>
+      )}
       <div className="flex justify-end gap-2">
         <Button
           type="button"
@@ -364,6 +418,12 @@ function ShellServersSection({ t }: { t: Text }) {
             {list.servers.map((server) => {
               const label = shellServerLabel(server)
               const current = server.url === list.current
+              const rememberHere =
+                current &&
+                remember.status !== "idle" &&
+                remember.url === server.url
+                  ? remember
+                  : null
               const body = (
                 <span className="flex min-w-0 flex-1 flex-col text-left">
                   <span className="flex items-center gap-1.5 truncate text-sm">
@@ -378,6 +438,27 @@ function ShellServersSection({ t }: { t: Text }) {
                   <span className="truncate text-xs text-muted-foreground">
                     {server.url}
                   </span>
+                  {credentials && (
+                    <span
+                      className="truncate text-xs text-muted-foreground"
+                      data-testid="shell-server-account"
+                    >
+                      {server.account === null
+                        ? rememberHere?.status === "running"
+                          ? t("serversRemembering")
+                          : t("serversSignedOut")
+                        : server.account
+                          ? t("serversSignedIn", { account: server.account })
+                          : t("serversSignedInNoName")}
+                    </span>
+                  )}
+                  {credentials && rememberHere?.status === "failed" && (
+                    <span className="text-xs text-destructive">
+                      {t("serversRememberFailed", {
+                        message: rememberErrorText(t, rememberHere.error),
+                      })}
+                    </span>
+                  )}
                 </span>
               )
               return (
@@ -394,6 +475,34 @@ function ShellServersSection({ t }: { t: Text }) {
                     >
                       {body}
                     </button>
+                  )}
+                  {credentials && rememberHere?.status === "failed" && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 shrink-0"
+                      onClick={() => void retryRememberShellLogin(server.url)}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {t("serversRememberRetry")}
+                    </Button>
+                  )}
+                  {/* 正在用的那一台用「退出登录」，不在这里忘记 */}
+                  {credentials && !current && server.account !== null && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 shrink-0"
+                      aria-label={t("serversForgetLabel", { name: label })}
+                      title={t("serversForgetLabel", { name: label })}
+                      disabled={busy}
+                      onClick={() =>
+                        void run(() => clearShellCredential(server.url))
+                      }
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {t("serversForget")}
+                    </Button>
                   )}
                   <Button
                     variant="ghost"

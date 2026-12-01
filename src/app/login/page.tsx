@@ -19,6 +19,10 @@ import {
 } from "@/lib/cowork/sso"
 import { COWORK_ACCOUNT_URL } from "@/lib/cowork/account"
 import { COWORK_BUILD } from "@/lib/cowork/brand"
+import {
+  forgetCurrentShellCredential,
+  hasShellCredentials,
+} from "@/lib/cowork/shell-servers"
 import { useCoworkText } from "@/lib/cowork/i18n"
 import { noteLinkTokenIgnored, takeLinkToken } from "@/lib/cowork/token-link"
 import { resumeWebAfterLogin } from "@/lib/transport/web-connection-store"
@@ -150,13 +154,6 @@ export default function LoginPage() {
       }
     }
     void (async () => {
-      const probe = await probeCoworkSso()
-      if (cancelled) return
-      if (probe === "ok") {
-        resumeWebAfterLogin()
-        router.replace("/workspace")
-        return
-      }
       // #1418：没有门户的服务器上，探测总是被拒；已经用令牌登录过的，先拿
       // 本地存着的令牌试一次，通过就直接进工作区（不跳门户、不写防循环
       // 标记）。被明确拒绝的令牌清掉，照旧往下走；门户的占位符不拿来试。
@@ -166,16 +163,37 @@ export default function LoginPage() {
       } catch {
         stored = null
       }
-      if (stored && stored !== COWORK_SSO_TOKEN) {
-        const result = await checkToken(stored)
-        if (cancelled) return
+      const usable = stored && stored !== COWORK_SSO_TOKEN ? stored : null
+      // #2064：iOS 壳带凭证接口时，本地令牌是壳设进来的这台记着的令牌：先拿它
+      // 试，再做门户探测（探测成功会把本地令牌改写成占位符，记着的令牌就没用上）。
+      // 被明确拒绝的（被吊销了）也让手机忘记它，回到正常的登录流程。
+      const shellCredentials = hasShellCredentials()
+      // 返回 true = 已经进工作区（或页面已经卸载），调用方不用再往下走
+      const tryStored = async (): Promise<boolean> => {
+        if (!usable) return false
+        const result = await checkToken(usable)
+        if (cancelled) return true
         if (result.kind === "ok") {
           resumeWebAfterLogin()
           router.replace("/workspace")
-          return
+          return true
         }
-        if (result.kind === "invalid") clearStoredToken()
+        if (result.kind === "invalid") {
+          clearStoredToken()
+          if (shellCredentials) await forgetCurrentShellCredential()
+          if (cancelled) return true
+        }
+        return false
       }
+      if (shellCredentials && (await tryStored())) return
+      const probe = await probeCoworkSso()
+      if (cancelled) return
+      if (probe === "ok") {
+        resumeWebAfterLogin()
+        router.replace("/workspace")
+        return
+      }
+      if (!shellCredentials && (await tryStored())) return
       // Cowork users have no access token to type: an expired / missing
       // portal session goes back to the portal (keeps the form hidden).
       const next = ssoFallback(probe, {

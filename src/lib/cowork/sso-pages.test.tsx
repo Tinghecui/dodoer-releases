@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 
@@ -276,5 +276,113 @@ describe("login page", () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  // #2064：iOS 壳带凭证接口时，本地令牌是壳设进来的这台记着的令牌。
+  describe("in the iOS shell with the credential API", () => {
+    const win = window as unknown as Record<string, unknown>
+    const post = vi.fn<(request: Record<string, unknown>) => Promise<unknown>>()
+
+    function installShell(credentials = true) {
+      win.__CODEG_SHELL__ = "ios"
+      win.__CODEG_SHELL_SERVERS__ = 1
+      if (credentials) win.__CODEG_SHELL_CREDENTIALS__ = 1
+      win.webkit = { messageHandlers: { coteamShell: { postMessage: post } } }
+      post.mockImplementation(async (request) =>
+        request.op === "list"
+          ? { servers: [], current: "https://alpha.example.test" }
+          : { ok: true }
+      )
+    }
+
+    afterEach(() => {
+      post.mockReset()
+      vi.unstubAllGlobals()
+      delete win.__CODEG_SHELL__
+      delete win.__CODEG_SHELL_SERVERS__
+      delete win.__CODEG_SHELL_CREDENTIALS__
+      delete win.webkit
+    })
+
+    it("tries the remembered token before the portal probe", async () => {
+      installShell()
+      sso.probeCoworkSso.mockResolvedValue("ok")
+      localStorage.setItem("codeg_token", "cwdev_remembered")
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+      })
+      vi.stubGlobal("fetch", fetchMock)
+      renderLogin()
+      await waitFor(() =>
+        expect(router.replace).toHaveBeenCalledWith("/workspace")
+      )
+      expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+        Authorization: "Bearer cwdev_remembered",
+      })
+      expect(sso.probeCoworkSso).not.toHaveBeenCalled()
+      expect(localStorage.getItem("codeg_token")).toBe("cwdev_remembered")
+    })
+
+    it("forgets a rejected remembered token on the phone too", async () => {
+      installShell()
+      sso.probeCoworkSso.mockResolvedValue("denied")
+      sso.ssoFallback.mockReturnValue("portal")
+      localStorage.setItem("codeg_token", "cwdev_revoked")
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: false,
+          status: 401,
+          headers: new Headers({ "WWW-Authenticate": 'Bearer realm="codeg"' }),
+        })
+      )
+      renderLogin()
+      await waitFor(() =>
+        expect(sso.sendToPortalLogin).toHaveBeenCalledWith("/_cowork/account")
+      )
+      expect(localStorage.getItem("codeg_token")).toBeNull()
+      expect(post).toHaveBeenCalledWith({
+        op: "clearCredential",
+        url: "https://alpha.example.test",
+      })
+      // 被拒以后照旧做门户探测，回到正常的登录流程
+      expect(sso.probeCoworkSso).toHaveBeenCalled()
+    })
+
+    it("keeps the browser order without the credential API", async () => {
+      installShell(false)
+      sso.probeCoworkSso.mockResolvedValue("ok")
+      localStorage.setItem("codeg_token", "stored-good")
+      const fetchMock = vi.fn()
+      vi.stubGlobal("fetch", fetchMock)
+      renderLogin()
+      await waitFor(() =>
+        expect(router.replace).toHaveBeenCalledWith("/workspace")
+      )
+      expect(sso.probeCoworkSso).toHaveBeenCalled()
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(post).not.toHaveBeenCalled()
+    })
+
+    it("does not ask the phone to forget anything without the credential API", async () => {
+      installShell(false)
+      sso.probeCoworkSso.mockResolvedValue("denied")
+      sso.ssoFallback.mockReturnValue("form")
+      localStorage.setItem("codeg_token", "stored-bad")
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: false,
+          status: 401,
+          headers: new Headers({ "WWW-Authenticate": 'Bearer realm="codeg"' }),
+        })
+      )
+      renderLogin()
+      expect(await screen.findByRole("button")).toBeInTheDocument()
+      expect(localStorage.getItem("codeg_token")).toBeNull()
+      expect(post).not.toHaveBeenCalled()
+    })
   })
 })

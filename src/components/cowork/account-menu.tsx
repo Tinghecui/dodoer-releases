@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
   ArrowUpCircle,
   LogOut,
@@ -33,6 +33,7 @@ import {
 } from "@/lib/cowork/account"
 import { useCoworkText } from "@/lib/cowork/i18n"
 import { useCoworkInfo } from "@/lib/cowork/info"
+import { maybeRememberShellLogin } from "@/lib/cowork/shell-credentials"
 import { openCoworkUpgrade, useCoworkUpgradeHint } from "@/lib/cowork/upgrade"
 import { cn } from "@/lib/utils"
 
@@ -60,6 +61,10 @@ import { cn } from "@/lib/utils"
  * 在 iOS 壳里（`window.__CODEG_SHELL__ === "ios"`）多一项「切换服务器」，回壳的启动页。
  * 这一项不靠门户，所以壳里连的是没有门户的服务器时菜单也显示，只剩这一项，
  * 不然在壳里就没有回启动页的路。
+ *
+ * 菜单在工作区里一直挂着，所以 iOS 壳带凭证接口时（#2064）由它在页面加载后
+ * 自动记住这台服务器的登录（条件和「一个页面加载最多一次」见
+ * `lib/cowork/shell-credentials.ts`；没有凭证接口时什么都不发）。
  */
 export function CoworkAccountMenu({
   className,
@@ -79,6 +84,9 @@ export function CoworkAccountMenu({
   const telemetryOn = useTelemetryOn()
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const canSwitchServer = coworkCanSwitchServer()
+  useEffect(() => {
+    void maybeRememberShellLogin(portal)
+  }, [portal])
   if (!portal && !canSwitchServer) return null
 
   return (

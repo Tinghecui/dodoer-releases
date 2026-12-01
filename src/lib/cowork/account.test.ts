@@ -78,6 +78,68 @@ describe("cowork account navigation", () => {
     expect(localStorage.getItem("codeg_token")).toBeNull()
     expect(assign).toHaveBeenCalledWith("/_cowork/logout")
   })
+
+  // #2064：壳带凭证接口时先让手机忘记这一台，不管成没成功再照旧退出。
+  describe("with the iOS shell's credential API", () => {
+    const win = window as unknown as Record<string, unknown>
+    const post = vi.fn<(request: Record<string, unknown>) => Promise<unknown>>()
+    beforeEach(() => {
+      post.mockReset()
+      win.__CODEG_SHELL__ = "ios"
+      win.__CODEG_SHELL_SERVERS__ = 1
+      win.__CODEG_SHELL_CREDENTIALS__ = 1
+      win.webkit = { messageHandlers: { coteamShell: { postMessage: post } } }
+    })
+    afterEach(() => {
+      delete win.__CODEG_SHELL_SERVERS__
+      delete win.__CODEG_SHELL_CREDENTIALS__
+      delete win.webkit
+    })
+
+    it("forgets the current server's credential before signing out", async () => {
+      post.mockImplementation(async (request) =>
+        request.op === "list"
+          ? { servers: [], current: "https://alpha.example.test" }
+          : { ok: true }
+      )
+      localStorage.setItem("codeg_token", "cwdev_x")
+      await coworkSignOut()
+      expect(post).toHaveBeenCalledWith({
+        op: "clearCredential",
+        url: "https://alpha.example.test",
+      })
+      const clearAt = post.mock.calls.findIndex(
+        (c) => c[0].op === "clearCredential"
+      )
+      expect(post.mock.invocationCallOrder[clearAt]).toBeLessThan(
+        assign.mock.invocationCallOrder[0]
+      )
+      expect(localStorage.getItem("codeg_token")).toBeNull()
+      expect(assign).toHaveBeenCalledWith("/_cowork/logout")
+    })
+
+    it("still signs out when the shell fails", async () => {
+      post.mockImplementation(async (request) =>
+        request.op === "list"
+          ? { servers: [], current: "https://alpha.example.test" }
+          : { ok: false, error: "notFound" }
+      )
+      await coworkSignOut()
+      expect(assign).toHaveBeenCalledWith("/_cowork/logout")
+      post.mockRejectedValue(new Error("boom"))
+      assign.mockReset()
+      await coworkSignOut()
+      expect(assign).toHaveBeenCalledWith("/_cowork/logout")
+    })
+
+    it("sends nothing to a shell without the credential API", async () => {
+      delete win.__CODEG_SHELL_CREDENTIALS__
+      coworkSignOut()
+      expect(assign).toHaveBeenCalledWith("/_cowork/logout")
+      expect(post).not.toHaveBeenCalled()
+    })
+  })
+
   it("offers the desktop app only in the browser", () => {
     expect(coworkCanOpenInDesktop()).toBe(true)
     desktop.desktop = true

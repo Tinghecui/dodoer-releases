@@ -1,6 +1,6 @@
 // 账户菜单和真的壳检测、导航函数的接线：不替换 @/lib/cowork/account，
 // 只设 iOS 壳标记，点「切换服务器」要真的跳到壳的启动页地址。
-import { render, screen } from "@testing-library/react"
+import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -109,5 +109,106 @@ describe("CoworkAccountMenu in the iOS shell (real account helpers)", () => {
       "My account",
       "Sign out / switch account",
     ])
+  })
+})
+
+// #2064：壳带凭证接口时，退出登录先让手机忘记这一台；菜单挂上以后自动记住登录。
+describe("CoworkAccountMenu with the iOS shell's credential API", () => {
+  const assign = vi.fn()
+  const original = window.location
+  const win = window as unknown as Record<string, unknown>
+  const post = vi.fn<(request: Record<string, unknown>) => Promise<unknown>>()
+  const fetchMock = vi.fn()
+
+  beforeEach(async () => {
+    const { resetShellRememberForTests } =
+      await import("@/lib/cowork/shell-credentials")
+    resetShellRememberForTests()
+    assign.mockReset()
+    post.mockReset()
+    fetchMock.mockReset()
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: { message: "no" } }),
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    state.info = portalInfo
+    win.__CODEG_SHELL__ = "ios"
+    win.__CODEG_SHELL_SERVERS__ = 1
+    win.__CODEG_SHELL_CREDENTIALS__ = 1
+    win.webkit = { messageHandlers: { coteamShell: { postMessage: post } } }
+    post.mockImplementation(async (request) =>
+      request.op === "list"
+        ? {
+            servers: [
+              {
+                url: "https://alpha.example.test",
+                name: "",
+                account: "小明",
+              },
+            ],
+            current: "https://alpha.example.test",
+          }
+        : { ok: true }
+    )
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...original, assign },
+    })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+    delete win.__CODEG_SHELL__
+    delete win.__CODEG_SHELL_SERVERS__
+    delete win.__CODEG_SHELL_CREDENTIALS__
+    delete win.webkit
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: original,
+    })
+  })
+
+  it("sign out first makes the phone forget this server, then signs out", async () => {
+    renderMenu()
+    await userEvent.click(screen.getByRole("button", { name: "Account" }))
+    await userEvent.click(
+      await screen.findByRole("menuitem", {
+        name: "Sign out / switch account",
+      })
+    )
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/_cowork/logout"))
+    const clearAt = post.mock.calls.findIndex(
+      (c) => c[0].op === "clearCredential"
+    )
+    expect(post.mock.calls[clearAt][0]).toEqual({
+      op: "clearCredential",
+      url: "https://alpha.example.test",
+    })
+    expect(post.mock.invocationCallOrder[clearAt]).toBeLessThan(
+      assign.mock.invocationCallOrder[0]
+    )
+  })
+
+  it("remembers the sign-in of a server that has none yet, once mounted", async () => {
+    localStorage.setItem("codeg_token", "cowork-sso")
+    post.mockImplementation(async (request) =>
+      request.op === "list"
+        ? {
+            servers: [
+              { url: "https://alpha.example.test", name: "", account: null },
+            ],
+            current: "https://alpha.example.test",
+          }
+        : { ok: true }
+    )
+    renderMenu()
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/_cowork/desktop-link",
+        expect.objectContaining({ method: "POST" })
+      )
+    )
   })
 })

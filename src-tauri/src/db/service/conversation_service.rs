@@ -559,8 +559,10 @@ pub(crate) async fn refresh_codex_auto_titles(
                         .column(folder::Column::Id)
                         .from(folder::Entity)
                         .and_where(folder::Column::DeletedAt.is_null())
-                        // 调度员的对话不进侧栏（#1730），也不刷新、不广播。
-                        .and_where(folder::Column::Kind.ne(folder::FolderKind::Dispatcher))
+                        // 调度员、头脑风暴的对话不进侧栏（#1730），也不刷新、不广播。
+                        .and_where(
+                            folder::Column::Kind.is_not_in(folder::FolderKind::HIDDEN_SPECIAL),
+                        )
                         .to_owned(),
                 ),
             )
@@ -700,15 +702,17 @@ pub async fn update_pin(
         .one(conn)
         .await?
         .ok_or_else(|| DbError::NotFound(format!("Conversation not found: {conversation_id}")))?;
-    // 调度员的对话不能置顶：置顶区收到状态更新会把它显示进侧栏。取消置顶照常放行。
+    // 调度员、头脑风暴的对话不能置顶：置顶区收到状态更新会把它显示进侧栏。取消
+    // 置顶照常放行。
     if pinned {
-        let in_dispatcher = folder::Entity::find_by_id(conv.folder_id)
+        let hidden = folder::Entity::find_by_id(conv.folder_id)
             .one(conn)
             .await?
-            .is_some_and(|f| f.kind == folder::FolderKind::Dispatcher);
-        if in_dispatcher {
+            .is_some_and(|f| f.kind.is_hidden_special());
+        if hidden {
             return Err(DbError::Validation(
-                "调度员的对话不能置顶（dispatcher conversations cannot be pinned）".to_string(),
+                "调度员和头脑风暴的对话不能置顶（dispatcher and brainstorm conversations cannot be pinned）"
+                    .to_string(),
             ));
         }
     }
@@ -1952,13 +1956,14 @@ pub async fn list_all_filtered(
             query = query.filter(conversation::Column::FolderId.is_in(ids));
         }
         _ => {
-            // Exclude conversations whose folder was soft-deleted. 调度员文件夹的
-            // 对话也不在这里列（侧栏、搜索、list_sessions 都走这条）；要它们的
-            // 调用方显式传调度员文件夹的编号。
+            // Exclude conversations whose folder was soft-deleted. 调度员、头脑风暴
+            // 文件夹的对话也不在这里列（侧栏、搜索、list_sessions 都走这条）；要它们的
+            // 调用方显式传那个文件夹的编号。
             let active_folder_ids: Vec<i32> = folder::Entity::find()
                 .filter(folder::Column::DeletedAt.is_null())
                 .filter(
-                    folder::Column::Kind.ne(crate::db::entities::folder::FolderKind::Dispatcher),
+                    folder::Column::Kind
+                        .is_not_in(crate::db::entities::folder::FolderKind::HIDDEN_SPECIAL),
                 )
                 .all(conn)
                 .await?

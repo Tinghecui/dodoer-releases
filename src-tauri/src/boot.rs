@@ -103,6 +103,8 @@ pub fn spawn_startup_housekeeping(
     // 调度员（#1730）：记下调度员文件夹的路径（codeg-mcp 注入时要用），目录已经
     // 在就重写内置规矩。在任何 agent 启动之前，同步做：只写一个小文件。
     crate::commands::dispatcher::on_startup(conn, data_dir);
+    // 头脑风暴（#2067）：目录已经在就重写内置规矩，同样只写一个小文件。
+    crate::commands::brainstorm::on_startup(conn, data_dir);
 
     // Bundled expert skills into the central store (`~/.codeg/skills/`).
     tokio::spawn(async move {

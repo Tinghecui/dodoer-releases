@@ -1968,6 +1968,55 @@ mod tests {
         }
     }
 
+    /// 头脑风暴（#2067）完成标准 2：头脑风暴文件夹不进 `list_projects`、也不能当
+    /// `project` 用；它的会话不进 `list_sessions`，谁来列都一样。
+    #[tokio::test]
+    async fn brainstorm_folder_and_sessions_are_excluded_from_list_tools() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/bs-a/work", None, None, FolderKind::Regular).await;
+        let bs = folder(
+            &db,
+            "/tmp/bs-a/brainstorm",
+            Some("Brainstorm"),
+            None,
+            FolderKind::Brainstorm,
+        )
+        .await;
+        let regular = conv(&db, work, "build", ConversationKind::Regular, None, 30).await;
+        let idea = conv(&db, bs, "idea", ConversationKind::Regular, None, 10).await;
+
+        let projects = lookup(&db).list_projects().await;
+        let ids: Vec<i32> = projects.projects.iter().map(|p| p.folder_id).collect();
+        assert_eq!(ids, vec![work]);
+
+        for caller in [None, Some(regular), Some(idea)] {
+            let list = lookup(&db).list_sessions(q(), caller).await;
+            assert_eq!(ids_of(&list), vec![regular], "caller {caller:?}");
+        }
+        let list = lookup(&db)
+            .list_sessions(
+                ListSessionsQuery {
+                    query: Some("idea".to_string()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await;
+        assert!(list.sessions.is_empty(), "{:?}", ids_of(&list));
+        for wanted in ["brainstorm", "Brainstorm", "/tmp/bs-a/brainstorm"] {
+            let list = lookup(&db)
+                .list_sessions(
+                    ListSessionsQuery {
+                        project: Some(wanted.to_string()),
+                        ..Default::default()
+                    },
+                    Some(idea),
+                )
+                .await;
+            assert!(list.sessions.is_empty(), "{wanted}: {:?}", ids_of(&list));
+        }
+    }
+
     /// 调度员（#1730）完成标准 4：按会话所在的文件夹认调度员。
     #[tokio::test]
     async fn is_dispatcher_session_checks_the_folder_kind() {

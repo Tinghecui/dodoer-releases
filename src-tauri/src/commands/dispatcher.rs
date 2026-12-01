@@ -167,7 +167,7 @@ pub const DISPATCHER_DIR_IS_SYMLINK: &str =
 
 /// `dir` 本身是不是符号链接（不顺着链接看；不存在算不是）。是的话调度员接口和
 /// 启动时都不往里写，也不顺着链接去比较项目路径（已定的决定 17）。
-fn is_symlink(dir: &Path) -> bool {
+pub(crate) fn is_symlink(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink())
 }
 
@@ -236,7 +236,7 @@ fn write_rules(dir: &Path) -> std::io::Result<()> {
 }
 
 /// 文件不存在时写入 `content`；已经有了（包括同时有别人刚建好）就不动。
-fn create_if_missing(path: &Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn create_if_missing(path: &Path, content: &str) -> std::io::Result<()> {
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -462,7 +462,7 @@ pub fn pick_default_agent(
 // -------- Tauri commands -----------------------------------------------------
 
 #[cfg(feature = "tauri-runtime")]
-fn app_data_dir(app: &tauri::AppHandle) -> PathBuf {
+pub(crate) fn app_data_dir(app: &tauri::AppHandle) -> PathBuf {
     use tauri::Manager;
     app.path()
         .app_data_dir()

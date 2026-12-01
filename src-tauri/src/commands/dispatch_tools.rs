@@ -917,8 +917,9 @@ pub async fn watched_session_ids(conn: &DatabaseConnection) -> Result<Vec<i32>, 
         .all(conn)
         .await
         .map_err(|e| format!("read the watch list: {e}"))?;
+    // 调度员、头脑风暴文件夹里的对话不在名单里。
     let dispatcher_folders: std::collections::HashSet<i32> = folder::Entity::find()
-        .filter(folder::Column::Kind.eq(FolderKind::Dispatcher))
+        .filter(folder::Column::Kind.is_in(FolderKind::HIDDEN_SPECIAL))
         .all(conn)
         .await
         .map_err(|e| format!("read the watch list: {e}"))?
@@ -953,12 +954,14 @@ async fn watch_refusal(conn: &DatabaseConnection, caller: i32, id: i32) -> Optio
         Ok(None) => return Some("it does not exist or was deleted".to_string()),
         Err(e) => return Some(format!("could not read it: {e}")),
     };
-    let in_dispatcher_folder = matches!(
-        folder::Entity::find_by_id(row.folder_id).one(conn).await,
-        Ok(Some(f)) if f.kind == FolderKind::Dispatcher
-    );
-    if in_dispatcher_folder {
-        return Some("it is a dispatcher conversation".to_string());
+    match folder::Entity::find_by_id(row.folder_id).one(conn).await {
+        Ok(Some(f)) if f.kind == FolderKind::Dispatcher => {
+            return Some("it is a dispatcher conversation".to_string());
+        }
+        Ok(Some(f)) if f.kind == FolderKind::Brainstorm => {
+            return Some("it is a brainstorm conversation".to_string());
+        }
+        _ => {}
     }
     if row.parent_id.is_some() || row.kind == ConversationKind::Delegate {
         return Some("it is a delegated sub-session; watch its parent session instead".to_string());

@@ -7,6 +7,7 @@ pub mod auto_resume;
 pub mod automation;
 pub mod background;
 pub mod backup;
+pub mod brainstorm;
 #[cfg(feature = "tauri-runtime")]
 pub mod browser;
 /// The connection to the person's own Chrome, as the settings page drives it.

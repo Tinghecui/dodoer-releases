@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 /// `dispatcher` 是全局唯一的调度员文件夹（数据目录下的 `dispatcher/`，见
 /// `crate::commands::dispatcher`）。和 `chat` 一样被所有文件夹列表接口排除，
 /// 它的对话也不进侧栏会话列表；只有调度员自己的接口用得到它。
+///
+/// `brainstorm` 是全局唯一的头脑风暴文件夹（数据目录下的 `brainstorm/`，见
+/// `crate::commands::brainstorm`），和调度员文件夹同样被排除，见
+/// [`FolderKind::is_hidden_special`]。
 #[derive(Debug, Clone, PartialEq, Eq, EnumIter, DeriveActiveEnum, Serialize, Deserialize)]
 #[sea_orm(rs_type = "String", db_type = "String(StringLen::None)")]
 #[serde(rename_all = "snake_case")]
@@ -20,6 +24,19 @@ pub enum FolderKind {
     Chat,
     #[sea_orm(string_value = "dispatcher")]
     Dispatcher,
+    #[sea_orm(string_value = "brainstorm")]
+    Brainstorm,
+}
+
+impl FolderKind {
+    /// 全局唯一、对用户隐藏的专用文件夹（调度员、头脑风暴）：不进任何文件夹列表，
+    /// 它们的对话不进侧栏会话列表、`list_sessions`，也不自动刷标题、不能置顶。
+    pub const HIDDEN_SPECIAL: [FolderKind; 2] = [FolderKind::Dispatcher, FolderKind::Brainstorm];
+
+    /// 是不是 [`Self::HIDDEN_SPECIAL`] 里的一种。
+    pub fn is_hidden_special(&self) -> bool {
+        Self::HIDDEN_SPECIAL.contains(self)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]

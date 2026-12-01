@@ -5,6 +5,7 @@ pub mod auto_resume;
 pub mod automation;
 pub mod background;
 pub mod backup;
+pub mod brainstorm;
 pub mod browser_bridge;
 pub mod browser_tools;
 pub mod canvas;

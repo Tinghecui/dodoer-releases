@@ -3512,7 +3512,10 @@ pub async fn delete_conversation_core(
 ) -> Result<(), AppCommandError> {
     conversation_service::soft_delete(conn, conversation_id)
         .await
-        .map_err(AppCommandError::from)
+        .map_err(AppCommandError::from)?;
+    // 头脑风暴会话记下的原文和结果一起删（别的会话没有这两个键，删了也没事）。
+    crate::commands::brainstorm::forget_conversation(conn, conversation_id).await;
+    Ok(())
 }
 
 /// Retire a hidden chat folder that no live conversation uses any more: when a

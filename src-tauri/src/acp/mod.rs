@@ -74,6 +74,10 @@ pub mod work_task_tools;
 pub mod zcode;
 pub(crate) mod zcode_turn;
 
+// 技术验证（#1981）：原地换程序时接上已经握过手的连接。只有测试。
+#[cfg(all(test, unix))]
+mod handoff_spike_tests;
+
 pub use idle_sweep::{idle_sweep_task, idle_timeout_from_env, SWEEP_INTERVAL_SECS};
 pub use internal_bus::{EventBusMetrics, EventBusMetricsSnapshot, InternalEventBus};
 pub use lifecycle::lifecycle_subscriber_task;

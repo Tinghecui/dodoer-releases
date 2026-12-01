@@ -81,6 +81,74 @@ if (config.identifier !== identifier)
     `identifier 要是 ${identifier}，现在是 ${config.identifier}：已经装好的 app（包括纯客户端版）按它就地更新、找数据目录，见 COWORK.md`
   )
 
+// --- 1b. Windows 包 ----------------------------------------------------------
+
+// Windows 包（scripts/cowork-desktop-build-windows.sh）的叠法：tauri.conf.json → 那个脚本的 configs=(…)，没有平台配置文件。
+// 更新地址在脚本里换成 Windows 自己的清单（写进临时配置文件再叠上去），这里核对脚本里写的就是它
+const windowsScript = readFileSync(
+  join(root, "scripts/cowork-desktop-build-windows.sh"),
+  "utf8"
+)
+const windowsLayers = configFiles(
+  windowsScript.match(/^configs=\(.*\)$/m)?.[0] ?? ""
+)
+if (windowsLayers.join(" ") !== layers.join(" "))
+  fail(
+    `cowork-desktop-build-windows.sh 的 configs=(…) 是 ${JSON.stringify(windowsLayers)}，要和 cowork-desktop-build.sh 的一样：${JSON.stringify(layers)}`
+  )
+const windowsExtra = configFiles(windowsScript).filter(
+  (f) => !windowsLayers.includes(f)
+)
+if (windowsExtra.length)
+  fail(
+    `cowork-desktop-build-windows.sh 在 configs=(…) 之外还叠了 ${windowsExtra.join("、")}`
+  )
+const windowsConfig = ["src-tauri/tauri.conf.json", ...windowsLayers]
+  .map(readJson)
+  .reduce(mergePatch, {})
+const windowsBins = windowsConfig.bundle?.externalBin ?? []
+for (const bin of [
+  "codeg-server",
+  "codeg-mcp",
+  "codeg-cli",
+  "codeg-computer-helper",
+])
+  if (!windowsBins.includes(`binaries/${bin}`))
+    fail(
+      `Windows 包的 externalBin 少了 ${bin}，现在是 ${JSON.stringify(windowsBins)}`
+    )
+if (windowsConfig.plugins?.updater?.pubkey !== updater.pubkey)
+  fail("Windows 包的 updater 公钥和 macOS 包的不一样")
+if (!windowsConfig.bundle?.createUpdaterArtifacts)
+  fail(
+    "Windows 包的 bundle.createUpdaterArtifacts 没开，出不了自动更新包的签名"
+  )
+if (windowsConfig.identifier !== identifier)
+  fail(
+    `Windows 包的 identifier 要是 ${identifier}，现在是 ${windowsConfig.identifier}`
+  )
+if (windowsConfig.productName !== config.productName)
+  fail(
+    `Windows 包的产品名 ${windowsConfig.productName} 和 macOS 包的 ${config.productName} 不一样`
+  )
+const windowsEndpoint = `${releases}/latest-windows-x64.json`
+if (
+  !windowsScript.includes(
+    'expect_endpoint="$releases/latest-windows-x64.json"'
+  ) ||
+  !windowsScript.includes(`releases=${releases}\n`)
+)
+  fail(
+    `cowork-desktop-build-windows.sh 里的更新地址要是 ${windowsEndpoint}（releases= 和 expect_endpoint= 两行）`
+  )
+if (
+  !/--bundles nsis\b/.test(windowsScript) ||
+  /--bundles [\w,]*msi/.test(windowsScript)
+)
+  fail(
+    "cowork-desktop-build-windows.sh 只出 NSIS（--bundles nsis…）：带 externalBin 时 MSI 打不出来"
+  )
+
 // --- 2. 纯客户端版没有留下东西 -----------------------------------------------
 
 const cargo = readFileSync(join(tauriDir, "Cargo.toml"), "utf8")
@@ -123,6 +191,9 @@ if (errors.length) {
 }
 console.log(
   `full: externalBin ${JSON.stringify(config.bundle.externalBin)}, updater ${endpoints[0]}, identifier ${config.identifier}`
+)
+console.log(
+  `windows: externalBin ${JSON.stringify(windowsBins)}, updater ${windowsEndpoint}`
 )
 console.log(
   `配置叠法 ${layers.join(" → ")}；没有 client-only feature、tauri.cowork-client.conf.json`

@@ -1,0 +1,141 @@
+# 公开镜像 Tinghecui/dodoer-releases：Windows 桌面版 dodoer（x64，NSIS 安装包）的试编和冒烟（文件在私有仓库 cowork-codeg 的
+# .github/public/workflows/ 里维护）。方案：源仓库 .cowork/design/desktop-windows.md、.cowork/journal/2026-12-01-desktop-windows-plan.md。
+#
+# 现在只编、冒烟、放 artifact，**不发**（发版是下一步：一天一版，挂到当时最新的 Release 上，另有 latest-windows-x64.json）。
+# - 私有 PR 打了 windows-build 标签：public-sync 把它同步到 windows/pr/<n>，这里编、冒烟，结果报回那个 PR（「公开 CI / desktop-windows」，
+#   不是必需的）。PR 再推会重跑，去掉标签或关掉 PR 就删分支
+# - 手动触发（Actions → desktop-windows → Run workflow，或 `gh workflow run desktop-windows.yml --ref <分支>`）：编选的那个分支的头提交。
+#   没有单独的「ref」输入，原因同 desktop-linux.yml：report-status 按触发这次 run 的提交说明报回私有仓库
+#
+# 编法、冒烟、打包都在 scripts/cowork-desktop-build-windows.sh：GitHub 托管的 windows-2022（公开仓库免费，4 核 16G），release 编译，
+# 主 crate 要编两遍（sidecar 一遍、桌面主程序一遍）。冒烟（scripts/cowork-desktop-smoke-windows.ps1）把安装包真的装上、起一次、卸掉。
+# 没有代码签名证书：安装包不签 Authenticode，自动更新包用 TAURI_SIGNING_PRIVATE_KEY 签（和 macOS 同一把）。
+# 公开仓库的日志和 artifact 谁都能看：步骤里别打印代码之外的东西（密钥都走 secrets，会被打码）。
+name: desktop-windows
+
+on:
+  push:
+    branches: ["windows/pr/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUST_BACKTRACE: short
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: dodoer (Windows x64)
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      CI: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_PRODUCT_NAME: dodoer
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      # node_modules 和 cargo 的 registry 里有很深的路径
+      - name: git 长路径
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v4
+        with:
+          # 按提交 sha 取：windows/pr/<n> 在 PR 合并、关闭时就删了；也保证编的就是 report-status 报回去的那个提交
+          ref: ${{ github.sha }}
+
+      # 桌面版本号 = 1.<次>.<修订>，试编用最近一个正式版的号（同 desktop-macos.yml 的开发版）
+      - id: meta
+        name: 版本号
+        run: |
+          set -euo pipefail
+          tag_re='^cowork-codeg-v0\.([0-9]+)\.([0-9]+)$'
+          tag=$(git ls-remote --tags --refs origin 'cowork-codeg-v*' | sed 's#.*refs/tags/##' \
+            | grep -E "$tag_re" | sort -V | tail -1)
+          [[ "$tag" =~ $tag_re ]] || { echo "::error::没找到 cowork-codeg-v0.Y.Z"; exit 1; }
+          version="1.${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "$tag → dodoer ${version}（试编，不发）" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Rust 版本（读 rust-toolchain.toml）
+        id: toolchain
+        run: |
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml 2>/dev/null || true)
+          [[ -n "$channel" ]] || { channel=stable; echo "::warning::没读到 rust-toolchain.toml 的 channel，用 stable"; }
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          # 只缓存依赖，codeg 每次重编
+          shared-key: desktop-windows-x64
+          cache-on-failure: true
+
+      - run: pnpm install --frozen-lockfile
+
+      # 冒烟要真的开窗口，窗口靠 WebView2 运行时。托管镜像里实际有，但官方的软件清单没列它，所以查一下，没有就装
+      - name: WebView2 运行时
+        shell: pwsh
+        run: |
+          $guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          $keys = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$guid",
+                  "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$guid",
+                  "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$guid"
+          $version = $keys | ForEach-Object { (Get-ItemProperty -LiteralPath $_ -ErrorAction SilentlyContinue).pv } |
+            Where-Object { $_ -and $_ -ne "0.0.0.0" } | Select-Object -First 1
+          if ($version) { Write-Host "WebView2 运行时 $version"; exit 0 }
+          Write-Host "::warning::这台机器上没有 WebView2 运行时，装 Evergreen 引导程序"
+          $setup = Join-Path $env:RUNNER_TEMP "MicrosoftEdgeWebview2Setup.exe"
+          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $setup
+          $p = Start-Process -FilePath $setup -ArgumentList "/silent", "/install" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Host "::error::WebView2 引导程序退出码 $($p.ExitCode)"; exit 1 }
+
+      - id: build
+        name: tauri build、冒烟、打包
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SMOKE_LOG_DIR: ${{ runner.temp }}/smoke-logs
+        run: |
+          set -euo pipefail
+          if [[ -z "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            echo "::error::缺 Secret TAURI_SIGNING_PRIVATE_KEY：出不了自动更新包的签名"
+            exit 1
+          fi
+          t0=$(date +%s)
+          bash scripts/cowork-desktop-build-windows.sh full
+          echo "- 编、冒烟、打包：$(( ($(date +%s) - t0) / 60 )) 分钟" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-windows-smoke-logs
+          path: ${{ runner.temp }}/smoke-logs
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.full_name }}
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error

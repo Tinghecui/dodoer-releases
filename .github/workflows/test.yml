@@ -101,6 +101,7 @@ jobs:
             editions:
               - "src-tauri/**"
               - "scripts/cowork-desktop-build.sh"
+              - "scripts/cowork-desktop-build-windows.sh"
               - "scripts/check-desktop-editions.mjs"
               - ".github/workflows/test.yml"
             ios_shell:

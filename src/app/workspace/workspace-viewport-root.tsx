@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react"
 
+import { useIsIosShell } from "@/hooks/use-ios-shell"
 import {
   useViewportTrackingEnabled,
   useVisualViewport,
@@ -26,6 +27,9 @@ import { cn } from "@/lib/utils"
  * 竖屏时铺满宽度，只让顶栏和会话标题行自己避开（MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS）。
  * 桌面布局的安全区留白和原来一样。
  *
+ * iOS 应用里没有底部状态栏（#1986）：手机布局也不渲染 `mobileFooter`，改由根容器
+ * 为底部安全区留白，输入框不被底部横条挡住；键盘弹起时照旧去掉这块留白。
+ *
  * 手机布局或触屏（粗指针）时都跟着键盘走：大屏折叠屏横着、平板走桌面布局，
  * 也会弹软键盘。电脑上（细指针、桌面布局）不跟踪，和原来一样。
  */
@@ -42,6 +46,8 @@ export function WorkspaceViewportRoot({
   const { keyboardOpen } = useVisualViewport(
     useViewportTrackingEnabled(isMobile)
   )
+  const iosShell = useIsIosShell()
+  const showFooter = isMobile && !iosShell && !keyboardOpen
   return (
     <div
       data-keyboard-open={keyboardOpen || undefined}
@@ -50,11 +56,13 @@ export function WorkspaceViewportRoot({
         isMobile
           ? "landscape:pr-[env(safe-area-inset-right)] landscape:pl-[env(safe-area-inset-left)]"
           : "pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]",
-        !isMobile && !keyboardOpen && "pb-[env(safe-area-inset-bottom)]"
+        (!isMobile || iosShell) &&
+          !keyboardOpen &&
+          "pb-[env(safe-area-inset-bottom)]"
       )}
     >
       {children}
-      {isMobile && !keyboardOpen && mobileFooter}
+      {showFooter && mobileFooter}
     </div>
   )
 }

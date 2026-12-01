@@ -18,7 +18,7 @@ vi.mock("@/components/providers/update-provider", () => ({
   useAppUpdate: () => env.update,
 }))
 vi.mock("@/components/layout/status-bar", () => ({
-  StatusBarRight: () => <div data-testid="status-right" />,
+  StatusBarRightItems: () => <div data-testid="status-right" />,
 }))
 
 import { StatusIndicator } from "./status-indicator"

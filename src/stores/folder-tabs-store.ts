@@ -43,6 +43,8 @@ interface FolderTabsState {
   selectFile: (id: string | null) => void
   removeFile: (id: string, scope: TabScope) => boolean
   forgetFile: (id: string) => void
+  /** 文件改名、挪位置后（#1787）：各组里的旧标签 id 原地换成新的，选中项跟着换。 */
+  renameFiles: (renames: ReadonlyMap<string, string>) => void
   reorderFiles: (ids: string[]) => void
   /** 按目录把各项目组里别的项目的文件全部归位（旧版本留下的混着的，只理一次，#740）。 */
   regroupAllFiles: () => void
@@ -216,6 +218,24 @@ export const useFolderTabsStore = create<FolderTabsState>()((set, get) => ({
     for (const scope of Object.keys(get().fileRefs)) {
       get().removeFile(id, scope === "global" ? scope : Number(scope))
     }
+  },
+  renameFiles: (renames) => {
+    if (renames.size === 0) return
+    const state = get()
+    const fileRefs: Record<string, string[]> = {}
+    const fileSelection: Record<string, string | null> = {}
+    for (const [scope, ids] of Object.entries(state.fileRefs)) {
+      const next: string[] = []
+      for (const id of ids) {
+        const renamed = renames.get(id) ?? id
+        if (!next.includes(renamed)) next.push(renamed)
+      }
+      fileRefs[scope] = next
+    }
+    for (const [scope, id] of Object.entries(state.fileSelection)) {
+      fileSelection[scope] = id == null ? id : (renames.get(id) ?? id)
+    }
+    set({ fileRefs, fileSelection })
   },
   regroupAllFiles: () => {
     const next = regroupFileRefs(get())

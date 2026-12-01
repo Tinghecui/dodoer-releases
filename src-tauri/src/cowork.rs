@@ -1190,6 +1190,19 @@ pub fn restore_toml(
     source: &SecretSource,
     what: &str,
 ) -> Result<String, AppCommandError> {
+    restore_toml_with(incoming, current, source, what, &|_| false)
+}
+
+/// [`restore_toml`], except a placeholder at a path `droppable` accepts that
+/// has nothing to restore from is removed from the document instead of
+/// refused.
+fn restore_toml_with(
+    incoming: &str,
+    current: Option<&str>,
+    source: &SecretSource,
+    what: &str,
+    droppable: &dyn Fn(&[String]) -> bool,
+) -> Result<String, AppCommandError> {
     if !incoming.contains(REDACTED) {
         return Ok(incoming.to_string());
     }
@@ -1208,6 +1221,7 @@ pub fn restore_toml(
         });
     }
     let mut missing: Option<String> = None;
+    let mut dropped: Vec<Vec<String>> = Vec::new();
     walk_toml_doc(&mut doc, &mut |path, item| {
         if item.as_str() == Some(REDACTED) {
             let leaf = path.last().map(String::as_str).unwrap_or_default();
@@ -1216,14 +1230,32 @@ pub fn restore_toml(
                 .or(stored.get(path).map(String::as_str))
             {
                 Some(value) => set_toml_string(item, value),
+                None if droppable(path) => dropped.push(path.to_vec()),
                 None => missing = Some(path.join(".")),
             }
         }
     });
-    match missing {
-        Some(path) => Err(placeholder_error(&format!("{what} {path}"))),
-        None => Ok(doc.to_string()),
+    if let Some(path) = missing {
+        return Err(placeholder_error(&format!("{what} {path}")));
     }
+    for path in dropped {
+        remove_toml_path(&mut doc, &path);
+    }
+    Ok(doc.to_string())
+}
+
+fn remove_toml_path(doc: &mut toml_edit::Document, path: &[String]) {
+    let Some((leaf, parents)) = path.split_last() else {
+        return;
+    };
+    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    for key in parents {
+        match table.get_mut(key).and_then(|i| i.as_table_like_mut()) {
+            Some(next) => table = next,
+            None => return,
+        }
+    }
+    table.remove(leaf);
 }
 
 fn walk_json(
@@ -1271,6 +1303,24 @@ pub fn redact_json(text: &str) -> String {
         return text.to_string();
     }
     serde_json::to_string_pretty(&doc).unwrap_or_else(|_| text.to_string())
+}
+
+/// [`restore_toml`] for Codex's config.toml. A provider table's
+/// `experimental_bearer_token` belongs to the binding: when neither the bound
+/// provider nor disk has it, an unbind already took it out and the draft only
+/// carried the masked copy over (the panel unbinds, then saves the draft it
+/// loaded while bound). It is dropped, as `bound_key::drop_stale` would drop
+/// the real value, instead of refusing the save.
+pub fn restore_codex_config_toml(
+    incoming: &str,
+    current: Option<&str>,
+    source: &SecretSource,
+) -> Result<String, AppCommandError> {
+    restore_toml_with(incoming, current, source, "codexConfigToml", &|path| {
+        matches!(path, [providers, _, key]
+            if providers == "model_providers"
+                && key == crate::acp::codex_catalog_commit::bound_key::BEARER_KEY)
+    })
 }
 
 /// Inverse of [`redact_json`], with the same rules as [`restore_toml`].
@@ -1475,19 +1525,13 @@ pub async fn restore_agent_write(
             *text = restore_json(text, current, &source, what)?;
         }
     }
-    let toml_fields: [(&str, Option<&mut Option<String>>, Pick); 2] = [
-        ("codexConfigToml", w.codex_config_toml.take(), |a| {
-            a.codex_config_toml.as_ref()
-        }),
-        ("grokConfigToml", w.grok_config_toml.take(), |a| {
-            a.grok_config_toml.as_ref()
-        }),
-    ];
-    for (what, field, pick) in toml_fields {
-        if let Some(Some(text)) = field {
-            let current = stored.and_then(pick).map(String::as_str);
-            *text = restore_toml(text, current, &source, what)?;
-        }
+    if let Some(Some(text)) = w.codex_config_toml.take() {
+        let current = stored.and_then(|a| a.codex_config_toml.as_deref());
+        *text = restore_codex_config_toml(text, current, &source)?;
+    }
+    if let Some(Some(text)) = w.grok_config_toml.take() {
+        let current = stored.and_then(|a| a.grok_config_toml.as_deref());
+        *text = restore_toml(text, current, &source, "grokConfigToml")?;
     }
     if let Some(Some(text)) = w.codex_model_catalog.take() {
         if contains_quoted_placeholder(text) {
@@ -2010,6 +2054,46 @@ mod tests {
     /// The point of stripping: a child spawned after startup (an ACP agent, a
     /// terminal, a git helper — all plain `Command`s inheriting the process
     /// env) cannot see any of the secrets.
+    #[test]
+    fn codex_unbind_drops_carried_over_bearer_placeholder() {
+        let none = SecretSource::default();
+        // 解绑已经把磁盘上 codeg 那张表连同 key 删掉了，草稿还带着打码的 token。
+        let draft = "model = \"gpt-5\"\n\n[model_providers.codeg]\nname = \"codeg\"\n\
+                     base_url = \"https://provider.test/v1\"\n\
+                     experimental_bearer_token = \"********\"\n";
+        let disk = "model = \"gpt-5\"\n";
+        let out = restore_codex_config_toml(draft, Some(disk), &none).unwrap();
+        assert!(!out.contains(REDACTED), "{out}");
+        assert!(!out.contains("experimental_bearer_token"), "{out}");
+        assert!(
+            out.contains("base_url = \"https://provider.test/v1\""),
+            "{out}"
+        );
+        // 磁盘上还有值：照常还原。
+        let disk_bound = "[model_providers.codeg]\nexperimental_bearer_token = \"sk-fake-1\"\n";
+        let out = restore_codex_config_toml(draft, Some(disk_bound), &none).unwrap();
+        assert!(
+            out.contains("experimental_bearer_token = \"sk-fake-1\""),
+            "{out}"
+        );
+        // 绑定了服务商：用服务商的 key。
+        let bound = SecretSource {
+            provider_key: Some((vec!["experimental_bearer_token".into()], "sk-fake-2".into())),
+        };
+        let out = restore_codex_config_toml(draft, None, &bound).unwrap();
+        assert!(
+            out.contains("experimental_bearer_token = \"sk-fake-2\""),
+            "{out}"
+        );
+        // 别的打码键找不到原值仍然拒绝。
+        let other = "[model_providers.codeg]\napi_key = \"********\"\n";
+        assert!(restore_codex_config_toml(other, Some(disk), &none).is_err());
+        let top = "experimental_bearer_token = \"********\"\n";
+        assert!(restore_codex_config_toml(top, Some(disk), &none).is_err());
+        // Grok 的 toml 不受影响。
+        assert!(restore_toml(draft, Some(disk), &none, "grokConfigToml").is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn children_spawned_after_strip_cannot_see_secrets() {

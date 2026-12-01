@@ -65,3 +65,21 @@ describe("桌面布局左下角的状态小条", () => {
     expect(cls).not.toContain("bottom-[0.875rem]")
   })
 })
+
+// #1986 完成标准 6：iOS 应用里桌面布局（大屏横着）侧栏、辅助面板底部不留状态栏
+// 那一条空位，左下角胶囊也不画。组件本身返回 null 由 status-bar.test.tsx 锁住，
+// 这里锁住外面那层容器：footer 给了元素就会画出一条空的底栏。
+describe("iOS 应用里不留状态栏的位置", () => {
+  it("侧栏和辅助面板的 footer 在 iOS 应用里不给", () => {
+    expect(layout).toMatch(
+      /footer=\{\s*iosShell \? undefined : <StatusBarLeft className="min-w-0 flex-1" \/>\s*\}/
+    )
+    expect(layout).toMatch(
+      /footer=\{iosShell \? undefined : <StatusBarRight \/>\}/
+    )
+  })
+
+  it("左下角胶囊在 iOS 应用里不渲染", () => {
+    expect(layout).toMatch(/if \(sidebarOpen \|\| iosShell\) return null/)
+  })
+})

@@ -119,6 +119,7 @@ import {
   leftChromeReserve,
   rightChromeReserve,
 } from "@/lib/window-chrome"
+import { useIsIosShell } from "@/hooks/use-ios-shell"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { WorkspaceViewportRoot } from "./workspace-viewport-root"
 import { useCollapseDrawersOnMobileEntry } from "./use-mobile-drawer-entry"
@@ -1240,11 +1241,22 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
   // Liquid Glass: each side panel carries one half of the status bar at its
   // foot (handoff 6.2); the halves come in from here so the panels stay free
   // of the status bar's own contexts.
+  // iOS 应用里不要状态栏（#1986）：两边面板底部连那一条空位也不留。
+  const iosShell = useIsIosShell()
   const sidebarElement = useMemo(
-    () => <Sidebar footer={<StatusBarLeft className="min-w-0 flex-1" />} />,
-    []
+    () => (
+      <Sidebar
+        footer={
+          iosShell ? undefined : <StatusBarLeft className="min-w-0 flex-1" />
+        }
+      />
+    ),
+    [iosShell]
   )
-  const auxElement = useMemo(() => <AuxPanel footer={<StatusBarRight />} />, [])
+  const auxElement = useMemo(
+    () => <AuxPanel footer={iosShell ? undefined : <StatusBarRight />} />,
+    [iosShell]
+  )
   const terminalElement = useMemo(() => <TerminalPanel />, [])
   const workspaceElement = useMemo(
     () => <WorkspaceContent>{children}</WorkspaceContent>,
@@ -1550,7 +1562,9 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
  */
 function StatusCapsules() {
   const { isOpen: sidebarOpen } = useSidebarContext()
-  if (sidebarOpen) return null
+  // iOS 应用里不要状态栏（#1986），左下角胶囊连玻璃底也不画。
+  const iosShell = useIsIosShell()
+  if (sidebarOpen || iosShell) return null
   return (
     <Glass
       data-status-capsule="left"

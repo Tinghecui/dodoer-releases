@@ -492,3 +492,28 @@ describe("aux file tree keeps the panel when loading fails", () => {
     )
   })
 })
+
+describe("aux file tree keeps open tabs on renamed and moved entries", () => {
+  // #1787：改名、拖动挪位置只刷新了文件树，开着的标签还指着旧路径，内容报
+  // 「文件不存在」，刷新后标签被关掉。两条路都要把新旧路径交给工作区。
+  function handlerBody(name: string): string {
+    const start = auxSource.indexOf(`const ${name} = useCallback(`)
+    expect(start).toBeGreaterThan(-1)
+    const end = auxSource.indexOf("\n  )\n", start)
+    return auxSource.slice(start, end === -1 ? undefined : end)
+  }
+
+  it("retargets open tabs after a rename succeeds", () => {
+    const body = handlerBody("handleRenameConfirm")
+    expect(body).toMatch(/const renamedPath = await renameFileTreeEntry\(/)
+    expect(body).toMatch(/retargetFilePaths\(/)
+    expect(body).toMatch(/\$\{folder\.path\}\/\$\{renamedPath\}/)
+  })
+
+  it("retargets open tabs after a drag move succeeds", () => {
+    const body = handlerBody("handleMoveEntry")
+    expect(body).toMatch(/const movedPath = await moveFileTreeEntry\(/)
+    expect(body).toMatch(/retargetFilePaths\(/)
+    expect(body).toMatch(/\$\{rootPath\}\/\$\{movedPath\}/)
+  })
+})

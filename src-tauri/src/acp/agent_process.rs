@@ -30,6 +30,12 @@ use agent_client_protocol::{Client, Conductor, ConnectTo, Lines, Role};
 use tokio::process::Child;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+// 认领传输（#1982）：服务端原地换程序以后，用上一代交过来的 pid 和管道 fd
+// 接回智能体。等退出要用 pidfd，只有 Linux。
+#[cfg(target_os = "linux")]
+#[path = "adopted_process.rs"]
+pub mod adopted;
+
 /// Which of the agent's stdio streams a line crossed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineDirection {
@@ -544,19 +550,7 @@ impl ChildGuard {
                         status = child.wait() => break status,
                         _ = tick.tick() => {
                             // 智能体这时还没收尸（只有上面的 `wait` 会收），号还是它的。
-                            let now = tokio::task::spawn_blocking(move || descendant_tree(root))
-                                .await
-                                .unwrap_or_default();
-                            let orphaned = marker.refresh_tree(root, now);
-                            if !orphaned.is_empty() {
-                                tokio::task::spawn_blocking(move || {
-                                    finish_marked_processes_blocking(
-                                        None,
-                                        &orphaned,
-                                        PROCESS_GROUP_KILL_GRACE,
-                                    );
-                                });
-                            }
+                            kill_tree_snapshot_tick(root, marker).await;
                         }
                     }
                 }
@@ -676,6 +670,21 @@ impl Drop for ChildGuard {
                 }
             }
         }
+    }
+}
+
+/// 智能体活着时定期调一次：记下 `root` 现在的进程树，它下面死掉的 CLI 留下的
+/// 命令当场收掉（见 [`RunMarker::refresh_tree`]）。只能在 `root` 还没收尸时调。
+#[cfg(target_os = "linux")]
+async fn kill_tree_snapshot_tick(root: u32, marker: &mut RunMarker) {
+    let now = tokio::task::spawn_blocking(move || descendant_tree(root))
+        .await
+        .unwrap_or_default();
+    let orphaned = marker.refresh_tree(root, now);
+    if !orphaned.is_empty() {
+        tokio::task::spawn_blocking(move || {
+            finish_marked_processes_blocking(None, &orphaned, PROCESS_GROUP_KILL_GRACE);
+        });
     }
 }
 
@@ -1311,10 +1320,13 @@ impl StderrCollector {
 
 /// Reads the agent's stderr line by line until it closes, handing each line to
 /// `debug_callback` and appending it to the returned collector's capture.
-fn spawn_stderr_reader(
-    child_stderr: tokio::process::ChildStderr,
-    debug_callback: Option<DebugCallback>,
-) -> StderrCollector {
+///
+/// 接任意读端：自己起的智能体给的是 `ChildStderr`，认领回来的（见 [`adopted`]）
+/// 给的是从交过来的 fd 建的管道。
+fn spawn_stderr_reader<R>(child_stderr: R, debug_callback: Option<DebugCallback>) -> StderrCollector
+where
+    R: tokio::io::AsyncRead + Send + Unpin + 'static,
+{
     use futures::io::{AsyncBufReadExt, BufReader};
     use futures::StreamExt;
 
@@ -1386,20 +1398,30 @@ fn monitor_child(
             agent_client_protocol::util::internal_error(format!("Failed to wait for process: {}", e))
         })?;
 
-        if status.success() {
-            Ok(())
+        exit_report(status, stderr, stderr_drain_limit).await
+    }
+}
+
+/// 智能体收尸以后的报告：正常退出是 `Ok`；不正常时等 stderr 最多
+/// `stderr_drain_limit`，把退出码和 stderr 写进错误。
+async fn exit_report(
+    status: std::process::ExitStatus,
+    stderr: StderrCollector,
+    stderr_drain_limit: std::time::Duration,
+) -> Result<(), agent_client_protocol::Error> {
+    if status.success() {
+        Ok(())
+    } else {
+        // Get stderr content if available
+        let stderr = stderr.drain(stderr_drain_limit).await;
+
+        let message = if stderr.is_empty() {
+            format!("Process exited with {}", status)
         } else {
-            // Get stderr content if available
-            let stderr = stderr.drain(stderr_drain_limit).await;
+            format!("Process exited with {}: {}", status, stderr)
+        };
 
-            let message = if stderr.is_empty() {
-                format!("Process exited with {}", status)
-            } else {
-                format!("Process exited with {}: {}", status, stderr)
-            };
-
-            Err(agent_client_protocol::util::internal_error(message))
-        }
+        Err(agent_client_protocol::util::internal_error(message))
     }
 }
 
@@ -1415,11 +1437,6 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
         self,
         client: impl ConnectTo<Counterpart::Counterpart>,
     ) -> Result<(), agent_client_protocol::Error> {
-        use futures::AsyncBufReadExt;
-        use futures::AsyncWriteExt;
-        use futures::StreamExt;
-        use futures::io::BufReader;
-
         let (child_stdin, child_stdout, child_stderr, child) = self.spawn_process()?;
 
         // Publish the OS pid to the spawn callback so the host can kill the
@@ -1444,52 +1461,10 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
             self.exit_callback.clone(),
         );
 
-        // Convert stdio to line streams with optional debug inspection
-        let incoming_lines = if let Some(callback) = self.debug_callback.clone() {
-            Box::pin(
-                BufReader::new(child_stdout.compat())
-                    .lines()
-                    .inspect(move |result| {
-                        if let Ok(line) = result {
-                            callback(line, LineDirection::Stdout);
-                        }
-                    }),
-            )
-                as std::pin::Pin<Box<dyn futures::Stream<Item = std::io::Result<String>> + Send>>
-        } else {
-            Box::pin(BufReader::new(child_stdout.compat()).lines())
-        };
-        let incoming_lines = incoming_lines.map(|line| line.map(omit_null_error_data));
-
-        // Create a sink that writes lines (with newlines) to stdin with optional debug logging
-        let outgoing_sink = if let Some(callback) = self.debug_callback.clone() {
-            Box::pin(futures::sink::unfold(
-                (child_stdin.compat_write(), callback),
-                async move |(mut writer, callback), line: String| {
-                    callback(&line, LineDirection::Stdin);
-                    let mut bytes = line.into_bytes();
-                    bytes.push(b'\n');
-                    writer.write_all(&bytes).await?;
-                    Ok::<_, std::io::Error>((writer, callback))
-                },
-            ))
-                as std::pin::Pin<Box<dyn futures::Sink<String, Error = std::io::Error> + Send>>
-        } else {
-            Box::pin(futures::sink::unfold(
-                child_stdin.compat_write(),
-                async move |mut writer, line: String| {
-                    let mut bytes = line.into_bytes();
-                    bytes.push(b'\n');
-                    writer.write_all(&bytes).await?;
-                    Ok::<_, std::io::Error>(writer)
-                },
-            ))
-        };
-
         // Race the protocol against child process exit
         // If the child exits early (e.g., with an error), we return that error
         let protocol_future = ConnectTo::<Counterpart>::connect_to(
-            Lines::new(outgoing_sink, incoming_lines),
+            stdio_lines(child_stdin, child_stdout, self.debug_callback.clone()),
             client,
         );
 
@@ -1498,6 +1473,69 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
             result = child_monitor => result,
         }
     }
+}
+
+/// 智能体 stdio 上的一行一行的 JSON-RPC：读端按行切、经过 `omit_null_error_data`，
+/// 写端每行补换行。有 `debug_callback` 时每一行经过都调一次。
+/// 自己起的智能体和认领回来的（见 [`adopted`]）共用这一份。
+fn stdio_lines<W, R>(
+    child_stdin: W,
+    child_stdout: R,
+    debug_callback: Option<DebugCallback>,
+) -> Lines<
+    impl futures::Sink<String, Error = std::io::Error> + Send + 'static,
+    impl futures::Stream<Item = std::io::Result<String>> + Send + 'static,
+>
+where
+    W: tokio::io::AsyncWrite + Send + Unpin + 'static,
+    R: tokio::io::AsyncRead + Send + Unpin + 'static,
+{
+    use futures::io::BufReader;
+    use futures::AsyncBufReadExt;
+    use futures::AsyncWriteExt;
+    use futures::StreamExt;
+
+    // Convert stdio to line streams with optional debug inspection
+    let incoming_lines = if let Some(callback) = debug_callback.clone() {
+        Box::pin(
+            BufReader::new(child_stdout.compat())
+                .lines()
+                .inspect(move |result| {
+                    if let Ok(line) = result {
+                        callback(line, LineDirection::Stdout);
+                    }
+                }),
+        ) as std::pin::Pin<Box<dyn futures::Stream<Item = std::io::Result<String>> + Send>>
+    } else {
+        Box::pin(BufReader::new(child_stdout.compat()).lines())
+    };
+    let incoming_lines = incoming_lines.map(|line| line.map(omit_null_error_data));
+
+    // Create a sink that writes lines (with newlines) to stdin with optional debug logging
+    let outgoing_sink = if let Some(callback) = debug_callback {
+        Box::pin(futures::sink::unfold(
+            (child_stdin.compat_write(), callback),
+            async move |(mut writer, callback), line: String| {
+                callback(&line, LineDirection::Stdin);
+                let mut bytes = line.into_bytes();
+                bytes.push(b'\n');
+                writer.write_all(&bytes).await?;
+                Ok::<_, std::io::Error>((writer, callback))
+            },
+        )) as std::pin::Pin<Box<dyn futures::Sink<String, Error = std::io::Error> + Send>>
+    } else {
+        Box::pin(futures::sink::unfold(
+            child_stdin.compat_write(),
+            async move |mut writer, line: String| {
+                let mut bytes = line.into_bytes();
+                bytes.push(b'\n');
+                writer.write_all(&bytes).await?;
+                Ok::<_, std::io::Error>(writer)
+            },
+        ))
+    };
+
+    Lines::new(outgoing_sink, incoming_lines)
 }
 
 impl AcpAgent {

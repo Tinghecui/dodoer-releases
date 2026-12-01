@@ -28102,7 +28102,15 @@ async fn emit_conversation_update(
                 // goal justifies following a pause/clear with an interrupt. A
                 // paused goal is not driving anything, so clearing it must
                 // leave whatever the user started themselves alone.
-                state.write().await.goal_active = cb_state.codex_open_goal.is_some();
+                // Cowork 加的（#2105）：改成发 `GoalActive` 事件（apply_event 写进
+                // 会话状态），前端据此把跑着目标的连接算作忙。只在值变了时发：
+                // 一轮里目标快照可能来好几次，重复的值只会让界面多渲染。比较和写入
+                // 在同一把写锁里做。
+                let goal_active = cb_state.codex_open_goal.is_some();
+                emit_with_state_gated(state, emitter, AcpEvent::GoalActive { goal_active }, |s| {
+                    s.goal_active != goal_active
+                })
+                .await;
             }
             // JetBrains AIR typed session failure (claude-agent-acp 0.67+/
             // codex-acp 1.2+): published only because codeg advertises
@@ -30948,6 +30956,74 @@ mod tests {
         .await;
         assert_eq!(state.read().await.remote_control, None);
         assert_eq!(remote_control_events(&*state.read().await), vec![on, None]);
+    }
+
+    fn goal_active_events(state: &SessionState) -> Vec<bool> {
+        state
+            .recent_events_after(0)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|e| match &e.payload {
+                AcpEvent::GoalActive { goal_active } => Some(*goal_active),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 目标快照把「目标在跑」从在跑改成暂停、完成、清除时，各发一次「不在跑」；
+    /// 同一个值来几次都只发一次（#2105）。
+    #[tokio::test]
+    async fn goal_snapshots_emit_goal_active_only_when_it_changes() {
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-goal".to_string(),
+            AgentType::Codex,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        let mut cb = CodeBuddyLiveState::default();
+        let mut cache = ToolCallOutputCache::default();
+        let goal = |status: &str| serde_json::json!({"codex": {"goal": {"objective": "Ship it", "status": status}}});
+        let cleared = serde_json::json!({"codex": {"goal": null}});
+        let metas = [
+            goal("active"),
+            goal("active"),
+            goal("paused"),
+            goal("paused"),
+            goal("active"),
+            goal("complete"),
+            goal("active"),
+            cleared.clone(),
+            cleared,
+        ];
+        let mut after_each = Vec::new();
+        for meta in metas {
+            let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+                "sessionUpdate": "session_info_update",
+                "_meta": meta,
+            }))
+            .expect("valid session_info_update wire shape");
+            emit_conversation_update(
+                &state,
+                &EventEmitter::Noop,
+                AgentType::Codex,
+                update,
+                None,
+                &mut cache,
+                &mut cb,
+            )
+            .await;
+            after_each.push(state.read().await.goal_active);
+        }
+        assert_eq!(
+            after_each,
+            vec![true, true, false, false, true, false, true, false, false]
+        );
+        assert_eq!(
+            goal_active_events(&*state.read().await),
+            vec![true, false, true, false, true, false],
+            "暂停、完成、清除各发一次「不在跑」，重复的值不发"
+        );
     }
 
     // --- live ACP session title (`session_info_update.title`) --------------

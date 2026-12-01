@@ -753,6 +753,15 @@ pub enum AcpEvent {
         #[serde(default)]
         remote_control: Option<RemoteControlInfo>,
     },
+    /// Cowork 加的（#2105）：「目标在跑」（`SessionState.goal_active`）变了。
+    ///
+    /// Current state, not an event: `SessionState::apply_event` keeps it for
+    /// the snapshot, and only a change is emitted. The frontend counts a
+    /// running goal as busy work, so closing the tab leaves its agent alone.
+    GoalActive {
+        #[serde(default)]
+        goal_active: bool,
+    },
     /// Out-of-turn activity surfaced from the agent's own session transcript
     /// by the background watcher (`acp::background_watch`; Claude-only today).
     /// Covers everything that happens OUTSIDE a codeg-driven prompt turn:

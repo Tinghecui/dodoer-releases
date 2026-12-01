@@ -695,8 +695,9 @@ pub struct SessionState {
     ///
     /// Whether the adapter's last goal snapshot left a run OPEN — i.e. the goal
     /// is `active` and driving work. Mirrored from the live goal state in
-    /// `emit_conversation_update`; backend-internal, not on the client
-    /// snapshot. Read by `ConnectionManager::goal_control` as the one thing
+    /// `emit_conversation_update` through `AcpEvent::GoalActive`, which the
+    /// frontend counts as busy work and the snapshot carries (Cowork #2105).
+    /// Read by `ConnectionManager::goal_control` as the one thing
     /// that justifies following a pause/clear with an interrupt: an active goal
     /// means whatever is running is the goal's own work, whereas a PAUSED goal
     /// drives nothing, so clearing it must not abort a turn the user started
@@ -1437,6 +1438,9 @@ impl SessionState {
             }
             AcpEvent::RemoteControl { remote_control } => {
                 self.remote_control = remote_control.clone();
+            }
+            AcpEvent::GoalActive { goal_active } => {
+                self.goal_active = *goal_active;
             }
             AcpEvent::ContentDelta {
                 text,
@@ -2968,6 +2972,7 @@ impl SessionState {
             usage: self.usage.clone(),
             prompt_suggestion: self.prompt_suggestion.clone(),
             remote_control: self.remote_control.clone(),
+            goal_active: self.goal_active,
             fork_supported: self.fork_supported,
             available_commands: self.available_commands.clone(),
             selectors_ready: self.selectors_ready,
@@ -3019,6 +3024,7 @@ impl SessionState {
             usage,
             prompt_suggestion,
             remote_control,
+            goal_active,
             fork_supported,
             available_commands,
             selectors_ready,
@@ -3062,6 +3068,7 @@ impl SessionState {
         self.usage = usage;
         self.prompt_suggestion = prompt_suggestion;
         self.remote_control = remote_control;
+        self.goal_active = goal_active;
         self.fork_supported = fork_supported;
         self.available_commands = available_commands;
         self.selectors_ready = selectors_ready;
@@ -3226,6 +3233,10 @@ pub struct LiveSessionSnapshot {
     /// `SessionState.remote_control`). Omitted when it is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_control: Option<RemoteControlInfo>,
+    /// Cowork 加的（#2105）：目标在跑（see `SessionState.goal_active`）。不在跑时
+    /// 省略，保持旧的快照格式。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub goal_active: bool,
     pub fork_supported: bool,
     pub available_commands: Vec<AvailableCommandInfo>,
     pub selectors_ready: bool,
@@ -4700,6 +4711,38 @@ mod tests {
             s.apply_event(&AcpEvent::StatusChanged { status });
             assert_eq!(s.remote_control, None);
         }
+    }
+
+    /// 目标在跑是当前状态（#2105）：`GoalActive` 事件改它，快照在跑时带上这一项，
+    /// 不在跑时省略，保持旧的快照格式。
+    #[test]
+    fn snapshot_carries_goal_active_only_while_a_goal_runs() {
+        let mut s = fresh_state();
+        assert!(
+            !serde_json::to_string(&s.to_snapshot())
+                .expect("serialize")
+                .contains("goal_active"),
+            "不在跑：快照还是旧格式"
+        );
+
+        s.apply_event(&AcpEvent::GoalActive { goal_active: true });
+        assert!(s.goal_active);
+        let json = serde_json::to_string(&s.to_snapshot()).expect("serialize");
+        assert!(json.contains("\"goal_active\":true"), "{json}");
+        let back: LiveSessionSnapshot = serde_json::from_str(&json).expect("deserialize");
+        assert!(back.goal_active);
+
+        // 换了 agent 进程的认领（restore_from_snapshot）也带着它。
+        let mut adopted = fresh_state();
+        adopted.restore_from_snapshot(back);
+        assert!(adopted.goal_active);
+
+        s.apply_event(&AcpEvent::GoalActive { goal_active: false });
+        assert!(!s.goal_active);
+        assert!(!s.to_snapshot().goal_active);
+        assert!(!serde_json::to_string(&s.to_snapshot())
+            .expect("serialize")
+            .contains("goal_active"));
     }
 
     /// The owners codeg drives without a composer ask for no predicted prompt;

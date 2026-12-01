@@ -4,6 +4,7 @@
 // - 兼管理员：看到全部的组；能建组、改名、删组（先确认）、加人（从 `users`
 //   里选不在这个组里的人）、移出、设 / 撤组长。
 // - 只是组长：服务端只回自己当组长的组；只能加人（输入登录名）和移出普通成员。
+// 设 / 撤组长、移出会改别人能看到谁的会话，点了先弹确认说清后果（#1963）。
 //
 // 谁能做什么全由服务端判断，这里只决定画不画按钮。每次操作后用服务端返回
 // 的组刷新那一个组。出错的样子和「成员」标签一样（`TeamAdminErrorNotice`）：
@@ -263,6 +264,22 @@ function AddMemberForm({
   )
 }
 
+/** 成员操作确认框的文案：标题带人名和组名，说明写清后果。 */
+const CONFIRM_TEXT = {
+  leaderSet: {
+    title: "adminConfirmGroupLeaderSetTitle",
+    body: "adminConfirmGroupLeaderSetBody",
+  },
+  leaderUnset: {
+    title: "adminConfirmGroupLeaderUnsetTitle",
+    body: "adminConfirmGroupLeaderUnsetBody",
+  },
+  remove: {
+    title: "adminConfirmGroupMemberRemoveTitle",
+    body: "adminConfirmGroupMemberRemoveBody",
+  },
+} as const
+
 function GroupCard({
   group,
   admin,
@@ -287,6 +304,11 @@ function GroupCard({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<CoworkTeamError | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
+  // 等用户确认的成员操作：设组长、撤组长、移出
+  const [confirming, setConfirming] = useState<{
+    action: "leaderSet" | "leaderUnset" | "remove"
+    member: AdminGroupMember
+  } | null>(null)
   const mounted = useMounted()
 
   const run = (call: () => Promise<AdminGroup>, after?: () => void) => {
@@ -396,11 +418,12 @@ function GroupCard({
               member={member}
               admin={admin}
               busy={busy}
-              onRemove={() =>
-                run(() => adminGroupMemberRemove(group.id, member.name))
-              }
+              onRemove={() => setConfirming({ action: "remove", member })}
               onLeader={(leader) =>
-                run(() => adminGroupLeaderSet(group.id, member.name, leader))
+                setConfirming({
+                  action: leader ? "leaderSet" : "leaderUnset",
+                  member,
+                })
               }
             />
           ))}
@@ -415,6 +438,49 @@ function GroupCard({
       {deleteError && (
         <TeamAdminErrorNotice error={deleteError} portalUrl={portalUrl} />
       )}
+      <AlertDialog
+        open={confirming !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirming(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirming &&
+                t(CONFIRM_TEXT[confirming.action].title, {
+                  name: confirming.member.label,
+                  group: group.name,
+                })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirming &&
+                t(CONFIRM_TEXT[confirming.action].body, {
+                  name: confirming.member.label,
+                })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("adminCancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const pending = confirming
+                setConfirming(null)
+                if (!pending) return
+                const name = pending.member.name
+                if (pending.action === "remove") {
+                  run(() => adminGroupMemberRemove(group.id, name))
+                } else {
+                  const leader = pending.action === "leaderSet"
+                  run(() => adminGroupLeaderSet(group.id, name, leader))
+                }
+              }}
+            >
+              {t("adminConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </li>
   )
 }

@@ -85,6 +85,25 @@ beforeEach(() => {
   env.call.mockReset()
 })
 
+/** 弹出的确认框：先核对标题和说明，再点确认或取消。 */
+async function answerConfirm(
+  title: string,
+  body: string,
+  button: string = T.adminConfirm
+) {
+  const dialog = await screen.findByRole("alertdialog")
+  expect(within(dialog).getByText(title)).toBeInTheDocument()
+  expect(within(dialog).getByText(body)).toBeInTheDocument()
+  fireEvent.click(within(dialog).getByRole("button", { name: button }))
+  await vi.waitFor(() =>
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+  )
+}
+
+function fill(template: string, values: Record<string, string>) {
+  return template.replace(/\{(\w+)\}/g, (_, key: string) => values[key] ?? "")
+}
+
 describe("管理员看组（#1882 完成标准 6）", () => {
   it("列出组和成员：显示名、组长、已停用", async () => {
     route()
@@ -213,6 +232,13 @@ describe("管理员看组（#1882 完成标准 6）", () => {
         name: T.adminGroupLeaderSet,
       })
     )
+    await answerConfirm(
+      fill(T.adminConfirmGroupLeaderSetTitle, {
+        name: "卡萝",
+        group: "预发测试组",
+      }),
+      fill(T.adminConfirmGroupLeaderSetBody, { name: "卡萝" })
+    )
     expect(
       await within(memberRow(card, "卡萝")).findByText(T.adminGroupLeaderBadge)
     ).toBeInTheDocument()
@@ -229,6 +255,13 @@ describe("管理员看组（#1882 完成标准 6）", () => {
         name: T.adminGroupLeaderUnset,
       })
     )
+    await answerConfirm(
+      fill(T.adminConfirmGroupLeaderUnsetTitle, {
+        name: "爱丽丝",
+        group: "预发测试组",
+      }),
+      fill(T.adminConfirmGroupLeaderUnsetBody, { name: "爱丽丝" })
+    )
     await within(memberRow(card, "爱丽丝")).findByRole("button", {
       name: T.adminGroupLeaderSet,
     })
@@ -242,6 +275,13 @@ describe("管理员看组（#1882 完成标准 6）", () => {
         name: T.adminGroupMemberRemove,
       })
     )
+    await answerConfirm(
+      fill(T.adminConfirmGroupMemberRemoveTitle, {
+        name: "卡萝",
+        group: "预发测试组",
+      }),
+      fill(T.adminConfirmGroupMemberRemoveBody, { name: "卡萝" })
+    )
     await screen.findByText("预发测试组")
     await vi.waitFor(() =>
       expect(within(card).queryByText("卡萝")).not.toBeInTheDocument()
@@ -251,6 +291,36 @@ describe("管理员看组（#1882 完成标准 6）", () => {
       id: 1,
       name: "carol",
     })
+  })
+
+  it("设组长、撤组长、移出点了先弹确认：取消什么都不调（#1963）", async () => {
+    route()
+    renderGroups(true)
+    const card = await groupCard()
+    for (const [row, button, title] of [
+      ["卡萝", T.adminGroupLeaderSet, T.adminConfirmGroupLeaderSetTitle],
+      ["爱丽丝", T.adminGroupLeaderUnset, T.adminConfirmGroupLeaderUnsetTitle],
+      ["卡萝", T.adminGroupMemberRemove, T.adminConfirmGroupMemberRemoveTitle],
+    ] as const) {
+      fireEvent.click(
+        within(memberRow(card, row)).getByRole("button", { name: button })
+      )
+      const dialog = await screen.findByRole("alertdialog")
+      expect(
+        within(dialog).getByText(
+          fill(title, { name: row, group: "预发测试组" })
+        )
+      ).toBeInTheDocument()
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: T.adminCancel })
+      )
+      await vi.waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      )
+    }
+    expect(calls("group_leader_set")).toHaveLength(0)
+    expect(calls("group_member_remove")).toHaveLength(0)
+    expect(within(card).getByText("卡萝")).toBeInTheDocument()
   })
 
   it("操作出错显示服务端给的 message", async () => {
@@ -303,6 +373,14 @@ describe("组长看组（#1882 完成标准 6）", () => {
       within(memberRow(card, "卡萝")).getByRole("button", {
         name: T.adminGroupMemberRemove,
       })
+    )
+    // 组长移出也先确认（#1963）
+    await answerConfirm(
+      fill(T.adminConfirmGroupMemberRemoveTitle, {
+        name: "卡萝",
+        group: "预发测试组",
+      }),
+      fill(T.adminConfirmGroupMemberRemoveBody, { name: "卡萝" })
     )
     await vi.waitFor(() =>
       expect(within(card).queryByText("卡萝")).not.toBeInTheDocument()
@@ -371,6 +449,11 @@ describe("登录过期、服务器太老（#1882 完成标准 8）", () => {
     fireEvent.click(
       within(memberRow(card, "卡萝")).getByRole("button", {
         name: T.adminGroupMemberRemove,
+      })
+    )
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: T.adminConfirm,
       })
     )
     expect(await within(card).findByText(T.adminSignedOut)).toBeInTheDocument()

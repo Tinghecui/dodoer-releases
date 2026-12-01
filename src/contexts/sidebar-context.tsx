@@ -12,6 +12,7 @@ import {
 import { AppearanceContext } from "@/components/appearance-provider"
 import { detectPlatform } from "@/hooks/use-platform"
 import {
+  isNarrowViewport,
   loadPersistedPanelState,
   savePersistedPanelState,
 } from "@/lib/panel-state-storage"
@@ -111,19 +112,26 @@ export function SidebarProvider({ children }: SidebarProviderProps) {
 
   useEffect(() => {
     const stored = loadPersistedPanelState(storageKey)
-    // On mobile (< 768px), always start closed regardless of persisted state.
-    const isMobileViewport = window.innerWidth < 768
-    const defaultOpen = isMobileViewport ? false : DEFAULT_IS_OPEN
+    // 存过的开关一律照原样读回来，窄屏也一样：手机布局挂上时
+    // useCollapseDrawersOnMobileEntry 会记下它、把抽屉收起，拉回宽屏再还原。
+    // 窄屏下刷新时在这里强制收起，宽屏的偏好就丢了（#2113）。没存过才看宽度：
+    // 手机上默认收起。
+    const defaultOpen = isNarrowViewport() ? false : DEFAULT_IS_OPEN
     // Hydrate from localStorage after mount to keep SSR/CSR markup consistent.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setIsOpen(isMobileViewport ? false : (stored?.isOpen ?? defaultOpen))
+    setIsOpen(stored?.isOpen ?? defaultOpen)
     setWidthState(clampWidth(stored?.width ?? DEFAULT_WIDTH, minWidth))
     setRestored(true)
   }, [storageKey, minWidth])
 
   useEffect(() => {
     if (!restored) return
-    savePersistedPanelState(storageKey, { isOpen, width })
+    // 窄屏下的开关是抽屉的，不是宽屏的偏好：只存宽度，开关留着存储里原来的
+    // 值，免得窄屏收起抽屉（或者窄屏时关掉页面）把宽屏开着的面板冲掉。
+    const persistedOpen = isNarrowViewport()
+      ? (loadPersistedPanelState(storageKey)?.isOpen ?? DEFAULT_IS_OPEN)
+      : isOpen
+    savePersistedPanelState(storageKey, { isOpen: persistedOpen, width })
   }, [isOpen, restored, storageKey, width])
 
   const value = useMemo(

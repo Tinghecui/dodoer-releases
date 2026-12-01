@@ -87,9 +87,9 @@ function DesktopProbe() {
   )
 }
 
-function Shell() {
+function Shell({ initialMobile = false }: { initialMobile?: boolean }) {
   // 布局切换：useIsMobile 跟着窗口宽度变，这里用按钮代替。
-  const [mobile, setMobile] = useState(false)
+  const [mobile, setMobile] = useState(initialMobile)
   const aux = useAuxPanelContext()
   const terminal = useContext(fakeTerminal.ctx)!
   return (
@@ -108,12 +108,12 @@ function Shell() {
   )
 }
 
-function renderShell(strict = false) {
+function renderShell(strict = false, initialMobile = false) {
   const tree = (
     <SidebarProvider>
       <AuxPanelProvider>
         <FakeTerminalProvider>
-          <Shell />
+          <Shell initialMobile={initialMobile} />
         </FakeTerminalProvider>
       </AuxPanelProvider>
     </SidebarProvider>
@@ -180,5 +180,61 @@ describe("桌面布局切到手机布局", () => {
 
     fireEvent.click(screen.getByText("rotate"))
     expect(screen.getByTestId("desktop").dataset.terminal).toBe("false")
+  })
+
+  for (const strict of [false, true]) {
+    it(`窄屏下刷新再拉回宽屏，侧栏和辅助面板照宽屏时的样子回来${strict ? "（StrictMode）" : ""}`, () => {
+      localStorage.setItem(
+        "workspace:left-sidebar",
+        JSON.stringify({ isOpen: true, width: 320 })
+      )
+      localStorage.setItem(
+        "workspace:right-sidebar",
+        JSON.stringify({ isOpen: true, width: 320 })
+      )
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 390,
+      })
+
+      // 窄屏刷新：一挂上就是手机布局，抽屉不盖住对话。
+      renderShell(strict, true)
+      const mobile = screen.getByTestId("mobile")
+      expect(mobile.dataset.sidebarDrawer).toBe("false")
+      expect(mobile.dataset.auxDrawer).toBe("false")
+      // 收起抽屉不算用户改了宽屏的偏好。
+      expect(
+        JSON.parse(localStorage.getItem("workspace:left-sidebar")!).isOpen
+      ).toBe(true)
+      expect(
+        JSON.parse(localStorage.getItem("workspace:right-sidebar")!).isOpen
+      ).toBe(true)
+
+      // 拉回宽屏。
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 1280,
+      })
+      fireEvent.click(screen.getByText("rotate"))
+      expect(screen.getByTestId("desktop").dataset.sidebar).toBe("true")
+      expect(screen.getByTestId("desktop").dataset.aux).toBe("true")
+    })
+  }
+
+  it("窄屏下开关侧栏抽屉不改存下来的宽屏开关", () => {
+    localStorage.setItem(
+      "workspace:left-sidebar",
+      JSON.stringify({ isOpen: false, width: 320 })
+    )
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 390,
+    })
+    renderShell(false, true)
+    fireEvent.click(screen.getByText("menu"))
+    expect(screen.getByTestId("mobile").dataset.sidebarDrawer).toBe("true")
+    expect(
+      JSON.parse(localStorage.getItem("workspace:left-sidebar")!).isOpen
+    ).toBe(false)
   })
 })

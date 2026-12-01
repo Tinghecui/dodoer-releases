@@ -5,6 +5,11 @@ export interface PersistedPanelState {
   width: number
 }
 
+/** 窄屏（手机宽度）：侧栏、辅助面板在这里是抽屉，开关不算宽屏的偏好。 */
+export function isNarrowViewport(): boolean {
+  return typeof window !== "undefined" && window.innerWidth < 768
+}
+
 export function loadPersistedPanelState(
   storageKey: string
 ): PersistedPanelState | null {

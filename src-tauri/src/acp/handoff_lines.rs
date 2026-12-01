@@ -11,8 +11,10 @@
 //! - 一行不是合法 UTF-8 时交出一个 `InvalidData` 错误，这一行丢掉，后面的行照常读；
 //! - 行多长都行，多字节字符跨过读缓冲的边界不受影响。
 //!
-//! 现在每条连接都走这里（`agent_process::stdio_lines`），但还没有人去停它、取它的
-//! 剩余字节：交出连接的那一步是 #1982 的第 3 行。
+//! 现在每条连接都走这里（`agent_process::stdio_lines`）。交出连接（#1982 第 3 行，
+//! `connection_handoff`）时先 [`HandoffControl::begin_handoff`]：停下、往流里插一行
+//! 屏障（不算在交出的条数里）；停下以后读端不用丢掉，[`HandoffControl::parked_leftover`]
+//! 就能拿到还没切成整行的字节，交接中止时 [`HandoffControl::resume`] 接着读。
 
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -25,6 +27,15 @@ use futures::{AsyncRead, AsyncWrite};
 /// 一次从读端最多读多少字节，和 `futures::io::BufReader` 的默认缓冲一样大。
 const READ_CHUNK: usize = 8 * 1024;
 
+/// 交出连接时插进读端的那一行屏障的方法名。协议库一条一条按顺序分发，
+/// 屏障被处理到时，它前面交出去的行都已经处理完了（见 `connection_handoff`）。
+pub(crate) const BARRIER_METHOD: &str = "_codeg/handoff_barrier";
+
+/// 屏障那一行：带上停下时一共交出去了几行。
+fn barrier_line(emitted: usize) -> String {
+    format!(r#"{{"jsonrpc":"2.0","method":"{BARRIER_METHOD}","params":{{"emitted":{emitted}}}}}"#)
+}
+
 /// 读端交出来的东西：读端本身，加上已经读上来、还没切成整行交出去的字节。
 /// 下一代把 `leftover` 接在读端前面接着读。
 // 交出连接（#1982 第 3 行）才读这两个字段，现在只有测试读。
@@ -36,8 +47,13 @@ pub(crate) struct Handover<R> {
 
 struct Shared<R> {
     paused: AtomicBool,
-    /// 停下来时登记的唤醒器，`resume` 时叫醒。
+    /// 每次被拉的时候登记的唤醒器：`pause`、`resume` 都叫醒它，
+    /// 停下的那一刻读端正等在内核上也能马上停下来。
     waker: AtomicWaker,
+    /// 停下以后先交出一行屏障（见 [`BARRIER_METHOD`]）。
+    barrier_requested: AtomicBool,
+    /// 停下来以后，缓冲里还没交出去的字节（停着的时候不会再变）。没停下是 `None`。
+    parked: Mutex<Option<Vec<u8>>>,
     /// 交出去的条数（行和错误都算），交出连接前拿它和处理过的条数对。
     emitted: AtomicUsize,
     /// 读端被丢掉时把读端和剩下的字节放在这里。
@@ -57,18 +73,43 @@ impl<R> Clone for HandoffControl<R> {
     }
 }
 
-// 下面几个方法给交出连接（#1982 第 3 行）用，现在产品代码里还没有调用方。
+// `pause` 和 `take_handover` 现在只有测试用（交出连接走 `begin_handoff`、`parked_leftover`）。
 #[cfg_attr(not(test), allow(dead_code))]
 impl<R> HandoffControl<R> {
     /// 停下：之后不再交出任何一行，也不再从读端读。已经在缓冲里的整行留着不交。
     pub(crate) fn pause(&self) {
         self.shared.paused.store(true, Ordering::Release);
+        self.shared.waker.wake();
+    }
+
+    /// 交出连接的第一步：停下，再交出一行屏障（见 [`BARRIER_METHOD`]）。
+    pub(crate) fn begin_handoff(&self) {
+        // 上一次留下的缓冲不算：这一次读端停住时重新记。
+        *lock(&self.shared.parked) = None;
+        self.shared.barrier_requested.store(true, Ordering::Release);
+        self.pause();
     }
 
     /// 接着读（交接中止时用）：叫醒停在那里的读端。
+    ///
+    /// 清掉停着时的缓冲和放开 `paused` 在 `parked` 的锁里一起做；读端停住时也在这把锁里
+    /// 先看 `paused` 再记缓冲，两边撞在一起也不会在接着读以后还留着一份旧缓冲。
     pub(crate) fn resume(&self) {
-        self.shared.paused.store(false, Ordering::Release);
+        self.shared
+            .barrier_requested
+            .store(false, Ordering::Release);
+        {
+            let mut parked = lock(&self.shared.parked);
+            *parked = None;
+            self.shared.paused.store(false, Ordering::Release);
+        }
         self.shared.waker.wake();
+    }
+
+    /// 读端已经停下时，缓冲里还没交出去的字节（拼了一半的行和没交出去的整行）；
+    /// 还没停下（还没被拉到停下的那一下）返回 `None`。
+    pub(crate) fn parked_leftover(&self) -> Option<Vec<u8>> {
+        lock(&self.shared.parked).clone()
     }
 
     /// 到现在为止交出去的条数（行和错误都算）。
@@ -78,12 +119,14 @@ impl<R> HandoffControl<R> {
 
     /// 读端被丢掉以后，取走它交出来的读端和剩下的字节；还没丢掉、或者已经取过，返回 `None`。
     pub(crate) fn take_handover(&self) -> Option<Handover<R>> {
-        self.shared
-            .handover
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
+        lock(&self.shared.handover).take()
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// 自己切行的读端，见模块说明。
@@ -103,6 +146,8 @@ impl<R> HandoffLines<R> {
         let shared = Arc::new(Shared {
             paused: AtomicBool::new(false),
             waker: AtomicWaker::new(),
+            barrier_requested: AtomicBool::new(false),
+            parked: Mutex::new(None),
             emitted: AtomicUsize::new(0),
             handover: Mutex::new(None),
         });
@@ -144,12 +189,24 @@ impl<R: AsyncRead + Unpin> futures::Stream for HandoffLines<R> {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
+        this.shared.waker.register(cx.waker());
         loop {
             if this.shared.paused.load(Ordering::Acquire) {
-                this.shared.waker.register(cx.waker());
-                // 登记以后再看一眼，免得 `resume` 正好落在两次读之间被漏掉。
-                if this.shared.paused.load(Ordering::Acquire) {
-                    return Poll::Pending;
+                if this.shared.barrier_requested.swap(false, Ordering::AcqRel) {
+                    let emitted = this.shared.emitted.load(Ordering::Acquire);
+                    return Poll::Ready(Some(Ok(barrier_line(emitted))));
+                }
+                {
+                    // 在锁里再看一眼 `paused`（`resume` 也在这把锁里放开它）：已经被叫醒了
+                    // 就不记缓冲，接着读；还停着就记下缓冲、等着。唤醒器上面已经登记过，
+                    // 之后的 `resume` 一定叫得醒这里。
+                    let mut parked = lock(&this.shared.parked);
+                    if this.shared.paused.load(Ordering::Acquire) {
+                        if parked.is_none() {
+                            *parked = Some(this.buf[this.start..].to_vec());
+                        }
+                        return Poll::Pending;
+                    }
                 }
                 continue;
             }
@@ -199,12 +256,7 @@ impl<R> Drop for HandoffLines<R> {
     fn drop(&mut self) {
         if let Some(reader) = self.reader.take() {
             let leftover = self.buf.split_off(self.start);
-            *self
-                .shared
-                .handover
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                Some(Handover { reader, leftover });
+            *lock(&self.shared.handover) = Some(Handover { reader, leftover });
         }
     }
 }
@@ -440,6 +492,108 @@ mod tests {
             assert!(lines.next().await.is_none());
         });
         assert_eq!(control.emitted(), 2);
+    }
+
+    /// 交出连接：停下以后先交出一行屏障（带停下时交出的行数，不算在里面），再停住，
+    /// 不丢掉读端也拿得到缓冲里剩下的字节；接着读时一行不丢。
+    #[test]
+    fn begin_handoff_emits_a_barrier_then_parks_with_the_unsplit_bytes() {
+        let reader = Chunked::new(b"one\ntwo\nthree\nfour-half", &[9]);
+        let reads = Arc::clone(&reader.reads);
+        let (mut lines, control) = HandoffLines::new(reader);
+        futures::executor::block_on(async {
+            assert_eq!(lines.next().await.unwrap().unwrap(), "one");
+            control.begin_handoff();
+            let barrier = lines.next().await.unwrap().unwrap();
+            let barrier: serde_json::Value = serde_json::from_str(&barrier).unwrap();
+            assert_eq!(barrier["method"], BARRIER_METHOD);
+            assert_eq!(barrier["params"]["emitted"], 1);
+            assert!(barrier.get("id").is_none(), "屏障是通知，不要应答");
+            assert_eq!(control.emitted(), 1, "屏障不算交出的行");
+            let reads_before = reads.load(Ordering::Acquire);
+            let waker = futures::task::noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            assert!(Pin::new(&mut lines).poll_next(&mut cx).is_pending());
+            assert_eq!(
+                reads.load(Ordering::Acquire),
+                reads_before,
+                "停下以后不再读"
+            );
+            assert_eq!(control.parked_leftover().as_deref(), Some(&b"two\nt"[..]));
+
+            control.resume();
+            assert!(control.parked_leftover().is_none(), "接着读以后不算停着");
+            let rest: Vec<String> = lines.map(|line| line.unwrap()).collect().await;
+            assert_eq!(rest, vec!["two", "three", "four-half"]);
+        });
+        assert_eq!(control.emitted(), 4);
+    }
+
+    /// 上一次交接中止、`resume` 和读端停下撞在一起时可能留下的旧缓冲：下一次交接开始时
+    /// 不能把它当成这一次停下时剩下的字节交出去，要等读端这一次真的停住。
+    #[test]
+    fn a_new_handoff_never_reports_a_stale_parked_buffer() {
+        let reader = Chunked::new(b"one\ntwo\nthree-half", &[64]);
+        let (mut lines, control) = HandoffLines::new(reader);
+        futures::executor::block_on(async {
+            assert_eq!(lines.next().await.unwrap().unwrap(), "one");
+            control.begin_handoff();
+            let _barrier = lines.next().await.unwrap().unwrap();
+            let waker = futures::task::noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            assert!(Pin::new(&mut lines).poll_next(&mut cx).is_pending());
+            control.resume();
+            // 撞车时读端在 `resume` 之后才把缓冲写进去。
+            *lock(&control.shared.parked) = Some(b"stale".to_vec());
+            assert_eq!(lines.next().await.unwrap().unwrap(), "two");
+
+            control.begin_handoff();
+            assert!(
+                control.parked_leftover().is_none(),
+                "读端这一次还没停住，不能交出上一次的旧缓冲"
+            );
+            let _barrier = lines.next().await.unwrap().unwrap();
+            assert!(Pin::new(&mut lines).poll_next(&mut cx).is_pending());
+            assert_eq!(
+                control.parked_leftover().as_deref(),
+                Some(&b"three-half"[..])
+            );
+        });
+    }
+
+    /// 读端正等在内核上（读不到东西）时停下：马上被叫醒、停住，不用等下一批字节。
+    #[test]
+    fn pausing_wakes_a_reader_waiting_on_the_kernel() {
+        struct Never;
+        impl AsyncRead for Never {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                _buf: &mut [u8],
+            ) -> Poll<std::io::Result<usize>> {
+                Poll::Pending
+            }
+        }
+        struct CountWake(AtomicUsize);
+        impl futures::task::ArcWake for CountWake {
+            fn wake_by_ref(arc_self: &Arc<Self>) {
+                arc_self.0.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        let (mut lines, control) = HandoffLines::new(Never);
+        let wakes = Arc::new(CountWake(AtomicUsize::new(0)));
+        let waker = futures::task::waker(Arc::clone(&wakes));
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut lines).poll_next(&mut cx).is_pending());
+        assert!(control.parked_leftover().is_none());
+        control.begin_handoff();
+        assert_eq!(wakes.0.load(Ordering::Acquire), 1, "停下时叫醒读端");
+        assert!(matches!(
+            Pin::new(&mut lines).poll_next(&mut cx),
+            Poll::Ready(Some(Ok(_)))
+        ));
+        assert!(Pin::new(&mut lines).poll_next(&mut cx).is_pending());
+        assert_eq!(control.parked_leftover(), Some(Vec::new()));
     }
 
     /// 记下 flush / close 的写端。

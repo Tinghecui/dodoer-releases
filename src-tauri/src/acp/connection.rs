@@ -36,13 +36,14 @@ use agent_client_protocol::{
     HandleDispatchFrom, Handled, JsonRpcRequest, RequestCancellation, Responder, Role,
     UntypedMessage,
 };
-use crate::acp::agent_process::AcpAgent;
-use crate::acp::agent_session::AgentSession;
 use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes};
+use crate::acp::agent_process::AcpAgent;
+use crate::acp::agent_session::AgentSession;
 use crate::acp::background_watch;
+use crate::acp::connection_handoff::{self, HandoffSlot, HandoffTicket};
 use crate::acp::cursor_ext::{
     CursorAskQuestionRequest, CursorCreatePlanRequest, CursorGenerateImageRequest,
     CursorTaskRequest, CursorUpdateTodosRequest,
@@ -79,6 +80,11 @@ use crate::web::event_bridge::{
 #[cfg(test)]
 #[path = "connection_message_boundaries_tests.rs"]
 mod message_boundary_tests;
+
+// 交出一条连接（#1982）：真的假 agent 子进程走空闲循环。
+#[cfg(all(test, target_os = "linux"))]
+#[path = "connection_handoff_tests.rs"]
+mod handoff_tests;
 
 /// Injected into the agent process only when the user has opted in — see
 /// [`force_command_color_enabled`] for why it is not a default.
@@ -1457,6 +1463,12 @@ pub enum ConnectionCommand {
     StopAsyncTask {
         task_id: String,
         reply: tokio::sync::oneshot::Sender<Result<bool, AcpError>>,
+    },
+    /// 交出这条连接（#1982，见 `connection_handoff`）：只在回合之间做。停读端、等处理完、
+    /// 答掉 agent 还没应答的请求、停写端，回一张 [`HandoffTicket`]。拿着它连接就一直停着；
+    /// 丢掉它连接接着跑。回合进行中回 `TurnInProgress`，连接没法交出时回错误，都什么都不动。
+    Handoff {
+        reply: tokio::sync::oneshot::Sender<Result<HandoffTicket, AcpError>>,
     },
     Disconnect,
 }
@@ -2892,6 +2904,11 @@ pub async fn spawn_agent_connection(
     // Fixed by the owner at creation; codex reads it from its launch
     // environment (`apply_codex_prompt_suggestion_policy`).
     let wants_prompt_suggestions = initial_state.wants_prompt_suggestions;
+    // 交出连接（#1982）第 1 阶段只在 Linux 的 `codeg-server` 上做；别的地方的连接不配，
+    // 每一行也就不多做记请求这件事。
+    let handoff_slot =
+        (cfg!(target_os = "linux") && !cfg!(feature = "tauri-runtime")).then(HandoffSlot::default);
+    initial_state.handoff = handoff_slot.clone();
 
     let session_state = Arc::new(RwLock::new(initial_state));
 
@@ -2956,6 +2973,10 @@ pub async fn spawn_agent_connection(
         }
     };
     session_state.write().await.prompt_usage_mode = prompt_usage_mode;
+    let agent = match handoff_slot {
+        Some(slot) => agent.with_handoff(slot),
+        None => agent,
+    };
     let agent = agent
         .on_spawn({
             let child_pid = Arc::clone(&child_pid);
@@ -8770,6 +8791,7 @@ async fn run_connection(
     let emitter_clone = emitter.clone();
     let perms = pending_perms.clone();
     let state_outer = Arc::clone(&state);
+    let handoff_slot = state.read().await.handoff.clone();
 
     // Shared question access + feature toggle (both live on the delegation
     // injection) for the agents that ask NATIVELY, over a blocking request of
@@ -8832,6 +8854,8 @@ async fn run_connection(
         // First in the chain on purpose: it has to claim a null-`sessionId`
         // message before the runtime can park it for retry. See the type docs.
         .with_handler(ClaimNullSessionIds)
+        // 交出连接时读端插进来的屏障（#1982），见 `connection_handoff`。
+        .with_handler(connection_handoff::HandoffBarrier(handoff_slot.clone()))
         // Grok's model catalog broadcast names no session, so no session
         // router ever claims it. See the type docs.
         .with_handler(GrokModelCatalogBroadcasts {
@@ -9328,6 +9352,10 @@ async fn run_connection(
                     return Err(agent_client_protocol::util::internal_error(INIT_TIMEOUT_SENTINEL));
                 }
             };
+            // 握手的结果进连接种子，认领方不再握手（#1982）。
+            if let Some(slot) = handoff_slot.as_ref() {
+                slot.set_initialize(serde_json::to_value(&init_resp).ok());
+            }
             emit_prompt_capabilities(
                 &state,
                 &emitter_clone,
@@ -15269,6 +15297,10 @@ async fn run_conversation_loop(
     // barrier has passed (see `CODEBUDDY_CANCEL_BARRIER`).
     let mut codebuddy_cancel: Option<CodeBuddyCancel> = None;
     let mut held_prompt: Option<HeldPrompt> = None;
+    // 交出连接（#1982）：收到 `Handoff` 以后读端已经停下、屏障还在路上，
+    // 等它的这段时间不接新命令（排在通道里），会话里排着的消息照常处理完。
+    let handoff_slot = state.read().await.handoff.clone();
+    let mut handoff_wait: Option<PendingHandoff> = None;
     loop {
         // Cowork fork: a reply has just ended (or none ran); before anything
         // else, the model switches picked during it.
@@ -15295,7 +15327,8 @@ async fn run_conversation_loop(
                     break held_prompt.take().map(|held| held.command);
                 }
                 // Not while a prompt is held: what comes after it waits its turn.
-                cmd = cmd_rx.recv(), if held_prompt.is_none() => {
+                // 交出连接的时候也不接，排在通道里，交接中止以后接着处理。
+                cmd = cmd_rx.recv(), if held_prompt.is_none() && handoff_wait.is_none() => {
                     match hold_for_codebuddy_cancel(cmd, &mut codebuddy_cancel) {
                         Admitted::Run(cmd) => break cmd,
                         Admitted::Held(held) => held_prompt = Some(held),
@@ -15392,6 +15425,35 @@ async fn run_conversation_loop(
                         }
                     }
                 }
+                // 交出连接（#1982）：屏障被处理到了。排在 `read_update` 后面（`biased`）：
+                // 屏障之前交出去、进了会话队列的消息都先处理完，轮到这里时队列是空的。
+                processed = async {
+                    match handoff_wait.as_ref() {
+                        Some(pending) => {
+                            connection_handoff::wait_barrier(&pending.slot, &pending.transport).await
+                        }
+                        None => std::future::pending().await,
+                    }
+                }, if handoff_wait.is_some() => {
+                    if let Some(pending) = handoff_wait.take() {
+                        // 等屏障时处理的那些消息里可能有 Grok 自己开的一轮：那就是在跑了，
+                        // 不交出，恢复原样。
+                        if cb_state.grok_agent_turn.is_some() {
+                            connection_handoff::resume(&pending.slot, &pending.transport);
+                            let _ = pending.reply.send(Err(AcpError::TurnInProgress));
+                            continue;
+                        }
+                        hand_off_and_park(
+                            pending,
+                            processed,
+                            &agent_turn_session_id,
+                            state,
+                            perms,
+                            emitter,
+                        )
+                        .await;
+                    }
+                }
                 // Cowork 加的（#1979）：排在最后（`biased`），EOF 之前到的消息和已经排着的
                 // 命令先处理：命令发出去会马上收到 transport closed、回报失败，下一圈就到
                 // 这里。按 `session_lost` 结束（和 #706 空闲时死掉、下一条消息才发现的
@@ -15413,6 +15475,11 @@ async fn run_conversation_loop(
             }
             // Reached on the update arm, or right after a prompt was held (the
             // other arms break out), so `session` is free again here.
+            // 交出连接的时候读端停着（#1982），改回配置项的请求发出去应答也读不到，
+            // 留着，交接中止、读端恢复以后（`hand_off_and_park` 返回的那一圈）再改。
+            if handoff_wait.is_some() {
+                continue;
+            }
             for (config_id, value_id) in std::mem::take(&mut config_drift_to_reassert) {
                 tracing::info!(
                     "[ACP] re-asserting '{config_id}'='{value_id}' — the agent reverted it \
@@ -16644,6 +16711,10 @@ async fn run_conversation_loop(
                                     disconnect_requested = true;
                                     break;
                                 }
+                                Some(ConnectionCommand::Handoff { reply }) => {
+                                    // 交出连接只在回合之间做（#1982）。
+                                    let _ = reply.send(Err(AcpError::TurnInProgress));
+                                }
                                 Some(ConnectionCommand::Prompt { .. }) => {
                                     // Tripwire, not a user-facing case. The
                                     // `turn_in_flight` gate in `send_prompt_inner`
@@ -16894,12 +16965,144 @@ async fn run_conversation_loop(
                     }
                 }
             }
+            Some(ConnectionCommand::Handoff { reply }) => {
+                // Grok 自己开的一轮不设 `turn_in_flight`，也算在跑。
+                if cb_state.grok_agent_turn.is_some() {
+                    let _ = reply.send(Err(AcpError::TurnInProgress));
+                    continue;
+                }
+                match (
+                    handoff_slot.clone(),
+                    connection_handoff::begin(handoff_slot.as_ref()),
+                ) {
+                    (Some(slot), Ok(transport)) => {
+                        handoff_wait = Some(PendingHandoff {
+                            reply,
+                            slot,
+                            transport,
+                        });
+                    }
+                    (_, Err(e)) => {
+                        let _ = reply.send(Err(e));
+                    }
+                    // `begin` 没有槽时一定报错，走不到这里。
+                    (None, Ok(_)) => {}
+                }
+            }
             Some(ConnectionCommand::Disconnect) | None => {
                 break;
             }
         }
     }
     Ok(None)
+}
+
+/// 收到 `Handoff`、读端已经停下，等屏障的这一段（见 [`run_conversation_loop`]）。
+struct PendingHandoff {
+    reply: oneshot::Sender<Result<HandoffTicket, AcpError>>,
+    slot: HandoffSlot,
+    transport: Arc<connection_handoff::TransportHandoff>,
+}
+
+/// 交出连接的后半段（#1982，顺序见 `connection_handoff`）：屏障已经处理到、会话队列里
+/// 排着的也处理完了。取消权限卡片、等 agent 的其他请求被应答（到点代答取消）、拿住写端，
+/// 交出 pid、fd、剩下的字节和种子，然后一直停着；票被丢掉（交接中止）时放开写端、
+/// 叫醒读端，返回后空闲循环接着跑。任何一步出错都恢复原样，把错误回给调用方。
+async fn hand_off_and_park(
+    pending: PendingHandoff,
+    processed: Result<usize, AcpError>,
+    session_id: &str,
+    state: &Arc<RwLock<SessionState>>,
+    perms: &PendingPermissions,
+    emitter: &EventEmitter,
+) {
+    let PendingHandoff {
+        reply,
+        slot,
+        transport,
+    } = pending;
+    let fail = |reply: oneshot::Sender<Result<HandoffTicket, AcpError>>, e: AcpError| {
+        connection_handoff::resume(&slot, &transport);
+        let _ = reply.send(Err(e));
+    };
+    let lines_processed = match processed {
+        Ok(processed) => processed,
+        Err(e) => return fail(reply, e),
+    };
+    // 权限卡片照停止时的做法取消掉：agent 收到「已取消」，各端的卡片收起来。
+    drain_permissions(perms, state, emitter).await;
+    let (writer, cancelled_requests) = match connection_handoff::quiesce_writer(
+        &transport,
+        connection_handoff::PENDING_REQUEST_GRACE,
+    )
+    .await
+    {
+        Ok(quiesced) => quiesced,
+        Err(e) => return fail(reply, e),
+    };
+    let leftover = match connection_handoff::parked_leftover(&transport).await {
+        Ok(leftover) => leftover,
+        Err(e) => {
+            drop(writer);
+            return fail(reply, e);
+        }
+    };
+    #[cfg(unix)]
+    let (stdin, stdout, stderr) = match connection_handoff::dup_stdio(transport.fds) {
+        Ok(fds) => fds,
+        Err(e) => {
+            drop(writer);
+            return fail(
+                reply,
+                AcpError::protocol(format!("connection handoff: {e}")),
+            );
+        }
+    };
+    let seed = {
+        let st = state.read().await;
+        connection_handoff::ConnectionSeed {
+            connection_id: st.connection_id.clone(),
+            agent_type: st.agent_type,
+            working_dir: st
+                .working_dir
+                .as_ref()
+                .map(|dir| dir.to_string_lossy().into_owned()),
+            owner_window_label: st.owner_window_label.clone(),
+            session_id: session_id.to_string(),
+            initialize: slot.initialize(),
+            delegation_token: st.delegation_token.clone(),
+            snapshot: st.to_snapshot(),
+        }
+    };
+    let connection = connection_handoff::HandedOverConnection {
+        pid: transport.pid,
+        #[cfg(unix)]
+        stdin,
+        #[cfg(unix)]
+        stdout,
+        #[cfg(unix)]
+        stderr,
+        leftover,
+        run_marker: crate::acp::agent_process::run_marker_of(transport.pid),
+        lines_processed,
+        cancelled_requests,
+        seed,
+    };
+    let (resume_tx, resume_rx) = oneshot::channel();
+    tracing::info!(
+        "[ACP] connection handed over: pid={} lines_processed={lines_processed}",
+        transport.pid
+    );
+    if reply
+        .send(Ok(HandoffTicket::new(connection, resume_tx)))
+        .is_ok()
+    {
+        // 停在这里：真的换程序时就停到 `execve`；票被丢掉就是交接中止。
+        let _ = resume_rx.await;
+    }
+    tracing::info!("[ACP] connection handoff aborted; resuming");
+    drop(writer);
+    connection_handoff::resume(&slot, &transport);
 }
 
 /// Serialize tool-call `content` blocks into a single human-readable string.

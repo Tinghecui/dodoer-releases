@@ -75,6 +75,8 @@ html[data-ios-shell]
  * 侧栏抽屉铺满整个屏幕，后面的页面一点不露。方角：屏幕本身是圆的，抽屉再做圆角，
  * 两层圆角之间会露出后面页面的边。内容往里让一点，最上、最下一行不落进屏幕圆角
  * （--shell-corner-radius 由壳给，旧壳没有就按 3.5rem 算）。
+ * 顶上还要让开灵动岛：壳藏了状态栏，有灵动岛的机型顶部安全区还在（iPhone 17 Pro Max
+ * 上最上面一行被岛盖住过），折叠屏没有岛、安全区是 0，取两者大的。
  */
 html[data-ios-shell] [data-sidebar-drawer] {
   width: 100%;
@@ -85,4 +87,8 @@ html[data-ios-shell] [data-sidebar-drawer] {
 }
 html[data-ios-shell] [data-sidebar-drawer] > [data-slot="drawer-content"] {
   padding: calc(var(--shell-corner-radius, 3.5rem) * 0.3) 0.375rem;
+  padding-top: max(
+    env(safe-area-inset-top),
+    calc(var(--shell-corner-radius, 3.5rem) * 0.3)
+  );
 }

@@ -30,6 +30,7 @@ use agent_client_protocol::{Client, Conductor, ConnectTo, Lines, Role};
 use tokio::process::Child;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+use super::connection_handoff::{HandoffSlot, LinesHandoff, RequestTracker, SharedWriter};
 use super::handoff_lines::{HandoffLines, NoClose};
 
 // 认领传输（#1982）：服务端原地换程序以后，用上一代交过来的 pid 和管道 fd
@@ -265,6 +266,8 @@ pub struct AcpAgent {
     current_dir: Option<PathBuf>,
     spawn_callback: Option<Arc<dyn Fn(u32) + Send + Sync + 'static>>,
     exit_callback: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
+    /// 连上以后把 pid、管道和读写端登记进去，交出连接时用（#1982）。
+    handoff: Option<HandoffSlot>,
 }
 
 impl std::fmt::Debug for AcpAgent {
@@ -281,6 +284,7 @@ impl std::fmt::Debug for AcpAgent {
                 &self.spawn_callback.as_ref().map(|_| "..."),
             )
             .field("exit_callback", &self.exit_callback.as_ref().map(|_| "..."))
+            .field("handoff", &self.handoff)
             .finish()
     }
 }
@@ -294,7 +298,15 @@ impl AcpAgent {
             current_dir: None,
             spawn_callback: None,
             exit_callback: None,
+            handoff: None,
         }
+    }
+
+    /// 连上以后把 pid、三个管道和读写端登记进 `slot`，这条连接就能交出去
+    /// （见 `connection_handoff`）。登记会在连接结束时摘掉。
+    pub fn with_handoff(mut self, slot: HandoffSlot) -> Self {
+        self.handoff = Some(slot);
+        self
     }
 
     /// Add a debug callback that will be invoked for each line sent/received.
@@ -806,6 +818,11 @@ fn run_markers() -> &'static std::sync::Mutex<std::collections::HashMap<u32, Str
     static MARKERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32, String>>> =
         std::sync::OnceLock::new();
     MARKERS.get_or_init(Default::default)
+}
+
+/// `pid` 的智能体起的时候打的运行标记（交出连接时进清单，#1982）。表里的不摘。
+pub(crate) fn run_marker_of(pid: u32) -> Option<String> {
+    run_markers().lock().ok()?.get(&pid).cloned()
 }
 
 fn register_run_marker(pid: u32, marker: String) {
@@ -1440,6 +1457,18 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
         client: impl ConnectTo<Counterpart::Counterpart>,
     ) -> Result<(), agent_client_protocol::Error> {
         let (child_stdin, child_stdout, child_stderr, child) = self.spawn_process()?;
+        let pid = child.id();
+        // 能交出的连接才记三个管道（stderr 另留一份，见 `connection_handoff::KeepOpen`）。
+        #[cfg(unix)]
+        let fds = match self.handoff {
+            Some(_) => Some(
+                super::connection_handoff::stdio_fds(&child_stdin, &child_stdout, &child_stderr)
+                    .map_err(agent_client_protocol::Error::into_internal_error)?,
+            ),
+            None => None,
+        };
+        #[cfg(not(unix))]
+        let fds = Some((super::connection_handoff::StdioFds, ()));
 
         // Publish the OS pid to the spawn callback so the host can kill the
         // process tree deterministically at shutdown rather than relying solely
@@ -1465,10 +1494,22 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
 
         // Race the protocol against child process exit
         // If the child exits early (e.g., with an error), we return that error
-        let protocol_future = ConnectTo::<Counterpart>::connect_to(
-            stdio_lines(child_stdin, child_stdout, self.debug_callback.clone()),
-            client,
+        let (lines, handoff) = stdio_lines(
+            child_stdin,
+            child_stdout,
+            self.debug_callback.clone(),
+            self.handoff.is_some(),
         );
+        // 登记活到这个函数返回：连接结束（或 agent 退出）时摘掉，fd 号不会被拿去用。
+        let _registration =
+            self.handoff
+                .as_ref()
+                .zip(pid)
+                .zip(fds)
+                .map(|((slot, pid), (fds, keep_open))| {
+                    slot.register(handoff.into_transport(pid, fds, keep_open))
+                });
+        let protocol_future = ConnectTo::<Counterpart>::connect_to(lines, client);
 
         tokio::select! {
             result = protocol_future => result,
@@ -1483,24 +1524,40 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
 ///
 /// 读端用自己切行的 [`HandoffLines`]、写端包 [`NoClose`]（#1982）：切出来的行和
 /// `BufReader::lines()` 一样，只是缓冲在自己手里、连接结束时不关写端，交出连接时用得上。
+///
+/// 写端放在一把锁后面，一次写一整行（见 [`SharedWriter`]）。`track_requests` 时
+/// 记着 agent 发来、还没应答的请求（见 [`RequestTracker`]）；只有能交出的连接才记，
+/// 别的连接每一行不多做事。返回的 [`StdioHandoff`] 是交出连接时要用的控制柄。
 fn stdio_lines<W, R>(
     child_stdin: W,
     child_stdout: R,
     debug_callback: Option<DebugCallback>,
-) -> Lines<
-    impl futures::Sink<String, Error = std::io::Error> + Send + 'static,
-    impl futures::Stream<Item = std::io::Result<String>> + Send + 'static,
->
+    track_requests: bool,
+) -> (
+    Lines<
+        impl futures::Sink<String, Error = std::io::Error> + Send + 'static,
+        impl futures::Stream<Item = std::io::Result<String>> + Send + 'static,
+    >,
+    StdioHandoff,
+)
 where
     W: tokio::io::AsyncWrite + Send + Unpin + 'static,
     R: tokio::io::AsyncRead + Send + Unpin + 'static,
 {
-    use futures::AsyncWriteExt;
     use futures::StreamExt;
 
-    // 还没有人去停它、取剩下的字节（交出连接是 #1982 第 3 行），控制柄先丢掉。
-    let (stdout_lines, _control) = HandoffLines::new(child_stdout.compat());
-    let child_stdin = NoClose(child_stdin.compat_write());
+    let (stdout_lines, control) = HandoffLines::new(child_stdout.compat());
+    let writer: SharedWriter = Arc::new(tokio::sync::Mutex::new(Box::pin(NoClose(
+        child_stdin.compat_write(),
+    ))));
+    let requests = Arc::new(RequestTracker::default());
+    let handoff = StdioHandoff {
+        lines: Box::new(control),
+        writer: Arc::clone(&writer),
+        requests: Arc::clone(&requests),
+    };
+    let incoming_requests = track_requests.then(|| Arc::clone(&requests));
+    let outgoing_requests = track_requests.then_some(requests);
 
     // Convert stdio to line streams with optional debug inspection
     let incoming_lines = if let Some(callback) = debug_callback.clone() {
@@ -1513,33 +1570,76 @@ where
     } else {
         Box::pin(stdout_lines)
     };
-    let incoming_lines = incoming_lines.map(|line| line.map(omit_null_error_data));
+    let incoming_lines = incoming_lines.map(move |line| {
+        line.map(|line| {
+            let line = omit_null_error_data(line);
+            if let Some(requests) = incoming_requests.as_ref() {
+                requests.incoming(&line);
+            }
+            line
+        })
+    });
 
     // Create a sink that writes lines (with newlines) to stdin with optional debug logging
-    let outgoing_sink = if let Some(callback) = debug_callback {
-        Box::pin(futures::sink::unfold(
-            (child_stdin, callback),
-            async move |(mut writer, callback), line: String| {
+    let outgoing_sink = futures::sink::unfold(
+        (writer, debug_callback, outgoing_requests),
+        async move |(writer, callback, requests), line: String| {
+            if let Some(callback) = callback.as_ref() {
                 callback(&line, LineDirection::Stdin);
-                let mut bytes = line.into_bytes();
-                bytes.push(b'\n');
-                writer.write_all(&bytes).await?;
-                Ok::<_, std::io::Error>((writer, callback))
-            },
-        )) as std::pin::Pin<Box<dyn futures::Sink<String, Error = std::io::Error> + Send>>
-    } else {
-        Box::pin(futures::sink::unfold(
-            child_stdin,
-            async move |mut writer, line: String| {
-                let mut bytes = line.into_bytes();
-                bytes.push(b'\n');
-                writer.write_all(&bytes).await?;
-                Ok::<_, std::io::Error>(writer)
-            },
-        ))
-    };
+            }
+            write_outgoing_line(&writer, requests.as_deref(), line).await?;
+            Ok::<_, std::io::Error>((writer, callback, requests))
+        },
+    );
 
-    Lines::new(outgoing_sink, incoming_lines)
+    (Lines::new(outgoing_sink, incoming_lines), handoff)
+}
+
+/// 写给 agent 的一行（加上换行）。交出连接时已经代答过的请求，原来的处理后来再答的
+/// 那一行不写（见 [`RequestTracker::outgoing`]）。
+///
+/// 先拿写端的锁、再划掉请求号：交出连接拿住写端时，还在锁外面等的应答没划掉，
+/// 那个请求照样算没应答、由交出连接那边代答（这一行之后也就不写了）。反过来先划后等锁，
+/// 请求就两头都没人答。
+async fn write_outgoing_line(
+    writer: &SharedWriter,
+    requests: Option<&RequestTracker>,
+    line: String,
+) -> std::io::Result<()> {
+    use futures::AsyncWriteExt;
+
+    let mut writer = writer.lock().await;
+    if requests.is_none_or(|r| r.outgoing(&line)) {
+        let mut bytes = line.into_bytes();
+        bytes.push(b'\n');
+        writer.write_all(&bytes).await?;
+    }
+    Ok(())
+}
+
+/// [`stdio_lines`] 给交出连接留的控制柄：读端、写端、记着的请求。
+struct StdioHandoff {
+    lines: Box<dyn LinesHandoff>,
+    writer: SharedWriter,
+    requests: Arc<RequestTracker>,
+}
+
+impl StdioHandoff {
+    fn into_transport(
+        self,
+        pid: u32,
+        fds: super::connection_handoff::StdioFds,
+        keep_open: super::connection_handoff::KeepOpen,
+    ) -> super::connection_handoff::TransportHandoff {
+        super::connection_handoff::TransportHandoff {
+            pid,
+            fds,
+            lines: self.lines,
+            writer: self.writer,
+            requests: self.requests,
+            keep_open,
+        }
+    }
 }
 
 impl AcpAgent {
@@ -1598,6 +1698,7 @@ impl AcpAgent {
             current_dir: None,
             spawn_callback: None,
             exit_callback: None,
+            handoff: None,
         })
     }
 }
@@ -1631,6 +1732,74 @@ fn parse_env_var(s: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 把写进来的字节记下来的写端。
+    struct Recorded(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl futures::AsyncWrite for Recorded {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// 交出连接时拿住了写端，原来的处理这时候才来应答：这个请求要还算没应答，
+    /// 由交出连接那边代答；原来的那一行等锁放开以后也不写出去（#1982）。
+    #[tokio::test]
+    async fn a_reply_waiting_for_the_writer_still_counts_as_pending() {
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer: SharedWriter = Arc::new(tokio::sync::Mutex::new(Box::pin(Recorded(
+            Arc::clone(&written),
+        ))));
+        let requests = Arc::new(RequestTracker::default());
+        requests.incoming(r#"{"jsonrpc":"2.0","id":7,"method":"fs/read_text_file","params":{}}"#);
+
+        let held = Arc::clone(&writer).lock_owned().await;
+        let late_reply = tokio::spawn({
+            let writer = Arc::clone(&writer);
+            let requests = Arc::clone(&requests);
+            async move {
+                write_outgoing_line(
+                    &writer,
+                    Some(&requests),
+                    r#"{"jsonrpc":"2.0","id":7,"result":{"content":""}}"#.to_string(),
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            requests.pending(),
+            vec![("7".to_string(), "fs/read_text_file".to_string())],
+            "等写端的应答还没写出去，请求要还算没应答"
+        );
+        let (cancelled, _) = requests.cancel_all();
+        assert_eq!(cancelled.len(), 1);
+        drop(held);
+        late_reply.await.unwrap().unwrap();
+        assert!(
+            written.lock().unwrap().is_empty(),
+            "代答过的请求，原来的应答不再写出去"
+        );
+    }
 
     #[test]
     fn test_append_limited_utf8_truncates_ascii() {

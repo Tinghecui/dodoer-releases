@@ -439,6 +439,10 @@ export const ChatInput = memo(function ChatInput({
   const expandAndFocus = (immediate = false) => {
     setFocused(true)
     cancelFocusRetry()
+    // 按下时焦点在哪：手机上点过、滑过消息列表，焦点就留在列表上。用户点的是
+    // 输入框，这个焦点要拿过来；只有之后用户又把焦点放到了别处，才不再抢。
+    // 以前一律不抢，iOS 上点收起条只展开、不出键盘，得再点一次。
+    const pressedFrom = document.activeElement
     let framesLeft = Math.ceil(COMPOSER_EXPAND_MS / 16) + 4
     const attempt = () => {
       focusFrameRef.current = null
@@ -449,7 +453,12 @@ export const ChatInput = memo(function ChatInput({
       )
       if (!editor || editor.contains(document.activeElement)) return
       const active = document.activeElement
-      if (active && active !== document.body && !container.contains(active))
+      if (
+        active &&
+        active !== document.body &&
+        active !== pressedFrom &&
+        !container.contains(active)
+      )
         return
       editor.focus()
       if (editor.contains(document.activeElement)) return

@@ -2453,6 +2453,31 @@ impl ConnectionManager {
             .map_err(|_| AcpError::protocol("Async task stop reply channel closed".to_string()))?
     }
 
+    /// 交出一条连接（#1982，见 `connection_handoff`）：只在回合之间做，回合进行中回
+    /// `TurnInProgress`。成功时连接停着（读端停、写端锁住，agent 进程不动），票被丢掉时
+    /// 接着跑。交接编排（`/api/handoff`）一条一条调它。
+    pub async fn prepare_handoff(
+        &self,
+        conn_id: &str,
+    ) -> Result<crate::acp::connection_handoff::HandoffTicket, AcpError> {
+        let cmd_tx = {
+            let connections = self.connections.lock().await;
+            connections
+                .get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?
+                .cmd_tx
+                .clone()
+        };
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        cmd_tx
+            .send(ConnectionCommand::Handoff { reply: reply_tx })
+            .await
+            .map_err(|_| AcpError::ProcessExited)?;
+        reply_rx
+            .await
+            .map_err(|_| AcpError::protocol("Handoff reply channel closed".to_string()))?
+    }
+
     pub async fn cancel(&self, db: &DatabaseConnection, conn_id: &str) -> Result<(), AcpError> {
         let (cmd_tx, state_arc, emitter) = {
             let connections = self.connections.lock().await;

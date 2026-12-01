@@ -34,6 +34,16 @@ describe("ios-shell.css", () => {
     }
   })
 
+  // iPhone 17 Pro Max 上抽屉最上面一行被灵动岛盖住过：只按屏幕圆角留白不够
+  it("侧栏抽屉顶上让开灵动岛（顶部安全区）", () => {
+    const rule = css.match(
+      /\[data-sidebar-drawer\] > \[data-slot="drawer-content"\] \{([^}]*)\}/
+    )
+    expect(rule?.[1]).toMatch(
+      /padding-top:\s*max\(\s*env\(safe-area-inset-top\)/
+    )
+  })
+
   it("每条规则都只在 iOS 应用里生效", () => {
     const selectors = css
       .replace(/\/\*[\s\S]*?\*\//g, "")

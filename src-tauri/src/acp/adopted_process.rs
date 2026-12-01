@@ -23,6 +23,7 @@ use agent_client_protocol::ConnectTo;
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
 
+use super::super::connection_handoff::{stdio_fds, HandoffSlot};
 use super::{
     exit_report, kill_tree_snapshot_tick, own_process_group, register_run_marker,
     signal_process_group, spawn_stderr_reader, stdio_lines, sweep_process_group,
@@ -58,6 +59,8 @@ pub struct AdoptedAgent {
     guard: AdoptedChild,
     debug_callback: Option<DebugCallback>,
     spawn_callback: Option<Arc<dyn Fn(u32) + Send + Sync + 'static>>,
+    /// 认领回来的连接下次升级时照样能交出去（见 [`AdoptedAgent::with_handoff`]）。
+    handoff: Option<HandoffSlot>,
 }
 
 impl std::fmt::Debug for AdoptedAgent {
@@ -98,7 +101,15 @@ impl AdoptedAgent {
             },
             debug_callback: None,
             spawn_callback: None,
+            handoff: None,
         })
+    }
+
+    /// 和 [`super::AcpAgent::with_handoff`] 一样：连上以后登记进 `slot`，
+    /// 这条连接能再交出去。
+    pub fn with_handoff(mut self, slot: HandoffSlot) -> Self {
+        self.handoff = Some(slot);
+        self
     }
 
     /// 智能体的 pid。
@@ -147,15 +158,22 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AdoptedAge
             mut guard,
             debug_callback,
             spawn_callback,
+            handoff,
         } = self;
         // 下面任何一步出错返回时，`guard` 被丢掉，照断开处理（杀树、收尸）。
         let internal = agent_client_protocol::Error::into_internal_error;
         let stdin = tokio::net::unix::pipe::Sender::from_owned_fd(stdin).map_err(internal)?;
         let stdout = tokio::net::unix::pipe::Receiver::from_owned_fd(stdout).map_err(internal)?;
         let stderr = tokio::net::unix::pipe::Receiver::from_owned_fd(stderr).map_err(internal)?;
+        // 能交出的连接才记三个管道（stderr 另留一份，见 `connection_handoff::KeepOpen`）。
+        let fds = match handoff {
+            Some(_) => Some(stdio_fds(&stdin, &stdout, &stderr).map_err(internal)?),
+            None => None,
+        };
 
+        let pid = guard.pid;
         if let Some(callback) = spawn_callback.as_ref() {
-            callback(guard.pid);
+            callback(pid);
         }
         let stderr = spawn_stderr_reader(stderr, debug_callback.clone());
         let child_monitor = async move {
@@ -166,10 +184,11 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AdoptedAge
             })?;
             exit_report(status, stderr, STDERR_DRAIN_LIMIT).await
         };
-        let protocol_future = ConnectTo::<Counterpart>::connect_to(
-            stdio_lines(stdin, stdout, debug_callback),
-            client,
-        );
+        let (lines, stdio_handoff) = stdio_lines(stdin, stdout, debug_callback, handoff.is_some());
+        let _registration = handoff.as_ref().zip(fds).map(|(slot, (fds, keep_open))| {
+            slot.register(stdio_handoff.into_transport(pid, fds, keep_open))
+        });
+        let protocol_future = ConnectTo::<Counterpart>::connect_to(lines, client);
 
         tokio::select! {
             result = protocol_future => result,

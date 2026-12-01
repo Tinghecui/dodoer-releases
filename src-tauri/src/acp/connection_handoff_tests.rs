@@ -1,0 +1,545 @@
+//! 交出一条连接（#1982 第 3 行）：用真的假 agent 子进程（`AcpAgent` 起的 sh）走
+//! `run_conversation_loop` 的空闲循环，按 `connection_handoff` 的顺序交出、中止恢复。
+
+use super::*;
+use crate::acp::types::EventEnvelope;
+use std::sync::Mutex as StdMutex;
+use std::time::Duration;
+
+const SESSION: &str = "sess-handoff";
+const STEP: Duration = Duration::from_secs(20);
+
+/// 一行一行回 JSON-RPC 的假 agent。收到的每一行原样记进 `$LOG`。`$CLOSE_STDERR` 不空时
+/// 一起来就把自己的 stderr 关掉。
+/// - `initialize`、`session/new` 照常回；
+/// - `session/prompt` 文字是 `ask` 时先发一个请求（`_test/hold`，号 `agent-ask-1`，
+///   测试里的客户端收下不答），再结束这一轮；是 `slow` 时先不答，等 `session/cancel`
+///   再以 cancelled 结束；别的回一段文字结束；
+/// - `session/prompt` 文字是 `gate` 时这一轮照常结束，后台等 `$GATE` 文件出现，再连着写
+///   一条命令列表更新（`gated`）和一条配置项更新（`mode` 被改成 `fast`）；
+///   `session/set_config_option` 照常回；
+/// - 收到 `agent-ask-1` 的错误应答时，往 stdout 写三行命令列表更新（`after-1..3`）。
+const FAKE_AGENT: &str = r#"
+[ -n "$CLOSE_STDERR" ] && exec 2>&-
+slow=
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  id=$(printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-handoff"}}\n' "$id" ;;
+    *'"method":"session/set_config_option"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[]}}\n' "$id" ;;
+    *'"method":"session/cancel"'*)
+      if [ -n "$slow" ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$slow"
+        slow=
+      fi ;;
+    *'"method":"session/prompt"'*)
+      case "$line" in
+        *'"text":"slow"'*) slow=$id; continue ;;
+        *'"text":"gate"'*)
+          # 这一轮照常结束；后台等测试放行，再连着写一条命令列表更新和一条把配置项
+          # 改掉的更新。
+          (
+            while [ ! -e "$GATE" ]; do sleep 0.05; done
+            printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-handoff","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"gated","description":"d"}]}}}\n'
+            printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-handoff","update":{"sessionUpdate":"config_option_update","configOptions":[{"type":"select","id":"mode","name":"Mode","currentValue":"fast","options":[{"value":"fast","name":"Fast"},{"value":"safe","name":"Safe"}]}]}}}\n'
+          ) & ;;
+        *'"text":"ask"'*)
+          printf '{"jsonrpc":"2.0","id":"agent-ask-1","method":"_test/hold","params":{}}\n' ;;
+      esac
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-handoff","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+    *'"agent-ask-1"'*'"error"'*)
+      for n in 1 2 3; do
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-handoff","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"after-%s","description":"d"}]}}}\n' "$n"
+      done ;;
+  esac
+done
+"#;
+
+/// 收下 `_test/hold` 请求、先不答（像一个还在读文件的处理）。
+#[derive(Clone, Default)]
+struct HoldRequests(Arc<StdMutex<Vec<Responder<serde_json::Value>>>>);
+
+impl<Counterpart: Role> HandleDispatchFrom<Counterpart> for HoldRequests {
+    async fn handle_dispatch_from(
+        &mut self,
+        message: Dispatch,
+        _connection: ConnectionTo<Counterpart>,
+    ) -> Result<Handled<Dispatch>, agent_client_protocol::Error> {
+        match message {
+            Dispatch::Request(request, responder) if request.method() == "_test/hold" => {
+                self.0.lock().unwrap().push(responder);
+                Ok(Handled::Yes)
+            }
+            message => Ok(Handled::No {
+                message,
+                retry: false,
+            }),
+        }
+    }
+
+    fn describe_chain(&self) -> impl std::fmt::Debug {
+        "HoldRequests"
+    }
+}
+
+struct Harness {
+    state: Arc<RwLock<SessionState>>,
+    slot: HandoffSlot,
+    cmd_tx: mpsc::Sender<ConnectionCommand>,
+    events: tokio::sync::broadcast::Receiver<Arc<EventEnvelope>>,
+    seen: Vec<AcpEvent>,
+    held: HoldRequests,
+    pid: Arc<std::sync::atomic::AtomicU32>,
+    log: PathBuf,
+    gate: PathBuf,
+    _dir: tempfile::TempDir,
+    client: tokio::task::JoinHandle<()>,
+}
+
+impl Harness {
+    async fn start() -> Self {
+        Self::start_with(false).await
+    }
+
+    async fn start_with(close_stderr: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("agent-in.log");
+        let gate = dir.path().join("gate");
+        let slot = HandoffSlot::default();
+        let pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let agent = AcpAgent::from_args([
+            format!("LOG={}", log.display()),
+            format!("GATE={}", gate.display()),
+            format!("CLOSE_STDERR={}", if close_stderr { "1" } else { "" }),
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            FAKE_AGENT.to_string(),
+        ])
+        .unwrap()
+        .with_handoff(slot.clone())
+        .on_spawn({
+            let pid = Arc::clone(&pid);
+            move |p| pid.store(p, std::sync::atomic::Ordering::SeqCst)
+        });
+
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-handoff".to_string(),
+            AgentType::Gemini,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        state.write().await.handoff = Some(slot.clone());
+        let events = state.read().await.event_stream().subscribe();
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+        let held = HoldRequests::default();
+        let loop_state = Arc::clone(&state);
+        let barrier_slot = slot.clone();
+        let hold = held.clone();
+        let client = tokio::spawn(async move {
+            let _ = Client
+                .builder()
+                .with_handler(connection_handoff::HandoffBarrier(Some(barrier_slot)))
+                .with_handler(hold)
+                .connect_with(agent, async move |cx: ConnectionTo<Agent>| {
+                    cx.send_request_to(Agent, InitializeRequest::new(ProtocolVersion::V1))
+                        .block_task()
+                        .await?;
+                    let response = cx
+                        .send_request_to(Agent, NewSessionRequest::new("/tmp"))
+                        .block_task()
+                        .await?;
+                    let mut session = AgentSession::attach(&cx, response)?;
+                    let perms = PendingPermissions::default();
+                    let ledger = background_watch::PromptLedger::shared();
+                    let stderr_tail = Arc::new(StderrTail::new());
+                    run_conversation_loop(
+                        &mut session,
+                        "conn-handoff",
+                        &EventEmitter::Noop,
+                        &loop_state,
+                        AgentType::Gemini,
+                        &perms,
+                        &mut cmd_rx,
+                        Arc::new(TerminalRuntime::with_base_env(BTreeMap::new())),
+                        "/tmp",
+                        false,
+                        &[],
+                        &ledger,
+                        None,
+                        &stderr_tail,
+                    )
+                    .await?;
+                    Ok(())
+                })
+                .await;
+        });
+        let harness = Self {
+            state,
+            slot,
+            cmd_tx,
+            events,
+            seen: Vec::new(),
+            held,
+            pid,
+            log,
+            gate,
+            _dir: dir,
+            client,
+        };
+        // 握手完、空闲循环跑起来以后才登记了传输、发过 session/new。
+        harness
+            .wait_until("agent 收到 session/new", || {
+                harness.agent_log().contains("session/new")
+            })
+            .await;
+        harness
+    }
+
+    fn agent_log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    async fn wait_until(&self, what: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + STEP;
+        while !ready() {
+            assert!(tokio::time::Instant::now() < deadline, "等不到：{what}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn prompt(&self, text: &str) {
+        self.state.write().await.turn_in_flight = true;
+        self.cmd_tx
+            .send(ConnectionCommand::Prompt {
+                blocks: vec![PromptInputBlock::Text { text: text.into() }],
+                user_message: None,
+                internal_suffix: Vec::new(),
+            })
+            .await
+            .expect("循环在跑");
+    }
+
+    async fn handoff(&self) -> Result<HandoffTicket, AcpError> {
+        let (reply, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(ConnectionCommand::Handoff { reply })
+            .await
+            .expect("循环在跑");
+        tokio::time::timeout(STEP, rx)
+            .await
+            .expect("按时回")
+            .expect("回了")
+    }
+
+    /// 记下事件直到有一个对上，返回它在 `seen` 里的位置。
+    async fn until(&mut self, what: &str, matches: impl Fn(&AcpEvent) -> bool) -> usize {
+        loop {
+            let envelope = tokio::time::timeout(STEP, self.events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("等不到 {what}；看到的：{:#?}", self.seen))
+                .expect("事件流");
+            self.seen.push(envelope.payload.clone());
+            if matches(&envelope.payload) {
+                return self.seen.len() - 1;
+            }
+        }
+    }
+
+    /// 把已经到了的事件都收进 `seen`。
+    fn collect(&mut self) {
+        while let Ok(envelope) = self.events.try_recv() {
+            self.seen.push(envelope.payload.clone());
+        }
+    }
+
+    /// `seen` 里命令列表更新带的命令名，按到达顺序。
+    fn command_names(&self) -> Vec<String> {
+        self.seen
+            .iter()
+            .filter_map(|e| match e {
+                AcpEvent::AvailableCommands { commands } => {
+                    Some(commands.iter().map(|c| c.name.clone()).collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    async fn turn(&mut self, text: &str) {
+        self.prompt(text).await;
+        self.until("这一轮结束", |e| {
+            matches!(e, AcpEvent::TurnComplete { .. })
+        })
+        .await;
+        self.state.write().await.turn_in_flight = false;
+    }
+
+    async fn shutdown(self) {
+        let _ = self.cmd_tx.send(ConnectionCommand::Disconnect).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.client).await;
+    }
+}
+
+/// 从交出来的 stdout（前面接上剩下的字节）读到 `want` 行为止。
+async fn read_handed_over_lines(
+    leftover: &[u8],
+    stdout: std::os::fd::OwnedFd,
+    want: usize,
+) -> Vec<String> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = leftover.to_vec();
+    let mut pipe = tokio::net::unix::pipe::Receiver::from_owned_fd(stdout).unwrap();
+    let deadline = tokio::time::Instant::now() + STEP;
+    while bytes.iter().filter(|b| **b == b'\n').count() < want {
+        let mut chunk = [0u8; 4096];
+        let n = tokio::time::timeout_at(deadline, pipe.read(&mut chunk))
+            .await
+            .expect("按时读到交出去以后 agent 写的行")
+            .unwrap();
+        assert!(n > 0, "管道没断");
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    String::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn process_is_running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            let (_, rest) = stat.rsplit_once(')')?;
+            rest.trim_start().chars().next()
+        })
+        .is_some_and(|state| state != 'Z')
+}
+
+/// 交出：读端停下（之后 agent 写的行一行都没被旧连接读走，全在交出的 fd 和剩下的
+/// 字节里），处理过的行数等于交出的行数，没应答的请求先代答了，写端锁住，
+/// pid、fd、种子都交出来，agent 进程还活着。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handed_over_connection_stops_reading_and_answers_pending_requests() {
+    let mut h = Harness::start().await;
+    h.turn("ask").await;
+    h.wait_until("测试里的客户端收下了 agent 的请求", || {
+        h.held.0.lock().unwrap().len() == 1
+    })
+    .await;
+    let event_seq_before = h.state.read().await.event_seq;
+
+    let ticket = h.handoff().await.expect("回合之间能交出");
+    let handed = &ticket.connection;
+    let pid = h.pid.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(handed.pid, pid);
+    assert!(process_is_running(pid), "交出不杀 agent");
+    assert_eq!(
+        handed.cancelled_requests,
+        vec!["_test/hold".to_string()],
+        "没应答的请求先代答"
+    );
+    let transport = h.slot.transport().expect("传输还登记着");
+    assert_eq!(handed.lines_processed, transport.lines.emitted());
+    assert!(
+        transport.writer.try_lock().is_err(),
+        "写端锁住，不会再开始写新的一行"
+    );
+    assert!(handed.run_marker.is_some(), "运行标记进了交出的数据");
+    let seed = &handed.seed;
+    assert_eq!(seed.connection_id, "conn-handoff");
+    assert_eq!(seed.session_id, SESSION);
+    assert_eq!(seed.agent_type, AgentType::Gemini);
+    assert!(seed.snapshot.event_seq >= event_seq_before);
+    assert_eq!(seed.snapshot.event_seq, h.state.read().await.event_seq);
+
+    // agent 一侧没有悬着的请求：它收到了 `agent-ask-1` 的「已取消」。
+    h.wait_until("agent 收到代答", || {
+        h.agent_log()
+            .lines()
+            .any(|l| l.contains("\"agent-ask-1\"") && l.contains("-32800"))
+    })
+    .await;
+    // 收到代答后 agent 写的三行，旧连接一行都没读走：全在交出的 stdout 里。
+    let stdout = ticket
+        .connection
+        .stdout
+        .try_clone()
+        .expect("dup 交出的 stdout");
+    let lines = read_handed_over_lines(&ticket.connection.leftover, stdout, 3).await;
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    for (n, line) in lines.iter().enumerate() {
+        assert!(line.contains(&format!("after-{}", n + 1)), "{line}");
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    h.collect();
+    assert!(
+        h.command_names().is_empty(),
+        "停下以后旧连接不再处理任何一行：{:?}",
+        h.command_names()
+    );
+
+    // 测试收尾：中止交接、断开（这时才杀 agent）。
+    drop(ticket);
+    h.shutdown().await;
+}
+
+/// 交接中止：票被丢掉以后读端被叫醒，停着的时候 agent 写的行一行不丢、一行不重地
+/// 处理掉；写端放开，原来的处理后来再答同一个请求时那一行不写出去；接着能跑新的一轮。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_aborted_handoff_resumes_without_losing_a_line() {
+    let mut h = Harness::start().await;
+    h.turn("ask").await;
+    h.wait_until("测试里的客户端收下了 agent 的请求", || {
+        h.held.0.lock().unwrap().len() == 1
+    })
+    .await;
+
+    let ticket = h.handoff().await.expect("回合之间能交出");
+    h.wait_until("agent 收到代答", || {
+        h.agent_log()
+            .lines()
+            .any(|l| l.contains("\"agent-ask-1\"") && l.contains("-32800"))
+    })
+    .await;
+    // 让 agent 写的三行落进管道（停着的读端不读它们）。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    h.collect();
+    assert!(h.command_names().is_empty(), "停着的时候不处理");
+
+    ticket.abort();
+    h.until("停着的时候写的最后一行", |e| {
+        matches!(e, AcpEvent::AvailableCommands { commands }
+            if commands.iter().any(|c| c.name == "after-3"))
+    })
+    .await;
+    assert_eq!(
+        h.command_names(),
+        vec!["after-1", "after-2", "after-3"],
+        "一行不丢、一行不重"
+    );
+
+    // 原来的处理后来才答：代答过了，这一行不写给 agent。
+    let responder = h.held.0.lock().unwrap().pop().unwrap();
+    responder.respond(serde_json::json!({})).unwrap();
+    // 写端放开了：新的一轮照常跑完。
+    h.turn("hello").await;
+    let answers = h
+        .agent_log()
+        .lines()
+        .filter(|l| l.contains("\"agent-ask-1\""))
+        .count();
+    assert_eq!(answers, 1, "agent 对同一个请求只收到一个应答");
+    assert!(h.slot.transport().unwrap().writer.try_lock().is_ok());
+    h.shutdown().await;
+}
+
+/// 交出时读端已经停了：这时排在会话队列里的一条配置项更新让配置项「漂了」，也不能马上
+/// 发请求把它改回来（应答读不到，空闲循环就卡死了）。留到交接中止、读端恢复以后再改回来。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn config_drift_seen_while_handing_over_waits_for_the_reader() {
+    let mut h = Harness::start().await;
+    h.turn("gate").await;
+    // 拿住状态锁：空闲循环处理命令列表更新时卡在锁上，配置项更新排在会话队列里，
+    // 交出命令也排进通道；放开以后空闲循环先接交出命令、再处理那条配置项更新。
+    // 用户一开口账本就清空了，这里记一笔「建会话时定的 mode 是 safe」，让那条更新算漂了。
+    let (reply, rx) = oneshot::channel();
+    {
+        let mut hold = h.state.write().await;
+        hold.asserted_config_values
+            .insert("mode".to_string(), "safe".to_string());
+        std::fs::write(&h.gate, b"").unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        h.cmd_tx
+            .send(ConnectionCommand::Handoff { reply })
+            .await
+            .expect("循环在跑");
+        drop(hold);
+    }
+    let ticket = tokio::time::timeout(STEP, rx)
+        .await
+        .expect("交出时不因为改回配置项卡住")
+        .expect("回了")
+        .expect("回合之间能交出");
+    assert!(
+        !h.agent_log().contains("session/set_config_option"),
+        "停着的时候不发请求"
+    );
+    // 交接中止以后才改回来。
+    ticket.abort();
+    h.wait_until("读端恢复以后把配置项改回来", || {
+        h.agent_log().contains("session/set_config_option")
+    })
+    .await;
+    h.shutdown().await;
+}
+
+/// agent 早早关了自己的 stderr，读 stderr 的后台任务读到头就结束了：交出时那一端照样
+/// 交得出来，是 agent 原来那根 stderr 管道，不是一个已经关掉、或者被别的文件重新用了的 fd 号。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stderr_is_handed_over_after_the_agent_closed_it() {
+    use std::os::fd::AsRawFd;
+
+    fn target(fd: std::os::fd::RawFd) -> Option<String> {
+        std::fs::read_link(format!("/proc/self/fd/{fd}"))
+            .ok()
+            .map(|target| target.to_string_lossy().into_owned())
+    }
+
+    let h = Harness::start_with(true).await;
+    // 让读 stderr 的后台任务读到头、结束。
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let ticket = h.handoff().await.expect("回合之间能交出");
+    let handed = &ticket.connection;
+    let stderr = target(handed.stderr.as_raw_fd()).expect("交出来的 stderr 开着");
+    assert!(stderr.starts_with("pipe:"), "{stderr}");
+    let stdout = target(handed.stdout.as_raw_fd()).unwrap();
+    let stdin = target(handed.stdin.as_raw_fd()).unwrap();
+    assert!(
+        stderr != stdout && stderr != stdin,
+        "stderr 是它自己那根管道：{stderr} / {stdout} / {stdin}"
+    );
+    drop(ticket);
+    h.shutdown().await;
+}
+
+/// 回合进行中不交出，回 `TurnInProgress`，什么都不动。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handoff_mid_turn_is_refused() {
+    let mut h = Harness::start().await;
+    h.prompt("slow").await;
+    h.until("这一轮开始", |e| {
+        matches!(
+            e,
+            AcpEvent::StatusChanged {
+                status: ConnectionStatus::Prompting
+            }
+        )
+    })
+    .await;
+    let refused = h.handoff().await.expect_err("回合进行中不交出");
+    assert!(matches!(refused, AcpError::TurnInProgress), "{refused:?}");
+    assert!(
+        h.slot.transport().unwrap().writer.try_lock().is_ok(),
+        "写端没锁"
+    );
+    h.shutdown().await;
+}
+
+/// 没配交出槽的连接（不是 Linux 的 `codeg-server`）交出时报「不支持」，什么都不动。
+#[test]
+fn a_connection_without_a_slot_cannot_be_handed_over() {
+    let err = connection_handoff::begin(None).expect_err("没有槽");
+    assert!(matches!(err, AcpError::PlatformNotSupported(_)), "{err:?}");
+    // 有槽但传输没登记（agent 已经不在了）也不行。
+    let err = connection_handoff::begin(Some(&HandoffSlot::default())).expect_err("没登记");
+    assert!(matches!(err, AcpError::Protocol(_)), "{err:?}");
+}

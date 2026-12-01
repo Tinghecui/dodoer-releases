@@ -77,6 +77,10 @@ pub(crate) mod zcode_turn;
 // 可交出的 stdio 读写端（#1982）：自己切行的读端、close 不往下传的写端。
 pub(crate) mod handoff_lines;
 
+// 交出一条连接（#1982）：停读端、等处理完、答掉没应答的请求、停写端，交出 pid、fd、
+// 剩下的字节和连接种子；交接中止时恢复。
+pub mod connection_handoff;
+
 // 技术验证（#1981）：原地换程序时接上已经握过手的连接。只有测试。
 #[cfg(all(test, unix))]
 mod handoff_spike_tests;

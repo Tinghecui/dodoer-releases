@@ -594,6 +594,10 @@ pub struct SessionState {
     /// keep round-tripping after the parent session ends.
     pub delegation_token: Option<String>,
 
+    /// 交出这条连接时要用的东西（#1982，见 `connection_handoff`）。只有 Linux 的
+    /// `codeg-server` 起的连接有；没有的连接交出时报「不支持」。
+    pub handoff: Option<crate::acp::connection_handoff::HandoffSlot>,
+
     /// Whether `delegate_to_agent` was exposed to THIS agent at launch (the
     /// `delegation` feature was on when its companion was injected). The sole
     /// gate on appending the `@agent` routing frame: an agent with no such tool
@@ -966,6 +970,7 @@ impl SessionState {
             external_id: None,
             external_id_changed_at: None,
             resumed_from_external_id: None,
+            handoff: None,
             agent_type,
             prompt_usage_mode: crate::acp::reported_usage::PromptUsageMode::default(),
             working_dir,

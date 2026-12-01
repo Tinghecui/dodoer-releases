@@ -476,6 +476,49 @@ describe("ChatInput automatic collapse", () => {
     expect(document.activeElement).toBe(editor)
   })
 
+  // 手机上点过、滑过消息列表，焦点留在列表上（它可以聚焦）。以前展开时看到焦点
+  // 在输入框外就不抢，点收起条只展开、不出键盘，得再点一次（iOS 应用里真机复现）。
+  it("takes the caret from the message list the press started on", () => {
+    const { container } = setup()
+    const list = document.createElement("div")
+    list.tabIndex = -1
+    document.body.append(list)
+    act(() => list.focus())
+    const bar = container.querySelector<HTMLElement>(
+      "[data-composer-collapsed-bar]"
+    )!
+    pointerDown(bar, "touch")
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    expect(document.activeElement).toBe(screen.getByTestId("editor"))
+    list.remove()
+  })
+
+  it("leaves the caret where the user moved it while the composer opens", () => {
+    const { container } = setup()
+    const editor = screen.getByTestId("editor")
+    // 编辑区还在展开的过渡里，暂时聚焦不了
+    editor.focus = () => {}
+    const bar = container.querySelector<HTMLElement>(
+      "[data-composer-collapsed-bar]"
+    )!
+    pointerDown(bar, "mouse")
+    const other = document.createElement("input")
+    document.body.append(other)
+    act(() => other.focus())
+    let stolen = false
+    editor.focus = () => {
+      stolen = true
+    }
+    act(() => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(stolen).toBe(false)
+    expect(document.activeElement).toBe(other)
+    other.remove()
+  })
+
   it("does not block a mouse press after the caret is placed", () => {
     const { container } = setup()
     fireEvent.mouseEnter(container)

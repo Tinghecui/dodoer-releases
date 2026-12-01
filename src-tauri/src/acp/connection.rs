@@ -15277,6 +15277,11 @@ async fn run_conversation_loop(
             let (cx, sid) = (session.connection(), session.session_id().clone());
             model_switch::apply_held(agent_type, &cx, &sid, state, emitter, held).await;
         }
+        // Cowork 加的（#1979）：智能体那头的管道关了（EOF）。智能体正常退出（收到 SIGTERM
+        // 后 exit 0、自己 shutdown）时传输层不报错，运行时也不会结束这个循环（见
+        // `ConnectionTo::incoming_closed`），会话自己拿着连接、`read_update` 也不会醒，
+        // 只能在这里看着。每一圈现取，fork 换了会话也跟着换。
+        let incoming = session.connection();
         // Wait for either a user command or a session update (e.g. available_commands_update)
         let cmd = loop {
             tokio::select! {
@@ -15386,6 +15391,24 @@ async fn run_conversation_loop(
                             log_dropped_update(&mut drop_log_throttle, "idle", &e);
                         }
                     }
+                }
+                // Cowork 加的（#1979）：排在最后（`biased`），EOF 之前到的消息和已经排着的
+                // 命令先处理：命令发出去会马上收到 transport closed、回报失败，下一圈就到
+                // 这里。按 `session_lost` 结束（和 #706 空闲时死掉、下一条消息才发现的
+                // 那条路一样；没有在跑的一轮时前端说成「连接断开了」，不给运行时的英文
+                // 原文），外面照常发 Error 和 Disconnected、把连接摘掉，前端下一次操作
+                // 重新连上，不会对着死连接切模型、发消息。先等 [`CONNECTION_LOSS_GRACE`]：
+                // 智能体是崩掉的（非 0 退出）时，让带退出码和 stderr 的报告先到（见
+                // [`defer_to_connection_report`]）。
+                () = incoming.incoming_closed() => {
+                    tracing::warn!(
+                        "[ACP] agent closed its end of the connection while idle; ending \
+                         connection_id={conn_id} as session_lost"
+                    );
+                    tokio::time::sleep(CONNECTION_LOSS_GRACE).await;
+                    return Err(agent_client_protocol::util::internal_error(
+                        SESSION_LOST_SENTINEL,
+                    ));
                 }
             }
             // Reached on the update arm, or right after a prompt was held (the
@@ -37834,6 +37857,60 @@ mod tests {
         let (ended, _) = run.ended().await;
         assert!(ended.is_ok(), "{ended:?}");
         agent.closed().await;
+    }
+
+    /// #1979：会话建好、一轮回完进入空闲以后，让智能体正常退出：管道干净地关掉（EOF），
+    /// 没有报错。
+    async fn idle_run_whose_agent_quit() -> HandshakeRun {
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let mut agent = HandshakeAgent::start(agent_end, HandshakeScript::default());
+        let mut run = HandshakeRun::start(client_end).await;
+        assert_eq!(agent.next_request().await, "initialize");
+        assert_eq!(agent.next_request().await, "session/new");
+        agent.open_session.notify_one();
+        run.prompt("hello").await;
+        assert_eq!(agent.next_request().await, "session/prompt: hello");
+        run.turn_completed().await;
+        agent.task.abort();
+        let _ = agent.task.await;
+        run
+    }
+
+    /// #1979：空闲时智能体正常退出（比如收到 SIGTERM 后 exit 0），连接循环要马上结束，
+    /// 外面照常发 Error 和 Disconnected。以前空闲循环只等命令和会话消息，干净的 EOF
+    /// 两边都不会醒，连接一直挂着，前端还当它连着，下一次切模型、发消息才报错。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_idle_connection_ends_when_the_agent_quits_cleanly() {
+        let run = idle_run_whose_agent_quit().await;
+        let (ended, _) = run.ended().await;
+        let error = ended.expect_err("a lost agent is a failure");
+        // 和空闲时死掉、下一条消息才发现的那条路（#706）一样按 `session_lost` 结束，
+        // 不把运行时的英文原文交给前端。
+        assert_eq!(error.code(), Some("session_lost"), "{error}");
+        assert!(!error.to_string().contains("transport closed"), "{error}");
+    }
+
+    /// #1979：空闲时切模型碰到已经关掉的连接，回报失败，连接也跟着结束（不留着一条死连接，
+    /// 让下一次操作重新连上）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_idle_config_change_on_a_closed_connection_ends_it() {
+        let run = idle_run_whose_agent_quit().await;
+        let (tx, rx) = oneshot::channel();
+        // 连接循环可能已经先一步结束、收走了命令通道：那也算结束了。
+        let _ = run
+            .cmd_tx
+            .send(ConnectionCommand::SetConfigOption {
+                config_id: "model".into(),
+                value_id: "opus".into(),
+                reply: Some(tx),
+            })
+            .await;
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+            .await
+            .expect("the change is answered or dropped");
+        assert!(!matches!(reply, Ok(Ok(_))), "{reply:?}");
+        let (ended, _) = run.ended().await;
+        assert!(ended.is_err(), "{ended:?}");
     }
 
     /// Reopen the session `s-old` with an agent following `script`, and return

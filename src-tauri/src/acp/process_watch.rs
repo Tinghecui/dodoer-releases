@@ -138,6 +138,33 @@ pub(crate) fn children_of(proc_root: &Path, pid: u32) -> Option<Vec<u32>> {
     }
 }
 
+/// 一个进程的命令行（`<proc_root>/<pid>/cmdline`，按 `\0` 切开）。
+///
+/// `None` 是不知道：不是 Linux、进程不在了、读不了、内容是空的（僵尸或内核线程）。
+pub(crate) fn cmdline_of(proc_root: &Path, pid: u32) -> Option<Vec<String>> {
+    if !cfg!(target_os = "linux") || pid == 0 {
+        return None;
+    }
+    let raw = std::fs::read(pid_dir(proc_root, pid).join("cmdline")).ok()?;
+    let argv: Vec<String> = raw
+        .split(|b| *b == 0)
+        .filter(|arg| !arg.is_empty())
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect();
+    (!argv.is_empty()).then_some(argv)
+}
+
+/// #1979：这个命令行是不是真正跑对话的 Claude 进程：claude-agent-acp 起它时总带着
+/// `--input-format stream-json` / `--output-format stream-json`。适配器顺手起的
+/// `claude auth status --json`、`ps`、git 这类短命子进程都没有。
+pub(crate) fn is_claude_session_cli(argv: &[String]) -> bool {
+    argv.iter().any(|arg| {
+        arg == "stream-json"
+            || arg == "--input-format=stream-json"
+            || arg == "--output-format=stream-json"
+    })
+}
+
 /// 从 `root` 出发一层层往下找子孙进程（不含 `root` 自己），最多
 /// [`MAX_DESCENDANTS`] 个、[`MAX_DEPTH`] 层，超了就停（已经找到的照用）。
 ///
@@ -240,6 +267,8 @@ pub(crate) trait ProcReader: Send + Sync {
     fn descendants(&self, pid: u32) -> Option<Vec<u32>>;
     /// 直接的子进程（只一层），见 [`children_of`]。
     fn children(&self, pid: u32) -> Option<Vec<u32>>;
+    /// 命令行，见 [`cmdline_of`]。
+    fn cmdline(&self, pid: u32) -> Option<Vec<String>>;
     /// 在 `pids` 里找以写方式打开着 `path` 的进程，见 [`writers_of`]。
     fn writers_of(&self, pids: &[u32], path: &Path) -> Option<Vec<ProcessIdentity>>;
 }
@@ -258,6 +287,10 @@ impl ProcReader for LiveProc {
 
     fn children(&self, pid: u32) -> Option<Vec<u32>> {
         children_of(Path::new(PROC_ROOT), pid)
+    }
+
+    fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
+        cmdline_of(Path::new(PROC_ROOT), pid)
     }
 
     fn writers_of(&self, pids: &[u32], path: &Path) -> Option<Vec<ProcessIdentity>> {
@@ -347,7 +380,8 @@ pub(crate) struct WatchSample {
     /// 记下过的 Claude 进程还是不是那一个：`Some(false)` 确定不在了或 pid 被重用，
     /// `None` 不知道（没看、没记下过、读不了）。
     pub claude_child_alive: Option<bool>,
-    /// 还没记下过 Claude 进程时，这次看到的第一个活着的直接子进程。
+    /// 还没记下过 Claude 进程时，这次看到的第一个活着的、命令行是 Claude 会话进程
+    /// （[`is_claude_session_cli`]）的直接子进程。
     pub new_claude_child: Option<ProcessIdentity>,
 }
 
@@ -402,7 +436,11 @@ pub(crate) fn sample(reader: &dyn ProcReader, target: &WatchTarget) -> WatchSamp
     let agent_alive = matches!(out.agent, ProcessProbe::Alive { .. });
 
     // Claude 进程：转接进程活着才看。记下过的按身份查；没记下过的读一层直接子进程，
-    // 取第一个活着的（它要是又起了自己的子进程，不往下猜）。
+    // 取第一个活着的、命令行是真正跑对话的那个（[`is_claude_session_cli`]；它要是又起了
+    // 自己的子进程，不往下猜）。#1979：适配器在 `initialize`、每次 `session/prompt` 里会起
+    // 短命的 `claude auth status --json`，它比 Claude 进程先起，排在前面；记成它的话，
+    // 下一次巡检它退出了，就会把好好的连接当成 Claude 进程没了停掉。命令行读不到的不记，
+    // 没有对得上的也不退回去取第一个，下一次巡检再找。
     if agent_alive && target.claude_child {
         match target.watch.claude_child {
             Some(child) => out.claude_child_alive = reader.probe(child.pid).matches(child),
@@ -411,7 +449,13 @@ pub(crate) fn sample(reader: &dyn ProcReader, target: &WatchTarget) -> WatchSamp
                     children
                         .into_iter()
                         .find_map(|pid| match reader.probe(pid) {
-                            ProcessProbe::Alive { start } => Some(ProcessIdentity { pid, start }),
+                            ProcessProbe::Alive { start }
+                                if reader
+                                    .cmdline(pid)
+                                    .is_some_and(|argv| is_claude_session_cli(&argv)) =>
+                            {
+                                Some(ProcessIdentity { pid, start })
+                            }
                             _ => None,
                         })
                 });
@@ -1112,11 +1156,41 @@ mod tests {
         assert_eq!(judge(&watched(), &waiting, &both), Some(AgentExited));
     }
 
-    /// 假的进程表：按 pid 给死活，子孙和写进程是固定的。
+    /// 假的进程表：按 pid 给死活，子孙和写进程是固定的。`cmdlines` 里没有的 pid
+    /// 命令行读不到。
     struct FakeReader {
         probes: BTreeMap<u32, ProcessProbe>,
         children: Option<Vec<u32>>,
         writers: Option<Vec<ProcessIdentity>>,
+        cmdlines: BTreeMap<u32, Vec<String>>,
+    }
+
+    /// 真正跑对话的 Claude 进程的命令行（claude-agent-acp 起它时带的参数）。
+    fn claude_session_argv() -> Vec<String> {
+        [
+            "claude",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--input-format",
+            "stream-json",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    /// 适配器在 `initialize` 里起的、短命的登录检查进程的命令行。
+    fn auth_probe_argv() -> Vec<String> {
+        ["claude", "auth", "status", "--json"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    /// 这几个 pid 都是真正的 Claude 进程。
+    fn claude_cmdlines(pids: &[u32]) -> BTreeMap<u32, Vec<String>> {
+        pids.iter()
+            .map(|pid| (*pid, claude_session_argv()))
+            .collect()
     }
 
     impl ProcReader for FakeReader {
@@ -1128,6 +1202,9 @@ mod tests {
         }
         fn children(&self, _pid: u32) -> Option<Vec<u32>> {
             self.children.clone()
+        }
+        fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
+            self.cmdlines.get(&pid).cloned()
         }
         fn writers_of(&self, _pids: &[u32], _path: &Path) -> Option<Vec<ProcessIdentity>> {
             self.writers.clone()
@@ -1155,6 +1232,7 @@ mod tests {
             ]),
             children: Some(vec![300]),
             writers: Some(vec![writer]),
+            cmdlines: claude_cmdlines(&[300]),
         };
         let waiting = WatchInput {
             running: false,
@@ -1217,6 +1295,7 @@ mod tests {
             probes: BTreeMap::from([(100, ProcessProbe::Alive { start: 7 })]),
             children: Some(vec![]),
             writers: Some(vec![]),
+            cmdlines: claude_cmdlines(&[]),
         };
         let waiting = WatchInput {
             running: false,
@@ -1255,6 +1334,7 @@ mod tests {
             ]),
             children: Some(vec![200]),
             writers: None,
+            cmdlines: claude_cmdlines(&[200]),
         };
         let mut target = WatchTarget {
             pid: 100,
@@ -1318,6 +1398,7 @@ mod tests {
                 probes: BTreeMap::from([(100, ProcessProbe::Alive { start: 7 }), (200, child)]),
                 children: Some(vec![200]),
                 writers: None,
+                cmdlines: claude_cmdlines(&[200]),
             };
             let got = sample(&reader, &target);
             assert_eq!(got.claude_child_alive, Some(false), "{child:?}");
@@ -1376,6 +1457,7 @@ mod tests {
             ]),
             children: None,
             writers: None,
+            cmdlines: claude_cmdlines(&[]),
         };
         let mut target = WatchTarget {
             pid: 100,
@@ -1405,6 +1487,7 @@ mod tests {
             ]),
             children: Some(vec![199, 200, 201]),
             writers: None,
+            cmdlines: claude_cmdlines(&[199, 200, 201]),
         };
         let target = |watch: &ProcessWatch| WatchTarget {
             pid: 100,
@@ -1466,6 +1549,7 @@ mod tests {
             ]),
             children: Some(vec![200]),
             writers: None,
+            cmdlines: claude_cmdlines(&[200]),
         };
         let target = |watch: &ProcessWatch| WatchTarget {
             pid: 100,
@@ -1491,6 +1575,7 @@ mod tests {
             ]),
             children: Some(vec![]),
             writers: None,
+            cmdlines: claude_cmdlines(&[]),
         };
         let during = sample(&gone, &target(&watch));
         assert_eq!(during.claude_child_alive, Some(false));
@@ -1731,6 +1816,151 @@ mod tests {
         let mut watch = ProcessWatch::default();
         record_idle_claude(&mut watch, &WatchInput { pid: 0, ..idle }, &first);
         assert_eq!(watch, ProcessWatch::default());
+    }
+
+    // ---- #1979：只认真正跑对话的 Claude 进程 ----
+
+    /// 转接进程 4242 下面：5000 是适配器在 `initialize` 里起的 `claude auth status --json`，
+    /// 5001 是真正的 Claude 进程。
+    fn adapter_with(children: &[u32], cmdlines: &[(u32, Vec<String>)]) -> FakeReader {
+        let mut probes = BTreeMap::from([(4242, ProcessProbe::Alive { start: 1 })]);
+        for pid in children {
+            probes.insert(
+                *pid,
+                ProcessProbe::Alive {
+                    start: u64::from(*pid),
+                },
+            );
+        }
+        FakeReader {
+            probes,
+            children: Some(children.to_vec()),
+            writers: None,
+            cmdlines: cmdlines.iter().cloned().collect(),
+        }
+    }
+
+    fn idle_target(watch: &ProcessWatch) -> WatchTarget {
+        WatchTarget {
+            pid: 4242,
+            watch: watch.clone(),
+            tasks: vec![],
+            needs_children: false,
+            claude_child: true,
+        }
+    }
+
+    fn idle_at_4242() -> WatchInput {
+        WatchInput {
+            running: false,
+            waiting: false,
+            pid: 4242,
+            ..input()
+        }
+    }
+
+    #[test]
+    fn the_stream_json_child_is_taken_over_the_auth_probe() {
+        let reader = adapter_with(
+            &[5000, 5001],
+            &[(5000, auth_probe_argv()), (5001, claude_session_argv())],
+        );
+        let got = sample(&reader, &idle_target(&ProcessWatch::default()));
+        assert_eq!(
+            got.new_claude_child,
+            Some(ProcessIdentity {
+                pid: 5001,
+                start: 5001
+            })
+        );
+    }
+
+    #[test]
+    fn an_auth_probe_alone_is_not_recorded_and_its_exit_ends_nothing() {
+        let idle = idle_at_4242();
+        let mut watch = ProcessWatch::default();
+
+        // 第一次巡检：只有登录检查进程。不记。
+        let probing = adapter_with(&[5000], &[(5000, auth_probe_argv())]);
+        let first = sample(&probing, &idle_target(&watch));
+        assert_eq!(first.new_claude_child, None);
+        record_idle_claude(&mut watch, &idle, &first);
+        assert_eq!(watch.claude_child, None);
+
+        // 第二次巡检：登录检查进程退出了，Claude 进程起来了：记下它，连接不停。
+        let mut started = adapter_with(&[5000, 5001], &[(5001, claude_session_argv())]);
+        started.probes.insert(5000, ProcessProbe::Gone);
+        let second = sample(&started, &idle_target(&watch));
+        assert!(!idle_claude_exited(&watch, &idle, &second));
+        record_idle_claude(&mut watch, &idle, &second);
+        let claude = ProcessIdentity {
+            pid: 5001,
+            start: 5001,
+        };
+        assert_eq!(watch.claude_child, Some(claude));
+
+        // 记下的 Claude 进程没了：照旧判出空闲时 Claude 进程没了（#1554 / #1643）。
+        let mut killed = adapter_with(&[], &[]);
+        killed.probes.insert(5001, ProcessProbe::Gone);
+        let third = sample(&killed, &idle_target(&watch));
+        assert!(idle_claude_exited(&watch, &idle, &third));
+    }
+
+    #[test]
+    fn a_child_whose_command_line_cannot_be_read_is_not_recorded() {
+        let reader = adapter_with(&[5001], &[]);
+        let got = sample(&reader, &idle_target(&ProcessWatch::default()));
+        assert_eq!(got.new_claude_child, None);
+        // 在跑时也一样。
+        let mut watch = ProcessWatch::default();
+        let running = WatchInput {
+            pid: 4242,
+            ..input()
+        };
+        observe(&mut watch, &running, &[], &got);
+        assert_eq!(watch.claude_child, None);
+    }
+
+    #[test]
+    fn only_stream_json_command_lines_are_claude_sessions() {
+        assert!(is_claude_session_cli(&claude_session_argv()));
+        assert!(is_claude_session_cli(&[
+            "node".into(),
+            "cli.js".into(),
+            "--input-format=stream-json".into(),
+        ]));
+        assert!(!is_claude_session_cli(&auth_probe_argv()));
+        assert!(!is_claude_session_cli(&[
+            "ps".into(),
+            "-o".into(),
+            "pid".into()
+        ]));
+        assert!(!is_claude_session_cli(&[]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cmdline_is_split_on_nul_and_missing_is_unknown() {
+        let fake = FakeProc::new();
+        fake.process(42, 'S', 1, &[]);
+        std::fs::write(
+            fake.root().join("42").join("cmdline"),
+            b"claude\0--input-format\0stream-json\0",
+        )
+        .unwrap();
+        assert_eq!(
+            cmdline_of(fake.root(), 42),
+            Some(vec![
+                "claude".to_string(),
+                "--input-format".to_string(),
+                "stream-json".to_string()
+            ])
+        );
+        // 僵尸的命令行是空的、进程不在了：都是不知道。
+        fake.process(43, 'Z', 1, &[]);
+        std::fs::write(fake.root().join("43").join("cmdline"), b"").unwrap();
+        assert_eq!(cmdline_of(fake.root(), 43), None);
+        assert_eq!(cmdline_of(fake.root(), 44), None);
     }
 
     #[test]

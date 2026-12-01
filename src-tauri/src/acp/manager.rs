@@ -3849,8 +3849,9 @@ impl ConnectionManager {
 
     /// Cowork 加的：15 秒一次的进程观察（`lifecycle_subscriber_task` 调）。只看在跑或在等
     /// 后台、pid 格子非 0（或先前非 0、现在 0）的连接，读法见 `acp::process_watch`。
-    /// #1554：空闲的 Claude 连接也看记下的 Claude 进程，它没了就把转接进程停掉，
-    /// 走和智能体进程退出一样的路（发 Error 和 Disconnected，下一条消息重新连上）。
+    /// #1554：空闲的 Claude 连接也看记下的 Claude 进程（#1979：只认命令行带 `stream-json`
+    /// 的那个），它没了就把转接进程停掉，走和智能体进程退出一样的路（发 Error 和
+    /// Disconnected，下一条消息重新连上）。
     pub async fn refresh_process_watch(&self) {
         let ended = self
             .refresh_process_watch_with(
@@ -3865,7 +3866,9 @@ impl ConnectionManager {
     }
 
     /// #1554：空闲时 Claude 进程没了的连接：转接进程还是 `pid` 那一个时，把它的进程树停掉。
-    /// 连接循环看到智能体退出，照常发 Error 和 Disconnected、把连接摘掉。
+    /// 转接进程收到 SIGTERM 多半是正常退出（exit 0），传输层不报错；#1979 起空闲的连接循环
+    /// 看着管道关没关（`incoming_closed`），关了就结束，外面照常发 Error 和 Disconnected、
+    /// 把连接摘掉。
     async fn end_idle_claude_connection(&self, conn_id: &str, pid: u32) {
         use std::sync::atomic::Ordering::SeqCst;
         let cell = {
@@ -9791,6 +9794,8 @@ mod tests {
         probes: std::collections::BTreeMap<u32, crate::acp::process_watch::ProcessProbe>,
         /// 任何 pid 的直接子进程都给这个。
         children: Vec<u32>,
+        /// 按 pid 给命令行，没有的读不到。
+        cmdlines: std::collections::BTreeMap<u32, Vec<String>>,
         calls: std::sync::atomic::AtomicUsize,
         during: Box<dyn Fn() + Send + Sync>,
     }
@@ -9803,14 +9808,38 @@ mod tests {
             Self::with_children(probes, &[], during)
         }
 
+        /// 直接子进程都是真正的 Claude 进程（命令行带 `stream-json`）。
         fn with_children(
             probes: &[(u32, crate::acp::process_watch::ProcessProbe)],
             children: &[u32],
             during: impl Fn() + Send + Sync + 'static,
         ) -> Arc<Self> {
+            let claude = [
+                "claude",
+                "--output-format",
+                "stream-json",
+                "--input-format",
+                "stream-json",
+            ];
+            let cmdlines: Vec<(u32, &[&str])> =
+                children.iter().map(|pid| (*pid, &claude[..])).collect();
+            Self::with_cmdlines(probes, children, &cmdlines, during)
+        }
+
+        /// 直接子进程和它们各自的命令行（不在 `cmdlines` 里的读不到）。
+        fn with_cmdlines(
+            probes: &[(u32, crate::acp::process_watch::ProcessProbe)],
+            children: &[u32],
+            cmdlines: &[(u32, &[&str])],
+            during: impl Fn() + Send + Sync + 'static,
+        ) -> Arc<Self> {
             Arc::new(Self {
                 probes: probes.iter().copied().collect(),
                 children: children.to_vec(),
+                cmdlines: cmdlines
+                    .iter()
+                    .map(|(pid, argv)| (*pid, argv.iter().map(|a| a.to_string()).collect()))
+                    .collect(),
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 during: Box::new(during),
             })
@@ -9837,6 +9866,10 @@ mod tests {
         fn children(&self, _pid: u32) -> Option<Vec<u32>> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Some(self.children.clone())
+        }
+        fn cmdline(&self, pid: u32) -> Option<Vec<String>> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.cmdlines.get(&pid).cloned()
         }
         fn writers_of(
             &self,
@@ -9993,8 +10026,8 @@ mod tests {
         );
         let codex = mgr.get_state("codex").await.unwrap();
         assert_eq!(codex.read().await.process_watch.claude_child, None);
-        // 两条连接各读一次 stat，Claude 那条再读一层子进程和子进程的 stat。
-        assert_eq!(first.calls(), 4);
+        // 两条连接各读一次 stat，Claude 那条再读一层子进程、子进程的 stat 和命令行。
+        assert_eq!(first.calls(), 5);
 
         // 第二轮：子进程没了，转接进程还活着。
         let second = CountingReader::with_children(
@@ -10254,6 +10287,69 @@ mod tests {
         assert_eq!(ended, vec![("claude".to_string(), 4242)]);
         assert!(background_broadcasts(&mut rx).is_empty());
         assert_eq!(state.read().await.process_watch.uncertain, None);
+    }
+
+    /// #1979：连接刚建好时，转接进程下面第一个子进程是适配器在 `initialize` 里起的、短命的
+    /// `claude auth status --json`，真正的 Claude 进程（`stream-json` 那个）还没起。不能把它记成
+    /// Claude 进程：下一次巡检它已经退出，不能因此把好好的连接停掉；那时出现的 Claude 进程才记下。
+    #[tokio::test]
+    async fn process_watch_does_not_take_the_auth_probe_for_the_claude_child() {
+        use crate::acp::process_watch::{ProcessIdentity, ProcessProbe};
+        use crate::models::agent::AgentType;
+        let mgr = ConnectionManager::new();
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut conn = watched_connection("claude", 4242, &broadcaster);
+        conn.agent_type = AgentType::ClaudeCode;
+        let state = Arc::clone(&conn.state);
+        state.write().await.status = ConnectionStatus::Connected;
+        mgr.connections.lock().await.insert("claude".into(), conn);
+
+        let auth_probe: &[&str] = &["claude", "auth", "status", "--json"];
+        let claude: &[&str] = &[
+            "claude",
+            "--output-format",
+            "stream-json",
+            "--input-format",
+            "stream-json",
+        ];
+
+        // 第一次巡检：只有登录检查进程。不记。
+        let first = CountingReader::with_cmdlines(
+            &[
+                (4242, ProcessProbe::Alive { start: 1 }),
+                (5000, ProcessProbe::Alive { start: 50 }),
+            ],
+            &[5000],
+            &[(5000, auth_probe)],
+            || {},
+        );
+        let ended = mgr
+            .refresh_process_watch_with(first, chrono::Utc::now(), silence())
+            .await;
+        assert!(ended.is_empty(), "{ended:?}");
+        assert_eq!(state.read().await.process_watch.claude_child, None);
+
+        // 第二次巡检：登录检查进程退出了，Claude 进程起来了。连接照常，记下 Claude 进程。
+        let second = CountingReader::with_cmdlines(
+            &[
+                (4242, ProcessProbe::Alive { start: 1 }),
+                (5001, ProcessProbe::Alive { start: 51 }),
+            ],
+            &[5000, 5001],
+            &[(5001, claude)],
+            || {},
+        );
+        let ended = mgr
+            .refresh_process_watch_with(second, chrono::Utc::now(), silence())
+            .await;
+        assert!(ended.is_empty(), "{ended:?}");
+        assert_eq!(
+            state.read().await.process_watch.claude_child,
+            Some(ProcessIdentity {
+                pid: 5001,
+                start: 51
+            })
+        );
     }
 
     /// 完成标准 13：采样期间 `event_seq` 加 1 或 pid 变了，这次观察整个丢掉。

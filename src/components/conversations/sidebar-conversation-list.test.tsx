@@ -619,6 +619,29 @@ describe("SidebarConversationList — unsent drafts", () => {
     const { container } = render(tree())
     expect(container.querySelectorAll("[data-unsent-draft]")).toHaveLength(0)
   })
+
+  // #2047：留在草稿里不动、把字删光，侧栏那一行要随即消失；再打字又随即出现。
+  // 标签和当前标签都没变，只有草稿存储变了。
+  it("drops and restores the row as the draft is cleared and retyped in place", async () => {
+    typeDraft("new-a", "请先读一下共享的东西")
+    store.tabSpec = [draftTab("new-a", 1)]
+    store.activeTabId = "new-a"
+    const { container, queryByText } = render(tree())
+    expect(container.querySelectorAll("[data-unsent-draft]")).toHaveLength(1)
+
+    await act(async () => {
+      clearMessageInputDraftV2(buildNewConversationDraftStorageKey("new-a"))
+      await Promise.resolve()
+    })
+    expect(container.querySelectorAll("[data-unsent-draft]")).toHaveLength(0)
+
+    await act(async () => {
+      typeDraft("new-a", "重新打的字")
+      await Promise.resolve()
+    })
+    expect(container.querySelectorAll("[data-unsent-draft]")).toHaveLength(1)
+    expect(queryByText("重新打的字")).not.toBeNull()
+  })
 })
 
 // #872: 项目列表还没取回来（比如被限流、store 正在重试）时，侧栏不能显示成

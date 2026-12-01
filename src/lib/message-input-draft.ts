@@ -23,6 +23,39 @@ const pendingPersistDocs = new Map<string, JSONContent>()
 let idlePersistHandle: number | null = null
 let persistenceListenersBound = false
 
+/**
+ * #2047：草稿存储的变更通知。侧栏「未发送的草稿」那一行按存下的草稿列出来，
+ * 标签和当前标签都没变（留在原草稿里把字删光、再打字）时也要跟着更新，靠订阅
+ * 这里。版本号在微任务里才加、通知也在那时发：读草稿时可能顺手把防抖里的保存
+ * 落下来（`flushPendingDraftSave`），那时可能正在渲染，不能同步通知。
+ */
+let draftChangeVersion = 0
+let draftChangeScheduled = false
+const draftChangeListeners = new Set<() => void>()
+
+function notifyDraftChanged(): void {
+  if (draftChangeScheduled) return
+  draftChangeScheduled = true
+  queueMicrotask(() => {
+    draftChangeScheduled = false
+    draftChangeVersion += 1
+    for (const listener of Array.from(draftChangeListeners)) listener()
+  })
+}
+
+/** 订阅草稿的变化（存、清、输入框报的未存内容），返回退订函数。 */
+export function subscribeDraftChanges(listener: () => void): () => void {
+  draftChangeListeners.add(listener)
+  return () => {
+    draftChangeListeners.delete(listener)
+  }
+}
+
+/** 草稿变化的版本号，每批变化加一；给 `useSyncExternalStore` 当快照。 */
+export function getDraftChangeVersion(): number {
+  return draftChangeVersion
+}
+
 function storageKeyForDraftKey(draftKey: string): string {
   return `${STORAGE_PREFIX}:${draftKey}`
 }
@@ -230,6 +263,7 @@ export function sweepOrphanDraftKeys(
       pendingPersistDrafts.delete(draftKey)
       pendingPersistDocs.delete(draftKey)
     }
+    if (stale.length > 0) notifyDraftChanged()
   }
   if ("requestIdleCallback" in window) {
     window.requestIdleCallback(() => run())
@@ -263,6 +297,7 @@ export function saveMessageInputDraft(draftKey: string, text: string): void {
 
   if (draftTextCache.get(draftKey) === text) return
   draftTextCache.set(draftKey, text)
+  notifyDraftChanged()
   if (typeof window === "undefined") return
 
   pendingPersistDrafts.set(draftKey, text)
@@ -272,6 +307,7 @@ export function saveMessageInputDraft(draftKey: string, text: string): void {
 export function clearMessageInputDraft(draftKey: string): void {
   draftTextCache.delete(draftKey)
   pendingPersistDrafts.delete(draftKey)
+  notifyDraftChanged()
   if (typeof window === "undefined") return
 
   try {
@@ -340,6 +376,7 @@ export function saveMessageInputDraftV2(
   doc: JSONContent
 ): void {
   draftDocCache.set(draftKey, doc)
+  notifyDraftChanged()
   if (typeof window === "undefined") return
 
   pendingPersistDocs.set(draftKey, doc)
@@ -349,6 +386,7 @@ export function saveMessageInputDraftV2(
 export function clearMessageInputDraftV2(draftKey: string): void {
   draftDocCache.delete(draftKey)
   pendingPersistDocs.delete(draftKey)
+  notifyDraftChanged()
   // Also drop any legacy v1 draft so a cleared composer stays cleared.
   clearMessageInputDraft(draftKey)
   if (typeof window === "undefined") return
@@ -400,11 +438,14 @@ export function setLiveComposerContent(
   composerId: string,
   hasContent: boolean
 ): void {
+  const had = liveComposerContent.has(draftKey)
   const composers = liveComposerContent.get(draftKey) ?? new Set<string>()
   if (hasContent) composers.add(composerId)
   else composers.delete(composerId)
   if (composers.size > 0) liveComposerContent.set(draftKey, composers)
   else liveComposerContent.delete(draftKey)
+  // 「有没有未存的内容」变了，侧栏判断空草稿的结果可能跟着变（#2047）
+  if (had !== liveComposerContent.has(draftKey)) notifyDraftChanged()
 }
 
 export function hasLiveComposerContent(draftKey: string): boolean {

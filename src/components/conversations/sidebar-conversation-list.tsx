@@ -60,6 +60,10 @@ import { armComposerTypeahead } from "@/lib/composer-typeahead"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions, useTabStore } from "@/contexts/tab-context"
 import { listUnsentDrafts } from "@/stores/tab-store"
+import {
+  getDraftChangeVersion,
+  subscribeDraftChanges,
+} from "@/lib/message-input-draft"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useTerminalContext } from "@/contexts/terminal-context"
 import { useThemeColor, useZoomLevel } from "@/hooks/use-appearance"
@@ -1750,12 +1754,20 @@ export function SidebarConversationList({
   // 找回来（界面上没有标签栏，「新建会话」回到分组里第一份）。草稿里的字存在
   // 标签之外，切标签（activeTabId）时重读一遍：用户切走以后，刚打的字就列出来了。
   // 内容没变时沿用上一次的 Map，不让行模型白白重建。
+  // #2047：留在草稿里不动、把字删光（或重新打字），标签都没变，靠订阅草稿存储
+  // 的变化重读，侧栏那一行随即消失、出现。
+  const draftChangeVersion = useSyncExternalStore(
+    subscribeDraftChanges,
+    getDraftChangeVersion,
+    getDraftChangeVersion
+  )
   const unsentDraftsRef = useRef<{
     key: string
     map: Map<number, UnsentDraftEntry[]>
   }>({ key: "", map: new Map() })
   const unsentDrafts = useMemo(() => {
     void activeTabId
+    void draftChangeVersion
     const map = new Map<number, UnsentDraftEntry[]>()
     for (const draft of listUnsentDrafts(rawTabs)) {
       // 聊天草稿不属于任何项目。
@@ -1769,7 +1781,7 @@ export function SidebarConversationList({
     if (key === unsentDraftsRef.current.key) return unsentDraftsRef.current.map
     unsentDraftsRef.current = { key, map }
     return map
-  }, [rawTabs, activeTabId, displayChildToParent])
+  }, [rawTabs, activeTabId, draftChangeVersion, displayChildToParent])
 
   // Hold the previous grouping so unchanged folders keep their bucket array
   // reference across renders (lets memoized FolderGroupItems bail out). Updating

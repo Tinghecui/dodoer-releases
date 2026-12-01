@@ -221,6 +221,33 @@ describe("按需加载的会话图片", () => {
     expect(mocks.getConversationImage).toHaveBeenCalledTimes(1)
   })
 
+  it("失败格点下载取回成功后，那一格直接显示成图（#1953）", async () => {
+    mocks.getConversationImage
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ data: "QUJD", mimeType: "image/png" })
+    const { container } = render(
+      wrap(<UserImageAttachments images={[REF_IMAGE]} />)
+    )
+    reveal()
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-image-placeholder="error"]')
+      ).not.toBeNull()
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Download image" }))
+    await waitFor(() => expect(mocks.downloadImage).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(container.querySelector("img")).toHaveAttribute(
+        "src",
+        "data:image/png;base64,QUJD"
+      )
+    )
+    expect(
+      container.querySelector('[data-image-placeholder="error"]')
+    ).toBeNull()
+    expect(mocks.getConversationImage).toHaveBeenCalledTimes(2)
+  })
+
   it("还没加载的图右键复制：在点击里同步调用复制，取回的数据和内联时一样", async () => {
     // 取图先挂着不回：复制必须在点击里就调用（WebKit 要求剪贴板写入在
     // 用户手势内），图片数据以 Promise 交给它，而不是先 await 取图。

@@ -14,6 +14,7 @@ import {
   peekConversationImage,
   resetConversationImageCacheForTests,
   resolveImageData,
+  subscribeConversationImages,
 } from "@/lib/conversation-image-cache"
 
 function deferred<T>() {
@@ -32,6 +33,27 @@ describe("会话图片的前端缓存（#1815）", () => {
   beforeEach(() => {
     resetConversationImageCacheForTests()
     mocks.getConversationImage.mockReset()
+  })
+
+  it("订阅以后：取回成功通知一次，失败不通知；退订后不再通知（#1953）", async () => {
+    const cb = vi.fn()
+    const unsubscribe = subscribeConversationImages(cb)
+    mocks.getConversationImage.mockRejectedValueOnce(new Error("offline"))
+    await expect(loadConversationImage(1, "a")).rejects.toThrow("offline")
+    expect(cb).not.toHaveBeenCalled()
+    mocks.getConversationImage.mockResolvedValueOnce({
+      data: "QUJD",
+      mimeType: "image/png",
+    })
+    await loadConversationImage(1, "a")
+    expect(cb).toHaveBeenCalledTimes(1)
+    unsubscribe()
+    mocks.getConversationImage.mockResolvedValueOnce({
+      data: "REVG",
+      mimeType: "image/png",
+    })
+    await loadConversationImage(1, "b")
+    expect(cb).toHaveBeenCalledTimes(1)
   })
 
   it("同一张图只请求一次：同时要的跟着等，取回来以后直接从缓存拿", async () => {

@@ -8,6 +8,7 @@ import {
   loadConversationImage,
   peekConversationImage,
   resolveImageData,
+  subscribeConversationImages,
 } from "@/lib/conversation-image-cache"
 import { formatImageSize, isImageRef } from "@/lib/image-ref"
 import { cn } from "@/lib/utils"
@@ -72,6 +73,15 @@ export function useLazyConversationImage(image: UserImageDisplay | null): {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [loadingKey, setLoadingKey] = useState<string | null>(null)
   const [node, setNode] = useState<Element | null>(null)
+  // 别处（下载、复制、放大、另一格同一张图）把这张图取回来时重新渲染：
+  // 渲染时查缓存，有了就直接画成图，不再停在失败格（#1953）。
+  const [, setCacheVersion] = useState(0)
+  useEffect(() => {
+    if (!refKey) return
+    return subscribeConversationImages((key) => {
+      if (key === refKey) setCacheVersion((v) => v + 1)
+    })
+  }, [refKey])
 
   const cached =
     refKey && conversationId != null && imageId

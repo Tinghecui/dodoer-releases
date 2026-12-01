@@ -20,6 +20,9 @@ let cachedBytes = 0
 const inflight = new Map<string, Promise<LoadedImage>>()
 const waiting: Array<() => void> = []
 let active = 0
+// 新取回一张图时通知的订阅者（#1953）：下载、复制、放大顺带取回的图，
+// 已经画成占位框、失败格的那几格据此重新渲染成图。
+const listeners = new Set<(key: string) => void>()
 
 function keyOf(conversationId: number, imageId: string): string {
   return `${conversationId}:${imageId}`
@@ -44,6 +47,20 @@ function remember(key: string, image: LoadedImage): void {
   }
   cache.set(key, image)
   cachedBytes += cost
+  for (const listener of [...listeners]) listener(key)
+}
+
+/**
+ * 订阅「又取回一张图」：回调收到（会话 id:image_id）。只在新图写进缓存时
+ * 通知，挤掉旧图、取失败都不通知。返回退订函数。
+ */
+export function subscribeConversationImages(
+  listener: (key: string) => void
+): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
 }
 
 /** 已经取回来的图（顺带标成最近用过）；没有给 null，不发请求。 */
@@ -130,4 +147,5 @@ export function resetConversationImageCacheForTests(): void {
   inflight.clear()
   waiting.length = 0
   active = 0
+  listeners.clear()
 }

@@ -75,6 +75,43 @@ describe("ResourceMeter", () => {
     expect(q("[data-resource-meter]")).toBeNull()
   })
 
+  it("renders nothing when a reading has no CPU, memory or disk figure (Windows)", async () => {
+    env.call.mockResolvedValue(
+      raw({ cpu: null, memory: null, swap: null, disk: null })
+    )
+    renderMeter()
+    await vi.waitFor(() => expect(env.call).toHaveBeenCalledTimes(1))
+    // 等读数发布出去、组件按它重新渲染以后再看。
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(q("[data-resource-meter]")).toBeNull()
+  })
+
+  it("renders nothing when CPU has no usage and nothing else has a figure", async () => {
+    env.call.mockResolvedValue(
+      raw({
+        cpu: { usage_percent: null, cores: 4, load_average: null },
+        memory: null,
+        swap: null,
+        disk: null,
+      })
+    )
+    renderMeter()
+    await vi.waitFor(() => expect(env.call).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(q("[data-resource-meter]")).toBeNull()
+  })
+
+  it("still shows the meter when only one figure is there", async () => {
+    env.call.mockResolvedValue(raw({ cpu: null, memory: null, swap: null }))
+    renderMeter()
+    const button = await screen.findByRole("button", {
+      name: "System resources (Server) · CPU — · Memory —",
+    })
+    await userEvent.click(button)
+    await screen.findByText("Normal")
+    expect(rows()).toEqual(["Disk60.0 / 100 GB40.0 GB free · /home/ann"])
+  })
+
   it("shows memory at a glance and says the rest in its label", async () => {
     env.call.mockResolvedValue(raw())
     renderMeter()

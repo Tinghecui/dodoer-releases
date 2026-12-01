@@ -253,12 +253,23 @@ describe("useSystemResources", () => {
   })
 
   it("stops asking a machine that reports no figures", async () => {
-    call.mockResolvedValue(raw({ cpu: null, memory: null }))
+    // Windows 上 CPU、内存、磁盘都取不到。
+    call.mockResolvedValue(raw({ cpu: null, memory: null, disk: null }))
     const { result } = renderHook(() => useSystemResources())
     await advance(0)
     expect(result.current).toMatchObject({ latest: null, supported: false })
     await advance(POLL_MS * 3)
     expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a reading that has only the disk", async () => {
+    call.mockResolvedValue(raw({ cpu: null, memory: null }))
+    const { result } = renderHook(() => useSystemResources())
+    await advance(0)
+    expect(result.current.supported).toBe(true)
+    expect(result.current.latest?.disk).not.toBeNull()
+    await advance(POLL_MS)
+    expect(call).toHaveBeenCalledTimes(2)
   })
 
   it("drops a stale reading after repeated failures, and recovers", async () => {

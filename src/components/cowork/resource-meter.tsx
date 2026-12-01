@@ -197,7 +197,8 @@ function Row({
  * limit when it has one.
  *
  * Renders nothing while there is no reading, and for good when the server has
- * none to give (an older server, Windows).
+ * none to give (an older server, Windows). A reading without a single CPU,
+ * memory or disk figure renders nothing either.
  */
 export function ResourceMeter({ className }: { className?: string }) {
   const t = useCoworkText()
@@ -235,6 +236,8 @@ export function ResourceMeter({ className }: { className?: string }) {
   const { cpu, memory, swap, disk, workspace } = latest
   const pressure = latest.memoryPressure
   const cpuUsage = cpu ? cpu.usagePercent : null
+  // CPU、内存、磁盘一个数都没有时整个不显示，不摆一排「—」。
+  if (cpuUsage === null && !memory && !disk) return null
   const cpuRatio = (cpuUsage ?? 0) / 100
   const cpuText = cpuUsage === null ? "—" : `${Math.round(cpuUsage)}%`
   const memoryText = headline ? formatPercent(headline.usedRatio) : "—"

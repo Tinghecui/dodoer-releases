@@ -238,7 +238,9 @@ async function poll(): Promise<void> {
     if (mine !== generation) return
     const latest = normalizeSystemResources(raw)
     failures = 0
-    if (!latest || (!latest.cpu && !latest.memory)) {
+    // 这台机器 CPU、内存、磁盘一样都报不出来（比如 Windows）：不再问。
+    // 只要有一样就留着，由资源条自己决定显示什么。
+    if (!latest || (!latest.cpu && !latest.memory && !latest.disk)) {
       publish({ latest: null, history: [], supported: false })
       return
     }

@@ -30,8 +30,11 @@ use crate::db::AppDatabase;
 
 use super::dispatch_send::{DispatchSessions, DriverError};
 
-/// 事件里带的回复、错误最多这么多个字符。
+/// 事件里带的错误最多这么多个字符。
 pub const WATCH_EXCERPT_CHARS: usize = 200;
+
+/// #2115：一轮跑完时带的最后回复最多这么多个字符，和 `wait_sessions` 的 `last_reply` 一样。
+pub const WATCH_REPLY_EXCERPT_CHARS: usize = super::dispatch_send::LAST_REPLY_MAX_CHARS;
 
 /// #1993：因为用户接手没发出去的排队消息，巡检里带原文的前这么多个字符。
 pub const QUEUED_DROPPED_EXCERPT_CHARS: usize = 100;
@@ -187,8 +190,10 @@ pub enum WatchEventKind {
     /// 一轮跑完了，而且这一轮没出错。
     TurnFinished {
         ended_at: DateTime<Utc>,
-        /// 最后一段回复的前 [`WATCH_EXCERPT_CHARS`] 个字符。
+        /// 最后一段回复的前 [`WATCH_REPLY_EXCERPT_CHARS`] 个字符。
         reply_excerpt: Option<String>,
+        /// #2115：最后一段回复比 [`WATCH_REPLY_EXCERPT_CHARS`] 长，只摘了一部分。
+        reply_cut: bool,
         /// #1993：这一轮是用户亲自在这个会话里发起的。
         by_user: bool,
     },
@@ -274,6 +279,7 @@ impl WatchEvent {
         match &self.kind {
             WatchEventKind::TurnFinished {
                 reply_excerpt,
+                reply_cut,
                 by_user,
                 ..
             } => {
@@ -284,6 +290,12 @@ impl WatchEvent {
                     "这一轮跑完了"
                 };
                 match reply_excerpt {
+                    // #2115：截过的写明。get_session_info 每轮也只给 1500 字、读不到全文，
+                    // 所以不指过去，只说后面的要到会话里看，让调度员如实告诉用户。
+                    Some(reply) if !reply.trim().is_empty() && *reply_cut => format!(
+                        "{finished}，最后的回复：「{}」（回复较长，只摘了前 {WATCH_REPLY_EXCERPT_CHARS} 字，后面的内容要到会话里看）",
+                        reply.trim()
+                    ),
                     Some(reply) if !reply.trim().is_empty() => {
                         format!("{finished}，最后的回复：「{}」", reply.trim())
                     }
@@ -342,6 +354,13 @@ fn excerpt(text: &str) -> String {
     text.trim().chars().take(WATCH_EXCERPT_CHARS).collect()
 }
 
+/// #2115：最后回复的摘录和它有没有被截。
+fn reply_excerpt(text: &str) -> (String, bool) {
+    let text = text.trim();
+    let cut = text.chars().count() > WATCH_REPLY_EXCERPT_CHARS;
+    (text.chars().take(WATCH_REPLY_EXCERPT_CHARS).collect(), cut)
+}
+
 /// 一个会话上一次看到的样子和已经报过的东西。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionMemory {
@@ -398,13 +417,15 @@ pub fn judge_session(
     if let Some(ended_at) = sight.turn_ended_at {
         let newer = prev.turn_ended_at.is_none_or(|before| ended_at > before);
         if newer && error.is_none() && !first_sight_running {
+            let (reply, reply_cut) = sight
+                .last_reply
+                .as_deref()
+                .map(reply_excerpt)
+                .unwrap_or_default();
             events.push(WatchEventKind::TurnFinished {
                 ended_at,
-                reply_excerpt: sight
-                    .last_reply
-                    .as_deref()
-                    .map(excerpt)
-                    .filter(|r| !r.is_empty()),
+                reply_excerpt: Some(reply).filter(|r| !r.is_empty()),
+                reply_cut,
                 by_user: sight.finished_turn_by_user(),
             });
         }
@@ -1187,7 +1208,38 @@ mod tests {
         }
     }
 
-    /// 跑完了：`turn_ended_at` 变新、没出错，带最后一段回复的前 200 个字符；同一轮只报一次。
+    /// #2115：最后回复很长时巡检带前 2000 字（和 `wait_sessions` 的 `last_reply` 一样），
+    /// 并写明只摘了一部分、后面的要到会话里看，免得调度员拿半句当全文去汇报。
+    #[test]
+    fn a_long_reply_is_cut_at_2000_chars_and_says_so() {
+        let r = roster(&[7], &[]);
+        let mut judge = WatchJudge::new();
+        judge.observe(&r, &[running(7, t0())], t0(), &settings(), false);
+        let mut done = idle(7);
+        done.turn_ended_at = Some(t0() + mins(3));
+        done.last_reply = Some(format!("{}\n\n{}", "好".repeat(1500), "新分支".repeat(500)));
+        let events = judge.observe(
+            &r,
+            std::slice::from_ref(&done),
+            t0() + mins(3),
+            &settings(),
+            false,
+        );
+        assert_eq!(events.len(), 1, "{events:?}");
+        match &events[0].kind {
+            WatchEventKind::TurnFinished { reply_excerpt, .. } => {
+                assert_eq!(reply_excerpt.as_ref().unwrap().chars().count(), 2000);
+            }
+            other => panic!("{other:?}"),
+        }
+        let text = events[0].describe();
+        assert!(text.contains("只摘了前 2000 字"), "{text}");
+        // get_session_info 每轮也只给 1500 字，读不到全文，不能指过去（PR #2129 审查）。
+        assert!(!text.contains("get_session_info"), "{text}");
+        assert!(text.contains("后面的内容要到会话里看"), "{text}");
+    }
+
+    /// 跑完了：`turn_ended_at` 变新、没出错，带最后一段回复（300 字整段带上）；同一轮只报一次。
     #[test]
     fn a_finished_turn_is_reported_once_with_the_reply() {
         let r = roster(&[7], &[]);
@@ -1213,12 +1265,14 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*ended_at, t0() + mins(3));
-                assert_eq!(reply_excerpt.as_ref().unwrap().chars().count(), 200);
+                // 300 字的回复整段带上，不截（#2115）。
+                assert_eq!(reply_excerpt.as_ref().unwrap().chars().count(), 300);
             }
             other => panic!("{other:?}"),
         }
         assert_eq!(events[0].conversation_id, 7);
         assert!(events[0].describe().contains("跑完了"));
+        assert!(!events[0].describe().contains("只摘了前"));
         // 同一轮结束再看一次：不再报。
         assert!(judge
             .observe(

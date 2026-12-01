@@ -398,6 +398,13 @@ export interface ConnectionState {
    */
   remoteControl: RemoteControlInfo | null
   /**
+   * Cowork 加的（#2105）：后端说目标在跑（最后一次目标快照是「在跑」）。由
+   * `goal_active` 事件和快照设上、清掉；新建、分叉出的连接和断开后都是 false。
+   * 在跑时算作忙（`isConnectionBusy`），关标签、预览被替换、界面自己的空闲清理
+   * 和整个连接管理层卸载都不断开它，最后由服务器的空闲回收兜底。
+   */
+  goalActive: boolean
+  /**
    * Cowork fork: the model switch under way — being sent (`pending`) or
    * waiting for the running reply to end (`after_turn`) — which the composer's
    * picker shows instead of the model (see `model-switch.ts`). Set by a
@@ -955,6 +962,11 @@ type Action =
       type: "REMOTE_CONTROL"
       contextKey: string
       remoteControl: RemoteControlInfo | null
+    }
+  | {
+      type: "GOAL_ACTIVE"
+      contextKey: string
+      goalActive: boolean
     }
   | {
       type: "MODEL_SWITCH"
@@ -2099,6 +2111,7 @@ function connectionsReducer(
         usage: null,
         promptSuggestion: null,
         remoteControl: null,
+        goalActive: false,
         liveMessage: null,
         pendingPermission: null,
         pendingUserMessage: null,
@@ -2167,6 +2180,7 @@ function connectionsReducer(
         usage: null,
         promptSuggestion: null,
         remoteControl: null,
+        goalActive: false,
         liveMessage: null,
         pendingPermission: null,
         pendingUserMessage: null,
@@ -2350,6 +2364,7 @@ function connectionsReducer(
         // it cannot bring back a prediction a later prompt already spent.
         promptSuggestion: action.patch.promptSuggestion,
         remoteControl: action.patch.remoteControl,
+        goalActive: action.patch.goalActive,
         modelSwitch: action.patch.modelSwitch ?? null,
         liveMessage: hydratedLiveMessage,
         // A snapshot with a turn in flight carries a prompt newer than any the
@@ -2455,6 +2470,8 @@ function connectionsReducer(
       if (action.status === "disconnected" || action.status === "error") {
         // Remote Control ran in the agent CLI, which is gone.
         updated.remoteControl = null
+        // 目标也跑在智能体进程里（#2105）。
+        updated.goalActive = false
       }
       if (action.status === "disconnected") {
         // A switch still under way went with the connection.
@@ -3071,6 +3088,8 @@ function connectionsReducer(
         // And Remote Control: codeg closes the session a fork leaves, and its
         // CLI with it.
         remoteControl: forked ? null : conn.remoteControl,
+        // 目标跟着离开的那个会话走（#2105），分叉出的会话等它自己的目标快照。
+        goalActive: forked ? false : conn.goalActive,
         // And a model switch waiting for a reply of the session left behind.
         modelSwitch: forked ? null : conn.modelSwitch,
       })
@@ -3527,6 +3546,14 @@ function connectionsReducer(
       }
       const next = new Map(state)
       next.set(action.contextKey, { ...conn, remoteControl: after })
+      return next
+    }
+
+    case "GOAL_ACTIVE": {
+      const conn = state.get(action.contextKey)
+      if (!conn || conn.goalActive === action.goalActive) return state
+      const next = new Map(state)
+      next.set(action.contextKey, { ...conn, goalActive: action.goalActive })
       return next
     }
 
@@ -7015,6 +7042,15 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             remoteControl: e.remote_control
               ? { session_url: e.remote_control.session_url ?? null }
               : null,
+          })
+          break
+        case "goal_active":
+          // 跟在它前面的目标卡片之后（#2105）。
+          flushStreamingQueue(contextKey)
+          dispatch({
+            type: "GOAL_ACTIVE",
+            contextKey,
+            goalActive: e.goal_active === true,
           })
           break
       }

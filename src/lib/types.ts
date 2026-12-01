@@ -3998,6 +3998,14 @@ export type AcpEvent =
       remote_control: RemoteControlInfo | null
     }
   /**
+   * Cowork 加的（#2105）：「目标在跑」变了（最后一次目标快照是「在跑」为真，
+   * 暂停、完成、清除为假）。当前状态，只在值变了时发；快照在跑时带上它。
+   */
+  | {
+      type: "goal_active"
+      goal_active: boolean
+    }
+  /**
    * Out-of-turn activity surfaced from the agent's own session transcript by
    * the backend watcher (Claude only): async sub-agent / background-shell
    * `<task-notification>` completions, the agent's continued work after them,
@@ -4616,6 +4624,8 @@ export interface LiveSessionSnapshot {
   /** Claude Code's Remote Control while it is on (see the `remote_control`
    *  event). Absent when it is off. */
   remote_control?: RemoteControlInfo | null
+  /** Cowork 加的（#2105）：目标在跑（见 `goal_active` 事件）。不在跑时省略。 */
+  goal_active?: boolean
   fork_supported: boolean
   available_commands: AvailableCommandInfo[]
   selectors_ready: boolean

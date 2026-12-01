@@ -144,6 +144,9 @@ export interface UseConnectionReturn {
    *  ending the parent cancels them. See
    *  `ConnectionState.delegatedChildren`. */
   delegatedChildren: string[]
+  /** Cowork 加的（#2105）：目标在跑。也不渲染，是给卸载断开用的忙信号，见
+   *  `ConnectionState.goalActive`。 */
+  goalActive: boolean
   /** #1931：这条连接上结束过几轮（见 `ConnectionState.turnEndSeq`），没有读作 0。
    *  回合结束的 effect 和状态一起看（`turnEndedSince`）。 */
   turnEndSeq: number
@@ -335,6 +338,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const backgroundTasks = connection?.backgroundTasks ?? EMPTY_BACKGROUND_TASKS
   const delegatedChildren =
     connection?.delegatedChildren ?? EMPTY_DELEGATED_CHILDREN
+  const goalActive = connection?.goalActive ?? false
   const turnEndSeq = connection?.turnEndSeq ?? 0
 
   const connect = useCallback(
@@ -450,6 +454,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       backgroundOutstanding,
       backgroundTasks,
       delegatedChildren,
+      goalActive,
       turnEndSeq,
       connect,
       disconnect,
@@ -500,6 +505,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       backgroundOutstanding,
       backgroundTasks,
       delegatedChildren,
+      goalActive,
       turnEndSeq,
       connect,
       disconnect,

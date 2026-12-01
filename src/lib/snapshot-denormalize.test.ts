@@ -66,6 +66,19 @@ describe("denormalizeSnapshot — active_delegations", () => {
   })
 })
 
+// #2105：后端只在目标在跑时带 goal_active，不在跑时省略。
+describe("denormalizeSnapshot — goalActive", () => {
+  it("is true while the snapshot carries a running goal", () => {
+    expect(
+      denormalizeSnapshot(baseSnapshot({ goal_active: true })).goalActive
+    ).toBe(true)
+  })
+
+  it("is false when the field is absent (no goal running, older server)", () => {
+    expect(denormalizeSnapshot(baseSnapshot()).goalActive).toBe(false)
+  })
+})
+
 describe("denormalizeSnapshot — hasPrompted", () => {
   it("is false for a connection no prompt has linked yet", () => {
     // A new conversation's draft, or a reopened one before its first prompt:

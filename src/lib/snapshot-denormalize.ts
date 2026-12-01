@@ -63,6 +63,9 @@ export interface SnapshotPatch {
   /** Claude Code's Remote Control while it is on, or `null`. Current state,
    *  like `usage`: applied on the fresh hydrate branch only. */
   remoteControl: RemoteControlInfo | null
+  /** Cowork 加的（#2105）：目标在跑。当前状态，和 `usage` 一样只在新快照的
+   *  分支上用。 */
+  goalActive: boolean
   /** Cowork fork: the model switch under way, or `null`. Current state, like
    *  `usage`: applied on the fresh hydrate branch only. Optional for patches
    *  built without it. */
@@ -160,6 +163,7 @@ export function denormalizeSnapshot(wire: LiveSessionSnapshot): SnapshotPatch {
     remoteControl: wire.remote_control
       ? { session_url: wire.remote_control.session_url ?? null }
       : null,
+    goalActive: wire.goal_active === true,
     liveMessage: wire.live_message
       ? denormalizeLiveMessage(wire.live_message, toolMap)
       : null,

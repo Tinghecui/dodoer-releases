@@ -17,6 +17,7 @@ const IDLE_OWNER = {
   asyncTasks: [] as AsyncTaskRecord[],
   remoteControl: null,
   delegatedChildren: [] as string[],
+  goalActive: false,
 }
 
 function asyncTask(state: string): AsyncTaskRecord {

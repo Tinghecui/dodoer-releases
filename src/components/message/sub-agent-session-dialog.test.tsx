@@ -213,6 +213,7 @@ function makeConnState(overrides: Partial<ConnectionState>): ConnectionState {
     usage: null,
     promptSuggestion: null,
     remoteControl: null,
+    goalActive: false,
     liveMessage: null,
     pendingPermission: null,
     pendingQuestion: null,

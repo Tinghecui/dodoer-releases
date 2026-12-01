@@ -38,6 +38,7 @@ const conn = vi.hoisted(() => ({
   asyncTasks: [] as AsyncTaskRecord[],
   remoteControl: null as RemoteControlInfo | null,
   delegatedChildren: [] as string[],
+  goalActive: false,
   disconnect: (() => Promise.resolve()) as () => Promise<void>,
 }))
 
@@ -64,6 +65,7 @@ vi.mock("@/hooks/use-connection", () => {
       asyncTasks: conn.asyncTasks,
       remoteControl: conn.remoteControl,
       delegatedChildren: conn.delegatedChildren,
+      goalActive: conn.goalActive,
     }),
   }
 })
@@ -107,6 +109,7 @@ describe("useConnectionLifecycle unmount teardown", () => {
     conn.asyncTasks = []
     conn.remoteControl = null
     conn.delegatedChildren = []
+    conn.goalActive = false
     releaseActiveKey = vi.fn()
     acp.setActiveKey = vi.fn()
     acp.releaseActiveKey = releaseActiveKey as unknown as (key: string) => void
@@ -129,6 +132,23 @@ describe("useConnectionLifecycle unmount teardown", () => {
     closeView()
 
     expect(disconnect).not.toHaveBeenCalled()
+  })
+
+  // #2105：目标两轮之间没有回复、没有后台任务，只有「目标在跑」说明它还在干活。
+  it("keeps an owner alive while a goal is running", () => {
+    conn.goalActive = true
+
+    closeView()
+
+    expect(disconnect).not.toHaveBeenCalled()
+  })
+
+  it("disconnects an idle owner once its goal is paused or done", () => {
+    conn.goalActive = false
+
+    closeView()
+
+    expect(disconnect).toHaveBeenCalledTimes(1)
   })
 
   it("keeps an owner alive while a delegated sub-agent is running", () => {

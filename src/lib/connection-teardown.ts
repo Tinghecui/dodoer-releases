@@ -30,6 +30,8 @@ export interface ConnectionWork {
   remoteControl: RemoteControlInfo | null
   /** Child connection ids of the codeg delegations still running. */
   delegatedChildren: readonly string[]
+  /** Cowork 加的（#2105）：后端说目标在跑（没暂停、没完成、没清除）。 */
+  goalActive: boolean
 }
 
 /**
@@ -53,7 +55,11 @@ export interface ConnectionWork {
  *   * a codeg delegation (`delegate_to_agent`) still running. It outlives the
  *     turn that started it, and the backend cancels every sub-agent a parent
  *     has in flight when the parent goes (the backend sweep spares it too,
- *     while the child is alive).
+ *     while the child is alive);
+ *   * Cowork 加的（#2105）：a Codex goal still running. Between its turns, or
+ *     while a long command runs, nothing else above is set, yet disconnecting
+ *     ends the goal. Paused, complete or cleared, it no longer counts (the
+ *     backend sweep spares a running goal too, up to its own time limit).
  *
  * Only OWNERS need this gate: a viewer's teardown detaches and never kills
  * anything, and the sweeps skip viewers, so one left attached leaks its
@@ -66,7 +72,8 @@ export function isConnectionBusy(conn: ConnectionWork): boolean {
     conn.backgroundOutstanding > 0 ||
     conn.asyncTasks.some((task) => !isAsyncTaskTerminal(task)) ||
     conn.remoteControl != null ||
-    conn.delegatedChildren.length > 0
+    conn.delegatedChildren.length > 0 ||
+    conn.goalActive
   )
 }
 

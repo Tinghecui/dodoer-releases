@@ -263,12 +263,14 @@ export function useConnectionLifecycle({
     asyncTasks,
     remoteControl,
     delegatedChildren,
+    goalActive,
   } = conn
   const liveWorkRef = useRef({
     backgroundOutstanding,
     asyncTasks,
     remoteControl,
     delegatedChildren,
+    goalActive,
   })
   useEffect(() => {
     liveWorkRef.current = {
@@ -276,8 +278,15 @@ export function useConnectionLifecycle({
       asyncTasks,
       remoteControl,
       delegatedChildren,
+      goalActive,
     }
-  }, [backgroundOutstanding, asyncTasks, remoteControl, delegatedChildren])
+  }, [
+    backgroundOutstanding,
+    asyncTasks,
+    remoteControl,
+    delegatedChildren,
+    goalActive,
+  ])
   const contextKeyRef = useRef(contextKey)
   useEffect(() => {
     contextKeyRef.current = contextKey

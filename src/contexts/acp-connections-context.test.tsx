@@ -253,6 +253,7 @@ beforeEach(() => {
     usage: null,
     promptSuggestion: null as string | null,
     remoteControl: null as { session_url: string | null } | null,
+    goalActive: false,
     liveMessage: null,
     pendingPermission: null,
     pendingAskQuestion: null,
@@ -340,6 +341,7 @@ function snapshotBase() {
     usage: null,
     promptSuggestion: null as string | null,
     remoteControl: null as { session_url: string | null } | null,
+    goalActive: false,
     liveMessage: null,
     pendingPermission: null,
     pendingAskQuestion: null,
@@ -1068,6 +1070,21 @@ describe("AcpConnectionsProvider unmount teardown (desktop)", () => {
         task_type: "shell",
         can_stop: true,
       },
+    })
+
+    unmount()
+
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+  })
+
+  // #2105
+  it("leaves an owner with a running goal alive", async () => {
+    const { emit, unmount } = await connectOwner()
+    emit({
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "goal_active",
+      goal_active: true,
     })
 
     unmount()
@@ -7105,6 +7122,139 @@ describe("Claude Code's Remote Control (claude-agent-acp 0.93.0)", () => {
         type: "remote_control",
         remote_control: null,
       })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(
+          CONNECTION_IDLE_TIMEOUT_MS + IDLE_SWEEP_INTERVAL_MS + 1000
+        )
+      })
+      expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+// #2105：「目标在跑」是后端推过来的当前状态（事件加快照），界面把它算作忙，
+// 关标签、预览被替换、界面自己的空闲清理都不断开跑着目标的连接。
+describe("a running goal (goal_active)", () => {
+  async function connectOwner(): Promise<AttachHandlers> {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "codex", "/tmp/x", "sess-1", 42)
+    })
+    return latestAttachHandlers()
+  }
+
+  const goalActive = () => h.store!.getConnection(TAB)!.goalActive
+
+  function setGoal(handlers: AttachHandlers, seq: number, active: boolean) {
+    emitAcpEvent(handlers, {
+      seq,
+      connection_id: "spawned-conn",
+      type: "goal_active",
+      goal_active: active,
+    })
+  }
+
+  it("starts off, follows the event both ways, and goes with the connection", async () => {
+    const handlers = await connectOwner()
+    expect(goalActive()).toBe(false)
+
+    setGoal(handlers, 1, true)
+    expect(goalActive()).toBe(true)
+    setGoal(handlers, 2, false)
+    expect(goalActive()).toBe(false)
+
+    setGoal(handlers, 3, true)
+    expect(goalActive()).toBe(true)
+    emitAcpEvent(handlers, {
+      seq: 4,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "disconnected",
+    })
+    expect(goalActive()).toBe(false)
+  })
+
+  it("drops it when the connection moves to another session (a fork)", async () => {
+    const handlers = await connectOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_started",
+      session_id: "sess-1",
+    })
+    setGoal(handlers, 2, true)
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "session_started",
+      session_id: "sess-fork",
+    })
+    expect(goalActive()).toBe(false)
+  })
+
+  it("sets and clears it from a fresh snapshot", async () => {
+    const handlers = await connectOwner()
+    h.denormalizeSnapshot.mockReturnValue({
+      ...snapshotBase(),
+      eventSeq: 5,
+      goalActive: true,
+    })
+    hydrateSnapshot(handlers, {
+      event_seq: 5,
+    } as unknown as LiveSessionSnapshot)
+    expect(goalActive()).toBe(true)
+
+    h.denormalizeSnapshot.mockReturnValue({
+      ...snapshotBase(),
+      eventSeq: 9,
+      goalActive: false,
+    })
+    hydrateSnapshot(handlers, {
+      event_seq: 9,
+    } as unknown as LiveSessionSnapshot)
+    expect(goalActive()).toBe(false)
+  })
+
+  it("keeps an owner alive when its preview tab is replaced", async () => {
+    const handlers = await connectOwner()
+    setGoal(handlers, 1, true)
+
+    await act(async () => {
+      await h.actions!.disconnectIfIdle(TAB)
+    })
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+
+    setGoal(handlers, 2, false)
+    await act(async () => {
+      await h.actions!.disconnectIfIdle(TAB)
+    })
+    expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
+  })
+
+  it("keeps the idle sweep off the connection while it runs", async () => {
+    vi.useFakeTimers()
+    try {
+      const handlers = await connectOwner()
+      emitAcpEvent(handlers, {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "turn_complete",
+        stop_reason: "end_turn",
+      } as EventEnvelope)
+      setGoal(handlers, 2, true)
+      h.actions!.setActiveKey("some-other-surface")
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(
+          CONNECTION_IDLE_TIMEOUT_MS + IDLE_SWEEP_INTERVAL_MS + 1000
+        )
+      })
+      expect(h.acpDisconnect).not.toHaveBeenCalled()
+
+      // 暂停或完成以后，它和别的空闲连接一样被回收。
+      setGoal(handlers, 3, false)
       await act(async () => {
         await vi.advanceTimersByTimeAsync(
           CONNECTION_IDLE_TIMEOUT_MS + IDLE_SWEEP_INTERVAL_MS + 1000

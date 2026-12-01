@@ -187,6 +187,20 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(drawerTapScript.contains("data-base-ui-swipe-ignore"))
         XCTAssertTrue(drawerTapScript.contains("[role=dialog]"))
         XCTAssertTrue(drawerTapScript.contains("capture: true"))
+        XCTAssertTrue(drawerTapScript.contains("[role=menu]"))
+        XCTAssertTrue(drawerTapScript.contains("stopPropagation"))
+    }
+
+    func testSwitchToAnotherServerLoadsIt() {
+        let nav = Navigator(launcher: launcher)
+        _ = nav.handle(url("https://team.example.com/"))
+        nav.switchTo(url("http://devbox:3080"))
+        XCTAssertEqual(nav.handle(url("http://devbox:3080/workspace")), .load)
+        XCTAssertEqual(nav.handle(url("https://team.example.com/")), .openExternal)
+    }
+
+    func testServersMarker() {
+        XCTAssertEqual(serversMarkerScript, "window.__CODEG_SHELL_SERVERS__ = 1;")
     }
 
     func testDefaultLauncherKeepsTauriOrigin() {

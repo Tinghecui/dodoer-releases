@@ -223,7 +223,8 @@
       .actions .grow {
         flex: 1;
       }
-      #error {
+      #error,
+      #unreachable {
         color: var(--danger);
         margin: 0;
       }
@@ -249,6 +250,7 @@
             工作区。打开过一次以后，启动应用会直接进上次那台。
           </p>
         </header>
+        <p id="unreachable" role="alert" hidden></p>
         <section aria-labelledby="servers-title">
           <h2 class="section-title" id="servers-title">
             <svg
@@ -285,7 +287,8 @@
           </button>
         </section>
         <p class="muted small">
-          在工作区的账户菜单里点「切换服务器」，可以回到这一页。
+          在工作区里也能切换服务器：账户菜单的「切换服务器」，或「设置 →
+          账户」。
         </p>
       </div>
 

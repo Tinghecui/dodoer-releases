@@ -8,6 +8,10 @@ import Foundation
 /// （和 `src/lib/transport/detect.ts` 读的标记一致）。
 public let shellMarkerScript = #"window.__CODEG_SHELL__ = "ios";"#
 
+/// 每个页面加载前注入：告诉网页这个壳有服务器列表的接口（`coteamShell` 消息，见 App/ShellBridge.swift），
+/// 网页设置里的「服务器」一节据此显示（cowork-codeg#1986）。旧版壳没有这个标记，网页照旧回启动页换服务器。
+public let serversMarkerScript = "window.__CODEG_SHELL_SERVERS__ = 1;"
+
 /// 每个页面加载后注入：把页面缩放锁在 1 倍。iOS 在字号小于 16px 的输入框获得焦点时会自动放大整页
 /// （网页界面的输入框是 14px，放大到 1.14 倍），放大后整页往左上偏、边上被切掉、键盘上面空出黑块，
 /// 点的位置也对不上（2026-11-30 真机诊断记录）；双指捏合也会把页面缩到 0.8 倍。工作台按桌面应用的样子排版，
@@ -106,6 +110,20 @@ public let drawerTapScript = """
     if (el && el.closest("[role=dialog]") && !el.hasAttribute("data-base-ui-swipe-ignore")) {
       el.setAttribute("data-base-ui-swipe-ignore", "")
     }
+  }, { capture: true, passive: true })
+  // 弹出菜单（Radix DropdownMenu）开着时，react-remove-scroll 在 document 上对菜单里每个 touchmove 都
+  // preventDefault（菜单不能滚），手指一点点抖动 iOS 就不补 click，菜单项点不动（「附加本地文件」）。
+  // 手指没真正移动（10px 以内）的 touchmove 在 window 捕获阶段就不往下传，它收不到也就不会拦。
+  var startX = 0, startY = 0
+  addEventListener("touchstart", function (e) {
+    var t = e.touches[0]
+    if (t) { startX = t.clientX; startY = t.clientY }
+  }, { capture: true, passive: true })
+  addEventListener("touchmove", function (e) {
+    var t = e.touches[0]
+    if (!t || e.touches.length > 1) return
+    if (Math.abs(t.clientX - startX) > 10 || Math.abs(t.clientY - startY) > 10) return
+    if (e.target && e.target.closest && e.target.closest("[role=menu]")) e.stopPropagation()
   }, { capture: true, passive: true })
 })();
 """
@@ -238,6 +256,12 @@ public final class Navigator {
         default: break
         }
         return decision
+    }
+
+    /// 由壳自己切到另一台服务器（设置里点了另一台）：先记下它，接下来对它的导航就是 `.load`，
+    /// 不会被当成「别的网站」交给系统浏览器。
+    public func switchTo(_ server: URL) {
+        currentServer = server
     }
 
     /// 只看规则、不改状态：给「新窗口」请求用，它不在当前页面里导航。

@@ -6,6 +6,11 @@ import WebKit
 final class ShellViewController: UIViewController {
     private let navigator = Navigator()
     private var webView: WKWebView!
+    /// 已保存的服务器（2026-12-01 起存在应用里，见 ShellCore/ServerList.swift）
+    private let servers = ServerList(storage: UserDefaults.standard)
+    private lazy var bridge = ShellBridge(servers: servers)
+    /// 壳自己发起的「打开某台服务器」那次导航：它连不上时回启动页，让人换一台或改地址
+    private var serverOpening: WKNavigation?
 
     // 状态栏隐藏（Info.plist 也写了）：它占的那一条算进安全区，页面要整条让开（用户 2026-11-30 定）
     override var prefersStatusBarHidden: Bool { true }
@@ -17,6 +22,10 @@ final class ShellViewController: UIViewController {
         config.userContentController.addUserScript(
             WKUserScript(source: shellMarkerScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
+        config.userContentController.addUserScript(
+            WKUserScript(source: serversMarkerScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
+        config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: ShellBridge.name)
         config.userContentController.addUserScript(
             WKUserScript(source: fileInputScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
@@ -57,11 +66,24 @@ final class ShellViewController: UIViewController {
         webView.removeInputAccessoryView()
         self.webView = webView
         view = webView
+        bridge.currentPage = { [weak webView] in webView?.url }
+        bridge.open = { [weak self] url in self?.openServer(url) }
     }
 
+    // 有上次打开的服务器就直接打开它，不经过启动页；一台都没有（第一次用）才去启动页添加。
+    // 升级前的列表还在启动页的 localStorage 里时，应用里是空的，也去启动页：它把旧列表搬过来再打开上次那台。
     override func viewDidLoad() {
         super.viewDidLoad()
-        webView.load(URLRequest(url: navigator.launcher))
+        if let last = servers.last, let url = URL(string: last) {
+            openServer(url)
+        } else {
+            webView.load(URLRequest(url: navigator.launcher))
+        }
+    }
+
+    private func openServer(_ url: URL) {
+        navigator.switchTo(url)
+        serverOpening = webView.load(URLRequest(url: url))
     }
 
     private func goToLauncher() {
@@ -110,6 +132,24 @@ extension ShellViewController: WKNavigationDelegate {
             break
         }
         decisionHandler(decision.proceeds ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if navigation == serverOpening { serverOpening = nil }
+    }
+
+    // 壳打开的服务器连不上（地址错了、服务器停了、没网）：回启动页，带上连不上的是哪台，
+    // 不然页面停在空白，设置在服务器的网页里，也进不去换服务器。用户自己在网页里点的链接失败不管。
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard navigation == serverOpening else { return }
+        serverOpening = nil
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
+        let failed = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL).flatMap { servers.server(matching: $0) }
+        var components = URLComponents(url: navigator.launcher, resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "unreachable", value: failed ?? "")]
+        _ = navigator.handle(navigator.launcher)
+        webView.load(URLRequest(url: components.url!))
     }
 
     // 网页内容进程被系统杀掉（内存紧张、长时间在后台）时页面会变白：重新加载

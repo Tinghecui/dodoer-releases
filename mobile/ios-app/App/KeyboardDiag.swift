@@ -79,6 +79,10 @@ final class KeyboardDiag: NSObject, WKScriptMessageHandler {
       // iOS 不发 click 的两种原因分开看：touchend 被网页 preventDefault（下面冒泡到 window 时看得到），
       // 或者模拟的 mouseover 让页面内容变了（WebKit 当成「第一下是悬停」，只发 mouseover 不发 mousedown/click）
       addEventListener('touchend', function(e){ post('tap touchend-bubble prevented=' + e.defaultPrevented) }, false);
+      var moveLogged = 0;
+      addEventListener('touchstart', function(){ moveLogged = 0 }, true);
+      addEventListener('touchmove', function(e){ if (moveLogged++ < 3) post('tap touchmove-capture target=' + desc(e.target)) }, true);
+      addEventListener('touchmove', function(e){ if (moveLogged < 4) post('tap touchmove-bubble prevented=' + e.defaultPrevented) }, false);
       ['mouseover', 'mousedown', 'mouseup'].forEach(function(type){
         addEventListener(type, function(e){ post('tap ' + type + ' @' + Math.round(e.clientX) + ',' + Math.round(e.clientY) + ' target=' + desc(e.target)) }, true);
       });

@@ -1430,7 +1430,8 @@ async fn build_tools_call_spawn(
             register_and_spawn(inflight, id, None, round_trip, render_dispatch_result).await
         }
         // 巡检（#1910）：`watch_sessions`。`add`、`remove` 都可选，各最多 50 个会话编号；
-        // 身份和每个编号能不能进名单由父进程在调用时查。
+        // 身份和每个编号能不能进名单由父进程在调用时查。#1993 加了 `handback`（交还，
+        // 规则一样）。
         "watch_sessions" => {
             use crate::acp::delegation::transport::{
                 client_dispatch_round_trip, BrokerDispatchRequest, DispatchOp,
@@ -1450,15 +1451,19 @@ async fn build_tools_call_spawn(
                     Some(_) => Err(bad()),
                 }
             };
-            let (add, remove) = match (ids("add"), ids("remove")) {
-                (Ok(add), Ok(remove)) => (add, remove),
-                (Err(message), _) | (_, Err(message)) => {
+            let (add, remove, handback) = match (ids("add"), ids("remove"), ids("handback")) {
+                (Ok(add), Ok(remove), Ok(handback)) => (add, remove, handback),
+                (Err(message), _, _) | (_, Err(message), _) | (_, _, Err(message)) => {
                     return LineAction::Respond(err(id, -32602, message));
                 }
             };
             let req = BrokerDispatchRequest {
                 token: ctx.token.clone(),
-                op: DispatchOp::WatchSessions { add, remove },
+                op: DispatchOp::WatchSessions {
+                    add,
+                    remove,
+                    handback,
+                },
             };
             let round_trip =
                 Box::pin(async move { client_dispatch_round_trip(&socket, &req).await });
@@ -6814,6 +6819,70 @@ mod tests {
             .await,
         );
         assert!(resp.error.unwrap().message.contains("unknown tool"));
+    }
+
+    /// #1993：`watch_sessions` 的 `handback` 可选，最多 50 个会话编号；格式不对当场拒绝。
+    /// 父进程那边的请求认 `handback`，schema 里也写了它和返回的
+    /// `user_took_over_minutes_ago`。
+    #[tokio::test]
+    async fn watch_sessions_takes_an_optional_handback() {
+        use crate::acp::delegation::transport::DispatchOp;
+        let fifty: Vec<i64> = (1..=50).collect();
+        for ok in [
+            json!({ "handback": [3, 4] }),
+            json!({ "handback": fifty }),
+            json!({ "add": [1], "handback": [1] }),
+            json!({ "handback": null }),
+        ] {
+            assert!(
+                matches!(
+                    dispatch_with_features(
+                        DISPATCH_ONLY,
+                        &dispatch_tool_line("watch_sessions", ok.clone())
+                    )
+                    .await,
+                    LineAction::Spawn(_)
+                ),
+                "{ok}"
+            );
+        }
+        let too_many: Vec<i64> = (1..=51).collect();
+        for bad in [
+            json!({ "handback": too_many }),
+            json!({ "handback": ["a"] }),
+            json!({ "handback": 5 }),
+        ] {
+            let resp = unwrap_respond(
+                dispatch_with_features(
+                    DISPATCH_ONLY,
+                    &dispatch_tool_line("watch_sessions", bad.clone()),
+                )
+                .await,
+            );
+            let e = resp.error.unwrap();
+            assert_eq!(e.code, -32602, "{bad}");
+            assert!(e.message.contains("handback"), "{bad}: {}", e.message);
+        }
+        let op: DispatchOp =
+            serde_json::from_value(json!({ "op": "watch_sessions", "handback": [3] })).unwrap();
+        assert!(
+            matches!(&op, DispatchOp::WatchSessions { handback, .. } if *handback == vec![3]),
+            "{op:?}"
+        );
+        let schema: Value = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        let tool = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "watch_sessions")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            tool["inputSchema"]["properties"]["handback"]["maxItems"], 50,
+            "{tool}"
+        );
+        let desc = tool["description"].as_str().unwrap();
+        assert!(desc.contains("user_took_over_minutes_ago"), "{desc}");
     }
 
     /// 两个新工具也只跟着 `dispatch` 组出现。

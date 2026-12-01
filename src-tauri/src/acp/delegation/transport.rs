@@ -641,6 +641,9 @@ pub enum DispatchOp {
         add: Vec<i32>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         remove: Vec<i32>,
+        /// #1993：用户同意后交还给调度员的会话，清掉「用户亲自接手」。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        handback: Vec<i32>,
     },
 }
 

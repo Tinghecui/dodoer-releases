@@ -33,6 +33,9 @@ use super::dispatch_send::{DispatchSessions, DriverError};
 /// 事件里带的回复、错误最多这么多个字符。
 pub const WATCH_EXCERPT_CHARS: usize = 200;
 
+/// #1993：因为用户接手没发出去的排队消息，巡检里带原文的前这么多个字符。
+pub const QUEUED_DROPPED_EXCERPT_CHARS: usize = 100;
+
 /// #1993：用户亲自在名单会话里说过话以后，这么久之内巡检报这个会话的事时写明。
 /// 不进设置；改成 0 就回到没有这个功能时的样子。
 pub const DIRECT_USER_HOLD: StdDuration = StdDuration::from_secs(30 * 60);
@@ -90,7 +93,9 @@ pub fn direct_user_note(
 
 /// #1993：从一条连接的状态上读「用户最近一次亲自发话」。巡检（[`ManagerWatchEyes`]）
 /// 和按会话查的 [`read_direct_user`] 都用它，口径一样。
-fn direct_user_of(s: &crate::acp::session_state::SessionState) -> Option<DirectUserRecord> {
+pub(crate) fn direct_user_of(
+    s: &crate::acp::session_state::SessionState,
+) -> Option<DirectUserRecord> {
     s.last_direct_user_at.map(|at| DirectUserRecord {
         at,
         excerpt: s.last_direct_user_excerpt.clone().unwrap_or_default(),
@@ -195,6 +200,13 @@ pub enum WatchEventKind {
         via_child: bool,
         since: DateTime<Utc>,
     },
+    /// #1993：调度员排着的一条消息，排队以后用户亲自在这个会话里说了话，没发出去
+    /// （`send_to_session` 的排队任务丢掉的）。
+    QueuedDropped {
+        queue_id: String,
+        /// 原文的前 [`QUEUED_DROPPED_EXCERPT_CHARS`] 个字符。
+        text_excerpt: String,
+    },
     /// 在跑，但从 `last_progress_at` 起安静了至少卡住分钟数。
     SuspectedStall {
         last_progress_at: DateTime<Utc>,
@@ -221,6 +233,8 @@ pub enum WatchFact {
     Error(String),
     Awaiting(DateTime<Utc>),
     Stall(DateTime<Utc>),
+    /// #1993：按排队编号。
+    QueueDropped(String),
 }
 
 impl WatchFact {
@@ -240,6 +254,9 @@ impl WatchEvent {
             WatchEventKind::SuspectedStall {
                 last_progress_at, ..
             } => WatchFact::Stall(*last_progress_at),
+            WatchEventKind::QueuedDropped { queue_id, .. } => {
+                WatchFact::QueueDropped(queue_id.clone())
+            }
         }
     }
 
@@ -275,6 +292,12 @@ impl WatchEvent {
             }
             WatchEventKind::Errored { error_excerpt } => {
                 format!("出错了：「{}」", error_excerpt.trim())
+            }
+            WatchEventKind::QueuedDropped { text_excerpt, .. } => {
+                format!(
+                    "排着的那条没发：用户亲自接手了（原文：「{}」）",
+                    text_excerpt.trim()
+                )
             }
             WatchEventKind::AwaitingUser {
                 reason, via_child, ..
@@ -868,7 +891,27 @@ impl DispatchWatch {
         ids.sort_unstable();
         let sights = self.eyes.sights(&ids).await;
         let mut state = self.state.lock().await;
-        let events = state.judge.observe(&roster, &sights, now, &settings, false);
+        let mut events = state.judge.observe(&roster, &sights, now, &settings, false);
+        // #1993：因为用户接手丢掉的排队消息，作为那个会话的一件事报（总开关关着时也取走）。
+        for dropped in self.sessions.take_dropped_for_watch() {
+            let sight = sights
+                .iter()
+                .find(|s| s.conversation_id == dropped.session_id);
+            events.push(WatchEvent {
+                conversation_id: dropped.session_id,
+                title: sight.map(|s| s.title.clone()).unwrap_or_default(),
+                kind: WatchEventKind::QueuedDropped {
+                    queue_id: dropped.queue_id,
+                    text_excerpt: dropped
+                        .text
+                        .trim()
+                        .chars()
+                        .take(QUEUED_DROPPED_EXCERPT_CHARS)
+                        .collect(),
+                },
+                direct_user: sight.and_then(|s| s.direct_user_note(now)),
+            });
+        }
         if !settings.watch_enabled {
             // 总开关关着：攒着的也不发了，汇总从重新打开时算起。
             state.pending.clear();
@@ -2327,6 +2370,80 @@ mod task_tests {
         w.sessions.wait_sessions(&[a], Some(0), &[]).await.unwrap();
         w.at(600).await;
         assert_eq!(w.driver.sends().len(), 1);
+        assert!(w.watch.pending_events().await.is_empty());
+    }
+
+    /// #1993 完成标准 6：排队以后用户亲自接手、没发出去的那条进巡检的待发列表，下一条
+    /// 巡检消息里写「排着的那条没发：用户亲自接手了」和原文前 100 个字，带上用户的原话。
+    #[tokio::test]
+    async fn a_queued_message_dropped_for_the_user_is_reported() {
+        use crate::acp::delegation::transport::DispatchSendMode;
+        use crate::commands::dispatch_send::SendResult;
+        let w = w().await;
+        let s = w.watched().await;
+        let d = w.dispatcher().await;
+        w.driver.set(s, |n| {
+            n.conn_id = Some(format!("conn-{s}"));
+            n.running = true;
+        });
+        let long = format!("跑完以后{}", "改".repeat(150));
+        let out = w
+            .sessions
+            .send_to_session(d, s, &long, DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        assert_eq!(out.result, SendResult::Queued);
+        // 用户排队以后亲自说了话，这一轮结束。
+        let spoke = Utc::now() + chrono::Duration::seconds(1);
+        w.driver.set(s, |n| {
+            n.running = false;
+            n.direct_user = Some(DirectUserRecord {
+                at: spoke,
+                excerpt: "我自己来".to_string(),
+            });
+        });
+        let _ = w.driver.wakes.send(());
+        let sessions = w.sessions.clone();
+        eventually("the queued message is dropped", || {
+            let sessions = sessions.clone();
+            async move { sessions.waiting_for(s).is_empty() }
+        })
+        .await;
+        assert!(w.driver.sends().is_empty(), "{:?}", w.driver.sends());
+
+        w.see(SessionSight {
+            conversation_id: s,
+            title: format!("任务{s}"),
+            connection_id: Some(format!("c-{s}")),
+            last_direct_user_at: Some(t0()),
+            last_direct_user_excerpt: Some("我自己来".to_string()),
+            ..Default::default()
+        });
+        w.at(60).await;
+        let pending = w.watch.pending_events().await;
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        let event = &pending[0];
+        assert_eq!(event.conversation_id, s);
+        assert!(matches!(event.kind, WatchEventKind::QueuedDropped { .. }));
+        let text = event.describe();
+        let head: String = long.chars().take(QUEUED_DROPPED_EXCERPT_CHARS).collect();
+        assert!(text.contains("排着的那条没发：用户亲自接手了"), "{text}");
+        assert!(text.contains(&format!("「{head}」")), "{text}");
+        assert!(
+            text.contains("用户 1 分钟前亲自在这个会话里说过：「我自己来」"),
+            "{text}"
+        );
+
+        w.at(60 + WATCH_COALESCE_SECS).await;
+        let sends = w.driver.sends();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert!(sends[0].contains("排着的那条没发"), "{}", sends[0]);
+        // 只报一次。
+        w.driver.set(d, |n| {
+            n.running = false;
+            n.turn_ended_at = Some(t0());
+        });
+        w.at(1200).await;
         assert!(w.watch.pending_events().await.is_empty());
     }
 

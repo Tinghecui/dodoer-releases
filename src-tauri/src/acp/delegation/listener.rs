@@ -3692,6 +3692,7 @@ mod tests {
         crate::acp::delegation::transport::DispatchOp::WatchSessions {
             add: vec![5],
             remove: Vec::new(),
+            handback: Vec::new(),
         }
     }
 

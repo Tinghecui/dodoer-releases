@@ -407,13 +407,18 @@ impl DispatchTools {
                     Err(message) => DispatchAnswer::refused(message),
                 }
             }
-            DispatchOp::WatchSessions { add, remove } => {
+            DispatchOp::WatchSessions {
+                add,
+                remove,
+                handback,
+            } => {
                 match watch_sessions_core(
                     &self.db,
                     &self.emitter,
                     caller,
                     &add,
                     &remove,
+                    &handback,
                     self.sessions.as_ref(),
                 )
                 .await
@@ -436,13 +441,22 @@ fn watch_answer(watched: WatchOutcome) -> DispatchAnswer {
     if !watched.removed.is_empty() {
         text.push_str(&format!(" Removed: {}.", join_ids(&watched.removed)));
     }
+    if !watched.handed_back.is_empty() {
+        text.push_str(&format!(
+            " Handed back: {} (you may send to them again).",
+            join_ids(&watched.handed_back)
+        ));
+    }
     for refusal in &watched.refused {
         text.push_str(&format!(
             " Refused session {}: {}.",
             refusal.session_id, refusal.reason
         ));
     }
-    let ok = watched.refused.is_empty() || !watched.added.is_empty() || !watched.removed.is_empty();
+    let ok = watched.refused.is_empty()
+        || !watched.added.is_empty()
+        || !watched.removed.is_empty()
+        || !watched.handed_back.is_empty();
     DispatchAnswer {
         ok,
         text,
@@ -830,7 +844,7 @@ pub async fn ensure_dispatch_tag(db: &AppDatabase, emitter: &EventEmitter) -> Re
 
 // -------- 巡检名单和 watch_sessions（#1910） ---------------------------------
 
-/// `watch_sessions` 的 `add`、`remove` 每个最多这么多个会话编号。
+/// `watch_sessions` 的 `add`、`remove`（#1993 加的 `handback` 也一样）每个最多这么多个会话编号。
 pub const WATCH_MAX_SESSIONS: usize = 50;
 
 /// 巡检名单上的一个会话（`watch_sessions` 返回的，`live` 和 `list_sessions` 同一结构）。
@@ -840,6 +854,9 @@ pub struct WatchedSession {
     pub title: Option<String>,
     pub link: String,
     pub live: crate::acp::session_info::SessionLive,
+    /// #1993：用户亲自接手这个会话有几分钟了（后端这时挡住调度员发话）；没在接手不出现。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_took_over_minutes_ago: Option<i64>,
 }
 
 /// `watch_sessions` 没处理的一个编号和原因。
@@ -855,6 +872,9 @@ pub struct WatchRefusal {
 pub struct WatchOutcome {
     pub added: Vec<i32>,
     pub removed: Vec<i32>,
+    /// #1993：这次交还的（没在接手的也算处理过）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub handed_back: Vec<i32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<WatchRefusal>,
     pub sessions: Vec<WatchedSession>,
@@ -991,17 +1011,30 @@ async fn untag_for_watch(
     .map_err(|e| e.message)
 }
 
+/// #1993：`watch_sessions` 除了读实时状态（`live`），还要交还会话、读「用户亲自接手」。
+/// 生产上是 `DispatchSessions`；默认什么都不做（测试里只关心实时状态的桩）。
+#[async_trait]
+pub trait WatchListSource: crate::acp::session_info::LiveSessionSource {
+    /// 交还这些会话：清掉「用户亲自接手」，之后马上可以发话。
+    fn hand_back(&self, _ids: &[i32]) {}
+    /// 用户亲自接手这个会话有几分钟了；没在接手是 `None`。
+    async fn user_took_over_minutes_ago(&self, _session_id: i32) -> Option<i64> {
+        None
+    }
+}
+
 /// `watch_sessions`：`add` 打标签、`remove` 只摘掉这个会话的「调度」标签（不删标签
-/// 本身），都没给时只列名单。`caller` 是调度员自己的对话。
+/// 本身），都没给时只列名单。#1993：`handback` 交还用户亲自接手的会话（不改名单）。`caller` 是调度员自己的对话。
 pub async fn watch_sessions_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
     caller: i32,
     add: &[i32],
     remove: &[i32],
-    live: &dyn crate::acp::session_info::LiveSessionSource,
+    handback: &[i32],
+    live: &dyn WatchListSource,
 ) -> Result<WatchOutcome, String> {
-    for (key, ids) in [("add", add), ("remove", remove)] {
+    for (key, ids) in [("add", add), ("remove", remove), ("handback", handback)] {
         if ids.len() > WATCH_MAX_SESSIONS {
             return Err(format!(
                 "`{key}` takes at most {WATCH_MAX_SESSIONS} session ids"
@@ -1045,10 +1078,31 @@ pub async fn watch_sessions_core(
             }
         }
     }
+    // #1993：交还：能进名单的会话才收（规则和 `add` / `remove` 一样），不改名单。
+    let mut handed_back = Vec::new();
+    let mut seen = Vec::new();
+    for &id in handback {
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        if let Some(reason) = watch_refusal(&db.conn, caller, id).await {
+            refused.push(WatchRefusal {
+                session_id: id,
+                reason,
+            });
+            continue;
+        }
+        handed_back.push(id);
+    }
+    if !handed_back.is_empty() {
+        live.hand_back(&handed_back);
+    }
     let sessions = watched_sessions(&db.conn, live).await?;
     Ok(WatchOutcome {
         added,
         removed,
+        handed_back,
         refused,
         sessions,
     })
@@ -1058,7 +1112,7 @@ pub async fn watch_sessions_core(
 /// 往上传的）。
 async fn watched_sessions(
     conn: &DatabaseConnection,
-    live: &dyn crate::acp::session_info::LiveSessionSource,
+    live: &dyn WatchListSource,
 ) -> Result<Vec<WatchedSession>, String> {
     use crate::acp::session_info::{LiveSnapshot, SessionLive};
     let ids = watched_session_ids(conn).await?;
@@ -1074,9 +1128,14 @@ async fn watched_sessions(
         background,
     } = live.snapshot().await;
     crate::acp::awaiting::fill_list_awaiting_from(awaiting, conn, &mut rows).await;
+    let mut took_over = Vec::with_capacity(rows.len());
+    for row in &rows {
+        took_over.push(live.user_took_over_minutes_ago(row.id).await);
+    }
     Ok(rows
         .into_iter()
-        .map(|row| WatchedSession {
+        .zip(took_over)
+        .map(|(row, user_took_over_minutes_ago)| WatchedSession {
             session_id: row.id,
             title: row
                 .title
@@ -1090,6 +1149,7 @@ async fn watched_sessions(
                 running.contains(&row.id),
                 background.contains(&row.id),
             ),
+            user_took_over_minutes_ago,
         })
         .collect())
 }
@@ -1888,6 +1948,8 @@ mod tests {
         }
     }
 
+    impl WatchListSource for FixedLive {}
+
     fn idle() -> FixedLive {
         FixedLive(Default::default())
     }
@@ -1963,6 +2025,7 @@ mod tests {
                 self.dispatcher,
                 add,
                 remove,
+                &[],
                 &idle(),
             )
             .await
@@ -2050,10 +2113,17 @@ mod tests {
             running: [b].into_iter().collect(),
             ..Default::default()
         });
-        let live =
-            watch_sessions_core(&f.db, &EventEmitter::Noop, f.dispatcher, &[], &[], &running)
-                .await
-                .unwrap();
+        let live = watch_sessions_core(
+            &f.db,
+            &EventEmitter::Noop,
+            f.dispatcher,
+            &[],
+            &[],
+            &[],
+            &running,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             live.sessions[0].live.state,
             crate::acp::session_info::LiveStateKind::Running
@@ -2169,5 +2239,112 @@ mod tests {
             .unwrap();
         assert_eq!(row.tag_ids.len(), 1);
         assert_eq!(f.watched().await, vec![a]);
+    }
+
+    // -------- #1993：handback ---------------------------------------------------
+
+    /// 桩：记下交还了谁；`took` 里的会话算用户亲自接手着，交还就清掉。
+    #[derive(Default)]
+    struct TakeOverLive {
+        took: std::sync::Mutex<std::collections::HashMap<i32, i64>>,
+        handed: std::sync::Mutex<Vec<i32>>,
+    }
+
+    #[async_trait]
+    impl crate::acp::session_info::LiveSessionSource for TakeOverLive {
+        async fn snapshot(&self) -> crate::acp::session_info::LiveSnapshot {
+            Default::default()
+        }
+    }
+
+    #[async_trait]
+    impl WatchListSource for TakeOverLive {
+        fn hand_back(&self, ids: &[i32]) {
+            let mut took = self.took.lock().unwrap();
+            for id in ids {
+                took.remove(id);
+            }
+            self.handed.lock().unwrap().extend_from_slice(ids);
+        }
+        async fn user_took_over_minutes_ago(&self, session_id: i32) -> Option<i64> {
+            self.took.lock().unwrap().get(&session_id).copied()
+        }
+    }
+
+    /// #1993 完成标准 5：`handback` 交还正在接手的、没在接手的（不报错）都算处理过，
+    /// 非法编号写明原因、合法的照常处理；返回名单里接手中的会话带
+    /// `user_took_over_minutes_ago`，没在接手的不出现这个字段。
+    #[tokio::test]
+    async fn watch_sessions_hands_sessions_back() {
+        let f = watch_fixture().await;
+        let held = f.session().await;
+        let free = f.session().await;
+        let child = f.session().await;
+        f.edit(child, |am| {
+            am.parent_id = Set(Some(held));
+            am.kind = Set(ConversationKind::Delegate);
+        })
+        .await;
+        f.watch(&[held, free], &[]).await.unwrap();
+        let live = TakeOverLive::default();
+        live.took.lock().unwrap().insert(held, 7);
+        let core = |handback: Vec<i32>| {
+            let live = &live;
+            let f = &f;
+            async move {
+                watch_sessions_core(
+                    &f.db,
+                    &EventEmitter::Noop,
+                    f.dispatcher,
+                    &[],
+                    &[],
+                    &handback,
+                    live,
+                )
+                .await
+            }
+        };
+
+        let listed = core(Vec::new()).await.unwrap();
+        let entry = |out: &WatchOutcome, id: i32| {
+            out.sessions
+                .iter()
+                .find(|s| s.session_id == id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(entry(&listed, held).user_took_over_minutes_ago, Some(7));
+        assert_eq!(entry(&listed, free).user_took_over_minutes_ago, None);
+        let json = serde_json::to_value(&listed).unwrap();
+        let rows = json["sessions"].as_array().unwrap();
+        let row = |id: i32| rows.iter().find(|r| r["session_id"] == id).unwrap();
+        assert_eq!(row(held)["user_took_over_minutes_ago"], 7);
+        assert!(row(free).get("user_took_over_minutes_ago").is_none());
+        assert!(json.get("handed_back").is_none());
+
+        let out = core(vec![held, free, held, 9999, child, f.dispatcher])
+            .await
+            .unwrap();
+        assert_eq!(out.handed_back, vec![held, free]);
+        assert_eq!(*live.handed.lock().unwrap(), vec![held, free]);
+        assert_eq!(entry(&out, held).user_took_over_minutes_ago, None);
+        let refused: Vec<i32> = out.refused.iter().map(|r| r.session_id).collect();
+        assert_eq!(refused, vec![9999, child, f.dispatcher]);
+        // 交还不改名单。
+        assert_eq!(f.watched().await, vec![held, free]);
+        let answer = watch_answer(out);
+        assert!(answer.ok);
+        assert!(answer.text.contains("Handed back"), "{}", answer.text);
+        assert!(answer.text.contains("session 9999"), "{}", answer.text);
+        // 全是非法编号：失败。
+        assert!(!watch_answer(core(vec![9999]).await.unwrap()).ok);
+
+        let too_many: Vec<i32> = (1..=51).collect();
+        let error = core(too_many).await.unwrap_err();
+        assert!(
+            error.contains("handback") && error.contains("50"),
+            "{error}"
+        );
+        assert!(live.handed.lock().unwrap().len() == 2);
     }
 }

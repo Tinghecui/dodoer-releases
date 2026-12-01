@@ -31,6 +31,7 @@ use crate::web::event_bridge::{emit_event, EventEmitter};
 
 use super::dispatch_tools::FROM_DISPATCHER;
 use super::dispatch_watch::WatchFact;
+use super::dispatch_watch::{DirectUserRecord, DIRECT_USER_HOLD};
 
 /// `wait_sessions` 一次最多等这么多个会话。
 pub const WAIT_MAX_SESSIONS: usize = 20;
@@ -75,6 +76,8 @@ pub struct TargetNow {
     pub last_reply: Option<String>,
     /// 连接最近报的错。
     pub error: Option<String>,
+    /// #1993：用户最近一次亲自在这个会话里发话（这条连接上记的，和巡检同一个口径）。
+    pub direct_user: Option<DirectUserRecord>,
 }
 
 impl TargetNow {
@@ -217,6 +220,7 @@ impl SessionDriver for ManagerDriver {
                     turn_ended_at: s.turn_ended_at,
                     last_reply: s.last_assistant_text.clone(),
                     error: s.last_error.as_ref().map(|e| e.message.clone()),
+                    direct_user: super::dispatch_watch::direct_user_of(s),
                 };
                 (now, errored)
             })
@@ -442,6 +446,67 @@ struct Observed {
     queue: Vec<QueueEntry>,
 }
 
+/// #1993：排队以后用户亲自接手、没发出去的一条，交给巡检在下一条消息里报。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedForWatch {
+    pub session_id: i32,
+    pub queue_id: String,
+    /// 调度员给的原文（不带「〔来自调度员〕」那一行）。
+    pub text: String,
+}
+
+/// #1993：用户亲自接手着一个会话（[`DIRECT_USER_HOLD`] 之内亲自说过话、之后没交还）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserTakeOver {
+    pub at: DateTime<Utc>,
+    pub excerpt: String,
+    pub minutes_ago: i64,
+    /// 还要等几分钟（向上取整，至少 1）。
+    pub minutes_left: i64,
+}
+
+/// #1993：`record` 那次亲自发话到 `now` 还在 [`DIRECT_USER_HOLD`] 之内、而且晚于
+/// 交还时间 `handed_back` 时，算用户还在接手。
+fn user_take_over(
+    record: Option<&DirectUserRecord>,
+    handed_back: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<UserTakeOver> {
+    let record = record?;
+    if handed_back.is_some_and(|back| record.at <= back) {
+        return None;
+    }
+    let note =
+        super::dispatch_watch::direct_user_note(Some(record.at), Some(&record.excerpt), now)?;
+    let hold = chrono::Duration::from_std(DIRECT_USER_HOLD).unwrap_or_default();
+    let left = hold - (now - record.at);
+    let minutes_left = ((left.num_seconds() + 59) / 60).max(1);
+    Some(UserTakeOver {
+        at: note.at,
+        excerpt: note.excerpt,
+        minutes_ago: note.minutes_ago,
+        minutes_left,
+    })
+}
+
+/// #1993：用户接手时 `send_to_session` 回的错误。
+fn user_took_over_error(session_id: i32, took: &UserTakeOver) -> String {
+    let said = took.excerpt.trim();
+    let said = if said.is_empty() {
+        "（只发了附件，没有文字）".to_string()
+    } else {
+        format!("「{said}」")
+    };
+    format!(
+        "Session {session_id} is held by the user: 用户 {} 分钟前亲自在这个会话里说过话：{said}。\
+         用户说的优先，{} 分钟内后端不让调度员往这个会话发话（发送、排队、插话、打断都不行），\
+         还要等 {} 分钟。需要的话先问用户，用户同意后用 `watch_sessions` 的 `handback` 交还再发。",
+        took.minutes_ago,
+        DIRECT_USER_HOLD.as_secs() / 60,
+        took.minutes_left
+    )
+}
+
 /// 调度员的发话和排队。进程里一份，装在 `DispatchTools` 里。
 pub struct DispatchSessions {
     db: AppDatabase,
@@ -457,6 +522,10 @@ pub struct DispatchSessions {
     /// `wait_sessions` 报给调度员的一轮结束、卡、错误（#1910）：巡检发之前去掉这些，
     /// 调度员已经知道的不再报。只在内存。
     told: StdMutex<std::collections::HashMap<i32, std::collections::VecDeque<WatchFact>>>,
+    /// #1993：调度员 `handback` 交还会话的时间。只在内存，重启清空。
+    handed_back: StdMutex<std::collections::HashMap<i32, DateTime<Utc>>>,
+    /// #1993：因为用户接手而丢掉、还没交给巡检的排队消息。
+    dropped_for_watch: StdMutex<Vec<DroppedForWatch>>,
 }
 
 impl DispatchSessions {
@@ -473,6 +542,8 @@ impl DispatchSessions {
             interrupt_timeout: INTERRUPT_TIMEOUT,
             queue_recheck: QUEUE_RECHECK,
             told: StdMutex::new(std::collections::HashMap::new()),
+            handed_back: StdMutex::new(std::collections::HashMap::new()),
+            dropped_for_watch: StdMutex::new(Vec::new()),
         }
     }
 
@@ -541,6 +612,10 @@ impl DispatchSessions {
         }
         let body = format!("{FROM_DISPATCHER}\n{text}");
         let now = self.driver.now(session_id).await;
+        // #1993：用户亲自接手着这个会话：四种发法都不做，不排队、不打标签。
+        if let Some(took) = self.take_over_of(&row, &now).await {
+            return Err(user_took_over_error(session_id, &took));
+        }
         let outcome = |result, queue_id, resumed| SendOutcome {
             session_id,
             link: format!("{SESSION_LINK_PREFIX}{session_id}"),
@@ -680,6 +755,84 @@ impl DispatchSessions {
             .is_some_and(|facts| facts.contains(fact))
     }
 
+    /// #1993：调度员 `handback` 交还这些会话：记下交还时间，之后用户再亲自说话才又算接手。
+    /// 没在接手的也照记，不报错。
+    pub fn hand_back(&self, ids: &[i32]) {
+        let now = Utc::now();
+        let mut handed_back = self
+            .handed_back
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for id in ids {
+            handed_back.insert(*id, now);
+        }
+    }
+
+    /// #1993：用户亲自接手会话 `session_id` 有几分钟了；没在接手是 `None`。
+    pub async fn user_took_over_minutes_ago(&self, session_id: i32) -> Option<i64> {
+        let row = conversation_service::get_by_id(&self.db.conn, session_id)
+            .await
+            .ok()?;
+        let now = self.driver.now(session_id).await;
+        self.take_over_of(&row, &now).await.map(|t| t.minutes_ago)
+    }
+
+    /// #1993：用户是不是亲自接手着这个会话。调度员文件夹里的对话（用户在调度员页面上
+    /// 跟调度员说话）不算接手。
+    async fn take_over_of(
+        &self,
+        row: &DbConversationSummary,
+        now: &TargetNow,
+    ) -> Option<UserTakeOver> {
+        let record = now.direct_user.as_ref()?;
+        let handed_back = self
+            .handed_back
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&row.id)
+            .copied();
+        let took = user_take_over(Some(record), handed_back, Utc::now())?;
+        if self.in_dispatcher_folder(row.folder_id).await {
+            return None;
+        }
+        Some(took)
+    }
+
+    async fn in_dispatcher_folder(&self, folder_id: i32) -> bool {
+        use crate::db::entities::folder::{self, FolderKind};
+        use sea_orm::EntityTrait;
+        matches!(
+            folder::Entity::find_by_id(folder_id).one(&self.db.conn).await,
+            Ok(Some(f)) if f.kind == FolderKind::Dispatcher
+        )
+    }
+
+    /// #1993：排队的 `head` 排进去以后用户亲自在目标里说过话（调度员文件夹里的对话
+    /// 除外）：这条不该再发了。
+    async fn user_spoke_after_queueing(&self, head: &QueuedMessage, now: &TargetNow) -> bool {
+        if !now
+            .direct_user
+            .as_ref()
+            .is_some_and(|record| record.at > head.created_at)
+        {
+            return false;
+        }
+        match conversation_service::get_by_id(&self.db.conn, head.session_id).await {
+            Ok(row) => !self.in_dispatcher_folder(row.folder_id).await,
+            Err(_) => true,
+        }
+    }
+
+    /// #1993：取走因为用户接手而丢掉的排队消息（巡检放进待发列表）。
+    pub(crate) fn take_dropped_for_watch(&self) -> Vec<DroppedForWatch> {
+        std::mem::take(
+            &mut *self
+                .dropped_for_watch
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+
     /// 记下 `wait_sessions` 报给调度员的事，每个会话只留最近 [`TOLD_KEEP`] 件。
     fn tell_watch(&self, facts: Vec<(i32, WatchFact)>) {
         let mut told = self
@@ -750,6 +903,24 @@ impl DispatchSessions {
                 return;
             };
             let now = self.driver.now(session_id).await;
+            // #1993：排队以后用户亲自接手了：这条不发、不重新排队，告诉巡检。
+            if self.user_spoke_after_queueing(&head, &now).await {
+                if self.finish(
+                    &head.queue_id,
+                    QueueStatus::Dropped,
+                    Some("the user took over the session after it was queued".to_string()),
+                ) {
+                    self.dropped_for_watch
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(DroppedForWatch {
+                            session_id,
+                            queue_id: head.queue_id.clone(),
+                            text: head.text.clone(),
+                        });
+                }
+                continue;
+            }
             if !now.busy() {
                 match self.deliver_queued(&head, &now).await {
                     Ok(()) => {
@@ -1043,6 +1214,18 @@ impl DispatchSessions {
 impl LiveSessionSource for DispatchSessions {
     async fn snapshot(&self) -> LiveSnapshot {
         self.driver.live().await
+    }
+}
+
+/// #1993：`watch_sessions` 的 `handback` 和 `user_took_over_minutes_ago`。
+#[async_trait]
+impl super::dispatch_tools::WatchListSource for DispatchSessions {
+    fn hand_back(&self, ids: &[i32]) {
+        Self::hand_back(self, ids)
+    }
+
+    async fn user_took_over_minutes_ago(&self, session_id: i32) -> Option<i64> {
+        Self::user_took_over_minutes_ago(self, session_id).await
     }
 }
 
@@ -1930,5 +2113,222 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("busy"), "{error}");
         assert!(!f.tagged(failing).await);
+    }
+
+    // -------- #1993：用户亲自接手 -------------------------------------------
+
+    use super::super::dispatch_watch::DirectUserRecord;
+
+    impl Fixture {
+        /// 用户 `ago` 之前亲自在会话 `id` 里说过 `excerpt`（连接上记的那份）。
+        fn user_spoke(&self, id: i32, ago: chrono::Duration, excerpt: &str) {
+            let at = Utc::now() - ago;
+            self.driver.set(id, |n| {
+                n.direct_user = Some(DirectUserRecord {
+                    at,
+                    excerpt: excerpt.to_string(),
+                })
+            });
+        }
+    }
+
+    fn mins(m: i64) -> chrono::Duration {
+        chrono::Duration::minutes(m)
+    }
+
+    /// 完成标准 4：用户 29 分钟前亲自说过话，调度员发话被拒，报错写明用户亲自、
+    /// 几分钟前、原话、还要等几分钟和 `handback`；不发、不排队、不打标签。
+    /// 31 分钟时照常发。
+    #[tokio::test]
+    async fn a_session_the_user_spoke_in_refuses_sends_for_thirty_minutes() {
+        let f = fixture().await;
+        let id = f.live_target(false, false).await;
+        f.user_spoke(id, mins(29), "先别改数据库，用旧表");
+        let error = f
+            .send(id, "按计划改表", DispatchSendMode::Queue)
+            .await
+            .unwrap_err();
+        for part in [
+            "用户",
+            "亲自",
+            "29 分钟前",
+            "先别改数据库，用旧表",
+            "1 分钟",
+            "handback",
+        ] {
+            assert!(error.contains(part), "`{part}` missing: {error}");
+        }
+        assert!(f.driver.calls().is_empty(), "{:?}", f.driver.calls());
+        assert!(f.sessions.waiting_for(id).is_empty());
+        assert!(!f.tagged(id).await);
+
+        f.user_spoke(id, mins(31), "先别改数据库，用旧表");
+        let out = f
+            .send(id, "按计划改表", DispatchSendMode::Queue)
+            .await
+            .expect("after the hold");
+        assert_eq!(out.result, SendResult::Sent);
+    }
+
+    /// 完成标准 4：发送、排队、插话、打断后发送四种都被挡住，连停止都不做。
+    #[tokio::test]
+    async fn every_send_mode_is_refused_while_the_user_holds_the_session() {
+        let f = fixture().await;
+        let cases = [
+            (false, DispatchSendMode::Queue),
+            (true, DispatchSendMode::Queue),
+            (true, DispatchSendMode::Steer),
+            (true, DispatchSendMode::Interrupt),
+        ];
+        for (running, mode) in cases {
+            let id = f.live_target(running, false).await;
+            f.user_spoke(id, mins(3), "我自己来");
+            let error = f.send(id, "看一下", mode).await.unwrap_err();
+            assert!(error.contains("亲自"), "{mode:?}: {error}");
+            assert!(f.sessions.waiting_for(id).is_empty(), "{mode:?}");
+            assert!(!f.tagged(id).await, "{mode:?}");
+        }
+        assert!(f.driver.calls().is_empty(), "{:?}", f.driver.calls());
+    }
+
+    /// 完成标准 4、5：`handback` 之后马上能发；之后用户又说话，又被挡住。
+    /// 返回名单用的 `user_took_over_minutes_ago` 跟着变。
+    #[tokio::test]
+    async fn handback_frees_the_session_until_the_user_speaks_again() {
+        let f = fixture().await;
+        let id = f.live_target(false, false).await;
+        f.user_spoke(id, mins(5), "我自己来");
+        assert_eq!(f.sessions.user_took_over_minutes_ago(id).await, Some(5));
+        assert!(f.send(id, "一", DispatchSendMode::Queue).await.is_err());
+
+        f.sessions.hand_back(&[id]);
+        assert_eq!(f.sessions.user_took_over_minutes_ago(id).await, None);
+        let out = f
+            .send(id, "一", DispatchSendMode::Queue)
+            .await
+            .expect("handed back");
+        assert_eq!(out.result, SendResult::Sent);
+
+        f.driver.set(id, |n| n.running = false);
+        f.user_spoke(id, -chrono::Duration::seconds(1), "还是我来");
+        let error = f.send(id, "二", DispatchSendMode::Queue).await.unwrap_err();
+        assert!(error.contains("还是我来"), "{error}");
+        assert!(f.sessions.user_took_over_minutes_ago(id).await.is_some());
+        // 交还一个没在接手的会话：不报错，什么都不变。
+        let other = f.live_target(false, false).await;
+        f.sessions.hand_back(&[other]);
+        assert_eq!(f.sessions.user_took_over_minutes_ago(other).await, None);
+        f.send(other, "三", DispatchSendMode::Queue)
+            .await
+            .expect("never held");
+    }
+
+    /// 完成标准 6：排队以后用户亲自说了话，这条不发、记成丢弃（不重新排队），
+    /// 交给巡检报「排着的那条没发」。
+    #[tokio::test]
+    async fn a_queued_message_is_dropped_when_the_user_takes_over() {
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        let out = f
+            .send(id, "跑完以后接着改登录页", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        let queue_id = out.queue_id.expect("queued");
+        // 用户在这条排队以后亲自说话，那一轮跑完了。
+        f.user_spoke(id, -chrono::Duration::seconds(1), "登录页我自己改");
+        f.driver.set(id, |n| n.running = false);
+        f.driver.poke();
+        let sessions = f.sessions.clone();
+        eventually("the queued message is dropped", || {
+            sessions.waiting_for(id).is_empty()
+        })
+        .await;
+        assert!(f.driver.sends().is_empty(), "{:?}", f.driver.sends());
+        let report = f.sessions.queue_report(id, &[]);
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].status, QueueStatus::Dropped);
+        assert!(report[0]
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("user")));
+        let dropped = f.sessions.take_dropped_for_watch();
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(dropped[0].session_id, id);
+        assert_eq!(dropped[0].queue_id, queue_id);
+        assert_eq!(dropped[0].text, "跑完以后接着改登录页");
+        // 取走就没了，不会报两次。
+        assert!(f.sessions.take_dropped_for_watch().is_empty());
+    }
+
+    /// 完成标准 6：用户在排队之前说过话（已经交还过）的，照常发。
+    #[tokio::test]
+    async fn a_message_queued_after_the_user_spoke_still_goes_out() {
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        f.user_spoke(id, mins(2), "我自己来");
+        f.sessions.hand_back(&[id]);
+        let out = f.send(id, "接着做", DispatchSendMode::Queue).await.unwrap();
+        assert_eq!(out.result, SendResult::Queued);
+        f.driver.set(id, |n| n.running = false);
+        f.driver.poke();
+        let driver = f.driver.clone();
+        eventually("the queued message is sent", || driver.sends().len() == 1).await;
+        assert!(f.sessions.take_dropped_for_watch().is_empty());
+    }
+
+    /// 完成标准 8：调度员文件夹里的对话（用户在调度员页面上跟调度员说话）不算接手。
+    #[tokio::test]
+    async fn dispatcher_conversations_are_never_held() {
+        use crate::db::entities::folder::{self as folder_entity, FolderKind};
+        let f = fixture().await;
+        let dispatcher_folder = seed_folder(&f.db, "/tmp/data/dispatcher").await;
+        let row = folder_entity::Entity::find_by_id(dispatcher_folder)
+            .one(&f.db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut am = row.into_active_model();
+        am.kind = Set(FolderKind::Dispatcher);
+        am.update(&f.db.conn).await.unwrap();
+        let other = seed_conversation(&f.db, dispatcher_folder, AgentType::ClaudeCode).await;
+        f.driver
+            .set(other, |n| n.conn_id = Some(format!("conn-{other}")));
+        f.user_spoke(other, mins(1), "帮我看看");
+        assert_eq!(f.sessions.user_took_over_minutes_ago(other).await, None);
+        let out = f
+            .send(other, "看一下", DispatchSendMode::Queue)
+            .await
+            .expect("not held");
+        assert_eq!(out.result, SendResult::Sent);
+    }
+
+    /// 风险和注意 1：`send_to_session` 发出去、插进去的话都以「〔来自调度员〕」开头，
+    /// 到 manager 不会被记成用户亲自发的。
+    #[tokio::test]
+    async fn what_send_to_session_sends_is_not_direct_user() {
+        let f = fixture().await;
+        let idle = f.live_target(false, false).await;
+        f.send(idle, "  看一下测试", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        let running = f.live_target(true, false).await;
+        f.send(running, "顺便改下文案", DispatchSendMode::Steer)
+            .await
+            .unwrap();
+        let calls = f.driver.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        for (call, conn) in calls.iter().zip([idle, running]) {
+            let prefix = if call.starts_with("send ") {
+                format!("send conn-{conn} {conn} ")
+            } else {
+                format!("steer conn-{conn} ")
+            };
+            let text = call.strip_prefix(&prefix).expect(call);
+            assert_eq!(
+                crate::acp::manager::direct_user_excerpt_of_text(text),
+                None,
+                "{text}"
+            );
+        }
     }
 }

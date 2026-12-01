@@ -58,7 +58,7 @@ pub const DISPATCH_ONLY_ERROR: &str =
 
 /// 完成标准 11：七个工具的说明和 [`RULES_CONTENT`] 都要提到的几样（工具、参数和
 /// 模式的名字，中英文的说明里写法一样）。
-pub const RULE_POINTS: [&str; 12] = [
+pub const RULE_POINTS: [&str; 13] = [
     "list_sessions",
     "get_project_memory",
     "send_to_session",
@@ -71,6 +71,7 @@ pub const RULE_POINTS: [&str; 12] = [
     "MEMORY.md",
     "watch_sessions",
     "〔巡检〕",
+    "handback",
 ];
 
 /// [`RULES_FILE`] 的全文。
@@ -116,6 +117,13 @@ pub const RULES_CONTENT: &str = "\
 - 没什么要说的就一两句话带过，不要长篇。
 - 名单是怎么来的：你用 `start_session` 开过的、用 `send_to_session` 发过话的、用 `watch_sessions` 的 `add` 加进来的会话，都会被打上「调度」标签进入名单；用户在侧栏去掉某个会话的「调度」标签，它就不再被盯。
 - 不再需要盯的会话（事情做完了、用户不让管了），用 `watch_sessions` 的 `remove` 移出名单。
+
+## 用户亲自接手
+
+- 用户可以绕过你，直接到被调度的会话里说话、沟通细节，这很正常：用户说的优先。
+- 巡检消息里看到「用户 N 分钟前亲自在这个会话里说过」「这一轮是用户亲自发的」时，那是用户自己推动的，不是你安排的结果：把用户交代的细节记进笔记或记忆，不要按你原来的计划去纠正、覆盖用户说的话。
+- 用户亲自说话后 30 分钟内，后端会挡住你往这个会话发话（`send_to_session` 的 `queue`、`steer`、`interrupt` 都会被拒）；你之前排着、还没发出去的消息也不会再发，巡检会告诉你「排着的那条没发」。
+- 要往这个会话发话，先问用户。只有用户明确说「交还」「你接着管」「可以发了」这类话时，才用 `watch_sessions` 的 `handback` 交还，再发。`watch_sessions` 返回的 `user_took_over_minutes_ago` 说明用户接手了几分钟。
 
 ## 汇报和记忆
 
@@ -510,6 +518,21 @@ mod tests {
     #[test]
     fn rules_content_states_every_rule() {
         for point in RULE_POINTS {
+            assert!(
+                RULES_CONTENT.contains(point),
+                "rules must mention `{point}`"
+            );
+        }
+        // #1993：用户亲自接手。
+        assert!(RULE_POINTS.contains(&"handback"));
+        for point in [
+            "## 用户亲自接手",
+            "用户说的优先",
+            "handback",
+            "先问用户",
+            "30 分钟",
+            "记进笔记或记忆",
+        ] {
             assert!(
                 RULES_CONTENT.contains(point),
                 "rules must mention `{point}`"

@@ -81,7 +81,9 @@ struct TerminalInstance {
     /// 外壳带 `-c` 跑一条命令（「命令」菜单起的终端）：外壳活着就是命令还在跑。
     runs_command: bool,
     /// 起终端时外壳的可执行文件。后来换了（普通终端里 `exec sleep 300`），
-    /// 就是外壳被程序替换了，算在跑。查不了的平台是 None。
+    /// 就是外壳被程序替换了，算在跑。查不了的平台是 None。只有 unix 上
+    /// `foreground_busy` 读它，别的平台不记。
+    #[cfg(unix)]
     shell_exe: Option<std::path::PathBuf>,
 }
 
@@ -530,6 +532,7 @@ impl TerminalManager {
 
         drop(pair.slave);
         // spawn 返回时子进程已经 exec 成外壳了，这时记下的就是外壳本身。
+        #[cfg(unix)]
         let shell_exe = child.process_id().and_then(process_exe);
 
         let writer = pair
@@ -562,6 +565,7 @@ impl TerminalManager {
             scrollback: scrollback.clone(),
             temp_files: opts.temp_files,
             runs_command,
+            #[cfg(unix)]
             shell_exe,
         };
 
@@ -1121,7 +1125,7 @@ fn process_alive(_pid: u32) -> bool {
 }
 
 /// 进程现在的可执行文件路径：Linux 读 /proc/<pid>/exe，macOS 用
-/// `proc_pidpath`；别的平台和查不了时返回 None。
+/// `proc_pidpath`；别的 unix 和查不了时返回 None（只有 unix 上用得到）。
 #[cfg(target_os = "linux")]
 fn process_exe(pid: u32) -> Option<std::path::PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
@@ -1141,7 +1145,7 @@ fn process_exe(pid: u32) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&buf)))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 fn process_exe(_pid: u32) -> Option<std::path::PathBuf> {
     None
 }

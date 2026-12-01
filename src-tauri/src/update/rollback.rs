@@ -152,6 +152,36 @@ pub fn package_arch() -> &'static str {
     }
 }
 
+/// 更新包是哪个平台的：包名不一样。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackagePlatform {
+    /// `dodoer-<version>-macos-<arch>.app.tar.gz`（scripts/cowork-desktop-build.sh）
+    Macos,
+    /// `dodoer-<version>-windows-x64-setup.exe`（scripts/cowork-desktop-build-windows.sh）
+    Windows,
+}
+
+impl PackagePlatform {
+    /// 这个程序自己的平台。只有 macOS 和 Windows 出桌面包，别的平台照 macOS 算
+    /// （和以前一样）。
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Macos
+        }
+    }
+}
+
+/// `version` 那版给 `platform`、`arch` 的更新包名的结尾（前面是 `dodoer`）。
+/// Windows 只出 x64，包名里的架构固定是 `x64`，不看 `arch`。
+pub fn package_suffix(platform: PackagePlatform, arch: &str, version: &Version) -> String {
+    match platform {
+        PackagePlatform::Macos => format!("-{version}-macos-{arch}.app.tar.gz"),
+        PackagePlatform::Windows => format!("-{version}-windows-x64-setup.exe"),
+    }
+}
+
 /// The release a rollback goes to: the newest published (neither draft nor
 /// prerelease) `v<version>` release older than `current` that has the
 /// manifest and its own update package for `arch`. Other tags in the
@@ -169,13 +199,30 @@ pub fn previous_release<'a>(
     manifest: &str,
     arch: &str,
 ) -> Option<(Version, &'a GithubRelease)> {
+    previous_release_on(
+        PackagePlatform::current(),
+        releases,
+        current,
+        manifest,
+        arch,
+    )
+}
+
+/// [`previous_release`]，包名按 `platform` 认（[`package_suffix`]）。
+pub fn previous_release_on<'a>(
+    platform: PackagePlatform,
+    releases: &'a [GithubRelease],
+    current: &Version,
+    manifest: &str,
+    arch: &str,
+) -> Option<(Version, &'a GithubRelease)> {
     releases
         .iter()
         .filter(|release| !release.draft && !release.prerelease)
         .filter(|release| release.assets.iter().any(|asset| asset.name == manifest))
         .filter_map(|release| {
             let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
-            let package = format!("-{version}-macos-{arch}.app.tar.gz");
+            let package = package_suffix(platform, arch, &version);
             let has_package = release
                 .assets
                 .iter()
@@ -199,8 +246,27 @@ pub fn previous_stable_with_package<'a>(
     manifest: &str,
     arch: &str,
 ) -> Option<(Version, &'a channel::StableEntry)> {
+    previous_stable_with_package_on(
+        PackagePlatform::current(),
+        history,
+        releases,
+        current,
+        manifest,
+        arch,
+    )
+}
+
+/// [`previous_stable_with_package`]，包名按 `platform` 认（[`package_suffix`]）。
+pub fn previous_stable_with_package_on<'a>(
+    platform: PackagePlatform,
+    history: &'a StableHistory,
+    releases: &[GithubRelease],
+    current: &Version,
+    manifest: &str,
+    arch: &str,
+) -> Option<(Version, &'a channel::StableEntry)> {
     channel::previous_stable_where(history, current, |version, entry| {
-        let package = format!("-{version}-macos-{arch}.app.tar.gz");
+        let package = package_suffix(platform, arch, version);
         releases.iter().any(|release| {
             release.tag_name == entry.tag
                 && !release.draft
@@ -647,6 +713,99 @@ mod tests {
         assert_eq!(
             previous_stable_with_package(&missing, &releases, &current, "latest-x64.json", "x64"),
             None
+        );
+    }
+
+    #[test]
+    fn package_suffix_names_each_platforms_package() {
+        let version = Version::parse("1.6.2").unwrap();
+        assert_eq!(
+            package_suffix(PackagePlatform::Macos, "arm64", &version),
+            "-1.6.2-macos-arm64.app.tar.gz"
+        );
+        assert_eq!(
+            package_suffix(PackagePlatform::Macos, "x64", &version),
+            "-1.6.2-macos-x64.app.tar.gz"
+        );
+        // Windows 只出 x64，不看传进来的架构
+        assert_eq!(
+            package_suffix(PackagePlatform::Windows, "x64", &version),
+            "-1.6.2-windows-x64-setup.exe"
+        );
+        assert_eq!(
+            package_suffix(PackagePlatform::Windows, "arm64", &version),
+            "-1.6.2-windows-x64-setup.exe"
+        );
+    }
+
+    #[test]
+    fn package_platform_is_this_build() {
+        let expected = if cfg!(windows) {
+            PackagePlatform::Windows
+        } else {
+            PackagePlatform::Macos
+        };
+        assert_eq!(PackagePlatform::current(), expected);
+    }
+
+    #[test]
+    fn previous_windows_release_is_one_with_its_own_setup() {
+        // v1.6.4、v1.6.3 只带着 v1.6.2 那份 Windows 清单，没有自己那版的 -setup.exe
+        let releases = vec![
+            release(
+                "v1.6.5",
+                &[
+                    "latest-windows-x64.json",
+                    "dodoer-1.6.5-windows-x64-setup.exe",
+                ],
+            ),
+            release(
+                "v1.6.4",
+                &[
+                    "latest-windows-x64.json",
+                    "dodoer-1.6.4-macos-arm64.app.tar.gz",
+                ],
+            ),
+            release(
+                "v1.6.3",
+                &[
+                    "latest-windows-x64.json",
+                    "dodoer-1.6.2-windows-x64-setup.exe",
+                ],
+            ),
+            release(
+                "v1.6.2",
+                &[
+                    "latest-windows-x64.json",
+                    "dodoer-1.6.2-windows-x64-setup.exe",
+                ],
+            ),
+        ];
+        let current = Version::parse("1.6.5").unwrap();
+        let found = previous_release_on(
+            PackagePlatform::Windows,
+            &releases,
+            &current,
+            "latest-windows-x64.json",
+            "x64",
+        )
+        .unwrap();
+        assert_eq!(found.0, Version::parse("1.6.2").unwrap());
+        assert_eq!(found.1.tag_name, "v1.6.2");
+
+        let history = stable(&["1.6.5", "1.6.4", "1.6.3", "1.6.2"]);
+        let stable_pick = previous_stable_with_package_on(
+            PackagePlatform::Windows,
+            &history,
+            &releases,
+            &current,
+            "latest-windows-x64.json",
+            "x64",
+        )
+        .map(|(version, entry)| (version.to_string(), entry.tag.clone()));
+        assert_eq!(
+            stable_pick,
+            Some(("1.6.2".to_string(), "v1.6.2".to_string()))
         );
     }
 

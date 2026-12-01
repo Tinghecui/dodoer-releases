@@ -499,8 +499,15 @@ async fn async_main(
     // folder with the desktop app once it is installed there too: each
     // install replaces the other's codeg-mcp.exe, codeg-computer-helper.exe
     // and web\. install.ps1 moves the server out.
+    // 桌面版自己的 daemon（`local_daemon` 带 CODEG_EXIT_ON_STDIN_EOF=1 起）本来
+    // 就装在 codeg.exe 旁边，不提示。
     #[cfg(windows)]
-    if std::env::current_exe().is_ok_and(|exe| beside_the_desktop_app(&exe)) {
+    if install_ps1_hint_due(
+        std::env::current_exe().is_ok_and(|exe| beside_the_desktop_app(&exe)),
+        std::env::var(codeg_lib::runtime_lock::EXIT_ON_STDIN_EOF_ENV)
+            .ok()
+            .as_deref(),
+    ) {
         eprintln!(
             "[SERVER] This codeg-server is in the codeg desktop app's folder, where each \
              replaces the other's codeg-mcp.exe, codeg-computer-helper.exe and web\\. Re-run \
@@ -791,6 +798,14 @@ fn beside_the_desktop_app(exe: &std::path::Path) -> bool {
         .is_some_and(|dir| dir.join("codeg.exe").is_file())
 }
 
+/// 要不要提示重新运行 install.ps1：在 codeg.exe 旁边（`beside`），又不是桌面版
+/// 当子进程起的（`exit_on_stdin_eof` 是 CODEG_EXIT_ON_STDIN_EOF 的值，桌面版给
+/// `1`）。桌面版的安装包把 codeg-server.exe 当 sidecar 装在那里，不算装错。
+#[cfg(any(windows, test))]
+fn install_ps1_hint_due(beside: bool, exit_on_stdin_eof: Option<&str>) -> bool {
+    beside && exit_on_stdin_eof != Some("1")
+}
+
 fn default_data_dir() -> PathBuf {
     dirs::data_dir()
         .map(|d| d.join("codeg"))
@@ -813,6 +828,18 @@ mod tests {
         assert!(!beside_the_desktop_app(&exe));
         std::fs::write(dir.path().join("codeg.exe"), b"").unwrap();
         assert!(beside_the_desktop_app(&exe));
+    }
+
+    /// 桌面版自己起的 codeg-server（CODEG_EXIT_ON_STDIN_EOF=1）不提示 install.ps1；
+    /// 别的在 codeg.exe 旁边的照旧提示，不在旁边的不提示。
+    #[test]
+    fn install_ps1_hint_skips_the_desktop_apps_own_server() {
+        assert!(!install_ps1_hint_due(true, Some("1")));
+        assert!(install_ps1_hint_due(true, None));
+        assert!(install_ps1_hint_due(true, Some("0")));
+        assert!(install_ps1_hint_due(true, Some("")));
+        assert!(!install_ps1_hint_due(false, None));
+        assert!(!install_ps1_hint_due(false, Some("1")));
     }
 
     /// Computer use is offered only when the variable says so in words —

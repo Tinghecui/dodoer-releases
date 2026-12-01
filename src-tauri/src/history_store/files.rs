@@ -145,6 +145,7 @@ fn matches_prefix(old: &mut File, next: &mut File, mut len: u64) -> io::Result<b
 }
 
 pub(super) fn private_directory(path: &Path) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {

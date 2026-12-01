@@ -47,6 +47,7 @@ import { ActivityLiveProvider } from "@/components/message/activity/activity-liv
 import { EMPTY_TOOL_APPROVALS } from "@/lib/activity/approval"
 import { blockingPrompts } from "@/lib/blocking-prompts"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { turnEndedSince, type TurnEndObserved } from "@/lib/turn-end-signal"
 import type { AgentType } from "@/lib/types"
 
 export function useConnectionStateById(
@@ -138,16 +139,45 @@ export function useLiveTranscriptBridge(
   // whether we ever observed streaming this mount, so the adopt-settled-reply
   // effect below can tell a fresh "reopened after the session already
   // finished" mount from a normal streaming→settled handoff.
-  const prevStatusRef = useRef(connStatus)
+  //
+  // #1969：断网重连补发的整轮没有 prompting 边沿，和会话页一样也看连接的结束
+  // 计数（`turnEndedSince`）。
+  const connTurnEndSeq = connState?.turnEndSeq
+  const prevObservedRef = useRef<TurnEndObserved>({
+    status: connStatus,
+    turnEndSeq: connTurnEndSeq,
+  })
   const everPromptingRef = useRef(connStatus === "prompting")
+  // 下面接手 effect 的「接手过了」，声明在这里是因为这个 effect 也要读。
+  const adoptedRef = useRef(false)
   useEffect(() => {
-    const wasPrompting = prevStatusRef.current === "prompting"
-    prevStatusRef.current = connStatus
+    const prevObserved = prevObservedRef.current
+    const observed = { status: connStatus, turnEndSeq: connTurnEndSeq }
+    prevObservedRef.current = observed
+    // 这次挂载里收过一轮（看到过 prompting 或接手过已完成的回复）没有。
+    const handledBefore = everPromptingRef.current || adoptedRef.current
     if (connStatus === "prompting") everPromptingRef.current = true
-    if (!wasPrompting || connStatus === "prompting") return
+    if (!turnEndedSince(prevObserved, observed)) return
+    // 还没收过的：第一次看到的已完成回复归下面的接手 effect 收，这里不收，
+    // 免得同一轮收尾两次（连接晚到、带着非零计数时两边都会认成结束了一轮）。
+    if (!handledBefore) return
+    // 补发的整轮（没看到 prompting）：上一轮收尾后 store 里已经收空了，直接
+    // completeTurn 会被 COMPLETE_TURN 的防重复保护忽略。和接手 effect 一样，
+    // 先把这轮回复按进行中写进 store 再收尾。
+    if (prevObserved.status !== "prompting" && liveMessage != null) {
+      setLiveMessage(conversationId, liveMessage, true)
+    }
     completeTurn(conversationId, liveMessage)
     startMetadataSync()
-  }, [connStatus, liveMessage, conversationId, completeTurn, startMetadataSync])
+  }, [
+    connStatus,
+    connTurnEndSeq,
+    liveMessage,
+    conversationId,
+    setLiveMessage,
+    completeTurn,
+    startMetadataSync,
+  ])
 
   useEffect(() => {
     if (liveMessage != null) {
@@ -174,7 +204,6 @@ export function useLiveTranscriptBridge(
   // projection keeps it and dedupes the persisted copy once the DB catches up.
   // Runs at most once, and never when streaming was observed (that path
   // promotes via the settled edge).
-  const adoptedRef = useRef(false)
   useEffect(() => {
     if (adoptedRef.current || everPromptingRef.current) return
     if (connStatus == null || connStatus === "prompting") return

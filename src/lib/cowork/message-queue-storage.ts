@@ -223,13 +223,14 @@ export function readStoredQueue(key: string): QueuedMessage[] {
       // (#1640). Anything else says it was read back after a reload.
       // One that timed out waiting for the agent to be ready (#1539) never
       // went out either; it reads back as `send_failed`, so it is only ever
-      // retried by itself in the panel that marked it.
+      // retried by itself in the panel that marked it. The same goes for one
+      // that could not reach the server at all (`offline`, #1962).
       failure:
         e.failure === "auth" ||
         e.failure === "turn_failed" ||
         e.failure === "send_failed"
           ? e.failure
-          : e.failure === "not_ready"
+          : e.failure === "not_ready" || e.failure === "offline"
             ? "send_failed"
             : "restored",
     })

@@ -2437,7 +2437,13 @@ function connectionsReducer(
       if (state.has(action.toKey)) return state
       const next = new Map(state)
       next.delete(action.fromKey)
-      next.set(action.toKey, { ...conn, contextKey: action.toKey })
+      // #1969：结束计数从头算。新 key 上挂着的会话页、画布卡片初始观测是 0，
+      // 带过去的非零计数会被 `turnEndedSince` 当成刚结束了一轮，多收尾一次。
+      next.set(action.toKey, {
+        ...conn,
+        contextKey: action.toKey,
+        turnEndSeq: 0,
+      })
       return next
     }
 

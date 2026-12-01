@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
 } from "react"
 import {
@@ -158,7 +159,7 @@ import {
 } from "@/lib/queue-flush"
 import { TurnBusyError } from "@/lib/turn-busy"
 import { deliverQueuedSteer } from "@/lib/queued-steer"
-import { toErrorMessage } from "@/lib/app-error"
+import { isFetchNetworkError, toErrorMessage } from "@/lib/app-error"
 import {
   commandErrorReason,
   isBranchNameTooLongError,
@@ -244,6 +245,12 @@ import { saveModePreference } from "@/lib/selector-prefs-storage"
 import { useDebouncedValue } from "@/hooks/use-debounced-value"
 import { useStaleTargetFail } from "@/hooks/use-stale-target-fail"
 import { useNotReadyAutoRetry } from "@/hooks/use-not-ready-auto-retry"
+import { useOfflineSendAutoRetry } from "@/hooks/use-offline-send-auto-retry"
+import {
+  getWebConnectionServerSnapshot,
+  getWebConnectionSnapshot,
+  subscribeWebConnection,
+} from "@/lib/transport/web-connection-store"
 import { useSlowConnectWait } from "@/hooks/use-slow-connect-wait"
 import { draftAgentSettled } from "@/lib/draft-auto-connect"
 import {
@@ -1370,6 +1377,9 @@ const ConversationTabView = memo(function ConversationTabView({
   // 自动发送被单飞挡回队首，做完要让它再跑一次。
   const [draftRecoveryDone, setDraftRecoveryDone] = useState(false)
   const queueHeadFailed = msgQueue[0]?.failed === true
+  const queueHeadFailureKind = queueHeadFailed
+    ? (msgQueue[0]?.failure ?? null)
+    : null
   const queueHeadEditing =
     mqEditingItemId != null && msgQueue[0]?.id === mqEditingItemId
   // Cowork fork: upstream re-applied this browser's per-agent picks here
@@ -1485,6 +1495,7 @@ const ConversationTabView = memo(function ConversationTabView({
     if (
       !shouldMarkUndeliveredFirstMessage({
         queueHeadFailed,
+        queueHeadFailure: queueHeadFailureKind,
         rowStatus,
         rowMessageCount,
         loadedTurnCount,
@@ -1499,6 +1510,7 @@ const ConversationTabView = memo(function ConversationTabView({
   }, [
     dbConversationId,
     queueHeadFailed,
+    queueHeadFailureKind,
     rowStatus,
     rowMessageCount,
     loadedTurnCount,
@@ -1562,6 +1574,23 @@ const ConversationTabView = memo(function ConversationTabView({
   // 15 秒才就绪；就绪以后自动重试一次，由排队区照常发出。再超时就留着失败。
   useNotReadyAutoRetry({
     head: msgQueue[0] ?? null,
+    ready: connectionReady && !selectorsLoading,
+    retry: mqRetry,
+  })
+
+  // Cowork 加的（#1962）：网页连不上服务器时点发送，消息放回排队区、标成
+  // offline 失败（见 handleSend 里的 onSendFailed）。顶上的「正在重新连接」
+  // 消失、智能体能发了，就自动重试一次，由排队区照常发出；又失败的照常留着
+  // 失败和重试按钮。桌面端连接一直算好的，也不会有这种失败。
+  const webLinkUp =
+    useSyncExternalStore(
+      subscribeWebConnection,
+      getWebConnectionSnapshot,
+      getWebConnectionServerSnapshot
+    ) === "connected"
+  const { wasAutoRetried: wasOfflineAutoRetried } = useOfflineSendAutoRetry({
+    head: msgQueue[0] ?? null,
+    linkUp: webLinkUp,
     ready: connectionReady && !selectorsLoading,
     retry: mqRetry,
   })
@@ -2263,7 +2292,13 @@ const ConversationTabView = memo(function ConversationTabView({
       // this message back, it did: nothing to roll back, the reply will come.
       // Otherwise the failed copy stays in the queue, and comes out again if
       // the echo shows up later; with no echo it stays, with retry and delete.
-      const onSendFailed: SendFailedCallback = (_error, info) => {
+      //
+      // #1962: the request never reached the server at all (the page lost
+      // its link): marked `offline`, and resent once by itself when the link
+      // comes back (see useOfflineSendAutoRetry). One that already was that
+      // resend fails the plain way, with retry, so it never loops.
+      const sentQueueItemId = queueItemId
+      const onSendFailed: SendFailedCallback = (error, info) => {
         if (info?.uncertain && uncertainSends.echoed(optimisticTurn.id)) {
           settleQueued()
           return "delivered"
@@ -2271,7 +2306,13 @@ const ConversationTabView = memo(function ConversationTabView({
         lastSentRef.current?.turn.end("send_failed")
         lastSentRef.current = null
         removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
-        const queueItemId = mqRequeueFailed(draft, selectedModeIdArg ?? null)
+        const autoResend =
+          isFetchNetworkError(error) && !wasOfflineAutoRetried(sentQueueItemId)
+        const queueItemId = mqRequeueFailed(
+          draft,
+          selectedModeIdArg ?? null,
+          autoResend ? "offline" : undefined
+        )
         settleQueued()
         if (info?.uncertain && queueItemId) {
           uncertainSends.noteUncertain(optimisticTurn.id, {
@@ -2279,6 +2320,7 @@ const ConversationTabView = memo(function ConversationTabView({
             draft,
           })
         }
+        return autoResend ? "auto_resend" : undefined
       }
 
       // Pin the tab if it was a temporary preview (single-click opened)
@@ -2524,6 +2566,7 @@ const ConversationTabView = memo(function ConversationTabView({
       tabId,
       uncertainSends,
       upsertFolder,
+      wasOfflineAutoRetried,
     ]
   )
 
@@ -3730,6 +3773,11 @@ const ConversationTabView = memo(function ConversationTabView({
           agent: getAgentLabel(selectedAgent),
         }),
       }
+    }
+    // Could not reach the server when it was sent (#1962): it is resent once
+    // by itself when the connection is back.
+    if (queueHeadFailure === "offline") {
+      return { reason: coworkT("queueOfflineReason") }
     }
     return null
   }, [

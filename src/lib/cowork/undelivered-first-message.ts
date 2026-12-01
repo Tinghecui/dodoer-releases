@@ -8,6 +8,8 @@
 export interface UndeliveredFirstMessageInput {
   /** 排队区队首是不是发送失败 */
   queueHeadFailed: boolean
+  /** 队首失败的类型（#1962：`offline` 是断网时没发出去、连接恢复后会自动重发的） */
+  queueHeadFailure?: string | null
   /** 侧栏那张表里这行的状态；没有这一行时为 null */
   rowStatus: string | null
   /** 这行记的消息条数（会话文件解析出来的） */
@@ -20,6 +22,9 @@ export function shouldMarkUndeliveredFirstMessage(
   input: UndeliveredFirstMessageInput
 ): boolean {
   if (!input.queueHeadFailed) return false
+  // #1962：断网时没发出去、连接恢复后会自动重发：这一轮还没开始，不标红叉。
+  // 自动重发又失败的会换成普通的发送失败，那时照常标。
+  if (input.queueHeadFailure === "offline") return false
   // 只改建行时标的「待复查」；进行中、已完成、已经是未完成的都不动
   if (input.rowStatus !== "pending_review") return false
   // 已经有过一轮的老会话：「待复查」是上一轮回完留下的，不动

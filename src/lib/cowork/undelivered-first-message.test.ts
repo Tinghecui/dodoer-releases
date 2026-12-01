@@ -42,4 +42,20 @@ describe("shouldMarkUndeliveredFirstMessage", () => {
       shouldMarkUndeliveredFirstMessage({ ...base, rowMessageCount: null })
     ).toBe(false)
   })
+
+  // #1962：断网时没发出去、连接恢复后会自动重发的，这一轮还没开始，不标红叉
+  it("连接恢复后会自动重发的不标", () => {
+    expect(
+      shouldMarkUndeliveredFirstMessage({
+        ...base,
+        queueHeadFailure: "offline",
+      })
+    ).toBe(false)
+    expect(
+      shouldMarkUndeliveredFirstMessage({
+        ...base,
+        queueHeadFailure: "send_failed",
+      })
+    ).toBe(true)
+  })
 })

@@ -73,6 +73,9 @@ export interface QueuedMessage {
    * longer than STALE_TARGET_FAIL_MS (#1539). The panel says why and retries
    * it once by itself when the connection does become ready; read back from
    * storage it becomes `send_failed`, so it is not resent on its own again.
+   * `offline` — it never went out: the page could not reach the server at all
+   * (#1962). The panel resends it once by itself when the link comes back;
+   * read back from storage it becomes `send_failed`, like `not_ready`.
    * Only ever set together with `failed`; retry clears both.
    */
   failure?: QueueFailureKind
@@ -99,6 +102,7 @@ export type QueueFailureKind =
   | "turn_failed"
   | "send_failed"
   | "not_ready"
+  | "offline"
 
 export interface UseMessageQueueReturn {
   queue: QueuedMessage[]

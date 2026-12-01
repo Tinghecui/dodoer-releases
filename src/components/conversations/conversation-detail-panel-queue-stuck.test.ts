@@ -778,7 +778,7 @@ describe("a send that reached the backend before a quit", () => {
 describe("a send that got no answer but reached the server", () => {
   it("is not rolled back when the server already echoed it", () => {
     const failed = between(
-      "const onSendFailed: SendFailedCallback = (_error, info) => {",
+      "const onSendFailed: SendFailedCallback = (error, info) => {",
       "// Pin the tab if it was a temporary preview"
     )
     const delivered = failed.indexOf(
@@ -790,13 +790,27 @@ describe("a send that got no answer but reached the server", () => {
       failed.indexOf("removeOptimisticTurn(")
     )
     // 没回传过的：照旧放回排队区标失败，并记下它的排队 id。
-    expect(failed).toContain(
-      "const queueItemId = mqRequeueFailed(draft, selectedModeIdArg ?? null)"
+    expect(failed.replace(/\s+/g, " ")).toContain(
+      "const queueItemId = mqRequeueFailed( draft, selectedModeIdArg ?? null,"
     )
     // 第 1 次返工：记下的是放回去的那份草稿本身，迟到的回传靠它认出用户改没改过。
     expect(failed.replace(/\s+/g, " ")).toContain(
       "uncertainSends.noteUncertain(optimisticTurn.id, { queueItemId, draft, })"
     )
+  })
+
+  // #1962：连不上服务器的标成 offline、告诉发送那层会自动重发；已经是自动
+  // 重发的那次又失败，照普通失败处理，不会一直重发。
+  it("marks a send that could not reach the server for one resend", () => {
+    const failed = between(
+      "const onSendFailed: SendFailedCallback = (error, info) => {",
+      "// Pin the tab if it was a temporary preview"
+    ).replace(/\s+/g, " ")
+    expect(failed).toContain(
+      "isFetchNetworkError(error) && !wasOfflineAutoRetried(sentQueueItemId)"
+    )
+    expect(failed).toContain('autoResend ? "offline" : undefined')
+    expect(failed).toContain('return autoResend ? "auto_resend" : undefined')
   })
 
   it("takes the failed copy out when the server echoes it later", () => {

@@ -8791,6 +8791,51 @@ describe("connect() teardown races", () => {
     }
   })
 
+  // #1969：接回来的连接对新挂载的会话页、画布卡片来说是「新的一条」，它们的
+  // 初始观测计数是 0；旧 key 上结束过几轮不能带过去，不然接回那一刻就被当成
+  // 刚结束了一轮，多收尾一次。
+  it("restarts the turn-end count when rescuing an idle connection", async () => {
+    mountDesktop()
+    await act(async () => {})
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+    })
+    const onEvent = vi.mocked(subscribe).mock.calls[0]![1] as (
+      envelope: EventEnvelope
+    ) => void
+    act(() => {
+      onEvent({
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "session_started",
+        session_id: "sess-1",
+      } as EventEnvelope)
+      onEvent({
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "prompting",
+      } as EventEnvelope)
+      onEvent({
+        seq: 3,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "connected",
+      } as EventEnvelope)
+    })
+    expect(h.store!.getConnection(TAB)?.turnEndSeq).toBe(1)
+
+    h.acpTouchConnection.mockResolvedValue(true)
+    await act(async () => {
+      await h.actions!.connect(RESCUE_TAB, "claude_code", "/tmp/x", "sess-1")
+    })
+
+    const rescued = h.store!.getConnection(RESCUE_TAB)
+    expect(rescued?.connectionId).toBe("spawned-conn")
+    expect(rescued?.status).toBe("connected")
+    expect(rescued?.turnEndSeq ?? 0).toBe(0)
+  })
+
   it("still connects when the backend GC'd the connection mid-probe", async () => {
     // Web/attach transport: `onDetached("connection_gone")` drops the entry
     // outright. That is NOT a rekey — nothing else holds the connection — so

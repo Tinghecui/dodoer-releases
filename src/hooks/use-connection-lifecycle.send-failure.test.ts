@@ -261,6 +261,30 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
     }
   )
 
+  // #1962：断网时发的，调用方把它放回排队区、连接恢复后自动重发：提示要照实说
+  // 会自动发出，不说「发送失败」。
+  it("says the message goes out once the link is back when the caller will resend it", async () => {
+    const error = new TypeError("Failed to fetch")
+    sendPrompt.mockRejectedValue(error)
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    document.documentElement.lang = "zh-CN"
+    const onSendFailed = vi.fn(() => "auto_resend" as const)
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft(), null, { onSendFailed })
+      await flush()
+    })
+
+    expect(onSendFailed).toHaveBeenCalledTimes(1)
+    expect(toastError).toHaveBeenCalledTimes(1)
+    const title = String(toastError.mock.calls[0][0])
+    expect(title).toContain("连接恢复后会自动发出")
+    expect(title).not.toContain("sendPromptFailed")
+    document.documentElement.lang = ""
+    consoleError.mockRestore()
+  })
+
   it("does not toast a failure when the caller saw the server take the message", async () => {
     sendPrompt.mockRejectedValue({
       code: "network_error",

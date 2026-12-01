@@ -121,6 +121,14 @@ describe("read / write", () => {
     ])
   })
 
+  // #1962：断网时没发出去的那条读回成 send_failed：刷新以后不再自动重发。
+  it("reads a message that could not reach the server as send_failed", () => {
+    writeStoredQueue(KEY, [item("a", { failed: true, failure: "offline" })])
+    expect(readStoredQueue(KEY)).toEqual([
+      { ...item("a"), failed: true, failure: "send_failed" },
+    ])
+  })
+
   it("still reads an untyped failure from older data as restored", () => {
     writeStoredQueue(KEY, [item("a", { failed: true })])
     expect(readStoredQueue(KEY)).toEqual([

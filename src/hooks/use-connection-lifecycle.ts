@@ -17,6 +17,7 @@ import {
 } from "@/lib/connection-teardown"
 import { TurnBusyError } from "@/lib/turn-busy"
 import { isUncertainSendError } from "@/lib/cowork/uncertain-send"
+import { coworkText } from "@/lib/cowork/i18n"
 import { ConversationMovedError } from "@/lib/conversation-moved"
 import { asPromptImagesTooLarge } from "@/lib/prompt-images-too-large"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -26,11 +27,13 @@ import { getAgentLabel } from "@/lib/custom-agents"
 /**
  * 发送失败时叫调用方。Cowork fork (#984)：`info.uncertain` 是没等到回应、
  * 不知道服务器收没收到；调用方确认收到了就返回 `"delivered"`。
+ * #1962：调用方把它留着、连接恢复后会自动重发的，返回 `"auto_resend"`，
+ * 失败提示照实说「连接恢复后会自动发出」。
  */
 export type SendFailedCallback = (
   error: unknown,
   info?: { uncertain: boolean }
-) => "delivered" | void
+) => "delivered" | "auto_resend" | void
 
 interface UseConnectionLifecycleOptions {
   contextKey: string
@@ -710,9 +713,8 @@ export function useConnectionLifecycle({
         // #984：没等到回应的，先问调用方服务器回传过这条没有；回传过就是
         // 送到了（回复照常会来），不报失败。
         const uncertain = isUncertainSendError(e)
-        if (uncertain && onSendFailed?.(e, { uncertain }) === "delivered") {
-          return
-        }
+        const verdict = uncertain ? onSendFailed?.(e, { uncertain }) : undefined
+        if (verdict === "delivered") return
         const appError = extractAppCommandError(e)
         const message =
           appError?.message ??
@@ -720,7 +722,16 @@ export function useConnectionLifecycle({
         notify({
           level: "error",
           key: `send-failed:${contextKey}`,
-          title: t("errors.sendPromptFailed", { error: message }),
+          // #1962：调用方会在连接恢复后自动重发的，照实说会自动发出。
+          title:
+            verdict === "auto_resend"
+              ? coworkText(
+                  typeof document === "undefined"
+                    ? "en"
+                    : document.documentElement.lang,
+                  "sendOfflineWillResend"
+                )
+              : t("errors.sendPromptFailed", { error: message }),
         })
         // Let the caller settle its optimistic state (roll back the phantom
         // user turn, drop out of awaiting_persist so the queue keeps

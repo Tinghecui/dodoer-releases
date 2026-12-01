@@ -21,6 +21,13 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // `--handoff-check <清单文件>`：原地换程序之前，旧程序用将要换上去的这个程序跑一遍，
+    // 看它认不认这份交接清单（#1982）。只读这个文件就退出：在读令牌（fd 0）、开日志、
+    // 开库之前，不碰数据库、不碰清单里列的 fd。
+    if let Some(code) = codeg_lib::handoff::run_check_flag(&args) {
+        return ExitCode::from(code);
+    }
+
     // `--supervise`: run as the process supervisor that owns the worker's
     // lifecycle (PID 1 in Docker). It spawns `codeg-server` without this
     // flag and relaunches it after an in-place upgrade. Never returns.

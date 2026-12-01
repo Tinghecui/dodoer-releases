@@ -71,6 +71,8 @@ pub mod folder_links;
 pub mod forge;
 pub mod git_credential;
 pub mod git_repo;
+// 原地换程序的交接清单（#1982）：格式、读写、校验、`--handoff-check`。
+pub mod handoff;
 pub mod history_capture;
 pub mod history_store;
 /// Cowork fork: the desktop app's browser and computer use, served to its

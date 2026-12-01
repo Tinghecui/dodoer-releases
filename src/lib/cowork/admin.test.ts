@@ -13,7 +13,10 @@ import {
   adminCcr,
   adminCcrDisable,
   adminCcrEnable,
+  adminCcrBindMine,
   adminCcrInstall,
+  adminCcrRelogin,
+  adminCcrUnbind,
   adminGroupCreate,
   adminGroupDelete,
   adminGroupLeaderSet,
@@ -164,6 +167,8 @@ describe("每个 op 发出的参数和读回来的结果", () => {
       loggedIn: false,
       enabled: true,
       installing: false,
+      binding: null,
+      bindable: false,
     }
     expect(await adminCcr("bob")).toEqual(read)
     expect(lastCall()[1]).toEqual({ op: "ccr", name: "bob" })
@@ -180,6 +185,41 @@ describe("每个 op 发出的参数和读回来的结果", () => {
     expect(await adminCcrDisable("bob")).toEqual(read)
     expect(lastCall()[1]).toEqual({ op: "ccr_disable", name: "bob" })
     expect(lastCall()[2]).toEqual({ timeoutMs: undefined })
+  })
+
+  it("用我的 ccr、收回、重新写入登录：都用长超时，返回值照 ccr 读（#2071）", async () => {
+    env.call.mockResolvedValue({
+      ...CCR,
+      loggedIn: true,
+      binding: { by: "admin", email: "boss@example.test", admin: "alice" },
+      bindable: true,
+    })
+    const read = {
+      installed: true,
+      version: "1.2.3",
+      loggedIn: true,
+      enabled: true,
+      installing: false,
+      binding: { by: "admin", email: "boss@example.test", admin: "alice" },
+      bindable: true,
+    }
+    expect(await adminCcrBindMine("bob")).toEqual(read)
+    expect(lastCall()[0]).toBe(COWORK_ADMIN_COMMAND)
+    expect(lastCall()[1]).toEqual({ op: "ccr_bind_mine", name: "bob" })
+    expect(lastCall()[2]).toEqual({ timeoutMs: ADMIN_LONG_TIMEOUT_MS })
+
+    expect(await adminCcrRelogin("bob")).toEqual(read)
+    expect(lastCall()[1]).toEqual({ op: "ccr_relogin", name: "bob" })
+    expect(lastCall()[2]).toEqual({ timeoutMs: ADMIN_LONG_TIMEOUT_MS })
+
+    env.call.mockResolvedValue({ ...CCR, binding: null, bindable: true })
+    expect(await adminCcrUnbind("bob")).toEqual({
+      ...read,
+      loggedIn: false,
+      binding: null,
+    })
+    expect(lastCall()[1]).toEqual({ op: "ccr_unbind", name: "bob" })
+    expect(lastCall()[2]).toEqual({ timeoutMs: ADMIN_LONG_TIMEOUT_MS })
   })
 
   it("groups", async () => {
@@ -246,6 +286,8 @@ describe("宽容地读", () => {
       loggedIn: false,
       enabled: false,
       installing: false,
+      binding: null,
+      bindable: false,
     })
     expect(
       normalizeAdminGroup({ id: 3, members: [{ name: "bob", role: "boss" }] })
@@ -261,6 +303,41 @@ describe("宽容地读", () => {
       normalizeAdminCcr({ installed: false, installing: true }).installing
     ).toBe(true)
     expect(normalizeAdminCcr({ installing: "true" }).installing).toBe(false)
+  })
+
+  it("ccr 的绑定：认 self / admin 两种，别的都读成没绑（#2071）", () => {
+    expect(
+      normalizeAdminCcr({
+        binding: { by: "self", email: "bob@example.test", admin: null },
+        bindable: true,
+      })
+    ).toMatchObject({
+      binding: { by: "self", email: "bob@example.test", admin: null },
+      bindable: true,
+    })
+    expect(
+      normalizeAdminCcr({
+        binding: { by: "admin", email: "boss@example.test", admin: "alice" },
+      }).binding
+    ).toEqual({ by: "admin", email: "boss@example.test", admin: "alice" })
+    // 缺字段、类型不对：没绑、不能绑
+    expect(normalizeAdminCcr({})).toMatchObject({
+      binding: null,
+      bindable: false,
+    })
+    expect(
+      normalizeAdminCcr({ binding: "admin", bindable: "true" })
+    ).toMatchObject({ binding: null, bindable: false })
+    expect(
+      normalizeAdminCcr({ binding: { by: "boss", email: "x@example.test" } })
+        .binding
+    ).toBeNull()
+    expect(normalizeAdminCcr({ binding: [] }).binding).toBeNull()
+    // email、admin 类型不对时当空
+    expect(
+      normalizeAdminCcr({ binding: { by: "admin", email: 1, admin: {} } })
+        .binding
+    ).toEqual({ by: "admin", email: "", admin: null })
   })
 
   it("只有 === true 才算真", () => {

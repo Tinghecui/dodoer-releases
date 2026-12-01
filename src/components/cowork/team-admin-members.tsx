@@ -29,9 +29,12 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
   adminCcr,
+  adminCcrBindMine,
   adminCcrDisable,
   adminCcrEnable,
   adminCcrInstall,
+  adminCcrRelogin,
+  adminCcrUnbind,
   adminUserAdd,
   adminUserDisable,
   adminUserEnable,
@@ -60,7 +63,16 @@ interface OneTimeSecret {
 type PendingAction = { kind: "disable" | "enable" | "reset"; user: AdminUser }
 
 /** ccr 面板上正在等服务端回的那一个按钮。 */
-type CcrAction = "install" | "enable" | "disable"
+type CcrAction =
+  | "install"
+  | "enable"
+  | "disable"
+  | "bind"
+  | "unbind"
+  | "relogin"
+
+/** 绑定那三个按钮（#2071）：服务端可能要跑一两分钟，等的时候转圈。 */
+const CCR_BIND_ACTIONS: readonly CcrAction[] = ["bind", "unbind", "relogin"]
 
 /**
  * 一次 `cowork_admin` 失败给人看的样子：登录过期带门户链接（有的话），
@@ -257,6 +269,9 @@ function AddUserForm({
 /**
  * 展开一行时的 ccr：状态、三个按钮、装了没登录时的说明。
  *
+ * 服务端回了绑定字段时（#2071）多一行「绑的是谁的中继账户」，和「用我的
+ * ccr」或「收回」「重新写入登录」；服务器太老不回这些字段时界面和原来一样。
+ *
  * `ccr_install` 在服务端要等十几秒才回（#1966）：等的这段时间显示「正在安装」
  * 和转圈；装完说清楚现在是不是已经启用（服务端装完可能顺手启用，会改掉这位
  * 同事的工作区走哪个 Claude）。启用、停用只能点和当前状态相反的那个。
@@ -275,6 +290,8 @@ function CcrPanel({
   // 最近一次操作是这里点的安装：装完（包括轮询到装完）要说清楚启用没有
   const [afterInstall, setAfterInstall] = useState(false)
   const [error, setError] = useState<CoworkTeamError | null>(null)
+  // 「收回」先确认：员工本机的 ccr 会马上用不了
+  const [confirmUnbind, setConfirmUnbind] = useState(false)
   const mounted = useRef(true)
 
   const run = useCallback(
@@ -358,6 +375,16 @@ function CcrPanel({
   else if (!ccr.loggedIn) state = t("adminCcrNotLoggedIn")
   else state = t("adminCcrLoggedIn")
 
+  const binding = ccr?.binding ?? null
+  let bindingText: string | null = null
+  if (binding?.by === "self")
+    bindingText = t("adminCcrBindingSelf", { email: binding.email })
+  else if (binding?.by === "admin")
+    bindingText = t("adminCcrBindingAdmin", {
+      admin: binding.admin ?? binding.email,
+    })
+  const bindWorking = pending !== null && CCR_BIND_ACTIONS.includes(pending)
+
   return (
     <div className="space-y-2 border-t border-border px-3 py-2">
       {!ccr && busy && (
@@ -375,6 +402,16 @@ function CcrPanel({
             </span>
           )}
         </div>
+      )}
+      {bindingText && <p className="text-xs">{bindingText}</p>}
+      {bindWorking && (
+        <p
+          role="status"
+          className="flex items-center gap-1.5 text-xs text-muted-foreground"
+        >
+          <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+          {t("adminCcrBindWorking")}
+        </p>
       )}
       {installing && (
         <p
@@ -394,7 +431,7 @@ function CcrPanel({
             : t("adminCcrInstalledNotEnabled")}
         </p>
       )}
-      {ccr && ccr.installed && !ccr.loggedIn && !ccr.installing && (
+      {ccr && ccr.installed && !ccr.loggedIn && !ccr.installing && !binding && (
         <p className="text-xs text-muted-foreground">
           {t("adminCcrLoginHint")}
         </p>
@@ -427,6 +464,39 @@ function CcrPanel({
         >
           {t("adminCcrDisable")}
         </Button>
+        {ccr && !binding && ccr.bindable && (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={locked}
+            onClick={() => run("bind", () => adminCcrBindMine(name))}
+          >
+            {t("adminCcrBindMine")}
+          </Button>
+        )}
+        {binding && (
+          <>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={locked}
+              onClick={() => setConfirmUnbind(true)}
+            >
+              {t("adminCcrUnbind")}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={locked}
+              onClick={() => run("relogin", () => adminCcrRelogin(name))}
+            >
+              {t("adminCcrRelogin")}
+            </Button>
+          </>
+        )}
       </div>
       {needsInstall && (
         <p className="text-xs text-muted-foreground">
@@ -434,6 +504,29 @@ function CcrPanel({
         </p>
       )}
       {error && <TeamAdminErrorNotice error={error} portalUrl={portalUrl} />}
+      <AlertDialog open={confirmUnbind} onOpenChange={setConfirmUnbind}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("adminCcrConfirmUnbindTitle", { name })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("adminCcrConfirmUnbindBody")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("adminCancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmUnbind(false)
+                run("unbind", () => adminCcrUnbind(name))
+              }}
+            >
+              {t("adminConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

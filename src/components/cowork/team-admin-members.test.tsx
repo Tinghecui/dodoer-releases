@@ -90,7 +90,7 @@ async function confirmDialog() {
 }
 
 // 服务端回的样子：平时不带 installing
-const CCR: Omit<AdminCcr, "installing"> = {
+const CCR: Omit<AdminCcr, "installing" | "binding" | "bindable"> = {
   installed: true,
   version: "1.2.3",
   loggedIn: false,
@@ -540,6 +540,194 @@ describe("ccr（#1882 完成标准 5）", () => {
     expect(
       await within(bob).findByText("正在安装，稍后再试")
     ).toBeInTheDocument()
+  })
+})
+
+describe("用管理员的 ccr 给员工登录（#2071）", () => {
+  async function expand(name: string) {
+    const row = await rowOf(name)
+    fireEvent.click(within(row).getByRole("button", { name: T.adminCcrShow }))
+    return row
+  }
+
+  const BY_ADMIN = { by: "admin", email: "boss@example.test", admin: "alice" }
+
+  function newButtons(row: HTMLElement) {
+    return [T.adminCcrBindMine, T.adminCcrUnbind, T.adminCcrRelogin].map(
+      (name) => within(row).queryByRole("button", { name })
+    )
+  }
+
+  it("服务器不回新字段：没有绑定行、没有新按钮，照旧提示进终端登录", async () => {
+    route({ ccr: () => CCR })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotLoggedIn)
+    expect(newButtons(bob)).toEqual([null, null, null])
+    expect(within(bob).queryByText(/boss@example\.test/)).toBeNull()
+    expect(within(bob).getByText(T.adminCcrLoginHint)).toBeInTheDocument()
+  })
+
+  it("能绑、还没绑：只有「用我的 ccr」", async () => {
+    route({ ccr: () => ({ ...CCR, binding: null, bindable: true }) })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotLoggedIn)
+    const [bind, unbind, relogin] = newButtons(bob)
+    expect(bind).not.toBeNull()
+    expect(bind).not.toBeDisabled()
+    expect(unbind).toBeNull()
+    expect(relogin).toBeNull()
+  })
+
+  it("员工自己绑的：显示邮箱（自己的账户），有收回和重新写入，没有登录提示", async () => {
+    route({
+      ccr: () => ({
+        ...CCR,
+        loggedIn: true,
+        binding: { by: "self", email: "bob@example.test", admin: null },
+        bindable: true,
+      }),
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    expect(
+      await within(bob).findByText(
+        en.CoworkTeam.adminCcrBindingSelf.replace("{email}", "bob@example.test")
+      )
+    ).toBeInTheDocument()
+    const [bind, unbind, relogin] = newButtons(bob)
+    expect(bind).toBeNull()
+    expect(unbind).not.toBeNull()
+    expect(relogin).not.toBeNull()
+    expect(within(bob).queryByText(T.adminCcrLoginHint)).toBeNull()
+  })
+
+  it("已绑定但没登录上：也不再提示进终端登录", async () => {
+    route({ ccr: () => ({ ...CCR, binding: BY_ADMIN, bindable: false }) })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotLoggedIn)
+    expect(
+      within(bob).getByText(
+        en.CoworkTeam.adminCcrBindingAdmin.replace("{admin}", "alice")
+      )
+    ).toBeInTheDocument()
+    expect(within(bob).queryByText(T.adminCcrLoginHint)).toBeNull()
+    // 不能绑也照样能收回、重新写入
+    const [bind, unbind, relogin] = newButtons(bob)
+    expect(bind).toBeNull()
+    expect(unbind).not.toBeNull()
+    expect(relogin).not.toBeNull()
+  })
+
+  it("点「用我的 ccr」：长超时，等待时转圈、所有按钮锁住，回来显示管理员的账户", async () => {
+    let finish: (value: unknown) => void = () => {}
+    route({
+      ccr: () => ({ ...CCR, binding: null, bindable: true }),
+      ccr_bind_mine: () => new Promise((resolve) => (finish = resolve)),
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotLoggedIn)
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminCcrBindMine })
+    )
+    const progress = await within(bob).findByRole("status")
+    expect(progress).toHaveTextContent(T.adminCcrBindWorking)
+    expect(progress.querySelector(".animate-spin")).not.toBeNull()
+    for (const name of [
+      T.adminCcrBindMine,
+      T.adminCcrInstall,
+      T.adminCcrEnable,
+    ]) {
+      expect(within(bob).getByRole("button", { name })).toBeDisabled()
+    }
+    expect(calls("ccr_bind_mine")[0][1]).toEqual({
+      op: "ccr_bind_mine",
+      name: "bob",
+    })
+    expect(calls("ccr_bind_mine")[0][2]).toEqual({
+      timeoutMs: ADMIN_LONG_TIMEOUT_MS,
+    })
+    await act(async () => {
+      finish({
+        ...CCR,
+        loggedIn: true,
+        enabled: true,
+        binding: BY_ADMIN,
+        bindable: true,
+      })
+    })
+    expect(
+      await within(bob).findByText(
+        en.CoworkTeam.adminCcrBindingAdmin.replace("{admin}", "alice")
+      )
+    ).toBeInTheDocument()
+    expect(within(bob).queryByText(T.adminCcrBindWorking)).toBeNull()
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrUnbind })
+    ).not.toBeDisabled()
+  })
+
+  it("「收回」先确认：取消不调，确认后调 ccr_unbind", async () => {
+    route({
+      ccr: () => ({
+        ...CCR,
+        loggedIn: true,
+        binding: BY_ADMIN,
+        bindable: true,
+      }),
+      ccr_unbind: () => ({ ...CCR, binding: null, bindable: true }),
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrLoggedIn)
+    fireEvent.click(within(bob).getByRole("button", { name: T.adminCcrUnbind }))
+    let dialog = await screen.findByRole("alertdialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: T.adminCancel }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(calls("ccr_unbind")).toHaveLength(0)
+
+    fireEvent.click(within(bob).getByRole("button", { name: T.adminCcrUnbind }))
+    dialog = await screen.findByRole("alertdialog")
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: T.adminConfirm })
+    )
+    expect(
+      await within(bob).findByRole("button", { name: T.adminCcrBindMine })
+    ).toBeInTheDocument()
+    expect(calls("ccr_unbind")[0][1]).toEqual({ op: "ccr_unbind", name: "bob" })
+    expect(calls("ccr_unbind")[0][2]).toEqual({
+      timeoutMs: ADMIN_LONG_TIMEOUT_MS,
+    })
+    expect(
+      within(bob).queryByRole("button", { name: T.adminCcrUnbind })
+    ).toBeNull()
+  })
+
+  it("「重新写入登录」调 ccr_relogin，出错显示服务端的 message", async () => {
+    route({
+      ccr: () => ({ ...CCR, binding: BY_ADMIN, bindable: true }),
+      ccr_relogin: () => failWith("relay", "中继暂时连不上"),
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotLoggedIn)
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminCcrRelogin })
+    )
+    expect(await within(bob).findByText("中继暂时连不上")).toBeInTheDocument()
+    expect(calls("ccr_relogin")[0][1]).toEqual({
+      op: "ccr_relogin",
+      name: "bob",
+    })
+    expect(calls("ccr_relogin")[0][2]).toEqual({
+      timeoutMs: ADMIN_LONG_TIMEOUT_MS,
+    })
+    expect(
+      within(bob).getByRole("button", { name: T.adminCcrRelogin })
+    ).not.toBeDisabled()
   })
 })
 

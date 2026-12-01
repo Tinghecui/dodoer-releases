@@ -69,6 +69,19 @@ export interface AdminCcr {
   enabled: boolean
   /** `ccr_install` 等到头还没装完时为真：隔一阵子再调 `ccr` 看。 */
   installing: boolean
+  /** 员工的 ccr 绑的是谁的中继账户；没绑、服务器太老不回这个字段时为 null。 */
+  binding: AdminCcrBinding | null
+  /** 能不能「用我的 ccr」：服务器支持、调用的管理员自己绑好了中继账户时为真。 */
+  bindable: boolean
+}
+
+/** ccr 的绑定（#2071）：员工自己绑的（`self`），或者管理员替他绑的（`admin`）。 */
+export interface AdminCcrBinding {
+  by: "self" | "admin"
+  /** 中继账户的邮箱。 */
+  email: string
+  /** 替他绑的管理员登录名；自己绑的为 null。 */
+  admin: string | null
 }
 
 export interface AdminGroupMember {
@@ -169,6 +182,18 @@ export function normalizeAdminUserState(raw: unknown): AdminUserState {
   return { name: str(r.name), disabled: r.disabled === true }
 }
 
+/** 绑定：不是对象、`by` 不认识时当没绑；邮箱、管理员名不是文字时当空。 */
+function ccrBinding(raw: unknown): AdminCcrBinding | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const r = raw as Raw
+  if (r.by !== "self" && r.by !== "admin") return null
+  return {
+    by: r.by,
+    email: typeof r.email === "string" ? r.email : "",
+    admin: typeof r.admin === "string" && r.admin ? r.admin : null,
+  }
+}
+
 export function normalizeAdminCcr(raw: unknown): AdminCcr {
   const r = obj(raw)
   return {
@@ -177,6 +202,8 @@ export function normalizeAdminCcr(raw: unknown): AdminCcr {
     loggedIn: r.loggedIn === true,
     enabled: r.enabled === true,
     installing: r.installing === true,
+    binding: ccrBinding(r.binding),
+    bindable: r.bindable === true,
   }
 }
 
@@ -276,6 +303,27 @@ export async function adminCcrEnable(name: string): Promise<AdminCcr> {
 
 export async function adminCcrDisable(name: string): Promise<AdminCcr> {
   return normalizeAdminCcr(await callCoworkAdmin("ccr_disable", { name }))
+}
+
+/** 用管理员自己的中继账户给员工登录 ccr（#2071）；员工没装 ccr 时服务端会先装。 */
+export async function adminCcrBindMine(name: string): Promise<AdminCcr> {
+  return normalizeAdminCcr(
+    await callCoworkAdmin("ccr_bind_mine", { name }, ADMIN_LONG_TIMEOUT_MS)
+  )
+}
+
+/** 收回员工的 ccr 登录：员工本机的 ccr 马上用不了。 */
+export async function adminCcrUnbind(name: string): Promise<AdminCcr> {
+  return normalizeAdminCcr(
+    await callCoworkAdmin("ccr_unbind", { name }, ADMIN_LONG_TIMEOUT_MS)
+  )
+}
+
+/** 按现在的绑定把登录重新写到员工那边一次。 */
+export async function adminCcrRelogin(name: string): Promise<AdminCcr> {
+  return normalizeAdminCcr(
+    await callCoworkAdmin("ccr_relogin", { name }, ADMIN_LONG_TIMEOUT_MS)
+  )
 }
 
 export async function adminGroups(): Promise<AdminGroup[]> {

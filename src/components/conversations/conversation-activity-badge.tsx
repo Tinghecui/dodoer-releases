@@ -83,6 +83,7 @@ export function ConversationActivityBadge({
   unread = false,
   taskCanceled = false,
   abandonedTasks,
+  undelivered = false,
   timeLabel,
   timeClassName,
 }: {
@@ -118,6 +119,9 @@ export function ConversationActivityBadge({
   taskCanceled?: boolean
   /** #817：这一轮没跑完时跟着没了的后台任务名，只写进红叉的悬停（多一行）。 */
   abandonedTasks?: string[]
+  /** #2045：这一轮没跑完是因为最后一条消息没发出去、还留在排队区：红叉的
+   *  悬停多一行说明（只和 `cancelled` 一起用）。 */
+  undelivered?: boolean
   timeLabel?: string
   /** The time label's weight and colour (the sidebar emphasises the
    *  selected row's). */
@@ -275,6 +279,7 @@ export function ConversationActivityBadge({
             names: abandonedTasks.join(", "),
           })
         : null,
+      undelivered ? t("statusUndeliveredMessage") : null,
     ]
       .filter((line): line is string => line != null)
       .join("\n")

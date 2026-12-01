@@ -838,7 +838,7 @@ describe("a send that got no answer but reached the server", () => {
 // 「本轮未完成」，侧栏、团队档不再当成待查看。判断见 undelivered-first-message。
 describe("undelivered first message ends the turn as not finished", () => {
   it("writes cancelled to the row and the local list when the head fails", () => {
-    const effect = between("shouldMarkUndeliveredFirstMessage({", "}, [\n")
+    const effect = between("shouldMarkUndeliveredMessage({", "}, [\n")
     expect(effect).toContain("queueHeadFailed")
     expect(effect).toContain("rowStatus")
     expect(effect).toContain('updateConversationStatus(id, "cancelled")')
@@ -850,13 +850,46 @@ describe("undelivered first message ends the turn as not finished", () => {
   // #1821：队首失败种类要传进判断（restored、offline 不标），也要进依赖，
   // 不然种类变了 effect 不重跑；参数在类型上是可选的，漏传编译不报错
   it("passes the head failure kind and depends on it", () => {
-    const effect = between("shouldMarkUndeliveredFirstMessage({", "}, [\n")
+    const effect = between("shouldMarkUndeliveredMessage({", "}, [\n")
     expect(effect).toContain("queueHeadFailure: queueHeadFailureKind,")
     const deps = between(
-      "shouldMarkUndeliveredFirstMessage({",
+      "shouldMarkUndeliveredMessage({",
       "// Cowork fork（#792）"
     )
     const depList = deps.slice(deps.indexOf("}, [\n"))
     expect(depList).toContain("queueHeadFailureKind,")
+  })
+
+  // #2045：老会话标「本轮未完成」时记下原来的状态，排队区删掉那条后改回去
+  it("remembers the old status and restores it when the message is deleted", () => {
+    const effect = between("shouldMarkUndeliveredMessage({", "}, [\n")
+    expect(effect).toContain("undeliveredMarkRef.current =")
+    expect(effect).toContain("previousStatus: rowStatus")
+    // 改之前算不算未读也记下，改回去时原来已读的不变成蓝点
+    expect(effect).toContain("previousUnread: isConversationUnreadNow(row)")
+    const del = between(
+      "const handleQueueDelete = useCallback(",
+      "// Cowork fork（#792）"
+    )
+    expect(del).toContain("restoreStatusAfterUndeliveredDelete(")
+    expect(del).toContain("mqRemove(itemId)")
+    expect(del).toContain("updateConversationStatus(id, restore.status)")
+    expect(del).toContain("if (restore.unread) return")
+    // 等接口回来时已经又换了状态的不记成看过
+    expect(del).toContain(
+      "if (now?.status === restore.status) markConversationSeen(id)"
+    )
+    // 不按 id、不按删的是否失败认，按删完排队区还剩不剩消息认
+    expect(del).toContain(
+      "otherItemsLeft: msgQueue.some((item) => item.id !== itemId)"
+    )
+    // 新的一轮开始以后旧标记作废，清标记的 effect 写在记标记的前面
+    const clearAt = source.indexOf("shouldClearUndeliveredMark(rowStatus)")
+    expect(clearAt).toBeGreaterThan(-1)
+    expect(clearAt).toBeLessThan(
+      source.indexOf("shouldMarkUndeliveredMessage({")
+    )
+    expect(source).not.toContain("onQueueDelete={mqRemove}")
+    expect(source).toContain("onQueueDelete={handleQueueDelete}")
   })
 })

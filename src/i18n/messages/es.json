@@ -2391,6 +2391,7 @@
       "statusUncertainSilent": "Sin actividad nueva desde hace mucho y sin procesos hijos activos",
       "statusBackgroundTasks": "Tareas: {names}",
       "statusAbandonedBackgroundTasks": "Tareas en segundo plano sin terminar: {names}",
+      "statusUndeliveredMessage": "El último mensaje no se envió: reinténtalo o bórralo en la cola",
       "statusAwaitingQuestionBadge": "Esperando tu respuesta",
       "statusAwaitingPermissionBadge": "Esperando tu aprobación",
       "statusAwaitingPlanBadge": "El plan espera tu aprobación",

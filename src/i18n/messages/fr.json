@@ -2391,6 +2391,7 @@
       "statusUncertainSilent": "Aucune nouvelle activité depuis longtemps, et aucun processus enfant actif",
       "statusBackgroundTasks": "Tâches : {names}",
       "statusAbandonedBackgroundTasks": "Tâches en arrière-plan non terminées : {names}",
+      "statusUndeliveredMessage": "Le dernier message n'a pas été envoyé — réessayez ou supprimez-le dans la file",
       "statusAwaitingQuestionBadge": "En attente de votre réponse",
       "statusAwaitingPermissionBadge": "En attente de votre approbation",
       "statusAwaitingPlanBadge": "Le plan attend votre approbation",

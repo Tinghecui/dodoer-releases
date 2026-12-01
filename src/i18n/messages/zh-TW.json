@@ -2391,6 +2391,7 @@
       "statusUncertainSilent": "很久沒有新動靜，智能體底下也沒有存活的子進程",
       "statusBackgroundTasks": "任務：{names}",
       "statusAbandonedBackgroundTasks": "背景任務沒有跑完：{names}",
+      "statusUndeliveredMessage": "最後一則訊息沒送出去，可在排隊區重試或刪除",
       "statusAwaitingQuestionBadge": "等你回答問題",
       "statusAwaitingPermissionBadge": "等你核准操作",
       "statusAwaitingPlanBadge": "等你確認計畫",

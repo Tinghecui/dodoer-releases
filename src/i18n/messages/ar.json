@@ -2391,6 +2391,7 @@
       "statusUncertainSilent": "لا نشاط جديد منذ وقت طويل، ولا توجد عمليات فرعية حية",
       "statusBackgroundTasks": "المهام: {names}",
       "statusAbandonedBackgroundTasks": "مهام في الخلفية لم تكتمل: {names}",
+      "statusUndeliveredMessage": "آخر رسالة لم تُرسل — أعد المحاولة أو احذفها من قائمة الانتظار",
       "statusAwaitingQuestionBadge": "بانتظار إجابتك",
       "statusAwaitingPermissionBadge": "بانتظار موافقتك",
       "statusAwaitingPlanBadge": "الخطة بانتظار موافقتك",

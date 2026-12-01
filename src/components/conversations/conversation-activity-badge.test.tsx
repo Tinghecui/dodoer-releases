@@ -107,3 +107,29 @@ describe("ConversationActivityBadge schedule watch", () => {
     expect(container.querySelector("[data-background-pending]")).not.toBeNull()
   })
 })
+
+// #2045：最后一条消息没发出去、还在排队区：红叉的悬停写明消息没发出去
+describe("ConversationActivityBadge undelivered message", () => {
+  it("says the last message was not sent under the cross's title", () => {
+    const cross = renderBadge(
+      <ConversationActivityBadge
+        running={false}
+        cancelled
+        unread
+        undelivered
+      />,
+      "zh-CN"
+    )
+    expect(cross.getAttribute("title")).toBe(
+      "本轮未完成，尚未查看\n最后一条消息没发出去，可在排队区重试或删除"
+    )
+  })
+
+  it("leaves the title alone when nothing is left undelivered", () => {
+    const cross = renderBadge(
+      <ConversationActivityBadge running={false} cancelled unread />,
+      "zh-CN"
+    )
+    expect(cross.getAttribute("title")).toBe("本轮未完成，尚未查看")
+  })
+})

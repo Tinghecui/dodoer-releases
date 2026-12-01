@@ -2391,6 +2391,7 @@
       "statusUncertainSilent": "很久没有新动静，智能体下面也没有活着的子进程",
       "statusBackgroundTasks": "任务：{names}",
       "statusAbandonedBackgroundTasks": "后台任务没有跑完：{names}",
+      "statusUndeliveredMessage": "最后一条消息没发出去，可在排队区重试或删除",
       "statusAwaitingQuestionBadge": "等你回答问题",
       "statusAwaitingPermissionBadge": "等你批准操作",
       "statusAwaitingPlanBadge": "等你确认计划",

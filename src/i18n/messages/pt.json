@@ -2391,6 +2391,7 @@
       "statusUncertainSilent": "Sem nova atividade há muito tempo e sem processos filhos ativos",
       "statusBackgroundTasks": "Tarefas: {names}",
       "statusAbandonedBackgroundTasks": "Tarefas em segundo plano não concluídas: {names}",
+      "statusUndeliveredMessage": "A última mensagem não foi enviada — tente de novo ou apague-a na fila",
       "statusAwaitingQuestionBadge": "Aguardando sua resposta",
       "statusAwaitingPermissionBadge": "Aguardando sua aprovação",
       "statusAwaitingPlanBadge": "O plano aguarda sua aprovação",

@@ -2391,6 +2391,7 @@
       "statusUncertainSilent": "Lange keine neue Aktivität und keine laufenden Kindprozesse",
       "statusBackgroundTasks": "Aufgaben: {names}",
       "statusAbandonedBackgroundTasks": "Hintergrundaufgaben nicht abgeschlossen: {names}",
+      "statusUndeliveredMessage": "Letzte Nachricht wurde nicht gesendet – in der Warteschlange erneut senden oder löschen",
       "statusAwaitingQuestionBadge": "Wartet auf deine Antwort",
       "statusAwaitingPermissionBadge": "Wartet auf deine Genehmigung",
       "statusAwaitingPlanBadge": "Plan wartet auf deine Genehmigung",

@@ -4,6 +4,7 @@ import {
   memo,
   useState,
   useCallback,
+  useSyncExternalStore,
   type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
@@ -50,6 +51,10 @@ import { SidebarGoalBadge } from "./sidebar-goal-badge"
 import { useConversationGoalStatus } from "@/hooks/use-conversation-goal-status"
 import { isGoalOpen } from "@/lib/conversation-goal-status"
 import { cn } from "@/lib/utils"
+import {
+  hasStoredQueue,
+  subscribeStoredQueues,
+} from "@/lib/cowork/message-queue-storage"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
   ContextMenu,
@@ -488,6 +493,13 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
     [conversation.id, conversation.parent_id, unreadShortcut]
   )
   const isCancelled = status === "cancelled"
+  // #2045：本轮未完成、排队区还存着没发出去的消息：红叉悬停写明消息没发出去
+  const hasQueued = useSyncExternalStore(
+    subscribeStoredQueues,
+    () => hasStoredQueue(conversation.id),
+    () => false
+  )
+  const undelivered = isCancelled && hasQueued
   // The activity badge shows its red "turn did not finish" cross (nothing
   // outranks it): unread then rides on that cross instead of the separate
   // dot, whose "finished, not viewed" would contradict it (#102).
@@ -794,6 +806,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                         unread={isUnread}
                         taskCanceled={taskCanceled}
                         abandonedTasks={backgroundMark.abandoned?.names}
+                        undelivered={undelivered}
                         timeLabel={timeLabel}
                         timeClassName={
                           isSelected

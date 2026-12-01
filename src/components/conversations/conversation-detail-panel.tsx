@@ -189,8 +189,17 @@ import {
   type FailedTurnSend,
 } from "@/lib/cowork/failed-turn"
 import { readStoredQueue } from "@/lib/cowork/message-queue-storage"
-import { shouldMarkUndeliveredFirstMessage } from "@/lib/cowork/undelivered-first-message"
-import { markConversationSeen } from "@/stores/conversation-seen-store"
+import {
+  hasPriorTurns,
+  restoreStatusAfterUndeliveredDelete,
+  shouldClearUndeliveredMark,
+  shouldMarkUndeliveredMessage,
+  type UndeliveredMark,
+} from "@/lib/cowork/undelivered-first-message"
+import {
+  isConversationUnreadNow,
+  markConversationSeen,
+} from "@/stores/conversation-seen-store"
 import {
   clearDraftCreateTicket,
   createOrAdoptDraftConversation,
@@ -1490,10 +1499,20 @@ const ConversationTabView = memo(function ConversationTabView({
           ?.message_count ?? null)
   )
   const loadedTurnCount = detail?.turns_total ?? detail?.turns.length ?? 0
+  // #2045：已经回完的老会话里后来的消息没发出去，也改成「本轮未完成」，并记下
+  // 改之前的状态：用户在排队区删掉这条后改回去（见 handleQueueDelete）。重试
+  // 发出去以后后端照常写「进行中」，不用这里改。
+  const undeliveredMarkRef = useRef<UndeliveredMark | null>(null)
+  // 会话不再是「本轮未完成」（重试发出去、新的一轮开始了）就清掉标记：这一轮
+  // 后来被停止、中途崩溃时后端标的是真正的未完成，不能再按旧标记改回去。
+  // 要写在标记的 effect 前面：同一次提交里先清旧的、再记新的
+  useEffect(() => {
+    if (shouldClearUndeliveredMark(rowStatus)) undeliveredMarkRef.current = null
+  }, [rowStatus])
   useEffect(() => {
     if (dbConversationId == null) return
     if (
-      !shouldMarkUndeliveredFirstMessage({
+      !shouldMarkUndeliveredMessage({
         queueHeadFailed,
         // #1821 刷新后读回的、#1962 断网待重发的队首都不算没送达
         queueHeadFailure: queueHeadFailureKind,
@@ -1504,9 +1523,23 @@ const ConversationTabView = memo(function ConversationTabView({
     )
       return
     const id = dbConversationId
+    // 记下改之前算不算未读：改状态会更新会话时间，改回去时照原样保留已读
+    const row = useAppWorkspaceStore
+      .getState()
+      .conversations.find((c) => c.id === id)
+    undeliveredMarkRef.current =
+      rowStatus != null &&
+      row != null &&
+      hasPriorTurns({ rowMessageCount, loadedTurnCount })
+        ? {
+            conversationId: id,
+            previousStatus: rowStatus,
+            previousUnread: isConversationUnreadNow(row),
+          }
+        : null
     updateConversationLocal(id, { status: "cancelled" })
     updateConversationStatus(id, "cancelled").catch((err) => {
-      console.error("[conversation] mark undelivered first message:", err)
+      console.error("[conversation] mark undelivered message:", err)
     })
   }, [
     dbConversationId,
@@ -1517,6 +1550,41 @@ const ConversationTabView = memo(function ConversationTabView({
     loadedTurnCount,
     updateConversationLocal,
   ])
+  // #2045：删完排队区空了、会话还停在「本轮未完成」时，改回原来的「待复查」
+  // 或「已完成」。不按标记时那条的 id 认（点过重试又失败时，放回队首的是新 id
+  // 的一条），也不要求删的这条还是发送失败的（点了重试、还没连上就删掉）。
+  // 排队区还剩别的消息时不改回，等它也删掉或发出去。改状态会更新会话时间，
+  // 原来已读的改完记成看过，不变成蓝点（同 withoutUnreadChange）。
+  const handleQueueDelete = useCallback(
+    (itemId: string) => {
+      const restore = restoreStatusAfterUndeliveredDelete(
+        undeliveredMarkRef.current,
+        {
+          conversationId: dbConversationId,
+          otherItemsLeft: msgQueue.some((item) => item.id !== itemId),
+        },
+        rowStatus
+      )
+      mqRemove(itemId)
+      if (restore == null || dbConversationId == null) return
+      undeliveredMarkRef.current = null
+      const id = dbConversationId
+      updateConversationLocal(id, { status: restore.status })
+      updateConversationStatus(id, restore.status)
+        .then(() => {
+          if (restore.unread) return
+          // 等接口回来这段时间里又标了红叉、换了状态的，不再记成看过
+          const now = useAppWorkspaceStore
+            .getState()
+            .conversations.find((c) => c.id === id)
+          if (now?.status === restore.status) markConversationSeen(id)
+        })
+        .catch((err) => {
+          console.error("[conversation] restore status after delete:", err)
+        })
+    },
+    [dbConversationId, msgQueue, rowStatus, mqRemove, updateConversationLocal]
+  )
 
   // Cowork fork（#792）：连上了、但连的还是别的目录 / 智能体（刚用完上一个
   // 会话就新建聊天），这种「没就绪」不算不可用，上面那条不管；换目录的重连
@@ -3944,7 +4012,7 @@ const ConversationTabView = memo(function ConversationTabView({
       onEnqueue={mqEnqueue}
       onQueueReorder={mqReorder}
       onQueueEdit={handleQueueEdit}
-      onQueueDelete={mqRemove}
+      onQueueDelete={handleQueueDelete}
       onQueueRetry={handleQueueRetry}
       onQueueRetryAll={handleQueueRetryAll}
       queueFailedHeadNotice={queueFailedHeadNotice}
@@ -4079,7 +4147,7 @@ const ConversationTabView = memo(function ConversationTabView({
                 onEnqueue={mqEnqueue}
                 onQueueReorder={mqReorder}
                 onQueueEdit={handleQueueEdit}
-                onQueueDelete={mqRemove}
+                onQueueDelete={handleQueueDelete}
                 onQueueRetry={handleQueueRetry}
                 onQueueRetryAll={handleQueueRetryAll}
                 queueFailedHeadNotice={queueFailedHeadNotice}

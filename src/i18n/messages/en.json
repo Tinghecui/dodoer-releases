@@ -2391,6 +2391,7 @@
       "statusUncertainSilent": "No new activity for a long time, and no live child processes",
       "statusBackgroundTasks": "Tasks: {names}",
       "statusAbandonedBackgroundTasks": "Background tasks did not finish: {names}",
+      "statusUndeliveredMessage": "Last message wasn't sent — retry or delete it in the queue",
       "statusAwaitingQuestionBadge": "Needs your answer",
       "statusAwaitingPermissionBadge": "Needs your approval",
       "statusAwaitingPlanBadge": "Plan needs your approval",

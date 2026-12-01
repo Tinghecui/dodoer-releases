@@ -2391,6 +2391,7 @@
       "statusUncertainSilent": "長い間新しい動きがなく、稼働中の子プロセスもありません",
       "statusBackgroundTasks": "タスク：{names}",
       "statusAbandonedBackgroundTasks": "バックグラウンドタスクが完了していません：{names}",
+      "statusUndeliveredMessage": "最後のメッセージは送信されていません。キューで再試行または削除できます",
       "statusAwaitingQuestionBadge": "回答待ち",
       "statusAwaitingPermissionBadge": "承認待ち",
       "statusAwaitingPlanBadge": "プランの承認待ち",

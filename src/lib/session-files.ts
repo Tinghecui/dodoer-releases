@@ -5,6 +5,7 @@ import {
   applyTextEdits,
   countUnifiedDiffLineChanges,
   editFragmentTextsAt,
+  estimateChangedLineStats,
   estimateEditFragmentStats,
   splitNormalizedLines,
   textEditsLineDelta,
@@ -922,23 +923,98 @@ interface FileLineState {
   deletions: number
   // 新建过（write / 补丁 Add File）：additions 记的是文件现在的行数
   created: boolean
-  // 新建过的文件现在的内容，套不上编辑以后就不知道了（null）
+  // 新建过的文件现在的内容，套不上编辑以后就不知道了（null）；原有文件知道
+  // baseline 时也记，用来算这一轮的净改动
   content: string | null
+  // 原有文件在这一轮改之前的全文：第一次改它的是整篇覆盖、能从覆盖补丁和写入
+  // 的内容反推出原文时才知道，知道了 additions / deletions 记的是原文到现在
+  // 内容的净差；不知道（null）就把每次改动的增删相加
+  baseline: string | null
+  // 这一轮改过它几次
+  ops: number
+}
+
+/** 一个文件这一轮还没改过时的累计。 */
+function emptyFileLineState(): FileLineState {
+  return {
+    additions: 0,
+    deletions: 0,
+    created: false,
+    content: null,
+    baseline: null,
+    ops: 0,
+  }
+}
+
+/**
+ * 从整篇覆盖的补丁和写入后的全文反推文件原来的全文。补丁只带改动附近的几行，
+ * 块与块之间、第一块之前、最后一块之后没变的行从写入的内容里取；补丁新的
+ * 一边和写入的内容对不上、块头读不出来时返回 null。
+ */
+export function overwriteBaseline(
+  patch: string,
+  written: string
+): string | null {
+  const newLines = splitNormalizedLines(written)
+  const old: string[] = []
+  // 写入后的内容里已经对过的行数
+  let cursor = 0
+  let inHunk = false
+  let sawHunk = false
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("@@")) {
+      const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line)
+      if (!m) return null
+      // 新文件一边的起始行；只有 0 行时块头写的是前一行
+      const count = m[2] === undefined ? 1 : Number(m[2])
+      const start = count === 0 ? Number(m[1]) : Number(m[1]) - 1
+      if (start < cursor || start > newLines.length) return null
+      old.push(...newLines.slice(cursor, start))
+      cursor = start
+      inHunk = true
+      sawHunk = true
+      continue
+    }
+    if (!inHunk) continue
+    if (line.startsWith("\\")) continue
+    if (line.startsWith("-")) {
+      old.push(line.slice(1))
+    } else if (line.startsWith("+")) {
+      if (newLines[cursor] !== line.slice(1)) return null
+      cursor++
+    } else if (line.startsWith(" ") || line === "") {
+      if (newLines[cursor] !== line.slice(1)) return null
+      old.push(line.slice(1))
+      cursor++
+    } else {
+      return null
+    }
+  }
+  if (!sawHunk) return null
+  old.push(...newLines.slice(cursor))
+  return old.length > 0 ? `${old.join("\n")}\n` : ""
 }
 
 /**
  * 把一次操作记到文件的累计上。新建（write 整篇写入、补丁 Add File）是把整个
  * 文件写成这次的内容：之前的增删都被覆盖，从这次写入的行数重新算起。新建过
  * 的文件之后再改，记的是文件现在有几行（新文件卡片显示的就是它）：能套到已知
- * 内容上的编辑照着改一遍再数，套不上的按换行符 / 补丁的净增减算。
+ * 内容上的编辑照着改一遍再数，套不上的按换行符 / 补丁的净增减算。原有文件
+ * 第一次被整篇覆盖、能反推出原文时，之后都按原文到现在内容的净差算；有一步
+ * 套不上就退回把每次的增删相加。
+ *
+ * overwritePatch 是 write 覆盖原有文件时工具报的补丁（见 writeOverwritePatch）。
  */
 function applyFileOp(
   acc: FileLineState,
   toolName: string,
   op: FileOpDescriptor,
   diff: DiffStat | null,
-  overwritesExisting = false
+  overwritePatch: string | null = null
 ): void {
+  const overwritesExisting = overwritePatch !== null
+  const firstOp = acc.ops === 0
+  acc.ops++
   // 覆盖的是原来就有的文件（不是这次回复里新建的）：算一次修改，diff 是工具
   // 报的补丁的增删；这次回复里新建过的，覆盖了还是新文件，按新内容重新算
   const createsFile =
@@ -946,6 +1022,7 @@ function applyFileOp(
     !(overwritesExisting && !acc.created)
   if (createsFile) {
     acc.created = true
+    acc.baseline = null
     acc.content = op.created
     acc.additions =
       op.created !== null ? countLines(op.created) : (diff?.additions ?? 0)
@@ -969,8 +1046,33 @@ function applyFileOp(
     }
     acc.content = edited
   } else {
-    acc.additions += diff?.additions ?? 0
-    acc.deletions += diff?.deletions ?? 0
+    if (overwritePatch !== null && firstOp && op.created !== null) {
+      acc.baseline = overwriteBaseline(overwritePatch, op.created)
+    }
+    let next: string | null = null
+    if (acc.baseline !== null) {
+      if (toolName === "write" || op.created !== null) {
+        next = op.created
+      } else if (acc.content !== null) {
+        next = op.edits
+          ? applyTextEdits(acc.content, op.edits)
+          : op.patchHunks
+            ? applyPatchHunks(acc.content, op.patchHunks)
+            : null
+      }
+    }
+    if (acc.baseline !== null && next !== null) {
+      const net = estimateChangedLineStats(acc.baseline, next)
+      acc.additions = net.additions
+      acc.deletions = net.deletions
+      acc.content = next
+    } else {
+      // 不知道原文或套不上：从这里起照旧相加
+      acc.baseline = null
+      acc.content = null
+      acc.additions += diff?.additions ?? 0
+      acc.deletions += diff?.deletions ?? 0
+    }
   }
 }
 
@@ -997,8 +1099,8 @@ interface TurnFileChange {
   /** 归一化后的工具名和这次对文件做了什么，分组时按回复卡片的算法累计行数 */
   toolName: string
   op: FileOpDescriptor
-  /** write 覆盖的是已经存在的文件（见 writeOverwritePatch） */
-  overwritesExisting: boolean
+  /** write 覆盖已经存在的文件时工具报的补丁（见 writeOverwritePatch） */
+  overwritePatch: string | null
 }
 
 /**
@@ -1049,7 +1151,7 @@ function turnFileChanges(turn: MessageTurn): TurnFileChange[] {
         diff: diffChunk?.trim() ? diffChunk.trim() : null,
         toolName: normalized,
         op: describeFileOp(normalized, block.input_preview, normalizedPath),
-        overwritesExisting: overwrite !== null,
+        overwritePatch: overwrite,
       })
     }
   }
@@ -1157,7 +1259,7 @@ export function extractSessionFilesGrouped(
       let file = currentByPath.get(change.path)
       if (!file) {
         file = {
-          state: { additions: 0, deletions: 0, created: false, content: null },
+          state: emptyFileLineState(),
           entries: [],
         }
         currentByPath.set(change.path, file)
@@ -1168,7 +1270,7 @@ export function extractSessionFilesGrouped(
         change.toolName,
         change.op,
         { additions: change.additions, deletions: change.deletions },
-        change.overwritesExisting
+        change.overwritePatch
       )
       if (file.state.created) {
         for (const earlier of file.entries) {
@@ -1176,6 +1278,14 @@ export function extractSessionFilesGrouped(
           earlier.deletions = 0
         }
         entry.additions = file.state.additions
+      } else if (file.state.baseline !== null) {
+        // 按原文算净差的：整个数同样记在最近一条上
+        for (const earlier of file.entries) {
+          earlier.additions = 0
+          earlier.deletions = 0
+        }
+        entry.additions = file.state.additions
+        entry.deletions = file.state.deletions
       }
     }
   }
@@ -1301,12 +1411,9 @@ export function extractReplyFileChanges(
         let acc = byPath.get(normalizedPath)
         if (!acc) {
           acc = {
+            ...emptyFileLineState(),
             path: normalizedPath,
-            additions: 0,
-            deletions: 0,
             diffs: [],
-            created: false,
-            content: null,
           }
           byPath.set(normalizedPath, acc)
           order.push(normalizedPath)
@@ -1316,7 +1423,7 @@ export function extractReplyFileChanges(
           block.input_preview,
           normalizedPath
         )
-        applyFileOp(acc, normalized, op, diff, overwrite !== null)
+        applyFileOp(acc, normalized, op, diff, overwrite)
         if (diffChunk?.trim()) acc.diffs.push(diffChunk.trim())
       }
     }

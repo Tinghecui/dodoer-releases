@@ -948,6 +948,63 @@ describe("整篇写入已经存在的文件算修改", () => {
     const [group] = extractSessionFilesGrouped([userTurn("u1", "go"), ...turns])
     expect(group.files.reduce((sum, f) => sum + f.additions, 0)).toBe(3)
   })
+
+  // 先整篇覆盖原有的两行文件，再改其中一行：显示这一轮的净改动，不是两次相加
+  const REWRITE_PATCH =
+    "--- a//repo/notes.md\n+++ b//repo/notes.md\n@@ -1,2 +1,2 @@\n-line1\n-line2-edited\n+alpha\n+beta"
+
+  function rewriteThenEdit(): MessageTurn[] {
+    return [
+      writeWithOutput("a1", "t1", "alpha\nbeta\n", REWRITE_PATCH),
+      editTurn("a2", "t2", "/repo/notes.md", "beta", "beta-edited"),
+    ]
+  }
+
+  it("覆盖后再编辑，回复卡片显示这一轮的净改动", () => {
+    const [file] = extractReplyFileChanges(rewriteThenEdit())
+    expect({ additions: file.additions, deletions: file.deletions }).toEqual({
+      additions: 2,
+      deletions: 2,
+    })
+  })
+
+  it("覆盖后再编辑，消息导航各条相加也是净改动", () => {
+    const [group] = extractSessionFilesGrouped([
+      userTurn("u1", "go"),
+      ...rewriteThenEdit(),
+    ])
+    expect({
+      additions: group.files.reduce((sum, f) => sum + f.additions, 0),
+      deletions: group.files.reduce((sum, f) => sum + f.deletions, 0),
+    }).toEqual({ additions: 2, deletions: 2 })
+  })
+
+  it("覆盖补丁和写入的内容对不上、反推不出原文时，照旧相加", () => {
+    // 补丁新的一边是 alpha / beta，写入的却是 gamma：不知道原文
+    const [file] = extractReplyFileChanges([
+      writeWithOutput("a1", "t1", "gamma\n", REWRITE_PATCH),
+      editTurn("a2", "t2", "/repo/notes.md", "gamma", "gamma-edited"),
+    ])
+    expect({ additions: file.additions, deletions: file.deletions }).toEqual({
+      additions: 3,
+      deletions: 3,
+    })
+  })
+
+  it("补丁只覆盖文件中间一段时，用写入的内容补齐没变的行", () => {
+    // 原文 a..f，只改了 d；补丁只带 b..f 这一段
+    const patch =
+      "--- a//repo/notes.md\n+++ b//repo/notes.md\n@@ -2,5 +2,5 @@\n b\n c\n-d\n+D\n e\n f"
+    const [file] = extractReplyFileChanges([
+      writeWithOutput("a1", "t1", "a\nb\nc\nD\ne\nf\n", patch),
+      editTurn("a2", "t2", "/repo/notes.md", "D", "d"),
+    ])
+    // 改回去了：净改动为零
+    expect({ additions: file.additions, deletions: file.deletions }).toEqual({
+      additions: 0,
+      deletions: 0,
+    })
+  })
 })
 
 describe("Edit 只在末尾加一个空行", () => {

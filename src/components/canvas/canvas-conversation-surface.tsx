@@ -67,6 +67,7 @@ import type {
 } from "@/lib/types"
 import { cn, randomUUID } from "@/lib/utils"
 import { userPromptHistory } from "@/lib/composer-history"
+import { turnEndedSince, type TurnEndObserved } from "@/lib/turn-end-signal"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
   getTimelineTurns,
@@ -598,12 +599,18 @@ export function CanvasConversationSurface({
 
   // Promote the finished turn on the prompting → idle edge, then refresh the
   // per-turn metadata (token counts, duration) the summary row shows.
-  const prevStatusRef = useRef(connStatus)
+  // #1931：重连补发的整轮没有这个边沿，连接的结束计数变了也算（`turnEndedSince`）。
+  const connTurnEndSeq = conn.turnEndSeq
+  const prevStatusRef = useRef<TurnEndObserved>({
+    status: connStatus,
+    turnEndSeq: connTurnEndSeq,
+  })
   const syncCancelRef = useRef<(() => void) | null>(null)
   useEffect(() => {
-    const wasPrompting = prevStatusRef.current === "prompting"
-    prevStatusRef.current = connStatus
-    if (!wasPrompting || connStatus === "prompting") return
+    const prev = prevStatusRef.current
+    const next = { status: connStatus, turnEndSeq: connTurnEndSeq }
+    prevStatusRef.current = next
+    if (!turnEndedSince(prev, next)) return
     completeTurn(effectiveConversationId)
     syncCancelRef.current?.()
     syncCancelRef.current = null
@@ -614,7 +621,13 @@ export function CanvasConversationSurface({
         effectiveConversationId
       )
     }
-  }, [completeTurn, connStatus, effectiveConversationId, syncTurnMetadata])
+  }, [
+    completeTurn,
+    connStatus,
+    connTurnEndSeq,
+    effectiveConversationId,
+    syncTurnMetadata,
+  ])
   useEffect(() => () => syncCancelRef.current?.(), [])
 
   // The send queue, the same hook and flush rules as the tab view's

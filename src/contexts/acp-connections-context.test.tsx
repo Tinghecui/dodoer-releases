@@ -5650,6 +5650,44 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
     expect(h.store!.getConnection(TAB)!.sessionFailures).toHaveLength(0)
   })
 
+  it("counts a turn replayed whole after a reconnect as ended (#1931)", async () => {
+    // 断网期间另一端跑完的一轮：开始和结束在同一批补发里应用完，状态前后都是
+    // connected。会话面板靠结束计数收尾，所以计数要加一。
+    const handlers = await connectGrokOwner()
+    const before = h.store!.getConnection(TAB)!.turnEndSeq ?? 0
+
+    act(() => {
+      handlers.onReplay(
+        [
+          {
+            seq: 1,
+            connection_id: "spawned-conn",
+            type: "status_changed",
+            status: "prompting",
+          } as EventEnvelope,
+          {
+            seq: 2,
+            connection_id: "spawned-conn",
+            type: "content_delta",
+            text: "来自另一端的回复",
+          } as EventEnvelope,
+          {
+            seq: 3,
+            connection_id: "spawned-conn",
+            type: "turn_complete",
+            session_id: "s-replayed",
+            stop_reason: "end_turn",
+          } as EventEnvelope,
+        ],
+        3
+      )
+    })
+
+    const conn = h.store!.getConnection(TAB)!
+    expect(conn.status).toBe("connected")
+    expect(conn.turnEndSeq).toBe(before + 1)
+  })
+
   it("does not re-announce notices replayed after a reconnect", async () => {
     // Catching up on a gap re-applies what happened while this client was
     // away. The store must converge; the toasts must not fire a burst of

@@ -144,6 +144,9 @@ export interface UseConnectionReturn {
    *  ending the parent cancels them. See
    *  `ConnectionState.delegatedChildren`. */
   delegatedChildren: string[]
+  /** #1931：这条连接上结束过几轮（见 `ConnectionState.turnEndSeq`），没有读作 0。
+   *  回合结束的 effect 和状态一起看（`turnEndedSince`）。 */
+  turnEndSeq: number
   connect: (
     agentType: AgentType,
     workingDir?: string,
@@ -332,6 +335,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const backgroundTasks = connection?.backgroundTasks ?? EMPTY_BACKGROUND_TASKS
   const delegatedChildren =
     connection?.delegatedChildren ?? EMPTY_DELEGATED_CHILDREN
+  const turnEndSeq = connection?.turnEndSeq ?? 0
 
   const connect = useCallback(
     (
@@ -446,6 +450,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       backgroundOutstanding,
       backgroundTasks,
       delegatedChildren,
+      turnEndSeq,
       connect,
       disconnect,
       reapplyConfig,
@@ -495,6 +500,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       backgroundOutstanding,
       backgroundTasks,
       delegatedChildren,
+      turnEndSeq,
       connect,
       disconnect,
       reapplyConfig,

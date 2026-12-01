@@ -597,6 +597,14 @@ export interface ConnectionState {
    */
   hasPrompted: boolean
   /**
+   * #1931：这条连接上结束过几轮（状态从 `prompting` 变成别的，加一）。
+   * 会话面板靠「看到 prompting → 别的」这个边沿收尾一轮；断网重连时服务器把
+   * 错过的整轮一次补发，开始和结束在同一批里应用完，React 只看到
+   * connected → connected，边沿没了，那一轮就一直显示进行中。面板同时看这个
+   * 计数，变了也收尾（见 `turnEndedSince`）。没有这个字段读作 0。
+   */
+  turnEndSeq?: number
+  /**
    * A turn the user stopped, while the agent may still be reporting on it.
    * codeg ends a stopped turn the moment the user asks
    * (`ConnectionCommand::Cancel` emits `turn_complete` before the agent
@@ -2483,6 +2491,8 @@ function connectionsReducer(
         // whatever the user sent (the backend clears its copy the same way).
         updated.promptSuggestion = null
       } else if (conn.status === "prompting") {
+        // #1931：结束了一轮，记一笔（重连补发的整轮也算到这里）。
+        updated.turnEndSeq = (conn.turnEndSeq ?? 0) + 1
         // Prompt cycle ended: clear in-flight Claude API retry banner.
         updated.claudeApiRetry = null
         // AIR failures deliberately NOT settled here: leaving `prompting`

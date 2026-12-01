@@ -147,6 +147,7 @@ import {
 } from "@/lib/api"
 import { createConversationWorktreeWatchingSetup } from "@/lib/conversation-worktree-setup"
 import { isWindowedDetail } from "@/lib/turn-window"
+import { turnEndedSince, type TurnEndObserved } from "@/lib/turn-end-signal"
 import {
   flushRetryDelayMs,
   isConnectionReady,
@@ -1116,7 +1117,12 @@ const ConversationTabView = memo(function ConversationTabView({
   const [uncertainSends] = useState(() =>
     createUncertainSendWatch<{ queueItemId: string; draft: PromptDraft }>()
   )
-  const prevConnStatusRef = useRef(connStatus)
+  // #1931：回合结束的 effect 上次看到的状态和结束计数（见 `turnEndedSince`）。
+  const connTurnEndSeq = conn.turnEndSeq
+  const prevConnStatusRef = useRef<TurnEndObserved>({
+    status: connStatus,
+    turnEndSeq: connTurnEndSeq,
+  })
   // #1120：上一轮失败时发出去的那条（见回合结束的 effect）。也存进
   // localStorage（`writeFailedTurnSend`），刷新以后「重试」照样重发原样；
   // 这里是存不下时（太大）的后备。
@@ -1135,9 +1141,12 @@ const ConversationTabView = memo(function ConversationTabView({
     optimisticTurnId: string
   } | null>(null)
   useEffect(() => {
-    const wasPrompting = prevConnStatusRef.current === "prompting"
-    prevConnStatusRef.current = connStatus
-    if (!wasPrompting || connStatus === "prompting") return
+    // 平常是 prompting → 别的这个边沿；重连补发的整轮（开始和结束在同一批里
+    // 应用完）没有边沿，看连接的结束计数（#1931）。
+    const prevObserved = prevConnStatusRef.current
+    const observed = { status: connStatus, turnEndSeq: connTurnEndSeq }
+    prevConnStatusRef.current = observed
+    if (!turnEndedSince(prevObserved, observed)) return
 
     const sent = lastSentRef.current
     lastSentRef.current = null
@@ -1234,6 +1243,7 @@ const ConversationTabView = memo(function ConversationTabView({
     completeTurn,
     conn.connectionId,
     connStatus,
+    connTurnEndSeq,
     dbConversationId,
     discardTurn,
     effectiveConversationId,

@@ -169,6 +169,7 @@ import {
 import { notify } from "@/lib/notify"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
+  getRuntimeSession,
   getTimelineTurns,
   resetConversationRuntimeStore,
   useConversationRuntimeStore,
@@ -722,5 +723,54 @@ describe("a persisted conversation the workspace store does list", () => {
     expect(lifecycle.handleSend.mock.calls[0][2]).toEqual(
       expect.objectContaining({ folderId: 9, conversationId: 2 })
     )
+  })
+})
+
+// #1931：断网期间另一端跑完的一轮，重连后由服务器补发，开始和结束在同一批里
+// 应用完，卡片只看到 connected → connected。连接的结束计数变了也要收尾，
+// 不然那一轮一直显示进行中。
+describe("a turn replayed whole after a reconnect", () => {
+  beforeEach(() => {
+    shell.props = null
+    registry.agents = [agent("codex", "2.0.0")]
+    lifecycle.handleSend.mockReset()
+    resetConversationRuntimeStore()
+    window.localStorage.clear()
+  })
+  afterEach(() => cleanup())
+
+  const card = () => (
+    <CanvasConversationSurface
+      contextKey="canvas-node-9"
+      conversationId={9}
+      agentType="codex"
+      isActive
+    />
+  )
+
+  it("settles the turn when only the connection's turn-end count moved", () => {
+    lifecycle.conn = connection("codex", "connected")
+    const { rerender } = render(card())
+
+    // 补发的过程事件经连接层的镜像写进运行时，按进行中写。
+    act(() => {
+      useConversationRuntimeStore.getState().actions.setLiveMessage(
+        9,
+        {
+          id: "replayed-reply",
+          role: "assistant",
+          content: [{ type: "text", text: "来自另一端的回复" }],
+          startedAt: Date.now() - 1000,
+        },
+        true
+      )
+    })
+    expect(getRuntimeSession(9)?.liveMessage).not.toBeNull()
+
+    // 同一批里那一轮也结束了：状态还是 connected，只有计数加了一。
+    lifecycle.conn = { ...connection("codex", "connected"), turnEndSeq: 1 }
+    rerender(card())
+
+    expect(getRuntimeSession(9)?.liveMessage).toBeNull()
   })
 })

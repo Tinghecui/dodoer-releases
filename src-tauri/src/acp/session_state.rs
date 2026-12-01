@@ -2254,6 +2254,18 @@ impl SessionState {
             .collect()
     }
 
+    /// 目标在跑（最后一次目标快照是「在跑」，见 `goal_active`）并且最近还有动静：
+    /// 空闲回收不该关它。目标的后续几轮是智能体自己发起的，codeg 这边一直是
+    /// 「已连接」，看上去像空闲，其实在干活。
+    ///
+    /// 和后台任务一样有时间上限：按最后一次活动（`last_activity_at`）算，上限是
+    /// `background_keepalive_max_age()`（同一个环境变量，默认 1 小时，0 关掉豁免）。
+    /// 目标卡住、没发出结束快照时，不能让进程永远留着。
+    pub fn goal_holds_connection(&self, now: DateTime<Utc>) -> bool {
+        self.goal_active
+            && now.signed_duration_since(self.last_activity_at) < background_keepalive_max_age()
+    }
+
     /// Whether this connection has launched background work (async sub-agent /
     /// background shell task) that hasn't settled yet — the idle sweeps must
     /// not reap it (disconnecting drops the ACP connection, which
@@ -3998,6 +4010,31 @@ mod tests {
             blocks: vec![],
         });
         assert!(s.pending_plan_approval.is_none());
+    }
+
+    #[test]
+    fn a_running_goal_holds_until_the_keepalive_cap() {
+        let mut s = fresh_state();
+        let now = Utc::now();
+        assert!(!s.goal_holds_connection(now), "no goal, nothing to hold");
+
+        s.goal_active = true;
+        s.last_activity_at = now - chrono::Duration::seconds(600);
+        assert!(s.goal_holds_connection(now), "a running goal holds");
+
+        let cap = background_keepalive_max_age();
+        s.last_activity_at = now - cap - chrono::Duration::seconds(1);
+        assert!(
+            !s.goal_holds_connection(now),
+            "a goal silent past the keepalive cap no longer holds"
+        );
+
+        s.last_activity_at = now;
+        s.goal_active = false;
+        assert!(
+            !s.goal_holds_connection(now),
+            "a paused/finished goal does not hold"
+        );
     }
 
     #[test]

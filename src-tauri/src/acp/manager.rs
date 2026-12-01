@@ -704,6 +704,13 @@ pub(crate) fn teardown_blocker(
     if crate::acp::session_schedules::holds_connection(state, now) {
         return Some(ConnectionBusy::Scheduled);
     }
+    // 目标在跑：后续几轮是智能体自己发起的，codeg 这边一直是「已连接」，空闲
+    // 回收会当它闲着。暂停、完成、清除都会让 `goal_active` 变回假；完全没有
+    // 动静超过后台任务的保活上限时也不再拦（`goal_holds_connection`），卡住的
+    // 目标不能让进程永远留着。
+    if state.goal_holds_connection(now) {
+        return Some(ConnectionBusy::Goal);
+    }
     None
 }
 
@@ -5547,6 +5554,8 @@ impl ConnectionManager {
             if let Some(reason) = teardown_blocker(&s, now, |child| live.contains(child)) {
                 return Some(reason);
             }
+            // 在跑的目标 `teardown_blocker` 已经报了「目标」；这里接住超过保活
+            // 上限的那种：挪动会话不受这个上限影响，和以前一样报「目标」。
             if s.goal_active {
                 return Some(ConnectionBusy::Goal);
             }
@@ -12038,6 +12047,91 @@ mod tests {
         mgr.connections.lock().await.remove("child");
         let n = mgr.sweep_idle(Duration::from_secs(300)).await;
         assert_eq!(n, 1, "with the child gone the idle parent is reclaimed");
+    }
+
+    /// 目标在跑时，后续几轮是智能体自己发起的，连接一直是「已连接」：超过空闲
+    /// 阈值也不能回收。
+    #[tokio::test]
+    async fn sweep_idle_skips_a_running_goal() {
+        let mgr = ConnectionManager::new();
+        insert_fake_connection(&mgr, "goal", AgentType::Codex, None, EventEmitter::Noop).await;
+        mark_goal_active(&mgr, "goal").await;
+        backdate_last_activity(&mgr, "goal", 600).await;
+        let n = mgr.sweep_idle(Duration::from_secs(300)).await;
+        assert_eq!(n, 0, "a connection with a running goal must not be swept");
+        assert!(mgr.connections.lock().await.contains_key("goal"));
+    }
+
+    /// 目标暂停、完成或被清除以后不再拦着，照常回收。`goal_active` 按连接循环的
+    /// 写法（`next_goal_marker` 之后看有没有打开的目标）从快照推出来。
+    #[tokio::test]
+    async fn sweep_idle_reclaims_once_the_goal_is_no_longer_running() {
+        use crate::acp::codex_goal::next_goal_marker;
+        let snapshots = [
+            // 最后一次快照是暂停
+            serde_json::json!({ "objective": "Ship it", "status": "paused" }),
+            // 完成
+            serde_json::json!({ "objective": "Ship it", "status": "complete" }),
+            // 清除
+            serde_json::Value::Null,
+        ];
+        for last in snapshots {
+            let mgr = ConnectionManager::new();
+            insert_fake_connection(&mgr, "goal", AgentType::Codex, None, EventEmitter::Noop).await;
+            let mut open = None;
+            next_goal_marker(
+                &mut open,
+                &serde_json::json!({ "objective": "Ship it", "status": "active" }),
+            );
+            next_goal_marker(&mut open, &last);
+            mgr.get_state("goal")
+                .await
+                .unwrap()
+                .write()
+                .await
+                .goal_active = open.is_some();
+            backdate_last_activity(&mgr, "goal", 600).await;
+            let n = mgr.sweep_idle(Duration::from_secs(300)).await;
+            assert_eq!(n, 1, "a goal whose last snapshot was {last} must not hold");
+            assert!(!mgr.connections.lock().await.contains_key("goal"));
+        }
+
+        // 从来没有目标的连接也照常回收（`goal_active` 是假）。
+        let mgr = ConnectionManager::new();
+        insert_fake_connection(&mgr, "plain", AgentType::Codex, None, EventEmitter::Noop).await;
+        backdate_last_activity(&mgr, "plain", 600).await;
+        assert_eq!(mgr.sweep_idle(Duration::from_secs(300)).await, 1);
+    }
+
+    /// 目标在跑，但最后一次活动早于后台任务的保活上限：当它卡住了，照常回收。
+    #[tokio::test]
+    async fn sweep_idle_reclaims_a_running_goal_past_the_keepalive_cap() {
+        let mgr = ConnectionManager::new();
+        insert_fake_connection(&mgr, "goal", AgentType::Codex, None, EventEmitter::Noop).await;
+        mark_goal_active(&mgr, "goal").await;
+        let cap = crate::acp::session_state::background_keepalive_max_age().num_seconds();
+        backdate_last_activity(&mgr, "goal", cap.max(300) + 60).await;
+        let n = mgr.sweep_idle(Duration::from_secs(300)).await;
+        assert_eq!(n, 1, "a goal silent past the keepalive cap no longer holds");
+        assert!(!mgr.connections.lock().await.contains_key("goal"));
+    }
+
+    /// 挪动会话的忙判断：目标在跑时原因仍是「目标」，和以前一样；最后活动
+    /// 早于保活上限时也一样（挪动会话不受这个上限影响）。
+    #[tokio::test]
+    async fn busy_reason_reports_goal_for_a_running_goal() {
+        let mgr = ConnectionManager::new();
+        insert_fake_connection(&mgr, "goal", AgentType::Codex, None, EventEmitter::Noop).await;
+        let lock = ConversationConnectionsLock {
+            connection_ids: vec!["goal".into()],
+            _guards: Vec::new(),
+        };
+        assert_eq!(mgr.busy_reason(&lock).await, None);
+        mark_goal_active(&mgr, "goal").await;
+        assert_eq!(mgr.busy_reason(&lock).await, Some(ConnectionBusy::Goal));
+        let cap = crate::acp::session_state::background_keepalive_max_age().num_seconds();
+        backdate_last_activity(&mgr, "goal", cap + 60).await;
+        assert_eq!(mgr.busy_reason(&lock).await, Some(ConnectionBusy::Goal));
     }
 
     #[tokio::test]

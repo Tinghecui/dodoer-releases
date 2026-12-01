@@ -797,6 +797,49 @@ export interface DispatcherCreatedConversation {
   conversation: DbConversationSummary
 }
 
+/** 头脑风暴（#2067）登记过的一份结果（`brainstorm_result` 工具写）。镜像 Rust
+ *  `commands::brainstorm::BrainstormResult`。 */
+export interface BrainstormResult {
+  /** 项目名。 */
+  project: string
+  /** 结果文件的绝对路径。 */
+  path: string
+  /** 结果文件第一行的标题。 */
+  title: string
+  /** 待完成项一共几项。 */
+  total: number
+  /** 已经勾上的项数。 */
+  done: number
+  registeredAt: string
+}
+
+/** 一条头脑风暴会话：会话本身、随手记下的原文（没有时是 null）和结果列表。 */
+export interface BrainstormSession {
+  conversation: DbConversationSummary
+  note: string | null
+  results: BrainstormResult[]
+}
+
+/** 头脑风暴的全部会话，最近更新的在前（`list_brainstorm_sessions`）。 */
+export interface BrainstormSessions {
+  folder: FolderDetail
+  sessions: BrainstormSession[]
+}
+
+/** 新建的头脑风暴会话（`create_brainstorm_session`）。 */
+export interface BrainstormCreatedSession {
+  folder: FolderDetail
+  session: BrainstormSession
+}
+
+/** 登记结果后广播的载荷：哪条会话、它现在的全部结果。 */
+export interface BrainstormResultsChanged {
+  conversationId: number
+  results: BrainstormResult[]
+}
+
+export const BRAINSTORM_RESULTS_CHANGED_EVENT = "brainstorm://results-changed"
+
 /**
  * Result of `createChatDir`: a freshly created chat-mode scratch directory
  * (filesystem only — no DB rows). Used to connect ACP at a real cwd the instant
@@ -1519,8 +1562,9 @@ export type ConversationKind = "regular" | "chat" | "loop" | "delegate"
 /** Mirrors Rust `FolderKind` (src-tauri/src/db/entities/folder.rs).
  *  `loop_worktree` is reserved for M2+ — add it here when the variant lands.
  *  `dispatcher` 是全局唯一的调度员文件夹（#1730）：和 `chat` 一样不进任何文件夹
- *  列表，只有调度员页面拿得到它。 */
-export type FolderKind = "regular" | "chat" | "dispatcher"
+ *  列表，只有调度员页面拿得到它。`brainstorm` 是全局唯一的头脑风暴文件夹
+ *  （#2067），同样不进任何文件夹列表，只有头脑风暴页面拿得到它。 */
+export type FolderKind = "regular" | "chat" | "dispatcher" | "brainstorm"
 
 export const STATUS_ORDER: ConversationStatus[] = [
   "in_progress",

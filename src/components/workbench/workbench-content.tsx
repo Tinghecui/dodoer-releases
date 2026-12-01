@@ -20,6 +20,10 @@ import {
   TokenUsagePageTitle,
 } from "@/components/token-usage/token-usage-page"
 import {
+  BrainstormPage,
+  BrainstormPageTitle,
+} from "@/components/brainstorm/brainstorm-page"
+import {
   DispatcherPage,
   DispatcherPageTitle,
 } from "@/components/dispatcher/dispatcher-page"
@@ -43,6 +47,7 @@ const WORKBENCH_ROUTES: Partial<Record<WorkbenchRouteId, ComponentType>> = {
   forge: ForgePage,
   tokenUsage: TokenUsagePage,
   canvas: CanvasPage,
+  brainstorm: BrainstormPage,
   dispatcher: DispatcherPage,
 }
 
@@ -56,6 +61,7 @@ const WORKBENCH_ROUTE_STRIPS: Partial<Record<WorkbenchRouteId, ComponentType>> =
     tokenUsage: TokenUsagePageTitle,
     canvas: CanvasPageTitle,
     apps: AppsPageTitle,
+    brainstorm: BrainstormPageTitle,
     dispatcher: DispatcherPageTitle,
   }
 

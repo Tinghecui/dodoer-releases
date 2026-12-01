@@ -2474,6 +2474,7 @@
       "forge": "Painel do repositório",
       "canvas": "Canvas infinito",
       "apps": "Apps",
+      "brainstorm": "Brainstorm",
       "dispatcher": "Despachante",
       "folderGroup": {
         "newGroup": "Novo grupo",
@@ -8181,6 +8182,32 @@
       "refresh": "Atualizar",
       "close": "Fechar"
     }
+  },
+  "Brainstorm": {
+    "title": "Brainstorm",
+    "loading": "Carregando…",
+    "loadFailed": "Não foi possível abrir o brainstorm",
+    "retry": "Tentar novamente",
+    "notePlaceholder": "Anote uma ideia…",
+    "noteHint": "Enter salva; Shift+Enter quebra a linha. Nada roda até você iniciar a discussão.",
+    "createFailed": "Não foi possível salvar a ideia: {error}",
+    "empty": "Nenhuma ideia ainda. Anote uma acima.",
+    "emptyDetail": "Escolha uma ideia à esquerda ou anote uma nova.",
+    "untitled": "Sem título",
+    "noteHeading": "Sua anotação",
+    "startDiscussion": "Iniciar discussão",
+    "statusNoted": "Recém-anotada",
+    "statusDiscussing": "Em discussão",
+    "statusResults": "Com resultados · {count, plural, one {# item} other {# itens}}",
+    "statusRunning": "Em execução",
+    "statusAwaiting": "Aguardando você",
+    "rename": "Renomear",
+    "renameFailed": "Não foi possível renomear: {error}",
+    "delete": "Excluir",
+    "deleteTitle": "Excluir esta ideia?",
+    "deleteDescription": "A conversa é excluída. Os arquivos de resultado já gravados nos projetos permanecem.",
+    "deleteFailed": "Não foi possível excluir: {error}",
+    "cancel": "Cancelar"
   },
   "Dispatcher": {
     "title": "Despachante",

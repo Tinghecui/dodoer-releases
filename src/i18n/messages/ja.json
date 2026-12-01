@@ -2474,6 +2474,7 @@
       "forge": "リポジトリパネル",
       "canvas": "無限キャンバス",
       "apps": "アプリ",
+      "brainstorm": "ブレインストーミング",
       "dispatcher": "ディスパッチャー",
       "folderGroup": {
         "newGroup": "新しいグループ",
@@ -8181,6 +8182,32 @@
       "refresh": "更新",
       "close": "閉じる"
     }
+  },
+  "Brainstorm": {
+    "title": "ブレインストーミング",
+    "loading": "読み込み中…",
+    "loadFailed": "ブレインストーミングを開けませんでした",
+    "retry": "再試行",
+    "notePlaceholder": "アイデアをメモ…",
+    "noteHint": "Enter で保存、Shift+Enter で改行。「議論を始める」まではエージェントは動きません。",
+    "createFailed": "アイデアを保存できませんでした：{error}",
+    "empty": "まだアイデアはありません。上でメモしてください。",
+    "emptyDetail": "左のアイデアを選ぶか、新しくメモしてください。",
+    "untitled": "無題",
+    "noteHeading": "メモした内容",
+    "startDiscussion": "議論を始める",
+    "statusNoted": "メモ済み",
+    "statusDiscussing": "議論中",
+    "statusResults": "結果あり · {count} 項目",
+    "statusRunning": "実行中",
+    "statusAwaiting": "回答待ち",
+    "rename": "名前を変更",
+    "renameFailed": "名前を変更できませんでした：{error}",
+    "delete": "削除",
+    "deleteTitle": "このアイデアを削除しますか？",
+    "deleteDescription": "会話は削除されます。プロジェクトに書き込まれた結果ファイルはそのまま残ります。",
+    "deleteFailed": "削除できませんでした：{error}",
+    "cancel": "キャンセル"
   },
   "Dispatcher": {
     "title": "ディスパッチャー",

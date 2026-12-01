@@ -708,14 +708,25 @@ describe("Sidebar — fixed nav region", () => {
     expect(spies.setRoute).toHaveBeenCalledWith("apps")
   })
 
-  // #1730 第 5 行：「调度员」在「应用」正下方，点了进调度员页面。
-  it("Dispatcher sits right under Apps and opens the dispatcher route", () => {
+  // #1730 第 5 行：「调度员」在「应用」下面，点了进调度员页面。#2067 起中间
+  // 隔着「头脑风暴」。
+  it("Dispatcher sits under Brainstorm and opens the dispatcher route", () => {
     renderSidebar()
-    const apps = screen.getByRole("button", { name: "Apps" })
+    const brainstorm = screen.getByRole("button", { name: "Brainstorm" })
     const dispatcher = screen.getByRole("button", { name: "Dispatcher" })
-    expect(apps.nextElementSibling).toBe(dispatcher)
+    expect(brainstorm.nextElementSibling).toBe(dispatcher)
     fireEvent.click(dispatcher)
     expect(spies.setRoute).toHaveBeenCalledWith("dispatcher")
+  })
+
+  // #2067 第 3 行：「头脑风暴」在「应用」正下方、「调度员」上面，点了进头脑风暴页面。
+  it("Brainstorm sits between Apps and Dispatcher and opens its route", () => {
+    renderSidebar()
+    const apps = screen.getByRole("button", { name: "Apps" })
+    const brainstorm = screen.getByRole("button", { name: "Brainstorm" })
+    expect(apps.nextElementSibling).toBe(brainstorm)
+    fireEvent.click(brainstorm)
+    expect(spies.setRoute).toHaveBeenCalledWith("brainstorm")
   })
 
   it("New chat returns to the conversation workspace", () => {
@@ -1064,6 +1075,22 @@ describe("Sidebar — Navigation item visibility", () => {
     expect(
       JSON.parse(localStorage.getItem("workspace:sidebar-nav-items") ?? "{}")
     ).toEqual({ dispatcher: false })
+  })
+
+  // #2067 第 3 行：「头脑风暴」也能在显示设置里关掉。
+  it("hides the Brainstorm row from its own menu toggle, and persists it", async () => {
+    renderSidebar()
+    expect(navRow("Brainstorm")).toBeTruthy()
+    await openViewOptionsGroup("Navigation items")
+    await userEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Brainstorm" })
+    )
+    await userEvent.keyboard("{Escape}")
+    expect(navRow("Brainstorm")).toBeNull()
+    expect(navRow("Dispatcher")).toBeTruthy()
+    expect(
+      JSON.parse(localStorage.getItem("workspace:sidebar-nav-items") ?? "{}")
+    ).toEqual({ brainstorm: false })
   })
 
   it("leaves the canvas row out on mobile (#1335)", () => {

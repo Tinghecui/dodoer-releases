@@ -2474,6 +2474,7 @@
       "forge": "Panneau du dépôt",
       "canvas": "Canevas infini",
       "apps": "Applications",
+      "brainstorm": "Remue-méninges",
       "dispatcher": "Répartiteur",
       "folderGroup": {
         "newGroup": "Nouveau groupe",
@@ -8181,6 +8182,32 @@
       "refresh": "Actualiser",
       "close": "Fermer"
     }
+  },
+  "Brainstorm": {
+    "title": "Remue-méninges",
+    "loading": "Chargement…",
+    "loadFailed": "Impossible d’ouvrir le remue-méninges",
+    "retry": "Réessayer",
+    "notePlaceholder": "Notez une idée…",
+    "noteHint": "Entrée l’enregistre ; Maj+Entrée ajoute une ligne. Rien ne démarre avant « Lancer la discussion ».",
+    "createFailed": "Impossible d’enregistrer l’idée : {error}",
+    "empty": "Aucune idée pour l’instant. Notez-en une ci-dessus.",
+    "emptyDetail": "Choisissez une idée à gauche ou notez-en une nouvelle.",
+    "untitled": "Sans titre",
+    "noteHeading": "Votre note",
+    "startDiscussion": "Lancer la discussion",
+    "statusNoted": "Tout juste notée",
+    "statusDiscussing": "En discussion",
+    "statusResults": "Résultats · {count, plural, one {# élément} other {# éléments}}",
+    "statusRunning": "En cours",
+    "statusAwaiting": "Vous attend",
+    "rename": "Renommer",
+    "renameFailed": "Impossible de renommer : {error}",
+    "delete": "Supprimer",
+    "deleteTitle": "Supprimer cette idée ?",
+    "deleteDescription": "La conversation est supprimée. Les fichiers de résultats déjà écrits dans les projets restent en place.",
+    "deleteFailed": "Impossible de supprimer : {error}",
+    "cancel": "Annuler"
   },
   "Dispatcher": {
     "title": "Répartiteur",

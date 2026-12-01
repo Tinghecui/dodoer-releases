@@ -2474,6 +2474,7 @@
       "forge": "Repository panel",
       "canvas": "Infinite Canvas",
       "apps": "Apps",
+      "brainstorm": "Brainstorm",
       "dispatcher": "Dispatcher",
       "folderGroup": {
         "newGroup": "New group",
@@ -8181,6 +8182,32 @@
       "refresh": "Refresh",
       "close": "Close"
     }
+  },
+  "Brainstorm": {
+    "title": "Brainstorm",
+    "loading": "Loading…",
+    "loadFailed": "Couldn't open brainstorm",
+    "retry": "Retry",
+    "notePlaceholder": "Jot down an idea…",
+    "noteHint": "Enter saves it; Shift+Enter starts a new line. Nothing runs until you start the discussion.",
+    "createFailed": "Couldn't save the idea: {error}",
+    "empty": "No ideas yet. Jot one down above.",
+    "emptyDetail": "Pick an idea on the left, or jot down a new one.",
+    "untitled": "Untitled",
+    "noteHeading": "Your note",
+    "startDiscussion": "Start discussion",
+    "statusNoted": "Just noted",
+    "statusDiscussing": "Discussing",
+    "statusResults": "Has results · {count, plural, one {# item} other {# items}}",
+    "statusRunning": "Running",
+    "statusAwaiting": "Waiting for you",
+    "rename": "Rename",
+    "renameFailed": "Couldn't rename: {error}",
+    "delete": "Delete",
+    "deleteTitle": "Delete this idea?",
+    "deleteDescription": "The conversation is deleted. Result files already written into projects stay where they are.",
+    "deleteFailed": "Couldn't delete: {error}",
+    "cancel": "Cancel"
   },
   "Dispatcher": {
     "title": "Dispatcher",

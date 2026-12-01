@@ -11,6 +11,7 @@ import {
 import {
   AppWindow,
   BotMessageSquare,
+  Lightbulb,
   ChevronDown,
   ChevronRight,
   Crosshair,
@@ -163,6 +164,7 @@ const NAV_ITEM_ICONS: Record<SidebarNavItemId, LucideIcon> = {
   forge: LayoutTemplate,
   canvas: MapIcon,
   apps: AppWindow,
+  brainstorm: Lightbulb,
   dispatcher: BotMessageSquare,
 }
 
@@ -993,6 +995,18 @@ export function Sidebar({
             onClick={() => {
               if (isMobile) toggle()
               setRoute("apps")
+            }}
+          />
+        )}
+        {/* #2067：头脑风暴，在「调度员」上面。 */}
+        {!navFolded && isNavItemVisible(navItems, "brainstorm") && (
+          <SidebarNavButton
+            icon={Lightbulb}
+            label={t("brainstorm")}
+            active={routeId === "brainstorm"}
+            onClick={() => {
+              if (isMobile) toggle()
+              setRoute("brainstorm")
             }}
           />
         )}

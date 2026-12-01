@@ -172,6 +172,8 @@ import type {
   CreateChatConversationResult,
   DispatchAnswerRecord,
   DispatchQueuedMessage,
+  BrainstormCreatedSession,
+  BrainstormSessions,
   DispatcherConversations,
   DispatcherCreatedConversation,
   DispatcherCurrentConversation,
@@ -4236,6 +4238,23 @@ export async function createDispatcherConversation(params: {
   return getTransport().call("create_dispatcher_conversation", {
     agentType: params.agentType ?? null,
     model: params.model ?? null,
+  })
+}
+
+// -------- 头脑风暴（#2067）-----------------------------------------------------
+// 两个接口第一次调用时都会建好头脑风暴文件夹；文件夹路径被普通项目占着时报错。
+
+/** 头脑风暴的全部会话（带记下的原文和结果），最近更新的在前。 */
+export async function listBrainstormSessions(): Promise<BrainstormSessions> {
+  return getTransport().call("list_brainstorm_sessions")
+}
+
+/** 随手记：建一条头脑风暴会话，标题锁成这句话。不起智能体、不发消息。 */
+export async function createBrainstormSession(params: {
+  note: string
+}): Promise<BrainstormCreatedSession> {
+  return getTransport().call("create_brainstorm_session", {
+    note: params.note,
   })
 }
 

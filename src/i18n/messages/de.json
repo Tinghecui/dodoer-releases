@@ -2474,6 +2474,7 @@
       "forge": "Repository-Panel",
       "canvas": "Unendlicher Canvas",
       "apps": "Apps",
+      "brainstorm": "Brainstorming",
       "dispatcher": "Dispatcher",
       "folderGroup": {
         "newGroup": "Neue Gruppe",
@@ -8181,6 +8182,32 @@
       "refresh": "Aktualisieren",
       "close": "Schließen"
     }
+  },
+  "Brainstorm": {
+    "title": "Brainstorming",
+    "loading": "Wird geladen…",
+    "loadFailed": "Brainstorming konnte nicht geöffnet werden",
+    "retry": "Erneut versuchen",
+    "notePlaceholder": "Idee notieren…",
+    "noteHint": "Enter speichert, Umschalt+Enter fügt eine Zeile ein. Erst „Diskussion starten“ ruft den Agenten.",
+    "createFailed": "Idee konnte nicht gespeichert werden: {error}",
+    "empty": "Noch keine Ideen. Notiere oben eine.",
+    "emptyDetail": "Wähle links eine Idee oder notiere eine neue.",
+    "untitled": "Ohne Titel",
+    "noteHeading": "Deine Notiz",
+    "startDiscussion": "Diskussion starten",
+    "statusNoted": "Gerade notiert",
+    "statusDiscussing": "In Diskussion",
+    "statusResults": "Ergebnisse · {count, plural, one {# Punkt} other {# Punkte}}",
+    "statusRunning": "Läuft",
+    "statusAwaiting": "Wartet auf dich",
+    "rename": "Umbenennen",
+    "renameFailed": "Umbenennen fehlgeschlagen: {error}",
+    "delete": "Löschen",
+    "deleteTitle": "Diese Idee löschen?",
+    "deleteDescription": "Die Unterhaltung wird gelöscht. Ergebnisdateien, die bereits in Projekte geschrieben wurden, bleiben erhalten.",
+    "deleteFailed": "Löschen fehlgeschlagen: {error}",
+    "cancel": "Abbrechen"
   },
   "Dispatcher": {
     "title": "Dispatcher",

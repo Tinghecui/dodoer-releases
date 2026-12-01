@@ -159,6 +159,12 @@ interface CanvasConversationSurfaceProps {
   /** Focus/priority hint for the connection lifecycle and the transcript. */
   isActive?: boolean
   className?: string
+  /**
+   * 头脑风暴（#2067）的「开始讨论」：外面交来一句话，当作用户在输入框里发的
+   * 消息送出。走和输入框同一条路：连上了就发，没连上先进排队区（带重试），
+   * 连上后自动发。每个 `id` 只发一次。只对已经建好的对话有用。
+   */
+  sendRequest?: { id: string; text: string } | null
 }
 
 /**
@@ -229,6 +235,9 @@ function buildOptimisticUserTurn(draft: PromptDraft, fallback: string) {
   } satisfies MessageTurn
 }
 
+/** 已经交给发送路的 `sendRequest` id（见上）。 */
+const handledSendRequestIds = new Set<string>()
+
 export function CanvasConversationSurface({
   contextKey,
   conversationId,
@@ -241,6 +250,7 @@ export function CanvasConversationSurface({
   folderPickerOverride,
   isActive = true,
   className,
+  sendRequest,
 }: CanvasConversationSurfaceProps) {
   const t = useTranslations("Canvas")
   const sharedT = useTranslations("Folder.chat.shared")
@@ -1026,6 +1036,22 @@ export function CanvasConversationSurface({
   useEffect(() => {
     handleSendRef.current = handleSend
   }, [handleSend])
+
+  // #2067：外面交来的一句话（见 `sendRequest`），每个 id 只交给 handleSend 一次。
+  // 记在模块里而不是 ref 里：切到别的会话再切回来，对话界面会重新挂，同一个
+  // 请求不能再发一遍。
+  const sendRequestId = sendRequest?.id ?? null
+  const sendRequestText = sendRequest?.text ?? ""
+  useEffect(() => {
+    if (sendRequestId == null || dbConversationId == null) return
+    if (handledSendRequestIds.has(sendRequestId)) return
+    if (!sendRequestText.trim()) return
+    handledSendRequestIds.add(sendRequestId)
+    handleSendRef.current({
+      blocks: [{ type: "text", text: sendRequestText }],
+      displayText: sendRequestText,
+    })
+  }, [sendRequestId, sendRequestText, dbConversationId])
 
   const handleAnswerQuestion = useCallback(
     (answer: string) => {

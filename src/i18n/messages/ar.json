@@ -2474,6 +2474,7 @@
       "forge": "لوحة المستودع",
       "canvas": "لوحة لا نهائية",
       "apps": "التطبيقات",
+      "brainstorm": "عصف ذهني",
       "dispatcher": "المُوزِّع",
       "folderGroup": {
         "newGroup": "مجموعة جديدة",
@@ -8181,6 +8182,32 @@
       "refresh": "تحديث",
       "close": "إغلاق"
     }
+  },
+  "Brainstorm": {
+    "title": "عصف ذهني",
+    "loading": "جارٍ التحميل…",
+    "loadFailed": "تعذّر فتح العصف الذهني",
+    "retry": "إعادة المحاولة",
+    "notePlaceholder": "دوّن فكرة…",
+    "noteHint": "Enter للحفظ، وShift+Enter لسطر جديد. لا يعمل الوكيل حتى تبدأ النقاش.",
+    "createFailed": "تعذّر حفظ الفكرة: {error}",
+    "empty": "لا توجد أفكار بعد. دوّن واحدة في الأعلى.",
+    "emptyDetail": "اختر فكرة من اليسار أو دوّن فكرة جديدة.",
+    "untitled": "بلا عنوان",
+    "noteHeading": "ملاحظتك",
+    "startDiscussion": "بدء النقاش",
+    "statusNoted": "دُوّنت للتو",
+    "statusDiscussing": "قيد النقاش",
+    "statusResults": "توجد نتائج · {count} بند",
+    "statusRunning": "قيد التشغيل",
+    "statusAwaiting": "بانتظارك",
+    "rename": "إعادة التسمية",
+    "renameFailed": "تعذّرت إعادة التسمية: {error}",
+    "delete": "حذف",
+    "deleteTitle": "حذف هذه الفكرة؟",
+    "deleteDescription": "ستُحذف المحادثة. تبقى ملفات النتائج المكتوبة في المشاريع كما هي.",
+    "deleteFailed": "تعذّر الحذف: {error}",
+    "cancel": "إلغاء"
   },
   "Dispatcher": {
     "title": "المُوزِّع",

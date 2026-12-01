@@ -85,6 +85,8 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   "forge",
   "canvas",
   "apps",
+  // #2067：头脑风暴，放在「调度员」上面
+  "brainstorm",
   // #1730：调度员，放在「应用」下面
   "dispatcher",
 ] as const

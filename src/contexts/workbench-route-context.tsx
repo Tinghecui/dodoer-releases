@@ -26,6 +26,7 @@ export type WorkbenchRouteId =
   | "tokenUsage"
   | "canvas"
   | "apps"
+  | "brainstorm"
   | "dispatcher"
 
 interface WorkbenchRouteContextValue {

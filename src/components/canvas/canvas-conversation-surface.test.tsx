@@ -599,6 +599,62 @@ describe("a bound card's queue and steering", () => {
     expect(queued().map((item) => item.draft)).toEqual([second])
   })
 
+  // #2067 第 3 行：头脑风暴的「开始讨论」把记下的原文交给对话界面，走和输入框
+  // 同一条发送路：连上了就发，没连上先进排队区、连上再发。同一个请求只发一次。
+  const brainstormCard = (sendRequest: { id: string; text: string } | null) => (
+    <CanvasConversationSurface
+      contextKey="canvas-node-7"
+      conversationId={7}
+      agentType="codex"
+      sendRequest={sendRequest}
+      isActive
+    />
+  )
+
+  it("sends a handed-in message once when connected", async () => {
+    lifecycle.conn = connection("codex", "connected")
+    const { rerender } = render(brainstormCard({ id: "a", text: "my idea" }))
+    await flush()
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+    expect(lifecycle.handleSend.mock.calls[0][0]).toEqual({
+      blocks: [{ type: "text", text: "my idea" }],
+      displayText: "my idea",
+    })
+    expect(lifecycle.handleSend.mock.calls[0][2]).toMatchObject({
+      conversationId: 7,
+    })
+    // 再渲染一次（同一个请求）不会再发。
+    rerender(brainstormCard({ id: "a", text: "my idea" }))
+    await flush()
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+    // 切走再切回来（对话界面重新挂）也不会再发。
+    cleanup()
+    render(brainstormCard({ id: "a", text: "my idea" }))
+    await flush()
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+  })
+
+  it("queues a handed-in message while the connection is not ready", async () => {
+    lifecycle.conn = connection("codex", "connecting")
+    render(brainstormCard({ id: "b", text: "later idea" }))
+    await flush()
+    expect(lifecycle.handleSend).not.toHaveBeenCalled()
+    expect(queued().map((item) => item.draft)).toEqual([
+      {
+        blocks: [{ type: "text", text: "later idea" }],
+        displayText: "later idea",
+      },
+    ])
+  })
+
+  it("sends nothing without a request", async () => {
+    lifecycle.conn = connection("codex", "connected")
+    render(brainstormCard(null))
+    await flush()
+    expect(lifecycle.handleSend).not.toHaveBeenCalled()
+    expect(queued()).toHaveLength(0)
+  })
+
   it("offers no queue on a draft card", () => {
     lifecycle.conn = connection("codex", "prompting")
     renderDraftCard()

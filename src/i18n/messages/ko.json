@@ -2474,6 +2474,7 @@
       "forge": "리포지토리 패널",
       "canvas": "무한 캔버스",
       "apps": "앱",
+      "brainstorm": "브레인스토밍",
       "dispatcher": "디스패처",
       "folderGroup": {
         "newGroup": "새 그룹",
@@ -8181,6 +8182,32 @@
       "refresh": "새로고침",
       "close": "닫기"
     }
+  },
+  "Brainstorm": {
+    "title": "브레인스토밍",
+    "loading": "불러오는 중…",
+    "loadFailed": "브레인스토밍을 열 수 없습니다",
+    "retry": "다시 시도",
+    "notePlaceholder": "아이디어를 적어 두세요…",
+    "noteHint": "Enter로 저장, Shift+Enter로 줄바꿈. '토론 시작'을 누르기 전에는 에이전트가 실행되지 않습니다.",
+    "createFailed": "아이디어를 저장하지 못했습니다: {error}",
+    "empty": "아직 아이디어가 없습니다. 위에 적어 보세요.",
+    "emptyDetail": "왼쪽에서 아이디어를 고르거나 새로 적으세요.",
+    "untitled": "제목 없음",
+    "noteHeading": "적어 둔 내용",
+    "startDiscussion": "토론 시작",
+    "statusNoted": "방금 적음",
+    "statusDiscussing": "토론 중",
+    "statusResults": "결과 있음 · {count}개 항목",
+    "statusRunning": "실행 중",
+    "statusAwaiting": "답변 대기",
+    "rename": "이름 바꾸기",
+    "renameFailed": "이름을 바꾸지 못했습니다: {error}",
+    "delete": "삭제",
+    "deleteTitle": "이 아이디어를 삭제할까요?",
+    "deleteDescription": "대화가 삭제됩니다. 프로젝트에 이미 기록된 결과 파일은 그대로 남습니다.",
+    "deleteFailed": "삭제하지 못했습니다: {error}",
+    "cancel": "취소"
   },
   "Dispatcher": {
     "title": "디스패처",

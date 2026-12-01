@@ -2474,6 +2474,7 @@
       "forge": "仓库面板",
       "canvas": "无限画布",
       "apps": "应用",
+      "brainstorm": "头脑风暴",
       "dispatcher": "调度员",
       "folderGroup": {
         "newGroup": "新建分组",
@@ -8181,6 +8182,32 @@
       "refresh": "刷新",
       "close": "关闭"
     }
+  },
+  "Brainstorm": {
+    "title": "头脑风暴",
+    "loading": "加载中…",
+    "loadFailed": "头脑风暴打不开",
+    "retry": "重试",
+    "notePlaceholder": "随手记个点子…",
+    "noteHint": "回车记下，Shift+回车换行。点「开始讨论」之前不会叫智能体。",
+    "createFailed": "点子没记下：{error}",
+    "empty": "还没有点子，在上面记一个吧。",
+    "emptyDetail": "在左边选一个点子，或者记一个新的。",
+    "untitled": "未命名",
+    "noteHeading": "你记下的",
+    "startDiscussion": "开始讨论",
+    "statusNoted": "刚记下",
+    "statusDiscussing": "讨论中",
+    "statusResults": "有结果 · {count} 项",
+    "statusRunning": "在跑",
+    "statusAwaiting": "等你回答",
+    "rename": "改名",
+    "renameFailed": "改名没成功：{error}",
+    "delete": "删除",
+    "deleteTitle": "删除这个点子？",
+    "deleteDescription": "会话会被删除。已经写进项目的结果文件不动。",
+    "deleteFailed": "删除没成功：{error}",
+    "cancel": "取消"
   },
   "Dispatcher": {
     "title": "调度员",

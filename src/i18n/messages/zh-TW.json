@@ -2474,6 +2474,7 @@
       "forge": "儲存庫面板",
       "canvas": "無限畫布",
       "apps": "應用程式",
+      "brainstorm": "腦力激盪",
       "dispatcher": "調度員",
       "folderGroup": {
         "newGroup": "新增分組",
@@ -8181,6 +8182,32 @@
       "refresh": "重新整理",
       "close": "關閉"
     }
+  },
+  "Brainstorm": {
+    "title": "腦力激盪",
+    "loading": "載入中…",
+    "loadFailed": "腦力激盪打不開",
+    "retry": "重試",
+    "notePlaceholder": "隨手記個點子…",
+    "noteHint": "Enter 記下，Shift+Enter 換行。按「開始討論」之前不會叫智慧體。",
+    "createFailed": "點子沒記下：{error}",
+    "empty": "還沒有點子，在上面記一個吧。",
+    "emptyDetail": "在左邊選一個點子，或者記一個新的。",
+    "untitled": "未命名",
+    "noteHeading": "你記下的",
+    "startDiscussion": "開始討論",
+    "statusNoted": "剛記下",
+    "statusDiscussing": "討論中",
+    "statusResults": "有結果 · {count} 項",
+    "statusRunning": "執行中",
+    "statusAwaiting": "等你回答",
+    "rename": "改名",
+    "renameFailed": "改名沒成功：{error}",
+    "delete": "刪除",
+    "deleteTitle": "刪除這個點子？",
+    "deleteDescription": "會話會被刪除。已經寫進專案的結果檔案不動。",
+    "deleteFailed": "刪除沒成功：{error}",
+    "cancel": "取消"
   },
   "Dispatcher": {
     "title": "調度員",

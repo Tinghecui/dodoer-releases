@@ -5,6 +5,7 @@
 # 脚本的输出全部进文件、产物传回源仓库 Release「autopilot-artifacts」，这份日志里只有每个阶段一行的进度；运行结束后 ai-qa-seal.yml 会核对这一点
 # （最后的 seal job 派它：GITHUB_TOKEN 派出来的运行不触发 workflow_run）。
 # 凭证在 Environment「ai-qa」里，只有 main 分支用得到；commit status 用仓库级的 SOURCE_STATUS_TOKEN。
+# audit=true 复查已合并的 PR（源仓库 .cowork/journal/2026-12-01-review-audit-mode.md）：结论只进运行记录，不在 PR 上留言、不打 status。
 # **手动触发时填的输入会原样出现在公开日志里**，只填数字和模型名。
 # 仓库变量：AUTOPILOT（off / record / on，默认 record）、AUTOPILOT_CLAUDE_AUTH（oauth / api，默认 oauth：订阅令牌；api = 组织的 API key，按 AUTOPILOT_DAILY_USD 限额）、
 # AUTOPILOT_REVIEW_MODEL（默认 claude-opus-5-5，和执行员同一个模型；独立靠的是不同的提示词、看不到执行员的推理）、AUTOPILOT_DAILY_USD（默认 15，和执行员共用）。
@@ -29,13 +30,17 @@ on:
       model:
         description: "模型（空 = 仓库变量 AUTOPILOT_REVIEW_MODEL，再没有 claude-opus-5-5）"
         default: ""
+      audit:
+        description: "复查已合并的 PR：结论只进运行记录，不留言、不打 status（review.sh 的 AUDIT）"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 # 同一个 PR 只留最新的一次：PR 又推了，旧的那次审的是旧代码
 concurrency:
-  group: autopilot-review-${{ inputs.pr }}
+  group: autopilot-review-${{ inputs.pr }}${{ inputs.audit && '-audit' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -48,6 +53,7 @@ jobs:
       SOURCE_REPO: Tinghecui/cowork-codeg
       PR: ${{ inputs.pr }}
       FORCE: ${{ inputs.force && '1' || '' }}
+      AUDIT: ${{ inputs.audit && '1' || '' }}
       AUTOPILOT: ${{ vars.AUTOPILOT || 'record' }}
       CLAUDE_AUTH: ${{ vars.AUTOPILOT_CLAUDE_AUTH || 'oauth' }}
       MODEL: ${{ inputs.model || vars.AUTOPILOT_REVIEW_MODEL || 'claude-opus-5-5' }}

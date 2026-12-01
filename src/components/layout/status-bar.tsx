@@ -18,6 +18,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { useIsIosShell } from "@/hooks/use-ios-shell"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 import { CoworkAccountMenu } from "@/components/cowork/account-menu"
@@ -95,7 +96,11 @@ function MobileStatusBar() {
 
 export function StatusBar() {
   const isMobile = useIsMobile()
+  const iosShell = useIsIosShell()
 
+  // iOS 应用里不要状态栏（#1986）：界面铺到底，账户和服务器在设置的「账户」页。
+  // 提醒类的项这次先不另找地方放。
+  if (iosShell) return null
   if (isMobile) return <MobileStatusBar />
 
   // Desktop has no full-width status bar any more (Liquid Glass, handoff
@@ -128,6 +133,8 @@ export function StatusBar() {
  * computer has connected to this workspace.
  */
 export function StatusBarLeft({ className }: { className?: string }) {
+  // iOS 应用里（大屏横着的桌面布局）侧栏底部那一排和左下角胶囊都不要（#1986）。
+  if (useIsIosShell()) return null
   return (
     <div
       data-status-bar-left=""
@@ -153,11 +160,21 @@ export function StatusBarLeft({ className }: { className?: string }) {
 }
 
 /**
+ * 状态栏右半边，放在辅助面板底部。iOS 应用里不显示（#1986），和左半边一样。
+ */
+export function StatusBarRight({ className }: { className?: string }) {
+  if (useIsIosShell()) return null
+  return <StatusBarRightItems className={className} />
+}
+
+/**
  * Right half of the status bar: update, background tasks, command launcher,
  * computer use, MCP and alerts. Update, tasks and computer use render only
  * when there is something to show, exactly as before.
+ *
+ * 右上角状态按钮的弹层直接用这一组：那个按钮在 iOS 应用里还在，弹层不能是空的。
  */
-export function StatusBarRight({ className }: { className?: string }) {
+export function StatusBarRightItems({ className }: { className?: string }) {
   return (
     <div
       data-status-bar-right=""

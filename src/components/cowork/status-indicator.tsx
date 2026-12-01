@@ -7,7 +7,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
-import { StatusBarRight } from "@/components/layout/status-bar"
+import { StatusBarRightItems } from "@/components/layout/status-bar"
 import { useAppUpdate } from "@/components/providers/update-provider"
 import { useAlertContext } from "@/contexts/alert-context"
 import { useTaskContext } from "@/contexts/task-context"
@@ -110,7 +110,7 @@ export function StatusIndicator({ className }: { className?: string }) {
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-auto p-2">
-        <StatusBarRight className="justify-end" />
+        <StatusBarRightItems className="justify-end" />
       </PopoverContent>
     </Popover>
   )

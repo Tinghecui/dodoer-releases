@@ -30,7 +30,7 @@ import {
 } from "@/contexts/workspace-context"
 import { useWorkspaceStateStore } from "@/hooks/use-workspace-state-store"
 import { detectPlatform } from "@/hooks/use-platform"
-import { findOwningFolder } from "@/lib/file-open-target"
+import { findOwningFolder, normalizeAbsPath } from "@/lib/file-open-target"
 import { AuxPanelNoFolderEmpty } from "@/components/layout/aux-panel-no-folder-empty"
 import {
   WorkspaceDegradedBanner,
@@ -1134,7 +1134,8 @@ export function FileTreeTab() {
   const activeTabId = useTabStore((s) => s.activeTabId)
   const { createTerminalInDirectory } = useTerminalContext()
   const { activeFilePath } = useWorkspaceFileTabs()
-  const { openBranchDiff, openWorkingTreeDiff } = useWorkspaceActions()
+  const { openBranchDiff, openWorkingTreeDiff, retargetFilePaths } =
+    useWorkspaceActions()
   // 手机布局下进文件抽屉（#1335），电脑上照旧开文件标签。
   const openFilePreview = useOpenFilePreviewTarget()
   // File tab paths are absolute; the tree's node paths are relative to
@@ -1826,7 +1827,12 @@ export function FileTreeTab() {
       const rootPath = folder?.path
       if (!rootPath) return
       try {
-        await moveFileTreeEntry(rootPath, sourcePath, destDir)
+        const movedPath = await moveFileTreeEntry(rootPath, sourcePath, destDir)
+        // 开着的标签跟着挪到新位置（#1787）
+        retargetFilePaths(
+          normalizeAbsPath(`${rootPath}/${sourcePath}`),
+          normalizeAbsPath(`${rootPath}/${movedPath}`)
+        )
         // Reveal the destination so the moved entry is visible after the tree
         // refreshes (its ancestors are already expanded — it was a drop target).
         if (destDir) {
@@ -1844,7 +1850,7 @@ export function FileTreeTab() {
         })
       }
     },
-    [folder?.path, fetchTree, t]
+    [folder?.path, fetchTree, retargetFilePaths, t]
   )
 
   const onEntryDragStart = useCallback(
@@ -2694,7 +2700,16 @@ export function FileTreeTab() {
 
     setRenaming(true)
     try {
-      await renameFileTreeEntry(folder.path, renameTarget.path, nextName)
+      const renamedPath = await renameFileTreeEntry(
+        folder.path,
+        renameTarget.path,
+        nextName
+      )
+      // 开着的标签跟着换成新名字（#1787），目录改名时下面开着的文件也一起换
+      retargetFilePaths(
+        normalizeAbsPath(`${folder.path}/${renameTarget.path}`),
+        normalizeAbsPath(`${folder.path}/${renamedPath}`)
+      )
       setRenameTarget(null)
       setRenameValue("")
       await fetchTree()
@@ -2704,7 +2719,7 @@ export function FileTreeTab() {
     } finally {
       setRenaming(false)
     }
-  }, [fetchTree, folder?.path, renameTarget, renameValue, t])
+  }, [fetchTree, folder?.path, renameTarget, renameValue, retargetFilePaths, t])
 
   const handleDeleteConfirm = useCallback(async () => {
     if (!folder?.path || !deleteTarget) return

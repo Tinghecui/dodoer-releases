@@ -7515,3 +7515,156 @@ describe("load-failed file tab is not editable or saveable (#1637)", () => {
     expect(mockedApi.saveFileContent).not.toHaveBeenCalled()
   })
 })
+
+// 文件树里改名、拖动挪位置后，开着的标签跟着换到新路径（#1787）。
+describe("retargetFilePaths", () => {
+  interface RetargetSnapshot {
+    activeId: string | null
+    tabs: Array<{
+      id: string
+      path: string | null
+      title: string
+      language: string
+      content: string
+      isDirty: boolean
+    }>
+  }
+
+  function RetargetProbe({
+    onCapture,
+  }: {
+    onCapture: (snapshot: RetargetSnapshot) => void
+  }) {
+    const {
+      openFilePreview,
+      fileTabs,
+      activeFileTabId,
+      updateActiveFileContent,
+      retargetFilePaths,
+    } = useWorkspaceContext()
+    onCapture({
+      activeId: activeFileTabId,
+      tabs: fileTabs.map((tab) => ({
+        id: tab.id,
+        path: tab.path,
+        title: tab.title,
+        language: tab.language,
+        content: tab.content,
+        isDirty: Boolean(tab.isDirty),
+      })),
+    })
+    return (
+      <div>
+        <button onClick={() => void openFilePreview("a.ts")}>open-a</button>
+        <button onClick={() => void openFilePreview("src/x.ts")}>open-x</button>
+        <button onClick={() => void openFilePreview("srcfoo.ts")}>
+          open-srcfoo
+        </button>
+        <button onClick={() => updateActiveFileContent("dirty-local")}>
+          edit
+        </button>
+        <button onClick={() => retargetFilePaths("/repo/a.ts", "/repo/b.md")}>
+          rename-a
+        </button>
+        <button onClick={() => retargetFilePaths("/repo/src", "/repo/lib")}>
+          rename-src
+        </button>
+      </div>
+    )
+  }
+
+  beforeEach(() => {
+    mockedApi.readFileForEdit.mockReset()
+    mockedApi.gitIsTracked.mockReset()
+    mockedApi.gitIsTracked.mockResolvedValue(false)
+    mockedApi.readFileForEdit.mockImplementation(async (root, path) => ({
+      path,
+      content: `content of ${root}/${path}`,
+      etag: "e1",
+      mtime_ms: 1,
+      readonly: false,
+      line_ending: "lf",
+    }))
+  })
+
+  it("moves a renamed open file tab to the new path, keeping unsaved edits and selection", async () => {
+    let snap: RetargetSnapshot = { activeId: null, tabs: [] }
+    render(
+      <WorkspaceProvider>
+        <RetargetProbe onCapture={(s) => (snap = s)} />
+      </WorkspaceProvider>
+    )
+    await act(async () => {
+      screen.getByText("open-a").click()
+    })
+    await act(async () => {
+      screen.getByText("edit").click()
+    })
+    await act(async () => {
+      screen.getByText("rename-a").click()
+    })
+
+    expect(snap.tabs).toHaveLength(1)
+    expect(snap.tabs[0]).toMatchObject({
+      id: fileTabId("/repo/b.md"),
+      path: "/repo/b.md",
+      title: "b.md",
+      language: "markdown",
+      content: "dirty-local",
+      isDirty: true,
+    })
+    expect(snap.activeId).toBe(fileTabId("/repo/b.md"))
+  })
+
+  it("moves every open tab under a renamed directory, leaving look-alike siblings alone", async () => {
+    let snap: RetargetSnapshot = { activeId: null, tabs: [] }
+    render(
+      <WorkspaceProvider>
+        <RetargetProbe onCapture={(s) => (snap = s)} />
+      </WorkspaceProvider>
+    )
+    await act(async () => {
+      screen.getByText("open-x").click()
+    })
+    await act(async () => {
+      screen.getByText("open-srcfoo").click()
+    })
+    await act(async () => {
+      screen.getByText("rename-src").click()
+    })
+
+    expect(snap.tabs.map((tab) => tab.path)).toEqual([
+      "/repo/lib/x.ts",
+      "/repo/srcfoo.ts",
+    ])
+    expect(snap.tabs[0].id).toBe(fileTabId("/repo/lib/x.ts"))
+    // 没改过的标签按新路径重读一遍
+    expect(snap.tabs[0].content).toBe("content of /repo/lib/x.ts")
+    expect(snap.tabs[0].title).toBe("x.ts")
+    expect(snap.activeId).toBe(fileTabId("/repo/srcfoo.ts"))
+  })
+
+  it("keeps the renamed tab in its folder's strip while tabs follow the folder", async () => {
+    useAppWorkspaceStore.setState({ activeFolderId: 1 })
+    useFolderTabsStore.getState().setEnabled(true)
+    useFolderTabsStore.getState().activateScope(1)
+    let snap: RetargetSnapshot = { activeId: null, tabs: [] }
+    render(
+      <WorkspaceProvider>
+        <RetargetProbe onCapture={(s) => (snap = s)} />
+      </WorkspaceProvider>
+    )
+    await act(async () => {
+      screen.getByText("open-a").click()
+    })
+    await act(async () => {
+      screen.getByText("rename-a").click()
+    })
+
+    expect(snap.tabs.map((tab) => tab.id)).toEqual([fileTabId("/repo/b.md")])
+    expect(snap.activeId).toBe(fileTabId("/repo/b.md"))
+    const store = useFolderTabsStore.getState()
+    expect(store.fileRefs["1"]).toEqual([fileTabId("/repo/b.md")])
+    expect(store.fileSelection["1"]).toBe(fileTabId("/repo/b.md"))
+  })
+})

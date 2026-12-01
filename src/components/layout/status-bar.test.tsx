@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import type { ReactNode } from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 
@@ -53,7 +53,12 @@ vi.mock("@/components/cowork/status-bar-devices", () => ({
   StatusBarDevices: () => <span data-testid="devices" />,
 }))
 
-import { StatusBar, StatusBarLeft, StatusBarRight } from "./status-bar"
+import {
+  StatusBar,
+  StatusBarLeft,
+  StatusBarRight,
+  StatusBarRightItems,
+} from "./status-bar"
 
 /** 手机布局的「更多」按钮要用翻译；其余用例照旧直接渲染。 */
 function renderIntl(node: ReactNode) {
@@ -199,5 +204,50 @@ describe("StatusBar on a phone", () => {
     // 直接显示的一排不缩、不截断，剩下的宽度归「更多」按钮那一侧。
     expect(direct.className).toContain("shrink-0")
     expect(direct.className).not.toContain("truncate")
+  })
+})
+
+/** #1986 完成标准 6：iOS 应用里不显示状态栏（手机布局底部那条、桌面布局侧栏底部
+ *  那一排和角上的胶囊），账户和服务器挪进了设置的「账户」页。浏览器里照旧。 */
+describe("StatusBar in the iOS app", () => {
+  afterEach(() => {
+    delete window.__CODEG_SHELL__
+  })
+
+  it("iOS 应用里手机布局的状态栏、侧栏底部那一排、辅助面板底部那一排都不渲染", () => {
+    window.__CODEG_SHELL__ = "ios"
+    viewport.mobile = true
+    const { container } = renderIntl(<StatusBar />)
+    expect(screen.queryByTestId("status-bar-mobile")).toBeNull()
+    expect(container.innerHTML).toBe("")
+    cleanup()
+    viewport.mobile = false
+    render(<StatusBarLeft />)
+    expect(document.querySelector("[data-status-bar-left]")).toBeNull()
+    expect(screen.queryByTestId("cowork-account")).toBeNull()
+    cleanup()
+    render(<StatusBarRight />)
+    expect(document.querySelector("[data-status-bar-right]")).toBeNull()
+    expect(screen.queryByTestId("alerts")).toBeNull()
+  })
+
+  it("右上角状态按钮弹层里用的那一组不受影响", () => {
+    window.__CODEG_SHELL__ = "ios"
+    render(<StatusBarRightItems />)
+    expect(document.querySelector("[data-status-bar-right]")).not.toBeNull()
+    expect(screen.getByTestId("alerts")).toBeInTheDocument()
+  })
+
+  it("不在 iOS 应用里时和原来一样", () => {
+    viewport.mobile = true
+    renderIntl(<StatusBar />)
+    expect(screen.getByTestId("status-bar-mobile")).toBeInTheDocument()
+    cleanup()
+    viewport.mobile = false
+    render(<StatusBarLeft />)
+    expect(screen.getByTestId("cowork-account")).toBeInTheDocument()
+    cleanup()
+    render(<StatusBarRight />)
+    expect(screen.getByTestId("alerts")).toBeInTheDocument()
   })
 })

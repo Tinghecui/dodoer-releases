@@ -151,4 +151,33 @@ describe("WorkspaceViewportRoot", () => {
     // 桌面布局不渲染手机状态栏
     expect(screen.queryByTestId("status-bar")).toBeNull()
   })
+
+  describe("iOS 应用里（#1986 完成标准 7）", () => {
+    afterEach(() => {
+      delete window.__CODEG_SHELL__
+    })
+
+    it("手机布局不渲染底部状态栏，根容器自己为底部安全区留白", () => {
+      window.__CODEG_SHELL__ = "ios"
+      renderRoot(true)
+      expect(screen.queryByTestId("status-bar")).toBeNull()
+      expect(rootOf().className.split(/\s+/)).toContain(
+        "pb-[env(safe-area-inset-bottom)]"
+      )
+    })
+
+    it("键盘弹起时去掉底部留白（安全区被键盘盖住），收起后恢复", () => {
+      window.__CODEG_SHELL__ = "ios"
+      renderRoot(true)
+      setViewport(544, 100)
+      expect(rootOf().className).not.toContain(
+        "pb-[env(safe-area-inset-bottom)]"
+      )
+      setViewport(844, 0)
+      expect(rootOf().className.split(/\s+/)).toContain(
+        "pb-[env(safe-area-inset-bottom)]"
+      )
+      expect(screen.queryByTestId("status-bar")).toBeNull()
+    })
+  })
 })

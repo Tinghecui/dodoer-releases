@@ -20,6 +20,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react"
+import { flushSync } from "react-dom"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useActiveFolder } from "@/contexts/active-folder-context"
@@ -329,6 +330,10 @@ export interface WorkspaceActionsValue {
     errorMessage: string,
     notFound?: boolean
   ) => void
+  // 文件树里改名、拖动挪位置成功后（#1787）：开着的文件标签（路径等于 oldPath
+  // 或在 oldPath 这个目录下面的）换到新路径，标题、语言跟着换；未保存的内容、
+  // 选中项和所在的标签组原样留着。只管 kind 为 file 的标签。
+  retargetFilePaths: (oldPath: string, newPath: string) => void
   consumePendingFileReveal: (requestId: number) => void
   openWorkingTreeDiff: (
     path?: string,
@@ -2027,6 +2032,93 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       settleFetch,
       t,
     ]
+  )
+
+  // 改名后要按新路径重读一遍的标签（#1787）。等新标签提交、fileTabsRef 同步之后
+  // 再读：重读按 fileTabsRef 找标签。
+  const retargetReloadPathsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const pending = retargetReloadPathsRef.current
+    if (pending.size === 0) return
+    const paths = [...pending]
+    pending.clear()
+    for (const path of paths) void reloadOpenFileBackground(path)
+  }, [fileTabs, reloadOpenFileBackground])
+
+  const retargetFilePaths = useCallback(
+    (rawOldPath: string, rawNewPath: string) => {
+      const oldPath = normalizeAbsPath(rawOldPath)
+      const newPath = normalizeAbsPath(rawNewPath)
+      if (oldPath === newPath) return
+      const moved = (path: string): string | null => {
+        if (path === oldPath) return newPath
+        const prefix = oldPath.endsWith("/") ? oldPath : `${oldPath}/`
+        return path.startsWith(prefix)
+          ? normalizeAbsPath(`${newPath}/${path.slice(prefix.length)}`)
+          : null
+      }
+      const liveIds = new Set(fileTabsRef.current.map((tab) => tab.id))
+      // 旧 id → 新路径。新路径上已经开着标签的不动（磁盘上改名不会撞上已有的
+      // 文件，这里只是兜底，不让两个标签变成同一个 id）。
+      const renames = new Map<string, string>()
+      for (const tab of fileTabsRef.current) {
+        if (tab.kind !== "file" || !tab.path) continue
+        const next = moved(tab.path)
+        if (!next) continue
+        const nextId = buildFileTabId({ kind: "file", path: next })
+        if (liveIds.has(nextId)) continue
+        renames.set(tab.id, next)
+      }
+      if (renames.size === 0) return
+      const idRenames = new Map(
+        [...renames].map(([id, path]) => [
+          id,
+          buildFileTabId({ kind: "file", path }),
+        ])
+      )
+      const renameId = (id: string) => idRenames.get(id) ?? id
+      // 没改过的标签按新路径重读一遍：改名前后文件监听可能已经把它标成「读不到」，
+      // 或者旧路径上的读取还没回来（那次读按旧 id 落不到新标签上，会一直转圈）。
+      // 有未保存改动的不重读，内容原样留着。要在下面提交之前记下：flushSync
+      // 提交时就会跑重读的 effect。
+      for (const [id, path] of renames) {
+        const tab = fileTabsRef.current.find((candidate) => candidate.id === id)
+        if (tab && !tab.isDirty) retargetReloadPathsRef.current.add(path)
+      }
+      // 标签和标签组的引用在同一次渲染里一起换，不然中间那一帧组里引用的新 id
+      // 找不到标签，标签栏会空一下（文件列跟着收起、最大化被复位）。
+      flushSync(() => {
+        setFileTabs((prev) =>
+          prev.map((tab) => {
+            const next = renames.get(tab.id)
+            if (!next || tab.kind !== "file") return tab
+            const binary = binaryPreviewKind(next)
+            const office = !binary && isOfficePreviewable(next)
+            return {
+              ...tab,
+              id: buildFileTabId({ kind: "file", path: next }),
+              path: next,
+              title: fileName(next),
+              description: next,
+              language: binary ?? (office ? "office" : languageFromPath(next)),
+            }
+          })
+        )
+        useFolderTabsStore.getState().renameFiles(idRenames)
+        setNormalActiveFileTabId((current) =>
+          current == null ? current : renameId(current)
+        )
+        setPreviewFileTabIds((prev) => {
+          if (![...prev].some((id) => idRenames.has(id))) return prev
+          return new Set([...prev].map(renameId))
+        })
+      })
+      if (selectedFileIdRef.current != null) {
+        selectedFileIdRef.current = renameId(selectedFileIdRef.current)
+      }
+      tabRecencyRef.current = tabRecencyRef.current.map(renameId)
+    },
+    []
   )
 
   // Mark the tab matching `path` as stale so the next activation triggers a
@@ -4133,6 +4225,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       applyExternalReload,
       markTabsStale,
       rejectFileTab,
+      retargetFilePaths,
       consumePendingFileReveal,
       openWorkingTreeDiff,
       openBranchDiff,
@@ -4169,6 +4262,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       applyExternalReload,
       markTabsStale,
       rejectFileTab,
+      retargetFilePaths,
       consumePendingFileReveal,
       openWorkingTreeDiff,
       openBranchDiff,

@@ -793,6 +793,16 @@ pub struct SessionState {
     /// prompt：空闲时进程被杀、后台醒来的那种不存成「本轮失败」。
     pub last_turn_prompt_started_at: Option<DateTime<Utc>>,
 
+    /// #1993：用户最近一次亲自在这个会话里发话（发 prompt 或插话）被接下的时间。
+    /// 第一个文字块不以「〔来自调度员〕」或「〔巡检〕」开头才算；委托子会话的
+    /// prompt、自动续跑不算。由 manager 设，发 prompt 时和
+    /// [`Self::prompt_started_at`] 用同一个时间。只在内存、不序列化，和
+    /// `prompt_started_at` 一样只在后端用（调度员巡检读它）。换了新连接就没了。
+    pub last_direct_user_at: Option<DateTime<Utc>>,
+
+    /// #1993：上面那次发话第一个文字块的前 200 个字符（按字符截）。不序列化。
+    pub last_direct_user_excerpt: Option<String>,
+
     /// Whether the open turn is one the AGENT started on its own (Grok's
     /// follow-up to a background workflow), which the idle loop renders as a
     /// turn so its content isn't dropped between turns. Such a turn never took
@@ -1031,6 +1041,8 @@ impl SessionState {
             turn_in_flight: false,
             prompt_started_at: None,
             last_turn_prompt_started_at: None,
+            last_direct_user_at: None,
+            last_direct_user_excerpt: None,
             agent_initiated_turn: false,
             turns_completed: 0,
             turn_ended_at: None,

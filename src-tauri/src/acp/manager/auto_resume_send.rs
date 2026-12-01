@@ -225,6 +225,8 @@ impl ConnectionManager {
             Some(client_message_id),
             Vec::new(),
             Some(expect),
+            // #1993：自动续跑是 codeg 自己发的，不算用户亲自发的话。
+            false,
         )
         .await
     }

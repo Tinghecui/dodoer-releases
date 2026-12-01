@@ -322,6 +322,50 @@ struct SpawnDedupKey {
 /// genuinely broken.
 pub(crate) const SPAWN_HANDSHAKE_TIMEOUT_SECS: u64 = 60;
 
+/// #1993：用户亲自发的话最多记这么多个字符。
+pub(crate) const DIRECT_USER_EXCERPT_CHARS: usize = 200;
+
+/// #1993：一段发进会话的文字算不算用户亲自说的：去掉开头空白后，不以
+/// 「〔来自调度员〕」或「〔巡检〕」开头就算。算的话给出要记的前
+/// [`DIRECT_USER_EXCERPT_CHARS`] 个字符（按字符截），不算是 `None`。
+/// 用户自己手打这两个前缀的会被当成不是亲自说的，可以接受（#1993 已定的决定 4）。
+pub(crate) fn direct_user_excerpt_of_text(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    if text.starts_with(crate::commands::dispatch_tools::FROM_DISPATCHER)
+        || text.starts_with(crate::commands::dispatch_watch::WATCH_MARK)
+    {
+        return None;
+    }
+    Some(
+        text.trim_end()
+            .chars()
+            .take(DIRECT_USER_EXCERPT_CHARS)
+            .collect(),
+    )
+}
+
+/// #1993：一个 prompt 看第一个文字块（附件、引用排在前面也没关系）；一个文字块
+/// 都没有（只发了图）也算用户亲自发的，记成空文字。
+pub(crate) fn direct_user_excerpt(blocks: &[PromptInputBlock]) -> Option<String> {
+    let first_text = blocks.iter().find_map(|b| match b {
+        PromptInputBlock::Text { text } => Some(text.as_str()),
+        _ => None,
+    });
+    direct_user_excerpt_of_text(first_text.unwrap_or(""))
+}
+
+/// #1993：插话送进去以后记下用户亲自发的话（时间取现在）。`None` 什么都不做。
+async fn record_direct_user(
+    state: &Arc<tokio::sync::RwLock<crate::acp::session_state::SessionState>>,
+    direct_user: Option<String>,
+) {
+    if let Some(excerpt) = direct_user {
+        let mut s = state.write().await;
+        s.last_direct_user_at = Some(chrono::Utc::now());
+        s.last_direct_user_excerpt = Some(excerpt);
+    }
+}
+
 /// Whether the turn a steer was admitted against is no longer the turn now in
 /// flight — the guard `submit_feedback_native` applies across attachment
 /// hydration, the one await between admission and the enqueue.
@@ -1353,6 +1397,7 @@ impl ConnectionManager {
         user_message: Option<(String, Vec<crate::acp::UserMessageBlock>)>,
         internal_suffix: Vec<PromptInputBlock>,
         expect: Option<&auto_resume_send::Expect>,
+        direct_user: Option<String>,
     ) -> Result<(), AcpError> {
         // Reject an empty prompt BEFORE touching the concurrency gate. An empty
         // prompt produces no turn — and thus no `TurnComplete` to clear the gate
@@ -1414,6 +1459,12 @@ impl ConnectionManager {
             // 用户消息时间比）。存失败时用它认出失败属于哪一轮。
             s.prompt_started_at =
                 chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis());
+            // #1993：用户亲自发的 prompt，和这一轮开始用同一个时间记下，巡检据此
+            // 认出「这一轮是用户亲自发的」（`prompt_started_at` 不早于它）。
+            if let Some(excerpt) = direct_user {
+                s.last_direct_user_at = s.prompt_started_at;
+                s.last_direct_user_excerpt = Some(excerpt);
+            }
         }
         permit.send(ConnectionCommand::Prompt {
             blocks,
@@ -1444,7 +1495,8 @@ impl ConnectionManager {
     ) -> Result<(), AcpError> {
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
         let _guard = prompt_lock.lock_owned().await;
-        self.send_prompt_inner(conn_id, blocks, None, Vec::new(), None)
+        let direct_user = direct_user_excerpt(&blocks);
+        self.send_prompt_inner(conn_id, blocks, None, Vec::new(), None, direct_user)
             .await
     }
 
@@ -1516,6 +1568,7 @@ impl ConnectionManager {
             client_message_id,
             Vec::new(),
             None,
+            true,
         )
         .await
     }
@@ -1536,6 +1589,8 @@ impl ConnectionManager {
         delegation: Option<crate::acp::delegation::spawner::DelegationLink>,
         internal_suffix: Vec<PromptInputBlock>,
     ) -> Result<Option<i32>, AcpError> {
+        // #1993：带委托链接的是委托子会话的第一条 prompt，不算用户亲自发的。
+        let count_direct_user = delegation.is_none();
         self.send_prompt_linked_full(
             db,
             conn_id,
@@ -1546,6 +1601,35 @@ impl ConnectionManager {
             None,
             internal_suffix,
             None,
+            count_direct_user,
+        )
+        .await
+    }
+
+    /// #1993：委托子会话的 prompt（第一条和续跑的）走这里：和
+    /// [`Self::send_prompt_linked_with_suffix`] 一样，但不记成用户亲自发的话。
+    #[allow(clippy::too_many_arguments)]
+    async fn send_prompt_linked_for_child(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        delegation: Option<crate::acp::delegation::spawner::DelegationLink>,
+        internal_suffix: Vec<PromptInputBlock>,
+    ) -> Result<Option<i32>, AcpError> {
+        self.send_prompt_linked_full(
+            db,
+            conn_id,
+            blocks,
+            folder_id,
+            conversation_id,
+            delegation,
+            None,
+            internal_suffix,
+            None,
+            false,
         )
         .await
     }
@@ -1562,6 +1646,7 @@ impl ConnectionManager {
         client_message_id: Option<String>,
         internal_suffix: Vec<PromptInputBlock>,
         expect: Option<auto_resume_send::Expect>,
+        count_direct_user: bool,
     ) -> Result<Option<i32>, AcpError> {
         // Reject an empty prompt up front, BEFORE any side effects: linking /
         // creating the conversation row, flipping it to InProgress, or emitting
@@ -2052,6 +2137,10 @@ impl ConnectionManager {
         // for a prompt that never reached the agent, so without this the
         // lifecycle subscriber's PendingReview write also never fires and the
         // row would be stuck until a follow-up `send_prompt_linked` re-flipped it.
+        // #1993：用户亲自发的话（看第一个文字块的前缀），在接下 prompt 时记下。
+        let direct_user = count_direct_user
+            .then(|| direct_user_excerpt(&blocks))
+            .flatten();
         match self
             .send_prompt_inner(
                 conn_id,
@@ -2059,6 +2148,7 @@ impl ConnectionManager {
                 user_message,
                 internal_suffix,
                 expect.as_ref(),
+                direct_user,
             )
             .await
         {
@@ -4308,10 +4398,18 @@ impl ConnectionManager {
         if !native && !tool_available {
             return Err(AcpError::FeedbackDisabled);
         }
+        // #1993：插话也算用户亲自发话（调度员插话带「〔来自调度员〕」开头，不算）。
+        // 送进去了才记。
+        let direct_user = direct_user_excerpt_of_text(&text);
 
         if native {
-            return Self::submit_feedback_native(conn_id, state, cmd_tx, emitter, text, blocks)
-                .await;
+            let result =
+                Self::submit_feedback_native(conn_id, state.clone(), cmd_tx, emitter, text, blocks)
+                    .await;
+            if result.is_ok() {
+                record_direct_user(&state, direct_user).await;
+            }
+            return result;
         }
 
         // The pull tool delivers plain text (`PendingFeedback`), so a draft
@@ -4347,6 +4445,7 @@ impl ConnectionManager {
         if !applied {
             return Err(AcpError::NoActiveTurn);
         }
+        record_direct_user(&state, direct_user).await;
         Ok(item)
     }
 
@@ -5549,7 +5648,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
 
         let result = self
             .manager
-            .send_prompt_linked_with_suffix(
+            .send_prompt_linked_for_child(
                 &self.db,
                 conn_id,
                 vec![PromptInputBlock::Text { text: task }],
@@ -5661,7 +5760,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
         // `send_prompt_linked` rejects a link combined with an explicit
         // conversation_id precisely because adopted rows own their linkage.
         self.manager
-            .send_prompt_linked_with_suffix(
+            .send_prompt_linked_for_child(
                 &self.db,
                 conn_id,
                 vec![PromptInputBlock::Text { text: prompt }],
@@ -8748,6 +8847,7 @@ mod tests {
             None,
             Vec::new(),
             None,
+            None,
         );
         let res = tokio::time::timeout(std::time::Duration::from_millis(50), fut).await;
         assert!(
@@ -8778,6 +8878,7 @@ mod tests {
             None,
             Vec::new(),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -8786,6 +8887,145 @@ mod tests {
         assert!(s.turn_in_flight);
         let started = s.prompt_started_at.expect("the prompt start is stamped");
         assert!(started >= before);
+    }
+
+    /// #1993：连一条活连接、建好对话行，用 `send_prompt_linked` 发 `text`，返回连接状态。
+    async fn direct_user_after_linked_send(
+        conn_id: &str,
+        text: String,
+    ) -> Arc<tokio::sync::RwLock<crate::acp::session_state::SessionState>> {
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let dir = format!("/tmp/{conn_id}");
+        let folder_id = test_helpers::seed_folder(&db, &dir).await;
+        let mgr = ConnectionManager::new();
+        let _rx = insert_live_connection(
+            &mgr,
+            conn_id,
+            AgentType::ClaudeCode,
+            Some(PathBuf::from(&dir)),
+        )
+        .await;
+        mgr.send_prompt_linked(
+            &db,
+            conn_id,
+            vec![PromptInputBlock::Text { text }],
+            Some(folder_id),
+            None,
+            None,
+        )
+        .await
+        .expect("send");
+        mgr.get_state(conn_id).await.unwrap()
+    }
+
+    /// #1993：用户亲自发的普通文字会记下时间（和这一轮开始同一个时间）和原文。
+    #[tokio::test]
+    async fn a_plain_prompt_is_recorded_as_direct_user() {
+        let state =
+            direct_user_after_linked_send("conn-du-plain", "  补充一下：用新接口".into()).await;
+        let s = state.read().await;
+        assert!(
+            s.last_direct_user_at.is_some(),
+            "a plain prompt is the user's own"
+        );
+        assert_eq!(s.last_direct_user_at, s.prompt_started_at);
+        assert_eq!(
+            s.last_direct_user_excerpt.as_deref(),
+            Some("补充一下：用新接口")
+        );
+    }
+
+    /// #1993：调度员发的（`start_session_core` / `send_to_session` 拼的
+    /// 「〔来自调度员〕\n…」，开头带空白也一样）和巡检发的都不记。
+    #[tokio::test]
+    async fn dispatcher_and_watch_prompts_are_not_direct_user() {
+        use crate::commands::dispatch_tools::FROM_DISPATCHER;
+        use crate::commands::dispatch_watch::WATCH_HEADER;
+        for (conn_id, text) in [
+            ("conn-du-disp", format!("{FROM_DISPATCHER}\n修一下登录页")),
+            (
+                "conn-du-disp-ws",
+                format!("\n  {FROM_DISPATCHER}\n修一下登录页"),
+            ),
+            ("conn-du-watch", format!("{WATCH_HEADER}\n- 会话 7：跑完了")),
+        ] {
+            let state = direct_user_after_linked_send(conn_id, text.clone()).await;
+            let s = state.read().await;
+            assert!(s.turn_in_flight, "{text}: the prompt was still sent");
+            assert_eq!(s.last_direct_user_at, None, "{text}");
+            assert_eq!(s.last_direct_user_excerpt, None, "{text}");
+        }
+    }
+
+    /// #1993：委托子会话的 prompt 不算用户亲自发的。
+    #[tokio::test]
+    async fn delegated_child_prompts_are_not_direct_user() {
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/du-child").await;
+        let mgr = ConnectionManager::new();
+        let conn_id = "conn-du-child";
+        let _rx = insert_live_connection(
+            &mgr,
+            conn_id,
+            AgentType::ClaudeCode,
+            Some(PathBuf::from("/tmp/du-child")),
+        )
+        .await;
+        mgr.send_prompt_linked_for_child(
+            &db,
+            conn_id,
+            vec![PromptInputBlock::Text {
+                text: "查一下这个函数".into(),
+            }],
+            Some(folder_id),
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
+        .expect("send");
+        let state = mgr.get_state(conn_id).await.unwrap();
+        let s = state.read().await;
+        assert!(s.turn_in_flight);
+        assert_eq!(s.last_direct_user_at, None);
+    }
+
+    /// #1993：超过 200 个字符时按字符截（多字节字符不能截出半个）。
+    #[tokio::test]
+    async fn the_direct_user_excerpt_is_cut_at_200_chars() {
+        let state = direct_user_after_linked_send("conn-du-long", "好".repeat(300)).await;
+        let s = state.read().await;
+        let excerpt = s.last_direct_user_excerpt.clone().expect("recorded");
+        assert_eq!(excerpt.chars().count(), 200);
+        assert_eq!(excerpt, "好".repeat(200));
+    }
+
+    /// #1993：判断看第一个文字块：附件排在前面不影响；只有附件也算用户亲自发的。
+    #[test]
+    fn direct_user_excerpt_looks_at_the_first_text_block() {
+        use crate::commands::dispatch_tools::FROM_DISPATCHER;
+        let image = PromptInputBlock::Image {
+            data: String::new(),
+            mime_type: "image/png".into(),
+            uri: None,
+        };
+        let dispatched = vec![
+            image.clone(),
+            PromptInputBlock::Text {
+                text: format!("{FROM_DISPATCHER}\n看图"),
+            },
+        ];
+        assert_eq!(direct_user_excerpt(&dispatched), None);
+        let mine = vec![
+            image.clone(),
+            PromptInputBlock::Text {
+                text: "看这张图".into(),
+            },
+        ];
+        assert_eq!(direct_user_excerpt(&mine).as_deref(), Some("看这张图"));
+        assert_eq!(direct_user_excerpt(&[image]).as_deref(), Some(""));
     }
 
     #[tokio::test]
@@ -12732,6 +12972,36 @@ mod tests {
         // And nothing was appended.
         let state = mgr.get_state("c1").await.unwrap();
         assert!(state.read().await.feedback.is_empty());
+    }
+
+    /// #1993：插话也记成用户亲自发话；调度员的插话（带「〔来自调度员〕」开头）不记；
+    /// 没送进去的不记。
+    #[tokio::test]
+    async fn a_steer_is_recorded_as_direct_user() {
+        use crate::commands::dispatch_tools::FROM_DISPATCHER;
+        let mgr = ConnectionManager::new();
+        mgr.insert_test_connection("c1", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        set_feedback_tool_available(&mgr, "c1").await;
+        let state = mgr.get_state("c1").await.unwrap();
+        // 没有在跑的一轮：插话被拒，不记。
+        assert!(mgr
+            .submit_feedback("c1", "顺便改下文案".into(), None)
+            .await
+            .is_err());
+        assert_eq!(state.read().await.last_direct_user_at, None);
+        state.write().await.turn_in_flight = true;
+        mgr.submit_feedback("c1", format!("{FROM_DISPATCHER}\n先别动数据库"), None)
+            .await
+            .unwrap();
+        assert_eq!(state.read().await.last_direct_user_at, None);
+        let before = chrono::Utc::now();
+        mgr.submit_feedback("c1", "  顺便改下文案  ".into(), None)
+            .await
+            .unwrap();
+        let s = state.read().await;
+        assert!(s.last_direct_user_at.is_some_and(|at| at >= before));
+        assert_eq!(s.last_direct_user_excerpt.as_deref(), Some("顺便改下文案"));
     }
 
     #[tokio::test]

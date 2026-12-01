@@ -33,6 +33,84 @@ use super::dispatch_send::{DispatchSessions, DriverError};
 /// 事件里带的回复、错误最多这么多个字符。
 pub const WATCH_EXCERPT_CHARS: usize = 200;
 
+/// #1993：用户亲自在名单会话里说过话以后，这么久之内巡检报这个会话的事时写明。
+/// 不进设置；改成 0 就回到没有这个功能时的样子。
+pub const DIRECT_USER_HOLD: StdDuration = StdDuration::from_secs(30 * 60);
+
+/// #1993：连接上记的「用户最近一次亲自发话」（`SessionState::last_direct_user_at`
+/// 和 `last_direct_user_excerpt`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectUserRecord {
+    pub at: DateTime<Utc>,
+    /// 第一个文字块的前 200 个字符（只发了附件时是空的）。
+    pub excerpt: String,
+}
+
+/// #1993：报事件时附带的「用户 N 分钟前亲自说过」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectUserNote {
+    pub at: DateTime<Utc>,
+    pub excerpt: String,
+    /// 看到这件事时离用户发话过了几分钟。
+    pub minutes_ago: i64,
+}
+
+impl DirectUserNote {
+    pub fn describe(&self) -> String {
+        let excerpt = self.excerpt.trim();
+        if excerpt.is_empty() {
+            format!("用户 {} 分钟前亲自在这个会话里发过消息", self.minutes_ago)
+        } else {
+            format!(
+                "用户 {} 分钟前亲自在这个会话里说过：「{excerpt}」",
+                self.minutes_ago
+            )
+        }
+    }
+}
+
+/// #1993：`at` 那次亲自发话到 `now` 还在 [`DIRECT_USER_HOLD`] 之内时给出附带的说明。
+pub fn direct_user_note(
+    at: Option<DateTime<Utc>>,
+    excerpt: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<DirectUserNote> {
+    let at = at?;
+    let hold = chrono::Duration::from_std(DIRECT_USER_HOLD).unwrap_or_default();
+    let elapsed = now - at;
+    if elapsed >= hold {
+        return None;
+    }
+    Some(DirectUserNote {
+        at,
+        excerpt: excerpt.unwrap_or_default().to_string(),
+        minutes_ago: elapsed.num_minutes().max(0),
+    })
+}
+
+/// #1993：从一条连接的状态上读「用户最近一次亲自发话」。巡检（[`ManagerWatchEyes`]）
+/// 和按会话查的 [`read_direct_user`] 都用它，口径一样。
+fn direct_user_of(s: &crate::acp::session_state::SessionState) -> Option<DirectUserRecord> {
+    s.last_direct_user_at.map(|at| DirectUserRecord {
+        at,
+        excerpt: s.last_direct_user_excerpt.clone().unwrap_or_default(),
+    })
+}
+
+/// #1993：按会话查「用户最近一次亲自发话」，看它最新那条没断开的连接
+/// （`read_newest_for_conversation`，和巡检同一个口径），给 `send_to_session` 用。
+/// 会话换了新连接（恢复会话）以后，旧连接上的记录读不到：记录只在内存、跟着连接走，
+/// 最坏就是调度员提前能发话，可以接受（#1993 已定的决定 5）。
+pub async fn read_direct_user(
+    manager: &ConnectionManager,
+    conversation_id: i32,
+) -> Option<DirectUserRecord> {
+    manager
+        .read_newest_for_conversation(conversation_id, direct_user_of)
+        .await
+        .and_then(|(_, record)| record)
+}
+
 /// 一个名单会话这一次看到的样子（巡检任务从它最新那条没断开的连接上读出来的）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionSight {
@@ -55,6 +133,33 @@ pub struct SessionSight {
     pub prompt_started_at: Option<DateTime<Utc>>,
     /// 最后一段回复（`last_assistant_text`）。
     pub last_reply: Option<String>,
+    /// #1993：刚结束那一轮的开始时间（`last_turn_prompt_started_at`），认「这一轮是
+    /// 用户亲自发的」用。
+    pub last_turn_prompt_started_at: Option<DateTime<Utc>>,
+    /// #1993：用户最近一次亲自在这个会话里发话的时间（`last_direct_user_at`）。
+    /// 只在这条连接上：换了新连接（恢复会话）以后读不到旧连接上的记录，可以接受。
+    pub last_direct_user_at: Option<DateTime<Utc>>,
+    /// #1993：那次发话的前 200 个字符（`last_direct_user_excerpt`）。
+    pub last_direct_user_excerpt: Option<String>,
+}
+
+impl SessionSight {
+    /// #1993：到 `now` 还在 [`DIRECT_USER_HOLD`] 之内的亲自发话。
+    pub fn direct_user_note(&self, now: DateTime<Utc>) -> Option<DirectUserNote> {
+        direct_user_note(
+            self.last_direct_user_at,
+            self.last_direct_user_excerpt.as_deref(),
+            now,
+        )
+    }
+
+    /// #1993：刚结束的那一轮是不是用户亲自发起的：manager 接下用户亲自发的 prompt 时，
+    /// 这一轮的开始时间和亲自发话的时间是同一个。后来调度员发的一轮开始得更晚、
+    /// 一轮中间用户插的话更晚于开始，都不算。
+    fn finished_turn_by_user(&self) -> bool {
+        self.last_direct_user_at.is_some()
+            && self.last_turn_prompt_started_at == self.last_direct_user_at
+    }
 }
 
 /// 这一次该看谁：名单（「调度」标签那份）和调度员文件夹里的对话。
@@ -79,6 +184,8 @@ pub enum WatchEventKind {
         ended_at: DateTime<Utc>,
         /// 最后一段回复的前 [`WATCH_EXCERPT_CHARS`] 个字符。
         reply_excerpt: Option<String>,
+        /// #1993：这一轮是用户亲自在这个会话里发起的。
+        by_user: bool,
     },
     /// 出现了新的错误。
     Errored { error_excerpt: String },
@@ -102,6 +209,9 @@ pub struct WatchEvent {
     pub conversation_id: i32,
     pub title: String,
     pub kind: WatchEventKind,
+    /// #1993：看到这件事时，用户 [`DIRECT_USER_HOLD`] 之内亲自在这个会话里说过话。
+    /// 亲自发话本身不算一件事，只跟着别的事一起报。
+    pub direct_user: Option<DirectUserNote>,
 }
 
 /// 去重用的「哪一件事」：调度员通过 `wait_sessions` 已经知道的事（第 3 行）也按它比。
@@ -134,14 +244,35 @@ impl WatchEvent {
     }
 
     /// 消息里这件事的说明（中文，一小句）。疑似卡住一律写「疑似」。
+    /// 用户 [`DIRECT_USER_HOLD`] 之内亲自说过话时后面接一句（#1993）。
     pub fn describe(&self) -> String {
+        match &self.direct_user {
+            Some(note) => format!("{}；{}", self.describe_kind(), note.describe()),
+            None => self.describe_kind(),
+        }
+    }
+
+    /// 只说这件事本身，不带亲自发话那一句。
+    fn describe_kind(&self) -> String {
         match &self.kind {
-            WatchEventKind::TurnFinished { reply_excerpt, .. } => match reply_excerpt {
-                Some(reply) if !reply.trim().is_empty() => {
-                    format!("这一轮跑完了，最后的回复：「{}」", reply.trim())
+            WatchEventKind::TurnFinished {
+                reply_excerpt,
+                by_user,
+                ..
+            } => {
+                // #1993：这一轮是用户亲自发起的，写明，免得调度员当成自己安排的结果。
+                let finished = if *by_user {
+                    "这一轮跑完了（这一轮是用户亲自发的）"
+                } else {
+                    "这一轮跑完了"
+                };
+                match reply_excerpt {
+                    Some(reply) if !reply.trim().is_empty() => {
+                        format!("{finished}，最后的回复：「{}」", reply.trim())
+                    }
+                    _ => finished.to_string(),
                 }
-                _ => "这一轮跑完了".to_string(),
-            },
+            }
             WatchEventKind::Errored { error_excerpt } => {
                 format!("出错了：「{}」", error_excerpt.trim())
             }
@@ -251,6 +382,7 @@ pub fn judge_session(
                     .as_deref()
                     .map(excerpt)
                     .filter(|r| !r.is_empty()),
+                by_user: sight.finished_turn_by_user(),
             });
         }
     }
@@ -333,10 +465,13 @@ impl WatchJudge {
             }
             let (events, next) = judge_session(self.memory.get(&id), sight, now, settings);
             self.memory.insert(id, next);
+            // #1993：亲自发话不单独成事，只附在这个会话这一次报的事上。
+            let direct_user = sight.direct_user_note(now);
             out.extend(events.into_iter().map(|kind| WatchEvent {
                 conversation_id: id,
                 title: sight.title.clone(),
                 kind,
+                direct_user: direct_user.clone(),
             }));
         }
         if partial {
@@ -371,6 +506,8 @@ pub struct HeartbeatEntry {
     pub quiet_minutes: Option<i64>,
     /// 这一轮跑了多久（有 `prompt_started_at` 时）。
     pub turn_minutes: Option<i64>,
+    /// #1993：用户 [`DIRECT_USER_HOLD`] 之内亲自在这个会话里说过话。
+    pub user_took_over: bool,
 }
 
 impl HeartbeatEntry {
@@ -386,6 +523,9 @@ impl HeartbeatEntry {
         }
         if let Some(turn) = self.turn_minutes {
             text.push_str(&format!("，这一轮跑了 {turn} 分钟"));
+        }
+        if self.user_took_over {
+            text.push_str("，用户亲自接手中");
         }
         text
     }
@@ -426,6 +566,7 @@ pub fn heartbeat_entries(
                     .prompt_started_at
                     .filter(|_| s.running || s.awaiting.is_some())
                     .map(|started| (now - started).num_minutes().max(0)),
+                user_took_over: s.direct_user_note(now).is_some(),
             })
         })
         .collect();
@@ -450,8 +591,16 @@ pub const WATCH_AFTER_TURN_SECS: i64 = 10;
 pub const WATCH_TICK: StdDuration = StdDuration::from_secs(60);
 /// 发给调度员失败（不是忙，比如恢复不了连接）以后隔这么久再试，免得每分钟起一次连接。
 const WATCH_FAILURE_BACKOFF_SECS: i64 = 300;
-/// 巡检消息的第一行。
-pub const WATCH_HEADER: &str = "〔巡检〕codeg 后端自动发的提醒，不是用户说的话。";
+/// 巡检消息开头的标记（#1993：manager 据它认出不是用户亲自发的话）。
+macro_rules! watch_mark {
+    () => {
+        "〔巡检〕"
+    };
+}
+/// 巡检消息开头的标记。
+pub const WATCH_MARK: &str = watch_mark!();
+/// 巡检消息的第一行（以 [`WATCH_MARK`] 开头）。
+pub const WATCH_HEADER: &str = concat!(watch_mark!(), "codeg 后端自动发的提醒，不是用户说的话。");
 /// 巡检消息的最后一行。
 pub const WATCH_FOOTER: &str =
     "按内置规矩处理：看清楚、写结论、告诉用户；插话、打断、代答照旧要用户授权。";
@@ -494,6 +643,8 @@ type ConnectionRead = (
     DateTime<Utc>,
     Option<DateTime<Utc>>,
     Option<String>,
+    // #1993：刚结束那一轮的开始时间、用户最近一次亲自发话。
+    (Option<DateTime<Utc>>, Option<DirectUserRecord>),
 );
 
 #[async_trait]
@@ -539,11 +690,14 @@ impl WatchEyes for ManagerWatchEyes {
                         s.last_progress_at,
                         s.prompt_started_at,
                         s.last_assistant_text.clone(),
+                        (s.last_turn_prompt_started_at, direct_user_of(s)),
                     )
                 })
                 .await;
-            if let Some((conn_id, (errored, running, ended, error, progress, started, reply))) =
-                read
+            if let Some((
+                conn_id,
+                (errored, running, ended, error, progress, started, reply, (last_turn, direct)),
+            )) = read
             {
                 sight.connection_id = Some(conn_id);
                 sight.errored = errored;
@@ -553,6 +707,11 @@ impl WatchEyes for ManagerWatchEyes {
                 sight.last_progress_at = Some(progress);
                 sight.prompt_started_at = started;
                 sight.last_reply = reply;
+                sight.last_turn_prompt_started_at = last_turn;
+                if let Some(direct) = direct {
+                    sight.last_direct_user_at = Some(direct.at);
+                    sight.last_direct_user_excerpt = Some(direct.excerpt);
+                }
             }
             out.push(sight);
         }
@@ -913,7 +1072,11 @@ pub fn compose_watch_message(
     }
     for id in order {
         let mine: Vec<&WatchEvent> = events.iter().filter(|e| e.conversation_id == id).collect();
-        let what: Vec<String> = mine.iter().map(|e| one_line(&e.describe())).collect();
+        let mut what: Vec<String> = mine.iter().map(|e| one_line(&e.describe_kind())).collect();
+        // #1993：用户亲自说过话的，这一行后面接一句（几件事合在一行时只接一次，取最新的）。
+        if let Some(note) = mine.iter().rev().find_map(|e| e.direct_user.as_ref()) {
+            what.push(one_line(&note.describe()));
+        }
         lines.push(format!(
             "- {}：{}",
             session_label(id, &mine[0].title),
@@ -1004,6 +1167,7 @@ mod tests {
             WatchEventKind::TurnFinished {
                 ended_at,
                 reply_excerpt,
+                ..
             } => {
                 assert_eq!(*ended_at, t0() + mins(3));
                 assert_eq!(reply_excerpt.as_ref().unwrap().chars().count(), 200);
@@ -1371,6 +1535,7 @@ mod tests {
                     state: HeartbeatState::Running,
                     quiet_minutes: Some(15),
                     turn_minutes: Some(45),
+                    user_took_over: false,
                 },
                 HeartbeatEntry {
                     conversation_id: 6,
@@ -1378,6 +1543,7 @@ mod tests {
                     state: HeartbeatState::Background,
                     quiet_minutes: Some(45),
                     turn_minutes: None,
+                    user_took_over: false,
                 },
                 HeartbeatEntry {
                     conversation_id: 8,
@@ -1385,6 +1551,7 @@ mod tests {
                     state: HeartbeatState::AwaitingUser,
                     quiet_minutes: Some(5),
                     turn_minutes: Some(45),
+                    user_took_over: false,
                 },
             ]
         );
@@ -1504,6 +1671,201 @@ mod tests {
     #[test]
     fn the_link_is_the_session_link() {
         assert_eq!(session_link(42), "codeg://session/42");
+    }
+
+    /// #1993：一个跑完了的会话，用户在 `direct_at` 亲自说过「先别改数据库」；
+    /// `turn_started` 是这一轮的开始时间。
+    fn finished_after_direct(
+        id: i32,
+        ended: DateTime<Utc>,
+        turn_started: DateTime<Utc>,
+        direct_at: DateTime<Utc>,
+    ) -> SessionSight {
+        let mut done = idle(id);
+        done.turn_ended_at = Some(ended);
+        done.last_turn_prompt_started_at = Some(turn_started);
+        done.last_direct_user_at = Some(direct_at);
+        done.last_direct_user_excerpt = Some("先别改数据库".to_string());
+        done
+    }
+
+    /// #1993 完成标准 3：29 分 59 秒内报的事带「用户 N 分钟前亲自…说过」和原话，
+    /// 30 分钟后不带。卡住、出错照常报。
+    #[test]
+    fn events_within_the_hold_carry_the_direct_user_note() {
+        let r = roster(&[7], &[]);
+        let direct_at = t0();
+        // 29 分 59 秒：跑完了，带。这一轮是调度员早先发的（开始早于用户发话）。
+        let mut judge = WatchJudge::new();
+        judge.observe(
+            &r,
+            &[running(7, t0() - mins(40))],
+            t0() - mins(1),
+            &settings(),
+            false,
+        );
+        let now = direct_at + mins(29) + Duration::seconds(59);
+        let done = finished_after_direct(7, now, t0() - mins(40), direct_at);
+        let events = judge.observe(&r, &[done], now, &settings(), false);
+        assert_eq!(events.len(), 1, "{events:?}");
+        let note = events[0].direct_user.as_ref().expect("within the hold");
+        assert_eq!(note.minutes_ago, 29);
+        let text = events[0].describe();
+        assert!(
+            text.contains("用户 29 分钟前亲自在这个会话里说过：「先别改数据库」"),
+            "{text}"
+        );
+        assert!(!text.contains("这一轮是用户亲自发的"), "{text}");
+        let message = compose_watch_message(&events, None);
+        assert!(message.contains("用户 29 分钟前亲自"), "{message}");
+
+        // 正好 30 分钟：不带。
+        let mut judge = WatchJudge::new();
+        judge.observe(
+            &r,
+            &[running(7, t0() - mins(40))],
+            t0() - mins(1),
+            &settings(),
+            false,
+        );
+        let now = direct_at + mins(30);
+        let done = finished_after_direct(7, now, t0() - mins(40), direct_at);
+        let events = judge.observe(&r, &[done], now, &settings(), false);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].direct_user, None);
+        assert!(!events[0].describe().contains("亲自"));
+
+        // 出错照常报，也带。
+        let mut judge = WatchJudge::new();
+        let mut failed = idle(7);
+        failed.errored = true;
+        failed.last_direct_user_at = Some(direct_at);
+        failed.last_direct_user_excerpt = Some("先别改数据库".to_string());
+        let events = judge.observe(&r, &[failed], direct_at + mins(3), &settings(), false);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(events[0].describe().contains("出错了"));
+        assert!(events[0].describe().contains("用户 3 分钟前亲自"));
+    }
+
+    /// #1993 完成标准 3：这一轮是用户亲自发起的（这一轮的开始时间就是亲自发话的时间），
+    /// 「跑完了」写明。
+    #[test]
+    fn a_turn_the_user_started_is_marked_as_theirs() {
+        let r = roster(&[7], &[]);
+        let mut judge = WatchJudge::new();
+        let direct_at = t0() + mins(1);
+        let mut busy = running(7, direct_at);
+        busy.prompt_started_at = Some(direct_at);
+        busy.last_direct_user_at = Some(direct_at);
+        busy.last_direct_user_excerpt = Some("先别改数据库".to_string());
+        assert!(judge
+            .observe(&r, &[busy], direct_at, &settings(), false)
+            .is_empty());
+        let done = finished_after_direct(7, t0() + mins(6), direct_at, direct_at);
+        let events = judge.observe(&r, &[done], t0() + mins(6), &settings(), false);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(matches!(
+            events[0].kind,
+            WatchEventKind::TurnFinished { by_user: true, .. }
+        ));
+        let text = events[0].describe();
+        assert!(
+            text.starts_with("这一轮跑完了（这一轮是用户亲自发的）"),
+            "{text}"
+        );
+        assert!(text.contains("用户 5 分钟前亲自"), "{text}");
+
+        // 用户在一轮中间插的话（晚于这一轮开始）：这一轮不算用户发的。
+        let mut judge = WatchJudge::new();
+        judge.observe(&r, &[running(7, t0())], t0(), &settings(), false);
+        let done = finished_after_direct(7, t0() + mins(6), t0(), t0() + mins(2));
+        let events = judge.observe(&r, &[done], t0() + mins(6), &settings(), false);
+        assert!(matches!(
+            events[0].kind,
+            WatchEventKind::TurnFinished { by_user: false, .. }
+        ));
+    }
+
+    /// #1993 完成标准 3：用户亲自发话本身不产生事件。
+    #[test]
+    fn a_direct_user_message_alone_is_not_an_event() {
+        let r = roster(&[7], &[]);
+        let mut judge = WatchJudge::new();
+        assert!(judge
+            .observe(&r, &[idle(7)], t0(), &settings(), false)
+            .is_empty());
+        let mut spoke = idle(7);
+        spoke.last_direct_user_at = Some(t0() + mins(1));
+        spoke.last_direct_user_excerpt = Some("我自己来".to_string());
+        assert!(judge
+            .observe(&r, &[spoke], t0() + mins(2), &settings(), false)
+            .is_empty());
+    }
+
+    /// #1993 完成标准 3：汇总里用户 30 分钟内亲自说过话的会话那一行加「用户亲自接手中」。
+    #[test]
+    fn the_heartbeat_marks_sessions_the_user_took_over() {
+        let r = roster(&[5, 6], &[]);
+        let now = t0() + mins(60);
+        let mut took_over = running(5, now - mins(2));
+        took_over.last_direct_user_at = Some(now - mins(10));
+        took_over.last_direct_user_excerpt = Some("我自己来".to_string());
+        let mut long_ago = running(6, now - mins(2));
+        long_ago.last_direct_user_at = Some(now - mins(31));
+        let entries =
+            heartbeat_entries(&r, &[took_over, long_ago], now, &settings()).expect("busy sessions");
+        assert!(entries[0].user_took_over);
+        assert!(
+            entries[0].describe().ends_with("，用户亲自接手中"),
+            "{}",
+            entries[0].describe()
+        );
+        assert!(!entries[1].user_took_over);
+        assert!(!entries[1].describe().contains("接手"));
+        let message = compose_watch_message(&[], Some(&entries));
+        assert!(message.contains("用户亲自接手中"), "{message}");
+    }
+
+    /// #1993 完成标准 2：按会话查的入口读最新那条没断开的连接上的记录；断开的连接、
+    /// 别的会话的连接都不算。
+    #[tokio::test]
+    async fn read_direct_user_reads_the_newest_live_connection() {
+        use crate::acp::types::ConnectionStatus;
+        use crate::models::agent::AgentType;
+        use crate::web::event_bridge::EventEmitter;
+        let mgr = ConnectionManager::new();
+        assert_eq!(read_direct_user(&mgr, 7).await, None);
+        mgr.insert_test_connection("c-7", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        let state = mgr.get_state("c-7").await.unwrap();
+        state.write().await.conversation_id = Some(7);
+        assert_eq!(
+            read_direct_user(&mgr, 7).await,
+            None,
+            "nothing recorded yet"
+        );
+        {
+            let mut s = state.write().await;
+            s.last_direct_user_at = Some(t0());
+            s.last_direct_user_excerpt = Some("我自己来".to_string());
+        }
+        assert_eq!(
+            read_direct_user(&mgr, 7).await,
+            Some(DirectUserRecord {
+                at: t0(),
+                excerpt: "我自己来".to_string(),
+            })
+        );
+        assert_eq!(read_direct_user(&mgr, 8).await, None);
+        state.write().await.status = ConnectionStatus::Disconnected;
+        assert_eq!(read_direct_user(&mgr, 7).await, None);
+    }
+
+    /// #1993：「〔巡检〕」抽成了常量，巡检消息的第一行以它开头。
+    #[test]
+    fn the_watch_header_starts_with_the_watch_mark() {
+        assert_eq!(WATCH_MARK, "〔巡检〕");
+        assert!(WATCH_HEADER.starts_with(WATCH_MARK));
     }
 }
 
@@ -2279,6 +2641,7 @@ mod task_tests {
                 kind: WatchEventKind::Errored {
                     error_excerpt: "坏了".to_string(),
                 },
+                direct_user: None,
             },
             WatchEvent {
                 conversation_id: 4,
@@ -2288,6 +2651,7 @@ mod task_tests {
                     quiet_minutes: 25,
                     turn_minutes: None,
                 },
+                direct_user: None,
             },
         ];
         let text = compose_watch_message(&events, None);

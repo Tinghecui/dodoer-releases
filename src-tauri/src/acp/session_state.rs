@@ -2968,6 +2968,105 @@ impl SessionState {
             event_seq: self.event_seq,
         }
     }
+
+    /// 认领回来的连接（#1982 第 4 行）：把交出那一刻的快照放回状态里，之后
+    /// [`Self::to_snapshot`] 给出的和交出前一样，事件序号从交出前的值接着往上加。
+    ///
+    /// 连接自己的身份（`connection_id`、agent 类型、目录、窗口）在 [`Self::new`] 时就定了，
+    /// 这里不动。快照里没有、本来就该重新来的（最近事件的环形缓冲、事件流的订阅者、
+    /// 活动时间）也不动：客户端带着交出前的 `since_seq` 来 attach 时拿到的是快照。
+    ///
+    /// 只有 Linux 的 `codeg-server` 认领连接（`adopt_agent_connection`），别的平台不调。
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn restore_from_snapshot(&mut self, snapshot: LiveSessionSnapshot) {
+        let LiveSessionSnapshot {
+            connection_id: _,
+            conversation_id,
+            folder_id,
+            status,
+            external_id,
+            live_message,
+            active_tool_calls,
+            pending_permission,
+            pending_question,
+            pending_plan_approval,
+            pending_user_message,
+            active_delegations,
+            delegated_children,
+            feedback,
+            tool_approvals,
+            background_outstanding,
+            background_outstanding_tasks,
+            feedback_tool_available,
+            native_steering_available,
+            modes,
+            current_mode,
+            config_options,
+            model_switch,
+            prompt_capabilities,
+            usage,
+            prompt_suggestion,
+            remote_control,
+            fork_supported,
+            available_commands,
+            selectors_ready,
+            config_stale,
+            config_stale_kind,
+            last_error,
+            session_failures,
+            async_tasks,
+            goal_actions,
+            event_seq,
+        } = snapshot;
+        self.conversation_id = conversation_id;
+        self.folder_id = folder_id;
+        self.status = status;
+        self.external_id = external_id;
+        self.live_message = live_message;
+        self.active_tool_calls = active_tool_calls
+            .into_iter()
+            .map(|call| (call.id.clone(), call))
+            .collect();
+        self.pending_permission = pending_permission;
+        self.pending_question = pending_question;
+        self.pending_plan_approval = pending_plan_approval;
+        self.pending_user_message = pending_user_message;
+        self.active_delegations = active_delegations
+            .into_iter()
+            .map(|d| (d.parent_tool_use_id.clone(), d))
+            .collect();
+        self.delegated_children = delegated_children.into_iter().collect();
+        self.feedback = feedback;
+        self.tool_approvals = tool_approvals;
+        self.background_outstanding = background_outstanding;
+        self.background_outstanding_tasks = background_outstanding_tasks;
+        self.feedback_tool_available = feedback_tool_available;
+        self.native_steering_available = native_steering_available;
+        self.modes = modes;
+        self.current_mode = current_mode;
+        self.config_options = config_options;
+        self.model_switch = model_switch;
+        self.prompt_capabilities = prompt_capabilities;
+        self.usage = usage;
+        self.prompt_suggestion = prompt_suggestion;
+        self.remote_control = remote_control;
+        self.fork_supported = fork_supported;
+        self.available_commands = available_commands;
+        self.selectors_ready = selectors_ready;
+        self.config_stale = config_stale;
+        self.config_stale_kind = config_stale_kind;
+        self.last_error = last_error;
+        self.session_failures = session_failures
+            .into_iter()
+            .map(|f| (f.id.clone(), f))
+            .collect();
+        self.async_tasks = async_tasks
+            .into_iter()
+            .map(|t| (t.task_id.clone(), t))
+            .collect();
+        self.goal_actions = goal_actions;
+        self.event_seq = event_seq;
+    }
 }
 
 /// Whether someone types the prompts of a connection with this owner label, so

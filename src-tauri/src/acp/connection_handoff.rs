@@ -407,6 +407,19 @@ pub struct ConnectionSeed {
     pub delegation_token: Option<String>,
     /// 交出那一刻的会话状态：事件序号、后台任务、模式、配置项、模型、用量都在里面。
     pub snapshot: LiveSessionSnapshot,
+    /// 建会话时发给 agent 的 MCP 服务器列表。认领以后不再建会话，fork 还要照着这份发。
+    #[serde(default)]
+    pub mcp_servers: Vec<agent_client_protocol::schema::v1::McpServer>,
+    /// 下面几项不在快照里、认领后又要和交出前一样（见 `SessionState` 同名字段）。
+    #[serde(default)]
+    pub delegation_enabled: bool,
+    #[serde(default)]
+    pub result_tool_available: bool,
+    /// 后台任务保活的计时：不带过去的话，认领回来的连接会被空闲清扫当成没有后台任务。
+    #[serde(default)]
+    pub background_activity_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub async_task_activity_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// 交出来的一条连接。

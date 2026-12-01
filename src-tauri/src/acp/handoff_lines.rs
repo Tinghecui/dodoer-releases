@@ -142,7 +142,15 @@ pub(crate) struct HandoffLines<R> {
 }
 
 impl<R> HandoffLines<R> {
+    // 产品代码都走 `with_leftover`（`agent_process::stdio_lines`），这个只有测试用。
+    #[cfg(test)]
     pub(crate) fn new(reader: R) -> (Self, HandoffControl<R>) {
+        Self::with_leftover(reader, Vec::new())
+    }
+
+    /// 和 [`Self::new`] 一样，只是缓冲里先放着 `leftover`：上一代读上来、还没切成整行的
+    /// 字节（认领回来的连接，#1982 第 4 行），切行时排在读端读到的字节前面。
+    pub(crate) fn with_leftover(reader: R, leftover: Vec<u8>) -> (Self, HandoffControl<R>) {
         let shared = Arc::new(Shared {
             paused: AtomicBool::new(false),
             waker: AtomicWaker::new(),
@@ -153,7 +161,7 @@ impl<R> HandoffLines<R> {
         });
         let lines = Self {
             reader: Some(reader),
-            buf: Vec::new(),
+            buf: leftover,
             start: 0,
             scanned: 0,
             shared: Arc::clone(&shared),
@@ -388,6 +396,32 @@ mod tests {
             ours(b"a\r\nb\n", &[1]),
             vec![Ok("a".into()), Ok("b".into())]
         );
+    }
+
+    /// 认领回来的连接（#1982 第 4 行）：上一代剩下的字节排在读端前面，拼了一半的行
+    /// 和读端读到的后半截接成一整行。
+    #[test]
+    fn leftover_bytes_come_before_the_reader() {
+        for sizes in CHUNKINGS {
+            let (lines, _control) = HandoffLines::with_leftover(
+                Chunked::new(b"lf\":2}\nlast\n", sizes),
+                b"{\"whole\":1}\n{\"ha".to_vec(),
+            );
+            let got = futures::executor::block_on(
+                lines
+                    .map(|line| line.map_err(|err| err.kind()))
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(
+                got,
+                vec![
+                    Ok("{\"whole\":1}".into()),
+                    Ok("{\"half\":2}".into()),
+                    Ok("last".into())
+                ],
+                "读法 {sizes:?}"
+            );
+        }
     }
 
     #[test]

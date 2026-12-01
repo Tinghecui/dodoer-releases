@@ -1497,6 +1497,7 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
         let (lines, handoff) = stdio_lines(
             child_stdin,
             child_stdout,
+            Vec::new(),
             self.debug_callback.clone(),
             self.handoff.is_some(),
         );
@@ -1528,9 +1529,12 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
 /// 写端放在一把锁后面，一次写一整行（见 [`SharedWriter`]）。`track_requests` 时
 /// 记着 agent 发来、还没应答的请求（见 [`RequestTracker`]）；只有能交出的连接才记，
 /// 别的连接每一行不多做事。返回的 [`StdioHandoff`] 是交出连接时要用的控制柄。
+///
+/// `leftover` 是上一代读上来、还没切成整行的字节（认领回来的连接才有），排在 stdout 前面。
 fn stdio_lines<W, R>(
     child_stdin: W,
     child_stdout: R,
+    leftover: Vec<u8>,
     debug_callback: Option<DebugCallback>,
     track_requests: bool,
 ) -> (
@@ -1546,7 +1550,7 @@ where
 {
     use futures::StreamExt;
 
-    let (stdout_lines, control) = HandoffLines::new(child_stdout.compat());
+    let (stdout_lines, control) = HandoffLines::with_leftover(child_stdout.compat(), leftover);
     let writer: SharedWriter = Arc::new(tokio::sync::Mutex::new(Box::pin(NoClose(
         child_stdin.compat_write(),
     ))));

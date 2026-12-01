@@ -47,6 +47,9 @@ pub struct AdoptedProcess {
     /// 起它时打的运行标记（`CODEG_AGENT_RUN` 的值）。新程序的标记表是空的，
     /// 断开时按标记收离组的命令全靠这里带过来的值。
     pub run_marker: Option<String>,
+    /// 上一代已经从 stdout 读上来、还没切成整行的字节（交出时的 `leftover`），
+    /// 认领以后排在 stdout 前面读，一个字节都不丢。
+    pub leftover: Vec<u8>,
 }
 
 /// 认领回来的智能体，当作 `ConnectTo<Client>` 用。
@@ -56,6 +59,7 @@ pub struct AdoptedAgent {
     stdin: OwnedFd,
     stdout: OwnedFd,
     stderr: OwnedFd,
+    leftover: Vec<u8>,
     guard: AdoptedChild,
     debug_callback: Option<DebugCallback>,
     spawn_callback: Option<Arc<dyn Fn(u32) + Send + Sync + 'static>>,
@@ -83,6 +87,7 @@ impl AdoptedAgent {
             stdout,
             stderr,
             run_marker,
+            leftover,
         } = process;
         let pidfd = pidfd_open(pid)?;
         if let Some(marker) = run_marker {
@@ -92,6 +97,7 @@ impl AdoptedAgent {
             stdin,
             stdout,
             stderr,
+            leftover,
             guard: AdoptedChild {
                 pid,
                 pidfd: Some(pidfd),
@@ -155,6 +161,7 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AdoptedAge
             stdin,
             stdout,
             stderr,
+            leftover,
             mut guard,
             debug_callback,
             spawn_callback,
@@ -184,7 +191,8 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AdoptedAge
             })?;
             exit_report(status, stderr, STDERR_DRAIN_LIMIT).await
         };
-        let (lines, stdio_handoff) = stdio_lines(stdin, stdout, debug_callback, handoff.is_some());
+        let (lines, stdio_handoff) =
+            stdio_lines(stdin, stdout, leftover, debug_callback, handoff.is_some());
         let _registration = handoff.as_ref().zip(fds).map(|(slot, (fds, keep_open))| {
             slot.register(stdio_handoff.into_transport(pid, fds, keep_open))
         });
@@ -453,6 +461,7 @@ done
             stdout: stdout.into_owned_fd().unwrap(),
             stderr: stderr.into_owned_fd().unwrap(),
             run_marker,
+            leftover: Vec::new(),
         }
     }
 
@@ -677,6 +686,7 @@ done
             stdout: b.into(),
             stderr: c.into(),
             run_marker: None,
+            leftover: Vec::new(),
         })
         .expect_err("不存在的进程");
         assert_eq!(err.raw_os_error(), Some(libc::ESRCH));

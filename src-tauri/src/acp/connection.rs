@@ -4,16 +4,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use agent_client_protocol::schema::v1::{
-    AuthMethod, AuthenticateRequest, BlobResourceContents, CancelNotification,
-    ClientCapabilities, ClientSessionCapabilities,
-    CloseSessionRequest, CompactionCapabilities, ContentBlock, ContentChunk,
-    CreateTerminalRequest, CreateTerminalResponse, ElicitationCapabilities,
+    AuthMethod, AuthenticateRequest, BlobResourceContents, CancelNotification, ClientCapabilities,
+    ClientSessionCapabilities, CloseSessionRequest, CompactionCapabilities, ContentBlock,
+    ContentChunk, CreateTerminalRequest, CreateTerminalResponse, ElicitationCapabilities,
     ElicitationFormCapabilities, EmbeddedResource, EmbeddedResourceResource,
-    FileSystemCapabilities, ImageContent, InitializeRequest,
-    KillTerminalRequest,
-    KillTerminalResponse, LoadSessionRequest, NewSessionRequest,
-    NewSessionResponse, NoticeCapabilities, PermissionOptionKind, Plan, PlanEntryPriority, PlanEntryStatus,
-    PromptRequest, ReadTextFileRequest, ReadTextFileResponse,
+    FileSystemCapabilities, ImageContent, InitializeRequest, InitializeResponse,
+    KillTerminalRequest, KillTerminalResponse, LoadSessionRequest, NewSessionRequest,
+    NewSessionResponse, NoticeCapabilities, PermissionOptionKind, Plan, PlanEntryPriority,
+    PlanEntryStatus, PromptRequest, ReadTextFileRequest, ReadTextFileResponse,
     ReleaseTerminalRequest, ReleaseTerminalResponse, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, ResourceLink, ResumeSessionRequest,
     ResumeSessionResponse, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
@@ -3079,14 +3077,7 @@ pub async fn spawn_agent_connection(
     );
 
     // Drive `run_connection` on a dedicated, large-stack thread (see
-    // ACP_CONNECTION_STACK_SIZE) rather than a Tokio worker task: its debug
-    // poll frame is too big for a default ~2 MiB worker stack and was aborting
-    // the process under `tauri dev`. `Handle::block_on` runs it on the SAME
-    // shared runtime, so `tokio::spawn`/timers/IO inside `run_connection` still
-    // use the pool — only the giant top-level frame moves to the roomy stack.
-    // The connection is fire-and-forget (torn down from within via `cmd_rx` /
-    // process exit; no JoinHandle is awaited), so a thread is behaviorally
-    // equivalent to the previous task.
+    // `spawn_connection_driver`).
     let connection_rt = tokio::runtime::Handle::current();
     // RAII guard built OUTSIDE the thread body and moved in: on a normal exit
     // or panic unwind its Drop removes the manager map entry, AND if the thread
@@ -3097,35 +3088,80 @@ pub async fn spawn_agent_connection(
         connection_id: cleanup_connection_id,
         runtime: connection_rt.clone(),
     };
+    spawn_connection_driver(
+        conn_id.clone(),
+        agent_type,
+        emitter_clone.clone(),
+        Arc::clone(&state_clone),
+        delegation_injection.clone(),
+        Arc::clone(&stderr_tail),
+        cleanup_guard,
+        move || {
+            run_connection(
+                agent,
+                conn_id,
+                agent_type,
+                working_dir,
+                session_id,
+                cmd_rx,
+                handshake,
+                emitter_clone,
+                state_clone,
+                terminal_base_env,
+                terminal_shell_config,
+                preferred_mode_id,
+                preferred_config_values,
+                delegation_injection,
+                fs_policy,
+                host_tools,
+                claude_projects_dir,
+                stderr_tail,
+                None,
+            )
+        },
+    )?;
+
+    Ok(session_started_rx)
+}
+
+/// 在自己的大栈线程上跑一条连接（`run` 返回的 future），跑完以后照连接结束的做法收尾：
+/// 收回委派令牌、取消挂着的委派和提问、报错误和 `Disconnected`，最后 `cleanup_guard`
+/// 把连接从管理器的表里摘掉。新起的连接（[`spawn_agent_connection`]）和认领回来的连接
+/// （[`adopt_agent_connection`]，#1982）共用这一份。
+///
+/// Drive the connection on a dedicated, large-stack thread (see
+/// ACP_CONNECTION_STACK_SIZE) rather than a Tokio worker task: its debug
+/// poll frame is too big for a default ~2 MiB worker stack and was aborting
+/// the process under `tauri dev`. `Handle::block_on` runs it on the SAME
+/// shared runtime, so `tokio::spawn`/timers/IO inside `run_connection` still
+/// use the pool — only the giant top-level frame moves to the roomy stack.
+/// The connection is fire-and-forget (torn down from within via `cmd_rx` /
+/// process exit; no JoinHandle is awaited), so a thread is behaviorally
+/// equivalent to a task. `run` is called ON that thread, so the future itself
+/// is never built on a worker stack either.
+#[allow(clippy::too_many_arguments)]
+fn spawn_connection_driver<F, Fut>(
+    conn_id: String,
+    agent_type: AgentType,
+    emitter_clone: EventEmitter,
+    state_clone: Arc<RwLock<SessionState>>,
+    delegation_for_cleanup: Option<DelegationInjection>,
+    report_stderr_tail: Arc<StderrTail>,
+    cleanup_guard: ConnectionCleanupGuard,
+    run: F,
+) -> Result<(), AcpError>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), AcpError>>,
+{
+    let connection_rt = cleanup_guard.runtime.clone();
     let connection_thread = std::thread::Builder::new()
         .name(format!("acp-conn-{conn_id}"))
         .stack_size(ACP_CONNECTION_STACK_SIZE)
         .spawn(move || {
             let _cleanup = cleanup_guard;
             connection_rt.block_on(async move {
-                let delegation_for_cleanup = delegation_injection.clone();
-                let report_stderr_tail = Arc::clone(&stderr_tail);
-                let result = run_connection(
-                    agent,
-                    conn_id.clone(),
-                    agent_type,
-                    working_dir,
-                    session_id,
-                    cmd_rx,
-                    handshake,
-                    emitter_clone.clone(),
-                    Arc::clone(&state_clone),
-                    terminal_base_env,
-                    terminal_shell_config,
-                    preferred_mode_id,
-                    preferred_config_values,
-                    delegation_injection,
-                    fs_policy,
-                    host_tools,
-                    claude_projects_dir,
-                    stderr_tail,
-                )
-                .await;
+                let result = run().await;
 
                 // Revoke the per-launch token + cascade cancel any still-pending
                 // delegations AND questions owned by this parent connection. All are
@@ -3207,8 +3243,225 @@ pub async fn spawn_agent_connection(
             "connection driver thread: {e}"
         )));
     }
+    Ok(())
+}
 
-    Ok(session_started_rx)
+/// 认领回来的连接直接接着跑的那个会话（见 [`run_connection`] 的 `adopted`）。
+/// 只有 Linux 的 `codeg-server` 认领连接，别的平台从来不造它。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) struct AdoptedSession {
+    session_id: String,
+    /// 上一代握手时 agent 回的 `initialize`。
+    initialize: InitializeResponse,
+    /// 上一代建会话时发给 agent 的 MCP 服务器列表，fork 时照着发。
+    mcp_servers: Vec<McpServer>,
+}
+
+/// 认领一条上一代交出来的连接（#1982 第 4 行）：服务端原地换程序以后，用交接清单里的
+/// 种子和 agent 的 pid、管道把连接接回来。
+///
+/// - 用原来的 `connection_id` 登记进管理器的表（已经有同号的连接时拒绝，什么都不动）；
+/// - 状态从种子里的快照放回去：事件序号、后台任务和定时任务、会话 id、握手的结果
+///   （能力、模式、配置项、模型列表）、用量都和交出前一样，事件序号接着往上加；
+/// - 不握手、不建会话、不发任何事件：客户端带着交出前的 `since_seq` 来 attach，
+///   拿到的就是快照；
+/// - 和新起的连接走同一个 [`run_connection`]，后台任务的 transcript watcher（Claude）
+///   照常挂上，进程观察按 `child_pid` 照常看到它；
+/// - 交出时有、还没处理的字节（`process.leftover`）排在 stdout 前面读。
+///
+/// `runtime_env` 是这个 agent 现在的启动环境（和新起一个时一样算），用来定 fs 策略、
+/// 终端环境和 Claude 的 transcript 目录，不会拿它去起进程。
+///
+/// agent 进程已经不在时返回错误（交过来的 fd 跟着关掉），调用方按「agent 进程退了」处理。
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn adopt_agent_connection(
+    seed: connection_handoff::ConnectionSeed,
+    process: crate::acp::agent_process::adopted::AdoptedProcess,
+    runtime_env: BTreeMap<String, String>,
+    emitter: EventEmitter,
+    connections: Arc<tokio::sync::Mutex<HashMap<String, AgentConnection>>>,
+    delegation_injection: Option<DelegationInjection>,
+    terminal_shell_config: TerminalShellRuntimeConfig,
+) -> Result<(), AcpError> {
+    use crate::acp::agent_process::adopted::AdoptedAgent;
+
+    let connection_handoff::ConnectionSeed {
+        connection_id,
+        agent_type,
+        working_dir,
+        owner_window_label,
+        session_id,
+        initialize,
+        delegation_token,
+        snapshot,
+        mcp_servers,
+        delegation_enabled,
+        result_tool_available,
+        background_activity_at,
+        async_task_activity_at,
+    } = seed;
+    let initialize: InitializeResponse = initialize
+        .ok_or_else(|| {
+            AcpError::protocol("connection adoption: the seed carries no initialize".to_string())
+        })
+        .and_then(|value| {
+            serde_json::from_value(value).map_err(|e| {
+                AcpError::protocol(format!("connection adoption: unreadable initialize: {e}"))
+            })
+        })?;
+    if connections.lock().await.contains_key(&connection_id) {
+        return Err(AcpError::protocol(format!(
+            "connection adoption: connection {connection_id} is already registered"
+        )));
+    }
+
+    let launch_cwd = resolve_working_dir(working_dir.as_deref());
+    let mut initial_state = SessionState::new(
+        connection_id.clone(),
+        agent_type,
+        working_dir.clone().map(PathBuf::from),
+        owner_window_label.clone(),
+        None,
+    );
+    // 跟着启动环境定的那几项，和 `spawn_agent_connection` 一样算。
+    initial_state.env_pinned_config_option_ids =
+        env_pinned_config_option_ids(agent_type, &runtime_env);
+    initial_state.trae_pat_sign_in =
+        agent_type == AgentType::Trae && crate::acp::trae::pat_sign_in_requested(&runtime_env);
+    if agent_type == AgentType::ClaudeCode {
+        initial_state.claude_settings =
+            crate::acp::claude_model_picker::launch_settings(&runtime_env);
+        initial_state.context_window_cap = crate::parsers::claude::claude_auto_compact_window(
+            &crate::parsers::AgentEnv::from_overrides(runtime_env.clone()),
+        );
+    }
+    if agent_type == AgentType::Pi {
+        initial_state.pi_enabled_model_patterns =
+            crate::commands::acp::pi_enabled_model_patterns_for_env(&runtime_env, &launch_cwd);
+    }
+    // 交接前的状态。
+    initial_state.restore_from_snapshot(snapshot);
+    initial_state.delegation_token = delegation_token;
+    initial_state.delegation_enabled = delegation_enabled;
+    initial_state.result_tool_available = result_tool_available;
+    initial_state.background_activity_at = background_activity_at;
+    initial_state.async_task_activity_at = async_task_activity_at;
+    // 认领回来的连接下次升级时照样能交出去。
+    let handoff_slot = (!cfg!(feature = "tauri-runtime")).then(HandoffSlot::default);
+    initial_state.handoff = handoff_slot.clone();
+    let session_state = Arc::new(RwLock::new(initial_state));
+
+    let child_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let stderr_tail = Arc::new(StderrTail::new());
+    let agent_name = registry::get_agent_meta(agent_type).name.to_string();
+    let agent = AdoptedAgent::new(process)
+        .map_err(|e| AcpError::SpawnFailed(format!("connection adoption: {e}")))?
+        .with_debug_callback(agent_debug_callback(
+            agent_name,
+            Arc::clone(&stderr_tail),
+            false,
+        ));
+    let agent = match handoff_slot {
+        Some(slot) => agent.with_handoff(slot),
+        None => agent,
+    };
+    let agent = agent
+        .on_spawn({
+            let child_pid = Arc::clone(&child_pid);
+            move |pid| child_pid.store(pid, std::sync::atomic::Ordering::SeqCst)
+        })
+        .on_exit({
+            let child_pid = Arc::clone(&child_pid);
+            move || child_pid.store(0, std::sync::atomic::Ordering::SeqCst)
+        });
+
+    let fs_policy = FsAccessPolicy::from_env(&launch_cwd, agent_type, &runtime_env);
+    let host_tools = HostToolsPolicy::from_env(&runtime_env);
+    let claude_projects_dir = crate::parsers::claude::resolve_claude_projects_dir_for_env(
+        &crate::parsers::AgentEnv::from_overrides(runtime_env.clone()),
+    );
+    let mut terminal_base_env = terminal_env_from_runtime(&runtime_env);
+    prepend_officecli_path(&mut terminal_base_env);
+    prepend_own_cli_path(&mut terminal_base_env);
+    let config_fingerprint = crate::commands::acp::fingerprint_config(agent_type, &runtime_env);
+
+    let (cmd_tx, cmd_rx) = mpsc::channel::<ConnectionCommand>(32);
+    let handshake = CancellationToken::new();
+    {
+        let mut map = connections.lock().await;
+        if map.contains_key(&connection_id) {
+            return Err(AcpError::protocol(format!(
+                "connection adoption: connection {connection_id} is already registered"
+            )));
+        }
+        map.insert(
+            connection_id.clone(),
+            AgentConnection {
+                id: connection_id.clone(),
+                agent_type,
+                owner_window_label,
+                cmd_tx,
+                handshake: handshake.clone(),
+                state: Arc::clone(&session_state),
+                emitter: emitter.clone(),
+                prompt_lock: Arc::new(tokio::sync::Mutex::new(())),
+                last_observed_fingerprint: config_fingerprint.clone(),
+                config_fingerprint,
+                child_pid,
+            },
+        );
+    }
+    tracing::info!(
+        "[ACP] adopting connection id={connection_id} agent={agent_type:?} session={session_id}"
+    );
+
+    let cleanup_guard = ConnectionCleanupGuard {
+        connections,
+        connection_id: connection_id.clone(),
+        runtime: tokio::runtime::Handle::current(),
+    };
+    let state_for_run = Arc::clone(&session_state);
+    let emitter_for_run = emitter.clone();
+    let delegation_for_run = delegation_injection.clone();
+    let stderr_for_run = Arc::clone(&stderr_tail);
+    let adopted = AdoptedSession {
+        session_id: session_id.clone(),
+        initialize,
+        mcp_servers,
+    };
+    spawn_connection_driver(
+        connection_id.clone(),
+        agent_type,
+        emitter,
+        session_state,
+        delegation_injection,
+        stderr_tail,
+        cleanup_guard,
+        move || {
+            run_connection(
+                agent,
+                connection_id,
+                agent_type,
+                working_dir,
+                Some(session_id),
+                cmd_rx,
+                handshake,
+                emitter_for_run,
+                state_for_run,
+                terminal_base_env,
+                terminal_shell_config,
+                None,
+                BTreeMap::new(),
+                delegation_for_run,
+                fs_policy,
+                host_tools,
+                claude_projects_dir,
+                stderr_for_run,
+                Some(adopted),
+            )
+        },
+    )
 }
 
 /// The agent request a permission card answers. `Acp` is a real ACP
@@ -4070,6 +4323,33 @@ fn map_session_modes(mode_state: &SessionModeState) -> SessionModeStateInfo {
             })
             .collect(),
     }
+}
+
+/// 认领回来的连接（#1982）挂接会话用的 `session/new` 应答：上一代建会话时 agent 回的
+/// 模式列表已经从快照放回了 `state.modes`，照它造回去，`AgentSession::modes` 才和交出前
+/// 一样（分叉时 [`live_mode_for_fork`] 靠它判断父会话有没有模式）。没有模式的会话还是没有。
+fn adopted_session_response(session_id: &str, state: &SessionState) -> NewSessionResponse {
+    let modes = state.modes.as_ref().map(|info| {
+        // 交出前用户切过的模式记在 `current_mode` 里（`modes.current_mode_id` 是建会话时的）。
+        let current = state
+            .current_mode
+            .clone()
+            .unwrap_or_else(|| info.current_mode_id.clone());
+        let available = info
+            .available_modes
+            .iter()
+            .map(|mode| {
+                let mut m = agent_client_protocol::schema::v1::SessionMode::new(
+                    mode.id.clone(),
+                    mode.name.clone(),
+                );
+                m.description = mode.description.clone();
+                m
+            })
+            .collect();
+        SessionModeState::new(current, available)
+    });
+    NewSessionResponse::new(SessionId::new(session_id.to_string())).modes(modes)
 }
 
 async fn emit_session_modes(
@@ -8744,6 +9024,8 @@ async fn run_connection(
     // callback installed by `build_agent`. Read only when a turn ends without
     // agent output, to attach evidence to the synthesized error.
     stderr_tail: Arc<StderrTail>,
+    // 认领回来的连接（#1982）：不握手、不建会话，直接接着上一代的会话进命令循环。
+    adopted: Option<AdoptedSession>,
 ) -> Result<(), AcpError> {
     let pending_perms: PendingPermissions =
         Arc::new(tokio::sync::Mutex::new(PermissionQueue::default()));
@@ -9296,6 +9578,82 @@ async fn run_connection(
         .connect_with(agent, async move |cx| -> Result<(), agent_client_protocol::Error> {
             let state = state_outer;
             let agent_name_for_log = registry::get_agent_meta(agent_type).name;
+
+            // 认领回来的连接（#1982）：握手和建会话上一代已经做过，agent 进程还是那一个。
+            // 握手的结果从种子里来，状态在 `adopt_agent_connection` 里已经从快照放回去了，
+            // 这里不发 `initialize`、不发 `session/*`、不发任何事件，直接进命令循环。
+            if let Some(adopted) = adopted {
+                let AdoptedSession {
+                    session_id: sid,
+                    initialize: init_resp,
+                    mcp_servers,
+                } = adopted;
+                if let Some(slot) = handoff_slot.as_ref() {
+                    slot.set_initialize(serde_json::to_value(&init_resp).ok());
+                }
+                let caps = &init_resp.agent_capabilities.session_capabilities;
+                let supports_fork = agent_type != AgentType::ZCode && caps.fork.is_some();
+                let supports_resume = caps.resume.is_some();
+                let supports_close = caps.close.is_some();
+                {
+                    // 快照里没有、握手时从 `initialize` 算出来的那几项，照握手时的算法再算一遍。
+                    let mut s = state.write().await;
+                    s.codex_user_input_shape =
+                        codex_user_input_shape(agent_type, init_resp.agent_info.as_ref());
+                    s.antigravity_interactions =
+                        speaks_antigravity_interactions(agent_type, init_resp.agent_info.as_ref());
+                    s.neutral_goal_channel = init_advertises_goal(init_resp.meta.as_ref());
+                    let (goal_method, _) =
+                        resolve_goal_control(goal_advertised_control(init_resp.meta.as_ref()));
+                    if let Some(method) = goal_method {
+                        s.goal_control_method = method;
+                    }
+                }
+                tracing::info!(
+                    "[ACP][{agent_name_for_log}] adopted connection resumes session {sid} \
+                     without a handshake"
+                );
+                let attach_resp = adopted_session_response(&sid, &*state.read().await);
+                let mut session = AgentSession::attach(&cx, attach_resp)?;
+                let loop_result = run_conversation_loop(
+                    &mut session,
+                    &conn_id,
+                    &emitter_clone,
+                    &state,
+                    agent_type,
+                    &perms,
+                    &mut cmd_rx,
+                    terminal_runtime.clone(),
+                    &cwd_string,
+                    supports_fork,
+                    &mcp_servers,
+                    &prompt_ledger,
+                    delegation_injection.as_ref(),
+                    &stderr_tail,
+                )
+                .await;
+                terminal_runtime.release_all_for_session(&sid).await;
+                drop(session);
+                return handle_fork_or_exit(
+                    loop_result,
+                    &conn_id,
+                    &emitter_clone,
+                    &state,
+                    agent_type,
+                    &perms,
+                    &mut cmd_rx,
+                    terminal_runtime.clone(),
+                    &cwd,
+                    &cwd_string,
+                    supports_resume,
+                    supports_close,
+                    &mcp_servers,
+                    &prompt_ledger,
+                    delegation_injection.as_ref(),
+                    &stderr_tail,
+                )
+                .await;
+            }
 
             let init_request = InitializeRequest::new(ProtocolVersion::V1)
                 .client_capabilities(build_client_capabilities(agent_type, host_tools));
@@ -15454,6 +15812,7 @@ async fn run_conversation_loop(
                             state,
                             perms,
                             emitter,
+                            mcp_servers,
                         )
                         .await;
                     }
@@ -17019,6 +17378,7 @@ async fn hand_off_and_park(
     state: &Arc<RwLock<SessionState>>,
     perms: &PendingPermissions,
     emitter: &EventEmitter,
+    mcp_servers: &[McpServer],
 ) {
     let PendingHandoff {
         reply,
@@ -17076,6 +17436,11 @@ async fn hand_off_and_park(
             initialize: slot.initialize(),
             delegation_token: st.delegation_token.clone(),
             snapshot: st.to_snapshot(),
+            mcp_servers: mcp_servers.to_vec(),
+            delegation_enabled: st.delegation_enabled,
+            result_tool_available: st.result_tool_available,
+            background_activity_at: st.background_activity_at,
+            async_task_activity_at: st.async_task_activity_at,
         }
     };
     let connection = connection_handoff::HandedOverConnection {
@@ -37893,6 +38258,7 @@ mod tests {
                         // Watched only for a Claude launch.
                         cwd.join("claude-projects"),
                         run_stderr_tail,
+                        None,
                     ));
                     let _ = ended_tx.send(ended);
                 })
@@ -48271,6 +48637,58 @@ mod tests {
             state.read().await.asserted_config_values.keys().collect::<Vec<_>>(),
             vec!["sandbox"],
             "the unmentioned option stays defended"
+        );
+    }
+
+    /// 认领回来的连接（#1982）挂接会话时要带上交出前的模式列表，不然之后分叉出来的
+    /// 子会话拿不到父会话当前的模式（`live_mode_for_fork` 看到父会话没有模式）。
+    #[test]
+    fn an_adopted_session_keeps_its_modes_for_a_later_fork() {
+        let mut st = SessionState::new(
+            "conn-adopt-mode".to_string(),
+            AgentType::ClaudeCode,
+            None,
+            "win".to_string(),
+            None,
+        );
+        st.modes = Some(SessionModeStateInfo {
+            current_mode_id: "default".to_string(),
+            available_modes: ["default", "plan"]
+                .into_iter()
+                .map(|id| SessionModeInfo {
+                    id: id.to_string(),
+                    name: id.to_uppercase(),
+                    description: Some(format!("{id} mode")),
+                })
+                .collect(),
+        });
+        st.current_mode = Some("plan".to_string());
+
+        let resp = adopted_session_response("sess-adopted", &st);
+        assert_eq!(resp.session_id.to_string(), "sess-adopted");
+        let modes = resp.modes.as_ref().expect("交出前有模式列表，挂接时也要有");
+        assert_eq!(
+            serde_json::to_value(map_session_modes(modes).available_modes).unwrap(),
+            serde_json::to_value(&st.modes.as_ref().unwrap().available_modes).unwrap(),
+            "模式列表和交出前一样"
+        );
+        assert_eq!(
+            modes.current_mode_id.to_string(),
+            "plan",
+            "当前模式是交出前正在用的那个"
+        );
+        assert_eq!(
+            live_mode_for_fork(&st, resp.modes.as_ref()).as_deref(),
+            Some("plan"),
+            "认领以后分叉，子会话接着用父会话当前的模式"
+        );
+
+        st.modes = None;
+        assert!(
+            adopted_session_response("sess-adopted", &st)
+                .modes
+                .is_none(),
+            "没有模式的会话挂接时也没有"
         );
     }
 

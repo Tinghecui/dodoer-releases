@@ -627,7 +627,7 @@ async fn run_watch(
     ledger: Arc<PromptLedger>,
     projects_dir: PathBuf,
 ) {
-    let mut ws = WatchState::new();
+    let mut ws = WatchState::for_connection(&*state.read().await);
     // Wall-clock boundary between pre-existing transcript history (renders
     // via the detail fetch) and records that belong to THIS watch's lifetime.
     // Captured BEFORE the session is established: a NEW session's file is
@@ -1036,6 +1036,39 @@ pub(crate) struct WatchState {
 }
 
 impl WatchState {
+    /// 连接起 watcher 时的初始账本。新起的连接状态里没有后台任务，和 [`Self::new`] 一样；
+    /// 认领回来的连接（#1982）状态是从交出前的快照放回去的，交出前还在跑的后台任务要
+    /// 放回账上：不然之后第一次报的账会把它们从状态里抹掉（`BackgroundActivity` 整个覆盖
+    /// `background_outstanding_tasks`），它们结束时也没有账可扣，计数一直卡着。
+    pub(crate) fn for_connection(state: &SessionState) -> Self {
+        let mut ws = Self::new();
+        let now = Instant::now();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        for task in &state.background_outstanding_tasks {
+            // max-age 的钟按任务真正起来的时刻算，不从认领这一刻重新算。
+            let age_ms = u64::try_from(now_ms.saturating_sub(task.started_at_ms)).unwrap_or(0);
+            let started_at = now
+                .checked_sub(Duration::from_millis(age_ms))
+                .unwrap_or(now);
+            ws.tasks.insert(
+                task.task_id.clone(),
+                TaskEntry {
+                    kind: task.kind,
+                    started_at,
+                    started_at_ms: task.started_at_ms,
+                },
+            );
+            ws.task_identities.insert(
+                task.task_id.clone(),
+                TaskIdentity {
+                    tool_use_id: task.tool_use_id.clone(),
+                    description: task.description.clone(),
+                },
+            );
+        }
+        ws
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             session_id: None,
@@ -5068,6 +5101,81 @@ mod tests {
         assert_eq!(outstanding, 0, "AIR 已结束的任务不能再算未完成");
         assert!(settled.is_empty());
         assert!(tick_now(&mut ws, &ledger).is_none());
+    }
+
+    /// 认领回来的连接（#1982）：交出前还在跑的后台任务（快照放回了状态里）要接着记在
+    /// watcher 的账上。之后新起的任务报账时不能把它们抹掉，它们结束时要能扣掉。
+    #[test]
+    fn an_adopted_connection_keeps_the_tasks_it_handed_over() {
+        let mut st = SessionState::new(
+            "conn-test".to_string(),
+            AgentType::ClaudeCode,
+            None,
+            "win".to_string(),
+            None,
+        );
+        // 交出前一两分钟起的任务（max-age 还远）。
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let handed_over = vec![
+            BackgroundOutstandingTask {
+                task_id: "agent1".to_string(),
+                kind: BackgroundTaskKind::Agent,
+                tool_use_id: Some("toolu_a1".to_string()),
+                description: Some("Run pnpm build".to_string()),
+                started_at_ms: now_ms - 120_000,
+            },
+            BackgroundOutstandingTask {
+                task_id: "bash2".to_string(),
+                kind: BackgroundTaskKind::Shell,
+                tool_use_id: Some("toolu_b2".to_string()),
+                description: None,
+                started_at_ms: now_ms - 60_000,
+            },
+        ];
+        st.background_outstanding = 2;
+        st.background_outstanding_tasks = handed_over.clone();
+
+        let mut ws = WatchState::for_connection(&st);
+        assert_eq!(
+            ws.outstanding_tasks(),
+            handed_over,
+            "交出前的任务原样在账上"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        ws.session_id = Some("s1".to_string());
+        ws.file = Some(path.clone());
+
+        // 认领以后又起了一个后台命令：报出来的账里交出前的两个还在。
+        write_lines(&path, &[&bash_ack("bash3")]);
+        let ledger = PromptLedger::shared();
+        let (outstanding, tasks) = unpack_tasks(tick_now(&mut ws, &ledger).expect("ack event"));
+        assert_eq!(outstanding, 3);
+        let ids: Vec<&str> = tasks.iter().map(|t| t.task_id.as_str()).collect();
+        assert!(ids.contains(&"agent1") && ids.contains(&"bash2") && ids.contains(&"bash3"));
+        let agent1 = tasks.iter().find(|t| t.task_id == "agent1").unwrap();
+        assert_eq!(
+            agent1, &handed_over[0],
+            "启动时间、启动它的调用和说明都接着用"
+        );
+
+        // 交出前的子 agent 写了完成通知：扣掉。
+        write_lines(&path, &[&notification("agent1", "completed")]);
+        let (_, outstanding, ..) = unpack(tick_now(&mut ws, &ledger).expect("settle event"));
+        assert_eq!(outstanding, 2, "交出前的任务结束时要能扣掉");
+
+        // 交出前的后台命令被 AIR 停掉（按启动它的工具调用对上）：也扣掉。
+        ws.settle_ended_async_tasks(&[EndedAsyncTask {
+            task_id: "air-9".into(),
+            tool_call_id: Some("toolu_b2".into()),
+            state: "stopped".into(),
+        }]);
+        let (outstanding, tasks) =
+            unpack_tasks(tick_now(&mut ws, &ledger).expect("accounting event"));
+        assert_eq!(outstanding, 1);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].task_id, "bash3");
     }
 
     /// 同上，但 AIR 的任务号和会话记录里的不一样，靠启动它的工具调用对上。

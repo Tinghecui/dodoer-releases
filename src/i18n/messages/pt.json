@@ -4522,6 +4522,10 @@
         "answerSessionPromptNoId": "Respondendo uma pergunta",
         "getProjectMemory": "Lendo a memória do projeto · {project}",
         "getProjectMemoryNoProject": "Lendo a memória do projeto",
+        "watchSessionsAddRemove": "Lista de vigilância · {added} adicionadas, {removed} removidas",
+        "watchSessionsAdd": "Lista de vigilância · {added} adicionadas",
+        "watchSessionsRemove": "Lista de vigilância · {removed} removidas",
+        "watchSessionsBare": "Lista de vigilância",
         "taskProgress": "Progresso: {message}",
         "taskProgressNoMessage": "Relatando o progresso da tarefa",
         "taskComplete": "Tarefa concluída · {verdict}",
@@ -5956,7 +5960,20 @@
     "saving": "Salvando…",
     "saved": "Configurações de ferramentas salvas",
     "saveFailed": "Falha ao salvar as configurações de ferramentas",
-    "loadFailed": "Falha ao carregar: {detail}"
+    "loadFailed": "Falha ao carregar: {detail}",
+    "watch": {
+      "label": "Vigilância do despachante",
+      "hint": "O backend vigia as sessões a que o despachante deu trabalho (as marcadas com 「调度」 na barra lateral) e acorda o despachante para relatar quando uma termina, falha, espera por você ou parece travada. Vigiar não chama o modelo."
+    },
+    "watchStall": {
+      "label": "Possível travamento (minutos)",
+      "hint": "Relata uma sessão em execução como possivelmente travada após este tempo sem saída. 0 desativa."
+    },
+    "watchHeartbeat": {
+      "label": "Intervalo do resumo (minutos)",
+      "hint": "Resume com esta frequência as sessões ainda em execução. 0 desativa."
+    },
+    "rangeError": "Use 0 ou um número inteiro de {min} a {max}."
   },
   "AgentTools": {
     "delegation": {

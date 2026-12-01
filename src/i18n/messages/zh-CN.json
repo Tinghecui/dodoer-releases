@@ -4522,6 +4522,10 @@
         "answerSessionPromptNoId": "代答",
         "getProjectMemory": "读项目记忆 {project}",
         "getProjectMemoryNoProject": "读项目记忆",
+        "watchSessionsAddRemove": "巡检名单 · 加 {added} 个、移出 {removed} 个",
+        "watchSessionsAdd": "巡检名单 · 加 {added} 个",
+        "watchSessionsRemove": "巡检名单 · 移出 {removed} 个",
+        "watchSessionsBare": "巡检名单",
         "taskProgress": "进度：{message}",
         "taskProgressNoMessage": "上报任务进度",
         "taskComplete": "任务结束 · {verdict}",
@@ -5956,7 +5960,20 @@
     "saving": "保存中…",
     "saved": "工具设置已保存",
     "saveFailed": "保存工具设置失败",
-    "loadFailed": "加载失败：{detail}"
+    "loadFailed": "加载失败：{detail}",
+    "watch": {
+      "label": "调度员巡检",
+      "hint": "后端替调度员盯着它派过活的会话（侧栏带「调度」标签的），跑完、出错、等你回答或疑似卡住时叫醒调度员向你汇报；盯的时候不调模型。"
+    },
+    "watchStall": {
+      "label": "疑似卡住（分钟）",
+      "hint": "在跑的会话这么久没有任何输出就报「疑似卡住」。0 表示不报。"
+    },
+    "watchHeartbeat": {
+      "label": "汇总间隔（分钟）",
+      "hint": "每隔这么久汇总一次还在跑的会话。0 表示不发。"
+    },
+    "rangeError": "请填 0，或 {min} 到 {max} 之间的整数。"
   },
   "AgentTools": {
     "delegation": {

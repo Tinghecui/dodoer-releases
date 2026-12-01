@@ -4522,6 +4522,10 @@
         "answerSessionPromptNoId": "الإجابة نيابةً",
         "getProjectMemory": "قراءة ذاكرة المشروع · {project}",
         "getProjectMemoryNoProject": "قراءة ذاكرة المشروع",
+        "watchSessionsAddRemove": "قائمة المراقبة · أُضيفت {added}، أُزيلت {removed}",
+        "watchSessionsAdd": "قائمة المراقبة · أُضيفت {added}",
+        "watchSessionsRemove": "قائمة المراقبة · أُزيلت {removed}",
+        "watchSessionsBare": "قائمة المراقبة",
         "taskProgress": "التقدم: {message}",
         "taskProgressNoMessage": "الإبلاغ عن تقدم المهمة",
         "taskComplete": "انتهت المهمة · {verdict}",
@@ -5956,7 +5960,20 @@
     "saving": "جارٍ الحفظ…",
     "saved": "تم حفظ إعدادات الأدوات",
     "saveFailed": "تعذّر حفظ إعدادات الأدوات",
-    "loadFailed": "فشل التحميل: {detail}"
+    "loadFailed": "فشل التحميل: {detail}",
+    "watch": {
+      "label": "مراقبة المُوزِّع",
+      "hint": "تراقب الواجهة الخلفية الجلسات التي كلّفها المُوزِّع بعمل (الموسومة بـ 「调度」 في الشريط الجانبي) وتوقظه ليُبلغك عندما تنتهي إحداها أو تفشل أو تنتظرك أو يُشتبه في توقفها. المراقبة لا تستدعي النموذج."
+    },
+    "watchStall": {
+      "label": "اشتباه التوقف (بالدقائق)",
+      "hint": "يُبلَّغ عن جلسة قيد التشغيل كمتوقفة على الأرجح بعد هذه المدة دون أي مخرجات. 0 يعطّل ذلك."
+    },
+    "watchHeartbeat": {
+      "label": "فاصل الملخص (بالدقائق)",
+      "hint": "يُلخَّص ما لا يزال قيد التشغيل من الجلسات بهذا التواتر. 0 يعطّل ذلك."
+    },
+    "rangeError": "أدخل 0 أو عددًا صحيحًا من {min} إلى {max}."
   },
   "AgentTools": {
     "delegation": {

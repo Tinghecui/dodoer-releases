@@ -4522,6 +4522,10 @@
         "answerSessionPromptNoId": "代答",
         "getProjectMemory": "讀專案記憶 {project}",
         "getProjectMemoryNoProject": "讀專案記憶",
+        "watchSessionsAddRemove": "巡檢名單 · 加 {added} 個、移出 {removed} 個",
+        "watchSessionsAdd": "巡檢名單 · 加 {added} 個",
+        "watchSessionsRemove": "巡檢名單 · 移出 {removed} 個",
+        "watchSessionsBare": "巡檢名單",
         "taskProgress": "進度：{message}",
         "taskProgressNoMessage": "回報任務進度",
         "taskComplete": "任務結束 · {verdict}",
@@ -5956,7 +5960,20 @@
     "saving": "儲存中…",
     "saved": "工具設定已儲存",
     "saveFailed": "儲存工具設定失敗",
-    "loadFailed": "載入失敗：{detail}"
+    "loadFailed": "載入失敗：{detail}",
+    "watch": {
+      "label": "調度員巡檢",
+      "hint": "後端替調度員盯著它派過活的會話（側欄帶「調度」標籤的），跑完、出錯、等你回答或疑似卡住時叫醒調度員向你匯報；盯的時候不調用模型。"
+    },
+    "watchStall": {
+      "label": "疑似卡住（分鐘）",
+      "hint": "執行中的會話這麼久沒有任何輸出就報「疑似卡住」。0 表示不報。"
+    },
+    "watchHeartbeat": {
+      "label": "匯總間隔（分鐘）",
+      "hint": "每隔這麼久匯總一次還在執行的會話。0 表示不發。"
+    },
+    "rangeError": "請填 0，或 {min} 到 {max} 之間的整數。"
   },
   "AgentTools": {
     "delegation": {

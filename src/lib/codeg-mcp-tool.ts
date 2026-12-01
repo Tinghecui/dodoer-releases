@@ -5,7 +5,8 @@
  * `task_complete`, `create_automation` and `create_work_task` — plus
  * `resume_delegation`, and the dispatcher's six (`start_session`,
  * `send_to_session`, `wait_sessions`, `get_pending_prompt`,
- * `answer_session_prompt`, `get_project_memory`, #1730).
+ * `answer_session_prompt`, `get_project_memory`, #1730), and its seventh,
+ * `watch_sessions` (#1910).
  *
  * `resume_delegation` is the odd one out: it revives a sub-agent, so its
  * primary renderer is the timeline's `DelegationResumeRow`, which states
@@ -60,6 +61,8 @@ export const CODEG_MCP_WORKBENCH_TOOLS = [
   "get_pending_prompt",
   "answer_session_prompt",
   "get_project_memory",
+  // 调度员的第 7 个工具：巡检名单（#1910）。
+  "watch_sessions",
 ] as const
 
 export type CodegMcpWorkbenchTool = (typeof CODEG_MCP_WORKBENCH_TOOLS)[number]
@@ -149,6 +152,11 @@ export interface CodegMcpToolModel {
    */
   authorization: string | null
   /**
+   * `watch_sessions` 这次要往巡检名单里加几个、移出几个会话（#1910），按参数
+   * 里认得出的会话编号数。别的工具、参数还没到时是 `null`。
+   */
+  watchCounts: { added: number; removed: number } | null
+  /**
    * `task_progress` / `task_complete` only: the ack, read from whichever half
    * of the result the host kept. `null` for every other tool, while the call is
    * in flight, for a failed call, and when the result is not an ack at all —
@@ -183,6 +191,21 @@ function sessionIdOf(args: Record<string, unknown>): string | null {
   if (typeof raw === "number" && Number.isFinite(raw)) return String(raw)
   if (typeof raw === "string" && raw.trim()) return raw.trim()
   return null
+}
+
+/** 会话编号列表（`watch_sessions` 的 `add` / `remove`）：数字和数字字符串都认，
+ *  别的丢掉。不是数组时当空列表。 */
+function sessionIdList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((id) =>
+      typeof id === "number" && Number.isFinite(id)
+        ? String(id)
+        : typeof id === "string" && id.trim()
+          ? id.trim()
+          : null
+    )
+    .filter((id): id is string => id !== null)
 }
 
 /** `create_work_task`'s `attachments`, read the way the companion reads them:
@@ -343,6 +366,11 @@ const ARG_SPECS: Record<
   get_project_memory: {
     fields: ["project"],
     detail: (args) => str(args, "project"),
+  },
+  // #1910：加几个、移出几个由 `watchCounts` 给，这里没有单独要写的参数。
+  watch_sessions: {
+    fields: ["add", "remove"],
+    detail: () => null,
   },
   task_progress: {
     fields: ["message"],
@@ -565,6 +593,13 @@ export function parseCodegMcpToolCall(params: {
     authorization:
       params.tool === "answer_session_prompt" && args
         ? str(args, "user_authorization")
+        : null,
+    watchCounts:
+      params.tool === "watch_sessions" && args
+        ? {
+            added: sessionIdList(args.add).length,
+            removed: sessionIdList(args.remove).length,
+          }
         : null,
     ack,
     resultText: isError ? (params.errorText?.trim() ?? resultText) : resultText,

@@ -4522,6 +4522,10 @@
         "answerSessionPromptNoId": "代理回答",
         "getProjectMemory": "プロジェクトのメモリを読む · {project}",
         "getProjectMemoryNoProject": "プロジェクトのメモリを読む",
+        "watchSessionsAddRemove": "監視リスト · {added} 件追加、{removed} 件解除",
+        "watchSessionsAdd": "監視リスト · {added} 件追加",
+        "watchSessionsRemove": "監視リスト · {removed} 件解除",
+        "watchSessionsBare": "監視リスト",
         "taskProgress": "進捗: {message}",
         "taskProgressNoMessage": "タスクの進捗を報告",
         "taskComplete": "タスク終了 · {verdict}",
@@ -5956,7 +5960,20 @@
     "saving": "保存中…",
     "saved": "ツール設定を保存しました",
     "saveFailed": "ツール設定の保存に失敗しました",
-    "loadFailed": "読み込みに失敗しました: {detail}"
+    "loadFailed": "読み込みに失敗しました: {detail}",
+    "watch": {
+      "label": "ディスパッチャーの巡回",
+      "hint": "ディスパッチャーが仕事を任せたセッション（サイドバーで「调度」タグ付き）をバックエンドが見張り、完了・エラー・回答待ち・停止の疑いがあるとディスパッチャーを起こして報告させます。見張り自体はモデルを呼びません。"
+    },
+    "watchStall": {
+      "label": "停止の疑い（分）",
+      "hint": "実行中のセッションがこの時間出力なしなら「停止の疑い」として報告します。0 で報告しません。"
+    },
+    "watchHeartbeat": {
+      "label": "まとめの間隔（分）",
+      "hint": "この間隔で実行中のセッションをまとめて報告します。0 で送りません。"
+    },
+    "rangeError": "0 か、{min}〜{max} の整数を入力してください。"
   },
   "AgentTools": {
     "delegation": {

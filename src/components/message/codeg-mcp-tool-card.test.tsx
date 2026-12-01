@@ -138,6 +138,43 @@ describe("CodegMcpToolCard", () => {
     expect(screen.getByText(label)).toBeInTheDocument()
   })
 
+  // #1910：调度员的第 7 个工具 watch_sessions，中文显示名「巡检名单」，
+  // 卡片上写加了几个、移出几个。
+  it.each([
+    [{ add: [3, "4"], remove: [9] }, "巡检名单 · 加 2 个、移出 1 个"],
+    [{ add: [3] }, "巡检名单 · 加 1 个"],
+    [{ remove: [5, 6] }, "巡检名单 · 移出 2 个"],
+    [{}, "巡检名单"],
+    [{ add: [], remove: [] }, "巡检名单"],
+  ] as const)("names a watch_sessions call %j in Chinese", (args, label) => {
+    renderZh(
+      <CodegMcpToolCard
+        tool="watch_sessions"
+        input={JSON.stringify(args)}
+        state="output-available"
+      />
+    )
+    expect(screen.getByText(label)).toBeInTheDocument()
+  })
+
+  it("names a watch_sessions call without arguments 巡检名单", () => {
+    renderZh(<CodegMcpToolCard tool="watch_sessions" state="input-streaming" />)
+    expect(screen.getByText("巡检名单")).toBeInTheDocument()
+  })
+
+  it("counts a watch_sessions call in English", () => {
+    renderWithIntl(
+      <CodegMcpToolCard
+        tool="watch_sessions"
+        input={JSON.stringify({ add: [1, 2], remove: [3] })}
+        state="output-available"
+      />
+    )
+    expect(
+      screen.getByText("Watch list · added 2, removed 1")
+    ).toBeInTheDocument()
+  })
+
   it.each([
     ["queue", "发给会话 #7 · 排队"],
     ["steer", "发给会话 #7 · 插话"],

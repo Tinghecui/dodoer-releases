@@ -4522,6 +4522,10 @@
         "answerSessionPromptNoId": "대신 답변",
         "getProjectMemory": "프로젝트 메모리 읽기 · {project}",
         "getProjectMemoryNoProject": "프로젝트 메모리 읽기",
+        "watchSessionsAddRemove": "감시 목록 · {added}개 추가, {removed}개 제외",
+        "watchSessionsAdd": "감시 목록 · {added}개 추가",
+        "watchSessionsRemove": "감시 목록 · {removed}개 제외",
+        "watchSessionsBare": "감시 목록",
         "taskProgress": "진행: {message}",
         "taskProgressNoMessage": "작업 진행 상황 보고",
         "taskComplete": "작업 종료 · {verdict}",
@@ -5956,7 +5960,20 @@
     "saving": "저장 중…",
     "saved": "도구 설정을 저장했습니다",
     "saveFailed": "도구 설정 저장에 실패했습니다",
-    "loadFailed": "불러오기 실패: {detail}"
+    "loadFailed": "불러오기 실패: {detail}",
+    "watch": {
+      "label": "디스패처 순찰",
+      "hint": "디스패처가 일을 맡긴 세션(사이드바에서 「调度」 태그가 붙은 세션)을 백엔드가 지켜보다가, 완료·오류·응답 대기·멈춤 의심 시 디스패처를 깨워 보고하게 합니다. 지켜보는 동안에는 모델을 호출하지 않습니다."
+    },
+    "watchStall": {
+      "label": "멈춤 의심(분)",
+      "hint": "실행 중인 세션이 이 시간 동안 출력이 없으면 「멈춤 의심」으로 보고합니다. 0이면 보고하지 않습니다."
+    },
+    "watchHeartbeat": {
+      "label": "요약 간격(분)",
+      "hint": "이 간격마다 실행 중인 세션을 요약합니다. 0이면 보내지 않습니다."
+    },
+    "rangeError": "0 또는 {min}~{max} 사이의 정수를 입력하세요."
   },
   "AgentTools": {
     "delegation": {

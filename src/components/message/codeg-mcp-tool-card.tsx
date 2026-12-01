@@ -4,7 +4,8 @@
  * Inline card for the codeg-mcp *workbench* companion tools — `get_session_info`,
  * `list_sessions`, `list_projects`, `task_progress`, `task_complete`, `create_automation`, `create_work_task` and
  * `resume_delegation`, plus the dispatcher's six (#1730): 开会话、发给会话（带
- * 排队 / 插话 / 打断）、等会话、查看待回答、代答、读项目记忆.
+ * 排队 / 插话 / 打断）、等会话、查看待回答、代答、读项目记忆, and 巡检名单
+ * (`watch_sessions`, #1910).
  *
  * One collapsed line framed around what the agent was actually doing ("读取会话
  * #2122", "进度：tests passing", "任务完成 · 成功"), with a status badge and an
@@ -32,6 +33,7 @@ import {
   ClipboardList,
   FolderTree,
   Hourglass,
+  ListChecks,
   ListTree,
   MessageCircleQuestion,
   MessageSquareReply,
@@ -84,6 +86,7 @@ export const CODEG_MCP_TOOL_ICONS: Record<
   get_pending_prompt: MessageCircleQuestion,
   answer_session_prompt: MessageSquareReply,
   get_project_memory: BookText,
+  watch_sessions: ListChecks,
   task_progress: Signpost,
   task_complete: CircleCheckBig,
   create_automation: CalendarClock,
@@ -191,6 +194,16 @@ export function CodegMcpToolCard({
         return model.detail
           ? t("getProjectMemory", { project: model.detail })
           : t("getProjectMemoryNoProject")
+      case "watch_sessions": {
+        // 加了几个、移出几个写在卡片上；都没有就是只列名单。
+        const added = model.watchCounts?.added ?? 0
+        const removed = model.watchCounts?.removed ?? 0
+        if (added > 0 && removed > 0)
+          return t("watchSessionsAddRemove", { added, removed })
+        if (added > 0) return t("watchSessionsAdd", { added })
+        if (removed > 0) return t("watchSessionsRemove", { removed })
+        return t("watchSessionsBare")
+      }
       case "task_progress":
         return model.detail
           ? t("taskProgress", { message: model.detail })

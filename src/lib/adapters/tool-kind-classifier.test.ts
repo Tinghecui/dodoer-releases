@@ -68,6 +68,7 @@ describe("isAgentLikeToolName", () => {
       "get_pending_prompt",
       "answer_session_prompt",
       "get_project_memory",
+      "watch_sessions",
     ]) {
       expect(isAgentLikeToolName(tool)).toBe(true)
       expect(isAgentLikeToolName(`mcp__codeg-mcp__${tool}`)).toBe(true)
@@ -83,6 +84,7 @@ describe("isAgentLikeToolName", () => {
       "start_session",
       "wait_sessions",
       "get_project_memory",
+      "watch_sessions",
     ]) {
       expect(isAgentLikeToolName(`mcp__github__${tool}`)).toBe(false)
       expect(isAgentLikeToolName(`mcp__other-codeg-mcp__${tool}`)).toBe(false)

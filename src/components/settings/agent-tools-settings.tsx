@@ -21,16 +21,17 @@
  * Persistence stays split the way the backend has it — `feedback.enabled`,
  * `question.enabled`, `session_info.enabled`, `browser_tools.*`,
  * `computer_tools.enabled`, `chat_authoring.*` and `dispatch.allow_answer`
- * (#1730) remain seven endpoints. Save
+ * (#1730, which also carries the three dispatcher-watch settings of #1910)
+ * remain seven endpoints. Save
  * writes only the groups whose value actually moved, so a
  * failing endpoint can't roll back its neighbours, and a group whose *load*
  * failed (its switch is showing a default, not what is stored) is left alone
  * unless the user touched it.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { Fragment, useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
-import { Wrench } from "lucide-react"
+import { Clock, Hourglass, Radar, Wrench } from "lucide-react"
 import { toast } from "sonner"
 
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
@@ -39,6 +40,7 @@ import {
   SettingsSaveBar,
   SettingsSection,
 } from "@/components/shared/settings-section"
+import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import {
   AGENT_TOOLS_NAMESPACE,
@@ -75,6 +77,7 @@ import {
   type BrowserToolsSettings,
   type ChatAuthoringSettings,
   type DispatchSettings,
+  type DispatchSettingsPatch,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { primeFeedbackEnabled } from "@/hooks/use-feedback-enabled"
@@ -146,6 +149,56 @@ const TOOL_ROWS = [
 const FIELD_OF_SLUG: Record<string, keyof AgentToolValues | undefined> =
   Object.fromEntries(TOOL_ROWS.map((row) => [row.slug, row.key]))
 
+/**
+ * 调度员巡检三项（#1910），和「允许调度员代答」同一个接口。两个分钟数按输入框
+ * 里的原文存，保存时才换成数字：用户打到一半（空的、超范围的）也照样显示。
+ */
+interface WatchValues {
+  enabled: boolean
+  stall: string
+  heartbeat: string
+}
+
+/** 和 Rust 那边的默认值一样：开、20 分钟、60 分钟。 */
+const WATCH_DEFAULTS: WatchValues = {
+  enabled: true,
+  stall: "20",
+  heartbeat: "60",
+}
+
+/** 两个分钟数不是 0 时的范围，和 Rust 的 `WATCH_*_MINUTES_RANGE` 一致。 */
+const WATCH_STALL_RANGE = { min: 5, max: 240 } as const
+const WATCH_HEARTBEAT_RANGE = { min: 15, max: 1440 } as const
+
+/** 从读回来的设置里取巡检三项；老服务器没有这几项时是 `null`。 */
+function watchFrom(settings: DispatchSettings): WatchValues | null {
+  const {
+    watch_enabled: enabled,
+    watch_stall_minutes: stall,
+    watch_heartbeat_minutes: heartbeat,
+  } = settings
+  if (
+    typeof enabled !== "boolean" ||
+    typeof stall !== "number" ||
+    typeof heartbeat !== "number"
+  )
+    return null
+  return { enabled, stall: String(stall), heartbeat: String(heartbeat) }
+}
+
+/** 输入框里的分钟数：0，或者范围内的整数；别的（空、小数、超范围）是 `null`。 */
+function parseMinutes(
+  raw: string,
+  range: { min: number; max: number }
+): number | null {
+  const text = raw.trim()
+  if (!/^\d+$/.test(text)) return null
+  const minutes = Number(text)
+  return minutes === 0 || (minutes >= range.min && minutes <= range.max)
+    ? minutes
+    : null
+}
+
 /** Drop `keys` from the switches whose stored value is unknown. */
 const known =
   (keys: Array<keyof AgentToolValues>) =>
@@ -166,6 +219,11 @@ export function AgentToolsSettingsSection() {
   const [loadError, setLoadError] = useState<string | null>(null)
   /** 「允许调度员代答」读不到（老服务器没有这个接口）：这一行不画。 */
   const [dispatchMissing, setDispatchMissing] = useState(false)
+  /** 巡检三项现在的值和上次读到 / 存下的值（#1910），和 `values` / `baseline` 一样比。 */
+  const [watch, setWatch] = useState<WatchValues>(WATCH_DEFAULTS)
+  const [watchBase, setWatchBase] = useState<WatchValues>(WATCH_DEFAULTS)
+  /** 读回来的设置里没有巡检三项（老服务器）：这三项不画、也不保存。 */
+  const [watchMissing, setWatchMissing] = useState(false)
   // Switches whose group failed to load and no broadcast has told us since:
   // they show a default, not what is stored, and their group is written whole
   // — so they stay untouchable rather than be saved over the other switch. A
@@ -177,10 +235,14 @@ export function AgentToolsSettingsSection() {
   // `baseline` without re-subscribing on every state change.
   const valuesRef = useRef(values)
   const baselineRef = useRef(baseline)
+  const watchRef = useRef(watch)
+  const watchBaseRef = useRef(watchBase)
   useEffect(() => {
     valuesRef.current = values
     baselineRef.current = baseline
-  }, [values, baseline])
+    watchRef.current = watch
+    watchBaseRef.current = watchBase
+  }, [values, baseline, watch, watchBase])
   /** Bumped by every broadcast, one count per settings record. The initial
    * load samples them before its reads and, for a record whose count moved
    * while they were in flight, yields that record's fields to the broadcast —
@@ -253,6 +315,9 @@ export function AgentToolsSettingsSection() {
       if (dispatch.status === "fulfilled")
         next.dispatchAnswer = dispatch.value.allow_answer
       setDispatchMissing(dispatch.status !== "fulfilled")
+      // 巡检三项同理：读回来没有（老服务器）就不显示，不算读取失败。
+      const loadedWatch =
+        dispatch.status === "fulfilled" ? watchFrom(dispatch.value) : null
       if (chat.status === "fulfilled") {
         next.automations = chat.value.automations_enabled
         next.workTasks = chat.value.work_tasks_enabled
@@ -281,6 +346,14 @@ export function AgentToolsSettingsSection() {
       })
       setValues(keepBroadcast)
       setBaseline(keepBroadcast)
+      // 读取期间来过广播的话，广播的值比这次读到的新，留着它。
+      if (moved.dispatch === gen.dispatch) {
+        setWatchMissing(loadedWatch === null)
+        if (loadedWatch) {
+          setWatch(loadedWatch)
+          setWatchBase(loadedWatch)
+        }
+      }
       // A broadcast that landed meanwhile told us what its group holds.
       const told: Array<keyof AgentToolValues> = [
         ...(moved.chat !== gen.chat
@@ -449,6 +522,23 @@ export function AgentToolsSettingsSection() {
           ...prev,
           dispatchAnswer: remote.allow_answer,
         }))
+        // 巡检三项（#1910）：用户没动过的项跟着别处的值走，动过的留着待保存。
+        const incoming = watchFrom(remote)
+        if (incoming) {
+          setWatchMissing(false)
+          const cur = watchRef.current
+          const wb = watchBaseRef.current
+          setWatch((prev) => ({
+            enabled:
+              cur.enabled === wb.enabled ? incoming.enabled : prev.enabled,
+            stall: cur.stall === wb.stall ? incoming.stall : prev.stall,
+            heartbeat:
+              cur.heartbeat === wb.heartbeat
+                ? incoming.heartbeat
+                : prev.heartbeat,
+          }))
+          setWatchBase(incoming)
+        }
       }
     )
       .then((fn) => {
@@ -462,7 +552,20 @@ export function AgentToolsSettingsSection() {
     }
   }, [])
 
+  const watchShown = !dispatchMissing && !watchMissing
+  const stallMinutes = parseMinutes(watch.stall, WATCH_STALL_RANGE)
+  const heartbeatMinutes = parseMinutes(watch.heartbeat, WATCH_HEARTBEAT_RANGE)
+  // 超出范围的不保存：保存按钮变灰，输入框下面写明能填什么。
+  const watchInvalid =
+    watchShown && (stallMinutes === null || heartbeatMinutes === null)
+  const watchDirty =
+    watchShown &&
+    (watch.enabled !== watchBase.enabled ||
+      watch.stall !== watchBase.stall ||
+      watch.heartbeat !== watchBase.heartbeat)
+
   const dirty =
+    watchDirty ||
     values.feedback !== baseline.feedback ||
     values.question !== baseline.question ||
     values.sessionInfo !== baseline.sessionInfo ||
@@ -502,11 +605,30 @@ export function AgentToolsSettingsSection() {
           )
         )
       }
-      if (values.dispatchAnswer !== baseline.dispatchAnswer) {
+      // 代答开关和巡检三项是同一份设置，一次请求里只发改了的项（#1910）：
+      // 后端只改给了的项，没动的不会被冲掉。
+      const dispatchPatch: DispatchSettingsPatch = {}
+      if (values.dispatchAnswer !== baseline.dispatchAnswer)
+        dispatchPatch.allow_answer = values.dispatchAnswer
+      if (watchShown) {
+        if (watch.enabled !== watchBase.enabled)
+          dispatchPatch.watch_enabled = watch.enabled
+        if (watch.stall !== watchBase.stall && stallMinutes !== null)
+          dispatchPatch.watch_stall_minutes = stallMinutes
+        if (
+          watch.heartbeat !== watchBase.heartbeat &&
+          heartbeatMinutes !== null
+        )
+          dispatchPatch.watch_heartbeat_minutes = heartbeatMinutes
+      }
+      // 写进对象里而不是 `let`：回调里赋的值 TypeScript 在外面看不到。
+      const dispatchOutcome: { watch: WatchValues | null } = { watch: null }
+      if (Object.keys(dispatchPatch).length > 0) {
         writes.push(
-          setDispatchSettings({ allow_answer: values.dispatchAnswer }).then(
-            (applied) => ({ dispatchAnswer: applied.allow_answer })
-          )
+          setDispatchSettings(dispatchPatch).then((applied) => {
+            dispatchOutcome.watch = watchFrom(applied)
+            return { dispatchAnswer: applied.allow_answer }
+          })
         )
       }
       if (
@@ -561,6 +683,12 @@ export function AgentToolsSettingsSection() {
       )
       setValues((prev) => ({ ...prev, ...applied }))
       setBaseline((prev) => ({ ...prev, ...applied }))
+      // 存下的巡检三项成了新基准；没存成的留着原来的基准，下次保存再试。
+      const savedWatch = dispatchOutcome.watch
+      if (savedWatch) {
+        setWatch(savedWatch)
+        setWatchBase(savedWatch)
+      }
 
       const failures = results
         .filter((result) => result.status === "rejected")
@@ -573,7 +701,16 @@ export function AgentToolsSettingsSection() {
     } finally {
       setSaving(false)
     }
-  }, [values, baseline, t])
+  }, [
+    values,
+    baseline,
+    watch,
+    watchBase,
+    watchShown,
+    stallMinutes,
+    heartbeatMinutes,
+    t,
+  ])
 
   return (
     <SettingsSection
@@ -602,30 +739,80 @@ export function AgentToolsSettingsSection() {
           const lockedOff = unserved && !values[row.key]
           const available = (!gate || values[gate]) && !lockedOff
           return (
-            <SettingRow
-              key={row.key}
-              icon={meta.icon}
-              title={tools(meta.label)}
-              description={
-                unserved ? computerSwitch("unavailableHere") : tools(meta.hint)
-              }
-              htmlFor={row.id}
-              control={
-                <Switch
-                  id={row.id}
-                  checked={values[row.key] && available}
-                  onCheckedChange={(next) =>
-                    setValues((prev) => ({ ...prev, [row.key]: next }))
-                  }
-                  // Not while a save is on its way: its answer replaces the
-                  // switches it wrote, and a flip made meanwhile would be
-                  // overwritten without a trace.
-                  disabled={
-                    loading || saving || !available || unread.has(row.key)
-                  }
-                />
-              }
-            />
+            <Fragment key={row.key}>
+              <SettingRow
+                icon={meta.icon}
+                title={tools(meta.label)}
+                description={
+                  unserved
+                    ? computerSwitch("unavailableHere")
+                    : tools(meta.hint)
+                }
+                htmlFor={row.id}
+                control={
+                  <Switch
+                    id={row.id}
+                    checked={values[row.key] && available}
+                    onCheckedChange={(next) =>
+                      setValues((prev) => ({ ...prev, [row.key]: next }))
+                    }
+                    // Not while a save is on its way: its answer replaces the
+                    // switches it wrote, and a flip made meanwhile would be
+                    // overwritten without a trace.
+                    disabled={
+                      loading || saving || !available || unread.has(row.key)
+                    }
+                  />
+                }
+              />
+              {/* 巡检三项挂在「允许调度员代答」下面（#1910）。 */}
+              {row.key === "dispatchAnswer" && watchShown && (
+                <>
+                  <SettingRow
+                    icon={Radar}
+                    title={t("watch.label")}
+                    description={t("watch.hint")}
+                    htmlFor="agent-tools-dispatch-watch"
+                    control={
+                      <Switch
+                        id="agent-tools-dispatch-watch"
+                        checked={watch.enabled}
+                        onCheckedChange={(next) =>
+                          setWatch((prev) => ({ ...prev, enabled: next }))
+                        }
+                        disabled={loading || saving}
+                      />
+                    }
+                  />
+                  <WatchMinutesRow
+                    id="agent-tools-dispatch-watch-stall"
+                    icon={Hourglass}
+                    title={t("watchStall.label")}
+                    description={t("watchStall.hint")}
+                    value={watch.stall}
+                    invalid={stallMinutes === null}
+                    error={t("rangeError", WATCH_STALL_RANGE)}
+                    disabled={loading || saving || !watch.enabled}
+                    onChange={(stall) =>
+                      setWatch((prev) => ({ ...prev, stall }))
+                    }
+                  />
+                  <WatchMinutesRow
+                    id="agent-tools-dispatch-watch-heartbeat"
+                    icon={Clock}
+                    title={t("watchHeartbeat.label")}
+                    description={t("watchHeartbeat.hint")}
+                    value={watch.heartbeat}
+                    invalid={heartbeatMinutes === null}
+                    error={t("rangeError", WATCH_HEARTBEAT_RANGE)}
+                    disabled={loading || saving || !watch.enabled}
+                    onChange={(heartbeat) =>
+                      setWatch((prev) => ({ ...prev, heartbeat }))
+                    }
+                  />
+                </>
+              )}
+            </Fragment>
           )
         })}
       </SettingCard>
@@ -633,10 +820,64 @@ export function AgentToolsSettingsSection() {
       <SettingsSaveBar
         onSave={() => void save()}
         saving={saving}
-        disabled={loading || !dirty}
+        disabled={loading || !dirty || watchInvalid}
         label={t("save")}
         savingLabel={t("saving")}
       />
     </SettingsSection>
+  )
+}
+
+/** 巡检的一个分钟数（#1910）：右边一个数字框，超出范围时下面写明能填什么。 */
+function WatchMinutesRow({
+  id,
+  icon,
+  title,
+  description,
+  value,
+  invalid,
+  error,
+  disabled,
+  onChange,
+}: {
+  id: string
+  icon: typeof Clock
+  title: string
+  description: string
+  value: string
+  invalid: boolean
+  error: string
+  disabled: boolean
+  onChange: (value: string) => void
+}) {
+  const errorId = `${id}-error`
+  return (
+    <SettingRow
+      icon={icon}
+      title={title}
+      description={description}
+      htmlFor={id}
+      control={
+        <Input
+          id={id}
+          type="number"
+          inputMode="numeric"
+          min={0}
+          step={1}
+          className="w-24"
+          value={value}
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? errorId : undefined}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      }
+    >
+      {invalid && (
+        <p id={errorId} role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+    </SettingRow>
   )
 }

@@ -4522,6 +4522,10 @@
         "answerSessionPromptNoId": "Antworte auf eine Rückfrage",
         "getProjectMemory": "Lese Projektgedächtnis · {project}",
         "getProjectMemoryNoProject": "Lese Projektgedächtnis",
+        "watchSessionsAddRemove": "Beobachtungsliste · {added} hinzugefügt, {removed} entfernt",
+        "watchSessionsAdd": "Beobachtungsliste · {added} hinzugefügt",
+        "watchSessionsRemove": "Beobachtungsliste · {removed} entfernt",
+        "watchSessionsBare": "Beobachtungsliste",
         "taskProgress": "Fortschritt: {message}",
         "taskProgressNoMessage": "Aufgabenfortschritt wird gemeldet",
         "taskComplete": "Aufgabe beendet · {verdict}",
@@ -5956,7 +5960,20 @@
     "saving": "Wird gespeichert…",
     "saved": "Tool-Einstellungen gespeichert",
     "saveFailed": "Tool-Einstellungen konnten nicht gespeichert werden",
-    "loadFailed": "Laden fehlgeschlagen: {detail}"
+    "loadFailed": "Laden fehlgeschlagen: {detail}",
+    "watch": {
+      "label": "Dispatcher-Überwachung",
+      "hint": "Das Backend beobachtet die Sitzungen, denen der Dispatcher Arbeit gegeben hat (in der Seitenleiste mit 「调度」 markiert), und weckt den Dispatcher zum Berichten, wenn eine fertig ist, fehlschlägt, auf dich wartet oder zu hängen scheint. Das Beobachten ruft kein Modell auf."
+    },
+    "watchStall": {
+      "label": "Vermutlich hängend (Minuten)",
+      "hint": "Eine laufende Sitzung nach so langer Zeit ohne Ausgabe als vermutlich hängend melden. 0 schaltet es ab."
+    },
+    "watchHeartbeat": {
+      "label": "Zusammenfassung alle (Minuten)",
+      "hint": "In diesem Abstand die noch laufenden Sitzungen zusammenfassen. 0 schaltet es ab."
+    },
+    "rangeError": "Gib 0 oder eine ganze Zahl von {min} bis {max} ein."
   },
   "AgentTools": {
     "delegation": {

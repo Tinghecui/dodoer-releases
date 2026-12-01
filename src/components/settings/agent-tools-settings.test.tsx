@@ -99,6 +99,9 @@ const LABELS = {
   computer: "See and use your desktop's windows",
   automations: "Create automations",
   workTasks: "Create to-do tasks",
+  watchEnabled: "Dispatcher watch",
+  watchStall: "Suspected stall (minutes)",
+  watchHeartbeat: "Summary interval (minutes)",
 } as const
 
 function renderWithIntl() {
@@ -135,6 +138,8 @@ function primeBackend(
     automations?: boolean
     workTasks?: boolean
     dispatchAnswer?: boolean
+    /** 巡检三项（#1910）；`null` = 老服务器，读回来只有 `allow_answer`。 */
+    watch?: { enabled: boolean; stall: number; heartbeat: number } | null
   } = {}
 ) {
   const {
@@ -147,9 +152,22 @@ function primeBackend(
     automations = false,
     workTasks = false,
     dispatchAnswer = true,
+    watch = { enabled: true, stall: 20, heartbeat: 60 },
   } = overrides
-  mockGetDispatch.mockResolvedValue({ allow_answer: dispatchAnswer })
-  mockSetDispatch.mockImplementation(async (next) => next)
+  const storedDispatch = watch
+    ? {
+        allow_answer: dispatchAnswer,
+        watch_enabled: watch.enabled,
+        watch_stall_minutes: watch.stall,
+        watch_heartbeat_minutes: watch.heartbeat,
+      }
+    : { allow_answer: dispatchAnswer }
+  mockGetDispatch.mockResolvedValue(storedDispatch)
+  // 新服务器只改给了的项、回整份设置。
+  mockSetDispatch.mockImplementation(async (next) => ({
+    ...storedDispatch,
+    ...next,
+  }))
   mockGetFeedback.mockResolvedValue({ enabled: feedback })
   mockGetQuestion.mockResolvedValue({ enabled: question })
   mockGetSessionInfo.mockResolvedValue({ enabled: sessionInfo })
@@ -323,6 +341,192 @@ describe("AgentToolsSettingsSection", () => {
       )
     )
     // 别处写下的值成了新的基准：没有可保存的改动。
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+  })
+
+  // #1910：「允许调度员代答」下面的巡检三项。
+  it("shows the three dispatcher-watch settings under the answer switch", async () => {
+    primeBackend({ watch: { enabled: true, stall: 30, heartbeat: 90 } })
+
+    renderWithIntl()
+    await loaded()
+
+    await waitFor(() =>
+      expect(screen.getByLabelText(LABELS.watchStall)).toHaveValue(30)
+    )
+    expect(screen.getByLabelText(LABELS.watchEnabled)).toHaveAttribute(
+      "data-state",
+      "checked"
+    )
+    expect(screen.getByLabelText(LABELS.watchHeartbeat)).toHaveValue(90)
+    expect(screen.getByLabelText(LABELS.watchStall)).toBeEnabled()
+    expect(screen.getByLabelText(LABELS.watchHeartbeat)).toBeEnabled()
+  })
+
+  it("names the watch settings in Simplified Chinese", async () => {
+    primeBackend()
+
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        <AgentToolsSettingsSection />
+      </NextIntlClientProvider>
+    )
+
+    expect(await screen.findByLabelText("调度员巡检")).toBeInTheDocument()
+    expect(screen.getByLabelText("疑似卡住（分钟）")).toBeInTheDocument()
+    expect(screen.getByLabelText("汇总间隔（分钟）")).toBeInTheDocument()
+  })
+
+  it("saves only the watch setting the user changed", async () => {
+    primeBackend()
+
+    renderWithIntl()
+    await loaded()
+    await waitFor(() =>
+      expect(screen.getByLabelText(LABELS.watchStall)).toBeEnabled()
+    )
+
+    fireEvent.change(screen.getByLabelText(LABELS.watchStall), {
+      target: { value: "25" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() =>
+      expect(mockSetDispatch).toHaveBeenCalledWith({ watch_stall_minutes: 25 })
+    )
+    expect(mockSetDispatch).toHaveBeenCalledTimes(1)
+    // 存好以后成了新基准：没有可保存的改动。
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+    )
+    expect(screen.getByLabelText(LABELS.watchStall)).toHaveValue(25)
+  })
+
+  it("sends the watch switch and the answer switch in one write, nothing else", async () => {
+    primeBackend()
+
+    renderWithIntl()
+    await loaded()
+    await waitFor(() =>
+      expect(screen.getByLabelText(LABELS.watchEnabled)).toBeEnabled()
+    )
+
+    fireEvent.click(screen.getByLabelText(LABELS.watchEnabled))
+    fireEvent.click(screen.getByLabelText(LABELS.dispatchAnswer))
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    await waitFor(() =>
+      expect(mockSetDispatch).toHaveBeenCalledWith({
+        allow_answer: false,
+        watch_enabled: false,
+      })
+    )
+    expect(mockSetDispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it("greys out the two minute fields while the watch switch is off", async () => {
+    primeBackend({ watch: { enabled: false, stall: 20, heartbeat: 60 } })
+
+    renderWithIntl()
+    await loaded()
+
+    await waitFor(() =>
+      expect(screen.getByLabelText(LABELS.watchEnabled)).toHaveAttribute(
+        "data-state",
+        "unchecked"
+      )
+    )
+    expect(screen.getByLabelText(LABELS.watchStall)).toBeDisabled()
+    expect(screen.getByLabelText(LABELS.watchHeartbeat)).toBeDisabled()
+
+    fireEvent.click(screen.getByLabelText(LABELS.watchEnabled))
+    expect(screen.getByLabelText(LABELS.watchStall)).toBeEnabled()
+    expect(screen.getByLabelText(LABELS.watchHeartbeat)).toBeEnabled()
+  })
+
+  it("refuses to save an out-of-range minute value and says why", async () => {
+    primeBackend()
+
+    renderWithIntl()
+    await loaded()
+    await waitFor(() =>
+      expect(screen.getByLabelText(LABELS.watchStall)).toBeEnabled()
+    )
+
+    fireEvent.change(screen.getByLabelText(LABELS.watchStall), {
+      target: { value: "3" },
+    })
+    expect(
+      screen.getByText("Use 0, or a whole number from 5 to 240.")
+    ).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+
+    fireEvent.change(screen.getByLabelText(LABELS.watchHeartbeat), {
+      target: { value: "2000" },
+    })
+    expect(
+      screen.getByText("Use 0, or a whole number from 15 to 1440.")
+    ).toBeInTheDocument()
+
+    // 0 = 不报 / 不发，是合法值。
+    fireEvent.change(screen.getByLabelText(LABELS.watchStall), {
+      target: { value: "0" },
+    })
+    fireEvent.change(screen.getByLabelText(LABELS.watchHeartbeat), {
+      target: { value: "0" },
+    })
+    expect(screen.queryByText(/Use 0, or a whole number/)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(mockSetDispatch).toHaveBeenCalledWith({
+        watch_stall_minutes: 0,
+        watch_heartbeat_minutes: 0,
+      })
+    )
+  })
+
+  it("hides the watch settings without an error on an older server", async () => {
+    primeBackend({ watch: null })
+
+    renderWithIntl()
+    await loaded()
+
+    await waitFor(() =>
+      expect(screen.getByLabelText(LABELS.dispatchAnswer)).toBeEnabled()
+    )
+    expect(screen.queryByLabelText(LABELS.watchEnabled)).toBeNull()
+    expect(screen.queryByLabelText(LABELS.watchStall)).toBeNull()
+    expect(screen.queryByLabelText(LABELS.watchHeartbeat)).toBeNull()
+    expect(screen.queryByText(/Failed to load/i)).toBeNull()
+
+    // 只改代答开关时只发这一项，不带巡检字段。
+    fireEvent.click(screen.getByLabelText(LABELS.dispatchAnswer))
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() =>
+      expect(mockSetDispatch).toHaveBeenCalledWith({ allow_answer: false })
+    )
+  })
+
+  it("adopts a remote watch-settings write", async () => {
+    primeBackend()
+
+    renderWithIntl()
+    await loaded()
+    await waitFor(() => expect(dispatchHandler()).toBeDefined())
+
+    act(() =>
+      dispatchHandler()!({
+        allow_answer: true,
+        watch_enabled: true,
+        watch_stall_minutes: 45,
+        watch_heartbeat_minutes: 120,
+      })
+    )
+
+    await waitFor(() =>
+      expect(screen.getByLabelText(LABELS.watchStall)).toHaveValue(45)
+    )
+    expect(screen.getByLabelText(LABELS.watchHeartbeat)).toHaveValue(120)
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
   })
 

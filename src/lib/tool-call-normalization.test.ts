@@ -1566,6 +1566,7 @@ describe("normalizeToolName collapses the codeg-mcp workbench companions", () =>
     "get_pending_prompt",
     "answer_session_prompt",
     "get_project_memory",
+    "watch_sessions",
   ] as const
 
   it.each(TOOLS)("collapses every host spelling of %s", (tool) => {
@@ -1590,6 +1591,7 @@ describe("normalizeToolName collapses the codeg-mcp workbench companions", () =>
     "get_pending_prompt",
     "answer_session_prompt",
     "get_project_memory",
+    "watch_sessions",
   ])("leaves a third-party server's %s alone", (tool) => {
     // 名字太常见，别的 MCP 服务器也会有同名工具：只有 codeg-mcp 自己的
     // 才收成规范名，别人的保持原名，走通用工具外壳、参数照样看得到。

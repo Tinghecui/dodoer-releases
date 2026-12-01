@@ -157,6 +157,7 @@ const EXACT_TOOL_NAME_ALIASES: Record<string, string> = {
   get_pending_prompt: "get_pending_prompt",
   answer_session_prompt: "answer_session_prompt",
   get_project_memory: "get_project_memory",
+  watch_sessions: "watch_sessions",
   task_progress: "task_progress",
   task_complete: "task_complete",
   create_automation: "create_automation",
@@ -617,10 +618,10 @@ const CODEG_MCP_LIST_SESSIONS_RE = new RegExp(
 const CODEG_MCP_LIST_PROJECTS_RE = new RegExp(
   `${CODEG_MCP_SERVER_PREFIX}list_projects$`
 )
-// 调度员（#1730）的六个工具：`start_session`、`wait_sessions` 这类名字也常见，
+// 调度员（#1730）的六个工具和巡检名单 `watch_sessions`（#1910）：`start_session`、`wait_sessions` 这类名字也常见，
 // 和 list_sessions 一样，带前缀时只认 codeg-mcp 自己的服务器。
 const CODEG_MCP_DISPATCH_RE = new RegExp(
-  `${CODEG_MCP_SERVER_PREFIX}(start_session|send_to_session|wait_sessions|get_pending_prompt|answer_session_prompt|get_project_memory)$`
+  `${CODEG_MCP_SERVER_PREFIX}(start_session|send_to_session|wait_sessions|get_pending_prompt|answer_session_prompt|get_project_memory|watch_sessions)$`
 )
 
 export function normalizeToolName(toolName: string): string {

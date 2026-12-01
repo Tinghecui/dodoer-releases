@@ -6389,17 +6389,29 @@ export async function listDispatchAnswers(
   return getTransport().call("list_dispatch_answers", { conversationId })
 }
 
-/** Rust `DispatchSettings`：现在只有「允许调度员代答」（默认开）。 */
+/**
+ * Rust `DispatchSettings`：「允许调度员代答」（默认开）和巡检三项（#1910）。
+ * 巡检三项老服务器没有，读回来是 `undefined`。
+ */
 export interface DispatchSettings {
   allow_answer: boolean
+  /** 调度员巡检总开关，默认开。 */
+  watch_enabled?: boolean
+  /** 疑似卡住的分钟数，默认 20；0 = 不报，否则 5–240。 */
+  watch_stall_minutes?: number
+  /** 汇总间隔分钟数，默认 60；0 = 不发，否则 15–1440。 */
+  watch_heartbeat_minutes?: number
 }
+
+/** `set_dispatch_settings` 的请求：只改给了的项，没给的后端不动。 */
+export type DispatchSettingsPatch = Partial<Required<DispatchSettings>>
 
 export async function getDispatchSettings(): Promise<DispatchSettings> {
   return getTransport().call("get_dispatch_settings")
 }
 
 export async function setDispatchSettings(
-  settings: DispatchSettings
+  settings: DispatchSettingsPatch
 ): Promise<DispatchSettings> {
   return getTransport().call("set_dispatch_settings", { settings })
 }

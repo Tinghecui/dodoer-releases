@@ -4522,6 +4522,10 @@
         "answerSessionPromptNoId": "Réponse à une demande",
         "getProjectMemory": "Lecture de la mémoire du projet · {project}",
         "getProjectMemoryNoProject": "Lecture de la mémoire du projet",
+        "watchSessionsAddRemove": "Liste de surveillance · {added} ajoutée(s), {removed} retirée(s)",
+        "watchSessionsAdd": "Liste de surveillance · {added} ajoutée(s)",
+        "watchSessionsRemove": "Liste de surveillance · {removed} retirée(s)",
+        "watchSessionsBare": "Liste de surveillance",
         "taskProgress": "Progression : {message}",
         "taskProgressNoMessage": "Signalement de la progression",
         "taskComplete": "Tâche terminée · {verdict}",
@@ -5956,7 +5960,20 @@
     "saving": "Enregistrement…",
     "saved": "Paramètres des outils enregistrés",
     "saveFailed": "Échec de l'enregistrement des paramètres des outils",
-    "loadFailed": "Échec du chargement : {detail}"
+    "loadFailed": "Échec du chargement : {detail}",
+    "watch": {
+      "label": "Surveillance du répartiteur",
+      "hint": "Le backend surveille les sessions auxquelles le répartiteur a confié du travail (celles marquées 「调度」 dans la barre latérale) et le réveille pour faire son rapport quand l'une se termine, échoue, vous attend ou semble bloquée. La surveillance n'appelle pas le modèle."
+    },
+    "watchStall": {
+      "label": "Blocage supposé (minutes)",
+      "hint": "Signaler une session en cours comme peut-être bloquée après ce délai sans sortie. 0 le désactive."
+    },
+    "watchHeartbeat": {
+      "label": "Intervalle du récapitulatif (minutes)",
+      "hint": "Récapituler à cette fréquence les sessions encore en cours. 0 le désactive."
+    },
+    "rangeError": "Saisissez 0, ou un nombre entier de {min} à {max}."
   },
   "AgentTools": {
     "delegation": {

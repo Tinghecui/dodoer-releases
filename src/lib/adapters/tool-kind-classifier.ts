@@ -45,6 +45,7 @@ const CODEG_MCP_WORKBENCH_NAMES: ReadonlySet<string> = new Set([
   "get_pending_prompt",
   "answer_session_prompt",
   "get_project_memory",
+  "watch_sessions",
   "task_progress",
   "task_complete",
   "create_automation",
@@ -55,9 +56,9 @@ const CODEG_MCP_WORKBENCH_SUFFIX_RE =
   /[^a-z0-9](?:get_session_info|task_progress|task_complete|create_automation|create_work_task|resume_delegation)$/
 // list_sessions / list_projects 名字太常见，别的 MCP 服务器也会有：带前缀时
 // 服务器段必须是 codeg-mcp / codeg 自己，和 tool-call-normalization.ts 一致。
-// 调度员（#1730）的六个工具同样处理。
+// 调度员（#1730）的六个工具和 `watch_sessions`（#1910）同样处理。
 const CODEG_MCP_SCOPED_WORKBENCH_RE =
-  /^(?:mcp[^a-z0-9]+)?codeg(?:[^a-z0-9]+mcp)?[^a-z0-9]+(?:list_sessions|list_projects|start_session|send_to_session|wait_sessions|get_pending_prompt|answer_session_prompt|get_project_memory)$/
+  /^(?:mcp[^a-z0-9]+)?codeg(?:[^a-z0-9]+mcp)?[^a-z0-9]+(?:list_sessions|list_projects|start_session|send_to_session|wait_sessions|get_pending_prompt|answer_session_prompt|get_project_memory|watch_sessions)$/
 
 export function isAgentLikeToolName(toolName: string): boolean {
   const name = toolName.toLowerCase().trim()

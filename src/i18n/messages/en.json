@@ -4522,6 +4522,10 @@
         "answerSessionPromptNoId": "Answering a prompt",
         "getProjectMemory": "Reading project memory · {project}",
         "getProjectMemoryNoProject": "Reading project memory",
+        "watchSessionsAddRemove": "Watch list · added {added}, removed {removed}",
+        "watchSessionsAdd": "Watch list · added {added}",
+        "watchSessionsRemove": "Watch list · removed {removed}",
+        "watchSessionsBare": "Watch list",
         "taskProgress": "Progress: {message}",
         "taskProgressNoMessage": "Reporting task progress",
         "taskComplete": "Task finished · {verdict}",
@@ -5956,7 +5960,20 @@
     "saving": "Saving…",
     "saved": "Tool settings saved",
     "saveFailed": "Failed to save tool settings",
-    "loadFailed": "Failed to load: {detail}"
+    "loadFailed": "Failed to load: {detail}",
+    "watch": {
+      "label": "Dispatcher watch",
+      "hint": "The backend keeps an eye on the sessions the dispatcher handed work to (the ones tagged 「调度」 in the sidebar) and wakes the dispatcher to report when one finishes, fails, waits on you or seems stalled. Watching costs no model calls."
+    },
+    "watchStall": {
+      "label": "Suspected stall (minutes)",
+      "hint": "Report a running session as possibly stalled after this long with no output. 0 turns it off."
+    },
+    "watchHeartbeat": {
+      "label": "Summary interval (minutes)",
+      "hint": "Summarize the sessions still running this often. 0 turns it off."
+    },
+    "rangeError": "Use 0, or a whole number from {min} to {max}."
   },
   "AgentTools": {
     "delegation": {

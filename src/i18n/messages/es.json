@@ -4522,6 +4522,10 @@
         "answerSessionPromptNoId": "Respondiendo una pregunta",
         "getProjectMemory": "Leyendo la memoria del proyecto · {project}",
         "getProjectMemoryNoProject": "Leyendo la memoria del proyecto",
+        "watchSessionsAddRemove": "Lista de vigilancia · {added} añadidas, {removed} quitadas",
+        "watchSessionsAdd": "Lista de vigilancia · {added} añadidas",
+        "watchSessionsRemove": "Lista de vigilancia · {removed} quitadas",
+        "watchSessionsBare": "Lista de vigilancia",
         "taskProgress": "Progreso: {message}",
         "taskProgressNoMessage": "Informando el progreso de la tarea",
         "taskComplete": "Tarea finalizada · {verdict}",
@@ -5956,7 +5960,20 @@
     "saving": "Guardando…",
     "saved": "Ajustes de herramientas guardados",
     "saveFailed": "No se pudieron guardar los ajustes de herramientas",
-    "loadFailed": "Error al cargar: {detail}"
+    "loadFailed": "Error al cargar: {detail}",
+    "watch": {
+      "label": "Vigilancia del despachador",
+      "hint": "El backend vigila las sesiones a las que el despachador encargó trabajo (las etiquetadas 「调度」 en la barra lateral) y lo despierta para informar cuando una termina, falla, te espera o parece atascada. Vigilar no llama al modelo."
+    },
+    "watchStall": {
+      "label": "Posible atasco (minutos)",
+      "hint": "Avisa de una sesión en marcha como posiblemente atascada tras este tiempo sin salida. 0 lo desactiva."
+    },
+    "watchHeartbeat": {
+      "label": "Intervalo del resumen (minutos)",
+      "hint": "Resume con esta frecuencia las sesiones que siguen en marcha. 0 lo desactiva."
+    },
+    "rangeError": "Usa 0 o un número entero de {min} a {max}."
   },
   "AgentTools": {
     "delegation": {

@@ -8700,6 +8700,7 @@
     "adminMembersEmpty": "Ainda não há membros",
     "adminAddTitle": "Adicionar colega",
     "adminAddName": "Nome de login",
+    "adminAddNameLowercase": "O nome de login só pode usar letras minúsculas. Troque as maiúsculas por minúsculas e tente de novo.",
     "adminAddLabel": "Nome de exibição",
     "adminAddSubmit": "Adicionar",
     "adminAddSubmitting": "Adicionando…",

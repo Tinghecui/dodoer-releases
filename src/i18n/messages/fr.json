@@ -8700,6 +8700,7 @@
     "adminMembersEmpty": "Aucun membre pour l'instant",
     "adminAddTitle": "Ajouter un collègue",
     "adminAddName": "Identifiant",
+    "adminAddNameLowercase": "L’identifiant ne peut contenir que des minuscules. Remplacez les majuscules par des minuscules et réessayez.",
     "adminAddLabel": "Nom affiché",
     "adminAddSubmit": "Ajouter",
     "adminAddSubmitting": "Ajout…",

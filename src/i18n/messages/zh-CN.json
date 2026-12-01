@@ -8700,6 +8700,7 @@
     "adminMembersEmpty": "还没有成员",
     "adminAddTitle": "开通员工",
     "adminAddName": "登录名",
+    "adminAddNameLowercase": "登录名只能用小写字母，请把大写字母改成小写再开通。",
     "adminAddLabel": "显示名",
     "adminAddSubmit": "开通",
     "adminAddSubmitting": "正在开通…",

@@ -8700,6 +8700,7 @@
     "adminMembersEmpty": "メンバーはまだいません",
     "adminAddTitle": "メンバーを追加",
     "adminAddName": "ログイン名",
+    "adminAddNameLowercase": "ログイン名には小文字しか使えません。大文字を小文字に直してからもう一度お試しください。",
     "adminAddLabel": "表示名",
     "adminAddSubmit": "追加",
     "adminAddSubmitting": "追加中…",

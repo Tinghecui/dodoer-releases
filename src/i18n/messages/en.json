@@ -8700,6 +8700,7 @@
     "adminMembersEmpty": "No members yet",
     "adminAddTitle": "Add a colleague",
     "adminAddName": "Login name",
+    "adminAddNameLowercase": "Login names can only use lowercase letters. Change the capital letters to lowercase and try again.",
     "adminAddLabel": "Display name",
     "adminAddSubmit": "Add",
     "adminAddSubmitting": "Adding…",

@@ -8700,6 +8700,7 @@
     "adminMembersEmpty": "Todavía no hay miembros",
     "adminAddTitle": "Añadir un compañero",
     "adminAddName": "Nombre de inicio de sesión",
+    "adminAddNameLowercase": "El nombre de inicio de sesión solo admite minúsculas. Cambia las mayúsculas a minúsculas e inténtalo de nuevo.",
     "adminAddLabel": "Nombre visible",
     "adminAddSubmit": "Añadir",
     "adminAddSubmitting": "Añadiendo…",

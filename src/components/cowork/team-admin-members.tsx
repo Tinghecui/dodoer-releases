@@ -41,9 +41,9 @@ import {
   type AdminUser,
 } from "@/lib/cowork/admin"
 import {
+  CoworkTeamError,
   TEAM_SIGNED_OUT_CODE,
   toCoworkTeamError,
-  type CoworkTeamError,
 } from "@/lib/cowork/team"
 import { cn, copyTextToClipboard } from "@/lib/utils"
 
@@ -170,6 +170,12 @@ function AddUserForm({
   const submit = () => {
     const login = name.trim()
     if (!login || adding) return
+    // 服务端会把大写悄悄转成小写再开通（#1964）：提交前就地拦下，不发请求。
+    // 只拦大写；空格、中文这些照旧交给服务端，用它回的 message 提示。
+    if (login !== login.toLowerCase()) {
+      setError(new CoworkTeamError("invalid", t("adminAddNameLowercase")))
+      return
+    }
     setAdding(true)
     setError(null)
     adminUserAdd(login, label.trim()).then(

@@ -8700,6 +8700,7 @@
     "adminMembersEmpty": "لا يوجد أعضاء بعد",
     "adminAddTitle": "إضافة زميل",
     "adminAddName": "اسم الدخول",
+    "adminAddNameLowercase": "يجب أن يتكون اسم الدخول من أحرف صغيرة فقط. غيّر الأحرف الكبيرة إلى صغيرة وحاول مرة أخرى.",
     "adminAddLabel": "الاسم الظاهر",
     "adminAddSubmit": "إضافة",
     "adminAddSubmitting": "جارٍ الإضافة…",

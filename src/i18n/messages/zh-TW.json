@@ -8700,6 +8700,7 @@
     "adminMembersEmpty": "還沒有成員",
     "adminAddTitle": "開通員工",
     "adminAddName": "登入名稱",
+    "adminAddNameLowercase": "登入名稱只能用小寫字母，請把大寫字母改成小寫再開通。",
     "adminAddLabel": "顯示名稱",
     "adminAddSubmit": "開通",
     "adminAddSubmitting": "正在開通…",

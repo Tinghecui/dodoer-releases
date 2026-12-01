@@ -8700,6 +8700,7 @@
     "adminMembersEmpty": "Noch keine Mitglieder",
     "adminAddTitle": "Kollegen hinzufügen",
     "adminAddName": "Anmeldename",
+    "adminAddNameLowercase": "Anmeldenamen dürfen nur Kleinbuchstaben enthalten. Ändere die Großbuchstaben in Kleinbuchstaben und versuche es erneut.",
     "adminAddLabel": "Anzeigename",
     "adminAddSubmit": "Hinzufügen",
     "adminAddSubmitting": "Wird hinzugefügt…",

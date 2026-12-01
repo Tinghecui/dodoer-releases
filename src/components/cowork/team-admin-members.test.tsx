@@ -197,6 +197,21 @@ describe("开通员工", () => {
       screen.getByRole("button", { name: T.adminAddSubmit })
     ).not.toBeDisabled()
   })
+
+  it("登录名带大写字母：就地提示只能用小写，不发 user_add（#1964）", async () => {
+    route({ user_add: () => ({ name: "dave", initialPassword: "假密码" }) })
+    renderMembers()
+    await rowOf("alice")
+    fireEvent.change(screen.getByLabelText(T.adminAddName), {
+      target: { value: "Dave" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: T.adminAddSubmit }))
+    expect(await screen.findByText(T.adminAddNameLowercase)).toBeInTheDocument()
+    expect(calls("user_add")).toHaveLength(0)
+    expect(screen.queryByText("假密码")).not.toBeInTheDocument()
+    // 输入框里保留原样，方便改
+    expect(screen.getByLabelText(T.adminAddName)).toHaveValue("Dave")
+  })
 })
 
 describe("停用 / 启用、重置密码", () => {

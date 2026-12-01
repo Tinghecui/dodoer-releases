@@ -234,6 +234,10 @@ pub struct CompanionFeatures {
     /// 只在父进程认出这条连接是调度员的对话时给（`commands::dispatcher`）；
     /// 调用时父进程还会按会话所在的文件夹再查一次身份。
     pub dispatch: bool,
+    /// 头脑风暴（#2067）：`brainstorm_result`。只在父进程认出这条连接是头脑风暴
+    /// 文件夹里的对话时给（`commands::brainstorm`）；调用时父进程还会按会话所在的
+    /// 文件夹再查一次身份。
+    pub brainstorm: bool,
 }
 
 impl CompanionFeatures {
@@ -262,6 +266,7 @@ impl CompanionFeatures {
                 devices: false,
                 relocate: false,
                 dispatch: false,
+                brainstorm: false,
             };
         };
         let mut f = Self {
@@ -281,6 +286,7 @@ impl CompanionFeatures {
             devices: false,
             relocate: false,
             dispatch: false,
+            brainstorm: false,
         };
         for tok in s.split(',').map(str::trim).filter(|t| !t.is_empty()) {
             match tok {
@@ -300,6 +306,7 @@ impl CompanionFeatures {
                 "devices" => f.devices = true,
                 "relocate" => f.relocate = true,
                 "dispatch" => f.dispatch = true,
+                "brainstorm" => f.brainstorm = true,
                 _ => {}
             }
         }
@@ -363,6 +370,7 @@ impl CompanionFeatures {
             | "answer_session_prompt"
             | "get_project_memory"
             | "watch_sessions" => self.dispatch,
+            "brainstorm_result" => self.brainstorm,
             "delegate_to_agent"
             | "get_delegation_status"
             | "cancel_delegation"
@@ -1241,6 +1249,45 @@ async fn build_tools_call_spawn(
             let round_trip =
                 Box::pin(async move { client_relocate_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_relocate_result).await
+        }
+        // 头脑风暴（#2067）：`brainstorm_result`。这里只拒掉缺了必填项的调用；调用者
+        // 是不是头脑风暴的会话、项目和文件对不对由父进程在调用时查。
+        "brainstorm_result" => {
+            use crate::acp::delegation::transport::{
+                client_brainstorm_round_trip, BrokerBrainstormRequest,
+            };
+            let text = |key: &str| {
+                arguments
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            };
+            let Some(project) = text("project") else {
+                return LineAction::Respond(err(
+                    id,
+                    -32602,
+                    "`project` is required: a project's name, alias or full path (see list_projects)"
+                        .to_string(),
+                ));
+            };
+            let Some(path) = text("path") else {
+                return LineAction::Respond(err(
+                    id,
+                    -32602,
+                    "`path` is required: the result file, relative to the project or absolute"
+                        .to_string(),
+                ));
+            };
+            let req = BrokerBrainstormRequest {
+                token: ctx.token.clone(),
+                project,
+                path,
+            };
+            let round_trip =
+                Box::pin(async move { client_brainstorm_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_dispatch_result).await
         }
         // 调度员（#1730）：`start_session` / `get_project_memory`。这里只整理参数、
         // 拒掉缺了必填项的调用；调用者是不是调度员由父进程在调用时查。
@@ -5208,6 +5255,7 @@ mod tests {
             devices: false,
             relocate: false,
             dispatch: false,
+            brainstorm: false,
         })
     }
 
@@ -5842,6 +5890,7 @@ mod tests {
         devices: false,
         relocate: false,
         dispatch: false,
+        brainstorm: false,
     };
     const BOTH: CompanionFeatures = CompanionFeatures {
         delegation: true,
@@ -5860,6 +5909,7 @@ mod tests {
         devices: false,
         relocate: false,
         dispatch: false,
+        brainstorm: false,
     };
     const ASK_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
@@ -5878,6 +5928,7 @@ mod tests {
         devices: false,
         relocate: false,
         dispatch: false,
+        brainstorm: false,
     };
     const SESSIONS_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
@@ -5896,6 +5947,7 @@ mod tests {
         devices: false,
         relocate: false,
         dispatch: false,
+        brainstorm: false,
     };
 
     fn list_tool_names(action: LineAction) -> Vec<String> {
@@ -5979,6 +6031,34 @@ mod tests {
         // 只开 dispatch 不会顺带给别的组。
         let only = CompanionFeatures::parse(Some("dispatch"));
         assert!(!only.allows_tool("list_sessions") && !only.allows_tool("delegate_to_agent"));
+    }
+
+    /// 头脑风暴（#2067）完成标准 5：`brainstorm_result` 属于 `brainstorm` 组，组不开
+    /// 就不给；只开 `brainstorm` 不会顺带给调度员的工具，反过来也一样。
+    #[test]
+    fn the_brainstorm_tool_comes_with_its_group_only() {
+        let on = CompanionFeatures::parse(Some("sessions,brainstorm"));
+        assert!(on.brainstorm);
+        for tool in crate::commands::brainstorm::BRAINSTORM_TOOLS {
+            assert!(on.allows_tool(tool), "{tool} should come with brainstorm");
+        }
+        for tool in crate::commands::dispatcher::DISPATCH_TOOLS {
+            assert!(
+                !on.allows_tool(tool),
+                "{tool} must not come with brainstorm"
+            );
+        }
+        let dispatch = CompanionFeatures::parse(Some("sessions,dispatch"));
+        assert!(!dispatch.brainstorm);
+        assert!(!dispatch.allows_tool("brainstorm_result"));
+        let schema: Value = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        let entry = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "brainstorm_result")
+            .expect("brainstorm_result missing from tool_schema.json");
+        assert_eq!(entry["inputSchema"]["required"], json!(["project", "path"]));
     }
 
     #[tokio::test]
@@ -7038,6 +7118,7 @@ mod tests {
         devices: false,
         relocate: false,
         dispatch: false,
+        brainstorm: false,
     };
     const TASKBOARD_ONLY: CompanionFeatures = CompanionFeatures {
         delegation: false,
@@ -7056,6 +7137,7 @@ mod tests {
         devices: false,
         relocate: false,
         dispatch: false,
+        brainstorm: false,
     };
 
     /// The two authoring groups gate independently: enabling one must not
@@ -7939,6 +8021,7 @@ mod tests {
         devices: false,
         relocate: false,
         dispatch: false,
+        brainstorm: false,
     };
 
     /// The browser group with `browser_eval` on top, which is the only way
@@ -9032,6 +9115,7 @@ mod tests {
             devices: false,
             relocate: false,
             dispatch: false,
+            brainstorm: false,
             ..COMPUTER_ONLY
         };
         let names = computer_names(&list_tool_names(

@@ -227,18 +227,41 @@ impl SessionInfoAccess for DbSessionInfoLookup {
     async fn is_dispatcher_session(&self, session_id: i32) -> bool {
         is_dispatcher_conversation(&self.db.conn, session_id).await
     }
+
+    async fn is_brainstorm_session(&self, session_id: i32) -> bool {
+        is_conversation_in_kind(
+            &self.db.conn,
+            session_id,
+            crate::db::entities::folder::FolderKind::Brainstorm,
+        )
+        .await
+    }
 }
 
 /// 会话 `session_id` 没删除，并且在没删除的调度员文件夹里。读库出错时按「不是」算：
 /// 宁可拒掉调度员的一次调用，也不放过别的会话。
 async fn is_dispatcher_conversation(conn: &DatabaseConnection, session_id: i32) -> bool {
-    use crate::db::entities::folder::FolderKind;
+    is_conversation_in_kind(
+        conn,
+        session_id,
+        crate::db::entities::folder::FolderKind::Dispatcher,
+    )
+    .await
+}
+
+/// 会话 `session_id` 没删除，并且所在的文件夹没删除、种类是 `kind`。读库出错时按
+/// 「不是」算。
+async fn is_conversation_in_kind(
+    conn: &DatabaseConnection,
+    session_id: i32,
+    kind: crate::db::entities::folder::FolderKind,
+) -> bool {
     let Ok(summary) = conversation_service::get_by_id(conn, session_id).await else {
         return false;
     };
     matches!(
         folder_service::get_folder_by_id(conn, summary.folder_id).await,
-        Ok(Some(folder)) if folder.kind == FolderKind::Dispatcher
+        Ok(Some(folder)) if folder.kind == kind
     )
 }
 
@@ -2040,6 +2063,43 @@ mod tests {
         assert!(!l.is_dispatcher_session(regular).await);
         assert!(!l.is_dispatcher_session(gone).await);
         assert!(!l.is_dispatcher_session(999_999).await);
+    }
+
+    /// 头脑风暴（#2067）完成标准 5：按会话所在的文件夹认头脑风暴会话，调度员和
+    /// 普通会话都不算。
+    #[tokio::test]
+    async fn is_brainstorm_session_checks_the_folder_kind() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/bs-a/work", None, None, FolderKind::Regular).await;
+        let disp = folder(
+            &db,
+            "/tmp/bs-a/dispatcher",
+            None,
+            None,
+            FolderKind::Dispatcher,
+        )
+        .await;
+        let bs = folder(
+            &db,
+            "/tmp/bs-a/brainstorm",
+            None,
+            None,
+            FolderKind::Brainstorm,
+        )
+        .await;
+        let regular = conv(&db, work, "build", ConversationKind::Regular, None, 1).await;
+        let dispatcher = conv(&db, disp, "plan", ConversationKind::Regular, None, 1).await;
+        let idea = conv(&db, bs, "idea", ConversationKind::Regular, None, 1).await;
+        let gone = conv(&db, bs, "gone", ConversationKind::Regular, None, 1).await;
+        soft_delete(&db, gone).await;
+
+        let l = lookup(&db);
+        assert!(l.is_brainstorm_session(idea).await);
+        assert!(!l.is_brainstorm_session(regular).await);
+        assert!(!l.is_brainstorm_session(dispatcher).await);
+        assert!(!l.is_brainstorm_session(gone).await);
+        assert!(!l.is_brainstorm_session(999_999).await);
+        assert!(!l.is_dispatcher_session(idea).await);
     }
 
     /// 调度员（#1730）完成标准 1：调度员带 `query` 列会话时，关键词命中它自己那一行

@@ -511,6 +511,10 @@ pub enum BrokerMessage {
     /// ……）。调用者必须是调度员的对话（`DelegationListener::require_dispatcher`），
     /// 回一个序列化的 `commands::dispatch_tools::DispatchAnswer`。
     Dispatch(BrokerDispatchRequest),
+    /// 头脑风暴（#2067）：`brainstorm_result`。调用者必须是头脑风暴文件夹里的会话
+    /// （`DelegationListener::require_brainstorm`），回一个序列化的
+    /// `commands::dispatch_tools::DispatchAnswer`。
+    Brainstorm(BrokerBrainstormRequest),
     /// Who may be delegated to as an assistant right now, for the
     /// companion's `tools/list` schema roster. Answered
     /// `{"assistants": [AssistantRosterEntry, ...]}` — always answered, an
@@ -581,6 +585,15 @@ pub enum RelocateOp {
     },
     /// `adopt_project`: the directory at `path`.
     Project { path: String },
+}
+
+/// 见 [`BrokerMessage::Brainstorm`]：`brainstorm_result` 的两个参数，companion 只
+/// 拒掉空的，匹配项目、检查文件由父进程做。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerBrainstormRequest {
+    pub token: String,
+    pub project: String,
+    pub path: String,
 }
 
 /// See [`BrokerMessage::Dispatch`].
@@ -1068,6 +1081,15 @@ pub async fn client_dispatch_round_trip(
     req: &BrokerDispatchRequest,
 ) -> io::Result<BrokerResponse> {
     message_round_trip(socket_path, &BrokerMessage::Dispatch(req.clone())).await
+}
+
+/// 发一个 `brainstorm_result` 请求，读回序列化的
+/// `commands::dispatch_tools::DispatchAnswer`。
+pub async fn client_brainstorm_round_trip(
+    socket_path: &str,
+    req: &BrokerBrainstormRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::Brainstorm(req.clone())).await
 }
 
 /// Dispatch a `computer_list_apps` request and read back the serialized

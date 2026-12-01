@@ -8,8 +8,14 @@
 //!
 //! 记下的原文和结果列表存在 `app_metadata`（键按会话编号，见 [`note_key`]、
 //! [`results_key`]），不建表、不加迁移；会话删除时由 [`forget_conversation`] 清掉。
+//!
+//! 智能体写完结果文件后调 codeg-mcp 的 `brainstorm_result`（`brainstorm` 组，
+//! [`COMPANION_FEATURE`]）登记：只注入工作目录是头脑风暴文件夹的连接
+//! （[`with_companion_feature`]），调用时 listener 再按会话所在的文件夹查一次身份
+//! （`DelegationListener::require_brainstorm`），实现在 [`register_result_core`]。
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -21,6 +27,7 @@ use crate::db::entities::folder::FolderKind;
 use crate::db::service::{app_metadata_service, conversation_service, folder_service};
 use crate::db::AppDatabase;
 use crate::models::{DbConversationSummary, FolderDetail};
+use crate::web::event_bridge::{emit_event, EventEmitter};
 
 /// 数据目录下头脑风暴文件夹的名字。
 pub const BRAINSTORM_DIR_NAME: &str = "brainstorm";
@@ -42,6 +49,24 @@ const NOTE_KEY_PREFIX: &str = "cowork.brainstorm.note.conversation.";
 /// 结果列表在 `app_metadata` 里的键前缀，后面接会话编号；值是 [`BrainstormResult`]
 /// 的 JSON 数组，由 `brainstorm_result` 工具写。
 const RESULTS_KEY_PREFIX: &str = "cowork.brainstorm.results.conversation.";
+
+/// codeg-mcp `--features` 里头脑风暴这一组的名字。
+pub const COMPANION_FEATURE: &str = "brainstorm";
+/// `brainstorm` 组的工具。
+pub const BRAINSTORM_TOOLS: [&str; 1] = ["brainstorm_result"];
+/// 不是头脑风暴的会话调 `brainstorm_result` 时回的错误。
+pub const BRAINSTORM_ONLY_ERROR: &str =
+    "只有头脑风暴的会话能用这个工具（only a brainstorm conversation may call this tool）";
+/// 这个进程没有接上头脑风暴工具时回的话。
+pub const TOOLS_UNAVAILABLE: &str = "The brainstorm tools are not available here.";
+/// 登记了一份结果（新登记或更新）后广播的事件，载荷是 [`ResultsChanged`]。
+pub const RESULTS_CHANGED_EVENT: &str = "brainstorm://results-changed";
+/// 结果文件最多读这么多字节，再大的拒绝（一份清单不会这么大）。
+const RESULT_FILE_MAX_BYTES: u64 = 1024 * 1024;
+
+/// 本进程的头脑风暴文件夹路径，启动时由 [`on_startup`] 记下。codeg-mcp 注入时按它
+/// 判断一条连接是不是头脑风暴的。
+static BRAINSTORM_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn note_key(conversation_id: i32) -> String {
     format!("{NOTE_KEY_PREFIX}{conversation_id}")
@@ -137,10 +162,12 @@ pub fn brainstorm_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(BRAINSTORM_DIR_NAME)
 }
 
-/// 启动时调：目录已经在（以前打开过头脑风暴）时，在后台查过库再重写内置规矩。
-/// 目录还没有就什么都不建——第一次打开头脑风暴时才建。
+/// 启动时调：同步记下头脑风暴文件夹的路径（codeg-mcp 注入时要用）；目录已经在
+/// （以前打开过头脑风暴）时，在后台查过库再重写内置规矩。目录还没有就什么都不
+/// 建——第一次打开头脑风暴时才建。
 pub fn on_startup(conn: &sea_orm::DatabaseConnection, data_dir: &Path) {
     let dir = brainstorm_dir(data_dir);
+    let _ = BRAINSTORM_DIR.set(dir.clone());
     if !dir.is_dir() {
         return;
     }
@@ -204,6 +231,7 @@ pub async fn ensure_brainstorm_core(
     data_dir: &Path,
 ) -> Result<FolderDetail, AppCommandError> {
     let dir = brainstorm_dir(data_dir);
+    let _ = BRAINSTORM_DIR.set(dir.clone());
     if is_symlink(&dir) {
         return Err(AppCommandError::db(crate::db::error::DbError::Conflict(
             BRAINSTORM_DIR_IS_SYMLINK.to_string(),
@@ -381,6 +409,245 @@ pub async fn forget_conversation(conn: &sea_orm::DatabaseConnection, conversatio
     for key in [note_key(conversation_id), results_key(conversation_id)] {
         if let Err(error) = app_metadata_service::delete_value(conn, &key).await {
             tracing::warn!(%error, conversation_id, "[brainstorm] forget {key}");
+        }
+    }
+}
+
+// -------- brainstorm_result --------------------------------------------------
+
+/// 给 codeg-mcp 的 `--features` 加上 `brainstorm`：只在这条连接的工作目录是头脑
+/// 风暴文件夹时加。判断不了的不加也没关系，工具调用时还会按会话所在的文件夹再查。
+pub fn with_companion_feature(features: String, working_dir: &Path) -> String {
+    with_companion_feature_for(
+        features,
+        working_dir,
+        BRAINSTORM_DIR.get().map(PathBuf::as_path),
+    )
+}
+
+/// [`with_companion_feature`] 的纯函数版本，头脑风暴文件夹由调用方给。
+pub fn with_companion_feature_for(
+    features: String,
+    working_dir: &Path,
+    brainstorm_dir: Option<&Path>,
+) -> String {
+    match brainstorm_dir {
+        Some(dir) if crate::commands::dispatcher::is_dispatcher_working_dir(working_dir, dir) => {
+            format!("{features},{COMPANION_FEATURE}")
+        }
+        _ => features,
+    }
+}
+
+/// 按内置规矩的格式读一份结果文件：标题（第一行去掉开头的 `#`）、待完成项一共
+/// 几项、勾上了几项。待完成项是顶格的 `- [ ] ` / `- [x] ` 行（缩进的子项、代码块
+/// 里的不算）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checklist {
+    pub title: String,
+    pub total: u32,
+    pub done: u32,
+}
+
+pub fn parse_checklist(text: &str) -> Checklist {
+    let title = text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('#')
+        .trim()
+        .to_string();
+    let (mut total, mut done) = (0u32, 0u32);
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if line.starts_with("- [ ] ") || line.trim_end() == "- [ ]" {
+            total += 1;
+        } else if line.starts_with("- [x] ")
+            || line.starts_with("- [X] ")
+            || matches!(line.trim_end(), "- [x]" | "- [X]")
+        {
+            total += 1;
+            done += 1;
+        }
+    }
+    Checklist { title, total, done }
+}
+
+/// 登记结果后广播的载荷：哪条会话、它现在的全部结果。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultsChanged {
+    pub conversation_id: i32,
+    pub results: Vec<BrainstormResult>,
+}
+
+/// `brainstorm_result` 的实现：`caller` 是查过身份的头脑风暴会话。`project` 按
+/// `start_session` 的规则匹配；`path` 是项目里的相对路径或绝对路径，规范化后必须在
+/// 项目目录里、是文件、读得出至少一项待完成项。成功后记进这条会话的结果列表
+/// （同一个文件再登记就更新那一条），广播 [`RESULTS_CHANGED_EVENT`]。失败时回给
+/// 智能体的原因。
+pub async fn register_result_core(
+    conn: &sea_orm::DatabaseConnection,
+    emitter: &EventEmitter,
+    caller: i32,
+    project: &str,
+    path: &str,
+) -> Result<BrainstormResult, String> {
+    let (folder, described) =
+        crate::commands::dispatch_tools::resolve_project(conn, project).await?;
+    let root = std::fs::canonicalize(&folder.path)
+        .map_err(|e| format!("The project folder {} cannot be read: {e}", folder.path))?;
+    let wanted = path.trim();
+    if wanted.is_empty() {
+        return Err(
+            "`path` is required: the result file, relative to the project or absolute".into(),
+        );
+    }
+    let given = Path::new(wanted);
+    let candidate = if given.is_absolute() {
+        given.to_path_buf()
+    } else {
+        root.join(given)
+    };
+    let file = std::fs::canonicalize(&candidate).map_err(|e| {
+        format!(
+            "The result file {} does not exist or cannot be read: {e}",
+            candidate.display()
+        )
+    })?;
+    if !file.starts_with(&root) {
+        return Err(format!(
+            "{} is outside the project folder {}; write the result file inside the project \
+             (`.cowork/brainstorm/<date>-<topic>.md`) and register that one",
+            file.display(),
+            root.display()
+        ));
+    }
+    let meta = std::fs::metadata(&file)
+        .map_err(|e| format!("The result file {} cannot be read: {e}", file.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a file", file.display()));
+    }
+    if meta.len() > RESULT_FILE_MAX_BYTES {
+        return Err(format!(
+            "{} is larger than {RESULT_FILE_MAX_BYTES} bytes; a result file is one checklist",
+            file.display()
+        ));
+    }
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("The result file {} cannot be read: {e}", file.display()))?;
+    let checklist = parse_checklist(&text);
+    if checklist.total == 0 {
+        return Err(format!(
+            "{} has no to-do items: write each item as a top-level `- [ ] 1. <title>` line \
+             under `## 待完成项`, in the format of BRAINSTORM-RULES.md",
+            file.display()
+        ));
+    }
+    let file_path = result_path_text(&file);
+    let title = if checklist.title.is_empty() {
+        file.file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file_path.clone())
+    } else {
+        checklist.title
+    };
+    let result = BrainstormResult {
+        project: described.name,
+        path: file_path,
+        title,
+        total: checklist.total,
+        done: checklist.done,
+        registered_at: Utc::now(),
+    };
+    let _serial = RESULTS_WRITE.lock().await;
+    let mut results = load_results(conn, caller)
+        .await
+        .map_err(|e| format!("Could not read the registered results: {}", e.message))?;
+    match results.iter_mut().find(|r| r.path == result.path) {
+        Some(existing) => *existing = result.clone(),
+        None => results.push(result.clone()),
+    }
+    let raw =
+        serde_json::to_string(&results).map_err(|e| format!("Could not save the result: {e}"))?;
+    app_metadata_service::upsert_value(conn, &results_key(caller), &raw)
+        .await
+        .map_err(|e| format!("Could not save the result: {e}"))?;
+    emit_event(
+        emitter,
+        RESULTS_CHANGED_EVENT,
+        ResultsChanged {
+            conversation_id: caller,
+            results,
+        },
+    );
+    Ok(result)
+}
+
+/// 结果文件对外（存库、广播、回给智能体）用的路径文字。
+/// canonicalize 在 Windows 上会带 `\\?\` 前缀，前端和命令行都认不好，去掉再给出去；
+/// 判断在不在项目里仍然用规范化后的原值。
+fn result_path_text(file: &Path) -> String {
+    crate::paths::simplify_verbatim_path(file)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// 结果列表是「先读、改、再写」，同一进程里的登记一个一个来，
+/// 免得同一会话并行登记的两份结果互相覆盖。
+static RESULTS_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 这个进程的头脑风暴工具。
+pub struct BrainstormTools {
+    db: AppDatabase,
+    emitter: EventEmitter,
+}
+
+static TOOLS: OnceLock<Arc<BrainstormTools>> = OnceLock::new();
+
+/// 在这个进程里接上头脑风暴工具，只接一次。
+pub fn install(tools: Arc<BrainstormTools>) {
+    if TOOLS.set(tools).is_err() {
+        tracing::warn!("[brainstorm] the brainstorm tools were installed twice");
+    }
+}
+
+pub fn installed() -> Option<&'static Arc<BrainstormTools>> {
+    TOOLS.get()
+}
+
+impl BrainstormTools {
+    pub fn new(db: AppDatabase, emitter: EventEmitter) -> Self {
+        Self { db, emitter }
+    }
+
+    /// 回答一次 `brainstorm_result`。`caller` 是查过身份的头脑风暴会话。
+    pub async fn answer(
+        &self,
+        caller: i32,
+        project: &str,
+        path: &str,
+    ) -> crate::commands::dispatch_tools::DispatchAnswer {
+        use crate::commands::dispatch_tools::DispatchAnswer;
+        match register_result_core(&self.db.conn, &self.emitter, caller, project, path).await {
+            Ok(result) => DispatchAnswer {
+                ok: true,
+                text: format!(
+                    "Registered {} in {}: {} item(s), {} checked. The user now sees a result \
+                     card with a 「交给调度员」 button; register again after you change the file.",
+                    result.path, result.project, result.total, result.done
+                ),
+                result: serde_json::to_value(&result).ok(),
+            },
+            Err(message) => DispatchAnswer::refused(message),
         }
     }
 }
@@ -818,5 +1085,323 @@ mod tests {
             .unwrap();
         let ids: Vec<i32> = listed.sessions.iter().map(|s| s.conversation.id).collect();
         assert_eq!(ids, vec![b]);
+    }
+
+    // -------- brainstorm_result（完成标准 5） --------------------------------
+
+    const RESULT_FILE: &str = "\
+# 点子墙
+
+> 来自头脑风暴 codeg://session/7 · 2026-12-01
+
+## 背景和结论
+
+几段话。
+
+## 待完成项
+
+- [ ] 1. 第一项
+  - 做什么：…
+  - 依赖：无
+- [x] 2. 第二项
+  - [ ] 子项不算
+  - 依赖：1
+- [ ] 3. 第三项
+
+```markdown
+- [ ] 代码块里的不算
+```
+";
+
+    /// 一个真实目录做项目，结果文件写在 `.cowork/brainstorm/` 下。
+    struct ResultFixture {
+        db: AppDatabase,
+        _data: tempfile::TempDir,
+        project: tempfile::TempDir,
+        caller: i32,
+    }
+
+    async fn result_fixture() -> ResultFixture {
+        let db = fresh_in_memory_db().await;
+        let data = tmp();
+        let project = tmp();
+        seed_folder(&db, &project.path().to_string_lossy()).await;
+        let created = create_brainstorm_session_core(
+            &db,
+            data.path(),
+            CreateBrainstormSessionParams {
+                note: "an idea".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let dir = project.path().join(".cowork/brainstorm");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("2026-12-01-idea-wall.md"), RESULT_FILE).unwrap();
+        ResultFixture {
+            db,
+            _data: data,
+            caller: created.session.conversation.id,
+            project,
+        }
+    }
+
+    fn project_name(f: &ResultFixture) -> String {
+        f.project
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn parse_checklist_counts_top_level_items_only() {
+        let parsed = parse_checklist(RESULT_FILE);
+        assert_eq!(
+            parsed,
+            Checklist {
+                title: "点子墙".into(),
+                total: 3,
+                done: 1
+            }
+        );
+        assert_eq!(parse_checklist("# t\n\nno items\n").total, 0);
+    }
+
+    /// 成功登记：相对路径、按项目名匹配；存进 app_metadata、列表里带上、广播事件。
+    #[tokio::test]
+    async fn brainstorm_result_registers_a_result_file() {
+        let f = result_fixture().await;
+        let broadcaster = std::sync::Arc::new(crate::web::event_bridge::WebEventBroadcaster::new());
+        let mut heard = broadcaster.subscribe();
+        let emitter = EventEmitter::WebOnly {
+            broadcaster: broadcaster.clone(),
+            bus: std::sync::Arc::new(crate::acp::internal_bus::InternalEventBus::new(
+                Default::default(),
+            )),
+        };
+        let name = project_name(&f);
+        let result = register_result_core(
+            &f.db.conn,
+            &emitter,
+            f.caller,
+            &name,
+            ".cowork/brainstorm/2026-12-01-idea-wall.md",
+        )
+        .await
+        .expect("a valid result file registers");
+        let abs = std::fs::canonicalize(
+            f.project
+                .path()
+                .join(".cowork/brainstorm/2026-12-01-idea-wall.md"),
+        )
+        .unwrap();
+        assert_eq!(result.project, name);
+        assert_eq!(Path::new(&result.path), abs.as_path());
+        assert_eq!(result.title, "点子墙");
+        assert_eq!((result.total, result.done), (3, 1));
+        assert_eq!(
+            load_results(&f.db.conn, f.caller).await.unwrap(),
+            vec![result.clone()]
+        );
+
+        let event = heard.try_recv().expect("an event is broadcast");
+        assert_eq!(event.channel, RESULTS_CHANGED_EVENT);
+        assert_eq!(event.payload["conversationId"], f.caller);
+        assert_eq!(event.payload["results"][0]["total"], 3);
+    }
+
+    /// 对外的路径不带 Windows 的 `\\?\` 前缀（canonicalize 在 Windows 上总会加上）。
+    #[test]
+    fn result_path_drops_the_verbatim_prefix() {
+        assert_eq!(
+            result_path_text(Path::new(r"\\?\C:\work\demo\.cowork\brainstorm\a.md")),
+            r"C:\work\demo\.cowork\brainstorm\a.md"
+        );
+        assert_eq!(
+            result_path_text(Path::new("/work/demo/.cowork/brainstorm/a.md")),
+            "/work/demo/.cowork/brainstorm/a.md"
+        );
+    }
+
+    /// 同一会话同时登记几份结果文件，一份都不能丢。
+    #[tokio::test]
+    async fn brainstorm_result_concurrent_registrations_keep_every_file() {
+        let f = result_fixture().await;
+        let name = project_name(&f);
+        let dir = f.project.path().join(".cowork/brainstorm");
+        let rels: Vec<String> = (0..6)
+            .map(|i| {
+                let file = format!("2026-12-01-part-{i}.md");
+                std::fs::write(dir.join(&file), RESULT_FILE).unwrap();
+                format!(".cowork/brainstorm/{file}")
+            })
+            .collect();
+        let calls = rels
+            .iter()
+            .map(|rel| register_result_core(&f.db.conn, &EventEmitter::Noop, f.caller, &name, rel));
+        for outcome in futures::future::join_all(calls).await {
+            outcome.expect("each registration succeeds");
+        }
+        assert_eq!(load_results(&f.db.conn, f.caller).await.unwrap().len(), 6);
+    }
+
+    /// 同一文件再登记就更新那一条（绝对路径也认），不多出一行。
+    #[tokio::test]
+    async fn brainstorm_result_registering_again_updates_the_entry() {
+        let f = result_fixture().await;
+        let name = project_name(&f);
+        let rel = ".cowork/brainstorm/2026-12-01-idea-wall.md";
+        register_result_core(&f.db.conn, &EventEmitter::Noop, f.caller, &name, rel)
+            .await
+            .unwrap();
+        let file = f.project.path().join(rel);
+        std::fs::write(
+            &file,
+            RESULT_FILE.replace("- [ ] 1. 第一项", "- [x] 1. 第一项") + "- [ ] 4. 第四项\n",
+        )
+        .unwrap();
+        let again = register_result_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            f.caller,
+            &f.project.path().to_string_lossy(),
+            &file.to_string_lossy(),
+        )
+        .await
+        .unwrap();
+        assert_eq!((again.total, again.done), (4, 2));
+        let stored = load_results(&f.db.conn, f.caller).await.unwrap();
+        assert_eq!(stored, vec![again]);
+    }
+
+    /// 项目外的路径（绝对路径、`..` 跳出去、符号链接指出去）一律拒绝，不登记。
+    #[tokio::test]
+    async fn brainstorm_result_refuses_a_path_outside_the_project() {
+        let f = result_fixture().await;
+        let name = project_name(&f);
+        let elsewhere = tmp();
+        let outside = elsewhere.path().join("2026-12-01-idea-wall.md");
+        std::fs::write(&outside, RESULT_FILE).unwrap();
+        for path in [
+            outside.to_string_lossy().into_owned(),
+            format!(
+                "../{}/2026-12-01-idea-wall.md",
+                elsewhere.path().file_name().unwrap().to_string_lossy()
+            ),
+        ] {
+            let err = register_result_core(&f.db.conn, &EventEmitter::Noop, f.caller, &name, &path)
+                .await
+                .expect_err("a file outside the project must be refused");
+            assert!(err.contains("outside the project"), "{path}: {err}");
+        }
+        #[cfg(unix)]
+        {
+            let link = f.project.path().join(".cowork/brainstorm/link.md");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let err = register_result_core(
+                &f.db.conn,
+                &EventEmitter::Noop,
+                f.caller,
+                &name,
+                ".cowork/brainstorm/link.md",
+            )
+            .await
+            .expect_err("a link out of the project must be refused");
+            assert!(err.contains("outside the project"), "{err}");
+        }
+        assert!(load_results(&f.db.conn, f.caller).await.unwrap().is_empty());
+    }
+
+    /// 文件不在、没有待完成项、项目不认识都拒绝，原因回给智能体。
+    #[tokio::test]
+    async fn brainstorm_result_refuses_missing_files_and_empty_checklists() {
+        let f = result_fixture().await;
+        let name = project_name(&f);
+        let err = register_result_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            f.caller,
+            &name,
+            ".cowork/brainstorm/nope.md",
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("does not exist"), "{err}");
+
+        std::fs::write(
+            f.project.path().join(".cowork/brainstorm/empty.md"),
+            "# 空的\n\n## 待完成项\n\n还没拆。\n",
+        )
+        .unwrap();
+        let err = register_result_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            f.caller,
+            &name,
+            ".cowork/brainstorm/empty.md",
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("no to-do items"), "{err}");
+
+        let err = register_result_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            f.caller,
+            "no-such-project",
+            ".cowork/brainstorm/2026-12-01-idea-wall.md",
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("No project matches"), "{err}");
+        assert!(load_results(&f.db.conn, f.caller).await.unwrap().is_empty());
+    }
+
+    /// 工具的回答：成功是 ok 带结构化结果，失败是被拒带原因。
+    #[tokio::test]
+    async fn brainstorm_tools_answer_wraps_the_outcome() {
+        let f = result_fixture().await;
+        let name = project_name(&f);
+        let tools = BrainstormTools::new(
+            AppDatabase {
+                conn: f.db.conn.clone(),
+            },
+            EventEmitter::Noop,
+        );
+        let done = tools
+            .answer(
+                f.caller,
+                &name,
+                ".cowork/brainstorm/2026-12-01-idea-wall.md",
+            )
+            .await;
+        assert!(done.ok, "{}", done.text);
+        assert_eq!(done.result.as_ref().unwrap()["total"], 3);
+        let refused = tools.answer(f.caller, &name, "nope.md").await;
+        assert!(!refused.ok);
+        assert!(refused.result.is_none());
+    }
+
+    /// 只给工作目录是头脑风暴文件夹的连接加 `brainstorm` 组。
+    #[test]
+    fn companion_feature_only_for_the_brainstorm_dir() {
+        let data = tmp();
+        let dir = brainstorm_dir(data.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            with_companion_feature_for("sessions".into(), &dir, Some(&dir)),
+            "sessions,brainstorm"
+        );
+        let other = crate::commands::dispatcher::dispatcher_dir(data.path());
+        assert_eq!(
+            with_companion_feature_for("sessions".into(), &other, Some(&dir)),
+            "sessions"
+        );
+        assert_eq!(
+            with_companion_feature_for("sessions".into(), &dir, None),
+            "sessions"
+        );
     }
 }

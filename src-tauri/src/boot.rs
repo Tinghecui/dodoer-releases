@@ -376,6 +376,10 @@ pub fn start_delegation_service(
         ),
     ));
     crate::commands::dispatch_tools::install(Arc::new(dispatch));
+    // 头脑风暴（#2067）：`brainstorm_result`。调用者身份同样由 listener 在调用时查。
+    crate::commands::brainstorm::install(Arc::new(
+        crate::commands::brainstorm::BrainstormTools::new(daemon.db(), daemon.emitter.clone()),
+    ));
     let service = crate::acp::delegation::service::DelegationService::new(
         listener,
         daemon.delegation.socket_path.clone(),

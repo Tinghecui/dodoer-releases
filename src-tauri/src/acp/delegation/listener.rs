@@ -770,6 +770,22 @@ impl DelegationListener {
                 };
                 dispatch_response(&answer)?
             }
+            BrokerMessage::Brainstorm(req) => {
+                // 头脑风暴（#2067）：`brainstorm_result` 先过调用时的身份检查，
+                // 不是头脑风暴文件夹里的会话一律拒绝，碰都不碰下面的实现。
+                let answer = match self.require_brainstorm(&req.token).await {
+                    Err(message) => {
+                        crate::commands::dispatch_tools::DispatchAnswer::refused(message)
+                    }
+                    Ok(caller) => match crate::commands::brainstorm::installed() {
+                        Some(tools) => tools.answer(caller, &req.project, &req.path).await,
+                        None => crate::commands::dispatch_tools::DispatchAnswer::refused(
+                            crate::commands::brainstorm::TOOLS_UNAVAILABLE,
+                        ),
+                    },
+                };
+                dispatch_response(&answer)?
+            }
             BrokerMessage::Cancel(cancel) => {
                 self.process_cancel(cancel).await;
                 // Empty ack — the companion only uses this to detect the
@@ -1028,6 +1044,30 @@ impl DelegationListener {
         if self
             .session_info
             .is_dispatcher_session(conversation_id)
+            .await
+        {
+            Ok(conversation_id)
+        } else {
+            Err(denied())
+        }
+    }
+
+    /// 头脑风暴（#2067）：`brainstorm_result` 调用时的身份检查。令牌有效、令牌对应的
+    /// 连接现在所在的会话在头脑风暴文件夹里，才返回那个会话的编号；否则一律是
+    /// [`BRAINSTORM_ONLY_ERROR`]。和 [`Self::require_dispatcher`] 同一个思路。
+    ///
+    /// [`BRAINSTORM_ONLY_ERROR`]: crate::commands::brainstorm::BRAINSTORM_ONLY_ERROR
+    pub async fn require_brainstorm(&self, token: &str) -> Result<i32, String> {
+        let denied = || crate::commands::brainstorm::BRAINSTORM_ONLY_ERROR.to_string();
+        let entry = self.tokens.lookup(token).await.ok_or_else(denied)?;
+        let conversation_id = self
+            .parent_lookup
+            .current_conversation_id(&entry.parent_connection_id)
+            .await
+            .ok_or_else(denied)?;
+        if self
+            .session_info
+            .is_brainstorm_session(conversation_id)
             .await
         {
             Ok(conversation_id)
@@ -2097,11 +2137,16 @@ mod tests {
         project_calls: std::sync::atomic::AtomicUsize,
         /// 在调度员文件夹里的会话。
         dispatchers: std::collections::HashSet<i32>,
+        /// 在头脑风暴文件夹里的会话。
+        brainstorms: std::collections::HashSet<i32>,
     }
     #[async_trait]
     impl SessionInfoAccess for StubSessionInfo {
         async fn is_dispatcher_session(&self, session_id: i32) -> bool {
             self.dispatchers.contains(&session_id)
+        }
+        async fn is_brainstorm_session(&self, session_id: i32) -> bool {
+            self.brainstorms.contains(&session_id)
         }
         async fn list_sessions(
             &self,
@@ -3540,6 +3585,89 @@ mod tests {
             Arc::new(crate::acp::result_tool::NoResultTool),
         );
         assert!(listener.require_dispatcher("tok").await.is_err());
+    }
+
+    /// 头脑风暴（#2067）完成标准 5：调用者所在的会话在头脑风暴文件夹里才放行；
+    /// 调度员会话、普通会话、令牌不对都被拒。
+    #[tokio::test]
+    async fn require_brainstorm_admits_only_a_brainstorm_conversation() {
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let denied = Err(crate::commands::brainstorm::BRAINSTORM_ONLY_ERROR.to_string());
+        // StaticParentLookup(Some(1))：调用者在会话 1 里。
+        let brainstorm = make_session_listener(
+            tokens.clone(),
+            Arc::new(StubSessionInfo {
+                brainstorms: [1].into_iter().collect(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(brainstorm.require_brainstorm("tok").await, Ok(1));
+        assert_eq!(brainstorm.require_brainstorm("bogus").await, denied);
+        // 头脑风暴会话也不是调度员。
+        assert!(brainstorm.require_dispatcher("tok").await.is_err());
+
+        let dispatcher = make_session_listener(
+            tokens.clone(),
+            Arc::new(StubSessionInfo {
+                dispatchers: [1].into_iter().collect(),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(dispatcher.require_brainstorm("tok").await, denied);
+        let regular = make_session_listener(tokens, Arc::new(StubSessionInfo::default()));
+        assert_eq!(regular.require_brainstorm("tok").await, denied);
+    }
+
+    /// 头脑风暴（#2067）完成标准 5：`brainstorm_result` 走 `Brainstorm` 分支，
+    /// 非头脑风暴会话调用回的是「只有头脑风暴的会话能用这个工具」，不碰实现。
+    #[tokio::test]
+    async fn brainstorm_message_from_a_regular_session_is_refused() {
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let listener = make_session_listener(
+            tokens,
+            Arc::new(StubSessionInfo {
+                dispatchers: [1].into_iter().collect(),
+                ..Default::default()
+            }),
+        );
+        let (mut client, mut server) = duplex(8 * 1024);
+        let server_task = tokio::spawn(async move {
+            listener.serve_one(&mut server).await.unwrap();
+        });
+        let msg =
+            BrokerMessage::Brainstorm(crate::acp::delegation::transport::BrokerBrainstormRequest {
+                token: "tok".into(),
+                project: "shop".into(),
+                path: ".cowork/brainstorm/2026-12-01-idea.md".into(),
+            });
+        write_frame(&mut client, &msg).await.unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+        assert_eq!(resp.outcome["ok"], false);
+        assert_eq!(
+            resp.outcome["text"],
+            crate::commands::brainstorm::BRAINSTORM_ONLY_ERROR
+        );
     }
 
     /// 调度员（#1730）完成标准 4：`start_session` / `get_project_memory` 走

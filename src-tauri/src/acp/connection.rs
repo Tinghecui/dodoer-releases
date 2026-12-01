@@ -8519,6 +8519,10 @@ where
     // 不给也不要紧，工具调用时还会按会话所在的文件夹查身份。
     let features_arg =
         crate::commands::dispatcher::with_companion_feature(features_arg, working_dir);
+    // 头脑风暴（#2067）：工作目录是头脑风暴文件夹的连接多给 `brainstorm` 组，
+    // 调用时同样按会话所在的文件夹再查身份。
+    let features_arg =
+        crate::commands::brainstorm::with_companion_feature(features_arg, working_dir);
     let Some(binary_path) = locate_binary() else {
         tracing::warn!(
             "[delegation][WARN] codeg-mcp companion binary not found (checked CODEG_MCP_BIN, \

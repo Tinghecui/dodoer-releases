@@ -1782,5 +1782,26 @@
         }
       }
     }
+  },
+  {
+    "name": "brainstorm_result",
+    "description": "Brainstorm conversations only: register a result file you have written and committed, so the user's page shows a result card with a 「交给调度员」 (hand to the dispatcher) button. `project` follows the same exact-match rule as in start_session (a project's or worktree folder's name, alias or full path; see list_projects). `path` is the result file, relative to that project's folder or absolute; it must be inside the project folder (after resolving links), exist, and contain at least one to-do item written as a top-level `- [ ]` or `- [x]` line (the format in BRAINSTORM-RULES.md). When a check fails the reason comes back; fix it and call again. Registering the same file again updates its entry (title, item count, checked count). Returns the project, the file's absolute path, its title (the first line), the number of items and how many are checked.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "description": "The project or worktree folder the file is in: its exact name, alias or full path (see list_projects)."
+        },
+        "path": {
+          "type": "string",
+          "description": "The result file, e.g. `.cowork/brainstorm/2026-01-31-some-topic.md` relative to the project, or its absolute path."
+        }
+      },
+      "required": [
+        "project",
+        "path"
+      ]
+    }
   }
 ]

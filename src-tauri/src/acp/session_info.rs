@@ -386,6 +386,12 @@ pub trait SessionInfoAccess: Send + Sync {
     async fn is_dispatcher_session(&self, _session_id: i32) -> bool {
         false
     }
+
+    /// 头脑风暴（#2067）：`session_id` 这个会话在不在头脑风暴文件夹里。
+    /// `brainstorm_result` 调用时按它查调用者的身份。默认不在。
+    async fn is_brainstorm_session(&self, _session_id: i32) -> bool {
+        false
+    }
 }
 
 /// The hot-swappable feature config read at MCP injection time. Kept tiny and

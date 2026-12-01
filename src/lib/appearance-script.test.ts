@@ -35,6 +35,8 @@ function resetDocument() {
   root.removeAttribute("data-theme")
   root.removeAttribute("data-workspace-bg")
   root.removeAttribute("data-chat-animations")
+  root.removeAttribute("data-ios-shell")
+  delete window.__CODEG_SHELL__
   root.classList.remove("dark")
   document.getElementById(CUSTOM_CSS_ELEMENT_ID)?.remove()
   document
@@ -334,4 +336,27 @@ describe("APPEARANCE_INIT_SCRIPT — chat area", () => {
       expect(chatWidth()).toBe("")
     }
   )
+})
+
+describe("APPEARANCE_INIT_SCRIPT — iOS app", () => {
+  const root = () => document.documentElement
+
+  it("marks <html> only inside the iOS app", () => {
+    runInitScript()
+    expect(root().hasAttribute("data-ios-shell")).toBe(false)
+
+    window.__CODEG_SHELL__ = "ios"
+    runInitScript()
+    expect(root().hasAttribute("data-ios-shell")).toBe(true)
+  })
+
+  it("still marks <html> when storage is unavailable", () => {
+    window.__CODEG_SHELL__ = "ios"
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("storage disabled")
+    })
+    runInitScript()
+    expect(root().hasAttribute("data-ios-shell")).toBe(true)
+    vi.restoreAllMocks()
+  })
 })

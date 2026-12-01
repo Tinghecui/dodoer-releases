@@ -134,7 +134,10 @@ export const ReplyArtifacts = memo(function ReplyArtifacts({
   const totalDeletions = changedFiles.reduce((sum, f) => sum + f.deletions, 0)
 
   return (
-    <div className={cn("mt-2 space-y-2", arrived && "chat-enter")}>
+    <div
+      data-reply-artifacts=""
+      className={cn("mt-2 space-y-2", arrived && "chat-enter")}
+    >
       {addedFiles.length > 0 && (
         <div className="overflow-hidden rounded-lg border border-border bg-card/40 text-card-foreground">
           <button

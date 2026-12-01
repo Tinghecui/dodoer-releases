@@ -110,6 +110,11 @@ export const STORAGE_KEY_CUSTOM_STYLE_SUSPENDED = "codeg-custom-style-suspended"
  */
 const SCRIPT = `
 (function() {
+  // iOS 应用（壳在页面脚本之前注入 __CODEG_SHELL__ = "ios"）：给 <html> 打 data-ios-shell，
+  // 由 ios-shell.css 换成手机上的极简界面。放在 storage 之前：storage 抛错也要打上。
+  if (window.__CODEG_SHELL__ === "ios") {
+    document.documentElement.setAttribute("data-ios-shell", "");
+  }
   try {
     var VALID_COLORS = ["neutral","zinc","slate","stone","gray","red","rose","orange","green","blue","yellow","violet"];
     var VALID_ZOOMS = [80, 90, 100, 110, 125, 150, 175, 200, 250, 300];

@@ -386,6 +386,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
   return (
     <div
       data-conversation-top-bar
+      data-mobile={isMobile ? "" : undefined}
       data-tauri-drag-region
       // Liquid Glass: a 52px top bar with no divider — the scroll edge fade
       // under it (ConversationTopEdge) takes the line's place. The title,

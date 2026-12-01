@@ -2770,7 +2770,10 @@ export function MessageInput({
                 压窄，overflow-hidden 把放不下的部分裁掉，不让按钮画到右边上下文圈
                 那组底下（右边那组在后面、叠在上面，点击会落到圈上）。-m/p 各 3px
                 给按钮的聚焦外圈留地方，不被裁掉，位置不变。 */}
-            <div className="-m-[3px] flex min-w-0 items-center gap-1 overflow-hidden p-[3px]">
+            <div
+              data-composer-workspace=""
+              className="-m-[3px] flex min-w-0 items-center gap-1 overflow-hidden p-[3px]"
+            >
               {hasFolderBranchPicker && (
                 <ConversationFolderBranchPicker
                   tabId={attachmentTabId}
@@ -2784,7 +2787,10 @@ export function MessageInput({
                 With it, the connection icon's RIGHT edge is flush (0px) with the
                 send button's right edge in the action bar above — no centring
                 slot, which would inset the narrow icon and break the alignment. */}
-            <div className="flex shrink-0 items-center gap-3 pr-px">
+            <div
+              data-composer-status=""
+              className="flex shrink-0 items-center gap-3 pr-px"
+            >
               {/* Cowork fork: the device this conversation's agent works on. */}
               <ConversationDeviceBadge tabId={attachmentTabId ?? null} />
               <ComposerContextUsage

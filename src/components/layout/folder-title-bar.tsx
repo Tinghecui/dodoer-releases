@@ -84,7 +84,10 @@ export function FolderTitleBar() {
 
   return (
     // 竖屏时自己让出左右安全区（摄像头孔在这一行的高度），见 MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS。
+    // data-*：iOS 应用里由 ios-shell.css 改成浮在会话标题行上的两个胶囊（2026-12-01）。
     <div
+      data-mobile-title-bar=""
+      data-over-conversation={isConversations ? "" : undefined}
       className={cn(
         "flex h-10 shrink-0 items-stretch border-b border-border ws-chrome-border bg-muted/70 select-none",
         MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS
@@ -102,7 +105,10 @@ export function FolderTitleBar() {
       {/* Left cluster: sidebar toggle + search + new conversation. Search sits
           directly after the toggle, mirroring the desktop `LeftEdgeChrome`
           order (toggle → search) so the two bars read the same. */}
-      <div className="flex shrink-0 items-center gap-1 pl-2">
+      <div
+        data-chrome-cluster=""
+        className="flex shrink-0 items-center gap-1 pl-2"
+      >
         <Button
           variant="ghost"
           size="icon"
@@ -123,6 +129,7 @@ export function FolderTitleBar() {
           size="icon"
           className="h-8 w-8 shrink-0"
           onClick={() => setSearchOpen(true)}
+          data-chrome-action="search"
           title={tTitleBar("search")}
           aria-label={tTitleBar("search")}
         >
@@ -147,7 +154,10 @@ export function FolderTitleBar() {
           of such a route is the breadcrumb at the head of its title (the route
           overlay renders the same WorkbenchRouteStrip the desktop shell does),
           so there is no back arrow here. */}
-      <div className="flex shrink-0 items-center gap-1 pr-2">
+      <div
+        data-chrome-cluster=""
+        className="flex shrink-0 items-center gap-1 pr-2"
+      >
         {/* Conversations only, exactly as on desktop (see RightEdgeChrome): a
             full-page route overlays the workspace the terminal and aux panel act
             on, so toggling either there does nothing you can see. This bar sits
@@ -165,6 +175,7 @@ export function FolderTitleBar() {
               className={cn("h-8 w-8 shrink-0", terminalOpen && "bg-accent")}
               onClick={() => toggleTerminal()}
               disabled={!activeFolder}
+              data-chrome-action="terminal"
               title={tTitleBar("toggleTerminal")}
               aria-label={tTitleBar("toggleTerminal")}
             >
@@ -176,6 +187,7 @@ export function FolderTitleBar() {
               className={cn("h-8 w-8 shrink-0", auxPanelOpen && "bg-accent")}
               onClick={toggleAuxPanel}
               disabled={!activeFolder && !isChatMode}
+              data-chrome-action="aux"
               title={tTitleBar("toggleAuxPanel")}
               aria-label={tTitleBar("toggleAuxPanel")}
             >

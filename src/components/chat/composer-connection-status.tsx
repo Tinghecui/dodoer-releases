@@ -242,6 +242,7 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
       <PopoverTrigger asChild>
         <button
           type="button"
+          data-composer-connection=""
           aria-label={t("triggerAria", { status: statusLabel })}
           title={titleText}
           className="inline-flex shrink-0 rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"

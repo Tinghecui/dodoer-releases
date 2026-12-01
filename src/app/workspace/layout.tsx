@@ -717,6 +717,7 @@ function MobileFolderWorkspaceShell({
       >
         <DrawerContent
           showCloseButton={false}
+          data-sidebar-drawer=""
           className={cn(
             "w-[85%] max-w-[22.5rem] p-0",
             SIDE_DRAWER_SAFE_AREA_CLASS

@@ -52,10 +52,16 @@ const SegmentEntry = memo(function SegmentEntry({
     () => ({ ...model, items: segment.items }),
     [model, segment.items]
   )
+  // 没有工具步骤时：只有思考的写「思考」，免得和头部的「执行过程」重名；
+  // 混着计划、过渡句的还用「执行过程」。
   const label =
     segment.steps > 0
       ? t("header.steps", { count: segment.steps })
-      : t("header.label")
+      : segment.items.every(
+            (item) => item.type === "step" && item.step.type === "thought"
+          )
+        ? t("row.thought")
+        : t("header.label")
   return (
     <div data-fold-segment={segment.key}>
       <button

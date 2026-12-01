@@ -93,6 +93,23 @@ public let noPageScrollScript = """
 })();
 """
 
+/// 每个页面加载前注入：抽屉（手机布局的侧栏这类）里的按钮，手指按下时标上 `data-base-ui-swipe-ignore`。
+/// Base UI 1.7 的抽屉为了「划一下关掉」，在不能滚动的地方第一个 touchmove 就 preventDefault，
+/// 手指抖不到一个像素也算；iOS 见到 touchmove 被拦就不发 click，抽屉顶上的图标、「新建会话」「调度员」
+/// 时灵时不灵（2026-12-01 真机点击记录确认，列表里的行能滚、不受影响）。标了这个属性，Base UI 就不在按钮上
+/// 开始滑动；空白处和列表上照样能划着关。网页自己修好以后（cowork-codeg#1984）删掉。
+public let drawerTapScript = """
+(function () {
+  var CONTROLS = "button,a,[role=button],[role=menuitem],[role=tab],[role=switch],[role=checkbox]"
+  addEventListener("touchstart", function (e) {
+    var el = e.target && e.target.closest && e.target.closest(CONTROLS)
+    if (el && el.closest("[role=dialog]") && !el.hasAttribute("data-base-ui-swipe-ignore")) {
+      el.setAttribute("data-base-ui-swipe-ignore", "")
+    }
+  }, { capture: true, passive: true })
+})();
+"""
+
 /// 本地启动页的地址。沿用 Tauri 壳的 `tauri://localhost/`：同一个应用编号下网页数据按来源存，
 /// 换了地址，启动页 localStorage 里已经存的服务器列表就读不到了。
 public let launcherURL = URL(string: "tauri://localhost/")!

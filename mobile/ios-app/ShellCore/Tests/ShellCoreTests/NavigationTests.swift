@@ -183,6 +183,12 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(noPageScrollScript.contains("body.scrollHeight <= base"))
     }
 
+    func testDrawerTapScriptMarksControlsInDialogs() {
+        XCTAssertTrue(drawerTapScript.contains("data-base-ui-swipe-ignore"))
+        XCTAssertTrue(drawerTapScript.contains("[role=dialog]"))
+        XCTAssertTrue(drawerTapScript.contains("capture: true"))
+    }
+
     func testDefaultLauncherKeepsTauriOrigin() {
         // 换成别的地址，启动页里已经存的服务器列表就读不到了
         XCTAssertEqual(launcherURL.absoluteString, "tauri://localhost/")

@@ -21,10 +21,16 @@ final class ShellViewController: UIViewController {
             WKUserScript(source: fileInputScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
         config.userContentController.addUserScript(
+            WKUserScript(source: drawerTapScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
+        config.userContentController.addUserScript(
             WKUserScript(source: noPageScrollScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
         config.userContentController.addUserScript(
             WKUserScript(source: noZoomScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
+        config.userContentController.addUserScript(
+            WKUserScript(source: ShellWebView.cornerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
         config.allowsInlineMediaPlayback = true
         // 页面异步调 window.open（比如等完接口再开外链）也要走到 createWebViewWith，不被当成弹窗拦掉
@@ -33,13 +39,13 @@ final class ShellViewController: UIViewController {
         #if DEBUG
         KeyboardDiag.shared.install(on: config)
         #endif
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = ShellWebView(frame: .zero, configuration: config)
         #if DEBUG
         KeyboardDiag.shared.webView = webView
         #endif
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        // 铺满整个屏幕，安全区由网页自己用 env(safe-area-inset-*) 让开
+        // 铺满整个屏幕，安全区由网页自己用 env(safe-area-inset-*) 让开（给网页的值在 ShellWebView 里调过）
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.isOpaque = false
         webView.backgroundColor = .systemBackground

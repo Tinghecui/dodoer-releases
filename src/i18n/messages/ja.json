@@ -8663,6 +8663,8 @@
   },
   "CoworkTeam": {
     "scopeLabel": "会話の範囲",
+    "connectHint": "共有などのチーム機能にはデバイス接続が必要です。ポータルに戻って「デスクトップアプリで開く」を一度クリックしてください。この接続が置き換えられます。",
+    "connectHintDismiss": "閉じる",
     "scopeMine": "自分",
     "scopeShared": "共有",
     "scopeTeam": "チーム",

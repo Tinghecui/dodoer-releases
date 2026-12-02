@@ -5,6 +5,7 @@ import type {
   TeamAgentInfo,
   TeamCommentUnreadSession,
   TeamSharedItem,
+  TeamProbeFailure,
   TeamSharedVia,
 } from "@/lib/cowork/team"
 
@@ -52,6 +53,11 @@ export interface CoworkTeamState {
   available: boolean
   /** 探测过至少一次（不论结果）。 */
   probed: boolean
+  /**
+   * 最近一次探测 `status` 为什么不可用（#2172）；可用时、还没探过时是 null。
+   * 只由探测写：别的命令收到 signedOut 收起入口时不改它，等下一次探测。
+   */
+  probeFailure: TeamProbeFailure | null
   /** 最近一次 `summary`；不可用时是 null。 */
   summary: CoworkTeamSummary | null
   /** 主区域盖着的只读视图在看哪个会话；没开是 null。 */
@@ -70,8 +76,11 @@ export interface CoworkTeamState {
   openCount: number
   setStatus: (status: CoworkTeamStatus) => void
   setSummary: (summary: CoworkTeamSummary) => void
-  /** 探测失败、signedOut、开关关着：收起所有入口，丢掉旧数据。 */
-  markUnavailable: () => void
+  /**
+   * 探测失败、signedOut、开关关着：收起所有入口，丢掉旧数据。探测时带上
+   * 不可用的原因；不带时 `probeFailure` 保持原样。
+   */
+  markUnavailable: (failure?: TeamProbeFailure) => void
   reset: () => void
   /** 在主区域打开只读视图（不新增标签页）；已经开着别的就换成这个。 */
   openSharedSession: (target: SharedSessionTarget) => void
@@ -94,6 +103,7 @@ const INITIAL = {
   status: null,
   available: false,
   probed: false,
+  probeFailure: null,
   summary: null,
   viewing: null,
   viewingInfo: null,
@@ -108,16 +118,18 @@ export const useCoworkTeamStore = create<CoworkTeamState>((set) => ({
       status,
       available: true,
       probed: true,
+      probeFailure: null,
       // 从不可用变成可用时，旧的 summary 已经没有了；可用期间的再探测保留它。
       summary: state.available ? state.summary : null,
     })),
   setSummary: (summary) => set((state) => (state.available ? { summary } : {})),
   // 不可用（含 signedOut）时只读视图也一起收起。
-  markUnavailable: () =>
+  markUnavailable: (failure) =>
     set({
       status: null,
       available: false,
       probed: true,
+      ...(failure ? { probeFailure: failure } : {}),
       summary: null,
       viewing: null,
       viewingInfo: null,

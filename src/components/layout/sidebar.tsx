@@ -124,6 +124,7 @@ import {
   TeamInbox,
   waitForOwnConversation,
 } from "@/components/cowork/team-inbox"
+import { TeamConnectHint } from "@/components/cowork/team-connect-hint"
 import { useCoworkTeamPolling } from "@/lib/cowork/team"
 import { WebOfflineBadge } from "@/components/connection/web-offline-badge"
 import { useWebOffline } from "@/hooks/use-web-offline"
@@ -1045,7 +1046,9 @@ export function Sidebar({
       </div>
 
       {/* Cowork（#1235）：范围切换「我的 / 分享给我 / 团队」；团队功能不可用
-          时、手机端什么都不画。 */}
+          时、手机端什么都不画。#2172：桌面版远程窗口探测回「没登录」时，
+          这里换成一句「从门户重新连一次」的提示。 */}
+      {!isMobile && <TeamConnectHint />}
       {!isMobile && (
         <TeamScopeSwitch scope={teamScope} onChange={setTeamScope} />
       )}

@@ -8663,6 +8663,8 @@
   },
   "CoworkTeam": {
     "scopeLabel": "Portée des conversations",
+    "connectHint": "Le partage et les autres fonctions d'équipe nécessitent une connexion d'appareil : retournez sur le portail et cliquez une fois sur « Ouvrir dans l'app de bureau ». Cela remplace cette connexion.",
+    "connectHintDismiss": "Ignorer",
     "scopeMine": "Les miennes",
     "scopeShared": "Partagées",
     "scopeTeam": "Équipe",

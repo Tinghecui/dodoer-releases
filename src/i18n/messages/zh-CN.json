@@ -8663,6 +8663,8 @@
   },
   "CoworkTeam": {
     "scopeLabel": "会话范围",
+    "connectHint": "分享等团队功能要用设备连接：回门户点一次「在桌面 app 里打开」，会替换这个连接。",
+    "connectHintDismiss": "关闭",
     "scopeMine": "我的",
     "scopeShared": "分享给我",
     "scopeTeam": "团队",

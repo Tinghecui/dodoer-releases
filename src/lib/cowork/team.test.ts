@@ -5,6 +5,8 @@ const env = vi.hoisted(() => ({ call: vi.fn() }))
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ call: env.call }),
 }))
+const tel = vi.hoisted(() => ({ reportError: vi.fn() }))
+vi.mock("@/lib/telemetry", () => ({ reportError: tel.reportError }))
 
 import { useCoworkTeamStore } from "@/stores/cowork-team-store"
 import {
@@ -93,6 +95,7 @@ function setVisibility(state: "visible" | "hidden") {
 
 beforeEach(() => {
   env.call.mockReset()
+  tel.reportError.mockReset()
   resetCoworkTeamForTests()
   setVisibility("visible")
 })
@@ -162,6 +165,107 @@ describe("团队功能可不可用（status）", () => {
     const state = useCoworkTeamStore.getState()
     expect(state.status).toBeNull()
     expect(state.summary).toBeNull()
+  })
+})
+
+describe("探测失败的原因（#2172）", () => {
+  let warn: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+  })
+  afterEach(() => {
+    warn.mockRestore()
+  })
+
+  const failure = () => useCoworkTeamStore.getState().probeFailure
+
+  it("调用失败：记下错误码", async () => {
+    env.call.mockRejectedValue({
+      code: "not_implemented",
+      message: "API endpoint 'cowork_team' is not available in web mode",
+    })
+    await probeCoworkTeam()
+    expect(failure()).toEqual({
+      reason: "call_failed",
+      code: "not_implemented",
+    })
+  })
+
+  it("本机桌面没有这条命令：调用失败，错误码是 unknown", async () => {
+    env.call.mockRejectedValue("Command cowork_team not found")
+    await probeCoworkTeam()
+    expect(failure()).toEqual({ reason: "call_failed", code: "unknown" })
+  })
+
+  it("signedOut、applicable 为假、enabled 为假、没回是谁各记各的", async () => {
+    answer({ status: { signedOut: true } })
+    await probeCoworkTeam()
+    expect(failure()).toEqual({ reason: "signed_out" })
+    answer({ status: { ...STATUS, applicable: false } })
+    await probeCoworkTeam()
+    expect(failure()).toEqual({ reason: "not_applicable" })
+    answer({ status: { ...STATUS, enabled: false } })
+    await probeCoworkTeam()
+    expect(failure()).toEqual({ reason: "disabled" })
+    answer({ status: { ...STATUS, me: { name: "", label: "" } } })
+    await probeCoworkTeam()
+    expect(failure()).toEqual({ reason: "no_user" })
+  })
+
+  it("可用时清掉原因；别的命令收到 signedOut 收起入口时不改原因", async () => {
+    answer({ status: { signedOut: true } })
+    await probeCoworkTeam()
+    answer({ status: STATUS })
+    await probeCoworkTeam()
+    expect(failure()).toBeNull()
+    useCoworkTeamStore.getState().markUnavailable()
+    expect(failure()).toBeNull()
+  })
+
+  it("控制台和遥测各记一条：只带原因和错误码，不带服务端原文", async () => {
+    env.call.mockRejectedValue({
+      code: "forbidden",
+      message: "secret-token-abc 不该出现在日志里",
+    })
+    await probeCoworkTeam()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0].join(" "))).toContain("call_failed")
+    expect(String(warn.mock.calls[0].join(" "))).toContain("forbidden")
+    expect(tel.reportError).toHaveBeenCalledTimes(1)
+    const [error, context] = tel.reportError.mock.calls[0]
+    expect(context).toEqual({ reason: "call_failed", code: "forbidden" })
+    const logged = JSON.stringify([warn.mock.calls, String(error), context])
+    expect(logged).not.toContain("secret-token-abc")
+  })
+
+  it("同一种原因只在变化时记一次，不会每 10 分钟刷一条", async () => {
+    vi.useFakeTimers()
+    answer({ status: { signedOut: true } })
+    const stop = startCoworkTeamPolling()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(TEAM_PROBE_MS * 3)
+    expect(ops().filter((op) => op === "status").length).toBe(4)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(tel.reportError).toHaveBeenCalledTimes(1)
+
+    // 换了原因：再记一次。
+    answer({ status: { ...STATUS, enabled: false } })
+    await vi.advanceTimersByTimeAsync(TEAM_PROBE_MS)
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(tel.reportError).toHaveBeenCalledTimes(2)
+    expect(tel.reportError.mock.calls[1][1]).toEqual({ reason: "disabled" })
+    stop()
+  })
+
+  it("可用之后再失败，同一种原因重新记一次", async () => {
+    answer({ status: { signedOut: true } })
+    await probeCoworkTeam()
+    answer({ status: STATUS })
+    await probeCoworkTeam()
+    answer({ status: { signedOut: true } })
+    await probeCoworkTeam()
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(tel.reportError).toHaveBeenCalledTimes(2)
   })
 })
 

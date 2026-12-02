@@ -15,6 +15,7 @@
 // 后继续轮询会被服务器的防猜密码规则当成攻击）。
 
 import { useEffect } from "react"
+import { reportError } from "@/lib/telemetry"
 import { getTransport } from "@/lib/transport"
 import { useCoworkTeamStore } from "@/stores/cowork-team-store"
 
@@ -27,6 +28,21 @@ export const TEAM_SUMMARY_MS = 30_000
 export const TEAM_SUMMARY_REFOCUS_MS = 5_000
 
 // ─── 类型 ─────────────────────────────────────────────────────────────────
+
+/**
+ * 探测 `status` 为什么不可用（#2172），排查和远程窗口的提示用：
+ * - `call_failed`：调用本身失败，带错误码（本机桌面没有这条命令、codeg-server
+ *   回 501、网络断了等）；
+ * - `signed_out`：服务器回 `{ signedOut: true }`；
+ * - `not_applicable` / `disabled`：applicable、enabled 为假；
+ * - `no_user`：前两个都为真，但没回是谁（`me.name` 为空）。
+ */
+export type TeamProbeFailure =
+  | { reason: "call_failed"; code: string }
+  | { reason: "signed_out" }
+  | { reason: "not_applicable" }
+  | { reason: "disabled" }
+  | { reason: "no_user" }
 
 /** 服务端算好的会话状态：进行中、等人回答、已结束。 */
 export type TeamSessionState = "running" | "waiting" | "done"
@@ -369,9 +385,17 @@ export function normalizeTeamStatus(raw: unknown): CoworkTeamStatus {
 
 /** 团队功能可用：applicable、enabled 都为真，并且知道「我」是谁。 */
 export function isTeamStatusUsable(raw: unknown): boolean {
-  if (isSignedOut(raw)) return false
+  return teamStatusFailure(raw) === null
+}
+
+/** `status` 的结果为什么不可用；可用时是 null。 */
+export function teamStatusFailure(raw: unknown): TeamProbeFailure | null {
+  if (isSignedOut(raw)) return { reason: "signed_out" }
   const status = normalizeTeamStatus(raw)
-  return status.applicable && status.enabled && status.me.name !== ""
+  if (!status.applicable) return { reason: "not_applicable" }
+  if (!status.enabled) return { reason: "disabled" }
+  if (status.me.name === "") return { reason: "no_user" }
+  return null
 }
 
 export function normalizeTeamSummary(raw: unknown): CoworkTeamSummary {
@@ -883,18 +907,48 @@ export function teamSessionId(conversationId: unknown): string | null {
 
 // ─── 探测和轮询 ─────────────────────────────────────────────────────────────
 
+// 上一次探测的结果（`ok` 或不可用原因加错误码）：同一种原因只在变化时记
+// 一次，不可用期间每 10 分钟的再探测不重复刷日志。
+let lastProbeOutcome: string | null = null
+
+/**
+ * 记下这次探测的结果（#2172）：和上一次一样就不记；不可用时控制台和遥测
+ * 各记一条，只带原因和错误码，不带服务端原文和请求内容。
+ */
+function noteProbeOutcome(failure: TeamProbeFailure | null): void {
+  const outcome = failure
+    ? failure.reason === "call_failed"
+      ? `${failure.reason}:${failure.code}`
+      : failure.reason
+    : "ok"
+  if (outcome === lastProbeOutcome) return
+  lastProbeOutcome = outcome
+  if (!failure) return
+  console.warn(`[cowork-team] team features unavailable: ${outcome}`)
+  reportError(new Error(`cowork_team status unavailable: ${outcome}`), {
+    ...failure,
+  })
+}
+
 /** 探一次 `status`，结果写进 store。返回现在可不可用。永不 reject。 */
 export async function probeCoworkTeam(): Promise<boolean> {
   const store = useCoworkTeamStore.getState()
   let raw: unknown
   try {
     raw = await teamStatusRaw()
-  } catch {
-    store.markUnavailable()
+  } catch (err) {
+    const failure: TeamProbeFailure = {
+      reason: "call_failed",
+      code: toCoworkTeamError(err).code || "unknown",
+    }
+    noteProbeOutcome(failure)
+    store.markUnavailable(failure)
     return false
   }
-  if (!isTeamStatusUsable(raw)) {
-    store.markUnavailable()
+  const failure = teamStatusFailure(raw)
+  noteProbeOutcome(failure)
+  if (failure) {
+    store.markUnavailable(failure)
     return false
   }
   store.setStatus(normalizeTeamStatus(raw))
@@ -1074,5 +1128,6 @@ export function resetCoworkTeamForTests(): void {
   stopPoller?.()
   stopPoller = null
   pollers = 0
+  lastProbeOutcome = null
   useCoworkTeamStore.getState().reset()
 }

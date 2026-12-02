@@ -8663,6 +8663,8 @@
   },
   "CoworkTeam": {
     "scopeLabel": "Conversation scope",
+    "connectHint": "Sharing and other team features need a device connection: go back to the portal and click \"Open in desktop app\" once. It replaces this connection.",
+    "connectHintDismiss": "Dismiss",
     "scopeMine": "Mine",
     "scopeShared": "Shared",
     "scopeTeam": "Team",

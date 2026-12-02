@@ -8663,6 +8663,8 @@
   },
   "CoworkTeam": {
     "scopeLabel": "Escopo das conversas",
+    "connectHint": "Compartilhar e outros recursos de equipe precisam de uma conexão de dispositivo: volte ao portal e clique uma vez em \"Abrir no app de desktop\". Isso substitui esta conexão.",
+    "connectHintDismiss": "Dispensar",
     "scopeMine": "Minhas",
     "scopeShared": "Compartilhadas",
     "scopeTeam": "Equipe",

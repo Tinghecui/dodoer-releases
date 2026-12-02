@@ -8663,6 +8663,8 @@
   },
   "CoworkTeam": {
     "scopeLabel": "Ámbito de conversaciones",
+    "connectHint": "Compartir y otras funciones de equipo necesitan una conexión de dispositivo: vuelve al portal y pulsa \"Abrir en la app de escritorio\" una vez. Reemplazará esta conexión.",
+    "connectHintDismiss": "Descartar",
     "scopeMine": "Mías",
     "scopeShared": "Compartidas",
     "scopeTeam": "Equipo",

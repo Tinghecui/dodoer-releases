@@ -73,6 +73,8 @@ const mockState = vi.hoisted(() => ({
 
 vi.mock("@/lib/platform", () => ({
   isDesktop: () => false,
+  // #2172：「从门户重新连一次」的提示只在远程窗口出现；这里是网页版。
+  isRemoteDesktopWindow: () => false,
   openUrl: spies.openUrl,
 }))
 

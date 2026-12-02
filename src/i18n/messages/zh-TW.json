@@ -8663,6 +8663,8 @@
   },
   "CoworkTeam": {
     "scopeLabel": "會話範圍",
+    "connectHint": "分享等團隊功能需要使用裝置連線：回入口網站點一次「在桌面 app 裡開啟」，會取代這個連線。",
+    "connectHintDismiss": "關閉",
     "scopeMine": "我的",
     "scopeShared": "分享給我",
     "scopeTeam": "團隊",

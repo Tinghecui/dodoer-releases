@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 import { useCoworkTeamStore } from "@/stores/cowork-team-store"
 
@@ -90,6 +91,8 @@ export function TeamScopeSwitch({
     (s) => (s.status?.leaderOf.length ?? 0) > 0
   )
   const sharedNew = useCoworkTeamStore((s) => s.summary?.sharedNew ?? 0)
+  // 手机抽屉里（#2171）用手指点：每档加高到 32 像素。
+  const isMobile = useIsMobile()
 
   if (!available) return null
 
@@ -101,7 +104,10 @@ export function TeamScopeSwitch({
         role="group"
         aria-label={t("scopeLabel")}
         data-team-scope-switch=""
-        className="flex h-7 items-center gap-0.5 rounded-[0.625rem] bg-[var(--g-hover)] p-0.5"
+        className={cn(
+          "flex items-center gap-0.5 rounded-[0.625rem] bg-[var(--g-hover)] p-0.5",
+          isMobile ? "h-9" : "h-7"
+        )}
       >
         {scopes.map((item) => {
           const selected = item === scope

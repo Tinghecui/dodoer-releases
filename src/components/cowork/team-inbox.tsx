@@ -248,19 +248,29 @@ function withoutNotice(noticeId: string) {
 
 export function TeamInbox({
   onOpenOwnSession,
+  onOpenEntry,
 }: {
   /** 切到自己的某个会话（工作界面的数字会话号）；留言栏由收件箱打开。 */
   onOpenOwnSession?: (conversationId: number) => void | Promise<void>
+  /** 点开任何一条时先调（#2171：手机上侧栏用它收起抽屉，再打开视图）。 */
+  onOpenEntry?: () => void
 }) {
   const available = useCoworkTeamAvailable()
   if (!available) return null
-  return <TeamInboxButton onOpenOwnSession={onOpenOwnSession} />
+  return (
+    <TeamInboxButton
+      onOpenOwnSession={onOpenOwnSession}
+      onOpenEntry={onOpenEntry}
+    />
+  )
 }
 
 function TeamInboxButton({
   onOpenOwnSession,
+  onOpenEntry,
 }: {
   onOpenOwnSession?: (conversationId: number) => void | Promise<void>
+  onOpenEntry?: () => void
 }) {
   const t = useTranslations("CoworkTeam")
   const locale = useLocale()
@@ -404,6 +414,8 @@ function TeamInboxButton({
 
   const openEntry = useCallback(
     (entry: InboxEntry) => {
+      // 进组提示没有「打开」，这里只有分享、留言、回复三种。
+      onOpenEntry?.()
       if (entry.kind === "share") {
         openSharedItem(entry.item)
         markShareSeen(entry.item)
@@ -445,7 +457,7 @@ function TeamInboxButton({
         setOpen(false)
       }
     },
-    [markShareSeen, markCommentsSeen, onOpenOwnSession]
+    [markShareSeen, markCommentsSeen, onOpenOwnSession, onOpenEntry]
   )
 
   const markEntry = useCallback(
@@ -515,9 +527,12 @@ function TeamInboxButton({
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        // 手机竖屏（#2171）：宽度封顶在屏宽以内、离屏幕边留 8 像素；横屏很矮时
+        // 整块不超过可用高度，条目区自己滚。
+        collisionPadding={8}
         data-team-inbox=""
         aria-label={label}
-        className="w-80 gap-2 p-2"
+        className="w-80 max-w-[calc(100vw-1rem)] max-h-(--radix-popover-content-available-height) gap-2 p-2"
       >
         <div className="flex items-center gap-2 px-1">
           <span className="flex-1 text-[0.8125rem] font-medium">{label}</span>
@@ -552,7 +567,10 @@ function TeamInboxButton({
             </button>
           ))}
         </div>
-        <div className="max-h-[22rem] min-h-0 overflow-y-auto">
+        <div
+          data-team-inbox-list=""
+          className="max-h-[22rem] min-h-0 overflow-y-auto"
+        >
           {error !== null && filter !== "comments" && filter !== "groups" && (
             <div className="flex flex-col items-start gap-1 px-2 py-1 text-[0.75rem] text-destructive">
               <span className="break-words">

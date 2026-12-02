@@ -112,10 +112,16 @@ function makeAvailable(
   })
 }
 
-function renderInbox(onOpenOwnSession?: (id: number) => void) {
+function renderInbox(
+  onOpenOwnSession?: (id: number) => void,
+  onOpenEntry?: () => void
+) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <TeamInbox onOpenOwnSession={onOpenOwnSession} />
+      <TeamInbox
+        onOpenOwnSession={onOpenOwnSession}
+        onOpenEntry={onOpenEntry}
+      />
     </NextIntlClientProvider>
   )
 }
@@ -292,6 +298,42 @@ describe("TeamInbox", () => {
       )
     )
     expect(useCoworkTeamStore.getState().summary?.commentUnread.total).toBe(3)
+  })
+
+  it("点任何一种条目都先告诉侧栏（手机上收起抽屉，#2171），弹出层收起", async () => {
+    makeAvailable()
+    const onOpenEntry = vi.fn()
+    renderInbox(vi.fn(), onOpenEntry)
+    for (const key of [
+      "share:member-b/11",
+      "comment:member-c/42",
+      "reply:member-a/7",
+    ]) {
+      onOpenEntry.mockClear()
+      await openInbox()
+      fireEvent.click(
+        inboxItem(key).querySelector<HTMLElement>("[data-inbox-open]")!
+      )
+      expect(onOpenEntry).toHaveBeenCalledTimes(1)
+      await waitFor(() =>
+        expect(document.querySelector("[data-team-inbox]")).toBeNull()
+      )
+    }
+  })
+
+  it("弹出层不超出窄屏：宽度封顶在屏宽以内，高度封顶在可用高度以内能滚动", async () => {
+    makeAvailable()
+    renderInbox()
+    await openInbox()
+    const content = document.querySelector<HTMLElement>("[data-team-inbox]")!
+    expect(content.className).toContain("max-w-[calc(100vw-1rem)]")
+    expect(content.className).toContain(
+      "max-h-(--radix-popover-content-available-height)"
+    )
+    // 条目区自己滚，横屏矮的时候标题和筛选还在。
+    const list = content.querySelector<HTMLElement>("[data-team-inbox-list]")
+    expect(list?.className).toContain("overflow-y-auto")
+    expect(list?.className).toContain("min-h-0")
   })
 
   function clickReply() {

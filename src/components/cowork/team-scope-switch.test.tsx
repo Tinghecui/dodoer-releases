@@ -16,6 +16,10 @@ const transportCall = vi.hoisted(() => vi.fn())
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ call: transportCall }),
 }))
+const mobileState = vi.hoisted(() => ({ isMobile: false }))
+vi.mock("@/hooks/use-mobile", () => ({
+  useIsMobile: () => mobileState.isMobile,
+}))
 
 function status(leaderOf: CoworkTeamStatus["leaderOf"] = []): CoworkTeamStatus {
   return {
@@ -143,6 +147,31 @@ describe("TeamScopeSwitch", () => {
     renderHarness()
     expect(screen.getByTestId("scope").textContent).toBe("shared")
     expect(scopeButton("shared")?.getAttribute("aria-pressed")).toBe("true")
+  })
+
+  it("手机布局下每档的点击区域加高到 32 像素（#2171），宽屏不变", () => {
+    makeAvailable([{ id: "g1", name: "后端组" }])
+    mobileState.isMobile = true
+    try {
+      const { unmount } = renderHarness()
+      const group = document.querySelector("[data-team-scope-switch]")!
+      // 外框 36 像素减去上下各 2 像素内边距，每档 32 像素高。
+      expect(group.className).toContain("h-9")
+      expect(group.className).toContain("p-0.5")
+      expect(group.className).not.toContain("h-7")
+      expect(
+        Array.from(document.querySelectorAll("[data-team-scope]")).map((el) =>
+          el.getAttribute("data-team-scope")
+        )
+      ).toEqual(["mine", "shared", "team"])
+      unmount()
+    } finally {
+      mobileState.isMobile = false
+    }
+    renderHarness()
+    expect(
+      document.querySelector("[data-team-scope-switch]")!.className
+    ).toContain("h-7")
   })
 
   it("记着「团队」但不是组长时按「我的」显示", () => {

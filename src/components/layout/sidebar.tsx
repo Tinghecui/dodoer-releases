@@ -398,10 +398,28 @@ export function Sidebar({
   const [sessionActivity, setSessionActivity] = useState(false)
   // Cowork（#1235）：CoTeam 部署下的团队功能。探测和 summary 轮询从侧栏起；
   // 不可用时范围切换不画、一律是「我的」，下面的会话列表和原来完全一样。
-  // 手机端不做：不启动探测，不画切换，一律是「我的」。
-  useCoworkTeamPolling(!isMobile)
-  const { scope: storedTeamScope, setScope: setTeamScope } = useTeamScope()
-  const teamScope = isMobile ? "mine" : storedTeamScope
+  // 手机抽屉里也一样（#2171）：探测、轮询、切换、收件箱都和宽屏相同。
+  useCoworkTeamPolling()
+  const { scope: teamScope, setScope: setTeamScope } = useTeamScope()
+  // 手机上点开分享、团队、收件箱里的一条：先收起抽屉，再盖上只读视图，免得
+  // 抽屉的关闭动画和视图叠在一起、或者抽屉盖在视图上面。
+  const closeDrawerOnMobile = useCallback(() => {
+    if (isMobile) toggle()
+  }, [isMobile, toggle])
+  const openSharedFromList = useCallback(
+    (item: Parameters<typeof openSharedItem>[0]) => {
+      closeDrawerOnMobile()
+      openSharedItem(item)
+    },
+    [closeDrawerOnMobile]
+  )
+  const openTeamFromList = useCallback(
+    (...args: Parameters<typeof openTeamSession>) => {
+      closeDrawerOnMobile()
+      openTeamSession(...args)
+    },
+    [closeDrawerOnMobile]
+  )
   // 收件箱里点了自己会话上的留言：切到那个会话（和侧栏点它一样）。会话列表
   // 还没加载到它时等一下（见 waitForOwnConversation），不悄悄不切。
   const openOwnTeamSession = useCallback(
@@ -649,8 +667,12 @@ export function Sidebar({
           pressed={sessionActivity}
           onClick={handleToggleSessionActivity}
         />
-        {/* Cowork（#1235）：团队收件箱，铃铛右边；团队功能不可用时不画。 */}
-        {!isMobile && <TeamInbox onOpenOwnSession={openOwnTeamSession} />}
+        {/* Cowork（#1235）：团队收件箱，铃铛右边；团队功能不可用时不画。
+            手机抽屉里也有（#2171），点开一条时收起抽屉。 */}
+        <TeamInbox
+          onOpenOwnSession={openOwnTeamSession}
+          onOpenEntry={closeDrawerOnMobile}
+        />
         {/* One row at the window-chrome buttons' 2px rhythm — toggle,
             search, the bell, then the list tools — with no gap opening inside
             it at any width; the empty space after the tools is the header's
@@ -1046,12 +1068,11 @@ export function Sidebar({
       </div>
 
       {/* Cowork（#1235）：范围切换「我的 / 分享给我 / 团队」；团队功能不可用
-          时、手机端什么都不画。#2172：桌面版远程窗口探测回「没登录」时，
-          这里换成一句「从门户重新连一次」的提示。 */}
-      {!isMobile && <TeamConnectHint />}
-      {!isMobile && (
-        <TeamScopeSwitch scope={teamScope} onChange={setTeamScope} />
-      )}
+          时什么都不画。手机抽屉里也有（#2171）。#2172：桌面版远程窗口探测回
+          「没登录」时，这里换成一句「从门户重新连一次」的提示，和切换一样
+          手机布局下也显示。 */}
+      <TeamConnectHint />
+      <TeamScopeSwitch scope={teamScope} onChange={setTeamScope} />
 
       {/* On mobile, clicking a conversation card auto-closes the Drawer */}
       <div
@@ -1087,9 +1108,11 @@ export function Sidebar({
         <PrStatusPoller />
       </div>
       {/* 点一行：主区域盖上只读视图（#1235 第 2 行），不新增标签页。 */}
-      {teamScope === "shared" && <SharedWithMeList onOpen={openSharedItem} />}
+      {teamScope === "shared" && (
+        <SharedWithMeList onOpen={openSharedFromList} />
+      )}
       {/* 「团队」档（组长才有）：按成员分层折叠，点一行同样盖上只读视图。 */}
-      {teamScope === "team" && <TeamMembersList onOpen={openTeamSession} />}
+      {teamScope === "team" && <TeamMembersList onOpen={openTeamFromList} />}
       {/* Glass: the status bar's left half (quick actions, conversation
           count) sits at the foot of the pane. */}
       {!isMobile && footer && (

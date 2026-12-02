@@ -44,6 +44,8 @@ const spies = vi.hoisted(() => ({
   openTab: vi.fn(),
   setRoute: vi.fn(),
   openConversations: vi.fn(),
+  // 侧栏的开关：手机上就是收起抽屉。
+  toggle: vi.fn(),
   // The list's imperative handle, driven by the header buttons.
   scrollToActive: vi.fn(),
   expandAll: vi.fn(),
@@ -141,7 +143,10 @@ vi.mock("@/components/conversations/conversation-tags-manager", () => ({
   openConversationTagsManager: spies.openConversationTagsManager,
 }))
 vi.mock("@/contexts/sidebar-context", () => ({
-  useSidebarContext: () => ({ isOpen: mockState.isOpen, toggle: vi.fn() }),
+  useSidebarContext: () => ({
+    isOpen: mockState.isOpen,
+    toggle: spies.toggle,
+  }),
 }))
 vi.mock("@/contexts/active-folder-context", () => ({
   useActiveFolder: () => ({ activeFolder: mockState.activeFolder }),
@@ -1599,24 +1604,208 @@ describe("Sidebar — CoTeam scope switch", () => {
     expect(document.querySelector("[data-team-inbox-button]")).toBeNull()
   })
 
-  it("leaves the team switch and shared list out on mobile", async () => {
-    // 手机端不做（#1230 已定的决定第 12 条）：不启动探测，记着「分享给我」也按「我的」。
-    mobileState.isMobile = true
-    try {
+  describe("on mobile (#2171)", () => {
+    beforeEach(() => {
+      mobileState.isMobile = true
+      spies.toggle.mockClear()
+    })
+    afterEach(() => {
+      mobileState.isMobile = false
+    })
+
+    const sharedRow = {
+      owner: "member-a",
+      ownerLabel: "小王",
+      id: "42",
+      title: "Fix login",
+      state: "running" as const,
+      updatedAt: "2026-11-22T08:00:00Z",
+      note: "",
+      sharedAt: "2026-11-22T08:00:00Z",
+      isNew: true,
+      summary: null,
+      via: [{ type: "user" as const }],
+    }
+
+    it("starts the team probe and polling like the wide layout", () => {
+      renderSidebar()
+      expect(teamApi.polling).toHaveBeenCalled()
+      expect(teamApi.polling).not.toHaveBeenCalledWith(false)
+    })
+
+    it("draws nothing extra while the team feature is unavailable", async () => {
       localStorage.setItem("cowork.team.scope", "shared")
-      makeAvailable([{ id: "g1", name: "后端组" }])
       renderSidebar()
       await act(async () => {})
-      expect(teamApi.polling).not.toHaveBeenCalledWith()
-      expect(teamApi.polling).toHaveBeenCalledWith(false)
       expect(scopeSwitch()).toBeNull()
       expect(sharedList()).toBeNull()
       expect(teamApi.teamShared).not.toHaveBeenCalled()
       expect(spies.listProps).not.toBeNull()
       expect(document.querySelector("[data-team-inbox-button]")).toBeNull()
-    } finally {
-      mobileState.isMobile = false
-    }
+    })
+
+    it("shows two scopes in the drawer for a member", async () => {
+      makeAvailable()
+      renderSidebar()
+      await act(async () => {})
+      expect(scopeSwitch()).toBeTruthy()
+      expect(
+        Array.from(document.querySelectorAll("[data-team-scope]")).map((el) =>
+          el.getAttribute("data-team-scope")
+        )
+      ).toEqual(["mine", "shared"])
+    })
+
+    it("shows three scopes for a leader and keeps the remembered scope", async () => {
+      localStorage.setItem("cowork.team.scope", "shared")
+      makeAvailable([{ id: "g1", name: "后端组" }])
+      renderSidebar()
+      await act(async () => {})
+      expect(
+        Array.from(document.querySelectorAll("[data-team-scope]")).map((el) =>
+          el.getAttribute("data-team-scope")
+        )
+      ).toEqual(["mine", "shared", "team"])
+      // 记着的「分享给我」在手机上也生效，不再强制回「我的」。
+      expect(sharedList()).toBeTruthy()
+      expect(teamApi.teamShared).toHaveBeenCalledTimes(1)
+    })
+
+    it("closes the drawer and opens the read-only view from 'Shared with me'", async () => {
+      makeAvailable()
+      teamApi.teamShared.mockResolvedValue([sharedRow])
+      renderSidebar()
+      await act(async () => {})
+      fireEvent.click(document.querySelector('[data-team-scope="shared"]')!)
+      await act(async () => {})
+      // 先收起抽屉，再盖上只读视图（风险和注意第 2 条）。
+      let viewingWhenClosed: unknown = "unset"
+      spies.toggle.mockImplementation(() => {
+        viewingWhenClosed = useCoworkTeamStore.getState().viewing
+      })
+      fireEvent.click(
+        document.querySelector('[data-shared-session="member-a/42"]')!
+      )
+      expect(spies.toggle).toHaveBeenCalledTimes(1)
+      expect(viewingWhenClosed).toBeNull()
+      expect(useCoworkTeamStore.getState().viewing).toMatchObject({
+        owner: "member-a",
+        id: "42",
+        via: { kind: "shared" },
+      })
+      spies.toggle.mockReset()
+    })
+
+    it("closes the drawer and opens the read-only view from 'Team'", async () => {
+      makeAvailable([{ id: "g1", name: "后端组" }])
+      teamApi.teamView.mockResolvedValue({
+        id: "g1",
+        name: "后端组",
+        since: "",
+        members: [
+          {
+            name: "member-a",
+            label: "小王",
+            running: 1,
+            waiting: 0,
+            sessions: [
+              {
+                owner: "member-a",
+                id: "42",
+                title: "Fix login",
+                state: "running",
+                updatedAt: "2026-11-22T08:00:00Z",
+                summary: null,
+              },
+            ],
+          },
+        ],
+      })
+      renderSidebar()
+      await act(async () => {})
+      fireEvent.click(document.querySelector('[data-team-scope="team"]')!)
+      await act(async () => {})
+      fireEvent.click(
+        document.querySelector(
+          '[data-team-member="member-a"] [data-team-member-row]'
+        )!
+      )
+      // 展开成员不是打开会话：抽屉不收。
+      expect(spies.toggle).not.toHaveBeenCalled()
+      fireEvent.click(
+        document.querySelector('[data-team-session="member-a/42"]')!
+      )
+      expect(spies.toggle).toHaveBeenCalledTimes(1)
+      expect(useCoworkTeamStore.getState().viewing).toMatchObject({
+        owner: "member-a",
+        id: "42",
+        via: { kind: "leader", groupName: "后端组" },
+      })
+    })
+
+    it("puts the inbox next to the bell and closes the drawer when a share is opened", async () => {
+      makeAvailable()
+      teamApi.teamShared.mockResolvedValue([sharedRow])
+      act(() => {
+        useCoworkTeamStore.getState().setSummary({
+          sharedNew: 1,
+          commentUnread: { total: 0, sessions: [] },
+          groupNotices: [],
+        })
+      })
+      renderSidebar()
+      await act(async () => {})
+      const bell = document.querySelector("[data-sidebar-bell]")
+      expect(
+        bell?.nextElementSibling?.hasAttribute("data-team-inbox-button")
+      ).toBe(true)
+      expect(
+        document.querySelector("[data-team-inbox-count]")?.textContent
+      ).toBe("1")
+      fireEvent.click(document.querySelector("[data-team-inbox-button]")!)
+      await act(async () => {})
+      fireEvent.click(
+        document.querySelector(
+          '[data-inbox-item="share:member-a/42"] [data-inbox-open]'
+        )!
+      )
+      await act(async () => {})
+      expect(spies.toggle).toHaveBeenCalledTimes(1)
+      expect(useCoworkTeamStore.getState().viewing).toMatchObject({
+        owner: "member-a",
+        id: "42",
+      })
+      // 弹出层也收起了。
+      expect(document.querySelector("[data-team-inbox]")).toBeNull()
+    })
+  })
+
+  it("does not close anything on the wide layout when a shared row is opened", async () => {
+    spies.toggle.mockClear()
+    makeAvailable()
+    teamApi.teamShared.mockResolvedValue([
+      {
+        owner: "member-a",
+        ownerLabel: "小王",
+        id: "42",
+        title: "Fix login",
+        state: "running",
+        updatedAt: "2026-11-22T08:00:00Z",
+        note: "",
+        sharedAt: "2026-11-22T08:00:00Z",
+        isNew: false,
+        summary: null,
+        via: [{ type: "user" }],
+      },
+    ])
+    renderSidebar()
+    await act(async () => {})
+    fireEvent.click(document.querySelector('[data-team-scope="shared"]')!)
+    await act(async () => {})
+    fireEvent.click(
+      document.querySelector('[data-shared-session="member-a/42"]')!
+    )
+    expect(spies.toggle).not.toHaveBeenCalled()
   })
 
   it("puts the switch between the nav block and the list once available", async () => {

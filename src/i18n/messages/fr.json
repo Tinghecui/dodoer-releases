@@ -2412,6 +2412,7 @@
       "statusUnreadBadge": "Terminée — pas encore consultée",
       "statusUnreadCancelledBadge": "Annulée — pas encore consultée",
       "statusCancelledBadge": "Tour non terminé",
+      "statusTaskDeletedBadge": "Tâche supprimée",
       "statusInterruptedBadge": "Interrompu : ce tour ne s'est pas terminé",
       "statusCancelledUnreadBadge": "Tour non terminé — pas encore consulté",
       "goalActiveBadge": "Objectif en cours",

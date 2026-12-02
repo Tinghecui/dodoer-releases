@@ -805,6 +805,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                         interrupted={isInterruptedTurn(conversation)}
                         unread={isUnread}
                         taskCanceled={taskCanceled}
+                        taskDeleted={conversation.task_deleted === true}
                         abandonedTasks={backgroundMark.abandoned?.names}
                         undelivered={undelivered}
                         timeLabel={timeLabel}

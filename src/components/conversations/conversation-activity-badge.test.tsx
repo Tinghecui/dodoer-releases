@@ -56,6 +56,17 @@ describe("ConversationActivityBadge cancelled cross", () => {
   })
 })
 
+// #2179：任务已经删掉的会话，红叉的悬停写「任务已删除」，不写本轮未完成。
+describe("ConversationActivityBadge deleted task", () => {
+  it("says the task was deleted under the cross's title", () => {
+    const cross = renderBadge(
+      <ConversationActivityBadge running={false} cancelled taskDeleted />,
+      "zh-CN"
+    )
+    expect(cross.getAttribute("title")).toBe("任务已删除")
+  })
+})
+
 // upstream #1176：只剩会话自己设的定时任务时，沙漏换成日历和下次时间。
 describe("ConversationActivityBadge schedule watch", () => {
   function renderWatch(ui: ReactElement): HTMLElement | null {

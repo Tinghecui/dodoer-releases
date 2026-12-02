@@ -2412,6 +2412,7 @@
       "statusUnreadBadge": "Finished — not viewed yet",
       "statusUnreadCancelledBadge": "Cancelled — not viewed yet",
       "statusCancelledBadge": "Turn didn't finish",
+      "statusTaskDeletedBadge": "Task deleted",
       "statusInterruptedBadge": "Interrupted: this turn did not finish",
       "statusCancelledUnreadBadge": "Turn didn't finish — not viewed yet",
       "goalActiveBadge": "Goal in progress",

@@ -2412,6 +2412,7 @@
       "statusUnreadBadge": "Concluída — ainda não vista",
       "statusUnreadCancelledBadge": "Cancelada — ainda não vista",
       "statusCancelledBadge": "O turno não terminou",
+      "statusTaskDeletedBadge": "Tarefa excluída",
       "statusInterruptedBadge": "Interrompido: este turno não terminou",
       "statusCancelledUnreadBadge": "O turno não terminou — ainda não visto",
       "goalActiveBadge": "Objetivo em andamento",

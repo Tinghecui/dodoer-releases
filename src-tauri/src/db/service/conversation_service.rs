@@ -1686,6 +1686,7 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         // Backfilled by `fill_summary_extras`, like `child_count`.
         tag_ids: Vec::new(),
         task_canceled: false,
+        task_deleted: false,
         // 只有列表接口从活着的连接填（`acp::awaiting::fill_list_awaiting`）。
         awaiting: None,
     }
@@ -1748,7 +1749,7 @@ async fn fill_summary_extras(
     let canceled: std::collections::HashSet<i32> = work_task::Entity::find()
         .select_only()
         .column(work_task::Column::ConversationId)
-        .filter(work_task::Column::ConversationId.is_in(ids))
+        .filter(work_task::Column::ConversationId.is_in(ids.clone()))
         .filter(work_task::Column::Status.eq(work_task::WorkTaskStatus::Canceled))
         .into_tuple::<Option<i32>>()
         .all(conn)
@@ -1756,9 +1757,32 @@ async fn fill_summary_extras(
         .into_iter()
         .flatten()
         .collect();
+    // 任务已经删掉的会话（#2179）：有软删的任务行用它，而且没有活着的任务行
+    // 还在用它。侧栏据此标「任务已删除」、不算未读。
+    let task_rows: Vec<(Option<i32>, Option<chrono::DateTime<Utc>>)> = work_task::Entity::find()
+        .select_only()
+        .column(work_task::Column::ConversationId)
+        .column(work_task::Column::DeletedAt)
+        .filter(work_task::Column::ConversationId.is_in(ids))
+        .into_tuple()
+        .all(conn)
+        .await?;
+    let mut deleted = std::collections::HashSet::new();
+    let mut live = std::collections::HashSet::new();
+    for (conversation_id, deleted_at) in task_rows {
+        let Some(conversation_id) = conversation_id else {
+            continue;
+        };
+        if deleted_at.is_some() {
+            deleted.insert(conversation_id);
+        } else {
+            live.insert(conversation_id);
+        }
+    }
     for s in summaries.iter_mut() {
         s.tag_ids = tags.remove(&s.id).unwrap_or_default();
         s.task_canceled = canceled.contains(&s.id);
+        s.task_deleted = deleted.contains(&s.id) && !live.contains(&s.id);
     }
     Ok(())
 }
@@ -4834,5 +4858,39 @@ mod tests {
         );
         let json = serde_json::to_value(get_by_id(&db.conn, plain).await.unwrap()).unwrap();
         assert!(json.get("task_canceled").is_none(), "false 时不上线");
+    }
+
+    /// #2179：任务删掉以后，它的会话标「任务已删除」（侧栏据此不算未读）；
+    /// 任务还在的、没有任务的会话不标，同一个会话又被活着的任务用着的也不标。
+    #[tokio::test]
+    async fn summary_marks_sessions_of_deleted_tasks() {
+        use crate::db::entities::work_task::WorkTaskStatus;
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-task-deleted").await;
+        let deleted = seed_conv(&db.conn, folder_id, "deleted").await;
+        let live = seed_conv(&db.conn, folder_id, "live").await;
+        let reused = seed_conv(&db.conn, folder_id, "reused").await;
+        let plain = seed_conv(&db.conn, folder_id, "plain").await;
+        seed_task_for(&db.conn, folder_id, deleted, WorkTaskStatus::Canceled, true).await;
+        seed_task_for(&db.conn, folder_id, live, WorkTaskStatus::Review, false).await;
+        seed_task_for(&db.conn, folder_id, reused, WorkTaskStatus::Done, true).await;
+        seed_task_for(&db.conn, folder_id, reused, WorkTaskStatus::Review, false).await;
+
+        let list = list_all(&db.conn, None, None, None, None, None, false)
+            .await
+            .expect("list");
+        let flag = |id: i32| {
+            list.iter()
+                .find(|s| s.id == id)
+                .map(|s| s.task_deleted)
+                .expect("listed")
+        };
+        assert!(flag(deleted));
+        assert!(!flag(live));
+        assert!(!flag(reused));
+        assert!(!flag(plain));
+        assert!(get_by_id(&db.conn, deleted).await.unwrap().task_deleted);
+        let json = serde_json::to_value(get_by_id(&db.conn, plain).await.unwrap()).unwrap();
+        assert!(json.get("task_deleted").is_none(), "false 时不上线");
     }
 }

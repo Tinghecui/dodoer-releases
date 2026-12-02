@@ -82,6 +82,7 @@ export function ConversationActivityBadge({
   interrupted = false,
   unread = false,
   taskCanceled = false,
+  taskDeleted = false,
   abandonedTasks,
   undelivered = false,
   timeLabel,
@@ -117,6 +118,8 @@ export function ConversationActivityBadge({
    *  cross says "cancelled, not viewed yet" — the turn did not merely fail
    *  to finish, the user canceled it. */
   taskCanceled?: boolean
+  /** #2179：会话的任务已经删掉了：红叉不算未读时悬停写「任务已删除」。 */
+  taskDeleted?: boolean
   /** #817：这一轮没跑完时跟着没了的后台任务名，只写进红叉的悬停（多一行）。 */
   abandonedTasks?: string[]
   /** #2045：这一轮没跑完是因为最后一条消息没发出去、还留在排队区：红叉的
@@ -272,7 +275,9 @@ export function ConversationActivityBadge({
       t(
         unread
           ? UNREAD_LABEL_KEYS[taskCanceled ? "canceled" : "unfinished"]
-          : "statusCancelledBadge"
+          : taskDeleted
+            ? "statusTaskDeletedBadge"
+            : "statusCancelledBadge"
       ),
       abandonedTasks && abandonedTasks.length > 0
         ? t("statusAbandonedBackgroundTasks", {

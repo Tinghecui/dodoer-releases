@@ -6327,8 +6327,13 @@ impl TaskEngine {
         // No `emit_upsert` here: the removal owns that broadcast now, and only
         // it can tell a pass that changed the row from one that found nothing
         // to do.
-        self.remove_worktree_locked(task_id, None).await;
-        Ok(())
+        //
+        // #2179：删不掉（git 报错、还有活着的连接）要报出来。原来这里一律 `Ok`，
+        // 删除任务的入口据此照删，worktree 和它的文件夹分组就留在侧栏、再也没人管。
+        match self.remove_worktree_locked(task_id, None).await {
+            Some(reason) => Err(CleanupBlocked::failed(reason)),
+            None => Ok(()),
+        }
     }
 
     /// 卡片和详情上的「重试清理」。删到一半的任务（`failed_delete`：删除时被
@@ -6368,6 +6373,10 @@ impl TaskEngine {
                 WORK_TASK_CHANGED_EVENT,
                 WorkTaskChange::Deleted { id: task_id },
             );
+            // 和删除入口一样：会话重新推一次，侧栏拿到「任务已删除」（#2179）。
+            if let Some(conversation_id) = task.conversation_id {
+                emit_conversation_upsert(&self.emitter, &self.db.conn, conversation_id).await;
+            }
         }
         Ok(())
     }
@@ -6388,9 +6397,21 @@ impl TaskEngine {
     /// `Some(oid)` deletes the work branch only while it still points there.
     /// The local-merge paths pass `None` — they settle from git truth about the
     /// base, not from an OID they published.
-    async fn remove_worktree_locked(&self, task_id: i32, expected_tip: Option<&str>) {
-        if self.remove_worktree_inner(task_id, expected_tip).await {
+    ///
+    /// 返回删不掉的原因（`cleanup_state` 已经记成失败）；删掉了、本来就没有
+    /// worktree 时返回 `None`。
+    async fn remove_worktree_locked(
+        &self,
+        task_id: i32,
+        expected_tip: Option<&str>,
+    ) -> Option<String> {
+        let outcome = self.remove_worktree_inner(task_id, expected_tip).await;
+        if !matches!(outcome, WorktreeRemoval::Untouched) {
             self.emit_upsert(task_id);
+        }
+        match outcome {
+            WorktreeRemoval::Failed(reason) => Some(reason),
+            WorktreeRemoval::Untouched | WorktreeRemoval::Changed => None,
         }
     }
 
@@ -6405,9 +6426,14 @@ impl TaskEngine {
     /// from the card) and leaves the DB untouched; a `done` task never leaves
     /// `done` either way — including a branch that moved out from under an
     /// `expected_tip`, which lands here as exactly that kind of git failure.
-    async fn remove_worktree_inner(&self, task_id: i32, expected_tip: Option<&str>) -> bool {
-        let Ok(task) = work_task_service::get_model(&self.db.conn, task_id).await else {
-            return false;
+    async fn remove_worktree_inner(
+        &self,
+        task_id: i32,
+        expected_tip: Option<&str>,
+    ) -> WorktreeRemoval {
+        let task = match work_task_service::get_model(&self.db.conn, task_id).await {
+            Ok(task) => task,
+            Err(e) => return WorktreeRemoval::Failed(e.to_string()),
         };
         let Some(wt_id) = task.worktree_folder_id else {
             // Nothing left to remove. A cleanup flag surviving past the
@@ -6415,9 +6441,9 @@ impl TaskEngine {
             if task.cleanup_state.is_some() {
                 let _ =
                     work_task_service::set_cleanup_state(&self.db.conn, task_id, false, None).await;
-                return true;
+                return WorktreeRemoval::Changed;
             }
-            return false;
+            return WorktreeRemoval::Untouched;
         };
         // Precondition: no live connection of ours on this task. `index` alone
         // cannot answer that — it is a correlation table, not a liveness one,
@@ -6444,14 +6470,15 @@ impl TaskEngine {
             }
         }
         if has_conn {
+            let reason = "task still has a live agent connection".to_string();
             let _ = work_task_service::set_cleanup_state(
                 &self.db.conn,
                 task_id,
                 true,
-                Some("task still has a live agent connection".to_string()),
+                Some(reason.clone()),
             )
             .await;
-            return true;
+            return WorktreeRemoval::Failed(reason);
         }
 
         let root = match get_folder_core(&self.db, task.folder_id).await {
@@ -6464,7 +6491,7 @@ impl TaskEngine {
                     Some(e.to_string()),
                 )
                 .await;
-                return true;
+                return WorktreeRemoval::Failed(e.to_string());
             }
         };
         let Ok(wt) = get_folder_core(&self.db, wt_id).await else {
@@ -6473,7 +6500,7 @@ impl TaskEngine {
             // otherwise keep rendering a worktree no refetch would return.
             let _ = work_task_service::clear_worktree(&self.db.conn, task_id).await;
             emit_folder_deleted(&self.emitter, wt_id);
-            return true;
+            return WorktreeRemoval::Changed;
         };
 
         if let Err(e) = task_git::remove_worktree_and_branch(
@@ -6491,7 +6518,7 @@ impl TaskEngine {
                 Some(e.to_string()),
             )
             .await;
-            return true;
+            return WorktreeRemoval::Failed(e.to_string());
         }
 
         converge_worktree_removal(
@@ -6503,7 +6530,7 @@ impl TaskEngine {
             &wt.path,
         )
         .await;
-        true
+        WorktreeRemoval::Changed
     }
 
     // ── reconcile ───────────────────────────────────────────────────────────
@@ -6739,6 +6766,16 @@ impl TaskEngine {
             }
         }
     }
+}
+
+/// [`TaskEngine::remove_worktree_inner`] 这一趟的结果。
+enum WorktreeRemoval {
+    /// 没什么可做（没有 worktree、也没有要清的标记），行没动，不用广播。
+    Untouched,
+    /// 删掉了，或者把剩下的记账收拾干净了。
+    Changed,
+    /// 没删掉：`cleanup_state` 已经记成失败，带着原因。
+    Failed(String),
 }
 
 struct WorktreeRef {
@@ -14775,6 +14812,38 @@ mod tests {
             .expect("query")
             .expect("row kept as a tombstone");
         assert!(task.deleted_at.is_some(), "and the delete is finished");
+    }
+
+    /// #2179：git 删不掉 worktree（这里把项目目录换成不存在的路径）时，清理要
+    /// 报失败，不能当成功返回——删除任务靠这个答案决定拦不拦，吞掉了任务就被
+    /// 删掉，侧栏留下一个再也没人管的 worktree 分组。
+    #[tokio::test]
+    async fn a_git_failure_during_cleanup_is_reported_not_swallowed() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        let task = row(&f.engine, f.task_id).await;
+        let mut root: folder::ActiveModel = folder::Entity::find_by_id(task.folder_id)
+            .one(&f.engine.db.conn)
+            .await
+            .expect("query")
+            .expect("root folder")
+            .into_active_model();
+        root.path = Set(f.root.join("gone").to_str().unwrap().to_string());
+        root.update(&f.engine.db.conn).await.expect("move root");
+
+        let err = f
+            .engine
+            .cleanup_task(f.task_id, false)
+            .await
+            .expect_err("git could not remove the worktree");
+        assert!(!err.holds_work, "a failure, not a refusal to protect work");
+        assert!(!err.message.is_empty(), "carries the reason");
+        let task = row(&f.engine, f.task_id).await;
+        assert!(task.worktree_folder_id.is_some(), "still attached");
+        assert_eq!(
+            task.cleanup_state.as_deref(),
+            Some(work_task_service::CLEANUP_FAILED)
+        );
+        assert!(f.worktree.exists(), "and still on disk");
     }
 
     /// 普通的清理失败（取消时留下的）重试成功只删 worktree，任务留着。

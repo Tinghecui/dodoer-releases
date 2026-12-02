@@ -438,10 +438,29 @@ pub async fn work_task_delete_core(
                          \"also delete its worktree\" to delete just the task.",
                     )));
                 }
+                // #2179：删不掉（git 报错、还有活着的连接）也要拦下。原来这里只打
+                // 一条 warn 就照删，worktree 和侧栏里它的文件夹分组就没人管了，
+                // 卡片上的「重试清理」也跟着任务没了。和上面一样记下「用户本来要删
+                // 这个任务」：重试清理成功后接着把任务删掉。
                 tracing::warn!(
                     "[work_task] cleanup during delete of task {id}: {}",
                     blocked.message
                 );
+                if work_task_service::mark_cleanup_delete_requested(&db.conn, id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    emit_event(
+                        emitter,
+                        WORK_TASK_CHANGED_EVENT,
+                        WorkTaskChange::Upsert { id },
+                    );
+                }
+                return Err(DbError::Validation(format!(
+                    "The worktree could not be removed, so the task was kept: {}. \
+                     Retry the cleanup on its card to finish the delete.",
+                    blocked.message
+                )));
             }
         }
         if work_task_service::soft_delete(&db.conn, id, task.status).await? {
@@ -450,17 +469,16 @@ pub async fn work_task_delete_core(
                 WORK_TASK_CHANGED_EVENT,
                 WorkTaskChange::Deleted { id },
             );
-            // 任务从列表里没了，侧栏就只能看会话摘要里的「任务已取消」（#788）。
-            // 侧栏手里的摘要可能是取消前拿的，重新推一份。
-            if task.status == WorkTaskStatus::Canceled {
-                if let Some(conversation_id) = task.conversation_id {
-                    crate::commands::conversations::emit_conversation_upsert(
-                        emitter,
-                        &db.conn,
-                        conversation_id,
-                    )
-                    .await;
-                }
+            // 任务从列表里没了，侧栏就只能看会话摘要里的「任务已取消」（#788）
+            // 和「任务已删除」（#2179，不再算未读）。侧栏手里的摘要是删除前拿的，
+            // 不管任务是什么状态都重新推一份。
+            if let Some(conversation_id) = task.conversation_id {
+                crate::commands::conversations::emit_conversation_upsert(
+                    emitter,
+                    &db.conn,
+                    conversation_id,
+                )
+                .await;
             }
             return Ok(());
         }
@@ -1866,6 +1884,46 @@ mod tests {
         assert_eq!(upsert["kind"], "upsert");
         assert_eq!(upsert["summary"]["id"], conversation_id);
         assert_eq!(upsert["summary"]["task_canceled"], true);
+        assert_eq!(upsert["summary"]["task_deleted"], true);
+    }
+
+    /// #2179：删掉一个没取消过的任务（比如待验收的），它的会话也重新推一次，
+    /// 摘要里带着「任务已删除」，侧栏据此不再把它算成未读。
+    #[tokio::test]
+    async fn deleting_any_task_rebroadcasts_its_session_as_deleted() {
+        use sea_orm::{ActiveModelTrait, Set};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-delete-review").await;
+        let task = work_task_service::create(&db.conn, draft(folder_id, "Fix login", None))
+            .await
+            .unwrap();
+        let conversation_id = seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+        let mut row: crate::db::entities::work_task::ActiveModel =
+            work_task_service::get_model(&db.conn, task.id)
+                .await
+                .unwrap()
+                .into();
+        row.status = Set(WorkTaskStatus::Review);
+        row.conversation_id = Set(Some(conversation_id));
+        row.update(&db.conn).await.unwrap();
+
+        let broadcaster = std::sync::Arc::new(crate::web::event_bridge::WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+        work_task_delete_core(&emitter, &db, task.id, false, false)
+            .await
+            .unwrap();
+
+        let mut upsert = None;
+        while let Ok(evt) = rx.try_recv() {
+            if evt.channel == crate::web::event_bridge::CONVERSATION_CHANGED_EVENT {
+                upsert = Some(evt.payload.clone());
+            }
+        }
+        let upsert = upsert.expect("the session is re-sent after the delete");
+        assert_eq!(upsert["summary"]["id"], conversation_id);
+        assert_eq!(upsert["summary"]["task_deleted"], true);
+        assert!(upsert["summary"].get("task_canceled").is_none());
     }
 
     /// #788：已取消的任务重新排队，会和旧会话脱钩；把旧会话重新推一次，侧栏

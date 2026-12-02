@@ -1566,6 +1566,7 @@ mod tests {
                 interrupted_at: None,
                 tag_ids: Vec::new(),
                 task_canceled: false,
+                task_deleted: false,
                 awaiting: None,
             },
             turns,

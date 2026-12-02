@@ -2412,6 +2412,7 @@
       "statusUnreadBadge": "已完成，尚未查看",
       "statusUnreadCancelledBadge": "已取消，尚未查看",
       "statusCancelledBadge": "本轮未完成",
+      "statusTaskDeletedBadge": "任务已删除",
       "statusInterruptedBadge": "被打断：这一轮没跑完",
       "statusCancelledUnreadBadge": "本轮未完成，尚未查看",
       "goalActiveBadge": "目标进行中",

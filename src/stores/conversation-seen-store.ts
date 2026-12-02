@@ -248,7 +248,7 @@ export async function withoutUnreadChange(
 
 type UnreadInput = Pick<
   DbConversationSummary,
-  "id" | "status" | "updated_at" | "parent_id"
+  "id" | "status" | "updated_at" | "parent_id" | "task_deleted"
 >
 
 type SeenSnapshot = Pick<
@@ -262,6 +262,8 @@ export function isConversationUnread(
 ): boolean {
   if (conv.parent_id != null) return false
   if (state.markedUnread[String(conv.id)] != null) return true
+  // 任务已经删掉的会话（#2179）：留在侧栏只为能翻记录，不再占着未读。
+  if (conv.task_deleted === true) return false
   if (!UNREAD_STATUSES.has(conv.status)) return false
   const seenAt = state.seen[String(conv.id)] ?? state.baselineAt
   return parseTime(conv.updated_at) > seenAt

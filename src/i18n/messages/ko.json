@@ -2412,6 +2412,7 @@
       "statusUnreadBadge": "완료됨 · 아직 확인하지 않음",
       "statusUnreadCancelledBadge": "취소됨 · 아직 확인하지 않음",
       "statusCancelledBadge": "이번 턴이 완료되지 않음",
+      "statusTaskDeletedBadge": "작업이 삭제됨",
       "statusInterruptedBadge": "중단됨: 이번 턴이 완료되지 않음",
       "statusCancelledUnreadBadge": "이번 턴이 완료되지 않음 · 아직 확인하지 않음",
       "goalActiveBadge": "목표 진행 중",

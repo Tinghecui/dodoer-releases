@@ -120,6 +120,41 @@ describe("conversationStatusLabelKey", () => {
   })
 })
 
+describe("conversationStatusLabelKey 任务已删除（#2179）", () => {
+  it("任务删掉了的会话写任务已删除，正在跑、被打断的照实写", () => {
+    for (const status of [
+      "cancelled",
+      "pending_review",
+      "completed",
+    ] as const) {
+      expect(
+        conversationStatusLabelKey({
+          status,
+          interrupted: false,
+          taskCanceled: true,
+          taskDeleted: true,
+        })
+      ).toEqual({ scope: "sidebar", key: "statusTaskDeletedBadge" })
+    }
+    expect(
+      conversationStatusLabelKey({
+        status: "in_progress",
+        interrupted: false,
+        taskCanceled: false,
+        taskDeleted: true,
+      })
+    ).toEqual({ scope: "statusLabels", key: "in_progress" })
+    expect(
+      conversationStatusLabelKey({
+        status: "cancelled",
+        interrupted: true,
+        taskCanceled: false,
+        taskDeleted: true,
+      })
+    ).toEqual({ scope: "sidebar", key: "statusInterruptedBadge" })
+  })
+})
+
 describe("会话详情的状态文字（#652）", () => {
   it("本轮失败（cancelled、没有 interrupted_at）写本轮未完成，不写已取消", () => {
     const { getByTestId } = renderZh(

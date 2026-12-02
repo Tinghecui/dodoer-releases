@@ -16,18 +16,35 @@ export type ConversationStatusLabelKey =
   | { scope: "statusLabels"; key: ConversationStatus }
   | {
       scope: "sidebar"
-      key: "statusInterruptedBadge" | "statusCancelledBadge"
+      key:
+        | "statusInterruptedBadge"
+        | "statusCancelledBadge"
+        | "statusTaskDeletedBadge"
     }
 
 export function conversationStatusLabelKey({
   status,
   interrupted,
   taskCanceled,
+  taskDeleted = false,
 }: {
   status: ConversationStatus
   interrupted: boolean
   taskCanceled: boolean
+  /** 任务已经删掉了（#2179）。 */
+  taskDeleted?: boolean
 }): ConversationStatusLabelKey {
+  // 任务删掉了的会话，回合停下的（没被打断的）写「任务已删除」；正在跑的、
+  // 被程序打断的照实写。
+  if (
+    taskDeleted &&
+    !interrupted &&
+    (status === "cancelled" ||
+      status === "pending_review" ||
+      status === "completed")
+  ) {
+    return { scope: "sidebar", key: "statusTaskDeletedBadge" }
+  }
   // 任务取消时回合可能早就结束了（待验收、已完成），会话自己的状态不会变；
   // 这时也写「已取消」，和侧栏的未读点一致（#788）。正在跑的照实写。
   if (taskCanceled && (status === "pending_review" || status === "completed")) {
@@ -47,7 +64,7 @@ function isKnownStatus(value: string): value is ConversationStatus {
 export function useConversationStatusLabel(
   summary: Pick<
     DbConversationSummary,
-    "id" | "status" | "interrupted_at" | "task_canceled"
+    "id" | "status" | "interrupted_at" | "task_canceled" | "task_deleted"
   >
 ): string {
   const tStatus = useTranslations("Folder.statusLabels")
@@ -61,6 +78,7 @@ export function useConversationStatusLabel(
     status: summary.status,
     interrupted: isInterruptedTurn(summary),
     taskCanceled,
+    taskDeleted: summary.task_deleted === true,
   })
   return label.scope === "sidebar" ? tSidebar(label.key) : tStatus(label.key)
 }

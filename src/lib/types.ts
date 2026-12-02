@@ -918,6 +918,9 @@ export interface DbConversationSummary {
   /** 这个会话的任务被取消过（任务删了也算，#788）。服务器只在为真时带上。
    *  列表里还有这个任务时，前端以任务列表为准。 */
   task_canceled?: boolean
+  /** 这个会话的任务已经删掉了（#2179）：侧栏标「任务已删除」、不算未读。
+   *  服务器只在为真时带上。 */
+  task_deleted?: boolean
   /**
    * Ids of the {@link ConversationTagDetail tags} on this conversation,
    * ascending. Absent when it has none (the backend omits an empty list). May

@@ -97,6 +97,11 @@ pub struct DbConversationSummary {
     /// 查询补上。只在为真时上线。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub task_canceled: bool,
+    /// #2179：这个会话的任务已经删了：有用它的 `work_task` 行被软删，而且没有
+    /// 活着的任务行还在用它。侧栏据此标「任务已删除」、不算未读。和
+    /// `task_canceled` 一样由 `fill_summary_extras` 补上，只在为真时上线。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub task_deleted: bool,
     /// Cowork 加的（dodoer #797 的格式）：这个对话在等用户做什么，`list_all_conversations`
     /// 从活着的连接填上（`acp::awaiting::fill_list_awaiting`），别处都是 `None`。不落库；
     /// 什么都没等时不出现在 JSON 里，老客户端看不到变化。

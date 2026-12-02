@@ -393,3 +393,36 @@ describe("writes from another window", () => {
     expect(state().markedUnread["1"]).toBeGreaterThan(0)
   })
 })
+
+// #2179：任务删掉以后，它的会话不再算未读（侧栏标「任务已删除」）；
+// 用户自己手动标的未读照旧算。
+describe("deleted task sessions", () => {
+  const deleted = (id: number, status: string, at: number) => ({
+    ...conv(id, status, at),
+    task_deleted: true,
+  })
+
+  it("does not count a deleted task's session as unread", () => {
+    expect(
+      isConversationUnread(deleted(1, "cancelled", T0 + 1), snapshot())
+    ).toBe(false)
+    expect(
+      isConversationUnread(deleted(1, "pending_review", T0 + 1), snapshot())
+    ).toBe(false)
+    expect(
+      countUnreadByGroup(
+        [deleted(1, "cancelled", T0 + 1), conv(2, "cancelled", T0 + 1)],
+        snapshot()
+      ).get(1)
+    ).toBe(1)
+  })
+
+  it("still honours a hand-set unread mark", () => {
+    expect(
+      isConversationUnread(deleted(1, "cancelled", T0 + 1), {
+        ...snapshot(),
+        markedUnread: { "1": T0 + 2 },
+      })
+    ).toBe(true)
+  })
+})

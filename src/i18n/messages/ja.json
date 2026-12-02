@@ -2412,6 +2412,7 @@
       "statusUnreadBadge": "完了・未確認",
       "statusUnreadCancelledBadge": "キャンセル済み・未確認",
       "statusCancelledBadge": "このターンは完了していません",
+      "statusTaskDeletedBadge": "タスクは削除済み",
       "statusInterruptedBadge": "中断：このターンは完了していません",
       "statusCancelledUnreadBadge": "このターンは完了していません・未確認",
       "goalActiveBadge": "ゴール進行中",

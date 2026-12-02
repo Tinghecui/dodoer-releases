@@ -2412,6 +2412,7 @@
       "statusUnreadBadge": "Fertig – noch nicht angesehen",
       "statusUnreadCancelledBadge": "Abgebrochen – noch nicht angesehen",
       "statusCancelledBadge": "Durchlauf nicht abgeschlossen",
+      "statusTaskDeletedBadge": "Aufgabe gelöscht",
       "statusInterruptedBadge": "Unterbrochen: Dieser Durchlauf wurde nicht abgeschlossen",
       "statusCancelledUnreadBadge": "Durchlauf nicht abgeschlossen – noch nicht angesehen",
       "goalActiveBadge": "Ziel in Bearbeitung",

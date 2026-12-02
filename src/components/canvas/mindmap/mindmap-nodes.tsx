@@ -354,6 +354,7 @@ export const MindMapLeaf = memo(function MindMapLeaf({
                 interrupted={isInterruptedTurn(conversation)}
                 unread={isUnread}
                 taskCanceled={taskCanceled}
+                taskDeleted={conversation.task_deleted === true}
                 abandonedTasks={backgroundMark.abandoned?.names}
                 timeLabel={timeLabel}
               />

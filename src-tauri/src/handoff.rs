@@ -13,6 +13,11 @@
 //!   [`SUPPORTED_VERSIONS`] 里。
 //! - 预检用的是将要换上去的那个程序跑 `--handoff-check`，所以「新程序认不认旧程序写的
 //!   清单」在换之前就知道；不认就不换。
+//! - 老程序照着读不报错、但接过去会出事的改动，也要升版本：老程序的预检只认老号，
+//!   见到新号就拒绝，于是不换、照旧走普通重启。
+//! - 版本 2 的内容和 1 一样，升号只为了让 #2088 到 #2157 之间发的版本（v0.6.284 到
+//!   v0.6.293）预检失败：它们认 `--handoff-check`，却不会从继承的管道接访问令牌，换上来会
+//!   另生成一个令牌，整个工作区谁都登不进。新程序读 1 和 2，写 2。
 
 use std::path::{Path, PathBuf};
 
@@ -50,10 +55,10 @@ pub fn unsupported_reason(exit_on_stdin_eof: Option<&str>) -> Option<&'static st
 pub const MANIFEST_FILE: &str = "handoff-manifest.json";
 
 /// 这个程序写出来的清单版本。
-pub const MANIFEST_VERSION: u32 = 1;
+pub const MANIFEST_VERSION: u32 = 2;
 
-/// 这个程序读得懂的清单版本。
-pub const SUPPORTED_VERSIONS: &[u32] = &[1];
+/// 这个程序读得懂的清单版本。版本 1 和 2 内容一样，见模块说明。
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2];
 
 /// 预检用的命令行开关：`codeg-server --handoff-check <清单文件>`。
 pub const CHECK_FLAG: &str = "--handoff-check";
@@ -168,10 +173,15 @@ impl HandoffManifest {
     ///
     /// 只看清单本身：fd 号是不是开着、pid 是不是还活着，认领的时候才看。
     pub fn validate(&self) -> Result<(), ManifestError> {
-        if !SUPPORTED_VERSIONS.contains(&self.version) {
+        self.validate_supporting(SUPPORTED_VERSIONS)
+    }
+
+    /// 同 [`HandoffManifest::validate`]，只是认哪些版本由 `supported` 给。测试里用它模拟老程序。
+    fn validate_supporting(&self, supported: &'static [u32]) -> Result<(), ManifestError> {
+        if !supported.contains(&self.version) {
             return Err(ManifestError::UnsupportedVersion {
                 found: u64::from(self.version),
-                supported: SUPPORTED_VERSIONS,
+                supported,
             });
         }
         if self.daemon_pid == 0 {
@@ -240,6 +250,14 @@ struct RawManifest {
 
 /// 从字节解析清单：先认版本号，再一条条读连接，最后校验。
 pub fn parse(bytes: &[u8]) -> Result<HandoffManifest, ManifestError> {
+    parse_supporting(bytes, SUPPORTED_VERSIONS)
+}
+
+/// 同 [`parse`]，只是认哪些版本由 `supported` 给。测试里用它模拟只认老版本号的已发布程序。
+pub(crate) fn parse_supporting(
+    bytes: &[u8],
+    supported: &'static [u32],
+) -> Result<HandoffManifest, ManifestError> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| ManifestError::Corrupt(e.to_string()))?;
     let Some(object) = value.as_object() else {
@@ -251,13 +269,10 @@ pub fn parse(bytes: &[u8]) -> Result<HandoffManifest, ManifestError> {
             .as_u64()
             .ok_or_else(|| ManifestError::Incomplete(format!("version is not a number: {v}")))?,
     };
-    if !SUPPORTED_VERSIONS
-        .iter()
-        .any(|known| u64::from(*known) == version)
-    {
+    if !supported.iter().any(|known| u64::from(*known) == version) {
         return Err(ManifestError::UnsupportedVersion {
             found: version,
-            supported: SUPPORTED_VERSIONS,
+            supported,
         });
     }
     let raw: RawManifest =
@@ -281,7 +296,7 @@ pub fn parse(bytes: &[u8]) -> Result<HandoffManifest, ManifestError> {
         daemon_pid: raw.daemon_pid,
         connections,
     };
-    manifest.validate()?;
+    manifest.validate_supporting(supported)?;
     Ok(manifest)
 }
 
@@ -289,6 +304,16 @@ pub fn parse(bytes: &[u8]) -> Result<HandoffManifest, ManifestError> {
 pub fn read(path: &Path) -> Result<HandoffManifest, ManifestError> {
     let bytes = std::fs::read(path)?;
     parse(&bytes)
+}
+
+/// 同 [`read`]，只是认哪些版本由 `supported` 给。测试里用它模拟只认老版本号的已发布程序。
+#[cfg(test)]
+pub(crate) fn read_supporting(
+    path: &Path,
+    supported: &'static [u32],
+) -> Result<HandoffManifest, ManifestError> {
+    let bytes = std::fs::read(path)?;
+    parse_supporting(&bytes, supported)
 }
 
 /// 写清单。
@@ -661,8 +686,80 @@ mod tests {
         write(&path, &manifest()).unwrap();
         let (code, line) = check_outcome(&path);
         assert_eq!(code, 0, "{line}");
-        assert!(line.contains("version 1"), "{line}");
+        assert!(line.contains("version 2"), "{line}");
         assert!(line.contains("2 connection"), "{line}");
+    }
+
+    #[test]
+    fn check_passes_for_version_1_and_2_manifests() {
+        let dir = tempfile::tempdir().unwrap();
+        for version in [1, 2] {
+            let path = dir.path().join(format!("v{version}.json"));
+            let mut value = manifest_json();
+            value["version"] = serde_json::json!(version);
+            std::fs::write(&path, bytes(&value)).unwrap();
+            let (code, line) = check_outcome(&path);
+            assert_eq!(code, 0, "version {version}: {line}");
+            assert!(line.contains(&format!("version {version}")), "{line}");
+        }
+    }
+
+    #[test]
+    fn this_binary_writes_version_2_and_reads_1_and_2() {
+        assert_eq!(MANIFEST_VERSION, 2);
+        assert_eq!(SUPPORTED_VERSIONS, &[1, 2]);
+        assert_eq!(manifest().version, 2);
+        let dir = tempfile::tempdir().unwrap();
+        let path = manifest_path(dir.path());
+        write(&path, &manifest()).unwrap();
+        assert_eq!(read_json_version(&path), 2);
+
+        for version in [1, 2] {
+            let mut value = manifest_json();
+            value["version"] = serde_json::json!(version);
+            let parsed = parse(&bytes(&value)).unwrap();
+            assert_eq!(parsed.version, version);
+            parsed.validate().unwrap();
+        }
+        let mut value = manifest_json();
+        value["version"] = serde_json::json!(3);
+        assert!(matches!(
+            parse(&bytes(&value)),
+            Err(ManifestError::UnsupportedVersion { found: 3, .. })
+        ));
+        let mut future = manifest();
+        future.version = 3;
+        assert!(matches!(
+            future.validate(),
+            Err(ManifestError::UnsupportedVersion { found: 3, .. })
+        ));
+    }
+
+    fn read_json_version(path: &Path) -> u64 {
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        value["version"].as_u64().unwrap()
+    }
+
+    /// 已发布的 v0.6.284 到 v0.6.293（#2088 合并之后、#2157 合并之前发的）认 `--handoff-check`，
+    /// 但只认版本 1 的清单，也不会从继承的管道接访问令牌：要是被换上来，会另生成一个令牌，
+    /// 整个工作区谁都登不进。它们已经发出去了改不了，唯一能让它们自己拒绝交接的就是清单版本号。
+    /// 这条测试守着「本程序写的清单，那些版本的预检一定不认」，不能删；以后再升号也要留着。
+    #[test]
+    fn releases_that_cannot_take_the_secret_pipe_reject_this_manifest() {
+        const ONLY_VERSION_1: &[u32] = &[1];
+        let written = serde_json::to_vec(&manifest()).unwrap();
+        assert!(matches!(
+            parse_supporting(&written, ONLY_VERSION_1),
+            Err(ManifestError::UnsupportedVersion { found: 2, .. })
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = manifest_path(dir.path());
+        write(&path, &HandoffManifest::new(4242, Vec::new())).unwrap();
+        assert!(matches!(
+            read_supporting(&path, ONLY_VERSION_1),
+            Err(ManifestError::UnsupportedVersion { found: 2, .. })
+        ));
     }
 
     #[test]
@@ -682,7 +779,7 @@ mod tests {
 
         let future = dir.path().join("future.json");
         let mut value = manifest_json();
-        value["version"] = serde_json::json!(2);
+        value["version"] = serde_json::json!(3);
         std::fs::write(&future, bytes(&value)).unwrap();
         let (code, line) = check_outcome(&future);
         assert_eq!(code, CHECK_REJECTED);

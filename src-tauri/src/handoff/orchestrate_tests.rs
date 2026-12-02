@@ -250,6 +250,8 @@ struct FakeReplacement {
     preflight_ok: bool,
     /// 第二次预检（真的清单）过不过。
     manifest_ok: bool,
+    /// 这个程序读得懂的清单版本：默认和本程序一样；模拟已发布的老版本时只给 `[1]`。
+    reads: &'static [u32],
     checks: Mutex<Vec<HandoffManifest>>,
     at_exec: Mutex<Option<AtExec>>,
     gate: PromptGate,
@@ -264,6 +266,7 @@ impl FakeReplacement {
             data_dir: host.dir.path().to_path_buf(),
             preflight_ok: true,
             manifest_ok: true,
+            reads: crate::handoff::SUPPORTED_VERSIONS,
             checks: Mutex::default(),
             at_exec: Mutex::default(),
             gate: host.gate.clone(),
@@ -288,7 +291,8 @@ impl Replacement for FakeReplacement {
     }
 
     async fn check(&self, manifest: &Path) -> Result<(), String> {
-        let parsed = crate::handoff::read(manifest).map_err(|e| e.to_string())?;
+        let parsed =
+            crate::handoff::read_supporting(manifest, self.reads).map_err(|e| e.to_string())?;
         let first = {
             let mut checks = self.checks.lock().unwrap();
             checks.push(parsed);
@@ -350,6 +354,32 @@ async fn a_failed_preflight_touches_nothing() {
     assert!(!host.gate.is_closed());
     let left: Vec<_> = std::fs::read_dir(host.dir.path()).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// 换上去的是已发布的 v0.6.284 到 v0.6.293（认 `--handoff-check`、只认版本 1 的清单、
+/// 不会从继承的管道接访问令牌）：第 1 步预检就被它拒绝，什么都不动。不能删，见
+/// `handoff.rs` 的 `releases_that_cannot_take_the_secret_pipe_reject_this_manifest`。
+#[tokio::test]
+async fn a_release_that_reads_only_version_1_fails_the_first_preflight() {
+    let host = FakeHost::new(vec![FakeConn::idle("a", 1), FakeConn::running("b", 2)]);
+    let replacement = FakeReplacement {
+        reads: &[1],
+        ..FakeReplacement::for_host(&host)
+    };
+    let err = hand_off(&host, &replacement, Duration::ZERO).await;
+    assert!(matches!(err, HandoffError::Preflight(_)), "{err}");
+    assert!(err.to_string().contains("unsupported"), "{err}");
+    assert!(err.to_string().contains("version 2"), "{err}");
+    // 预检读不懂，一份都没记下；闸门开着、没取消、没交出、没留文件。
+    assert!(replacement.checks.lock().unwrap().is_empty());
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+    assert!(!host.gate.is_closed());
+    assert!(!host.file(INTENT_FILE).exists());
+    assert!(!host.file(RESUME_FILE).exists());
+    assert!(!host.file(crate::handoff::MANIFEST_FILE).exists());
+    let left: Vec<_> = std::fs::read_dir(host.dir.path()).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(replacement.at_exec.lock().unwrap().is_none());
 }
 
 #[tokio::test]

@@ -188,7 +188,7 @@ describe("探测和 summary 轮询", () => {
     expect(env.call).not.toHaveBeenCalled()
   })
 
-  it("可用时马上拉 summary 存进 store，之后每 60 秒一次", async () => {
+  it("可用时马上拉 summary 存进 store，之后每 TEAM_SUMMARY_MS 一次", async () => {
     vi.useFakeTimers()
     answer({ status: STATUS, summary: SUMMARY })
     startCoworkTeamPolling()
@@ -407,6 +407,61 @@ describe("探测和 summary 轮询", () => {
     expect(useCoworkTeamStore.getState().summary).toBeNull()
     await vi.advanceTimersByTimeAsync(TEAM_PROBE_MS - 20)
     expect(ops()).toEqual(["status", "summary", "summary", "targets"])
+  })
+
+  it("新留言数最多落后 30 秒：summary 每 30 秒拉一次（#2095）", () => {
+    expect(TEAM_SUMMARY_MS).toBeGreaterThanOrEqual(20_000)
+    expect(TEAM_SUMMARY_MS).toBeLessThanOrEqual(30_000)
+  })
+
+  it("切回窗口（focus）时没到点也马上补拉一次，5 秒内连着切只拉一次（#2095）", async () => {
+    vi.useFakeTimers()
+    answer({ status: STATUS, summary: SUMMARY })
+    startCoworkTeamPolling()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ops()).toEqual(["status", "summary"])
+    // 上次拉完才 3 秒：不补，免得来回切窗口刷请求。
+    await vi.advanceTimersByTimeAsync(3_000)
+    window.dispatchEvent(new Event("focus"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ops()).toHaveLength(2)
+    // 过了 10 秒（离下次定时还早）切回来：马上补拉。
+    await vi.advanceTimersByTimeAsync(7_000)
+    window.dispatchEvent(new Event("focus"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ops()).toEqual(["status", "summary", "summary"])
+    // 紧接着又切一次：5 秒内只拉一次。
+    await vi.advanceTimersByTimeAsync(1_000)
+    window.dispatchEvent(new Event("focus"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ops()).toHaveLength(3)
+    // 补拉之后的定时从补拉那一刻重新算，不会紧跟着再拉一次。
+    await vi.advanceTimersByTimeAsync(TEAM_SUMMARY_MS - 1_001)
+    expect(ops()).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(ops()).toHaveLength(4)
+  })
+
+  it("标签页切回前台（visibilitychange）时没到点也马上补拉（#2095）", async () => {
+    vi.useFakeTimers()
+    answer({ status: STATUS, summary: SUMMARY })
+    startCoworkTeamPolling()
+    await vi.advanceTimersByTimeAsync(0)
+    setVisibility("hidden")
+    await vi.advanceTimersByTimeAsync(10_000)
+    setVisibility("visible")
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ops()).toEqual(["status", "summary", "summary"])
+  })
+
+  it("切回窗口时团队功能不可用：不补拉 summary（#2095）", async () => {
+    vi.useFakeTimers()
+    env.call.mockRejectedValue({ code: "not_implemented", message: "" })
+    startCoworkTeamPolling()
+    await vi.advanceTimersByTimeAsync(10_000)
+    window.dispatchEvent(new Event("focus"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ops()).toEqual(["status"])
   })
 
   it("几处同时挂着只跑一份；全部退订后停下", async () => {

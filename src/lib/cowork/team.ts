@@ -10,8 +10,8 @@
 // 缺字段当空、多字段忽略（服务端和前端谁先发版都不能坏）。
 //
 // 轮询：启动后探一次 `status`；不可用（调用失败、signedOut、applicable 或
-// enabled 为假）就每 10 分钟再探一次。可用时每 60 秒调一次 `summary`，页面
-// 不可见时不调。收到 signedOut 立刻停掉 `summary`，等下一次探测（登录过期
+// enabled 为假）就每 10 分钟再探一次。可用时每 30 秒调一次 `summary`，页面
+// 不可见时不调，切回标签页或窗口时马上补一次。收到 signedOut 立刻停掉 `summary`，等下一次探测（登录过期
 // 后继续轮询会被服务器的防猜密码规则当成攻击）。
 
 import { useEffect } from "react"
@@ -21,8 +21,10 @@ import { useCoworkTeamStore } from "@/stores/cowork-team-store"
 export const COWORK_TEAM_COMMAND = "cowork_team"
 /** 不可用时多久再探一次 `status`。 */
 export const TEAM_PROBE_MS = 10 * 60_000
-/** 可用时多久调一次 `summary`。 */
-export const TEAM_SUMMARY_MS = 60_000
+/** 可用时多久调一次 `summary`（新留言数、新分享数最多落后这么久，#2095）。 */
+export const TEAM_SUMMARY_MS = 30_000
+/** 切回窗口时补拉 `summary` 的最小间隔：离上次拉不到这么久就不补，免得来回切窗口刷请求。 */
+export const TEAM_SUMMARY_REFOCUS_MS = 5_000
 
 // ─── 类型 ─────────────────────────────────────────────────────────────────
 
@@ -946,6 +948,8 @@ function runPoller(): () => void {
   let summaryDueAt = 0
   // 可用期间也每 10 分钟重新探一次 `status`（组长身份、开关、登录可能变了）。
   let probeDueAt = 0
+  // 上次发 `summary` 的时间，切回窗口补拉时按它防抖。
+  let summaryAt = 0
   let busy = false
 
   const clear = () => {
@@ -988,6 +992,7 @@ function runPoller(): () => void {
     // 到了重新探测的时候：先探 `status`，可用的话 probe 会接着拉 summary。
     if (Date.now() >= probeDueAt) return void probe()
     busy = true
+    summaryAt = Date.now()
     const keep = await refreshCoworkTeamSummary()
     busy = false
     if (stopped) return
@@ -997,13 +1002,21 @@ function runPoller(): () => void {
     after(Math.max(0, next), () => void summaryTick())
   }
 
+  // 切回这个标签页或窗口：没到点也马上补拉一次（别人删了留言不会通知过来，
+  // 数字要靠再问服务器才对，#2095）；离上次拉不到 5 秒的不补。
   const onVisible = () => {
     if (stopped || busy || !pageVisible()) return
     if (!useCoworkTeamStore.getState().available) return
-    if (timer !== undefined && Math.min(summaryDueAt, probeDueAt) > Date.now())
+    const now = Date.now()
+    if (
+      timer !== undefined &&
+      Math.min(summaryDueAt, probeDueAt) > now &&
+      now - summaryAt < TEAM_SUMMARY_REFOCUS_MS
+    )
       return
     // 原来排着的定时器（可能已经到点还没跑）先取消，免得补取之后它再拉一次。
     clear()
+    summaryDueAt = 0
     void summaryTick()
   }
 
@@ -1016,6 +1029,7 @@ function runPoller(): () => void {
 
   if (typeof document !== "undefined")
     document.addEventListener("visibilitychange", onVisible)
+  if (typeof window !== "undefined") window.addEventListener("focus", onVisible)
   void probe()
 
   return () => {
@@ -1024,6 +1038,8 @@ function runPoller(): () => void {
     unsubscribe()
     if (typeof document !== "undefined")
       document.removeEventListener("visibilitychange", onVisible)
+    if (typeof window !== "undefined")
+      window.removeEventListener("focus", onVisible)
   }
 }
 

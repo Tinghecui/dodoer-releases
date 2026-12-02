@@ -1,6 +1,6 @@
-import { render } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 
@@ -47,6 +47,19 @@ vi.mock("@/components/workbench/workbench-content", () => ({
   WorkbenchRouteChromeActions: () => null,
 }))
 vi.mock("./window-controls", () => ({ WindowControls: () => null }))
+// #2161：网页和服务器之间断了没有；离线标记本身另有测试。
+const net = vi.hoisted(() => ({ offline: false }))
+vi.mock("@/hooks/use-web-offline", () => ({
+  useWebOffline: () => net.offline,
+}))
+vi.mock("@/components/connection/web-offline-badge", () => ({
+  WebOfflineBadge: ({ compact }: { compact?: boolean }) =>
+    net.offline ? (
+      <span data-testid="offline-badge" data-compact={compact ? "" : undefined}>
+        Offline
+      </span>
+    ) : null,
+}))
 
 import { FolderTitleBar } from "./folder-title-bar"
 
@@ -62,5 +75,48 @@ describe("FolderTitleBar", () => {
     ).className.split(/\s+/)
     expect(classes).toContain("portrait:pl-[env(safe-area-inset-left)]")
     expect(classes).toContain("portrait:pr-[env(safe-area-inset-right)]")
+  })
+
+  // #2161：手机上标题栏里放一个紧凑的离线标记（在左边那组按钮里，不压标题），
+  // 离线时「新建会话」置灰并说明原因。
+  describe("offline (#2161)", () => {
+    afterEach(() => {
+      net.offline = false
+    })
+
+    function renderBar() {
+      return render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <FolderTitleBar />
+        </NextIntlClientProvider>
+      )
+    }
+
+    it("puts a compact offline badge in the left button cluster", () => {
+      net.offline = true
+      renderBar()
+      const badge = screen.getByTestId("offline-badge")
+      expect(badge.hasAttribute("data-compact")).toBe(true)
+      expect(badge.closest("[data-chrome-cluster]")).not.toBeNull()
+    })
+
+    it("greys out New conversation while offline, saying why", () => {
+      net.offline = true
+      renderBar()
+      const btn = screen.getByRole("button", {
+        name: enMessages.Folder.conversationCard.newConversation,
+      }) as HTMLButtonElement
+      expect(btn.disabled).toBe(true)
+      expect(btn.title).toBe(enMessages.WebConnection.offlineUnavailable)
+    })
+
+    it("keeps New conversation enabled and shows no badge while online", () => {
+      renderBar()
+      expect(screen.queryByTestId("offline-badge")).toBeNull()
+      const btn = screen.getByRole("button", {
+        name: enMessages.Folder.conversationCard.newConversation,
+      }) as HTMLButtonElement
+      expect(btn.disabled).toBe(false)
+    })
   })
 })

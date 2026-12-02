@@ -125,6 +125,8 @@ import {
   waitForOwnConversation,
 } from "@/components/cowork/team-inbox"
 import { useCoworkTeamPolling } from "@/lib/cowork/team"
+import { WebOfflineBadge } from "@/components/connection/web-offline-badge"
+import { useWebOffline } from "@/hooks/use-web-offline"
 import { openSharedItem } from "@/stores/cowork-team-store"
 
 // Keyboard-shortcut hint at the trailing edge of the New chat row.
@@ -275,6 +277,7 @@ function SidebarNavButton({
   active,
   trailing,
   navId,
+  disabledReason,
 }: {
   icon: LucideIcon
   label: string
@@ -282,13 +285,16 @@ function SidebarNavButton({
   active?: boolean
   trailing?: ReactNode
   navId?: string
+  /** #2161：给了就置灰，悬停说明换成这句（例如「离线时不能用」）。 */
+  disabledReason?: string
 }) {
   return (
     <button
       type="button"
       data-sidebar-nav={navId}
       onClick={onClick}
-      title={label}
+      disabled={disabledReason != null}
+      title={disabledReason ?? label}
       aria-current={active ? "page" : undefined}
       className={cn(
         // Liquid Glass: 32 high, 13px text, a radius-10 block for hover and
@@ -298,7 +304,9 @@ function SidebarNavButton({
         "text-[0.8125rem] text-sidebar-foreground outline-none",
         "transition-colors duration-150 hover:bg-[var(--g-hover)]",
         "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-        active && "bg-primary/9 hover:bg-primary/9"
+        active && "bg-primary/9 hover:bg-primary/9",
+        // 置灰时悬停说明（离线时不能用）还要出得来，不加 pointer-events-none。
+        "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
       )}
     >
       <Icon className="h-[0.9375rem] w-[0.9375rem] shrink-0 text-muted-foreground" />
@@ -316,6 +324,9 @@ export function Sidebar({
 } = {}) {
   const t = useTranslations("Folder.sidebar")
   const tPr = useTranslations("Folder.prStatus")
+  const tWebConnection = useTranslations("WebConnection")
+  // #2161：离线时新建会话做不了，按钮置灰并说明原因。
+  const offline = useWebOffline()
   // Hydrated from localStorage by `PrStatusPoller` on mount.
   const showPrStatus = usePrStatusStore((s) => s.enabled)
   const { isOpen, toggle } = useSidebarContext()
@@ -859,6 +870,12 @@ export function Sidebar({
         </div>
       </div>
 
+      {/* #2161：断网时的「离线 · 重试」小标记，单独占侧栏顶部一行，跟着排版、
+          不浮在内容上（替掉原来压住会话标题的顶部浮层）。连着时什么都不画。 */}
+      <div className="flex shrink-0 px-3 pb-1 empty:hidden">
+        <WebOfflineBadge />
+      </div>
+
       {/* Fixed actions above the scrollable list. `shrink-0` keeps them pinned —
           they never scroll with the conversation list. Rows are `rounded-full`
           like the conversation pills, and the icon/text geometry matches the
@@ -872,6 +889,9 @@ export function Sidebar({
           icon={SquarePen}
           label={t("newChat")}
           onClick={handleNewConversation}
+          disabledReason={
+            offline ? tWebConnection("offlineUnavailable") : undefined
+          }
           trailing={
             newConversationShortcutLabel ? (
               <kbd className={SHORTCUT_BADGE_CLASS}>

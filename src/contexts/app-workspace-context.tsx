@@ -3,6 +3,11 @@
 import { useEffect, type ReactNode } from "react"
 import { getGitHead } from "@/lib/api"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
+import {
+  getWebConnectionSnapshot,
+  getWebOfflineSnapshot,
+  subscribeWebConnection,
+} from "@/lib/transport/web-connection-store"
 import { useAcpEvent } from "@/contexts/acp-connections-context"
 import {
   changedConversationIds,
@@ -47,7 +52,20 @@ function syncOpenViewerDetail(conversationId: number): void {
  * the refetch and treat each changed row as a missed nudge — only the rows
  * that changed, not every open conversation. A failed refetch does nothing.
  */
-async function refreshAfterReconnect(): Promise<void> {
+// #2161：同一次恢复里「连接回到在线」和「重连回调」都会来要一次重拉，
+// 进行中的那次共用，不连拉两遍。
+let refreshAfterReconnectInFlight: Promise<void> | null = null
+
+function refreshAfterReconnect(): Promise<void> {
+  if (refreshAfterReconnectInFlight) return refreshAfterReconnectInFlight
+  const run = runRefreshAfterReconnect().finally(() => {
+    refreshAfterReconnectInFlight = null
+  })
+  refreshAfterReconnectInFlight = run
+  return run
+}
+
+async function runRefreshAfterReconnect(): Promise<void> {
   const before = useAppWorkspaceStore.getState().conversations
   await useAppWorkspaceStore.getState().refreshConversations()
   const after = useAppWorkspaceStore.getState()
@@ -117,10 +135,23 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
       void refreshAfterReconnect()
     })
 
+    // #2161：网页连接从离线（重连中）回到在线就重拉一次列表。上面的重连回调
+    // 不管第一次连上：没网时打开页面、之后网络回来，列表以前只能点「重试」。
+    // 普通的重连两边都会来，refreshAfterReconnect 合成一次。会话过期再登录
+    // 回来的不算离线，不在这里拉。桌面端连接状态永远是 connected，什么都不做。
+    let wasOffline = getWebOfflineSnapshot()
+    const offLinkWatch = subscribeWebConnection(() => {
+      const offline = getWebOfflineSnapshot()
+      const restored = wasOffline && getWebConnectionSnapshot() === "connected"
+      wasOffline = offline
+      if (restored) void refreshAfterReconnect()
+    })
+
     return () => {
       disposed = true
       unlisten?.()
       offReconnect?.()
+      offLinkWatch()
     }
   }, [])
 

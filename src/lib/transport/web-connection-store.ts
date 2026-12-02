@@ -14,6 +14,7 @@
 import { detectEnvironment } from "./detect"
 import { getShellTransport, isRemoteDesktopMode } from "./index"
 import type { UnauthorizedSource } from "./web-auth"
+import type { Transport } from "./types"
 import type { WebConnState, WebTransport } from "./web-transport"
 
 // Module-level constant so `getServerSnapshot` returns a STABLE reference on
@@ -29,7 +30,14 @@ const noop = () => {}
 function webTransport(): WebTransport | null {
   if (typeof window === "undefined") return null
   if (detectEnvironment() !== "web" || isRemoteDesktopMode()) return null
-  const transport = getShellTransport()
+  // #2161：离线状态现在被很多组件读（置灰的按钮、输入框说明），连接还造不出来
+  // 的环境（单元测试里没有网页连接）就当作没有，保持安静，不让整个组件崩掉。
+  let transport: Transport
+  try {
+    transport = getShellTransport()
+  } catch {
+    return null
+  }
   if (
     typeof (transport as Partial<WebTransport>).subscribeConnection !==
     "function"
@@ -94,4 +102,22 @@ export function notifyWebUnauthorized(source: UnauthorizedSource): void {
  */
 export function noteWebNetworkLost(): void {
   webTransport()?.noteNetworkLost()
+}
+
+/**
+ * #2161：「现在是否离线」的唯一判断。网页和服务器之间的连接断了、正在重连
+ * （`reconnecting`）就算离线；会话过期那两种不算（那是要重新登录，不是没网）。
+ * 侧栏、离线标记、输入框说明、置灰的按钮都用它，不再各自猜。
+ */
+export function isWebOfflineState(state: WebConnState): boolean {
+  return state === "reconnecting"
+}
+
+/** 当前是否离线（桌面端、远程桌面窗口、SSR 永远是 false）。 */
+export function getWebOfflineSnapshot(): boolean {
+  return isWebOfflineState(getWebConnectionSnapshot())
+}
+
+export function getWebOfflineServerSnapshot(): boolean {
+  return false
 }

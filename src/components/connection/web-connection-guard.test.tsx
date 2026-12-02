@@ -91,32 +91,6 @@ describe("WebConnectionGuard", () => {
     expect(screen.queryByText("Connection lost")).not.toBeInTheDocument()
   })
 
-  it("stays hidden during the grace window, then shows the reconnecting banner", () => {
-    renderGuard()
-    act(() => store.setState("reconnecting"))
-    // Within the grace window — a brief blip must not flash anything.
-    expect(screen.queryByText(BANNER_TEXT)).not.toBeInTheDocument()
-    expect(screen.queryByRole("status")).not.toBeInTheDocument()
-
-    act(() => {
-      vi.advanceTimersByTime(4000)
-    })
-    expect(screen.getByText(BANNER_TEXT)).toBeInTheDocument()
-    expect(
-      screen.getByRole("button", { name: "Reconnect now" })
-    ).toBeInTheDocument()
-  })
-
-  it("fires reconnectWebNow when the reconnect button is clicked", () => {
-    renderGuard()
-    act(() => store.setState("reconnecting"))
-    act(() => {
-      vi.advanceTimersByTime(4000)
-    })
-    fireEvent.click(screen.getByRole("button", { name: "Reconnect now" }))
-    expect(store.reconnectWebNow).toHaveBeenCalledTimes(1)
-  })
-
   it("shows the session-expired dialog immediately (no grace) for unauthorized", () => {
     renderGuard()
     act(() => store.setState("unauthorized"))
@@ -148,19 +122,6 @@ describe("WebConnectionGuard", () => {
     expect(store.redirectToCodegLogin).toHaveBeenCalledTimes(1)
   })
 
-  it("dismisses automatically once the connection recovers", () => {
-    renderGuard()
-    act(() => store.setState("reconnecting"))
-    act(() => {
-      vi.advanceTimersByTime(4000)
-    })
-    expect(screen.getByText(BANNER_TEXT)).toBeInTheDocument()
-
-    act(() => store.setState("connected"))
-    expect(screen.queryByText(BANNER_TEXT)).not.toBeInTheDocument()
-    expect(screen.queryByRole("status")).not.toBeInTheDocument()
-  })
-
   it("probes immediately on network restore while reconnecting", () => {
     renderGuard()
     act(() => store.setState("reconnecting"))
@@ -182,26 +143,18 @@ describe("WebConnectionGuard", () => {
 
   // #71: an offline browser keeps the event socket open, so the link would
   // never leave "connected" on its own.
-  it("shows the reconnecting banner after the grace window when the browser goes offline, and clears it once back", () => {
+  it("drops into reconnecting when the browser goes offline, and probes once back", () => {
     renderGuard()
     act(() => {
       window.dispatchEvent(new Event("offline"))
     })
     expect(store.noteWebNetworkLost).toHaveBeenCalledTimes(1)
-    expect(screen.queryByText(BANNER_TEXT)).not.toBeInTheDocument()
-
-    act(() => {
-      vi.advanceTimersByTime(4000)
-    })
-    expect(screen.getByText(BANNER_TEXT)).toBeInTheDocument()
+    expect(store.getState()).toBe("reconnecting")
 
     act(() => {
       window.dispatchEvent(new Event("online"))
     })
     expect(store.reconnectWebNow).toHaveBeenCalledTimes(1)
-    // The probe answered and the socket is back.
-    act(() => store.setState("connected"))
-    expect(screen.queryByText(BANNER_TEXT)).not.toBeInTheDocument()
   })
 
   it("stops listening for offline once unmounted", () => {
@@ -234,71 +187,20 @@ describe("WebConnectionGuard", () => {
     expect(screen.getByText("Session expired")).toBeInTheDocument()
   })
 
-  // #1888：断线重连改成顶上一条提示，不再用遮全屏的弹框。
-  it("shows a non-modal top banner, not a dialog, once the grace window passes", () => {
-    const onPageClick = vi.fn()
-    renderGuard(
-      <button type="button" onClick={onPageClick}>
-        Earlier message
-      </button>
-    )
+  // #2161：顶部居中的浮层压住了会话标题，换成侧栏顶部 / 手机标题栏里的小
+  // 「离线 · 重试」标记（WebOfflineBadge）。这里断线多久都不再画任何东西。
+  it("no longer floats a reconnecting banner over the page while offline", () => {
+    const { container } = renderGuard()
     act(() => store.setState("reconnecting"))
     act(() => {
-      vi.advanceTimersByTime(4000)
+      vi.advanceTimersByTime(60_000)
     })
-
-    const banner = screen.getByRole("status")
-    expect(banner).toHaveTextContent(BANNER_TEXT)
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
-    expect(document.querySelector('[aria-modal="true"]')).toBeNull()
-    expect(
-      document.querySelector('[data-slot="alert-dialog-overlay"]')
-    ).toBeNull()
-    // 模态框会把页面其余部分藏起来（aria-hidden）、把 body 设成不可点。
-    expect(document.body.style.pointerEvents).not.toBe("none")
-    const pageButton = screen.getByRole("button", { name: "Earlier message" })
-    fireEvent.click(pageButton)
-    expect(onPageClick).toHaveBeenCalledTimes(1)
-  })
-
-  it("pins the banner to the top, below the safe area", () => {
-    renderGuard()
-    act(() => store.setState("reconnecting"))
-    act(() => {
-      vi.advanceTimersByTime(4000)
-    })
-    const banner = screen.getByRole("status")
-    expect(banner.className).toContain("fixed")
-    expect(banner.className).toContain("env(safe-area-inset-top)")
-    expect(banner.className).toContain("mx-auto")
-    expect(banner.className).not.toContain("bottom-")
-  })
-
-  it("shows no banner when the link recovers within the grace window", () => {
-    renderGuard()
-    act(() => store.setState("reconnecting"))
-    act(() => {
-      vi.advanceTimersByTime(3000)
-    })
-    act(() => store.setState("connected"))
-    act(() => {
-      vi.advanceTimersByTime(5000)
-    })
-    expect(screen.queryByRole("status")).not.toBeInTheDocument()
     expect(screen.queryByText(BANNER_TEXT)).not.toBeInTheDocument()
-  })
-
-  it("reconnects from the banner's button", () => {
-    renderGuard()
-    act(() => store.setState("reconnecting"))
-    act(() => {
-      vi.advanceTimersByTime(4000)
-    })
-    const banner = screen.getByRole("status")
-    const button = screen.getByRole("button", { name: "Reconnect now" })
-    expect(banner).toContainElement(button)
-    fireEvent.click(button)
-    expect(store.reconnectWebNow).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Reconnect now" })
+    ).not.toBeInTheDocument()
+    expect(container.firstChild).toBeNull()
   })
 
   it("keeps the session-expired and proxy sign-in prompts as dialogs", () => {

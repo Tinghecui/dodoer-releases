@@ -2339,6 +2339,7 @@
       "importing": "Importando...",
       "error": "Error del sistema: {message}",
       "loadFailed": "No se pudieron cargar las conversaciones",
+      "staleListNotice": "Sin conexión, se muestra la última lista cargada",
       "foldersLoadFailed": "No se pudo cargar la lista de proyectos",
       "retry": "Reintentar",
       "completeAllSessions": "Completar todas las sesiones",
@@ -5947,7 +5948,12 @@
     "webAssetsChangedTitle": "Hay una nueva versión de la interfaz ({version})",
     "webAssetsChangedDescription": "Recarga la página para usarla. También puedes seguir trabajando sin recargar.",
     "filesChangedTitle": "Los archivos de esta página se han actualizado",
-    "filesChangedDescription": "El servidor se actualizó y ya no tiene algunos archivos de esta página. Recarga la página para continuar."
+    "filesChangedDescription": "El servidor se actualizó y ya no tiene algunos archivos de esta página. Recarga la página para continuar.",
+    "offlineBadge": "Sin conexión",
+    "offlineRetry": "Reintentar",
+    "offlineBadgeHint": "No se puede contactar con el servidor. Lo que ya abriste se puede seguir leyendo; se reconecta solo, o reintenta ahora.",
+    "offlineUnavailable": "No disponible sin conexión",
+    "offlineComposerHint": "Sin conexión, se enviará al recuperar la conexión"
   },
   "LiveFeedback": {
     "placeholder": "Envía una nota a {agent} mientras trabaja…",

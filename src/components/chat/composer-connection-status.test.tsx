@@ -61,6 +61,12 @@ vi.mock("@/contexts/tab-context", () => ({
     }),
 }))
 
+// #2161：网页和服务器之间断了没有。
+const net = vi.hoisted(() => ({ offline: false }))
+vi.mock("@/hooks/use-web-offline", () => ({
+  useWebOffline: () => net.offline,
+}))
+
 import { useBackgroundPendingStore } from "@/stores/background-pending-store"
 import { ComposerConnectionStatus } from "./composer-connection-status"
 
@@ -120,6 +126,7 @@ describe("ComposerConnectionStatus", () => {
     }
     fake.state.reconnect = vi.fn(async () => true)
     fake.state.reconnectedKeys = []
+    net.offline = false
     useBackgroundPendingStore.setState({
       bySession: new Map(),
       byConversation: new Map(),
@@ -288,6 +295,32 @@ describe("ComposerConnectionStatus", () => {
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: copy.reconnect })).toBeDisabled()
     expect(fake.state.reconnectedKeys).toEqual([])
+  })
+
+  // #2161：离线时重启智能体做不了（请求到不了服务器），置灰并说明原因。
+  it("greys out reconnect while offline, saying why", async () => {
+    net.offline = true
+    renderStatus()
+    await openPopover()
+
+    const btn = await screen.findByRole("button", { name: copy.reconnect })
+    expect(btn).toBeDisabled()
+    expect(
+      screen.getByText(enMessages.WebConnection.offlineUnavailable)
+    ).toBeInTheDocument()
+    await userEvent.click(btn)
+    expect(fake.state.reconnectedKeys).toEqual([])
+  })
+
+  it("keeps reconnect available while online", async () => {
+    renderStatus()
+    await openPopover()
+    expect(
+      await screen.findByRole("button", { name: copy.reconnect })
+    ).not.toBeDisabled()
+    expect(
+      screen.queryByText(enMessages.WebConnection.offlineUnavailable)
+    ).toBeNull()
   })
 
   it("warns that reconnecting an owner mid-turn destroys the running work", async () => {

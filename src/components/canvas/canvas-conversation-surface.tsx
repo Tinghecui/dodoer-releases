@@ -31,6 +31,7 @@ import {
   messageQueueStorageKey,
   useMessageQueue,
 } from "@/hooks/use-message-queue"
+import { useWebOffline } from "@/hooks/use-web-offline"
 import { useQueueConnectWatchdog } from "@/hooks/use-queue-connect-watchdog"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import {
@@ -814,6 +815,7 @@ export function CanvasConversationSurface({
         ? ("not_installed" as const)
         : ("connect_failed" as const)
       : null
+  const webOffline = useWebOffline()
   const { queueSlowWaitSeconds, onQueueReconnect } = useQueueConnectWatchdog({
     queue: msgQueue,
     connStatus,
@@ -823,6 +825,8 @@ export function CanvasConversationSurface({
     isActive,
     canAutoConnect,
     agentUnavailable,
+    // #2161：网页和服务器之间断了的时候整组暂停。
+    linkUp: !webOffline,
     failHead: mqFailHead,
     retry: mqRetry,
     handleFocus,

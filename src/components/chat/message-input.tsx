@@ -79,6 +79,7 @@ import {
   type ConversationFolderPickerOverride,
 } from "@/components/chat/conversation-context-bar"
 import { ComposerContextUsage } from "@/components/chat/composer-context-usage"
+import { ComposerOfflineHint } from "@/components/chat/composer-offline-hint"
 import { ComposerConnectionStatus } from "@/components/chat/composer-connection-status"
 import { ConversationDeviceBadge } from "@/components/cowork/conversation-device-badge"
 import { SessionSettingsPicker } from "@/components/chat/session-settings-picker"
@@ -2852,6 +2853,8 @@ export function MessageInput({
               data-composer-status=""
               className="flex shrink-0 items-center gap-3 pr-px"
             >
+              {/* #2161：离线时写明「离线，联网后发送」。 */}
+              <ComposerOfflineHint />
               {/* Cowork fork: the device this conversation's agent works on. */}
               <ConversationDeviceBadge tabId={attachmentTabId ?? null} />
               <ComposerContextUsage

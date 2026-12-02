@@ -21,6 +21,12 @@ export type QueueAgentUnavailable = "not_installed" | "connect_failed" | null
  *     `not_ready`；
  *   - 标成 `not_ready` 的，连接就绪后自动重试一次（#1539）；
  *   - 连接还在起来、只是慢（#1006）：不标失败，返回已等的秒数和「重新连接」。
+ *
+ * #2161：网页和服务器之间断了（`linkUp` 为 false）时上面这些全部暂停：重连
+ * 智能体的请求到不了服务器，白白重连、标「没就绪」「发送失败」只会让消息
+ * 联网后还要人点重试。消息继续排着，联网后照常发出；发送时撞上断网、标成
+ * `offline` 的那条归 #1962 的离线自动重发（useOfflineSendAutoRetry），这里
+ * 只重试 `not_ready` 的，两套不会对同一条各发一次。
  */
 export function useQueueConnectWatchdog({
   queue,
@@ -31,6 +37,7 @@ export function useQueueConnectWatchdog({
   isActive,
   canAutoConnect,
   agentUnavailable,
+  linkUp,
   failHead,
   retry,
   handleFocus,
@@ -50,6 +57,8 @@ export function useQueueConnectWatchdog({
   /** 现在允许自动连接（目录、会话号都齐了）。 */
   canAutoConnect: boolean
   agentUnavailable: QueueAgentUnavailable
+  /** 网页和服务器之间的连接是好的（桌面端一直是 true）。断了就全部暂停。 */
+  linkUp: boolean
   failHead: (failure?: QueueFailureKind) => void
   retry: (id: string) => void
   handleFocus: () => void
@@ -70,14 +79,16 @@ export function useQueueConnectWatchdog({
   // 等着的连接后来连不上的，都一样。还在起来的连接不算「用不了」，不碰。
   useEffect(() => {
     if (agentUnavailable == null) return
+    // 断网时智能体连不上是因为网，不是智能体坏了，不标（#2161）。
+    if (!linkUp) return
     if (queueLength === 0 || headFailed) return
     failHead("send_failed")
-  }, [agentUnavailable, queueLength, headFailed, failHead])
+  }, [agentUnavailable, linkUp, queueLength, headFailed, failHead])
 
   // 计时器回调里读最新值（计时不随这些变化清零，见 useStaleTargetFail）。
   const connectionReadyRef = useRef(connectionReady)
   const selectorsLoadingRef = useRef(selectorsLoading)
-  const canForceReconnect = canAutoConnect && agentUnavailable == null
+  const canForceReconnect = linkUp && canAutoConnect && agentUnavailable == null
   const canForceReconnectRef = useRef(canForceReconnect)
   useEffect(() => {
     connectionReadyRef.current = connectionReady
@@ -92,7 +103,8 @@ export function useQueueConnectWatchdog({
   const staleConnectedTarget =
     connStatus === "connected" && (!connectionReady || selectorsLoading)
   useStaleTargetFail({
-    stale: staleConnectedTarget,
+    // 断网时不计时（#2161）。
+    stale: staleConnectedTarget && linkUp,
     queueLength,
     headFailed,
     isReady: () => connectionReadyRef.current && !selectorsLoadingRef.current,
@@ -106,6 +118,7 @@ export function useQueueConnectWatchdog({
   // #1118：连接停在「未连接」、眼下又没有连接在进行，自动连接不会再跑，排队的
   // 消息就一直等下去。等满时限：再连一次，并把队首标失败、带重试。
   const queueIdleDisconnected =
+    linkUp &&
     isActive &&
     canAutoConnect &&
     agentUnavailable == null &&
@@ -125,7 +138,7 @@ export function useQueueConnectWatchdog({
   // 重试一次，由排队区照常发出。再超时就留着失败。
   useNotReadyAutoRetry({
     head,
-    ready: connectionReady && !selectorsLoading,
+    ready: connectionReady && !selectorsLoading && linkUp,
     retry,
   })
 
@@ -133,6 +146,7 @@ export function useQueueConnectWatchdog({
   // 「重新连接」。消息继续排着、不标失败。目标不对的、没有连接在进行的、连不上的
   // 归上面几条。只在当前标签计时。
   const queueWaitingForConnect =
+    linkUp &&
     isActive &&
     queueLength > 0 &&
     !headFailed &&

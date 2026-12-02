@@ -22,6 +22,12 @@ const h = vi.hoisted(() => ({
   toggleGroupTile: vi.fn(),
   allFolders: [] as never[],
   branches: new Map<number, string>(),
+  // #2161：网页和服务器之间断了没有。
+  offline: false,
+}))
+
+vi.mock("@/hooks/use-web-offline", () => ({
+  useWebOffline: () => h.offline,
 }))
 
 // The strip is a Reorder.Group; the drag machinery is motion's, not ours, and
@@ -181,6 +187,32 @@ beforeEach(() => {
   h.toggleGroupTile.mockClear()
   h.tabs = [conversationTab("conv-1")]
   h.toggleConversationMaximized.mockClear()
+  h.offline = false
+})
+
+// #2161：离线时新建会话做不了，标签栏的「新建会话」置灰并说明原因。
+describe("TabBar — offline", () => {
+  it("greys out New Conversation while offline, saying why", () => {
+    h.offline = true
+    renderStrip()
+    const btn = screen.getByRole("button", {
+      name: enMessages.Folder.conversationCard.newConversation,
+    })
+    expect(btn).toBeDisabled()
+    expect(btn).toHaveAttribute(
+      "title",
+      enMessages.WebConnection.offlineUnavailable
+    )
+  })
+
+  it("keeps New Conversation enabled while online", () => {
+    renderStrip()
+    expect(
+      screen.getByRole("button", {
+        name: enMessages.Folder.conversationCard.newConversation,
+      })
+    ).not.toBeDisabled()
+  })
 })
 
 describe("TabBar — maximize/restore", () => {

@@ -2339,6 +2339,7 @@
       "importing": "가져오는 중...",
       "error": "오류: {message}",
       "loadFailed": "대화 목록을 불러오지 못했습니다",
+      "staleListNotice": "오프라인, 마지막으로 불러온 목록입니다",
       "foldersLoadFailed": "프로젝트 목록을 불러오지 못했습니다",
       "retry": "다시 시도",
       "completeAllSessions": "모든 세션 완료 처리",
@@ -5947,7 +5948,12 @@
     "webAssetsChangedTitle": "인터페이스의 새 버전이 준비되었습니다({version})",
     "webAssetsChangedDescription": "페이지를 새로고침하면 사용할 수 있습니다. 새로고침하지 않아도 계속 작업할 수 있습니다.",
     "filesChangedTitle": "페이지 파일이 업데이트되었습니다",
-    "filesChangedDescription": "서버가 업데이트되어 이 페이지의 일부 파일을 찾을 수 없습니다. 페이지를 새로고침하여 계속하세요."
+    "filesChangedDescription": "서버가 업데이트되어 이 페이지의 일부 파일을 찾을 수 없습니다. 페이지를 새로고침하여 계속하세요.",
+    "offlineBadge": "오프라인",
+    "offlineRetry": "다시 시도",
+    "offlineBadgeHint": "서버에 연결할 수 없습니다. 이미 연 내용은 계속 볼 수 있으며 자동으로 다시 연결됩니다. 지금 다시 시도할 수도 있습니다.",
+    "offlineUnavailable": "오프라인일 때는 사용할 수 없습니다",
+    "offlineComposerHint": "오프라인, 연결되면 전송됩니다"
   },
   "LiveFeedback": {
     "placeholder": "{agent}이(가) 작업하는 동안 메모 보내기…",

@@ -53,6 +53,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
 import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { useWebOffline } from "@/hooks/use-web-offline"
 import {
   createBrainstormSession,
   deleteConversation,
@@ -158,6 +159,9 @@ type LoadState =
 
 export function BrainstormPage() {
   const t = useTranslations("Brainstorm")
+  const tWebConnection = useTranslations("WebConnection")
+  // #2161：离线时「开始讨论」做不了，置灰并说明原因；会话照样能看。
+  const offline = useWebOffline()
   const { registerLiveSurfaceKeys } = useAcpActions()
   const { setRoute } = useWorkbenchRoute()
   const [load, setLoad] = useState<LoadState>({ kind: "loading" })
@@ -587,7 +591,12 @@ export function BrainstormPage() {
                   <Button
                     type="button"
                     size="sm"
-                    disabled={startingId === selected.conversation.id}
+                    disabled={
+                      offline || startingId === selected.conversation.id
+                    }
+                    title={
+                      offline ? tWebConnection("offlineUnavailable") : undefined
+                    }
                     onClick={() => void startDiscussion(selected)}
                   >
                     {startingId === selected.conversation.id ? (
@@ -595,6 +604,12 @@ export function BrainstormPage() {
                     ) : null}
                     {t("startDiscussion")}
                   </Button>
+                  {offline ? (
+                    // 置灰的按钮悬停说明出不来，原因直接写在旁边。
+                    <p className="text-xs text-muted-foreground">
+                      {tWebConnection("offlineUnavailable")}
+                    </p>
+                  ) : null}
                 </div>
               ) : null}
               <CanvasConversationSurface

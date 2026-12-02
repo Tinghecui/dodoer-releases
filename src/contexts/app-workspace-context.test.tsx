@@ -34,7 +34,26 @@ const h = vi.hoisted(() => ({
   listFolderGroups: vi.fn(async () => [] as unknown[]),
   listAllFolders: vi.fn(async () => [] as unknown[]),
   closeTabsByFolder: vi.fn(),
+  // #2161：网页连接状态（connected / reconnecting …）和它的订阅者。
+  conn: "connected" as string,
+  connListeners: new Set<() => void>(),
 }))
+
+vi.mock("@/lib/transport/web-connection-store", () => ({
+  subscribeWebConnection: (cb: () => void) => {
+    h.connListeners.add(cb)
+    return () => {
+      h.connListeners.delete(cb)
+    }
+  },
+  getWebConnectionSnapshot: () => h.conn,
+  getWebOfflineSnapshot: () => h.conn === "reconnecting",
+}))
+
+function setConn(next: string) {
+  h.conn = next
+  for (const l of [...h.connListeners]) l()
+}
 
 // The folder-delete branch reaches into the tab store imperatively; stub it so
 // this suite stays on the workspace store (the real action is exercised by the
@@ -230,6 +249,8 @@ beforeEach(() => {
   h.listAllFolders.mockClear()
   h.listAllFolders.mockResolvedValue([])
   h.closeTabsByFolder.mockClear()
+  h.conn = "connected"
+  h.connListeners.clear()
   // The store is a module-level singleton: restore pristine state (including
   // the delete tombstones) so state can't leak between tests.
   resetAppWorkspaceStore()
@@ -325,6 +346,54 @@ describe("AppWorkspaceProvider conversation://changed sync", () => {
       h.reconnect?.()
     })
     expect(h.listAll).toHaveBeenCalledTimes(2)
+  })
+
+  // #2161：没网时打开页面，第一次连上不算「重连」（不跑 onTransportReconnect），
+  // 列表以前要点「重试」才拉。现在连接从离线回到在线就自动重拉一次。
+  it("re-fetches the list when the link first comes up after opening offline", async () => {
+    h.conn = "reconnecting"
+    h.listAll.mockRejectedValueOnce(new Error("Failed to fetch"))
+    await mountProvider()
+    expect(h.listAll).toHaveBeenCalledTimes(1)
+    expect(useAppWorkspaceStore.getState().conversationsError).not.toBeNull()
+    h.listAll.mockResolvedValueOnce([makeSummary({ id: 5 })])
+    await act(async () => {
+      setConn("connected")
+    })
+    expect(h.listAll).toHaveBeenCalledTimes(2)
+    expect(screen.getByTestId("ids")).toHaveTextContent("5")
+    expect(useAppWorkspaceStore.getState().conversationsError).toBeNull()
+  })
+
+  it("fetches once, not twice, when a reconnect also runs the backstop", async () => {
+    await mountProvider()
+    expect(h.listAll).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      setConn("reconnecting")
+    })
+    await act(async () => {
+      // 真实的顺序：先变成 connected，同一拍里再跑重连回调。
+      setConn("connected")
+      h.reconnect?.()
+    })
+    expect(h.listAll).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not re-fetch when the link was never offline", async () => {
+    await mountProvider()
+    await act(async () => {
+      setConn("unauthorized")
+    })
+    await act(async () => {
+      setConn("connected")
+    })
+    expect(h.listAll).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops watching the link once unmounted", async () => {
+    const { unmount } = await mountProvider()
+    unmount()
+    expect(h.connListeners.size).toBe(0)
   })
 
   it("disposes the subscription and reconnect handler on unmount", async () => {

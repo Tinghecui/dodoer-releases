@@ -15,6 +15,7 @@ import {
   useWorkspaceActions,
   useWorkspaceView,
 } from "@/contexts/workspace-context"
+import { useWebOffline } from "@/hooks/use-web-offline"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useFolderTabsStore } from "@/stores/folder-tabs-store"
 import {
@@ -53,6 +54,8 @@ interface TabBarProps {
 // and navigates tabs from the sidebar.
 export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
   const t = useTranslations("Folder.conversationCard")
+  const tWebConnection = useTranslations("WebConnection")
+  const offline = useWebOffline()
   const { mode, conversationMaximized } = useWorkspaceView()
   const { toggleConversationMaximized } = useWorkspaceActions()
   const isMobile = useIsMobile()
@@ -439,15 +442,25 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         <button
           type="button"
           onClick={handleNewConversation}
+          // #2161：离线时新建会话做不了，置灰并说明原因（悬停说明照样出得来）。
+          disabled={offline}
           // Ghost-style CIRCULAR icon button (STRIP_ICON_BTN: the shape, the
           // midline seating and the frosted adaptive hover), evenly inset from
           // the strip's three visible edges so its round hover fill never
           // touches the last tab: seated against the group's `pt-1.5` top it
           // has 6px above and below, and `ml-1.5` adds a matching 6px LEFT gap
           // from the last tab's edge.
-          className={cn(STRIP_ICON_BTN, "ml-1.5 mr-0.5")}
+          className={cn(
+            STRIP_ICON_BTN,
+            "ml-1.5 mr-0.5",
+            "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+          )}
           aria-label={t("newConversation")}
-          title={t("newConversation")}
+          title={
+            offline
+              ? tWebConnection("offlineUnavailable")
+              : t("newConversation")
+          }
         >
           <SquarePen className="h-3.5 w-3.5" />
         </button>

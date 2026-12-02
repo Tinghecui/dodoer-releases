@@ -34,6 +34,12 @@ vi.mock("@/lib/api", () => ({
 
 const tabs = vi.hoisted(() => ({ openTab: vi.fn() }))
 
+// #2161：网页和服务器之间断了没有。
+const net = vi.hoisted(() => ({ offline: false }))
+vi.mock("@/hooks/use-web-offline", () => ({
+  useWebOffline: () => net.offline,
+}))
+
 vi.mock("@/contexts/tab-context", () => ({
   useTabActions: () => ({ openTab: tabs.openTab }),
 }))
@@ -481,5 +487,43 @@ describe("SearchCommandDialog file search failure (#1514)", () => {
     expect(screen.getByText(msgs.searchFailedNoDetail)).toBeInTheDocument()
     expect(screen.queryByText(msgs.noResults)).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: msgs.retry })).toBeInTheDocument()
+  })
+})
+
+// #2161：离线时搜索做不了（要服务器搜），搜索框置灰并说明原因，不发请求、
+// 不显示「搜索失败」。
+describe("SearchCommandDialog offline (#2161)", () => {
+  beforeEach(() => {
+    workspace.activeFolderId = null
+    workspace.conversations = []
+    fileTree.error = null
+    net.offline = false
+    vi.mocked(searchConversationMessages).mockClear()
+    vi.mocked(listAllConversations).mockClear()
+  })
+
+  it("greys out the search box while offline, saying why, and sends nothing", async () => {
+    net.offline = true
+    renderDialog()
+    const input = await screen.findByPlaceholderText(
+      enMessages.WebConnection.offlineUnavailable
+    )
+    expect(input).toBeDisabled()
+    expect(
+      screen.getAllByText(enMessages.WebConnection.offlineUnavailable).length
+    ).toBeGreaterThan(0)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 350))
+    })
+    expect(searchConversationMessages).not.toHaveBeenCalled()
+    expect(listAllConversations).not.toHaveBeenCalled()
+  })
+
+  it("keeps the search box usable while online", async () => {
+    renderDialog()
+    const input = await screen.findByPlaceholderText(
+      enMessages.Folder.search.placeholder
+    )
+    expect(input).not.toBeDisabled()
   })
 })

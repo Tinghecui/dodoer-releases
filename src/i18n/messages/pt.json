@@ -2339,6 +2339,7 @@
       "importing": "Importando...",
       "error": "Erro: {message}",
       "loadFailed": "Não foi possível carregar as conversas",
+      "staleListNotice": "Offline, mostrando a última lista carregada",
       "foldersLoadFailed": "Não foi possível carregar a lista de projetos",
       "retry": "Tentar novamente",
       "completeAllSessions": "Concluir todas as sessões",
@@ -5947,7 +5948,12 @@
     "webAssetsChangedTitle": "Há uma nova versão da interface ({version})",
     "webAssetsChangedDescription": "Recarregue a página para usá-la. Você também pode continuar trabalhando sem recarregar.",
     "filesChangedTitle": "Os arquivos desta página foram atualizados",
-    "filesChangedDescription": "O servidor foi atualizado e não tem mais alguns arquivos desta página. Recarregue a página para continuar."
+    "filesChangedDescription": "O servidor foi atualizado e não tem mais alguns arquivos desta página. Recarregue a página para continuar.",
+    "offlineBadge": "Offline",
+    "offlineRetry": "Tentar novamente",
+    "offlineBadgeHint": "Não foi possível contatar o servidor. O que já foi aberto continua legível; reconecta sozinho, ou tente novamente agora.",
+    "offlineUnavailable": "Indisponível offline",
+    "offlineComposerHint": "Offline, será enviada quando a conexão voltar"
   },
   "LiveFeedback": {
     "placeholder": "Envie uma nota para {agent} enquanto ele trabalha…",

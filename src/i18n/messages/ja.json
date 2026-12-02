@@ -2339,6 +2339,7 @@
       "importing": "インポート中...",
       "error": "エラー: {message}",
       "loadFailed": "会話一覧を読み込めませんでした",
+      "staleListNotice": "オフライン、前回の一覧を表示しています",
       "foldersLoadFailed": "プロジェクト一覧を読み込めませんでした",
       "retry": "再試行",
       "completeAllSessions": "すべてのセッションを完了",
@@ -5947,7 +5948,12 @@
     "webAssetsChangedTitle": "インターフェースの新しいバージョンがあります（{version}）",
     "webAssetsChangedDescription": "ページを再読み込みすると使えます。再読み込みしなくてもそのまま作業を続けられます。",
     "filesChangedTitle": "ページのファイルが更新されました",
-    "filesChangedDescription": "サーバーが更新され、このページの一部のファイルが見つかりません。ページを再読み込みしてください。"
+    "filesChangedDescription": "サーバーが更新され、このページの一部のファイルが見つかりません。ページを再読み込みしてください。",
+    "offlineBadge": "オフライン",
+    "offlineRetry": "再試行",
+    "offlineBadgeHint": "サーバーに接続できません。開いた内容は引き続き読めます。自動で再接続します。今すぐ再試行もできます。",
+    "offlineUnavailable": "オフライン中は使えません",
+    "offlineComposerHint": "オフライン、接続が戻ったら送信します"
   },
   "LiveFeedback": {
     "placeholder": "{agent} の作業中にメモを送る…",

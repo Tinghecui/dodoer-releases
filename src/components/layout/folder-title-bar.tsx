@@ -28,6 +28,8 @@ import { WorkbenchRouteChromeActions } from "@/components/workbench/workbench-co
 import { MAC_TRAFFIC_LIGHT_INSET } from "@/lib/window-chrome"
 import { cn } from "@/lib/utils"
 import { MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS } from "@/lib/mobile-safe-area"
+import { WebOfflineBadge } from "@/components/connection/web-offline-badge"
+import { useWebOffline } from "@/hooks/use-web-offline"
 import { WindowControls } from "./window-controls"
 
 /**
@@ -50,6 +52,9 @@ import { WindowControls } from "./window-controls"
 export function FolderTitleBar() {
   const tTitleBar = useTranslations("Folder.folderTitleBar")
   const tCard = useTranslations("Folder.conversationCard")
+  const tWebConnection = useTranslations("WebConnection")
+  // #2161：离线时新建会话做不了，置灰并说明原因。
+  const offline = useWebOffline()
   const { isOpen: sidebarOpen, toggle } = useSidebarContext()
   const { isOpen: auxPanelOpen, toggle: toggleAuxPanel } = useAuxPanelContext()
   const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
@@ -140,11 +145,19 @@ export function FolderTitleBar() {
           size="icon"
           className="h-8 w-8 shrink-0"
           onClick={handleNewConversation}
-          title={tCard("newConversation")}
+          disabled={offline}
+          title={
+            offline
+              ? tWebConnection("offlineUnavailable")
+              : tCard("newConversation")
+          }
           aria-label={tCard("newConversation")}
         >
           <SquarePen className="h-4 w-4" />
         </Button>
+        {/* #2161：断网时的离线标记。放在这组按钮里一起排版（iOS 应用里这组是
+            浮在标题行左边的胶囊），只占一个按钮的位置，不压会话标题。 */}
+        <WebOfflineBadge compact />
       </div>
       {/* Empty middle is a full-height window-drag region. */}
       <div data-tauri-drag-region className="h-full min-w-0 flex-1" />

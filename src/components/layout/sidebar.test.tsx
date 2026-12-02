@@ -67,6 +67,8 @@ const mockState = vi.hoisted(() => ({
   // The counts the Automations / To-dos rows badge.
   unseenFailures: 0,
   attentionCount: 0,
+  // #2161：网页和服务器之间断了没有。
+  offline: false,
 }))
 
 vi.mock("@/lib/platform", () => ({
@@ -180,6 +182,14 @@ vi.mock("@/hooks/use-shortcut-settings", () => ({
 const mobileState = vi.hoisted(() => ({ isMobile: false }))
 vi.mock("@/hooks/use-mobile", () => ({
   useIsMobile: () => mobileState.isMobile,
+}))
+vi.mock("@/hooks/use-web-offline", () => ({
+  useWebOffline: () => mockState.offline,
+}))
+// 离线标记本身另有测试（web-offline-badge.test.tsx）；这里只看它放在哪。
+vi.mock("@/components/connection/web-offline-badge", () => ({
+  WebOfflineBadge: () =>
+    mockState.offline ? <div data-testid="offline-badge">Offline</div> : null,
 }))
 vi.mock("@/hooks/use-appearance", () => ({
   useZoomLevel: () => ({ zoomLevel: 100, setZoomLevel: () => {} }),
@@ -739,6 +749,43 @@ describe("Sidebar — fixed nav region", () => {
     const { getByText } = renderSidebar()
     fireEvent.click(getByText("New chat"))
     expect(spies.openNewConversationTab).toHaveBeenCalledWith(7, "/x")
+  })
+
+  // #2161：离线时新建会话做不了，置灰并说明原因，不是点了才报错。
+  it("greys out New chat while offline, saying why", () => {
+    mockState.offline = true
+    try {
+      const { getByText } = renderSidebar()
+      const btn = getByText("New chat").closest("button") as HTMLButtonElement
+      expect(btn.disabled).toBe(true)
+      expect(btn.title).toBe(enMessages.WebConnection.offlineUnavailable)
+      fireEvent.click(btn)
+      expect(spies.openNewConversationTab).not.toHaveBeenCalled()
+    } finally {
+      mockState.offline = false
+    }
+  })
+
+  it("shows the offline badge in its own row at the top of the sidebar", () => {
+    mockState.offline = true
+    try {
+      const { getByTestId } = renderSidebar()
+      const badge = getByTestId("offline-badge")
+      // 在「新建会话」那组按钮上面，侧栏自己的一行里。
+      const newChat = screen.getByText("New chat")
+      expect(
+        badge.compareDocumentPosition(newChat) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+    } finally {
+      mockState.offline = false
+    }
+  })
+
+  it("New chat stays enabled while online", () => {
+    const { getByText } = renderSidebar()
+    const btn = getByText("New chat").closest("button") as HTMLButtonElement
+    expect(btn.disabled).toBe(false)
   })
 
   it("renders the New chat shortcut hint", () => {

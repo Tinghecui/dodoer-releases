@@ -1,7 +1,7 @@
 "use client"
 
-import { useEffect, useState, useSyncExternalStore } from "react"
-import { Loader2, ShieldAlert } from "lucide-react"
+import { useEffect, useSyncExternalStore } from "react"
+import { ShieldAlert } from "lucide-react"
 import { usePathname } from "next/navigation"
 import { useTranslations } from "next-intl"
 import {
@@ -23,22 +23,15 @@ import {
 } from "@/lib/transport/web-connection-store"
 import { redirectToCodegLogin } from "@/lib/transport/web-auth"
 
-// Debounce before the "reconnecting" banner is shown. Server restarts, brief
-// network blips, and laptop sleep/wake usually recover within a few seconds —
-// surfacing a notice for every transient drop would flicker. The transport's
-// state machine flips to "reconnecting" instantly; this delay is purely the
-// UI deciding when the interruption is worth interrupting the user over.
-// `unauthorized` and `proxyUnauthorized` bypass this — a rejected session is a
-// definitive signal worth telling the user about immediately.
-const RECONNECT_DIALOG_GRACE_MS = 4_000
-
 /**
  * Global, single-instance guard mounted once at the root layout. Watches the
- * web transport's connection health and renders a non-blocking top banner
- * while the link is lost (auto-reconnecting, with a manual "Reconnect now"),
- * or a blocking dialog when the session has expired (prompting re-login). Inert outside web mode — the store
- * returns "connected" for SSR / desktop / remote-desktop, so this renders
- * nothing there.
+ * web transport's connection health and renders a blocking dialog when the
+ * session has expired (prompting re-login). While the link is merely lost it
+ * draws nothing here: #2161 moved that notice into a small "Offline · Retry"
+ * badge in the sidebar head / mobile title bar (`WebOfflineBadge`), so it no
+ * longer floats over the conversation title. It still owns the browser
+ * online / offline / wake listeners that drive reconnecting. Inert outside web
+ * mode — the store returns "connected" for SSR / desktop / remote-desktop.
  */
 export function WebConnectionGuard() {
   const t = useTranslations("WebConnection")
@@ -48,24 +41,6 @@ export function WebConnectionGuard() {
     getWebConnectionServerSnapshot
   )
   const pathname = usePathname()
-
-  // Grace debounce: only reveal the reconnecting banner once the link has been
-  // down continuously for RECONNECT_DIALOG_GRACE_MS. `graceElapsed` is set
-  // true only from the timer callback; the cleanup resets it to false whenever
-  // `state` changes (recovered, or escalated to unauthorized), so the next
-  // outage starts a fresh grace window rather than flashing instantly.
-  const [graceElapsed, setGraceElapsed] = useState(false)
-  useEffect(() => {
-    if (state !== "reconnecting") return
-    const id = setTimeout(
-      () => setGraceElapsed(true),
-      RECONNECT_DIALOG_GRACE_MS
-    )
-    return () => {
-      clearTimeout(id)
-      setGraceElapsed(false)
-    }
-  }, [state])
 
   // Fast recovery on network restore / tab wake. Backoff caps at 32s, but the
   // browser signals the instant connectivity returns (`online`) or the tab
@@ -95,38 +70,14 @@ export function WebConnectionGuard() {
 
   // #1440：人已经在登录页上，「去登录」按了等于没按，弹框又关不掉，会把
   // 令牌表单挡住。登录页自己有表单和失败说明，被拒的两种状态在这里不弹框；
-  // 断线重连的提示条照旧（登录页同样需要服务器）。
+  // 断线时的离线标记不归这里（见 WebOfflineBadge）。
   const onLoginPage = pathname?.startsWith("/login") ?? false
-  const showReconnecting = state === "reconnecting" && graceElapsed
   const showUnauthorized = state === "unauthorized" && !onLoginPage
   // A proxy in front of Codeg (e.g. Cloudflare Access) rejected the request:
   // its session expired, not the Codeg token. A top-level reload lets the
   // proxy run its own login flow and keeps the token; "Go to login" stays as
   // the way out should the proxy keep refusing after the reload.
   const showProxyUnauthorized = state === "proxyUnauthorized" && !onLoginPage
-
-  // #1888：断线重连只是等它自己恢复，不需要人处理，改成顶上一条不挡内容的
-  // 提示条，断线时照样能翻看对话。贴顶、让开刘海 / 灵动岛（iOS 壳里状态栏
-  // 隐藏时安全区可能是 0，再加一点边距），手机和桌面都水平居中。
-  if (showReconnecting) {
-    return (
-      <div
-        role="status"
-        className="fixed inset-x-4 top-[calc(env(safe-area-inset-top)+0.5rem)] z-50 mx-auto flex w-fit max-w-[calc(100%_-_2rem)] items-center gap-3 rounded-xl border bg-background py-2 pr-2 pl-4 text-sm shadow-lg"
-      >
-        <Loader2 className="size-4 shrink-0 animate-spin" />
-        <span className="min-w-0">{t("reconnectingBanner")}</span>
-        <Button
-          size="sm"
-          variant="outline"
-          className="shrink-0"
-          onClick={() => reconnectWebNow()}
-        >
-          {t("reconnectNow")}
-        </Button>
-      </div>
-    )
-  }
 
   if (!showUnauthorized && !showProxyUnauthorized) return null
 

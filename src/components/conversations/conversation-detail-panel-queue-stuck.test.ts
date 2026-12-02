@@ -45,6 +45,18 @@ function watchdogCall(): string {
   return between("useQueueConnectWatchdog({", "})")
 }
 
+// #2161：网页和服务器之间断了的时候，排队保护整组暂停（行为由
+// use-queue-connect-watchdog.test.ts 跑）；这里守着面板把网页连接状态传进去。
+describe("the queue watchdog pauses while the web link is down", () => {
+  it("passes the web link state into the watchdog", () => {
+    expect(watchdogCall()).toContain("linkUp: webLinkUp,")
+    // webLinkUp 要在调用之前算好。
+    expect(source.indexOf("const webLinkUp =")).toBeLessThan(
+      source.indexOf("useQueueConnectWatchdog({")
+    )
+  })
+})
+
 describe("no usable agent fails the waiting message", () => {
   it("never counts a connection that is still coming up", () => {
     const predicate = between(

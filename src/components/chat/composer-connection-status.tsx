@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/popover"
 import { isConnectionBusy } from "@/lib/connection-teardown"
 import { cn } from "@/lib/utils"
+import { useWebOffline } from "@/hooks/use-web-offline"
 
 // Connection-only states for the ICON. The session "prompting" state is
 // collapsed into "connected" here (the connection stays up while the agent
@@ -109,6 +110,9 @@ function DetailRow({ label, value }: { label: string; value: string }) {
  */
 export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
   const t = useTranslations("Folder.statusBar.connection")
+  const tWebConnection = useTranslations("WebConnection")
+  // #2161：网页和服务器之间断了，重启智能体的请求到不了服务器：置灰并说明。
+  const offline = useWebOffline()
   const store = useConnectionStore()
   const { reconnect, getReconnectInfo } = useAcpActions()
   const [open, setOpen] = useState(false)
@@ -320,6 +324,7 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
               size="xs"
               variant="destructive"
               className="flex-1"
+              disabled={offline}
               onClick={handleReconnect}
             >
               <RefreshCw />
@@ -341,7 +346,7 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
             size="xs"
             variant="outline"
             className="w-full"
-            disabled={!canReconnect || pending}
+            disabled={!canReconnect || pending || offline}
             onClick={destructive ? () => setConfirming(true) : handleReconnect}
           >
             <RefreshCw className={cn(pending && "animate-spin")} />
@@ -349,7 +354,11 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
           </Button>
         )}
 
-        {!canReconnect ? (
+        {offline ? (
+          <p className="text-2xs leading-snug text-muted-foreground">
+            {tWebConnection("offlineUnavailable")}
+          </p>
+        ) : !canReconnect ? (
           <p className="text-2xs leading-snug text-muted-foreground">
             {t("reconnectUnavailable")}
           </p>

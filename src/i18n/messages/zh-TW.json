@@ -2339,6 +2339,7 @@
       "importing": "匯入中...",
       "error": "錯誤：{message}",
       "loadFailed": "對話列表載入失敗",
+      "staleListNotice": "離線，顯示的是上次的列表",
       "foldersLoadFailed": "專案列表載入失敗",
       "retry": "重試",
       "completeAllSessions": "完成全部會話",
@@ -5947,7 +5948,12 @@
     "webAssetsChangedTitle": "介面有新版本（{version}）",
     "webAssetsChangedDescription": "重新整理頁面就能用上，不重新整理也可以繼續使用。",
     "filesChangedTitle": "頁面檔案已更新",
-    "filesChangedDescription": "伺服器已更新，找不到此頁面的部分檔案。請重新整理頁面後繼續。"
+    "filesChangedDescription": "伺服器已更新，找不到此頁面的部分檔案。請重新整理頁面後繼續。",
+    "offlineBadge": "離線",
+    "offlineRetry": "重試",
+    "offlineBadgeHint": "連不上伺服器。已經開啟的內容還能看，會自己重連，也可以現在重試。",
+    "offlineUnavailable": "離線時不能用",
+    "offlineComposerHint": "離線，連網後傳送"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作時給它留言…",

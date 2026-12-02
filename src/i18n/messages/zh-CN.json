@@ -2339,6 +2339,7 @@
       "importing": "导入中...",
       "error": "错误：{message}",
       "loadFailed": "会话列表加载失败",
+      "staleListNotice": "离线，显示的是上次的列表",
       "foldersLoadFailed": "项目列表加载失败",
       "retry": "重试",
       "completeAllSessions": "完成全部会话",
@@ -5947,7 +5948,12 @@
     "webAssetsChangedTitle": "界面有新版本（{version}）",
     "webAssetsChangedDescription": "刷新页面就能用上，不刷新也可以接着用。",
     "filesChangedTitle": "页面文件已更新",
-    "filesChangedDescription": "服务器已更新，找不到此页面的部分文件。请刷新页面后继续。"
+    "filesChangedDescription": "服务器已更新，找不到此页面的部分文件。请刷新页面后继续。",
+    "offlineBadge": "离线",
+    "offlineRetry": "重试",
+    "offlineBadgeHint": "连不上服务器。已经打开的内容还能看，会自己重连，也可以现在重试。",
+    "offlineUnavailable": "离线时不能用",
+    "offlineComposerHint": "离线，联网后发送"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作时给它留言…",

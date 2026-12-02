@@ -499,6 +499,54 @@ describe("SidebarConversationList — load failure offers a retry", () => {
   })
 })
 
+// #2161：断网时拉列表失败，已经有的列表照常显示，上面加一行小字和「重试」；
+// 一条都没有时才是上面那个错误页。
+describe("SidebarConversationList — failed refresh keeps the last list", () => {
+  const sidebar = enMessages.Folder.sidebar
+
+  it("keeps showing the rows it has, with a small offline line and Retry", async () => {
+    const refresh = vi.fn(async () => {})
+    const folders = [folder(1, "demo")]
+    useAppWorkspaceStore.setState({
+      folders,
+      allFolders: folders,
+      conversations: [conv(11, 1)],
+      conversationsLoaded: true,
+      conversationsError: "Failed to fetch",
+      refreshConversations: refresh,
+    })
+    const { getByRole, getByText, queryByText } = render(tree())
+    expect(queryByText(sidebar.loadFailed)).toBeNull()
+    expect(queryByText("Failed to fetch")).toBeNull()
+    expect(getByText("demo")).not.toBeNull()
+    expect(getByText("conv-11")).not.toBeNull()
+    const notice = getByText(sidebar.staleListNotice)
+    expect(notice.closest('[role="alert"]')).toBeNull()
+    await act(async () => {
+      fireEvent.click(getByRole("button", { name: sidebar.retry }))
+    })
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it("drops the offline line once a refresh succeeds", () => {
+    const folders = [folder(1, "demo")]
+    useAppWorkspaceStore.setState({
+      folders,
+      allFolders: folders,
+      conversations: [conv(11, 1)],
+      conversationsLoaded: true,
+      conversationsError: "Failed to fetch",
+    })
+    const { queryByText } = render(tree())
+    expect(queryByText(sidebar.staleListNotice)).not.toBeNull()
+    act(() => {
+      useAppWorkspaceStore.setState({ conversationsError: null })
+    })
+    expect(queryByText(sidebar.staleListNotice)).toBeNull()
+    expect(queryByText("conv-11")).not.toBeNull()
+  })
+})
+
 // #538: 会话列表第一次还没取回来时，项目照常显示，「暂无…」换成「加载中…」，
 // 不能看起来像会话全没了。
 describe("SidebarConversationList — first conversations load", () => {

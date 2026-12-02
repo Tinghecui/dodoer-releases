@@ -22,6 +22,8 @@ type Props = {
   isActive: boolean
   canAutoConnect: boolean
   agentUnavailable: QueueAgentUnavailable
+  /** #2161：网页和服务器之间的连接是好的（桌面端一直是 true）。 */
+  linkUp: boolean
 }
 
 function item(failure?: QueuedMessage["failure"]): QueuedMessage {
@@ -41,6 +43,7 @@ const base: Props = {
   isActive: true,
   canAutoConnect: true,
   agentUnavailable: null,
+  linkUp: true,
 }
 
 function setup(initial: Partial<Props>) {
@@ -60,6 +63,7 @@ function setup(initial: Partial<Props>) {
         isActive: p.isActive,
         canAutoConnect: p.canAutoConnect,
         agentUnavailable: p.agentUnavailable,
+        linkUp: p.linkUp,
         failHead,
         retry,
         handleFocus,
@@ -180,5 +184,109 @@ describe("useQueueConnectWatchdog", () => {
       connectionReady: true,
     })
     expect(retry).toHaveBeenCalledWith("q1")
+  })
+
+  // #2161：网页和服务器之间断了的时候，重连智能体的请求根本到不了服务器：
+  // 不白白重连、不把队首标「没就绪」或「发送失败」，也不显示「启动较慢」。
+  // 消息继续排着，联网后由排队区照常发出（或由 #1962 的离线自动重发接手）。
+  describe("while the web link is down (#2161)", () => {
+    it("does not reconnect or mark not_ready when nothing connects", () => {
+      const { failHead, handleFocus } = setup({
+        connStatus: "disconnected",
+        linkUp: false,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS * 3)
+      })
+      expect(failHead).not.toHaveBeenCalled()
+      expect(handleFocus).not.toHaveBeenCalled()
+    })
+
+    it("does not force-reconnect a stale connected target", () => {
+      const { failHead, forceReconnect, retargetConnection } = setup({
+        connStatus: "connected",
+        connectionReady: true,
+        selectorsLoading: true,
+        linkUp: false,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS * 3)
+      })
+      expect(failHead).not.toHaveBeenCalled()
+      expect(forceReconnect).not.toHaveBeenCalled()
+      expect(retargetConnection).not.toHaveBeenCalled()
+    })
+
+    it("does not fail the head send_failed when the agent errors offline", () => {
+      const { failHead } = setup({
+        connStatus: "error",
+        agentUnavailable: "connect_failed",
+        linkUp: false,
+      })
+      expect(failHead).not.toHaveBeenCalled()
+    })
+
+    it("shows no slow-start wait and no reconnect button", () => {
+      const { result } = setup({ connStatus: "connecting", linkUp: false })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS + 1000)
+      })
+      expect(result.current.queueSlowWaitSeconds).toBeNull()
+      expect(result.current.onQueueReconnect).toBeUndefined()
+    })
+
+    it("does not retry a not_ready head until the link is back", () => {
+      const { rerender, retry } = setup({
+        queue: [item("not_ready")],
+        connStatus: "connected",
+        connectionReady: true,
+        linkUp: false,
+      })
+      expect(retry).not.toHaveBeenCalled()
+      rerender({
+        ...base,
+        queue: [item("not_ready")],
+        connStatus: "connected",
+        connectionReady: true,
+        linkUp: true,
+      })
+      expect(retry).toHaveBeenCalledTimes(1)
+      expect(retry).toHaveBeenCalledWith("q1")
+    })
+
+    it("leaves an offline-failed head to the offline auto-retry, never retrying it itself", () => {
+      // 同一条消息不能被两套自动重试各发一次：离线失败的归 #1962 那套。
+      const { rerender, retry } = setup({
+        queue: [item("offline")],
+        linkUp: false,
+      })
+      rerender({
+        ...base,
+        queue: [item("offline")],
+        connStatus: "connected",
+        connectionReady: true,
+        linkUp: true,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS * 2)
+      })
+      expect(retry).not.toHaveBeenCalled()
+    })
+
+    it("resumes the usual timeout once the link is back", () => {
+      const { rerender, failHead, handleFocus } = setup({
+        connStatus: "disconnected",
+        linkUp: false,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS * 2)
+      })
+      rerender({ ...base, connStatus: "disconnected", linkUp: true })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
+      })
+      expect(failHead).toHaveBeenCalledWith("not_ready")
+      expect(handleFocus).toHaveBeenCalledTimes(1)
+    })
   })
 })

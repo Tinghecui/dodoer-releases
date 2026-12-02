@@ -2339,6 +2339,7 @@
       "importing": "Import en cours...",
       "error": "Erreur : {message}",
       "loadFailed": "Impossible de charger les conversations",
+      "staleListNotice": "Hors ligne, dernière liste chargée affichée",
       "foldersLoadFailed": "Impossible de charger la liste des projets",
       "retry": "Réessayer",
       "completeAllSessions": "Terminer toutes les sessions",
@@ -5947,7 +5948,12 @@
     "webAssetsChangedTitle": "Une nouvelle version de l'interface est prête ({version})",
     "webAssetsChangedDescription": "Rechargez la page pour l'utiliser. Vous pouvez aussi continuer à travailler sans recharger.",
     "filesChangedTitle": "Les fichiers de cette page ont été mis à jour",
-    "filesChangedDescription": "Le serveur a été mis à jour et n'a plus certains fichiers de cette page. Rechargez la page pour continuer."
+    "filesChangedDescription": "Le serveur a été mis à jour et n'a plus certains fichiers de cette page. Rechargez la page pour continuer.",
+    "offlineBadge": "Hors ligne",
+    "offlineRetry": "Réessayer",
+    "offlineBadgeHint": "Impossible de joindre le serveur. Ce qui est déjà ouvert reste lisible ; la reconnexion se fait toute seule, ou réessayez maintenant.",
+    "offlineUnavailable": "Indisponible hors ligne",
+    "offlineComposerHint": "Hors ligne, envoi dès le retour de la connexion"
   },
   "LiveFeedback": {
     "placeholder": "Envoyez une note à {agent} pendant qu'il travaille…",

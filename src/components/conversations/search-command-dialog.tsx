@@ -46,6 +46,7 @@ import {
 import { cn } from "@/lib/utils"
 import { toErrorMessage } from "@/lib/app-error"
 import { formatConversationTitle } from "@/lib/conversation-title"
+import { useWebOffline } from "@/hooks/use-web-offline"
 
 type SearchTab = "conversations" | "files"
 /** Which projects the conversations tab searches. */
@@ -96,6 +97,10 @@ export function SearchCommandDialog({
   onOpenChange,
 }: SearchCommandDialogProps) {
   const t = useTranslations("Folder.search")
+  const tWebConnection = useTranslations("WebConnection")
+  // #2161：会话、文件搜索都要服务器做，离线时搜索框置灰并说明原因，不发请求
+  // （发了也只会得到「搜索失败」）。连上以后照常按框里的字搜。
+  const offline = useWebOffline()
   // 错误转出来可能是空字符串（例如 500 的响应体是 JSON 空字符串），
   // 那也是失败，只是没有原因可写，不能当成没有结果（#1514）
   const failedText = (message: string) =>
@@ -157,7 +162,7 @@ export function SearchCommandDialog({
     retry: retryFileSearch,
   } = useFileTree({
     folderPath: folderPath || undefined,
-    enabled: open && activeTab === "files",
+    enabled: open && activeTab === "files" && !offline,
     query,
   })
 
@@ -238,6 +243,11 @@ export function SearchCommandDialog({
   useEffect(() => {
     if (activeTab !== "conversations") return
     searchSeqRef.current += 1
+    if (offline) {
+      if (debounceRef.current) clearTimeout(debounceRef.current)
+      setSearching(false)
+      return
+    }
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => {
       doSearch(query, agentFilter)
@@ -245,7 +255,7 @@ export function SearchCommandDialog({
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current)
     }
-  }, [query, agentFilter, doSearch, activeTab])
+  }, [query, agentFilter, doSearch, activeTab, offline])
 
   // Reset state when dialog closes
   useEffect(() => {
@@ -302,8 +312,11 @@ export function SearchCommandDialog({
     [revealInFileTree, openFilePreview, onOpenChange]
   )
 
-  const placeholder =
-    activeTab === "conversations" ? t("placeholder") : t("filePlaceholder")
+  const placeholder = offline
+    ? tWebConnection("offlineUnavailable")
+    : activeTab === "conversations"
+      ? t("placeholder")
+      : t("filePlaceholder")
 
   return (
     <CommandDialog
@@ -406,6 +419,7 @@ export function SearchCommandDialog({
         placeholder={placeholder}
         value={query}
         onValueChange={setQuery}
+        disabled={offline}
       />
 
       {/* Agent filter (conversations tab only). Wraps: one chip per agent type
@@ -452,7 +466,9 @@ export function SearchCommandDialog({
         {activeTab === "conversations" && (
           <>
             <CommandEmpty>
-              {searching ? (
+              {offline ? (
+                tWebConnection("offlineUnavailable")
+              ) : searching ? (
                 t("searching")
               ) : searchError !== null ? (
                 <span className="flex flex-col items-center gap-2">
@@ -562,7 +578,9 @@ export function SearchCommandDialog({
         {activeTab === "files" && (
           <>
             <CommandEmpty>
-              {filesLoading ? (
+              {offline ? (
+                tWebConnection("offlineUnavailable")
+              ) : filesLoading ? (
                 t("searching")
               ) : filesError !== null ? (
                 <span className="flex flex-col items-center gap-2">

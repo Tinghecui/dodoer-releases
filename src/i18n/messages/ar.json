@@ -2339,6 +2339,7 @@
       "importing": "جارٍ الاستيراد...",
       "error": "خطأ: {message}",
       "loadFailed": "تعذّر تحميل المحادثات",
+      "staleListNotice": "غير متصل، تُعرض آخر قائمة محمّلة",
       "foldersLoadFailed": "تعذّر تحميل قائمة المشاريع",
       "retry": "إعادة المحاولة",
       "completeAllSessions": "إكمال جميع الجلسات",
@@ -5947,7 +5948,12 @@
     "webAssetsChangedTitle": "يتوفر إصدار جديد من الواجهة ({version})",
     "webAssetsChangedDescription": "أعد تحميل الصفحة لاستخدامه. يمكنك أيضًا مواصلة العمل دون إعادة التحميل.",
     "filesChangedTitle": "تم تحديث ملفات هذه الصفحة",
-    "filesChangedDescription": "تم تحديث الخادم ولم تعد بعض ملفات هذه الصفحة متوفرة. أعد تحميل الصفحة للمتابعة."
+    "filesChangedDescription": "تم تحديث الخادم ولم تعد بعض ملفات هذه الصفحة متوفرة. أعد تحميل الصفحة للمتابعة.",
+    "offlineBadge": "غير متصل",
+    "offlineRetry": "إعادة المحاولة",
+    "offlineBadgeHint": "تعذّر الوصول إلى الخادم. ما فتحته يبقى قابلاً للقراءة؛ يُعاد الاتصال تلقائيًا، أو أعد المحاولة الآن.",
+    "offlineUnavailable": "غير متاح دون اتصال",
+    "offlineComposerHint": "غير متصل، ستُرسل عند عودة الاتصال"
   },
   "LiveFeedback": {
     "placeholder": "أرسل ملاحظة إلى {agent} أثناء عمله…",

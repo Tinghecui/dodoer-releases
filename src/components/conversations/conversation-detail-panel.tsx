@@ -1578,6 +1578,14 @@ const ConversationTabView = memo(function ConversationTabView({
   //   - #1539：not_ready 的就绪后自动重试一次；
   //   - #1006：连接还在起来、只是慢，显示已等几秒和「重新连接」，不标失败。
   // 能不能强制重连按 canAutoConnect 判断（后台标签也做），同后台自动重发。
+  // 网页和服务器之间的连接好不好（桌面端一直算好的）。断了的时候排队保护整组
+  // 暂停（#2161），离线发送的自动重发（#1962，下面）等它恢复再重试。
+  const webLinkUp =
+    useSyncExternalStore(
+      subscribeWebConnection,
+      getWebConnectionSnapshot,
+      getWebConnectionServerSnapshot
+    ) === "connected"
   const { queueSlowWaitSeconds, onQueueReconnect } = useQueueConnectWatchdog({
     queue: msgQueue,
     connStatus,
@@ -1587,6 +1595,7 @@ const ConversationTabView = memo(function ConversationTabView({
     isActive,
     canAutoConnect,
     agentUnavailable,
+    linkUp: webLinkUp,
     failHead: mqFailHead,
     retry: mqRetry,
     handleFocus,
@@ -1595,15 +1604,9 @@ const ConversationTabView = memo(function ConversationTabView({
   })
 
   // Cowork 加的（#1962）：网页连不上服务器时点发送，消息放回排队区、标成
-  // offline 失败（见 handleSend 里的 onSendFailed）。顶上的「正在重新连接」
-  // 消失、智能体能发了，就自动重试一次，由排队区照常发出；又失败的照常留着
-  // 失败和重试按钮。桌面端连接一直算好的，也不会有这种失败。
-  const webLinkUp =
-    useSyncExternalStore(
-      subscribeWebConnection,
-      getWebConnectionSnapshot,
-      getWebConnectionServerSnapshot
-    ) === "connected"
+  // offline 失败（见 handleSend 里的 onSendFailed）。离线标记消失、智能体能发
+  // 了，就自动重试一次，由排队区照常发出；又失败的照常留着失败和重试按钮。
+  // 桌面端连接一直算好的，也不会有这种失败。（webLinkUp 在上面排队保护那里算。）
   const { wasAutoRetried: wasOfflineAutoRetried } = useOfflineSendAutoRetry({
     head: msgQueue[0] ?? null,
     linkUp: webLinkUp,

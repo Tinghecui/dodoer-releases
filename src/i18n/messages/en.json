@@ -2339,6 +2339,7 @@
       "importing": "Importing...",
       "error": "Error: {message}",
       "loadFailed": "Couldn't load conversations",
+      "staleListNotice": "Offline, showing the last loaded list",
       "foldersLoadFailed": "Couldn't load projects",
       "retry": "Retry",
       "completeAllSessions": "Complete all sessions",
@@ -5947,7 +5948,12 @@
     "webAssetsChangedTitle": "A new version of the interface is ready ({version})",
     "webAssetsChangedDescription": "Reload the page to use it. You can also keep working without reloading.",
     "filesChangedTitle": "This page's files have been updated",
-    "filesChangedDescription": "The server was updated and no longer has some of this page's files. Reload the page to continue."
+    "filesChangedDescription": "The server was updated and no longer has some of this page's files. Reload the page to continue.",
+    "offlineBadge": "Offline",
+    "offlineRetry": "Retry",
+    "offlineBadgeHint": "Can't reach the server. What you've already opened can still be read; it reconnects by itself, or retry now.",
+    "offlineUnavailable": "Unavailable while offline",
+    "offlineComposerHint": "Offline, sends once back online"
   },
   "LiveFeedback": {
     "placeholder": "Send a note to {agent} while it works…",

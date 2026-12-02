@@ -2339,6 +2339,7 @@
       "importing": "Importiere...",
       "error": "Fehler: {message}",
       "loadFailed": "Unterhaltungen konnten nicht geladen werden",
+      "staleListNotice": "Offline, zuletzt geladene Liste wird angezeigt",
       "foldersLoadFailed": "Projektliste konnte nicht geladen werden",
       "retry": "Erneut versuchen",
       "completeAllSessions": "Alle Sitzungen abschließen",
@@ -5947,7 +5948,12 @@
     "webAssetsChangedTitle": "Eine neue Version der Oberfläche ist bereit ({version})",
     "webAssetsChangedDescription": "Lade die Seite neu, um sie zu verwenden. Du kannst auch ohne Neuladen weiterarbeiten.",
     "filesChangedTitle": "Die Dateien dieser Seite wurden aktualisiert",
-    "filesChangedDescription": "Der Server wurde aktualisiert und hat einige Dateien dieser Seite nicht mehr. Lade die Seite neu, um fortzufahren."
+    "filesChangedDescription": "Der Server wurde aktualisiert und hat einige Dateien dieser Seite nicht mehr. Lade die Seite neu, um fortzufahren.",
+    "offlineBadge": "Offline",
+    "offlineRetry": "Erneut versuchen",
+    "offlineBadgeHint": "Der Server ist nicht erreichbar. Bereits Geöffnetes bleibt lesbar; die Verbindung wird automatisch wiederhergestellt, oder jetzt erneut versuchen.",
+    "offlineUnavailable": "Offline nicht verfügbar",
+    "offlineComposerHint": "Offline, wird gesendet, sobald die Verbindung zurück ist"
   },
   "LiveFeedback": {
     "placeholder": "Sende {agent} eine Notiz, während er arbeitet…",

@@ -1059,6 +1059,9 @@ export function SidebarConversationList({
   // 不然看起来像会话全没了；取到过以后的后台刷新照旧显示列表。
   const initialLoading = loading && !conversationsLoaded
   const error = useAppWorkspaceStore((s) => s.conversationsError)
+  // #2161：拉失败了但手上还有上次的列表：不换成错误页，列表照常显示，
+  // 上面加一行「离线，显示的是上次的列表」。一条都没有时才是错误页。
+  const staleListError = !!error && conversations.length > 0
   // #540: 项目列表一次都没取到时的原因（取到过的瞬时失败 store 不记）。
   const foldersError = useAppWorkspaceStore((s) => s.foldersError)
   // #872: 项目列表取到过没有。没取到过（比如被限流、store 正在重试）时
@@ -3995,15 +3998,44 @@ export function SidebarConversationList({
         </div>
       )}
 
+      {staleListError && (
+        // #2161：拉列表失败（多半是断网）但手上有上次的列表：列表照常显示、
+        // 能点开，上面只加一行小字和「重试」。失败那一刻仍只给按钮、不定时
+        // 重试（#439）；连接恢复时由 AppWorkspaceProvider 自动重拉一次。
+        <div
+          data-sidebar-stale-list=""
+          className="flex shrink-0 items-center gap-1.5 px-3 pb-1 text-xs text-muted-foreground"
+        >
+          <span className="min-w-0 flex-1 truncate" title={error ?? undefined}>
+            {t("staleListNotice")}
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="h-5 shrink-0 gap-1 px-1.5 text-xs"
+            disabled={refreshing}
+            onClick={() => void refreshConversations()}
+          >
+            {refreshing ? (
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <RotateCw className="size-3" aria-hidden="true" />
+            )}
+            {t("retry")}
+          </Button>
+        </div>
+      )}
+
       {loading && !refreshing ? (
         <div className="px-3 space-y-1.5 overflow-hidden">
           {Array.from({ length: 6 }).map((_, i) => (
             <Skeleton key={i} className="h-14 w-full rounded-md" />
           ))}
         </div>
-      ) : error ? (
-        // 列表没加载出来：说清楚、给「重试」（#439，定的是只给按钮、不自动
-        // 重试；限流的照旧由 store 每 5 秒自己重试），点了不用刷新整页。
+      ) : error && !staleListError ? (
+        // 列表没加载出来、手上一条都没有：说清楚、给「重试」（#439，定的是只给
+        // 按钮、不自动重试；限流的照旧由 store 每 5 秒自己重试），点了不用刷新整页。
         <div
           role="alert"
           className="flex-1 flex flex-col items-center justify-center gap-2 px-3 text-center"

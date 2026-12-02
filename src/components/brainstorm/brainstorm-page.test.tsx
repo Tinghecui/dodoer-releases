@@ -52,6 +52,11 @@ vi.mock("@/contexts/acp-connections-context", () => ({
   }),
 }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
+// #2161：网页和服务器之间断了没有。
+const net = vi.hoisted(() => ({ offline: false }))
+vi.mock("@/hooks/use-web-offline", () => ({
+  useWebOffline: () => net.offline,
+}))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({
     routeId: "brainstorm",
@@ -143,6 +148,7 @@ function renderPage() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  net.offline = false
   spies.listeners.clear()
   localStorage.clear()
   useAwaitingUserStore.setState({
@@ -310,6 +316,27 @@ describe("BrainstormPage", () => {
     )
     const row = screen.getAllByTestId("brainstorm-row")[0]
     expect(within(row).getByText("Discussing")).toBeInTheDocument()
+  })
+
+  // #2161：离线时「开始讨论」做不了（要服务器记下、智能体回答），置灰并说明。
+  it("greys out Start discussion while offline, saying why", async () => {
+    net.offline = true
+    mockList.mockResolvedValue({
+      folder: FOLDER,
+      sessions: [session(conv(3, "Line one"), { note: "Line one" })],
+    })
+    renderPage()
+    await screen.findByTestId("brainstorm-surface")
+    const btn = screen.getByRole("button", { name: "Start discussion" })
+    expect(btn).toBeDisabled()
+    expect(btn).toHaveAttribute(
+      "title",
+      enMessages.WebConnection.offlineUnavailable
+    )
+    await userEvent.click(btn)
+    expect(mockStart).not.toHaveBeenCalled()
+    // 随手记本身照样能看。
+    expect(screen.getByTestId("brainstorm-note")).toHaveTextContent("Line one")
   })
 
   it("keeps the note and Start discussion when starting fails", async () => {

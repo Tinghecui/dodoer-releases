@@ -81,6 +81,9 @@ pub(crate) mod handoff_lines;
 // 剩下的字节和连接种子；交接中止时恢复。
 pub mod connection_handoff;
 
+// 交接期间新发来的消息排着等（#1982 第 6 行）。
+pub mod prompt_gate;
+
 // 技术验证（#1981）：原地换程序时接上已经握过手的连接。只有测试。
 #[cfg(all(test, unix))]
 mod handoff_spike_tests;

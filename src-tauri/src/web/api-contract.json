@@ -415,6 +415,7 @@
     "POST /api/git_status": "web",
     "POST /api/git_update_branch": "web",
     "POST /api/git_worktree_add": "web",
+    "POST /api/handoff": "控制面升级时调（原地换程序，#1982）",
     "POST /api/health": "web",
     "POST /api/history_export_ticket": "web",
     "POST /api/history_import": "web",

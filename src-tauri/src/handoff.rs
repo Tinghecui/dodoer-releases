@@ -21,6 +21,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::acp::connection_handoff::ConnectionSeed;
 
+// 原地换程序这一步本身：目标、带过去的 fd、日志 guard（第 6 行）。
+pub mod exec;
+// 交接编排：`POST /api/handoff` 背后的流程（第 6 行）。第 1 阶段只在 Linux 上做。
+#[cfg(target_os = "linux")]
+pub mod orchestrate;
+
+/// 这里能不能交接：只有 Linux 上的 `codeg-server`（不是桌面版），而且不是「stdin 断开即退出」
+/// 起的（桌面 app 起的本地 daemon、`codeg-cli --standalone`）。`exit_on_stdin_eof` 是
+/// `CODEG_EXIT_ON_STDIN_EOF` 的值。能交接时回 `None`。
+pub fn unsupported_reason(exit_on_stdin_eof: Option<&str>) -> Option<&'static str> {
+    if !cfg!(all(target_os = "linux", not(feature = "tauri-runtime"))) {
+        return Some("only the Linux codeg-server can hand off");
+    }
+    if exit_on_stdin_eof == Some("1") {
+        return Some("this server exits when its stdin closes (a desktop app's own daemon)");
+    }
+    None
+}
+
 /// 数据目录里清单的文件名。
 pub const MANIFEST_FILE: &str = "handoff-manifest.json";
 
@@ -610,6 +629,16 @@ mod tests {
             let reason = rejection(&value);
             assert!(reason.contains(needle), "{needle}: {reason}");
         }
+    }
+
+    /// 第 1 阶段只有 Linux 上的 `codeg-server` 能交接；桌面版、别的平台、桌面 app 起的
+    /// 本地 daemon（stdin 断开即退出）都回「不支持」。
+    #[test]
+    fn only_a_linux_server_not_tied_to_its_stdin_can_hand_off() {
+        let supported = cfg!(all(target_os = "linux", not(feature = "tauri-runtime")));
+        assert_eq!(unsupported_reason(None).is_none(), supported);
+        assert_eq!(unsupported_reason(Some("0")).is_none(), supported);
+        assert!(unsupported_reason(Some("1")).is_some());
     }
 
     #[test]

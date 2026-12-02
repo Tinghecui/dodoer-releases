@@ -124,6 +124,8 @@ struct Resolved {
     settings: CoworkSettings,
     token: Option<String>,
     source: TokenSource,
+    /// 启动时从环境里删掉过密钥（[`strip_secret_env`]）。原地换程序（#1982）以后新程序拿不到它们。
+    secrets_stripped: bool,
 }
 
 static RESOLVED: OnceLock<Resolved> = OnceLock::new();
@@ -412,6 +414,7 @@ pub fn init_process_env() -> Result<(), String> {
         settings,
         token,
         source,
+        secrets_stripped: !stripped.is_empty(),
     });
     Ok(())
 }
@@ -625,6 +628,44 @@ fn reexec_allowed_for(source: TokenSource, supervised: bool) -> Result<(), AppCo
             "Restarting in place is disabled when the token comes from CODEG_TOKEN (it is removed from the environment at startup); restart the service instead",
         )),
         _ => Ok(()),
+    }
+}
+
+/// 交接入口（`/api/handoff`，#1982）能不能原地换程序：启动时读走、从环境里删掉的东西
+/// （令牌文件或 `CODEG_TOKEN` 给的令牌、`strip_secret_env` 删掉的密钥、环境变量给的遥测配置）
+/// `execve` 以后新程序拿不到，令牌丢了就是所有人都登不进来。这些东西经继承的匿名 fd
+/// 交过去是 #1982 第 8 行的事，在那之前有它们就拒绝。
+///
+/// 和 [`ensure_reexec_allowed`] 分开：交接不看 `CODEG_UPDATE_DISABLED`（Cowork 一直开着它，
+/// 版本由控制面换，换的正是这个入口），也不看 supervisor（原地换程序不经过它的环境）。
+/// 网页的「重启 / 自升级」照旧走 [`ensure_reexec_allowed`]。
+pub fn ensure_handoff_allowed() -> Result<(), AppCommandError> {
+    let (source, stripped) = match resolved() {
+        Some(r) => (r.source, r.secrets_stripped),
+        None => (TokenSource::Default, false),
+    };
+    handoff_allowed_for(source, stripped, crate::telemetry::config_came_from_env())
+}
+
+fn handoff_allowed_for(
+    source: TokenSource,
+    secrets_stripped: bool,
+    telemetry_from_env: bool,
+) -> Result<(), AppCommandError> {
+    let lost = match source {
+        TokenSource::File => Some("the access token (CODEG_TOKEN_FILE)"),
+        TokenSource::Env => Some("the access token (CODEG_TOKEN)"),
+        TokenSource::Default if secrets_stripped => Some("secrets removed from the environment"),
+        TokenSource::Default if telemetry_from_env => {
+            Some("the telemetry settings (CODEG_TELEMETRY_*)")
+        }
+        TokenSource::Default => None,
+    };
+    match lost {
+        Some(what) => Err(AppCommandError::permission_denied(format!(
+            "Handoff is not available yet: {what} would not survive replacing the program in place; restart the service instead"
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -2697,6 +2738,25 @@ mod tests {
         assert!(get(&[("CODEG_BRIDGE_PORTS", "3081-3090")], true).is_empty());
         assert!(get(&[("CODEG_BRIDGE_PORTS", "")], true).is_empty());
         assert!(get(&[("CODEG_BRIDGE_HOST_PATTERN", "*.dev.x")], true).is_empty());
+    }
+
+    /// 交接（#1982）：令牌、删掉的密钥、环境变量给的遥测配置在原地换程序以后都会丢，
+    /// 有其中任何一样就拒绝；和网页的「重启 / 自升级」不同，不看 supervisor。
+    #[test]
+    fn handoff_needs_everything_read_at_startup_to_survive() {
+        assert!(handoff_allowed_for(TokenSource::Default, false, false).is_ok());
+        for (source, stripped, telemetry) in [
+            (TokenSource::File, false, false),
+            (TokenSource::Env, false, false),
+            (TokenSource::Default, true, false),
+            (TokenSource::Default, false, true),
+        ] {
+            let err = handoff_allowed_for(source, stripped, telemetry).unwrap_err();
+            assert_eq!(err.code, crate::app_error::AppErrorCode::PermissionDenied);
+            assert!(err.message.contains("Handoff"), "{}", err.message);
+        }
+        // 网页的「重启 / 自升级」的限制不变。
+        assert!(reexec_allowed_for(TokenSource::Env, true).is_ok());
     }
 
     #[test]

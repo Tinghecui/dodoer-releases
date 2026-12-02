@@ -2950,6 +2950,10 @@ pub async fn spawn_agent_connection(
     // directory could not be created) means the child inherits the ambient
     // temp dir exactly as it did before.
     let scratch = crate::acp::scratch_dir::create(agent_type);
+    // 交出连接时临时目录名进交接清单，换上来的程序把它登记回去（#1982）。
+    if let (Some(slot), Some(scratch)) = (handoff_slot.as_ref(), scratch.as_ref()) {
+        slot.set_scratch_dir(Some(scratch.name().to_string()));
+    }
     let (agent, prompt_usage_mode) = match build_agent(
         agent_type,
         &runtime_env,

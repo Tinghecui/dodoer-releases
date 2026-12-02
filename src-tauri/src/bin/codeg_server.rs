@@ -13,6 +13,8 @@ fn main() -> ExitCode {
     // in-place upgrade swaps the binary mid-run; `current_exe()` would then
     // resolve to a `" (deleted)"` path on Linux). Cheap, single-shot.
     codeg_lib::update::runtime::prime_self_exe();
+    // 交接（#1982）原地换程序时换成启动时的 `argv[0]`（服务器上是一个软链），命令行原样带过去。
+    codeg_lib::handoff::exec::record_argv();
 
     // Support --version flag
     let args: Vec<String> = std::env::args().collect();
@@ -129,7 +131,10 @@ fn main() -> ExitCode {
     // below — captures even the CODEG_HOME warning and the FATAL upload-quota
     // abort. Hold the guard for the whole process so buffered file lines flush
     // on a graceful exit.
-    let _log_guard = codeg_lib::logging::init::init_server();
+    // 交接（#1982）在 `execve` 之前要把它丢掉（`execve` 不跑析构），所以放在交接拿得到的地方；
+    // 平时和原来一样，`main` 返回时丢掉。
+    let _log_guard =
+        codeg_lib::handoff::exec::HeldLogGuard::hold(codeg_lib::logging::init::init_server());
     codeg_lib::cowork::log_startup();
     // Cowork fork: Sentry, when CODEG_TELEMETRY_* says so (`telemetry`). Now,
     // before any thread exists: threads started later inherit the client.

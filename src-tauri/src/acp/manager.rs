@@ -565,6 +565,8 @@ pub struct ConnectionManager {
     /// to-do task's retry still resumes its session wherever the task put it.
     /// Bounded by the number of conversations moved in one process lifetime.
     relocated: Arc<std::sync::Mutex<std::collections::HashSet<i32>>>,
+    /// 交接期间新发来的消息排着等（#1982，见 `prompt_gate`）。`clone_ref` 共用同一个。
+    prompt_gate: crate::acp::prompt_gate::PromptGate,
     /// #2101：按会话串行的重启锁（[`ConnectionManager::restart_agent`]）。
     /// 键见 [`restart_lock_key`]；和 `spawn_locks` 一样只增不删，条数以
     /// 本进程里重启过的会话数为限。
@@ -759,6 +761,17 @@ impl ConversationConnectionsLock {
     }
 }
 
+/// [`ConnectionManager::handoff_candidates`] 的一项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffCandidate {
+    pub id: String,
+    pub conversation_id: Option<i32>,
+    /// 在跑回合（含等人回答的权限请求、提问、计划审批）。
+    pub running: bool,
+    /// agent 的临时目录名。
+    pub scratch_dir: Option<String>,
+}
+
 /// #2101：重启完成后向所有客户端广播的频道，载荷是 [`ConnectionRestartedEvent`]。
 pub const CONNECTION_RESTARTED_EVENT: &str = "acp://connection-restarted";
 
@@ -845,6 +858,7 @@ impl ConnectionManager {
             question_registration: Arc::new(Mutex::new(())),
             pending_plan_approvals: Arc::new(Mutex::new(HashMap::new())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
+            prompt_gate: Default::default(),
             restart_locks: Arc::new(Mutex::new(HashMap::new())),
             restarted_to: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
@@ -866,6 +880,7 @@ impl ConnectionManager {
             question_registration: self.question_registration.clone(),
             pending_plan_approvals: self.pending_plan_approvals.clone(),
             relocated: self.relocated.clone(),
+            prompt_gate: self.prompt_gate.clone(),
             restart_locks: self.restart_locks.clone(),
             restarted_to: self.restarted_to.clone(),
         }
@@ -923,6 +938,7 @@ impl ConnectionManager {
             question_registration: Arc::new(Mutex::new(())),
             pending_plan_approvals: Arc::new(Mutex::new(HashMap::new())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
+            prompt_gate: Default::default(),
             restart_locks: Arc::new(Mutex::new(HashMap::new())),
             restarted_to: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
@@ -1743,6 +1759,8 @@ impl ConnectionManager {
         conn_id: &str,
         blocks: Vec<PromptInputBlock>,
     ) -> Result<(), AcpError> {
+        // 交接期间排着等（#1982，`prompt_gate`）；通行证拿到放进队列为止。
+        let _gate_pass = self.prompt_gate.enter().await?;
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
         let _guard = prompt_lock.lock_owned().await;
         let direct_user = direct_user_excerpt(&blocks);
@@ -1934,6 +1952,10 @@ impl ConnectionManager {
                 "delegation link is incompatible with caller-supplied conversation_id".to_string(),
             ));
         }
+
+        // 交接期间排着等（#1982，`prompt_gate`），在任何副作用（建对话行、标进行中、
+        // 广播用户消息）之前；通行证拿到这个函数返回为止，关闸门的一方等它走完。
+        let _gate_pass = self.prompt_gate.enter().await?;
 
         // Acquire the per-connection prompt lock for the entire link-check
         // + DB write + emit + cmd_tx.send sequence. Two concurrent prompts
@@ -2703,6 +2725,11 @@ impl ConnectionManager {
             .map_err(|_| AcpError::protocol("Async task stop reply channel closed".to_string()))?
     }
 
+    /// 交接期间新发来的消息排着等的闸门（#1982，见 `prompt_gate`）。
+    pub fn prompt_gate(&self) -> &crate::acp::prompt_gate::PromptGate {
+        &self.prompt_gate
+    }
+
     /// 交出一条连接（#1982，见 `connection_handoff`）：只在回合之间做，回合进行中回
     /// `TurnInProgress`。成功时连接停着（读端停、写端锁住，agent 进程不动），票被丢掉时
     /// 接着跑。交接编排（`/api/handoff`）一条一条调它。
@@ -2726,6 +2753,51 @@ impl ConnectionManager {
         reply_rx
             .await
             .map_err(|_| AcpError::protocol("Handoff reply channel closed".to_string()))?
+    }
+
+    /// 交接编排（#1982 第 6 行）看的每条连接：在不在跑回合、绑的对话、临时目录名。
+    ///
+    /// 「在跑」：状态是 `Prompting`、回合闸门还没放（`turn_in_flight`），或者有等人回答的
+    /// 权限请求、提问、计划审批（它们都在一轮里面，按在跑算）。
+    pub async fn handoff_candidates(&self) -> Vec<HandoffCandidate> {
+        let entries = {
+            let connections = self.connections.lock().await;
+            connections
+                .values()
+                .map(|c| (c.id.clone(), Arc::clone(&c.state)))
+                .collect::<Vec<_>>()
+        };
+        // 两张表一张一张看，不同时拿两把锁。
+        let mut waiting_on_people: std::collections::HashSet<String> = self
+            .pending_questions
+            .lock()
+            .await
+            .values()
+            .map(|q| q.parent_connection_id.clone())
+            .collect();
+        waiting_on_people.extend(
+            self.pending_plan_approvals
+                .lock()
+                .await
+                .values()
+                .map(|a| a.parent_connection_id.clone()),
+        );
+        let mut result = Vec::with_capacity(entries.len());
+        for (id, state) in entries {
+            let st = state.read().await;
+            let running = st.status == ConnectionStatus::Prompting
+                || st.turn_in_flight
+                || st.pending_permission.is_some()
+                || waiting_on_people.contains(&id);
+            result.push(HandoffCandidate {
+                conversation_id: st.conversation_id,
+                running,
+                scratch_dir: st.handoff.as_ref().and_then(|slot| slot.scratch_dir()),
+                id,
+            });
+        }
+        result.sort_by(|a, b| a.id.cmp(&b.id));
+        result
     }
 
     /// 认领上一代交出来的一条连接（#1982 第 4 行），用原来的 `connection_id` 登记，

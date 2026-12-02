@@ -142,6 +142,12 @@ pub struct TelemetryGuard {
     _client: Option<client::ClientGuard>,
 }
 
+/// 遥测配置是不是启动时从环境变量读来的（读完已经从环境里删掉）。原地换程序（#1982）
+/// 以后新程序拿不到它，交接入口据此拒绝（`cowork::ensure_handoff_allowed`）。
+pub fn config_came_from_env() -> bool {
+    TAKEN.get().is_some_and(|config| config.from_env())
+}
+
 fn taken_config() -> config::TelemetryConfig {
     TAKEN
         .get()

@@ -276,6 +276,8 @@ pub struct HandoffSlot {
 struct SlotInner {
     transport: Mutex<Option<Arc<TransportHandoff>>>,
     initialize: Mutex<Option<serde_json::Value>>,
+    /// agent 的临时目录名（`scratch_dir`），进交接清单。
+    scratch_dir: Mutex<Option<String>>,
     /// 屏障被处理到时，它带的「停下时交出去的行数」。
     barrier: Mutex<Option<usize>>,
     barrier_notify: tokio::sync::Notify,
@@ -318,6 +320,15 @@ impl HandoffSlot {
 
     pub(crate) fn initialize(&self) -> Option<serde_json::Value> {
         lock(&self.inner.initialize).clone()
+    }
+
+    /// 起 agent 时建的临时目录名，交接编排写进清单（#1982 第 6 行）。
+    pub(crate) fn set_scratch_dir(&self, name: Option<String>) {
+        *lock(&self.inner.scratch_dir) = name;
+    }
+
+    pub(crate) fn scratch_dir(&self) -> Option<String> {
+        lock(&self.inner.scratch_dir).clone()
     }
 
     fn mark_barrier(&self, emitted: usize) {

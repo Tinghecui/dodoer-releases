@@ -1776,6 +1776,8 @@ pub fn build_router_with_proxy_auth(
             post(handlers::app_update::perform_app_update),
         )
         .route("/restart_app", post(handlers::app_update::restart_app))
+        // 原地换成新版本的程序、agent 进程不动（#1982，控制面升级时调）。
+        .route("/handoff", post(handlers::handoff::handoff))
         .route("/rollback_app", post(handlers::app_update::rollback_app))
         // ─── Chat Channels ───
         .route(

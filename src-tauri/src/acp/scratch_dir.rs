@@ -471,6 +471,11 @@ impl LaunchScratch {
         &self.path
     }
 
+    /// 登记表里的名字（[`scratch_root`] 下的目录名）。
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Give the directory back. Returns immediately: the bounded retry ladder
     /// goes onto the current runtime, so teardown never waits on a filesystem
     /// that may be holding a sharing violation.

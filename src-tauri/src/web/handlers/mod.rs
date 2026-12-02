@@ -34,6 +34,7 @@ pub mod folders;
 pub mod forge;
 pub mod generative_ui;
 pub mod git;
+pub mod handoff;
 pub mod history_archive;
 pub mod jenny_loop;
 pub mod jenny_progress;

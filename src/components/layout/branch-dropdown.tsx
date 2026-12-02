@@ -334,6 +334,7 @@ export function BranchDropdown({
 
   useEffect(() => {
     if (!folderId) return
+    let cancelled = false
     let unlisten: (() => void) | null = null
     subscribe<GitCommitSucceededEventPayload>(
       "folder://git-commit-succeeded",
@@ -353,18 +354,23 @@ export function BranchDropdown({
       }
     )
       .then((fn) => {
-        unlisten = fn
+        // 卸载早于订阅接上时，接上后立刻退订，不然监听器漏在那里，
+        // 下次再挂上又多一个，一次推送弹好几个提示。
+        if (cancelled) fn()
+        else unlisten = fn
       })
       .catch((err) => {
         console.error("[BranchDropdown] failed to listen commit event:", err)
       })
     return () => {
+      cancelled = true
       unlisten?.()
     }
   }, [folderId, refresh, t])
 
   useEffect(() => {
     if (!folderId) return
+    let cancelled = false
     let unlisten: (() => void) | null = null
     subscribe<GitPushSucceededEventPayload>(
       "folder://git-push-succeeded",
@@ -382,17 +388,26 @@ export function BranchDropdown({
         } else {
           description = t("toasts.pushedCommits", { count: pushed_commits })
         }
-        toast.success(t("toasts.pushCodeCompleted"), { description })
+        // 和提交成功一样按文件夹固定 id：每个会话标签、画布卡片各挂一个本组件，
+        // 都在听同一条推送广播，共用一个 id 才会合成一个提示，不会叠好几个。
+        toast.success(t("toasts.pushCodeCompleted"), {
+          id: `git-push-succeeded:${folderId}`,
+          description,
+        })
         refresh()
       }
     )
       .then((fn) => {
-        unlisten = fn
+        // 卸载早于订阅接上时，接上后立刻退订，不然监听器漏在那里，
+        // 下次再挂上又多一个，一次推送弹好几个提示。
+        if (cancelled) fn()
+        else unlisten = fn
       })
       .catch((err) => {
         console.error("[BranchDropdown] failed to listen push event:", err)
       })
     return () => {
+      cancelled = true
       unlisten?.()
     }
   }, [folderId, refresh, t])

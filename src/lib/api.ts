@@ -93,6 +93,7 @@ import type {
   ForgeTaskLink,
   WorkTask,
   WorkTaskChangedFile,
+  WorkTaskDiffAnchor,
   WorkTaskConfig,
   WorkTaskDraft,
   WorkTaskEvent,
@@ -4864,6 +4865,14 @@ export async function workTaskDiff(
   file?: string | null
 ): Promise<string> {
   return getTransport().call("work_task_diff", { id, file: file ?? null })
+}
+
+/** 变更列表里一个文件的两侧在哪：图片按前后对比显示时用。 */
+export async function workTaskDiffAnchor(
+  id: number,
+  file: string
+): Promise<WorkTaskDiffAnchor> {
+  return getTransport().call("work_task_diff_anchor", { id, file })
 }
 
 export async function workTaskChangedFiles(

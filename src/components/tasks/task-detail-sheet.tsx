@@ -49,6 +49,7 @@ import {
   workTaskDefer,
   workTaskDelete,
   workTaskDiff,
+  workTaskDiffAnchor,
   workTaskEvents,
   workTaskMergeUnqueue,
   workTaskRequeue,
@@ -69,6 +70,9 @@ import {
 import { formatTokensCompact } from "@/lib/token-format"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import { UnifiedDiffPreview } from "@/components/diff/unified-diff-preview"
+import { ImageDiffView } from "@/components/diff/image-diff-view"
+import { loadImageDiffSides, type ImageDiffSides } from "@/lib/image-diff"
+import { isBinaryImageFile } from "@/lib/language-detect"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { AgentIcon } from "@/components/agent-icon"
@@ -1477,12 +1481,25 @@ export function TaskDetailSheet({
                               <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem]">
                                 {f.file}
                               </span>
-                              <span className="shrink-0 font-mono text-[0.625rem] text-emerald-600 dark:text-emerald-400">
-                                +{f.additions}
-                              </span>
-                              <span className="shrink-0 font-mono text-[0.625rem] text-destructive">
-                                -{f.deletions}
-                              </span>
+                              {f.binary ? (
+                                // 二进制文件 git 数不出行，写 +0 -0 像是没改。
+                                <span className="shrink-0 text-[0.625rem] text-muted-foreground">
+                                  {t(
+                                    isBinaryImageFile(f.file)
+                                      ? "detailFileImage"
+                                      : "detailFileBinary"
+                                  )}
+                                </span>
+                              ) : (
+                                <>
+                                  <span className="shrink-0 font-mono text-[0.625rem] text-emerald-600 dark:text-emerald-400">
+                                    +{f.additions}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[0.625rem] text-destructive">
+                                    -{f.deletions}
+                                  </span>
+                                </>
+                              )}
                             </button>
                           </li>
                         ))}
@@ -1754,26 +1771,64 @@ function TaskDiffBody({
 }) {
   const t = useTranslations("Tasks")
   const [diff, setDiff] = useState<string | null>(null)
+  const [image, setImage] = useState<ImageDiffSides | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
     /* eslint-disable react-hooks/set-state-in-effect */
     setDiff(null)
+    setImage(null)
     setError(null)
-    workTaskDiff(taskId, file)
-      .then((d) => {
-        if (!cancelled) setDiff(d)
-      })
-      .catch((e) => {
-        if (!cancelled) setError(toErrorMessage(e))
-      })
+    const loadText = () =>
+      workTaskDiff(taskId, file)
+        .then((d) => {
+          if (!cancelled) setDiff(d)
+        })
+        .catch((e) => {
+          if (!cancelled) setError(toErrorMessage(e))
+        })
+    if (file != null && isBinaryImageFile(file)) {
+      // 图片在文字差异里只有一句「二进制文件」：读基准和 worktree 两侧的
+      // 图片字节，画成前后对比。旧服务端没有定位接口时退回文字差异。
+      workTaskDiffAnchor(taskId, file)
+        .then((anchor) =>
+          loadImageDiffSides(
+            anchor.worktree_path,
+            anchor.file,
+            { kind: "ref", ref: anchor.base },
+            { kind: "worktree" },
+            anchor.original_file
+          )
+        )
+        .then((sides) => {
+          if (!cancelled) setImage(sides)
+        })
+        .catch(() => {
+          if (!cancelled) void loadText()
+        })
+    } else {
+      void loadText()
+    }
     return () => {
       cancelled = true
     }
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [taskId, file])
 
+  if (image) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col p-3">
+        <ImageDiffView
+          original={image.original}
+          modified={image.modified}
+          originalLabel={t("diffImageBase")}
+          modifiedLabel={t("diffImageTask")}
+          className="min-h-[16rem] flex-1 rounded-xl border border-border"
+        />
+      </div>
+    )
+  }
   if (error) {
     return <p className="p-4 text-sm text-destructive">{error}</p>
   }

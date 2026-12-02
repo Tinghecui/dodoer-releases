@@ -650,6 +650,7 @@
     "POST /api/work_task_delete": "web",
     "POST /api/work_task_deliver_pr": "web",
     "POST /api/work_task_diff": "web",
+    "POST /api/work_task_diff_anchor": "web",
     "POST /api/work_task_events": "web",
     "POST /api/work_task_get": "web",
     "POST /api/work_task_list": "web",

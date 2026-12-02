@@ -417,6 +417,8 @@ fn parse_numstat(stdout: &[u8]) -> Vec<WorkTaskChangedFile> {
             file: file.to_string(),
             additions: adds.parse().unwrap_or(0),
             deletions: dels.parse().unwrap_or(0),
+            // 二进制文件 git 数不出行，两栏都写 `-`。
+            binary: adds == "-" || dels == "-",
         });
     }
     files
@@ -999,6 +1001,40 @@ mod tests {
         if args.first() == Some(&"init") {
             git_run(dir, &["config", "core.autocrlf", "false"]);
         }
+    }
+
+    /// 二进制文件 numstat 两栏写 `-`：标成 binary，计数记 0，不能当成「改了 0 行」。
+    #[test]
+    fn numstat_dashes_mark_a_binary_file() {
+        let files = parse_numstat(b"-\t-\tshot.png\n3\t1\tREADME.md\n");
+        assert_eq!(files.len(), 2);
+        assert!(files[0].binary, "{files:?}");
+        assert_eq!((files[0].additions, files[0].deletions), (0, 0));
+        assert!(!files[1].binary, "{files:?}");
+        assert_eq!((files[1].additions, files[1].deletions), (3, 1));
+    }
+
+    /// 智能体新生成、没提交的图片，验收用的变更列表里也标成二进制（#2184）。
+    #[tokio::test]
+    async fn an_untracked_new_image_is_listed_as_binary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().to_str().expect("utf-8 path");
+        git_run(dir.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.path().join("a.txt"), "one\n").expect("write");
+        git_run(dir.path(), &["add", "-A"]);
+        git_run(dir.path(), &["commit", "-q", "-m", "base"]);
+        let base = rev_parse(path, "HEAD").await.expect("base sha");
+
+        std::fs::write(
+            dir.path().join("shot.png"),
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",
+        )
+        .expect("write");
+        let seen = diff_numstat_with_untracked(path, &base)
+            .await
+            .expect("acceptance diff");
+        let shot = seen.iter().find(|f| f.file == "shot.png").expect("listed");
+        assert!(shot.binary, "{seen:?}");
     }
 
     /// 任务流程里会写出提交的 git（提交、把基准分支合进 worktree、落地的合并

@@ -2188,6 +2188,10 @@ pub fn build_router_with_proxy_auth(
         )
         .route("/work_task_diff", post(handlers::work_task::work_task_diff))
         .route(
+            "/work_task_diff_anchor",
+            post(handlers::work_task::work_task_diff_anchor),
+        )
+        .route(
             "/work_task_changed_files",
             post(handlers::work_task::work_task_changed_files),
         )

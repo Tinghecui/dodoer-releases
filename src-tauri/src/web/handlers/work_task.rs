@@ -7,8 +7,8 @@ use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
 use crate::commands::work_task as core;
 use crate::models::{
-    WorkTaskChangedFile, WorkTaskDraft, WorkTaskEventInfo, WorkTaskFolderSettings, WorkTaskInfo,
-    WorkTaskTemplateDraft, WorkTaskTemplateInfo,
+    WorkTaskChangedFile, WorkTaskDiffAnchor, WorkTaskDraft, WorkTaskEventInfo,
+    WorkTaskFolderSettings, WorkTaskInfo, WorkTaskTemplateDraft, WorkTaskTemplateInfo,
 };
 
 fn default_event_limit() -> u64 {
@@ -526,6 +526,20 @@ pub async fn work_task_diff(
     Json(params): Json<DiffParams>,
 ) -> Result<Json<String>, AppCommandError> {
     let result = core::work_task_diff_core(&state.db, params.id, params.file).await?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+pub struct DiffAnchorParams {
+    pub id: i32,
+    pub file: String,
+}
+
+pub async fn work_task_diff_anchor(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<DiffAnchorParams>,
+) -> Result<Json<WorkTaskDiffAnchor>, AppCommandError> {
+    let result = core::work_task_diff_anchor_core(&state.db, params.id, params.file).await?;
     Ok(Json(result))
 }
 

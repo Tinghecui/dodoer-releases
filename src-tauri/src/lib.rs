@@ -2403,6 +2403,7 @@ mod tauri_app {
                 work_task_commands::work_task_worktree_dirty,
                 work_task_commands::work_task_diff,
                 work_task_commands::work_task_changed_files,
+                work_task_commands::work_task_diff_anchor,
                 work_task_commands::work_task_settings_get,
                 work_task_commands::work_task_settings_get_own,
                 work_task_commands::work_task_settings_effective,

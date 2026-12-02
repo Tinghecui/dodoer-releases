@@ -12,12 +12,10 @@ use crate::db::error::DbError;
 use crate::db::service::work_task_service;
 use crate::db::AppDatabase;
 use crate::models::{
-    FollowUpIntent, WorkTaskChangedFile, WorkTaskDraft, WorkTaskEventInfo, WorkTaskFolderSettings,
-    WorkTaskInfo, WorkTaskTemplateDraft, WorkTaskTemplateInfo,
+    FollowUpIntent, WorkTaskChangedFile, WorkTaskDiffAnchor, WorkTaskDraft, WorkTaskEventInfo,
+    WorkTaskFolderSettings, WorkTaskInfo, WorkTaskTemplateDraft, WorkTaskTemplateInfo,
 };
-use crate::web::event_bridge::{
-    emit_event, EventEmitter, WorkTaskChange, WORK_TASK_CHANGED_EVENT,
-};
+use crate::web::event_bridge::{emit_event, EventEmitter, WorkTaskChange, WORK_TASK_CHANGED_EVENT};
 
 fn engine() -> Result<std::sync::Arc<crate::work_task::TaskEngine>, DbError> {
     crate::work_task::engine()
@@ -934,6 +932,44 @@ pub async fn work_task_diff_core(
     crate::work_task::git::diff_patch_with_untracked(&wt.path, &base, file.as_deref()).await
 }
 
+/// 变更列表里一个文件的两侧在哪：worktree 路径、和 [`work_task_diff_core`]
+/// 同一个基准、两侧的文件名。图片在文字差异里只有一句「二进制文件」，详情
+/// 拿它去读两侧的图片字节，画成前后对比。
+///
+/// `file` 是变更列表给的名字；重命名在列表里写成 numstat 的记法
+/// （`old.png => new.png`、`img/{a => b}.png`），这里拆成两侧真正的路径。
+pub async fn work_task_diff_anchor_core(
+    db: &AppDatabase,
+    id: i32,
+    file: String,
+) -> Result<WorkTaskDiffAnchor, AppCommandError> {
+    let task = work_task_service::get_model(&db.conn, id)
+        .await
+        .map_err(AppCommandError::from)?;
+    let wt_id = task
+        .worktree_folder_id
+        .ok_or_else(|| AppCommandError::not_found("task has no worktree"))?;
+    let wt = get_folder_core(db, wt_id)
+        .await
+        .map_err(AppCommandError::from)?;
+    let base = crate::work_task::engine::branch_base(&wt.path, &task)
+        .await
+        .ok_or_else(|| AppCommandError::not_found("task has no recorded base"))?;
+    let (original_file, file) = diff_anchor_sides(&file);
+    Ok(WorkTaskDiffAnchor {
+        worktree_path: wt.path,
+        base,
+        file,
+        original_file,
+    })
+}
+
+/// (基准里的路径, 改动后的路径)：不是重命名记法时两侧同名。
+fn diff_anchor_sides(file: &str) -> (String, String) {
+    crate::commands::folders::numstat_rename_sides(file)
+        .unwrap_or_else(|| (file.to_string(), file.to_string()))
+}
+
 /// The file list behind that diff — same base, same "uncommitted work counts"
 /// rule, so the drawer's list and the row's counters cannot tell two different
 /// stories about the same task.
@@ -1332,6 +1368,16 @@ pub async fn work_task_diff(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn work_task_diff_anchor(
+    db: tauri::State<'_, AppDatabase>,
+    id: i32,
+    file: String,
+) -> Result<WorkTaskDiffAnchor, AppCommandError> {
+    work_task_diff_anchor_core(&db, id, file).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn work_task_changed_files(
     db: tauri::State<'_, AppDatabase>,
     id: i32,
@@ -1419,6 +1465,19 @@ mod tests {
     use crate::db::service::folder_service;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
     use crate::models::agent::AgentType;
+
+    /// 图片前后对比读两侧的路径：普通文件两侧同名，重命名拆成旧、新两个路径。
+    #[test]
+    fn diff_anchor_sides_split_a_rename() {
+        assert_eq!(
+            diff_anchor_sides("shot.png"),
+            ("shot.png".to_string(), "shot.png".to_string())
+        );
+        assert_eq!(
+            diff_anchor_sides("img/{a => b}.png"),
+            ("img/a.png".to_string(), "img/b.png".to_string())
+        );
+    }
 
     fn draft(folder_id: i32, title: &str, agent: Option<&str>) -> WorkTaskDraft {
         WorkTaskDraft {

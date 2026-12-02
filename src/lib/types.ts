@@ -3424,6 +3424,19 @@ export interface WorkTaskChangedFile {
   file: string
   additions: number
   deletions: number
+  /** git 当二进制处理（数不出行）：列表不写 +0 -0。旧后端没有这个字段。 */
+  binary?: boolean
+}
+
+/** 任务详情按图片看一个文件时，两侧去哪读（见 work_task_diff_anchor）。 */
+export interface WorkTaskDiffAnchor {
+  worktree_path: string
+  /** 和 work_task_diff 同一个基准提交。 */
+  base: string
+  /** 改动后的路径。 */
+  file: string
+  /** 基准里的路径；重命名时和 file 不同。 */
+  original_file: string
 }
 
 // --- Token usage dashboard (mirror of src-tauri/src/models/token_usage.rs) ---

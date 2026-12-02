@@ -549,6 +549,21 @@ pub struct WorkTaskChangedFile {
     pub file: String,
     pub additions: i32,
     pub deletions: i32,
+    /// git 把它当二进制（numstat 两栏是 `-`），没有行数可数：列表不写 +0 -0，
+    /// 图片在详情里按图片前后对比显示。
+    pub binary: bool,
+}
+
+/// 任务详情按图片看某个文件的前后对比时要的位置：worktree 在哪、跟哪个基准
+/// 比（和 `work_task_diff` 用的是同一个基准），这个文件两侧各叫什么。
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkTaskDiffAnchor {
+    pub worktree_path: String,
+    pub base: String,
+    /// 改动后的路径（worktree 里的）。
+    pub file: String,
+    /// 基准里的路径；重命名时和 `file` 不同。
+    pub original_file: String,
 }
 
 #[cfg(test)]

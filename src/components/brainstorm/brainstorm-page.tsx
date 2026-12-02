@@ -3,7 +3,8 @@
 // 头脑风暴页面（#2067 第 3 行）。左栏：顶上一个输入框随手记点子，下面是全部
 // 头脑风暴会话（最近更新的在前）；右栏：选中的会话，用和调度员页面同一个对话
 // 界面。随手记只建会话、不叫智能体；「刚记下」的会话在对话上面显示记下的原文
-// 和「开始讨论」，点了才把原文当第一条消息发出去。
+// 和「开始讨论」，点了先让服务器记下「已经开始」，拿到「第一次」才把原文当第一条
+// 消息发出去（刷新、换窗口后再点不会重发）。
 // 会话都在全局的头脑风暴文件夹里（后端第一次调用时建好），这个文件夹不进
 // allFolders、不进侧栏，所以工作目录直接从接口返回的文件夹拿；会话也不在侧栏
 // 的会话列表里，状态和标题靠 `conversation://changed` 自己跟。
@@ -56,6 +57,7 @@ import {
   createBrainstormSession,
   deleteConversation,
   listBrainstormSessions,
+  startBrainstormDiscussion,
   updateConversationTitle,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
@@ -99,7 +101,9 @@ export type BrainstormStatus =
 
 /**
  * 一条会话的状态，先到先得：等你回答 > 刚记下 > 在跑 > 有结果 > 讨论中。
- * 「刚记下」= 有记下的原文、会话里还没有消息、这个窗口里也没点过「开始讨论」。
+ * 「刚记下」= 有记下的原文、服务器没记过「已经开始」（`session.started`）、这个
+ * 窗口里也没点过「开始讨论」。列表接口给的消息数一直是 0，不能拿它判断；它不为 0
+ * （会话变动事件带来的）时当然也算开始过了。
  * 它要排在「在跑」前面：后端新建会话时状态默认就是 in_progress，随手记又不起
  * 智能体，不先判断的话刚记下的点子会全显示成「在跑」。
  * 「有结果」的项数是所有结果文件的待完成项加起来。
@@ -123,6 +127,7 @@ export function brainstormStatusOf(
 function isJustNoted(session: BrainstormSession, started: boolean): boolean {
   return (
     !started &&
+    !session.started &&
     session.note != null &&
     session.note.trim() !== "" &&
     session.conversation.message_count === 0
@@ -159,13 +164,16 @@ export function BrainstormPage() {
   const [sessions, setSessions] = useState<BrainstormSession[]>([])
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [detailOpen, setDetailOpen] = useState(false)
-  // 这个窗口里点过「开始讨论」的会话：发出去的那句话交给对话界面（它负责
-  // 只发一次、没连上先排队），这一块也就收起来了。
+  // 这个窗口里点过「开始讨论」、服务器回了「第一次」的会话：发出去的那句话交给
+  // 对话界面（它负责只发一次、没连上先排队），这一块也就收起来了。是不是开始过以
+  // 服务器记的 `session.started` 为准，这里只管本窗口立刻收起。
   const [sendRequests, setSendRequests] = useState<
     Record<number, { id: string; text: string }>
   >({})
   const [note, setNote] = useState(loadQuickNoteDraft)
   const [creating, setCreating] = useState(false)
+  // 正在问服务器「能不能开始讨论」的会话，期间按钮禁用，免得连点。
+  const [startingId, setStartingId] = useState<number | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [renamingId, setRenamingId] = useState<number | null>(null)
   const [renameText, setRenameText] = useState("")
@@ -227,7 +235,10 @@ export function BrainstormPage() {
       setSessions((prev) => {
         if (!prev.some((s) => s.conversation.id === summary.id)) {
           // 别的窗口新记下的：放到最上面，原文等下次读列表时再带上。
-          return [{ conversation: summary, note: null, results: [] }, ...prev]
+          return [
+            { conversation: summary, note: null, results: [], started: false },
+            ...prev,
+          ]
         }
         return prev.map((s) =>
           s.conversation.id === summary.id ? { ...s, conversation: summary } : s
@@ -328,14 +339,40 @@ export function BrainstormPage() {
     [submitNote]
   )
 
-  const startDiscussion = useCallback((session: BrainstormSession) => {
-    const text = session.note?.trim()
-    if (!text) return
-    const id = session.conversation.id
-    setSendRequests((prev) =>
-      prev[id] ? prev : { ...prev, [id]: { id: `brainstorm-${id}`, text } }
-    )
-  }, [])
+  // 「开始讨论」：先让服务器记下这条已经开始，只有拿到「第一次」才把原文交给
+  // 对话界面发出去；「早就开始过了」（别的窗口、刷新前点过）就不发，只收起这一块、
+  // 重新读一次列表。没问成功时原文和按钮都留着，可以再点。
+  const startDiscussion = useCallback(
+    async (session: BrainstormSession) => {
+      const text = session.note?.trim()
+      if (!text) return
+      const id = session.conversation.id
+      setStartingId(id)
+      setActionError(null)
+      try {
+        const { first } = await startBrainstormDiscussion(id)
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.conversation.id === id ? { ...s, started: true } : s
+          )
+        )
+        if (first) {
+          setSendRequests((prev) =>
+            prev[id]
+              ? prev
+              : { ...prev, [id]: { id: `brainstorm-${id}`, text } }
+          )
+        } else {
+          void fetchSessions()
+        }
+      } catch (e) {
+        setActionError(t("startFailed", { error: toErrorMessage(e) }))
+      } finally {
+        setStartingId((prev) => (prev === id ? null : prev))
+      }
+    },
+    [fetchSessions, t]
+  )
 
   // 「交给调度员」：把那句话记成待填，切到调度员页面；调度员页面拿到当前
   // 对话后把它接到输入框的草稿后面。不替用户发。
@@ -550,8 +587,12 @@ export function BrainstormPage() {
                   <Button
                     type="button"
                     size="sm"
-                    onClick={() => startDiscussion(selected)}
+                    disabled={startingId === selected.conversation.id}
+                    onClick={() => void startDiscussion(selected)}
                   >
+                    {startingId === selected.conversation.id ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : null}
                     {t("startDiscussion")}
                   </Button>
                 </div>

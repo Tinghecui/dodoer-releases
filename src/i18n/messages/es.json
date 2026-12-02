@@ -8194,6 +8194,7 @@
     "notePlaceholder": "Anota una idea…",
     "noteHint": "Enter la guarda; Mayús+Enter añade una línea. Nada se ejecuta hasta que empieces la discusión.",
     "createFailed": "No se pudo guardar la idea: {error}",
+    "startFailed": "No se pudo iniciar la discusión: {error}",
     "empty": "Aún no hay ideas. Anota una arriba.",
     "emptyDetail": "Elige una idea a la izquierda o anota una nueva.",
     "untitled": "Sin título",

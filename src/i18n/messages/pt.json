@@ -8194,6 +8194,7 @@
     "notePlaceholder": "Anote uma ideia…",
     "noteHint": "Enter salva; Shift+Enter quebra a linha. Nada roda até você iniciar a discussão.",
     "createFailed": "Não foi possível salvar a ideia: {error}",
+    "startFailed": "Não foi possível iniciar a discussão: {error}",
     "empty": "Nenhuma ideia ainda. Anote uma acima.",
     "emptyDetail": "Escolha uma ideia à esquerda ou anote uma nova.",
     "untitled": "Sem título",

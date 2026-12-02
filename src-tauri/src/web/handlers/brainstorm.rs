@@ -8,8 +8,9 @@ use axum::{extract::Extension, Json};
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
 use crate::commands::brainstorm::{
-    create_brainstorm_session_core, list_brainstorm_sessions_core, BrainstormCreatedSession,
-    BrainstormSessions, CreateBrainstormSessionParams,
+    create_brainstorm_session_core, list_brainstorm_sessions_core,
+    start_brainstorm_discussion_core, BrainstormCreatedSession, BrainstormDiscussionStart,
+    BrainstormSessions, CreateBrainstormSessionParams, StartBrainstormDiscussionParams,
 };
 
 pub async fn list_brainstorm_sessions(
@@ -26,5 +27,14 @@ pub async fn create_brainstorm_session(
 ) -> Result<Json<BrainstormCreatedSession>, AppCommandError> {
     Ok(Json(
         create_brainstorm_session_core(&state.db, &state.data_dir, params).await?,
+    ))
+}
+
+pub async fn start_brainstorm_discussion(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<StartBrainstormDiscussionParams>,
+) -> Result<Json<BrainstormDiscussionStart>, AppCommandError> {
+    Ok(Json(
+        start_brainstorm_discussion_core(&state.db, params).await?,
     ))
 }

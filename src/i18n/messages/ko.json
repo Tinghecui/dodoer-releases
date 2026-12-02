@@ -8194,6 +8194,7 @@
     "notePlaceholder": "아이디어를 적어 두세요…",
     "noteHint": "Enter로 저장, Shift+Enter로 줄바꿈. '토론 시작'을 누르기 전에는 에이전트가 실행되지 않습니다.",
     "createFailed": "아이디어를 저장하지 못했습니다: {error}",
+    "startFailed": "토론을 시작하지 못했습니다: {error}",
     "empty": "아직 아이디어가 없습니다. 위에 적어 보세요.",
     "emptyDetail": "왼쪽에서 아이디어를 고르거나 새로 적으세요.",
     "untitled": "제목 없음",

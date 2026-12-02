@@ -8194,6 +8194,7 @@
     "notePlaceholder": "隨手記個點子…",
     "noteHint": "Enter 記下，Shift+Enter 換行。按「開始討論」之前不會叫智慧體。",
     "createFailed": "點子沒記下：{error}",
+    "startFailed": "沒能開始討論：{error}",
     "empty": "還沒有點子，在上面記一個吧。",
     "emptyDetail": "在左邊選一個點子，或者記一個新的。",
     "untitled": "未命名",

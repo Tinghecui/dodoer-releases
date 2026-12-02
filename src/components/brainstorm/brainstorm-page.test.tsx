@@ -8,6 +8,7 @@ import {
   createBrainstormSession,
   deleteConversation,
   listBrainstormSessions,
+  startBrainstormDiscussion,
   updateConversationTitle,
 } from "@/lib/api"
 import type {
@@ -33,6 +34,7 @@ const spies = vi.hoisted(() => ({
 vi.mock("@/lib/api", () => ({
   listBrainstormSessions: vi.fn(),
   createBrainstormSession: vi.fn(),
+  startBrainstormDiscussion: vi.fn(),
   updateConversationTitle: vi.fn(),
   deleteConversation: vi.fn(),
   acpListAwaitingUser: vi.fn(async () => []),
@@ -79,6 +81,7 @@ vi.mock("@/components/canvas/canvas-conversation-surface", () => ({
 
 const mockList = vi.mocked(listBrainstormSessions)
 const mockCreate = vi.mocked(createBrainstormSession)
+const mockStart = vi.mocked(startBrainstormDiscussion)
 const mockRename = vi.mocked(updateConversationTitle)
 const mockDelete = vi.mocked(deleteConversation)
 
@@ -118,7 +121,7 @@ function session(
   conversation: DbConversationSummary,
   extra: Partial<BrainstormSession> = {}
 ): BrainstormSession {
-  return { conversation, note: null, results: [], ...extra }
+  return { conversation, note: null, results: [], started: false, ...extra }
 }
 
 /** 在随手记里打字。分栏（react-resizable-panels）在 jsdom 里会吞掉按下指针时
@@ -259,13 +262,17 @@ describe("BrainstormPage", () => {
     const noteBox = screen.getByTestId("brainstorm-note")
     expect(noteBox).toHaveTextContent("Line one")
     expect(noteBox).toHaveTextContent("line two")
+    mockStart.mockResolvedValue({ first: true })
     await userEvent.click(
       screen.getByRole("button", { name: "Start discussion" })
     )
-    expect(screen.getByTestId("brainstorm-surface")).toHaveAttribute(
-      "data-send-text",
-      "Line one\nline two"
+    await waitFor(() =>
+      expect(screen.getByTestId("brainstorm-surface")).toHaveAttribute(
+        "data-send-text",
+        "Line one\nline two"
+      )
     )
+    expect(mockStart).toHaveBeenCalledWith(3)
     // 发出去以后这一块收起来，列表里也不再是「刚记下」。
     expect(screen.queryByTestId("brainstorm-note")).toBeNull()
     expect(
@@ -273,6 +280,105 @@ describe("BrainstormPage", () => {
     ).toBeNull()
     const row = screen.getAllByTestId("brainstorm-row")[0]
     expect(within(row).getByText("Discussing")).toBeInTheDocument()
+  })
+
+  it("does not send the note again when the server says the discussion already started", async () => {
+    mockList.mockResolvedValue({
+      folder: FOLDER,
+      sessions: [session(conv(3, "Line one"), { note: "Line one" })],
+    })
+    renderPage()
+    await screen.findByTestId("brainstorm-surface")
+    // 别的窗口（或刷新前）已经点过：服务器回「早就开始过了」。
+    mockList.mockResolvedValue({
+      folder: FOLDER,
+      sessions: [
+        session(conv(3, "Line one"), { note: "Line one", started: true }),
+      ],
+    })
+    mockStart.mockResolvedValue({ first: false })
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start discussion" })
+    )
+    await waitFor(() => expect(mockStart).toHaveBeenCalledWith(3))
+    await waitFor(() =>
+      expect(screen.queryByTestId("brainstorm-note")).toBeNull()
+    )
+    expect(screen.getByTestId("brainstorm-surface")).toHaveAttribute(
+      "data-send-text",
+      ""
+    )
+    const row = screen.getAllByTestId("brainstorm-row")[0]
+    expect(within(row).getByText("Discussing")).toBeInTheDocument()
+  })
+
+  it("keeps the note and Start discussion when starting fails", async () => {
+    mockList.mockResolvedValue({
+      folder: FOLDER,
+      sessions: [session(conv(3, "Line one"), { note: "Line one" })],
+    })
+    mockStart.mockRejectedValue(new Error("offline"))
+    renderPage()
+    await screen.findByTestId("brainstorm-surface")
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start discussion" })
+    )
+    await screen.findByText(/offline/)
+    expect(screen.getByTestId("brainstorm-note")).toBeInTheDocument()
+    expect(screen.getByTestId("brainstorm-surface")).toHaveAttribute(
+      "data-send-text",
+      ""
+    )
+  })
+
+  it("after a reload a started idea (0 messages on the list) stays discussed", async () => {
+    mockList.mockResolvedValue({
+      folder: FOLDER,
+      sessions: [
+        session(conv(8, "Shorter docs home"), {
+          note: "Shorter docs home",
+          started: true,
+        }),
+        session(conv(9, "Add a CHANGELOG"), {
+          note: "Add a CHANGELOG",
+          started: true,
+          results: [
+            {
+              project: "demo",
+              path: "/w/demo/.cowork/brainstorm/changelog.md",
+              title: "CHANGELOG",
+              total: 3,
+              done: 0,
+              registeredAt: "2026-12-01T00:00:00Z",
+            },
+          ],
+        }),
+      ],
+    })
+    renderPage()
+    await screen.findByTestId("brainstorm-surface")
+    const statusOf = (id: number) =>
+      screen
+        .getAllByTestId("brainstorm-row")
+        .find((r) => r.getAttribute("data-conversation-id") === String(id))!
+        .querySelector("[data-brainstorm-status]")!
+    expect(statusOf(8)).toHaveTextContent("Discussing")
+    expect(statusOf(9)).toHaveTextContent("Has results · 3 items")
+    expect(screen.queryByTestId("brainstorm-note")).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "Start discussion" })
+    ).toBeNull()
+    // 有结果的那条：结果卡片下面也没有「开始讨论」。
+    await userEvent.click(
+      within(screen.getAllByTestId("brainstorm-row")[1]).getByText(
+        "Add a CHANGELOG"
+      )
+    )
+    await screen.findByTestId("brainstorm-results")
+    expect(screen.queryByTestId("brainstorm-note")).toBeNull()
+    expect(
+      screen.queryByRole("button", { name: "Start discussion" })
+    ).toBeNull()
   })
 
   it("a session that already has messages shows no Start discussion", async () => {
@@ -574,6 +680,13 @@ describe("brainstormStatusOf", () => {
     ).toEqual({ kind: "noted" })
     expect(
       brainstormStatusOf(base, { awaiting: false, started: true })
+    ).toEqual({ kind: "discussing" })
+    // 服务器记着已经开始过（刷新后列表里的消息数仍是 0）：不再是「刚记下」。
+    expect(
+      brainstormStatusOf(
+        { ...base, started: true },
+        { awaiting: false, started: false }
+      )
     ).toEqual({ kind: "discussing" })
     expect(
       brainstormStatusOf(

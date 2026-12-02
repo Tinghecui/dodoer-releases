@@ -8194,6 +8194,7 @@
     "notePlaceholder": "دوّن فكرة…",
     "noteHint": "Enter للحفظ، وShift+Enter لسطر جديد. لا يعمل الوكيل حتى تبدأ النقاش.",
     "createFailed": "تعذّر حفظ الفكرة: {error}",
+    "startFailed": "تعذّر بدء النقاش: {error}",
     "empty": "لا توجد أفكار بعد. دوّن واحدة في الأعلى.",
     "emptyDetail": "اختر فكرة من اليسار أو دوّن فكرة جديدة.",
     "untitled": "بلا عنوان",

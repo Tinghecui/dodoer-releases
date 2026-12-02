@@ -818,6 +818,14 @@ export interface BrainstormSession {
   conversation: DbConversationSummary
   note: string | null
   results: BrainstormResult[]
+  /** 服务器记着这个点子已经点过「开始讨论」（刷新、换窗口都在）。 */
+  started: boolean
+}
+
+/** 「开始讨论」（`start_brainstorm_discussion`）的结果：`first` 为真才把原文发出去，
+ *  假的是早就开始过了（别的窗口或刷新前点过），不能再发。 */
+export interface BrainstormDiscussionStart {
+  first: boolean
 }
 
 /** 头脑风暴的全部会话，最近更新的在前（`list_brainstorm_sessions`）。 */

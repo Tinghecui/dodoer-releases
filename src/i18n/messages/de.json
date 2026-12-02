@@ -8194,6 +8194,7 @@
     "notePlaceholder": "Idee notieren…",
     "noteHint": "Enter speichert, Umschalt+Enter fügt eine Zeile ein. Erst „Diskussion starten“ ruft den Agenten.",
     "createFailed": "Idee konnte nicht gespeichert werden: {error}",
+    "startFailed": "Diskussion konnte nicht gestartet werden: {error}",
     "empty": "Noch keine Ideen. Notiere oben eine.",
     "emptyDetail": "Wähle links eine Idee oder notiere eine neue.",
     "untitled": "Ohne Titel",

@@ -8194,6 +8194,7 @@
     "notePlaceholder": "随手记个点子…",
     "noteHint": "回车记下，Shift+回车换行。点「开始讨论」之前不会叫智能体。",
     "createFailed": "点子没记下：{error}",
+    "startFailed": "没能开始讨论：{error}",
     "empty": "还没有点子，在上面记一个吧。",
     "emptyDetail": "在左边选一个点子，或者记一个新的。",
     "untitled": "未命名",

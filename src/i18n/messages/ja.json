@@ -8194,6 +8194,7 @@
     "notePlaceholder": "アイデアをメモ…",
     "noteHint": "Enter で保存、Shift+Enter で改行。「議論を始める」まではエージェントは動きません。",
     "createFailed": "アイデアを保存できませんでした：{error}",
+    "startFailed": "議論を開始できませんでした：{error}",
     "empty": "まだアイデアはありません。上でメモしてください。",
     "emptyDetail": "左のアイデアを選ぶか、新しくメモしてください。",
     "untitled": "無題",

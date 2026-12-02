@@ -159,6 +159,10 @@ pub fn build_router_with_proxy_auth(
             post(handlers::brainstorm::create_brainstorm_session),
         )
         .route(
+            "/start_brainstorm_discussion",
+            post(handlers::brainstorm::start_brainstorm_discussion),
+        )
+        .route(
             "/list_dispatcher_conversations",
             post(handlers::dispatcher::list_dispatcher_conversations),
         )

@@ -6,8 +6,9 @@
 //! 会话，不建点子表。这个文件夹不进任何文件夹列表，它的对话也不进侧栏会话列表和
 //! `list_sessions`（见 `FolderKind::is_hidden_special`），只有这里的接口拿得到。
 //!
-//! 记下的原文和结果列表存在 `app_metadata`（键按会话编号，见 [`note_key`]、
-//! [`results_key`]），不建表、不加迁移；会话删除时由 [`forget_conversation`] 清掉。
+//! 记下的原文、结果列表和「已经开始讨论」存在 `app_metadata`（键按会话编号，见
+//! [`note_key`]、[`results_key`]、[`started_key`]），不建表、不加迁移；会话删除时由
+//! [`forget_conversation`] 清掉。
 //!
 //! 智能体写完结果文件后调 codeg-mcp 的 `brainstorm_result`（`brainstorm` 组，
 //! [`COMPANION_FEATURE`]）登记：只注入工作目录是头脑风暴文件夹的连接
@@ -41,6 +42,8 @@ pub const TITLE_MAX_CHARS: usize = 120;
 /// 数据目录下的 brainstorm 是符号链接时，头脑风暴接口返回的错误。
 pub const BRAINSTORM_DIR_IS_SYMLINK: &str =
     "codeg 数据目录下的 brainstorm 是一个符号链接，头脑风暴不会往里写，请删掉它";
+/// 「开始讨论」给的不是头脑风暴会话时的错误。
+pub const NOT_A_BRAINSTORM_SESSION: &str = "这不是头脑风暴的会话（not a brainstorm conversation）";
 /// 随手记的话是空白时的错误。
 pub const EMPTY_NOTE: &str = "记下的内容是空的（the note is empty）";
 
@@ -49,6 +52,9 @@ const NOTE_KEY_PREFIX: &str = "cowork.brainstorm.note.conversation.";
 /// 结果列表在 `app_metadata` 里的键前缀，后面接会话编号；值是 [`BrainstormResult`]
 /// 的 JSON 数组，由 `brainstorm_result` 工具写。
 const RESULTS_KEY_PREFIX: &str = "cowork.brainstorm.results.conversation.";
+/// 「已经点过开始讨论」在 `app_metadata` 里的键前缀，后面接会话编号；值是写下它的
+/// 时间（#2109）。有这个键就不再把原文发第二遍。
+const STARTED_KEY_PREFIX: &str = "cowork.brainstorm.started.conversation.";
 
 /// codeg-mcp `--features` 里头脑风暴这一组的名字。
 pub const COMPANION_FEATURE: &str = "brainstorm";
@@ -74,6 +80,10 @@ pub fn note_key(conversation_id: i32) -> String {
 
 pub fn results_key(conversation_id: i32) -> String {
     format!("{RESULTS_KEY_PREFIX}{conversation_id}")
+}
+
+pub fn started_key(conversation_id: i32) -> String {
+    format!("{STARTED_KEY_PREFIX}{conversation_id}")
 }
 
 /// [`RULES_FILE`] 的全文。
@@ -262,13 +272,29 @@ pub struct BrainstormResult {
     pub registered_at: DateTime<Utc>,
 }
 
-/// 一条头脑风暴会话：会话本身、记下的原文（没有记过时是 `None`）和结果列表。
+/// 一条头脑风暴会话：会话本身、记下的原文（没有记过时是 `None`）、结果列表，和
+/// 是不是已经点过「开始讨论」（见 [`started_of`]）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrainstormSession {
     pub conversation: DbConversationSummary,
     pub note: Option<String>,
     pub results: Vec<BrainstormResult>,
+    pub started: bool,
+}
+
+/// 「开始讨论」的结果：`first` 为真才把原文发给智能体，假的是早就开始过了。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainstormDiscussionStart {
+    pub first: bool,
+}
+
+/// 「开始讨论」的参数。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartBrainstormDiscussionParams {
+    pub conversation_id: i32,
 }
 
 /// 头脑风暴的全部会话，最近更新的在前。
@@ -339,11 +365,98 @@ async fn session_of(
 ) -> Result<BrainstormSession, AppCommandError> {
     let note = load_note(&db.conn, conversation.id).await?;
     let results = load_results(&db.conn, conversation.id).await?;
+    let started = started_of(db, &conversation, note.as_deref(), &results).await?;
     Ok(BrainstormSession {
         conversation,
         note,
         results,
+        started,
     })
+}
+
+/// 这条会话是不是已经点过「开始讨论」：有 [`started_key`] 就是。
+///
+/// 修复（#2109）上线前讨论过的点子没有这个键，兜底：
+/// - 登记过结果的，算已经开始；
+/// - 有记下的原文、已经绑了智能体会话（有外部编号）的，读一次会话记录，用打开会话
+///   详情时同一个轮数算法（[`get_folder_conversation_core`] 里的
+///   `message_turn_count`），有轮数就算已经开始。
+///
+/// 兜底判成已经开始的补写这个键，以后不再读会话记录。读不出来的只记日志，当没开始。
+///
+/// [`get_folder_conversation_core`]: crate::commands::conversations::get_folder_conversation_core
+async fn started_of(
+    db: &AppDatabase,
+    conversation: &DbConversationSummary,
+    note: Option<&str>,
+    results: &[BrainstormResult],
+) -> Result<bool, AppCommandError> {
+    let key = started_key(conversation.id);
+    if app_metadata_service::get_value(&db.conn, &key)
+        .await
+        .map_err(AppCommandError::from)?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    let legacy = if !results.is_empty() {
+        true
+    } else if note.is_some_and(|n| !n.trim().is_empty()) && conversation.external_id.is_some() {
+        match crate::commands::conversations::get_folder_conversation_core(
+            &db.conn,
+            conversation.id,
+        )
+        .await
+        {
+            Ok((detail, _)) => detail.summary.message_count > 0,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error.message,
+                    conversation_id = conversation.id,
+                    "[brainstorm] could not read the transcript to tell whether it started"
+                );
+                false
+            }
+        }
+    } else {
+        false
+    };
+    if legacy {
+        if let Err(error) =
+            app_metadata_service::insert_if_absent(&db.conn, &key, &Utc::now().to_rfc3339()).await
+        {
+            tracing::warn!(%error, conversation_id = conversation.id, "[brainstorm] backfill {key}");
+        }
+    }
+    Ok(legacy)
+}
+
+/// 「开始讨论」（#2109）：把这条头脑风暴会话记成已经开始。第一次调返回
+/// `first: true`，调用方这时才把原文发给智能体；之后（别的窗口、刷新后）再调都是
+/// `first: false`，不能再发。同时调的几次只有一次拿到 `first`（见
+/// [`app_metadata_service::insert_if_absent`]）。不是头脑风暴的会话拒绝。
+pub async fn start_brainstorm_discussion_core(
+    db: &AppDatabase,
+    params: StartBrainstormDiscussionParams,
+) -> Result<BrainstormDiscussionStart, AppCommandError> {
+    let id = params.conversation_id;
+    let conversation = conversation_service::get_by_id(&db.conn, id)
+        .await
+        .map_err(AppCommandError::from)?;
+    let folder = folder_service::live_special_folder(&db.conn, FolderKind::Brainstorm)
+        .await
+        .map_err(AppCommandError::from)?;
+    if folder.map(|f| f.id) != Some(conversation.folder_id) {
+        return Err(AppCommandError::invalid_input(NOT_A_BRAINSTORM_SESSION));
+    }
+    let first = app_metadata_service::insert_if_absent(
+        &db.conn,
+        &started_key(id),
+        &Utc::now().to_rfc3339(),
+    )
+    .await
+    .map_err(AppCommandError::from)?;
+    Ok(BrainstormDiscussionStart { first })
 }
 
 pub async fn list_brainstorm_sessions_core(
@@ -404,9 +517,13 @@ pub async fn create_brainstorm_session_core(
     Ok(BrainstormCreatedSession { folder, session })
 }
 
-/// 会话删除后清掉它记下的原文和结果。尽力而为：出错只记日志。
+/// 会话删除后清掉它记下的原文、结果和「已经开始」。尽力而为：出错只记日志。
 pub async fn forget_conversation(conn: &sea_orm::DatabaseConnection, conversation_id: i32) {
-    for key in [note_key(conversation_id), results_key(conversation_id)] {
+    for key in [
+        note_key(conversation_id),
+        results_key(conversation_id),
+        started_key(conversation_id),
+    ] {
         if let Err(error) = app_metadata_service::delete_value(conn, &key).await {
             tracing::warn!(%error, conversation_id, "[brainstorm] forget {key}");
         }
@@ -676,6 +793,15 @@ pub async fn create_brainstorm_session(
         CreateBrainstormSessionParams { note },
     )
     .await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn start_brainstorm_discussion(
+    db: tauri::State<'_, AppDatabase>,
+    conversation_id: i32,
+) -> Result<BrainstormDiscussionStart, AppCommandError> {
+    start_brainstorm_discussion_core(&db, StartBrainstormDiscussionParams { conversation_id }).await
 }
 
 #[cfg(test)]
@@ -1085,6 +1211,169 @@ mod tests {
             .unwrap();
         let ids: Vec<i32> = listed.sessions.iter().map(|s| s.conversation.id).collect();
         assert_eq!(ids, vec![b]);
+    }
+
+    // -------- 开始讨论（#2109） ---------------------------------------------
+
+    async fn noted(db: &AppDatabase, data: &Path, note: &str) -> i32 {
+        create_brainstorm_session_core(
+            db,
+            data,
+            CreateBrainstormSessionParams { note: note.into() },
+        )
+        .await
+        .unwrap()
+        .session
+        .conversation
+        .id
+    }
+
+    async fn start(db: &AppDatabase, id: i32) -> Result<bool, AppCommandError> {
+        start_brainstorm_discussion_core(
+            db,
+            StartBrainstormDiscussionParams {
+                conversation_id: id,
+            },
+        )
+        .await
+        .map(|r| r.first)
+    }
+
+    /// 新记的点子没开始；第一次「开始讨论」拿到 first，再点就是早就开始过了；
+    /// 列表（刷新后读的就是它）里记着已经开始，消息数是 0 也一样。
+    #[tokio::test]
+    async fn start_discussion_is_remembered_and_only_first_once() {
+        let db = fresh_in_memory_db().await;
+        let data = tmp();
+        let created = create_brainstorm_session_core(
+            &db,
+            data.path(),
+            CreateBrainstormSessionParams {
+                note: "shorter docs home".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!created.session.started);
+        let id = created.session.conversation.id;
+        let other = noted(&db, data.path(), "another idea").await;
+
+        assert!(start(&db, id).await.unwrap(), "the first start is first");
+        assert!(!start(&db, id).await.unwrap(), "a second start is not");
+
+        let listed = list_brainstorm_sessions_core(&db, data.path())
+            .await
+            .unwrap();
+        let of = |cid: i32| {
+            listed
+                .sessions
+                .iter()
+                .find(|s| s.conversation.id == cid)
+                .unwrap()
+        };
+        assert!(of(id).started);
+        assert_eq!(of(id).conversation.message_count, 0);
+        assert!(!of(other).started);
+    }
+
+    /// 两个窗口同时点「开始讨论」：只有一个拿到 first。
+    #[tokio::test]
+    async fn concurrent_starts_give_exactly_one_first() {
+        let db = fresh_in_memory_db().await;
+        let data = tmp();
+        let id = noted(&db, data.path(), "race").await;
+        let calls = (0..8).map(|_| start(&db, id));
+        let firsts = futures::future::join_all(calls)
+            .await
+            .into_iter()
+            .map(|r| r.expect("each start answers"))
+            .filter(|first| *first)
+            .count();
+        assert_eq!(firsts, 1);
+    }
+
+    /// 不是头脑风暴的会话不能「开始讨论」，也不留键。
+    #[tokio::test]
+    async fn start_discussion_refuses_other_conversations() {
+        let db = fresh_in_memory_db().await;
+        let data = tmp();
+        ensure_brainstorm_core(&db, data.path()).await.unwrap();
+        let project = seed_folder(&db, "/tmp/brainstorm-start/app").await;
+        let mine = seed_conversation(&db, project, AgentType::ClaudeCode).await;
+        let err = start(&db, mine)
+            .await
+            .expect_err("not a brainstorm session");
+        assert_eq!(err.message, NOT_A_BRAINSTORM_SESSION);
+        assert!(
+            app_metadata_service::get_value(&db.conn, &started_key(mine))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// 删除会话后「已经开始」的键也清掉。
+    #[tokio::test]
+    async fn delete_forgets_the_started_key() {
+        let db = fresh_in_memory_db().await;
+        let data = tmp();
+        let id = noted(&db, data.path(), "goner").await;
+        assert!(start(&db, id).await.unwrap());
+        crate::commands::conversations::delete_conversation_core(&db.conn, id)
+            .await
+            .unwrap();
+        assert!(app_metadata_service::get_value(&db.conn, &started_key(id))
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    /// 老数据兜底：修复前讨论过、已经登记过结果、但没有键的，算已经开始，并补写键。
+    #[tokio::test]
+    async fn legacy_session_with_results_counts_as_started() {
+        let db = fresh_in_memory_db().await;
+        let data = tmp();
+        let id = noted(&db, data.path(), "add a changelog").await;
+        let result = BrainstormResult {
+            project: "demo".into(),
+            path: "/tmp/demo/.cowork/brainstorm/2026-12-01-changelog.md".into(),
+            title: "Changelog".into(),
+            total: 3,
+            done: 0,
+            registered_at: chrono::Utc::now(),
+        };
+        app_metadata_service::upsert_value(
+            &db.conn,
+            &results_key(id),
+            &serde_json::to_string(&vec![result]).unwrap(),
+        )
+        .await
+        .unwrap();
+        let listed = list_brainstorm_sessions_core(&db, data.path())
+            .await
+            .unwrap();
+        assert!(listed.sessions[0].started);
+        assert!(app_metadata_service::get_value(&db.conn, &started_key(id))
+            .await
+            .unwrap()
+            .is_some());
+        assert!(!start(&db, id).await.unwrap(), "no resend for a legacy one");
+    }
+
+    /// 老数据兜底：没有键、没有结果、也没绑智能体会话的，还是刚记下。
+    #[tokio::test]
+    async fn legacy_session_without_any_trace_stays_noted() {
+        let db = fresh_in_memory_db().await;
+        let data = tmp();
+        let id = noted(&db, data.path(), "still fresh").await;
+        let listed = list_brainstorm_sessions_core(&db, data.path())
+            .await
+            .unwrap();
+        assert!(!listed.sessions[0].started);
+        assert!(app_metadata_service::get_value(&db.conn, &started_key(id))
+            .await
+            .unwrap()
+            .is_none());
     }
 
     // -------- brainstorm_result（完成标准 5） --------------------------------

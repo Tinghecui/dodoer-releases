@@ -581,6 +581,7 @@
     "POST /api/set_log_settings": "web",
     "POST /api/set_question_settings": "web",
     "POST /api/set_session_info_settings": "web",
+    "POST /api/start_brainstorm_discussion": "web",
     "POST /api/start_codeg_mcp_service": "web",
     "POST /api/start_office_watch": "web",
     "POST /api/start_web_server": "web",

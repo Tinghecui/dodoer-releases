@@ -8194,6 +8194,7 @@
     "notePlaceholder": "Notez une idée…",
     "noteHint": "Entrée l’enregistre ; Maj+Entrée ajoute une ligne. Rien ne démarre avant « Lancer la discussion ».",
     "createFailed": "Impossible d’enregistrer l’idée : {error}",
+    "startFailed": "Impossible de lancer la discussion : {error}",
     "empty": "Aucune idée pour l’instant. Notez-en une ci-dessus.",
     "emptyDetail": "Choisissez une idée à gauche ou notez-en une nouvelle.",
     "untitled": "Sans titre",

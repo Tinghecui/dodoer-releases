@@ -2141,6 +2141,7 @@ mod tauri_app {
                 session_info_commands::set_session_info_settings,
                 crate::commands::brainstorm::list_brainstorm_sessions,
                 crate::commands::brainstorm::create_brainstorm_session,
+                crate::commands::brainstorm::start_brainstorm_discussion,
                 crate::commands::dispatcher::list_dispatcher_conversations,
                 crate::commands::dispatcher::get_dispatcher_current_conversation,
                 crate::commands::dispatcher::create_dispatcher_conversation,

@@ -8194,6 +8194,7 @@
     "notePlaceholder": "Jot down an idea…",
     "noteHint": "Enter saves it; Shift+Enter starts a new line. Nothing runs until you start the discussion.",
     "createFailed": "Couldn't save the idea: {error}",
+    "startFailed": "Couldn't start the discussion: {error}",
     "empty": "No ideas yet. Jot one down above.",
     "emptyDetail": "Pick an idea on the left, or jot down a new one.",
     "untitled": "Untitled",

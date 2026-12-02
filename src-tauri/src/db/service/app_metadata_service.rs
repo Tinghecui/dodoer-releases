@@ -32,6 +32,32 @@ pub async fn upsert_value<C: ConnectionTrait>(
     Ok(())
 }
 
+/// 只在 `key` 还没有时写入，返回这次是不是写进去了。靠唯一键加 `ON CONFLICT DO
+/// NOTHING` 一条语句完成，并发写同一个键时只有一个拿到 `true`。
+pub async fn insert_if_absent<C: ConnectionTrait>(
+    conn: &C,
+    key: &str,
+    value: &str,
+) -> Result<bool, DbError> {
+    let now = Utc::now();
+    let inserted = app_metadata::Entity::insert(app_metadata::ActiveModel {
+        id: NotSet,
+        key: Set(key.to_string()),
+        value: Set(value.to_string()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        deleted_at: NotSet,
+    })
+    .on_conflict(
+        OnConflict::column(app_metadata::Column::Key)
+            .do_nothing()
+            .to_owned(),
+    )
+    .exec_without_returning(conn)
+    .await?;
+    Ok(inserted > 0)
+}
+
 pub async fn get_value(conn: &DatabaseConnection, key: &str) -> Result<Option<String>, DbError> {
     get_value_conn(conn, key).await
 }

@@ -174,6 +174,7 @@ import type {
   DispatchAnswerRecord,
   DispatchQueuedMessage,
   BrainstormCreatedSession,
+  BrainstormDiscussionStart,
   BrainstormSessions,
   DispatcherConversations,
   DispatcherCreatedConversation,
@@ -4283,6 +4284,16 @@ export async function createBrainstormSession(params: {
   return getTransport().call("create_brainstorm_session", {
     note: params.note,
   })
+}
+
+/**
+ * 「开始讨论」：服务器把这条点子记成已经开始。只有回来 `first: true` 的那一次才能
+ * 把原文发给智能体；两个窗口同时点、刷新后再点都只会有一个拿到 `first`。
+ */
+export async function startBrainstormDiscussion(
+  conversationId: number
+): Promise<BrainstormDiscussionStart> {
+  return getTransport().call("start_brainstorm_discussion", { conversationId })
 }
 
 /**

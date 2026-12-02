@@ -425,6 +425,13 @@ type Action =
        * still passes it explicitly. When provided, it is preferred.
        */
       liveMessage?: LiveMessage | null
+      /**
+       * When this client saw the turn end (`Date.now()`), absent when it ended
+       * while the client was away. With it, a reply promoted as ONE assistant
+       * turn keeps the live timer's span as its duration (see
+       * `withLiveElapsed`).
+       */
+      completedAt?: number
     }
   | {
       // Upsert out-of-turn overlay turns from a `background_activity` event
@@ -1703,6 +1710,31 @@ export function buildStreamingTurnsFromLiveMessage(
   return { turns, inProgressToolCallIds }
 }
 
+/**
+ * #2181：一条回复在本页跑完、整条只成了一个助手回合（不用工具的纯文字回复）时，
+ * 回合的耗时记成直播计时器量到的时间（开始 → 本页看到结束）。
+ *
+ * Claude Code 的会话文件里不记耗时，解析出来的耗时是拿记录的时间戳推的；纯文字
+ * 回复只有一两条记录，文字那条的时间戳接近开始写的时刻，推出来常常不到 1 秒，回
+ * 复头就成了「回复 0 秒」。PATCH_TURN_METADATA 是先写先赢，这里写上以后解析值
+ * 不会再盖掉它。
+ *
+ * 只管一个助手回合的情形：拆成几个回合的（用了工具、中途插话、失败行）各回合的
+ * 耗时由解析分段给，界面再加起来；把整段时间放在其中一个上会和其余回合的解析值
+ * 重复计算。没有 `completedAt`（回合在本页不在时结束的）、开始时间不可信时也不写。
+ */
+function withLiveElapsed(
+  turns: MessageTurn[],
+  startedAt: number,
+  completedAt: number | undefined
+): MessageTurn[] {
+  if (completedAt === undefined || !(startedAt > 0)) return turns
+  if (turns.length !== 1 || turns[0].role !== "assistant") return turns
+  const elapsed = completedAt - startedAt
+  if (!(elapsed > 0) || turns[0].duration_ms != null) return turns
+  return [{ ...turns[0], duration_ms: elapsed }]
+}
+
 /** Metadata backfilled onto a local assistant turn by the post-turn reparse. */
 export interface TurnMetadataPatch {
   index: number
@@ -2592,10 +2624,14 @@ function reducer(
       // markers alone, which the card renders like stats, so a reload from
       // an agent without a parsed timeline does not change the card's shape.
       const streamingTurns = sourceLiveMessage
-        ? buildStreamingTurnsFromLiveMessage(
-            current.conversationId,
-            sourceLiveMessage
-          ).turns
+        ? withLiveElapsed(
+            buildStreamingTurnsFromLiveMessage(
+              current.conversationId,
+              sourceLiveMessage
+            ).turns,
+            sourceLiveMessage.startedAt,
+            action.completedAt
+          )
         : []
 
       // Promote: optimisticTurns + streamingTurns → localTurns. Dedup by turn
@@ -5507,7 +5543,13 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       // the transcript after all — polled until the read holds it, which is
       // what the race above needs (see `unseenTurnEnds`).
       const unseen = unseenTurnEnds.delete(conversationId)
-      dispatch({ type: "COMPLETE_TURN", conversationId, liveMessage })
+      dispatch({
+        type: "COMPLETE_TURN",
+        conversationId,
+        liveMessage,
+        // 本页不在时结束的回合，这一刻不是它结束的时候，不拿来算耗时。
+        completedAt: unseen ? undefined : Date.now(),
+      })
       if (unseen) resyncUnseenTurnEnd(conversationId)
     },
     markTurnEndUnseen: (externalId) => {

@@ -922,7 +922,9 @@ describe("syncTurnMetadata round anchoring", () => {
     const local = session()?.localTurns ?? []
     const newest = local[local.length - 1]
     expect(newest?.role).toBe("assistant")
-    expect(newest?.duration_ms).toBe(600_000)
+    // 纯文字回复在本页跑完时耗时取直播计时（#2181），解析的耗时不再盖上去；
+    // 落在哪一轮看同一轮的用量。
+    expect(newest?.usage?.input_tokens).toBe(60)
   })
 
   it("re-anchors on a fork back to the batch's boundary", async () => {
@@ -974,7 +976,9 @@ describe("syncTurnMetadata round anchoring", () => {
     const local = session()?.localTurns ?? []
     const newest = local[local.length - 1]
     expect(newest?.role).toBe("assistant")
-    expect(newest?.duration_ms).toBe(600_000)
+    // 纯文字回复在本页跑完时耗时取直播计时（#2181），解析的耗时不再盖上去；
+    // 落在哪一轮看同一轮的用量。
+    expect(newest?.usage?.input_tokens).toBe(60)
   })
 
   it("re-anchors past a fork that kept part of the batch", async () => {
@@ -1027,7 +1031,9 @@ describe("syncTurnMetadata round anchoring", () => {
     const local = session()?.localTurns ?? []
     const newest = local[local.length - 1]
     expect(newest?.role).toBe("assistant")
-    expect(newest?.duration_ms).toBe(600_000)
+    // 纯文字回复在本页跑完时耗时取直播计时（#2181），解析的耗时不再盖上去；
+    // 落在哪一轮看同一轮的用量。
+    expect(newest?.usage?.input_tokens).toBe(60)
   })
 
   it("re-anchors on the in-flight prompt when the reload already holds it", async () => {
@@ -1107,7 +1113,9 @@ describe("syncTurnMetadata round anchoring", () => {
     const local = session()?.localTurns ?? []
     const newest = local[local.length - 1]
     expect(newest?.role).toBe("assistant")
-    expect(newest?.duration_ms).toBe(600_000)
+    // 纯文字回复在本页跑完时耗时取直播计时（#2181），解析的耗时不再盖上去；
+    // 落在哪一轮看同一轮的用量。
+    expect(newest?.usage?.input_tokens).toBe(60)
   })
 
   it("aligns from the end when no boundary was captured", async () => {

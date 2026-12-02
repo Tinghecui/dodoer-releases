@@ -19,11 +19,13 @@ import {
   LANGUAGE_MODE_COOKIE_KEY,
   LANGUAGE_SETTINGS_STORAGE_KEY,
   normalizeLanguageSettings,
+  readStoredLanguageSettings,
   resolveAppLocale,
   toIntlLocale,
   type IntlLocale,
 } from "@/lib/i18n"
 import { getSystemLanguageSettings } from "@/lib/api"
+import { onTransportReady } from "@/lib/platform"
 import { disposeTauriListener } from "@/lib/tauri-listener"
 import { isDesktop } from "@/lib/transport"
 import { AppBootLoading } from "@/components/layout/app-boot-loading"
@@ -183,23 +185,49 @@ export function AppI18nProvider({
 
   useEffect(() => {
     let cancelled = false
+    // 后端设置取到过一次就不再取；取的时候又连上了，结束后没取到就再取一次
+    let fetched = false
+    let inFlight = false
+    let retryPending = false
 
-    getSystemLanguageSettings()
-      .then((settings) => {
-        if (cancelled) return
-        setLanguageSettings(settings)
-      })
-      .catch((err) => {
-        console.error("[i18n] load language settings failed:", err)
-      })
-      .finally(() => {
-        if (!cancelled) {
+    // 没网时打开或刷新页面（#2161）：先用本机存的副本，后端返回后再以它为准。
+    // 放在 effect 里而不是 useState 的初始值里，免得和静态导出的首屏对不上。
+    const stored = readStoredLanguageSettings()
+    if (stored) setLanguageSettingsState(stored)
+
+    const load = () => {
+      if (cancelled || fetched) return
+      if (inFlight) {
+        retryPending = true
+        return
+      }
+      inFlight = true
+      retryPending = false
+      getSystemLanguageSettings()
+        .then((settings) => {
+          if (cancelled) return
+          fetched = true
+          setLanguageSettings(settings)
+        })
+        .catch((err) => {
+          console.error("[i18n] load language settings failed:", err)
+        })
+        .finally(() => {
+          inFlight = false
+          if (cancelled) return
           setLanguageSettingsLoaded(true)
-        }
-      })
+          if (!fetched && retryPending) load()
+        })
+    }
+
+    load()
+    // 第一次没取到（没网）时，网页连接就绪后再取一次；包括没网时打开页面、
+    // 之后第一次连上的情况。桌面端没有这个回调，返回 null。
+    const unsubscribeReady = onTransportReady(load)
 
     return () => {
       cancelled = true
+      unsubscribeReady?.()
     }
   }, [setLanguageSettings])
 

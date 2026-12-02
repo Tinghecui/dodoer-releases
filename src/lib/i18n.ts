@@ -100,6 +100,25 @@ export function normalizeLanguageSettings(
   }
 }
 
+/**
+ * 读本机存的语言设置副本（i18n-provider 每次拿到后端设置都会写一份）。
+ * 没网时打开页面取不到后端设置，先用它，免得界面回落英文（#2161）。
+ * 没存过、存储不可用或内容坏了时返回 null。
+ */
+export function readStoredLanguageSettings(): SystemLanguageSettings | null {
+  if (typeof window === "undefined") return null
+
+  try {
+    const raw = window.localStorage.getItem(LANGUAGE_SETTINGS_STORAGE_KEY)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== "object") return null
+    return normalizeLanguageSettings(parsed as Partial<SystemLanguageSettings>)
+  } catch {
+    return null
+  }
+}
+
 export function mapLocaleTagToAppLocale(localeTag: string): AppLocale | null {
   const normalized = localeTag.trim().toLowerCase().replace(/_/g, "-")
 

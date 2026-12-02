@@ -5,7 +5,10 @@
  */
 
 import { isImeCompositionKey } from "@/lib/ime-composition"
-import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
+import {
+  matchShortcutEvent,
+  type TouchEnterKeyMode,
+} from "@/lib/keyboard-shortcuts"
 
 /** The subset of a keydown event the submit decision depends on. */
 export interface SubmitKeyEvent {
@@ -62,8 +65,13 @@ export interface ComposerKeyBindings {
 
 /** 和设备有关的选项。 */
 export interface ComposerKeyOptions {
-  /** 主指针是手指（`isPrimaryPointerCoarse()`）：发送键不发送，回车换行。 */
+  /**
+   * 主指针是手指（`isPrimaryPointerCoarse()`）：不带修饰键的回车按 `enterKey`
+   * 发送或换行，Shift+回车换行；电脑上的发送 / 换行绑定不再管回车。
+   */
   touch?: boolean
+  /** 触屏上「手机上回车键」的设置。不给按 `newline`。电脑上不看。 */
+  enterKey?: TouchEnterKeyMode
 }
 
 /** What a keydown should do in the composer, or `null` to keep the editor default. */
@@ -100,9 +108,22 @@ export function decideComposerKey(
     !event.metaKey
   if (bareEnter && (context.inCodeBlock || context.inList)) return null
 
+  if (options.touch) {
+    // 触屏设备：回车照「手机上回车键」的设置。设为发送时像微信，按回车直接发，
+    // 换行靠输入框上的换行按钮或外接键盘的 Shift+回车；设为换行时回车只换行，
+    // 发送只靠发送按钮。
+    if (bareEnter) return options.enterKey === "send" ? "submit" : "newline"
+    const shiftEnter =
+      event.key === "Enter" &&
+      event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    if (shiftEnter) return "newline"
+  }
+
   if (matchShortcutEvent(event, bindings.submit)) {
-    // 触屏设备：手机键盘没有 Shift，回车只换行，发送只靠发送按钮（和大多数
-    // 手机聊天应用一样）。绑定在别的键上的发送也不触发。
+    // 触屏上绑定在别的键上的发送不触发，带别的修饰键的回车也只换行。
     if (options.touch) return event.key === "Enter" ? "newline" : null
     return "submit"
   }

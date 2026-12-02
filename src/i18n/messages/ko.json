@@ -515,6 +515,12 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "단축키",
+    "touchEnterKey": {
+      "title": "휴대폰 Enter 키",
+      "description": "터치 기기에서 화면 키보드의 Enter 키 동작입니다. 이 기기에만 저장됩니다.",
+      "send": "보내기",
+      "newline": "줄바꿈"
+    },
     "resetDefault": "기본값으로 재설정",
     "recordInstruction": "오른쪽 버튼을 클릭한 다음 키 조합을 누르세요. Ctrl/Cmd, Alt, Shift를 사용할 수 있습니다. Esc를 누르면 기록을 취소합니다.",
     "recording": "단축키 입력...",
@@ -3762,6 +3768,7 @@
         "promptSuggestion": "{suggestion} (Tab 키로 입력)",
         "promptSuggestionTouch": "{suggestion} (탭하여 입력)",
         "promptSuggestionFill": "입력",
+        "insertNewline": "줄바꿈",
         "removeAttachmentAria": "{name} 제거",
         "attachFiles": "파일 첨부",
         "addActions": "추가",

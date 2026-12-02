@@ -26,7 +26,10 @@ import {
   NO_KNOWN_INVOCATIONS,
   type KnownInvocations,
 } from "@/lib/invocation-token"
-import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
+import {
+  matchShortcutEvent,
+  type TouchEnterKeyMode,
+} from "@/lib/keyboard-shortcuts"
 import { useVisibleMentionTabs } from "@/lib/mention-panel-prefs"
 import { cn } from "@/lib/utils"
 
@@ -102,6 +105,11 @@ export interface RichComposerHandle {
   insertReference: (attrs: ReferenceAttrs) => void
   /** Escape hatch to the underlying editor (null until initialized). */
   getEditor: () => Editor | null
+  /**
+   * 在光标处插入换行，焦点留在输入框里（触屏的「换行」按钮用：手机上回车键设为
+   * 发送时，靠它写多行）。
+   */
+  insertNewline: () => void
 }
 
 export interface RichComposerProps {
@@ -253,6 +261,13 @@ export interface RichComposerProps {
    * 一样填入预测的下一句。不给就不出按钮（电脑上永远不出）。
    */
   promptSuggestionFillLabel?: string
+  /**
+   * 触屏上回车键做什么（「手机上回车键」设置）。`send`：不带修饰键的回车发送
+   * （要有 `onSubmit`），`@`、`/` 菜单开着时回车什么都不做；`newline`（不给时）：
+   * 回车换行，只靠发送按钮发。软键盘回车键上的字（`enterkeyhint`）跟着变，改了
+   * 立即生效。电脑上不看它。
+   */
+  touchEnterKey?: TouchEnterKeyMode
 }
 
 /**
@@ -291,6 +306,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       onPlainPaste,
       promptSuggestion,
       promptSuggestionFillLabel,
+      touchEnterKey = "newline",
     },
     ref
   ) {
@@ -318,6 +334,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
     const onDropFilesRef = useRef(onDropFiles)
     const onPlainPasteRef = useRef(onPlainPaste)
     const promptSuggestionRef = useRef(promptSuggestion)
+    const touchEnterKeyRef = useRef(touchEnterKey)
     // The live editor, captured for command access inside editorProps handlers
     // (which are created before `editor` is assigned in this closure).
     const editorInstanceRef = useRef<Editor | null>(null)
@@ -340,6 +357,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       onDropFilesRef.current = onDropFiles
       onPlainPasteRef.current = onPlainPaste
       promptSuggestionRef.current = promptSuggestion
+      touchEnterKeyRef.current = touchEnterKey
     })
 
     // ── Unified `@` mention panel state bridge ──
@@ -439,11 +457,6 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
           role: "textbox",
           "aria-multiline": "true",
           ...(ariaLabel ? { "aria-label": ariaLabel } : {}),
-          // 触屏上回车是换行（见 decideComposerKey 的 touch），让软键盘的回车键
-          // 显示成换行而不是「发送」。创建编辑器时定一次，指针类型不会中途变。
-          ...(typeof window !== "undefined" && isPrimaryPointerCoarse()
-            ? { enterkeyhint: "enter" }
-            : {}),
           // Cowork: the shown hint, for assistive tech, when it says more than
           // the name (a state like "Connecting...", a predicted follow-up).
           ...(placeholder && placeholder !== ariaLabel
@@ -456,10 +469,11 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
           // Enter that picks a CJK candidate must not select a slash command
           // (`decideComposerKey` repeats this for the submit/newline path).
           if (isImeCompositionKey(event) || view.composing) return false
-          // 触屏设备：回车一律换行（软键盘的回车键提示就是换行），排在菜单前面，
-          // `@` 面板、`/` 菜单开着时也不被拿去选条目，选条目靠点。方向键、
-          // Tab、Esc 照旧交给菜单（平板外接键盘时还能用）。
+          // 触屏设备：不带修饰键的回车排在菜单前面，`@` 面板、`/` 菜单开着时
+          // 也不被拿去选条目，选条目靠点。方向键、Tab、Esc 照旧交给菜单（平板
+          // 外接键盘时还能用）。
           const touch = isPrimaryPointerCoarse()
+          const touchEnter = touchEnterKeyRef.current
           if (
             touch &&
             event.key === "Enter" &&
@@ -468,10 +482,19 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             !event.ctrlKey &&
             !event.metaKey
           ) {
-            const ed = editorInstanceRef.current
-            if (!ed) return false
-            ed.commands.setHardBreak()
-            return true
+            const menuOpen =
+              mentionOpenRef.current || !!isExternalMenuOpenRef.current
+            if (touchEnter === "send") {
+              // 回车是发送：菜单开着时既不发送也不选条目，免得把没打完的
+              // 命令发出去；菜单关着时往下走，和电脑一样由发送判断接手。
+              if (menuOpen) return true
+            } else {
+              // 回车是换行：一律换行，菜单开着也一样。
+              const ed = editorInstanceRef.current
+              if (!ed) return false
+              ed.commands.setHardBreak()
+              return true
+            }
           }
           // The internal `@` panel's suggestion plugin owns its navigation keys;
           // never submit/break while it is open.
@@ -564,7 +587,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             keyEvent,
             { composing: view.composing, inCodeBlock: false, inList: false },
             bindings,
-            { touch }
+            { touch, enterKey: touchEnter }
           )
           if (action === "submit") {
             // Only consume the key once a handler actually runs; otherwise let
@@ -659,6 +682,24 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       editor?.setEditable(!disabled, false)
     }, [editor, disabled])
 
+    // 软键盘回车键上的字跟着触屏回车的实际行为走：设为发送、而且这个输入框
+    // 能发送时显示「发送」，否则显示换行；电脑上不加。直接改在编辑器节点上而
+    // 不放进 editorProps.attributes：那里只在创建编辑器时读一次，设置改了以后
+    // 已经打开的输入框就对不上了。
+    const canSubmit = !!onSubmit
+    useEffect(() => {
+      const dom = editor?.view.dom
+      if (!dom) return
+      if (!isCoarsePointer && !isPrimaryPointerCoarse()) {
+        dom.removeAttribute("enterkeyhint")
+        return
+      }
+      dom.setAttribute(
+        "enterkeyhint",
+        touchEnterKey === "send" && canSubmit ? "send" : "enter"
+      )
+    }, [editor, isCoarsePointer, touchEnterKey, canSubmit])
+
     useEffect(() => {
       placeholderRef.current = placeholder
       // Tiptap resolves the placeholder while building decorations, which only
@@ -728,6 +769,9 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
           editor?.chain().focus().insertReference(attrs).run()
         },
         getEditor: () => editor ?? null,
+        insertNewline: () => {
+          editor?.chain().focus().setHardBreak().run()
+        },
       }),
       [editor, known]
     )

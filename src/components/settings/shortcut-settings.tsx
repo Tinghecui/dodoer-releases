@@ -1,11 +1,12 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { Keyboard, RotateCcw } from "lucide-react"
+import { Keyboard, RotateCcw, Smartphone } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useIsMac } from "@/hooks/use-is-mac"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
+import { useTouchEnterKey } from "@/hooks/use-touch-enter-key"
 import {
   DEFAULT_SHORTCUTS,
   INPUT_SHORTCUT_IDS,
@@ -16,9 +17,58 @@ import {
   setShortcutRecorderArmed,
   shortcutFromKeyboardEvent,
   shortcutsConflict,
+  type TouchEnterKeyMode,
 } from "@/lib/keyboard-shortcuts"
+import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { ScrollArea } from "@/components/ui/scroll-area"
+
+const TOUCH_ENTER_CHOICES: readonly TouchEnterKeyMode[] = ["send", "newline"]
+
+/** 「手机上回车键」：触屏上软键盘的回车键发送还是换行，只存在这台设备上。 */
+function TouchEnterKeySection() {
+  const t = useTranslations("ShortcutSettings.touchEnterKey")
+  const { touchEnterKey, setTouchEnterKey } = useTouchEnterKey()
+
+  return (
+    <section className="rounded-xl border bg-card p-4 space-y-3">
+      <div className="flex items-center gap-2">
+        <Smartphone className="h-4 w-4 text-muted-foreground" />
+        <h2 className="text-sm font-semibold">{t("title")}</h2>
+      </div>
+      <p className="text-xs text-muted-foreground leading-5">
+        {t("description")}
+      </p>
+      <RadioGroup
+        value={touchEnterKey}
+        onValueChange={(value) => {
+          if (value === "send" || value === "newline") setTouchEnterKey(value)
+        }}
+        className="flex flex-wrap gap-2"
+      >
+        {TOUCH_ENTER_CHOICES.map((choice) => {
+          const id = `touch-enter-key-${choice}`
+          return (
+            <label
+              key={choice}
+              htmlFor={id}
+              className={cn(
+                "flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm",
+                touchEnterKey === choice
+                  ? "border-primary bg-primary/5"
+                  : "border-input"
+              )}
+            >
+              <RadioGroupItem value={choice} id={id} />
+              <span>{t(choice)}</span>
+            </label>
+          )
+        })}
+      </RadioGroup>
+    </section>
+  )
+}
 
 export function ShortcutSettings() {
   const t = useTranslations("ShortcutSettings")
@@ -100,6 +150,7 @@ export function ShortcutSettings() {
   return (
     <ScrollArea className="h-full">
       <div className="w-full space-y-4 p-3 md:p-4">
+        <TouchEnterKeySection />
         <section className="rounded-xl border bg-card p-4 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">

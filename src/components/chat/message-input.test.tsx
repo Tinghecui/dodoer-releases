@@ -33,6 +33,10 @@ import {
 } from "@/lib/session-attachment-events"
 import type { DbConversationSummary } from "@/lib/types"
 import {
+  TOUCH_ENTER_KEY_STORAGE_KEY,
+  writeTouchEnterKey,
+} from "@/lib/keyboard-shortcuts"
+import {
   armComposerTypeahead,
   resetComposerTypeaheadForTests,
 } from "@/lib/composer-typeahead"
@@ -4674,5 +4678,141 @@ describe("MessageInput predicted follow-up on a coarse pointer", () => {
       document.querySelector('[data-placeholder="Run the tests (Tab to use)"]')
     ).not.toBeNull()
     expect(fillButton()).toBeNull()
+  })
+})
+
+// 手机上回车键：默认「发送」，像微信按回车就发；输入框工具栏多一个「换行」按钮。
+// 设成「换行」就回到原来的样子（回车换行、只靠按钮发送）。
+describe("MessageInput Enter key on a coarse pointer", () => {
+  let pointerCoarse = true
+  beforeEach(() => {
+    pointerCoarse = true
+    localStorage.removeItem(TOUCH_ENTER_KEY_STORAGE_KEY)
+    const desktop = window.matchMedia
+    vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      query === "(pointer: coarse)"
+        ? ({
+            media: query,
+            get matches() {
+              return pointerCoarse
+            },
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          } as unknown as MediaQueryList)
+        : desktop(query)
+    )
+  })
+  afterEach(() => {
+    vi.mocked(window.matchMedia).mockRestore()
+    localStorage.removeItem(TOUCH_ENTER_KEY_STORAGE_KEY)
+    cleanup()
+  })
+
+  const newlineButton = () =>
+    screen.queryByRole("button", {
+      name: enMessages.Folder.chat.messageInput.insertNewline,
+    })
+
+  async function mountComposer() {
+    const onSend = vi.fn()
+    renderInput({ onSend })
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+    const editor = composerHandle.current!.getEditor()!
+    return { onSend, editor }
+  }
+
+  function pressEnter(editor: Editor) {
+    act(() => {
+      ;(editor.view.dom as HTMLElement).dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
+  }
+
+  it("sends on Enter by default, like the send button", async () => {
+    const { onSend, editor } = await mountComposer()
+    act(() => {
+      editor.commands.insertContent("hello")
+    })
+    pressEnter(editor)
+    expect(onSend).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(
+        (editor.view.dom as HTMLElement).getAttribute("enterkeyhint")
+      ).toBe("send")
+    )
+  })
+
+  it("does not send an empty composer on Enter", async () => {
+    const { onSend, editor } = await mountComposer()
+    pressEnter(editor)
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it("offers a newline button that breaks the line at the caret without sending or blurring", async () => {
+    const { onSend, editor } = await mountComposer()
+    await waitFor(() => expect(newlineButton()).not.toBeNull())
+    act(() => {
+      editor.chain().focus().insertContent("ab").setTextSelection(2).run()
+    })
+    const button = newlineButton()!
+    // 按下时不抢焦点：iPhone 上键盘不收起
+    const down = createEvent.mouseDown(button)
+    fireEvent(button, down)
+    expect(down.defaultPrevented).toBe(true)
+    fireEvent.click(button)
+    expect(composerHandle.current?.getText()).toBe("a\nb")
+    // Tiptap 的 focus 在下一帧才真正落到编辑器上
+    await waitFor(() => expect(editor.isFocused).toBe(true))
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it("goes back to Enter-for-newline, no button, once set to newline", async () => {
+    localStorage.setItem(TOUCH_ENTER_KEY_STORAGE_KEY, "newline")
+    const { onSend, editor } = await mountComposer()
+    act(() => {
+      editor.commands.insertContent("hello")
+    })
+    act(() => {
+      editor.commands.focus("end")
+    })
+    pressEnter(editor)
+    expect(onSend).not.toHaveBeenCalled()
+    expect(composerHandle.current?.getText()).toBe("hello\n")
+    expect(newlineButton()).toBeNull()
+    expect((editor.view.dom as HTMLElement).getAttribute("enterkeyhint")).toBe(
+      "enter"
+    )
+  })
+
+  it("follows a settings change without a reload", async () => {
+    const { editor } = await mountComposer()
+    await waitFor(() => expect(newlineButton()).not.toBeNull())
+    act(() => writeTouchEnterKey("newline"))
+    await waitFor(() => expect(newlineButton()).toBeNull())
+    await waitFor(() =>
+      expect(
+        (editor.view.dom as HTMLElement).getAttribute("enterkeyhint")
+      ).toBe("enter")
+    )
+  })
+
+  it("shows no newline button and keeps Enter-to-send with a mouse", async () => {
+    pointerCoarse = false
+    localStorage.setItem(TOUCH_ENTER_KEY_STORAGE_KEY, "newline")
+    const { onSend, editor } = await mountComposer()
+    expect(newlineButton()).toBeNull()
+    act(() => {
+      editor.commands.insertContent("hello")
+    })
+    pressEnter(editor)
+    expect(onSend).toHaveBeenCalledTimes(1)
   })
 })

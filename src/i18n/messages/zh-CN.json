@@ -515,6 +515,12 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "快捷键",
+    "touchEnterKey": {
+      "title": "手机上回车键",
+      "description": "触屏设备上，软键盘的回车键做什么。只在这台设备上生效。",
+      "send": "发送",
+      "newline": "换行"
+    },
     "resetDefault": "恢复默认",
     "recordInstruction": "点击右侧按钮后按下组合键即可修改。建议使用 Ctrl/Cmd、Alt、Shift 的组合。按 Esc 可取消录制。",
     "recording": "按下快捷键...",
@@ -3762,6 +3768,7 @@
         "promptSuggestion": "{suggestion}（按 Tab 填入）",
         "promptSuggestionTouch": "{suggestion}（点一下填入）",
         "promptSuggestionFill": "填入",
+        "insertNewline": "换行",
         "removeAttachmentAria": "移除 {name}",
         "attachFiles": "附加文件",
         "attachLocalUpload": "附加本地文件",

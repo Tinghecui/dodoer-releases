@@ -515,6 +515,12 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "Atajos",
+    "touchEnterKey": {
+      "title": "Tecla Intro en el móvil",
+      "description": "En pantallas táctiles, qué hace la tecla Intro del teclado en pantalla. Solo se guarda en este dispositivo.",
+      "send": "Enviar",
+      "newline": "Nueva línea"
+    },
     "resetDefault": "Restablecer valores predeterminados",
     "recordInstruction": "Haz clic en el botón derecho y luego pulsa una combinación de teclas. Usa Ctrl/Cmd, Alt y Shift. Pulsa Esc para cancelar la grabación.",
     "recording": "Pulsa un atajo...",
@@ -3762,6 +3768,7 @@
         "promptSuggestion": "{suggestion} (Tab para usarla)",
         "promptSuggestionTouch": "{suggestion} (toca para usarla)",
         "promptSuggestionFill": "Usar",
+        "insertNewline": "Nueva línea",
         "removeAttachmentAria": "Quitar {name}",
         "attachFiles": "Adjuntar archivos",
         "addActions": "Añadir",

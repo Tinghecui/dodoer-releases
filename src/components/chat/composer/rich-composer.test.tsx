@@ -815,7 +815,7 @@ function stubCoarsePointer() {
   )
 }
 
-describe("RichComposer on a touch device", () => {
+describe("RichComposer on a touch device, Enter key set to newline", () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
@@ -823,7 +823,7 @@ describe("RichComposer on a touch device", () => {
   it("inserts a line break on Enter and does not send", async () => {
     stubCoarsePointer()
     const onSubmit = vi.fn()
-    const { ref } = await mount({ onSubmit })
+    const { ref } = await mount({ onSubmit, touchEnterKey: "newline" })
     act(() => ref.current?.setText("hello"))
     act(() => ref.current?.focus())
     dispatchKey(ref, { key: "Enter" })
@@ -835,14 +835,14 @@ describe("RichComposer on a touch device", () => {
 
   it("hints the soft keyboard that Enter starts a new line", async () => {
     stubCoarsePointer()
-    const { ref } = await mount()
+    const { ref } = await mount({ onSubmit: vi.fn(), touchEnterKey: "newline" })
     const dom = ref.current?.getEditor()?.view.dom as HTMLElement
-    expect(dom.getAttribute("enterkeyhint")).toBe("enter")
+    await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("enter"))
   })
 
   it("keeps Enter-to-send with a mouse, and no keyboard hint", async () => {
     const onSubmit = vi.fn()
-    const { ref } = await mount({ onSubmit })
+    const { ref } = await mount({ onSubmit, touchEnterKey: "send" })
     dispatchKey(ref, { key: "Enter" })
     expect(onSubmit).toHaveBeenCalledTimes(1)
     const dom = ref.current?.getEditor()?.view.dom as HTMLElement
@@ -852,7 +852,7 @@ describe("RichComposer on a touch device", () => {
 
 // 触屏上回车一律换行：菜单（`/` 命令、`@` 提及）开着时也不被菜单截去选条目，
 // 选菜单靠点。
-describe("RichComposer on a touch device with a menu open", () => {
+describe("RichComposer on a touch device with a menu open, Enter key set to newline", () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
@@ -863,6 +863,7 @@ describe("RichComposer on a touch device with a menu open", () => {
     const onExternalMenuKeyDown = vi.fn(() => true)
     const { ref } = await mount({
       onSubmit,
+      touchEnterKey: "newline",
       isExternalMenuOpen: true,
       onExternalMenuKeyDown,
     })
@@ -895,6 +896,133 @@ describe("RichComposer on a touch device with a menu open", () => {
     })
     dispatchKey(ref, { key: "Enter" })
     expect(onExternalMenuKeyDown).toHaveBeenCalledTimes(1)
+  })
+})
+
+// 手机上回车键设为「发送」（默认）：像微信，按回车直接发；Shift+回车、换行按钮换行。
+describe("RichComposer on a touch device, Enter key set to send", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it("sends on Enter through the same onSubmit as the send button", async () => {
+    stubCoarsePointer()
+    const onSubmit = vi.fn()
+    const { ref } = await mount({ onSubmit, touchEnterKey: "send" })
+    act(() => ref.current?.setText("hello"))
+    act(() => ref.current?.focus())
+    dispatchKey(ref, { key: "Enter" })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(ref.current?.getJSON())).not.toContain(
+      '"type":"hardBreak"'
+    )
+  })
+
+  it("keeps Shift+Enter a line break (an external keyboard)", async () => {
+    stubCoarsePointer()
+    const onSubmit = vi.fn()
+    const { ref } = await mount({ onSubmit, touchEnterKey: "send" })
+    act(() => ref.current?.setText("hello"))
+    act(() => ref.current?.focus())
+    dispatchKey(ref, { key: "Enter", shiftKey: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(JSON.stringify(ref.current?.getJSON())).toContain(
+      '"type":"hardBreak"'
+    )
+  })
+
+  it.each([
+    ["isComposing", { key: "Enter", isComposing: true }, false],
+    ["keyCode 229", { key: "Enter", keyCode: 229 }, false],
+    ["view.composing", { key: "Enter" }, true],
+  ] as const)(
+    "does not send while an input method is composing (%s)",
+    async (_n, init, viewComposing) => {
+      stubCoarsePointer()
+      const onSubmit = vi.fn()
+      const { ref } = await mount({ onSubmit, touchEnterKey: "send" })
+      act(() => ref.current?.setText("ni"))
+      const view = ref.current!.getEditor()!.view
+      if (viewComposing) {
+        vi.spyOn(view, "composing", "get").mockReturnValue(true)
+      }
+      dispatchKey(ref, init)
+      expect(onSubmit).not.toHaveBeenCalled()
+    }
+  )
+
+  it("hints the soft keyboard that Enter sends", async () => {
+    stubCoarsePointer()
+    const { ref } = await mount({ onSubmit: vi.fn(), touchEnterKey: "send" })
+    const dom = ref.current?.getEditor()?.view.dom as HTMLElement
+    await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("send"))
+  })
+
+  it("moves the keyboard hint on an open editor when the setting changes", async () => {
+    stubCoarsePointer()
+    const onSubmit = vi.fn()
+    const { ref, rerender } = await mount({ onSubmit, touchEnterKey: "send" })
+    const dom = ref.current?.getEditor()?.view.dom as HTMLElement
+    await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("send"))
+    rerender(
+      <RichComposer ref={ref} onSubmit={onSubmit} touchEnterKey="newline" />
+    )
+    await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("enter"))
+    // 换完以后，回车也跟着换行
+    act(() => ref.current?.setText("hello"))
+    act(() => ref.current?.focus())
+    dispatchKey(ref, { key: "Enter" })
+    expect(onSubmit).not.toHaveBeenCalled()
+    rerender(
+      <RichComposer ref={ref} onSubmit={onSubmit} touchEnterKey="send" />
+    )
+    await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("send"))
+    dispatchKey(ref, { key: "Enter" })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the newline hint for a composer that cannot send", async () => {
+    stubCoarsePointer()
+    const { ref } = await mount({ touchEnterKey: "send" })
+    const dom = ref.current?.getEditor()?.view.dom as HTMLElement
+    await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("enter"))
+  })
+
+  it("neither sends nor picks an item while the / menu is open", async () => {
+    stubCoarsePointer()
+    const onSubmit = vi.fn()
+    const onExternalMenuKeyDown = vi.fn(() => true)
+    const { ref } = await mount({
+      onSubmit,
+      touchEnterKey: "send",
+      isExternalMenuOpen: true,
+      onExternalMenuKeyDown,
+    })
+    act(() => ref.current?.setText("/he"))
+    act(() => ref.current?.focus())
+    dispatchKey(ref, { key: "Enter" })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onExternalMenuKeyDown).not.toHaveBeenCalled()
+    expect(ref.current?.getText()).toBe("/he")
+    // 方向键照旧交给菜单
+    dispatchKey(ref, { key: "ArrowDown" })
+    expect(onExternalMenuKeyDown).toHaveBeenCalledTimes(1)
+  })
+
+  it("inserts a line break at the caret through the handle, keeping focus", async () => {
+    stubCoarsePointer()
+    const onSubmit = vi.fn()
+    const { ref } = await mount({ onSubmit, touchEnterKey: "send" })
+    act(() => ref.current?.setText("ab"))
+    const editor = ref.current!.getEditor()!
+    act(() => {
+      editor.chain().focus().setTextSelection(2).run()
+    })
+    act(() => ref.current?.insertNewline())
+    expect(ref.current?.getText()).toBe("a\nb")
+    // Tiptap 的 focus 在下一帧才真正落到编辑器上
+    await waitFor(() => expect(editor.isFocused).toBe(true))
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 })
 

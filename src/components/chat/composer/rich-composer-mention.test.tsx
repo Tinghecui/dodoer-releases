@@ -483,3 +483,57 @@ describe("RichComposer @ mention on a touch device", () => {
     expect(JSON.stringify(editor.getJSON())).toContain('"type":"hardBreak"')
   })
 })
+
+// 手机上回车键设为「发送」时，`@` 面板开着按回车：不发送，也不选条目（选条目靠点）。
+describe("RichComposer @ panel on a touch device with Enter set to send", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it("neither sends nor inserts the highlighted reference on Enter", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === "(pointer: coarse)",
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        }) as unknown as MediaQueryList
+    )
+    const onSubmit = vi.fn()
+    const ref = createRef<RichComposerHandle>()
+    render(
+      <RichComposer
+        ref={ref}
+        referenceSearch={search}
+        onSubmit={onSubmit}
+        touchEnterKey="send"
+      />
+    )
+    await waitFor(() => expect(ref.current?.getEditor()).not.toBeNull(), {
+      timeout: 5000,
+    })
+    const editor = ref.current!.getEditor()!
+    act(() => {
+      editor.commands.insertContent("@app")
+    })
+    await screen.findByText("app.ts", {}, { timeout: 5000 })
+    const dom = editor.view.dom as HTMLElement
+    act(() => {
+      dom.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(findReference(editor.getJSON())).toBeUndefined()
+    expect(editor.getText()).toBe("@app")
+  })
+})

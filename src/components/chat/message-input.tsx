@@ -11,6 +11,7 @@ import {
   ClipboardPaste,
   Clock,
   Copy,
+  CornerDownLeft,
   MessageSquareText,
   Scissors,
   Send,
@@ -38,6 +39,7 @@ import {
 import { cn, copyTextFromMenu } from "@/lib/utils"
 import { TOUCH_ROOM_TOP_0 } from "@/lib/touch-target"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
+import { useTouchEnterKey } from "@/hooks/use-touch-enter-key"
 import { imageFilesFromClipboardApi } from "@/lib/clipboard-images"
 import { toErrorMessage } from "@/lib/app-error"
 import { isNoActiveTurnRejection } from "@/lib/turn-busy"
@@ -503,6 +505,8 @@ export function MessageInput({
     knownInvocationsRef.current = knownInvocations
   }, [knownInvocations])
   const { shortcuts } = useShortcutSettings()
+  // 手机上回车键：发送（默认，像微信）还是换行。每台设备各自记，设置页改了立即生效。
+  const { touchEnterKey } = useTouchEnterKey()
   const effectiveDraftStorageKey = draftStorageKey ?? null
   const resolvedPlaceholder = placeholder ?? t("askAnything")
   // The predicted follow-up prompt, only where sending it could follow: never
@@ -2305,6 +2309,25 @@ export function MessageInput({
     [handleModeSelect, onConfigOptionChange]
   )
 
+  // 手机上回车键设为发送时，触屏上靠这个按钮换行。按下时不抢焦点，iPhone 上
+  // 键盘不先收起再弹起。
+  const newlineButton =
+    isCoarsePointer && touchEnterKey === "send" ? (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="h-8 w-8"
+        aria-label={t("insertNewline")}
+        title={t("insertNewline")}
+        onPointerDown={(event) => event.preventDefault()}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => editorRef.current?.insertNewline()}
+      >
+        <CornerDownLeft className="size-4" />
+      </Button>
+    ) : null
+
   const actionButtons = isEditingQueueItem ? (
     <div className="flex items-center gap-1">
       <Button
@@ -2659,6 +2682,7 @@ export function MessageInput({
                 onPlainPaste={handlePlainPasteShortcut}
                 submitShortcut={shortcuts.send_message}
                 newlineShortcut={shortcuts.newline_in_message}
+                touchEnterKey={touchEnterKey}
                 isExternalMenuOpen={slashMenuVisible}
                 onExternalMenuKeyDown={handleExternalMenuKeyDown}
                 onHistoryKeyDown={handleHistoryKeyDown}
@@ -2702,7 +2726,10 @@ export function MessageInput({
                     />
                   )}
                 </div>
-                <div className="shrink-0">{actionButtons}</div>
+                <div className="flex shrink-0 items-end gap-1">
+                  {newlineButton}
+                  {actionButtons}
+                </div>
               </div>
               {showDragActive && (
                 <div className="pointer-events-none absolute inset-1 z-20 flex items-center justify-center rounded-md border border-dashed border-primary/50 bg-background/80 text-xs text-muted-foreground">

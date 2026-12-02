@@ -444,6 +444,36 @@ export function writeShortcutSettings(settings: ShortcutSettings): void {
   }
 }
 
+/**
+ * 手机（触屏）上软键盘的回车键：`send` 像微信，按回车直接发送；`newline` 回车
+ * 换行，只靠发送按钮发。只和这台设备有关，所以和快捷键一样存在本机、不同步，
+ * 但单独一个存储键：快捷键那份是按动作校验的绑定表，放不进一个二选一的值。
+ */
+export type TouchEnterKeyMode = "send" | "newline"
+export const DEFAULT_TOUCH_ENTER_KEY: TouchEnterKeyMode = "send"
+export const TOUCH_ENTER_KEY_STORAGE_KEY = "settings:touch-enter-key:v1"
+export const TOUCH_ENTER_KEY_UPDATED_EVENT = "codeg:touch-enter-key-updated"
+
+export function readTouchEnterKey(): TouchEnterKeyMode {
+  if (typeof window === "undefined") return DEFAULT_TOUCH_ENTER_KEY
+  try {
+    const raw = window.localStorage.getItem(TOUCH_ENTER_KEY_STORAGE_KEY)
+    return raw === "send" || raw === "newline" ? raw : DEFAULT_TOUCH_ENTER_KEY
+  } catch {
+    return DEFAULT_TOUCH_ENTER_KEY
+  }
+}
+
+export function writeTouchEnterKey(mode: TouchEnterKeyMode): void {
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage.setItem(TOUCH_ENTER_KEY_STORAGE_KEY, mode)
+    window.dispatchEvent(new Event(TOUCH_ENTER_KEY_UPDATED_EVENT))
+  } catch {
+    // 存不进去就不通知，和快捷键一样
+  }
+}
+
 export function shortcutFromKeyboardEvent(
   event: ShortcutEventLike,
   /** When true, allow shortcuts without modifier keys (e.g. plain Enter). */

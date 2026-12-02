@@ -515,6 +515,12 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "الاختصارات",
+    "touchEnterKey": {
+      "title": "مفتاح الإدخال على الهاتف",
+      "description": "على شاشات اللمس، ما يفعله مفتاح الإدخال في لوحة المفاتيح الظاهرة. يُحفظ على هذا الجهاز فقط.",
+      "send": "إرسال",
+      "newline": "سطر جديد"
+    },
     "resetDefault": "استعادة الإعدادات الافتراضية",
     "recordInstruction": "انقر الزر في الجهة اليمنى ثم اضغط تركيبة مفاتيح. استخدم Ctrl/Cmd وAlt وShift. اضغط Esc لإلغاء التسجيل.",
     "recording": "اضغط اختصارًا...",
@@ -3762,6 +3768,7 @@
         "promptSuggestion": "{suggestion} (اضغط Tab للاستخدام)",
         "promptSuggestionTouch": "{suggestion} (اضغط للاستخدام)",
         "promptSuggestionFill": "استخدام",
+        "insertNewline": "سطر جديد",
         "removeAttachmentAria": "إزالة {name}",
         "attachFiles": "إرفاق ملفات",
         "addActions": "إضافة",

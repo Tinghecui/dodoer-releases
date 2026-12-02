@@ -515,6 +515,12 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "快捷鍵",
+    "touchEnterKey": {
+      "title": "手機上的 Enter 鍵",
+      "description": "觸控裝置上，螢幕鍵盤的 Enter 鍵要做什麼。只在這台裝置上生效。",
+      "send": "傳送",
+      "newline": "換行"
+    },
     "resetDefault": "恢復預設",
     "recordInstruction": "點擊右側按鈕後按下組合鍵即可修改。建議使用 Ctrl/Cmd、Alt、Shift 的組合。按 Esc 可取消錄製。",
     "recording": "按下快捷鍵...",
@@ -3762,6 +3768,7 @@
         "promptSuggestion": "{suggestion}（按 Tab 填入）",
         "promptSuggestionTouch": "{suggestion}（點一下填入）",
         "promptSuggestionFill": "填入",
+        "insertNewline": "換行",
         "removeAttachmentAria": "移除 {name}",
         "attachFiles": "附加檔案",
         "addActions": "新增",

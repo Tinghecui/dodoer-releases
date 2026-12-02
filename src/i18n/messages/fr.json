@@ -515,6 +515,12 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "Raccourcis",
+    "touchEnterKey": {
+      "title": "Touche Entrée sur mobile",
+      "description": "Sur écran tactile, ce que fait la touche Entrée du clavier virtuel. Enregistré sur cet appareil uniquement.",
+      "send": "Envoyer",
+      "newline": "Nouvelle ligne"
+    },
     "resetDefault": "Rétablir les valeurs par défaut",
     "recordInstruction": "Cliquez sur le bouton à droite, puis appuyez sur une combinaison de touches. Utilisez Ctrl/Cmd, Alt et Shift. Appuyez sur Échap pour annuler l’enregistrement.",
     "recording": "Appuyez sur un raccourci...",
@@ -3762,6 +3768,7 @@
         "promptSuggestion": "{suggestion} (Tab pour l’utiliser)",
         "promptSuggestionTouch": "{suggestion} (touchez pour l’utiliser)",
         "promptSuggestionFill": "Utiliser",
+        "insertNewline": "Nouvelle ligne",
         "removeAttachmentAria": "Retirer {name}",
         "attachFiles": "Joindre des fichiers",
         "addActions": "Ajouter",

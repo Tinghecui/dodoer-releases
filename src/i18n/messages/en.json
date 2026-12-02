@@ -515,6 +515,12 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "Shortcuts",
+    "touchEnterKey": {
+      "title": "Enter key on phones",
+      "description": "On touch screens, what the on-screen keyboard's Enter key does. Saved on this device only.",
+      "send": "Send",
+      "newline": "New line"
+    },
     "resetDefault": "Reset defaults",
     "recordInstruction": "Click the right-side button, then press a key combination. Use Ctrl/Cmd, Alt, and Shift. Press Esc to cancel recording.",
     "recording": "Press shortcut...",
@@ -3762,6 +3768,7 @@
         "promptSuggestion": "{suggestion} (Tab to use)",
         "promptSuggestionTouch": "{suggestion} (tap to use)",
         "promptSuggestionFill": "Use",
+        "insertNewline": "New line",
         "removeAttachmentAria": "Remove {name}",
         "attachFiles": "Attach files",
         "attachLocalUpload": "Upload local file",

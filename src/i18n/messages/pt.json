@@ -515,6 +515,12 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "Atalhos",
+    "touchEnterKey": {
+      "title": "Tecla Enter no celular",
+      "description": "Em telas sensíveis ao toque, o que a tecla Enter do teclado virtual faz. Salvo apenas neste dispositivo.",
+      "send": "Enviar",
+      "newline": "Nova linha"
+    },
     "resetDefault": "Restaurar padrões",
     "recordInstruction": "Clique no botão à direita e pressione uma combinação de teclas. Use Ctrl/Cmd, Alt e Shift. Pressione Esc para cancelar a gravação.",
     "recording": "Pressione um atalho...",
@@ -3762,6 +3768,7 @@
         "promptSuggestion": "{suggestion} (Tab para usar)",
         "promptSuggestionTouch": "{suggestion} (toque para usar)",
         "promptSuggestionFill": "Usar",
+        "insertNewline": "Nova linha",
         "removeAttachmentAria": "Remover {name}",
         "attachFiles": "Anexar arquivos",
         "addActions": "Adicionar",

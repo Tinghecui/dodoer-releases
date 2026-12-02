@@ -515,6 +515,12 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "Kurzbefehle",
+    "touchEnterKey": {
+      "title": "Eingabetaste auf dem Handy",
+      "description": "Was die Eingabetaste der Bildschirmtastatur auf Touch-Geräten tut. Wird nur auf diesem Gerät gespeichert.",
+      "send": "Senden",
+      "newline": "Neue Zeile"
+    },
     "resetDefault": "Standardwerte zurücksetzen",
     "recordInstruction": "Klicke auf die rechte Schaltfläche und drücke dann eine Tastenkombination. Verwende Ctrl/Cmd, Alt und Shift. Drücke Esc, um die Aufzeichnung abzubrechen.",
     "recording": "Kurzbefehl drücken...",
@@ -3762,6 +3768,7 @@
         "promptSuggestion": "{suggestion} (Tab zum Übernehmen)",
         "promptSuggestionTouch": "{suggestion} (zum Übernehmen antippen)",
         "promptSuggestionFill": "Übernehmen",
+        "insertNewline": "Neue Zeile",
         "removeAttachmentAria": "{name} entfernen",
         "attachFiles": "Dateien anhängen",
         "addActions": "Hinzufügen",

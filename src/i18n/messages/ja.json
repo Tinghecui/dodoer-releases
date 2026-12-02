@@ -515,6 +515,12 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "ショートカット",
+    "touchEnterKey": {
+      "title": "スマホの Enter キー",
+      "description": "タッチ端末で、画面キーボードの Enter キーの動作。この端末だけに保存されます。",
+      "send": "送信",
+      "newline": "改行"
+    },
     "resetDefault": "デフォルトに戻す",
     "recordInstruction": "右側のボタンをクリックしてからキーの組み合わせを押してください。Ctrl/Cmd、Alt、Shift が使用できます。Esc で記録をキャンセルします。",
     "recording": "ショートカットを入力...",
@@ -3762,6 +3768,7 @@
         "promptSuggestion": "{suggestion}（Tab で入力）",
         "promptSuggestionTouch": "{suggestion}（タップで入力）",
         "promptSuggestionFill": "入力",
+        "insertNewline": "改行",
         "removeAttachmentAria": "{name} を削除",
         "attachFiles": "ファイルを添付",
         "addActions": "追加",

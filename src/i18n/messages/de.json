@@ -3837,6 +3837,7 @@
         "attachUploadNotAFile": "{names} ist keine reguläre Datei (Verzeichnis oder Spezialdatei) und wurde übersprungen.",
         "attachUploadQuotaExceeded": "Auf dem Server ist kein Upload-Speicher mehr verfügbar; {names} konnte nicht hochgeladen werden.",
         "attachUploadInProgress": "Bilder werden noch hochgeladen – versuche es gleich noch einmal.",
+        "draftImagesNotSaved": "Diese Bilder sind zu groß für den Entwurf und gehen beim Neuladen der Seite verloren: {names}",
         "mentionEmpty": "Keine Treffer",
         "mentionLoading": "Suche läuft…",
         "mentionListLabel": "Erwähnungen",

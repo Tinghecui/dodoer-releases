@@ -3,6 +3,11 @@
 import type { JSONContent } from "@tiptap/core"
 
 import { sanitizeComposerDraftDoc } from "./composer-draft-sanitize"
+import {
+  moveDraftImages,
+  subscribeDraftImageIndex,
+  sweepOrphanDraftImages,
+} from "./draft-images"
 
 interface PersistedDraftState {
   text: string
@@ -42,6 +47,9 @@ function notifyDraftChanged(): void {
     for (const listener of Array.from(draftChangeListeners)) listener()
   })
 }
+
+// #2093：草稿存下的图片有了、没了，侧栏「未发送的草稿」那一行也跟着变
+subscribeDraftImageIndex(notifyDraftChanged)
 
 /** 订阅草稿的变化（存、清、输入框报的未存内容），返回退订函数。 */
 export function subscribeDraftChanges(listener: () => void): () => void {
@@ -186,6 +194,8 @@ export function buildNewConversationDraftStorageKey(tabId: string): string {
  *  the source has nothing. */
 export function moveMessageInputDraft(fromKey: string, toKey: string): void {
   if (fromKey === toKey) return
+  // #2093：存下的图片也跟过去（只有图片、没有字的草稿也算）
+  moveDraftImages(fromKey, toKey)
   const loaded = loadMessageInputDraftV2(fromKey)
   if (!loaded) return
   if (loaded.kind === "doc") {
@@ -264,6 +274,14 @@ export function sweepOrphanDraftKeys(
       pendingPersistDocs.delete(draftKey)
     }
     if (stale.length > 0) notifyDraftChanged()
+    // #2093：存下的图片按同样的规则扫（只管新会话草稿的 key）
+    sweepOrphanDraftImages(
+      (draftKey) =>
+        !draftKey.startsWith(NEW_CONVERSATION_DRAFT_PREFIX) ||
+        liveDraftTabIds.has(
+          draftKey.slice(NEW_CONVERSATION_DRAFT_PREFIX.length)
+        )
+    )
   }
   if ("requestIdleCallback" in window) {
     window.requestIdleCallback(() => run())
@@ -426,9 +444,9 @@ export function loadDraftPreviewText(draftKey: string, maxLength = 80): string {
 
 /**
  * Mounted composers holding content their saved draft may not show (yet):
- * text still inside the save debounce, or image attachments, which are never
- * saved. Keyed by draft key, then by composer, since two composers can share
- * a key. Lets code that tidies drafts away tell a blank draft from one the
+ * text still inside the save debounce, or image attachments (saved
+ * separately and asynchronously, see `draft-images.ts`). Keyed by draft key,
+ * then by composer, since two composers can share a key. Lets code that tidies drafts away tell a blank draft from one the
  * user is writing in, which the saved draft alone cannot.
  */
 const liveComposerContent = new Map<string, Set<string>>()

@@ -27,6 +27,10 @@ import {
   saveMessageInputDraftV2,
 } from "@/lib/message-input-draft"
 import {
+  __setDraftImageBackendForTests,
+  createMemoryDraftImageBackend,
+} from "@/lib/draft-images"
+import {
   emitAttachFileToSession,
   emitAttachPageToSession,
   emitAttachSessionToSession,
@@ -4901,5 +4905,132 @@ describe("MessageInput Enter key on a coarse pointer", () => {
     })
     pressEnter(editor)
     expect(onSend).toHaveBeenCalledTimes(1)
+  })
+})
+
+// #2093：只贴了图片、没打字的草稿，刷新后图片要回到输入框里。
+describe("MessageInput draft images survive a reload", () => {
+  const draftKey = "draft:image-only"
+  let backend: ReturnType<typeof createMemoryDraftImageBackend>
+  beforeEach(() => {
+    localStorage.clear()
+    backend = createMemoryDraftImageBackend()
+    __setDraftImageBackendForTests(backend)
+  })
+  afterEach(() => {
+    cleanup()
+    composerHandle.current = null
+    clearMessageInputDraftV2(draftKey)
+    __setDraftImageBackendForTests(undefined)
+  })
+
+  function tree(props: Partial<React.ComponentProps<typeof MessageInput>>) {
+    return (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          draftStorageKey={draftKey}
+          {...props}
+        />
+      </NextIntlClientProvider>
+    )
+  }
+
+  async function mounted() {
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+  }
+
+  it("brings back an image pasted without any text", async () => {
+    const view = render(tree({}))
+    await mounted()
+    view.rerender(
+      tree({
+        injectContent: {
+          handBack: [{ type: "image", data: "aGk=", mime_type: "image/png" }],
+        },
+      })
+    )
+    expect(await screen.findByAltText("image.png")).toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        backend
+          .dump()
+          .get(draftKey)
+          ?.map((i) => i.data)
+      ).toEqual(["aGk="])
+    )
+    view.unmount()
+    composerHandle.current = null
+
+    // 刷新：内存里的东西都没了，存在浏览器里的留着。
+    __setDraftImageBackendForTests(backend)
+    render(tree({}))
+    await mounted()
+    expect(await screen.findByAltText("image.png")).toBeInTheDocument()
+  })
+
+  it("does not store a queued message's images as the draft's", async () => {
+    const view = render(tree({}))
+    await mounted()
+    view.rerender(
+      tree({
+        injectContent: {
+          handBack: [
+            { type: "image", data: "ZHJhZnQ=", mime_type: "image/png" },
+          ],
+        },
+      })
+    )
+    await waitFor(() =>
+      expect(
+        backend
+          .dump()
+          .get(draftKey)
+          ?.map((i) => i.data)
+      ).toEqual(["ZHJhZnQ="])
+    )
+    // 编辑一条带图片的排队消息
+    view.rerender(
+      tree({
+        isEditingQueueItem: true,
+        editingItemId: "q1",
+        editingDraftBlocks: [
+          {
+            type: "image",
+            data: "cXVldWU=",
+            mime_type: "image/png",
+            uri: null,
+          },
+        ],
+      })
+    )
+    await waitFor(() =>
+      expect(
+        attachmentsCapture.current?.imageAttachments.map((i) => i.data)
+      ).toEqual(["cXVldWU="])
+    )
+    expect(
+      backend
+        .dump()
+        .get(draftKey)
+        ?.map((i) => i.data)
+    ).toEqual(["ZHJhZnQ="])
+    // 取消编辑：草稿自己的图片回到输入框
+    view.rerender(tree({}))
+    await waitFor(() =>
+      expect(
+        attachmentsCapture.current?.imageAttachments.map((i) => i.data)
+      ).toEqual(["ZHJhZnQ="])
+    )
+    expect(
+      backend
+        .dump()
+        .get(draftKey)
+        ?.map((i) => i.data)
+    ).toEqual(["ZHJhZnQ="])
   })
 })

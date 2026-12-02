@@ -3837,6 +3837,7 @@
         "attachUploadNotAFile": "{names} 不是常規檔案（目錄或特殊檔案），已略過。",
         "attachUploadQuotaExceeded": "伺服器上傳空間已用盡，{names} 未能上傳。",
         "attachUploadInProgress": "圖片仍在上傳中，請稍候再傳送。",
+        "draftImagesNotSaved": "這些圖片太大，草稿存不下，重新整理頁面後不會保留：{names}",
         "mentionEmpty": "無相符項目",
         "mentionLoading": "搜尋中…",
         "mentionListLabel": "提及",

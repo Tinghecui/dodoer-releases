@@ -21,6 +21,11 @@ import {
 } from "./app-workspace-store"
 import { resetFolderTabsStore } from "./folder-tabs-store"
 import { listUnsentDrafts, resetTabStore, useTabStore } from "./tab-store"
+import {
+  __setDraftImageBackendForTests,
+  createMemoryDraftImageBackend,
+  saveDraftImages,
+} from "@/lib/draft-images"
 import { openContinueDraft } from "@/components/cowork/shared-session-view"
 import {
   consumeContinuePrompt,
@@ -223,6 +228,32 @@ describe("listUnsentDrafts", () => {
       ])
     } finally {
       setLiveComposerContent(imageKey, "composer-1", false)
+    }
+  })
+
+  // #2093：只贴了图片、没打字的草稿，刷新后输入框还没挂上（侧栏看不到它的
+  // 图片附件），靠存在浏览器里的图片照样列一行。
+  it("lists an image-only draft after a reload, before its composer mounts", async () => {
+    const backend = createMemoryDraftImageBackend()
+    __setDraftImageBackendForTests(backend)
+    try {
+      const draft = useTabStore.getState().openNewConversationTab(1, "/demo")
+      await saveDraftImages(buildNewConversationDraftStorageKey(draft.tabId), [
+        {
+          id: "img-1",
+          data: "aGk=",
+          uri: null,
+          name: "shot.png",
+          mimeType: "image/png",
+        },
+      ])
+      // 刷新：内存里的索引丢掉，存在浏览器里的留着；没有挂着的输入框。
+      __setDraftImageBackendForTests(backend)
+      expect(listUnsentDrafts(useTabStore.getState().rawTabs)).toEqual([
+        { tabId: draft.tabId, folderId: 1, isChat: false, preview: "" },
+      ])
+    } finally {
+      __setDraftImageBackendForTests(undefined)
     }
   })
 

@@ -3837,6 +3837,7 @@
         "attachUploadNotAFile": "{names} n'est pas un fichier régulier (répertoire ou fichier spécial) et a été ignoré.",
         "attachUploadQuotaExceeded": "Le serveur n'a plus d'espace pour les téléversements ; {names} n'a pas pu être envoyé.",
         "attachUploadInProgress": "Les images sont encore en cours d'envoi — réessayez dans un instant.",
+        "draftImagesNotSaved": "Ces images sont trop volumineuses pour être conservées dans le brouillon et disparaîtront après un rechargement de la page : {names}",
         "mentionEmpty": "Aucune correspondance",
         "mentionLoading": "Recherche…",
         "mentionListLabel": "Mentions",

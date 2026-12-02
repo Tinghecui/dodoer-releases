@@ -3837,6 +3837,7 @@
         "attachUploadNotAFile": "{names} no es un archivo regular (directorio o archivo especial) y se omitió.",
         "attachUploadQuotaExceeded": "El servidor se quedó sin espacio para subidas; no se pudo cargar {names}.",
         "attachUploadInProgress": "Las imágenes aún se están subiendo; inténtalo de nuevo en un momento.",
+        "draftImagesNotSaved": "Estas imágenes son demasiado grandes para guardarse en el borrador y se perderán al recargar la página: {names}",
         "mentionEmpty": "Sin coincidencias",
         "mentionLoading": "Buscando…",
         "mentionListLabel": "Menciones",

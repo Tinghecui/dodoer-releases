@@ -106,6 +106,12 @@ import {
   setLiveComposerContent,
   setLiveComposerUnsavedAttachments,
 } from "@/lib/message-input-draft"
+import {
+  clearDraftImages,
+  loadDraftImages,
+  saveDraftImages,
+  type StoredDraftImage,
+} from "@/lib/draft-images"
 import { rankByTextMatch } from "@/lib/fuzzy-text-match"
 import {
   RichComposer,
@@ -594,7 +600,50 @@ export function MessageInput({
     hasUploadingImage,
     hydrateFromBlocks,
     imagePromptBlocks,
+    setAttachments,
   } = attach
+
+  // #2093：草稿里的图片存在浏览器本地（draft-images），刷新后跟文字一起回来。
+  // `draftImagesSyncKey` 是「图片已经从存储里读回来、可以往回存」的草稿 key：
+  // 读回来之前、编辑排队消息期间（输入框里是那条消息的图片）都不存，免得把
+  // 存着的图片冲掉，或把排队消息的图片当成草稿存进去。
+  const [draftImagesSyncKey, setDraftImagesSyncKey] = useState<string | null>(
+    null
+  )
+  const isEditingQueueItemRef = useRef(isEditingQueueItem)
+  isEditingQueueItemRef.current = isEditingQueueItem
+  const restoreDraftImages = useCallback(
+    (key: string, isStale: () => boolean) => {
+      void loadDraftImages(key).then((images) => {
+        if (isStale() || isEditingQueueItemRef.current) return
+        if (images.length > 0) {
+          setAttachments((prev) => {
+            const ids = new Set(prev.map((item) => item.id))
+            const restored = images
+              .filter((image) => !ids.has(image.id))
+              .map((image) => ({ ...image, type: "image" as const }))
+            return restored.length > 0 ? [...restored, ...prev] : prev
+          })
+        }
+        setDraftImagesSyncKey(key)
+      })
+    },
+    [setAttachments]
+  )
+  useEffect(() => {
+    if (!effectiveDraftStorageKey) return
+    setDraftImagesSyncKey(null)
+    // 正在编辑排队消息：编辑结束时再读（见下面还原草稿的 effect）
+    if (isEditingQueueItemRef.current) return
+    let stale = false
+    restoreDraftImages(effectiveDraftStorageKey, () => stale)
+    return () => {
+      stale = true
+    }
+  }, [effectiveDraftStorageKey, restoreDraftImages])
+  useEffect(() => {
+    if (isEditingQueueItem) setDraftImagesSyncKey(null)
+  }, [isEditingQueueItem])
   const menuShortcuts = useComposerShortcuts({
     editorRef,
     agentType: agentType ?? null,
@@ -938,7 +987,20 @@ export function MessageInput({
       // 发了出去）：消息还在队里或已经发出，输入框里那份是它的副本，留着再按
       // Enter 就重复发一次（#425）。把输入框还原成编辑前的草稿，没有草稿就清空。
       // 保存走 handleSend，它自己清输入框。
-      if (!editEnded || saved) return
+      if (!editEnded) return
+      // #2093：编辑期间草稿图片停着没存，结束后（保存、取消都算）把存着的
+      // 图片读回输入框，再接着存。保存时排队消息的图片已经随 handleSend 清掉。
+      const restoreImagesAfterEdit = () => {
+        if (!effectiveDraftStorageKey) return
+        restoreDraftImages(
+          effectiveDraftStorageKey,
+          () => prevEditingItemIdRef.current != null
+        )
+      }
+      if (saved) {
+        restoreImagesAfterEdit()
+        return
+      }
       // 不随依赖变化取消：这次还原只排这一回，effect 因别的依赖重跑时
       // editEnded 已是 false，不会再排。
       requestAnimationFrame(() => {
@@ -960,6 +1022,7 @@ export function MessageInput({
         }
         const editor = ed.getEditor()
         setComposerEmpty(editor ? isComposerEmpty(editor) : true)
+        restoreImagesAfterEdit()
       })
     }
   }, [
@@ -971,6 +1034,7 @@ export function MessageInput({
     flushDraftSave,
     clearAttachments,
     effectiveDraftStorageKey,
+    restoreDraftImages,
   ])
 
   useEffect(() => {
@@ -1227,6 +1291,41 @@ export function MessageInput({
     hasSendableContent,
     intakePending,
     intakeRevision,
+  ])
+
+  // #2093：输入框里的图片一变就把这份草稿的全部图片存下来（删光、发出去了
+  // 就清掉）。超了上限、写不进去的图片照样留在输入框里能发，只是刷新后不会
+  // 保留：每张提示一次。
+  const warnedDraftImageIdsRef = useRef(new Set<string>())
+  useEffect(() => {
+    const key = effectiveDraftStorageKey
+    if (!key || draftImagesSyncKey !== key || isEditingQueueItem) return
+    const images: StoredDraftImage[] = imageAttachments.map((image) => ({
+      id: image.id,
+      data: image.data,
+      uri: image.uri,
+      name: image.name,
+      mimeType: image.mimeType,
+    }))
+    void saveDraftImages(key, images).then(({ dropped, failed }) => {
+      const warned = warnedDraftImageIdsRef.current
+      const fresh = (failed ? images : dropped).filter(
+        (image) => !warned.has(image.id)
+      )
+      if (fresh.length === 0) return
+      for (const image of fresh) warned.add(image.id)
+      toast.warning(
+        tAttach("draftImagesNotSaved", {
+          names: fresh.map((image) => image.name).join(", "),
+        })
+      )
+    })
+  }, [
+    draftImagesSyncKey,
+    effectiveDraftStorageKey,
+    imageAttachments,
+    isEditingQueueItem,
+    tAttach,
   ])
 
   // ── Slash command autocomplete ──
@@ -2069,6 +2168,7 @@ export function MessageInput({
     onSend(draft, showModeSelector ? effectiveModeId : null)
     if (effectiveDraftStorageKey) {
       clearMessageInputDraftV2(effectiveDraftStorageKey)
+      clearDraftImages(effectiveDraftStorageKey)
     }
     resetComposer()
   }, [

@@ -50,6 +50,7 @@ import {
   moveMessageInputDraft,
   sweepOrphanDraftKeys,
 } from "@/lib/message-input-draft"
+import { clearDraftImages, hasStoredDraftImages } from "@/lib/draft-images"
 import { discardAskSelectionPrompts } from "@/lib/ask-selection-handoff"
 import {
   discardContinuePrompts,
@@ -1477,7 +1478,11 @@ function dropEmptyFillerDraft() {
   pendingRestoreFillerDraft = null
   if (filler == null) return
   const key = buildNewConversationDraftStorageKey(filler)
-  if (loadMessageInputDraftV2(key) == null && !hasLiveComposerContent(key)) {
+  if (
+    loadMessageInputDraftV2(key) == null &&
+    !hasLiveComposerContent(key) &&
+    !hasStoredDraftImages(key)
+  ) {
     pendingRestoreDrafts = pendingRestoreDrafts.filter((d) => d.id !== filler)
   }
 }
@@ -1931,6 +1936,8 @@ function isBlankDraft(
   return (
     loadMessageInputDraftV2(key) == null &&
     !hasLiveComposerContent(key) &&
+    // #2093：只贴了图片的草稿，刷新后输入框还没挂上时靠存下的图片认出来
+    !hasStoredDraftImages(key) &&
     !hasStoredDraftQueue(tab.id)
   )
 }
@@ -1951,7 +1958,8 @@ function isUntouchedContinueTab(tab: TabItemInternal): boolean {
     return false
   const key = buildNewConversationDraftStorageKey(tab.id)
   // 图片附件不存进草稿：文字是原样预填句、另外加了图片的，算用户自己的草稿
-  if (hasLiveComposerUnsavedAttachments(key)) return false
+  if (hasLiveComposerUnsavedAttachments(key) || hasStoredDraftImages(key))
+    return false
   // 用户刚在预填句后面补的字可能还在保存防抖里，先落下来再比，
   // 不然会按打字前的旧内容把它当成原样的跳过
   flushPendingDraftSave(key)
@@ -2512,6 +2520,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       }
       if (closingDraftKey && !draftKeyHandedOver) {
         clearMessageInputDraftV2(closingDraftKey)
+        clearDraftImages(closingDraftKey)
       }
       // 预填记录：转交给补出来的草稿时上面已经挪过去了，这里只剩要清掉的
       discardContinuePrompts(closingTab.id)
@@ -4310,7 +4319,9 @@ export function pruneOrphanDraftsOnce() {
         : st.activeTabId,
   })
   for (const tab of orphaned) {
-    clearMessageInputDraftV2(buildNewConversationDraftStorageKey(tab.id))
+    const key = buildNewConversationDraftStorageKey(tab.id)
+    clearMessageInputDraftV2(key)
+    clearDraftImages(key)
   }
   recomputeTabs()
 }

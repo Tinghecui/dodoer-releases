@@ -3837,6 +3837,7 @@
         "attachUploadNotAFile": "{names} ليس ملفاً عادياً (مجلد أو ملف خاص) وتم تخطيه.",
         "attachUploadQuotaExceeded": "نفدت مساحة التحميل على الخادم، تعذر رفع {names}.",
         "attachUploadInProgress": "لا تزال الصور قيد الرفع — حاول مرة أخرى بعد قليل.",
+        "draftImagesNotSaved": "هذه الصور كبيرة جدًا ولا يمكن حفظها في المسودة، وستختفي بعد تحديث الصفحة: {names}",
         "mentionEmpty": "لا توجد نتائج مطابقة",
         "mentionLoading": "جارٍ البحث…",
         "mentionListLabel": "الإشارات",

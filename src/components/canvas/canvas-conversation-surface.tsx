@@ -31,6 +31,7 @@ import {
   messageQueueStorageKey,
   useMessageQueue,
 } from "@/hooks/use-message-queue"
+import { useQueueConnectWatchdog } from "@/hooks/use-queue-connect-watchdog"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import {
   acpStopAsyncTask,
@@ -105,10 +106,14 @@ import { useShallow } from "zustand/react/shallow"
  * a message written while it answers stays in the composer, and its first
  * send, if bounced, is handed back there.
  *
- * What it deliberately leaves out: transcript export, the welcome-page quick
- * actions, and the queue's slow-connect / stale-target timers. Those belong to
- * the full workspace surface, which the card's "open in workspace" menu entry
- * is one click away from.
+ * The queue's connect watchdog is the tab view's too (`useQueueConnectWatchdog`,
+ * #2112): a message waiting on a connection that errors, never comes up, or is
+ * merely slow is failed with a retry, or told how long it has waited, instead
+ * of sitting under "waiting for the agent" for good.
+ *
+ * What it deliberately leaves out: transcript export and the welcome-page quick
+ * actions. Those belong to the full workspace surface, which the card's "open
+ * in workspace" menu entry is one click away from.
  *
  * `contextKey` is the ACP connection key and must be STABLE for the card's
  * lifetime; when this conversation is also open in a workspace tab, the two
@@ -257,6 +262,7 @@ export function CanvasConversationSurface({
   const sharedT = useTranslations("Folder.chat.shared")
   const tAsyncTasks = useTranslations("Folder.chat.asyncTasks")
   const tComposer = useTranslations("Folder.chat.messageInput")
+  const tQueue = useTranslations("Folder.chat.messageQueue")
   const coworkT = useCoworkText()
   const acpActions = useAcpActions()
   const {
@@ -421,6 +427,10 @@ export function CanvasConversationSurface({
     (draftTarget?.kind === "folder" ? draftTarget.workingDir : null) ??
     chatDir ??
     undefined
+  // Without a cwd there is nothing to connect to yet (a chat draft before its
+  // scratch dir lands); auto-connect would fire with an undefined dir.
+  const canAutoConnect =
+    isActive && workingDir != null && !awaitingHistoricalSessionId
 
   // A folderless draft needs its scratch dir before the connection can be
   // established at all — mint it once, eagerly. Gated on `isActive` because a
@@ -452,7 +462,10 @@ export function CanvasConversationSurface({
     modeLoading,
     configOptionsLoading,
     selectorsLoading,
+    autoConnectError,
     handleFocus,
+    retargetConnection,
+    forceReconnect,
     handleSend: lifecycleSend,
     handleSetConfigOption,
     handleCancel,
@@ -460,9 +473,7 @@ export function CanvasConversationSurface({
   } = useConnectionLifecycle({
     contextKey,
     agentType,
-    // Without a cwd there is nothing to connect to yet (a chat draft before its
-    // scratch dir lands); auto-connect would fire with an undefined dir.
-    isActive: isActive && workingDir != null && !awaitingHistoricalSessionId,
+    isActive: canAutoConnect,
     // The historical-session wait is a WAIT, not idleness — surface it so the
     // card's composer shows selector placeholders instead of a bare row (the
     // cwd wait has nothing to report: a dormant draft card isn't opening).
@@ -657,6 +668,7 @@ export function CanvasConversationSurface({
     requeueFailed: mqRequeueFailed,
     retry: mqRetry,
     retryAll: mqRetryAll,
+    failHead: mqFailHead,
     getQueueLength: mqGetQueueLength,
     dequeue: mqDequeue,
     settle: mqSettle,
@@ -786,6 +798,37 @@ export function CanvasConversationSurface({
     queueHeadEditing,
     selectorsLoading,
   ])
+
+  // #2112：和工作区标签同一组排队保护（见 `useQueueConnectWatchdog`）。连接
+  // 出错（服务日志里反复 Connected -> Error 的那种）或智能体没装，队首立刻标
+  // 失败；停在「未连接」又没人去连的，等满时限再连一次并标失败；就绪后自动
+  // 重试一次；只是慢的显示已等几秒和「重新连接」。草稿卡片没有排队区，不管。
+  const connectFailed =
+    connStatus === "error" ||
+    ((connStatus == null || connStatus === "disconnected") &&
+      autoConnectError != null)
+  const agentUnavailable = !queueEnabled
+    ? null
+    : connectFailed
+      ? selectedAgentNotInstalled
+        ? ("not_installed" as const)
+        : ("connect_failed" as const)
+      : null
+  const { queueSlowWaitSeconds, onQueueReconnect } = useQueueConnectWatchdog({
+    queue: msgQueue,
+    connStatus,
+    composerConnStatus: composerStatus,
+    connectionReady,
+    selectorsLoading,
+    isActive,
+    canAutoConnect,
+    agentUnavailable,
+    failHead: mqFailHead,
+    retry: mqRetry,
+    handleFocus,
+    retargetConnection,
+    forceReconnect,
+  })
 
   const handleModeChange = useCallback(
     (nextModeId: string) => {
@@ -1176,15 +1219,44 @@ export function CanvasConversationSurface({
   const handleQueueRetryAll = useCallback(() => {
     if (mqRetryAll() > 0) handleFocus()
   }, [mqRetryAll, handleFocus])
-  // Read back after a reload (#159): it may or may not have been about to go,
-  // so it waits for the user rather than being sent twice.
-  const queueFailedHeadNotice = useMemo<QueueFailedHeadNotice | null>(
-    () =>
-      queueHeadFailed && msgQueue[0]?.failure === "restored"
-        ? { reason: coworkT("queueRestoredReason") }
-        : null,
-    [queueHeadFailed, msgQueue, coworkT]
-  )
+  // Why the failed head waits for the user, as in the tab view: the agent
+  // can't be used (#2112), it was read back after a reload and may or may not
+  // have been about to go (#159), or it waited too long for the agent to be
+  // ready and is retried once by itself when it is (#1539, #2112).
+  const queueHeadFailure = queueHeadFailed
+    ? (msgQueue[0]?.failure ?? null)
+    : null
+  const queueFailedHeadNotice = useMemo<QueueFailedHeadNotice | null>(() => {
+    if (!queueHeadFailed) return null
+    if (agentUnavailable != null) {
+      return {
+        reason: tQueue(
+          agentUnavailable === "not_installed"
+            ? "agentNotInstalledHint"
+            : "agentConnectFailedHint",
+          { agent: getAgentLabel(agentType) }
+        ),
+      }
+    }
+    if (queueHeadFailure === "restored") {
+      return { reason: coworkT("queueRestoredReason") }
+    }
+    if (queueHeadFailure === "not_ready") {
+      return {
+        reason: coworkT("queueNotReadyReason", {
+          agent: getAgentLabel(agentType),
+        }),
+      }
+    }
+    return null
+  }, [
+    queueHeadFailed,
+    queueHeadFailure,
+    agentUnavailable,
+    agentType,
+    tQueue,
+    coworkT,
+  ])
   const editingQueueDraft = useMemo(
     () =>
       mqEditingItemId == null
@@ -1362,6 +1434,8 @@ export function CanvasConversationSurface({
           onQueueRetry={handleQueueRetry}
           onQueueRetryAll={handleQueueRetryAll}
           queueFailedHeadNotice={queueFailedHeadNotice}
+          queueSlowWaitSeconds={queueSlowWaitSeconds}
+          onQueueReconnect={onQueueReconnect}
           onQueueSteer={
             // Only into a turn that is actually running; an idle session has
             // the flush for that.

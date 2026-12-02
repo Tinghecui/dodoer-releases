@@ -1,0 +1,151 @@
+import { useCallback, useEffect, useRef } from "react"
+
+import { queueWaitsOnIdleConnection } from "@/lib/queue-flush"
+import type { QueueFailureKind, QueuedMessage } from "./use-message-queue"
+import { useNotReadyAutoRetry } from "./use-not-ready-auto-retry"
+import { useSlowConnectWait } from "./use-slow-connect-wait"
+import { useStaleTargetFail } from "./use-stale-target-fail"
+
+/** 用不了的智能体（见工作区标签的 `agentUnavailable`）。 */
+export type QueueAgentUnavailable = "not_installed" | "connect_failed" | null
+
+/**
+ * #2112：排队区等连接的那一组保护，工作区标签（conversation-detail-panel）和
+ * 画布卡片 / 调度员页面（canvas-conversation-surface）共用，免得两边行为不一样、
+ * 一边漏了以后消息就一直写「正在等待就绪」。
+ *
+ *   - 智能体用不了（连接出错、没装）：队首立刻标 `send_failed`，带重试；
+ *   - 连上了但目标不对 / 会话一直没初始化完（#792、#868）：等满时限再连一次，
+ *     队首标 `not_ready`；
+ *   - 连接停在「未连接」、又没有连接在进行（#1118）：等满时限再连一次，队首标
+ *     `not_ready`；
+ *   - 标成 `not_ready` 的，连接就绪后自动重试一次（#1539）；
+ *   - 连接还在起来、只是慢（#1006）：不标失败，返回已等的秒数和「重新连接」。
+ */
+export function useQueueConnectWatchdog({
+  queue,
+  connStatus,
+  composerConnStatus,
+  connectionReady,
+  selectorsLoading,
+  isActive,
+  canAutoConnect,
+  agentUnavailable,
+  failHead,
+  retry,
+  handleFocus,
+  retargetConnection,
+  forceReconnect,
+}: {
+  queue: readonly QueuedMessage[]
+  /** 连接本身的状态。 */
+  connStatus: string | null | undefined
+  /** 输入框看到的状态（连接属于别的智能体时和 connStatus 不一样）。 */
+  composerConnStatus: string | null | undefined
+  /** 和自动发送用的是同一个就绪判断。 */
+  connectionReady: boolean
+  selectorsLoading: boolean
+  /** 当前标签 / 卡片：后台的不自动连接，切回来才连，不计时。 */
+  isActive: boolean
+  /** 现在允许自动连接（目录、会话号都齐了）。 */
+  canAutoConnect: boolean
+  agentUnavailable: QueueAgentUnavailable
+  failHead: (failure?: QueueFailureKind) => void
+  retry: (id: string) => void
+  handleFocus: () => void
+  retargetConnection: () => void
+  forceReconnect: () => Promise<void>
+}): {
+  /** 等满时限后已经等了几秒（每秒更新），没在等或没等满是 null。 */
+  queueSlowWaitSeconds: number | null
+  /** 「重新连接」：连不了的时候是 undefined，不给按钮。 */
+  onQueueReconnect: (() => void) | undefined
+} {
+  const queueLength = queue.length
+  const head = queue[0] ?? null
+  const headFailed = head?.failed === true
+
+  // 没有能用的智能体时自动发送永远不会跑：把队首标失败，排队区给重试和删除，
+  // 上面的提示说为什么，后面的排在它后面。按电平触发：智能体用不了时发的、
+  // 等着的连接后来连不上的，都一样。还在起来的连接不算「用不了」，不碰。
+  useEffect(() => {
+    if (agentUnavailable == null) return
+    if (queueLength === 0 || headFailed) return
+    failHead("send_failed")
+  }, [agentUnavailable, queueLength, headFailed, failHead])
+
+  // 计时器回调里读最新值（计时不随这些变化清零，见 useStaleTargetFail）。
+  const connectionReadyRef = useRef(connectionReady)
+  const selectorsLoadingRef = useRef(selectorsLoading)
+  const canForceReconnect = canAutoConnect && agentUnavailable == null
+  const canForceReconnectRef = useRef(canForceReconnect)
+  useEffect(() => {
+    connectionReadyRef.current = connectionReady
+    selectorsLoadingRef.current = selectorsLoading
+    canForceReconnectRef.current = canForceReconnect
+  }, [connectionReady, selectorsLoading, canForceReconnect])
+
+  // #792 / #868：连上了，但连的还是别的目录 / 智能体，或者会话一直没初始化完。
+  // 等满时限还没就绪：目标不对的再请求一次连接（参数对的会被 connect 去重，
+  // 要先断开再连），队首标失败、带重试。强制重连后台也做：发完就切走的，
+  // 切回来同参数的连接会被去重，点重试还得再等一轮。
+  const staleConnectedTarget =
+    connStatus === "connected" && (!connectionReady || selectorsLoading)
+  useStaleTargetFail({
+    stale: staleConnectedTarget,
+    queueLength,
+    headFailed,
+    isReady: () => connectionReadyRef.current && !selectorsLoadingRef.current,
+    onTimeout: () => {
+      if (!connectionReadyRef.current) retargetConnection()
+      else if (canForceReconnectRef.current) void forceReconnect()
+      failHead("not_ready")
+    },
+  })
+
+  // #1118：连接停在「未连接」、眼下又没有连接在进行，自动连接不会再跑，排队的
+  // 消息就一直等下去。等满时限：再连一次，并把队首标失败、带重试。
+  const queueIdleDisconnected =
+    isActive &&
+    canAutoConnect &&
+    agentUnavailable == null &&
+    queueWaitsOnIdleConnection(composerConnStatus)
+  useStaleTargetFail({
+    stale: queueIdleDisconnected,
+    queueLength,
+    headFailed,
+    isReady: () => !queueWaitsOnIdleConnection(composerConnStatus),
+    onTimeout: () => {
+      handleFocus()
+      failHead("not_ready")
+    },
+  })
+
+  // #1539：上面两条到点标的是 not_ready（消息还没发出去过），就绪以后自动
+  // 重试一次，由排队区照常发出。再超时就留着失败。
+  useNotReadyAutoRetry({
+    head,
+    ready: connectionReady && !selectorsLoading,
+    retry,
+  })
+
+  // #1006：连接还在起来（启动、握手），等满时限换成「启动较慢，已等待 N 秒」并给
+  // 「重新连接」。消息继续排着、不标失败。目标不对的、没有连接在进行的、连不上的
+  // 归上面几条。只在当前标签计时。
+  const queueWaitingForConnect =
+    isActive &&
+    queueLength > 0 &&
+    !headFailed &&
+    agentUnavailable == null &&
+    !staleConnectedTarget &&
+    !queueIdleDisconnected &&
+    composerConnStatus !== "connected" &&
+    composerConnStatus !== "prompting"
+  const queueSlowWaitSeconds = useSlowConnectWait(queueWaitingForConnect)
+  const handleQueueReconnect = useCallback(() => {
+    void forceReconnect()
+  }, [forceReconnect])
+  const onQueueReconnect = canForceReconnect ? handleQueueReconnect : undefined
+
+  return { queueSlowWaitSeconds, onQueueReconnect }
+}

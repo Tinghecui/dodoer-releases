@@ -16,12 +16,33 @@ const chatInput = readFileSync(
   "utf8"
 )
 
-function between(start: string, end: string): string {
-  const from = source.indexOf(start)
+// #2112：排队区等连接的那组保护抽成了 `useQueueConnectWatchdog`（画布卡片和
+// 调度员页面也用），计时和标失败的行为由它旁边的测试跑；这里守着它的判断和
+// 面板传给它的参数。
+const watchdog = readFileSync(
+  join(__dirname, "..", "..", "hooks", "use-queue-connect-watchdog.ts"),
+  "utf8"
+)
+
+function sliceBetween(text: string, start: string, end: string): string {
+  const from = text.indexOf(start)
   expect(from).toBeGreaterThan(-1)
-  const to = source.indexOf(end, from)
+  const to = text.indexOf(end, from)
   expect(to).toBeGreaterThan(from)
-  return source.slice(from, to)
+  return text.slice(from, to)
+}
+
+function between(start: string, end: string): string {
+  return sliceBetween(source, start, end)
+}
+
+function inWatchdog(start: string, end: string): string {
+  return sliceBetween(watchdog, start, end)
+}
+
+/** 面板调用 `useQueueConnectWatchdog` 的那一段（传的参数）。 */
+function watchdogCall(): string {
+  return between("useQueueConnectWatchdog({", "})")
 }
 
 describe("no usable agent fails the waiting message", () => {
@@ -40,14 +61,16 @@ describe("no usable agent fails the waiting message", () => {
   })
 
   it("flags the head failed while the agent is unusable, and only then", () => {
-    const effect = between(
+    const effect = inWatchdog(
       "if (agentUnavailable == null) return",
-      "// Mirror the connection's liveMessage"
+      "}, [agentUnavailable"
     )
-    expect(effect).toContain(
-      "if (msgQueue.length === 0 || queueHeadFailed) return"
-    )
-    expect(effect).toContain('mqFailHead("send_failed")')
+    expect(effect).toContain("if (queueLength === 0 || headFailed) return")
+    expect(effect).toContain('failHead("send_failed")')
+    const call = watchdogCall()
+    expect(call).toContain("queue: msgQueue,")
+    expect(call).toContain("agentUnavailable,")
+    expect(call).toContain("failHead: mqFailHead,")
   })
 
   it("keeps the send path's own wait for a connection that is not ready", () => {
@@ -616,21 +639,24 @@ describe("a connection bound to another target does not hold the queue forever",
   })
 
   it("fails the head after the stale-target timeout", () => {
-    const effect = between(
-      "const staleConnectedTarget =",
-      "// Mirror the connection's liveMessage"
-    )
+    const effect = inWatchdog("const staleConnectedTarget =", "// #1118")
     expect(effect).toContain(
       'connStatus === "connected" && (!connectionReady || selectorsLoading)'
     )
     // 计时本身（满 15 秒、加消息不清零）由 use-stale-target-fail.test.ts 跑
     expect(effect).toContain("useStaleTargetFail({")
     expect(effect).toContain("stale: staleConnectedTarget")
-    expect(effect).toContain("queueLength: msgQueue.length")
-    expect(effect).toContain("headFailed: queueHeadFailed")
+    expect(effect).toContain("queueLength,")
+    expect(effect).toContain("headFailed,")
     expect(effect).toContain("isReady: () => connectionReadyRef.current")
     expect(effect).toContain("retargetConnection()")
-    expect(effect).toContain('mqFailHead("not_ready")')
+    expect(effect).toContain('failHead("not_ready")')
+    const call = watchdogCall()
+    expect(call).toContain("connStatus,")
+    expect(call).toContain("connectionReady,")
+    expect(call).toContain("selectorsLoading,")
+    expect(call).toContain("retargetConnection,")
+    expect(call).toContain("forceReconnect,")
   })
 })
 
@@ -639,10 +665,7 @@ describe("a connection bound to another target does not hold the queue forever",
 // retargetConnection 会被 connect 去重）。
 describe("a session that never finishes initializing does not hold the queue forever", () => {
   it("counts a never-ready session as stale", () => {
-    const effect = between(
-      "const staleConnectedTarget =",
-      "// Mirror the connection's liveMessage"
-    )
+    const effect = inWatchdog("const staleConnectedTarget =", "// #1118")
     expect(effect).toContain(
       'connStatus === "connected" && (!connectionReady || selectorsLoading)'
     )
@@ -652,33 +675,28 @@ describe("a session that never finishes initializing does not hold the queue for
   })
 
   it("force-reconnects a right-target connection, retargets a wrong one", () => {
-    const effect = between(
-      "const staleConnectedTarget =",
-      "// Mirror the connection's liveMessage"
-    )
+    const effect = inWatchdog("const staleConnectedTarget =", "// #1118")
     const onTimeout = effect.slice(effect.indexOf("onTimeout:"))
     expect(onTimeout).toContain("if (!connectionReadyRef.current)")
     expect(onTimeout).toContain("retargetConnection()")
     expect(onTimeout).toContain("void forceReconnect()")
-    expect(onTimeout).toContain('mqFailHead("not_ready")')
+    expect(onTimeout).toContain('failHead("not_ready")')
   })
 
   // 审查打回：发完就切到别的标签，后台标签到点也要重连，只看能不能连。
   it("force-reconnects a background tab too, as long as it can connect", () => {
-    const effect = between(
-      "const staleConnectedTarget =",
-      "// Mirror the connection's liveMessage"
-    )
+    const effect = inWatchdog("const staleConnectedTarget =", "// #1118")
     const onTimeout = effect.slice(effect.indexOf("onTimeout:"))
     expect(onTimeout).toContain(
       "else if (canForceReconnectRef.current) void forceReconnect()"
     )
-    const refs = between(
-      "const canForceReconnectRef",
+    const refs = inWatchdog(
+      "const canForceReconnect =",
       "const staleConnectedTarget ="
     )
-    expect(refs).toContain("canAutoConnect && agentUnavailableReason == null")
+    expect(refs).toContain("canAutoConnect && agentUnavailable == null")
     expect(refs).not.toContain("isActive")
+    expect(watchdogCall()).toContain("canAutoConnect,")
   })
 })
 
@@ -687,7 +705,7 @@ describe("a session that never finishes initializing does not hold the queue for
 // 判断「没有连接在进行」的是 `queueWaitsOnIdleConnection`（queue-flush.test.ts）。
 describe("a queue waiting on a connection nobody is starting", () => {
   it("fails the head after the timeout and tries the connection once more", () => {
-    const effect = between(
+    const effect = inWatchdog(
       "const queueIdleDisconnected =",
       "const queueWaitingForConnect ="
     )
@@ -696,18 +714,22 @@ describe("a queue waiting on a connection nobody is starting", () => {
     expect(effect).toContain("canAutoConnect &&")
     expect(effect).toContain("agentUnavailable == null")
     expect(effect).toContain("stale: queueIdleDisconnected")
-    expect(effect).toContain("queueLength: msgQueue.length")
-    expect(effect).toContain("headFailed: queueHeadFailed")
+    expect(effect).toContain("queueLength,")
+    expect(effect).toContain("headFailed,")
     expect(effect).toContain(
       "isReady: () => !queueWaitsOnIdleConnection(composerConnStatus)"
     )
     const onTimeout = effect.slice(effect.indexOf("onTimeout:"))
     expect(onTimeout).toContain("handleFocus()")
-    expect(onTimeout).toContain('mqFailHead("not_ready")')
+    expect(onTimeout).toContain('failHead("not_ready")')
+    const call = watchdogCall()
+    expect(call).toContain("composerConnStatus,")
+    expect(call).toContain("isActive,")
+    expect(call).toContain("handleFocus,")
   })
 
   it("does not tell the user the message will send by itself while nothing connects", () => {
-    const waiting = between(
+    const waiting = inWatchdog(
       "const queueWaitingForConnect =",
       "const queueSlowWaitSeconds ="
     )
@@ -720,10 +742,11 @@ describe("a queue waiting on a connection nobody is starting", () => {
 // 就绪后自动重试一次（计时和只重试一次由各自的 hook 测试跑），提示里写原因。
 describe("a message that timed out waiting for the agent to be ready", () => {
   it("retries a not_ready head once the connection is ready", () => {
-    const wiring = between("useNotReadyAutoRetry({", "// Cowork fork（#1006）")
-    expect(wiring).toContain("head: msgQueue[0] ?? null")
+    const wiring = inWatchdog("useNotReadyAutoRetry({", "// #1006")
+    expect(wiring).toContain("head,")
     expect(wiring).toContain("ready: connectionReady && !selectorsLoading")
-    expect(wiring).toContain("retry: mqRetry")
+    expect(wiring).toContain("retry,")
+    expect(watchdogCall()).toContain("retry: mqRetry,")
   })
 
   it("says why the head failed", () => {
@@ -854,7 +877,7 @@ describe("undelivered first message ends the turn as not finished", () => {
     expect(effect).toContain("queueHeadFailure: queueHeadFailureKind,")
     const deps = between(
       "shouldMarkUndeliveredMessage({",
-      "// Cowork fork（#792）"
+      "// 排队区等连接的那组保护"
     )
     const depList = deps.slice(deps.indexOf("}, [\n"))
     expect(depList).toContain("queueHeadFailureKind,")
@@ -869,7 +892,7 @@ describe("undelivered first message ends the turn as not finished", () => {
     expect(effect).toContain("previousUnread: isConversationUnreadNow(row)")
     const del = between(
       "const handleQueueDelete = useCallback(",
-      "// Cowork fork（#792）"
+      "// 排队区等连接的那组保护"
     )
     expect(del).toContain("restoreStatusAfterUndeliveredDelete(")
     expect(del).toContain("mqRemove(itemId)")

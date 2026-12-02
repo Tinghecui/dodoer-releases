@@ -154,7 +154,6 @@ import {
   flushRetryDelayMs,
   isConnectionReady,
   notReadyRecovery,
-  queueWaitsOnIdleConnection,
   shouldQueueDirectSend,
   shouldRejectDuplicateCreate,
 } from "@/lib/queue-flush"
@@ -253,15 +252,13 @@ import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { saveModePreference } from "@/lib/selector-prefs-storage"
 import { useDebouncedValue } from "@/hooks/use-debounced-value"
-import { useStaleTargetFail } from "@/hooks/use-stale-target-fail"
-import { useNotReadyAutoRetry } from "@/hooks/use-not-ready-auto-retry"
+import { useQueueConnectWatchdog } from "@/hooks/use-queue-connect-watchdog"
 import { useOfflineSendAutoRetry } from "@/hooks/use-offline-send-auto-retry"
 import {
   getWebConnectionServerSnapshot,
   getWebConnectionSnapshot,
   subscribeWebConnection,
 } from "@/lib/transport/web-connection-store"
-import { useSlowConnectWait } from "@/hooks/use-slow-connect-wait"
 import { draftAgentSettled } from "@/lib/draft-auto-connect"
 import {
   adoptLegacyNewConversationDraft,
@@ -1472,20 +1469,6 @@ const ConversationTabView = memo(function ConversationTabView({
     selectorsLoading,
   ])
 
-  // Cowork fork: with no usable agent (see `agentUnavailable`) the flush above
-  // never runs, and a waiting message would sit under "waiting for the agent"
-  // for good. Flag the head failed instead: it shows the queue's retry /
-  // delete row, the hint above it says why, and the rest wait behind it like
-  // behind any failed head. Level-triggered on purpose, so it covers a message
-  // sent while the agent is unusable AND one that was waiting on a connect
-  // that then failed. A connection that is still coming up is not
-  // "unavailable", so that wait is untouched.
-  useEffect(() => {
-    if (agentUnavailable == null) return
-    if (msgQueue.length === 0 || queueHeadFailed) return
-    mqFailHead("send_failed")
-  }, [agentUnavailable, msgQueue.length, queueHeadFailed, mqFailHead])
-
   // Cowork 加的（#1651）：新会话建行时先标成「待复查」（markConversationNotRunning），
   // 第一条消息没送到后端、队首标成发送失败时，这个标记没人再改，侧栏和团队档
   // 就把它当成「回复完、待查看」。改成「本轮未完成」：侧栏红叉、算未读，团队档
@@ -1584,65 +1567,31 @@ const ConversationTabView = memo(function ConversationTabView({
     [dbConversationId, msgQueue, rowStatus, mqRemove, updateConversationLocal]
   )
 
-  // Cowork fork（#792）：连上了、但连的还是别的目录 / 智能体（刚用完上一个
-  // 会话就新建聊天），这种「没就绪」不算不可用，上面那条不管；换目录的重连
-  // 要是没触发，排队的消息就一直写「正在等待就绪」。等满 STALE_TARGET_FAIL_MS
-  // 还没就绪：再请求一次连接，并把队首标成失败、带重试。
-  // 计时不随排队条数、回调引用变化清零（见 useStaleTargetFail）。
-  // #868：目录和智能体都对、会话却一直没初始化完（selectorsLoading 一直为真，
-  // 自动发送被它挡着）也算。这种参数没变，retargetConnection 会被 connect
-  // 去重，到点要先断开再连（forceReconnect）。
-  // 强制重连后台标签也做：用户发完就切走的话，切回来同参数的连接会被去重，
-  // 点重试还得再等一轮。能不能连按 canAutoConnect 判断，同后台自动重发。
-  const selectorsLoadingRef = useRef(selectorsLoading)
-  const canForceReconnectRef = useRef(false)
-  const canForceReconnect = canAutoConnect && agentUnavailableReason == null
-  useEffect(() => {
-    selectorsLoadingRef.current = selectorsLoading
-    canForceReconnectRef.current = canForceReconnect
-  }, [selectorsLoading, canForceReconnect])
-  const staleConnectedTarget =
-    connStatus === "connected" && (!connectionReady || selectorsLoading)
-  useStaleTargetFail({
-    stale: staleConnectedTarget,
-    queueLength: msgQueue.length,
-    headFailed: queueHeadFailed,
-    isReady: () => connectionReadyRef.current && !selectorsLoadingRef.current,
-    onTimeout: () => {
-      if (!connectionReadyRef.current) retargetConnection()
-      else if (canForceReconnectRef.current) void forceReconnect()
-      mqFailHead("not_ready")
-    },
-  })
-
-  // Cowork fork（#1118）：连接停在「未连接」、眼下又没有连接在进行（智能体反复
-  // 崩溃时，不认会话后的那一次自动重发也没连上，又没留下失败记录，上面的
-  // agentUnavailable 不算它），自动连接不会再跑，排队的消息就一直等下去。
-  // 等满 STALE_TARGET_FAIL_MS：再连一次，并把队首标成失败、带重试（同 #792）。
-  // 只管当前标签：后台标签不自动连接，切回来才连。
-  const queueIdleDisconnected =
-    isActive &&
-    canAutoConnect &&
-    agentUnavailable == null &&
-    queueWaitsOnIdleConnection(composerConnStatus)
-  useStaleTargetFail({
-    stale: queueIdleDisconnected,
-    queueLength: msgQueue.length,
-    headFailed: queueHeadFailed,
-    isReady: () => !queueWaitsOnIdleConnection(composerConnStatus),
-    onTimeout: () => {
-      handleFocus()
-      mqFailHead("not_ready")
-    },
-  })
-
-  // Cowork 加的（#1539）：上面两条到点标的是 not_ready（只是等就绪等太久，
-  // 消息还没发出去过）。服务重启后智能体要先读回被打断的那一轮，常常超过
-  // 15 秒才就绪；就绪以后自动重试一次，由排队区照常发出。再超时就留着失败。
-  useNotReadyAutoRetry({
-    head: msgQueue[0] ?? null,
-    ready: connectionReady && !selectorsLoading,
+  // 排队区等连接的那组保护（#2112 抽成 hook，画布卡片和调度员页面也用）：
+  //   - 智能体用不了（见 `agentUnavailable`）：自动发送永远不会跑，队首立刻标
+  //     失败，排队区给重试和删除，上面的提示说为什么；
+  //   - #792 / #868：连上了但目标不对、会话一直没初始化完，等满
+  //     STALE_TARGET_FAIL_MS 再连一次（目标不对的 retargetConnection，参数对的
+  //     forceReconnect），队首标 not_ready；
+  //   - #1118：连接停在「未连接」又没有连接在进行，等满时限 handleFocus 再连
+  //     一次，队首标 not_ready；
+  //   - #1539：not_ready 的就绪后自动重试一次；
+  //   - #1006：连接还在起来、只是慢，显示已等几秒和「重新连接」，不标失败。
+  // 能不能强制重连按 canAutoConnect 判断（后台标签也做），同后台自动重发。
+  const { queueSlowWaitSeconds, onQueueReconnect } = useQueueConnectWatchdog({
+    queue: msgQueue,
+    connStatus,
+    composerConnStatus,
+    connectionReady,
+    selectorsLoading,
+    isActive,
+    canAutoConnect,
+    agentUnavailable,
+    failHead: mqFailHead,
     retry: mqRetry,
+    handleFocus,
+    retargetConnection,
+    forceReconnect,
   })
 
   // Cowork 加的（#1962）：网页连不上服务器时点发送，消息放回排队区、标成
@@ -1661,29 +1610,6 @@ const ConversationTabView = memo(function ConversationTabView({
     ready: connectionReady && !selectorsLoading,
     retry: mqRetry,
   })
-
-  // Cowork fork（#1006）：连接还没起来（智能体在启动、握手，状态是连接中 /
-  // 还没连），排队的消息就一直写「正在等待就绪」，慢的时候用户不知道还要等
-  // 多久。等满 STALE_TARGET_FAIL_MS 换成「启动较慢，已等待 N 秒」并给一个
-  // 「重新连接」。定了的做法：消息继续排着、不标失败（连接可能马上就好，
-  // 标失败容易让用户重发）。连上了但目标不对 / 会话没初始化完的归上面那条，
-  // 连不上的归 agentUnavailable，这里都不算。只在当前标签计时：后台标签
-  // 不自动连接，切回来才开始连，不能一回来就显示等了很久。
-  const queueWaitingForConnect =
-    isActive &&
-    msgQueue.length > 0 &&
-    !queueHeadFailed &&
-    agentUnavailable == null &&
-    !staleConnectedTarget &&
-    // #1118：没有连接在进行时不说「就绪后自动发送」，到点由上面那条标失败。
-    !queueIdleDisconnected &&
-    composerConnStatus !== "connected" &&
-    composerConnStatus !== "prompting"
-  const queueSlowWaitSeconds = useSlowConnectWait(queueWaitingForConnect)
-  const handleQueueReconnect = useCallback(() => {
-    void forceReconnect()
-  }, [forceReconnect])
-  const onQueueReconnect = canForceReconnect ? handleQueueReconnect : undefined
 
   // Cowork 加的（#1120）：对话最后一行是「连接断了」的失败（底下的 CLI 被杀、
   // 崩了），那一行后面给「重试」：把这一轮的消息放进排队区，连接没起来的先连上，

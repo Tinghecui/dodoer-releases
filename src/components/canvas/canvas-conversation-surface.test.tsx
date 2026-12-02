@@ -76,6 +76,10 @@ const lifecycle = vi.hoisted(() => ({
   conn: {} as Record<string, unknown>,
   handleSend: vi.fn(),
   handleSetConfigOption: vi.fn(),
+  handleFocus: vi.fn(),
+  retargetConnection: vi.fn(),
+  forceReconnect: vi.fn(async () => {}),
+  autoConnectError: null as string | null,
 }))
 vi.mock("@/hooks/use-connection-lifecycle", () => ({
   useConnectionLifecycle: () => ({
@@ -83,8 +87,10 @@ vi.mock("@/hooks/use-connection-lifecycle", () => ({
     modeLoading: false,
     configOptionsLoading: false,
     selectorsLoading: false,
-    autoConnectError: null,
-    handleFocus: vi.fn(),
+    autoConnectError: lifecycle.autoConnectError,
+    handleFocus: lifecycle.handleFocus,
+    retargetConnection: lifecycle.retargetConnection,
+    forceReconnect: lifecycle.forceReconnect,
     handleSend: lifecycle.handleSend,
     handleSetConfigOption: lifecycle.handleSetConfigOption,
     handleCancel: vi.fn(),
@@ -828,5 +834,116 @@ describe("a turn replayed whole after a reconnect", () => {
     rerender(card())
 
     expect(getRuntimeSession(9)?.liveMessage).toBeNull()
+  })
+})
+
+// #2112：调度员页面（借用画布卡片的对话界面）的排队消息，连接停在「未连接」
+// 时一直写「正在等待就绪」、既不发也不报错。和工作区标签一样：等满时限标成
+// 发送失败带重试和原因，连不上的立刻标失败，慢的时候显示已等多少秒和「重新连接」。
+describe("a bound card's queue does not wait for the agent forever", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    shell.props = null
+    registry.agents = [agent("codex", "2.0.0")]
+    lifecycle.handleSend.mockReset()
+    lifecycle.handleFocus.mockReset()
+    lifecycle.retargetConnection.mockReset()
+    lifecycle.forceReconnect.mockReset()
+    lifecycle.autoConnectError = null
+    resetConversationRuntimeStore()
+    window.localStorage.clear()
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  const card = () => (
+    <CanvasConversationSurface
+      contextKey="canvas-node-21"
+      conversationId={21}
+      agentType="codex"
+      draftTarget={{ kind: "folder", folderId: 3, workingDir: "/tmp/disp" }}
+      isActive
+    />
+  )
+
+  function queued() {
+    return (shell.props?.queue ?? []) as QueuedMessage[]
+  }
+
+  async function send() {
+    const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+    await act(async () => {
+      onSend(draft)
+    })
+  }
+
+  it("fails the head with a retry after the wait on an idle connection times out", async () => {
+    lifecycle.conn = connection("codex", "disconnected")
+    render(card())
+    await send()
+    expect(queued()).toHaveLength(1)
+    expect(queued()[0].failed).toBeFalsy()
+
+    await act(async () => {
+      vi.advanceTimersByTime(15_000)
+    })
+
+    expect(queued()[0]).toMatchObject({ failed: true, failure: "not_ready" })
+    // 原因写在排队区，重试按钮由排队区给（onQueueRetry）
+    expect(shell.props?.queueFailedHeadNotice).toMatchObject({
+      reason: expect.any(String),
+    })
+    expect(shell.props?.onQueueRetry).toEqual(expect.any(Function))
+    // 到点再连一次
+    expect(lifecycle.handleFocus).toHaveBeenCalled()
+  })
+
+  it("fails the head at once when the connection is in error", async () => {
+    lifecycle.conn = connection("codex", "error")
+    render(card())
+    await send()
+
+    expect(queued()[0]).toMatchObject({ failed: true, failure: "send_failed" })
+    expect(shell.props?.queueFailedHeadNotice).toMatchObject({
+      reason: "agentConnectFailedHint",
+    })
+  })
+
+  it("shows how long a slow connect has waited, with a reconnect", async () => {
+    lifecycle.conn = connection("codex", "connecting")
+    render(card())
+    await send()
+    expect(shell.props?.queueSlowWaitSeconds ?? null).toBeNull()
+
+    await act(async () => {
+      vi.advanceTimersByTime(16_000)
+    })
+
+    expect(shell.props?.queueSlowWaitSeconds).toBeGreaterThanOrEqual(15)
+    expect(queued()[0].failed).toBeFalsy()
+    const reconnect = shell.props?.onQueueReconnect as () => void
+    expect(reconnect).toEqual(expect.any(Function))
+    reconnect()
+    expect(lifecycle.forceReconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("retries a timed-out head by itself once the agent is ready", async () => {
+    lifecycle.conn = connection("codex", "disconnected")
+    const { rerender } = render(card())
+    await send()
+    await act(async () => {
+      vi.advanceTimersByTime(15_000)
+    })
+    expect(queued()[0]).toMatchObject({ failed: true, failure: "not_ready" })
+
+    lifecycle.conn = connection("codex", "connected")
+    rerender(card())
+    await act(async () => {
+      vi.advanceTimersByTime(1_000)
+    })
+
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
   })
 })

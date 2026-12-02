@@ -928,3 +928,27 @@ describe("undelivered first message ends the turn as not finished", () => {
     expect(source).toContain("onQueueDelete={handleQueueDelete}")
   })
 })
+
+// #2091：「本轮未完成」之前的状态要存下来，刷新后删光排队区还能改回去
+describe("the undelivered mark survives a reload", () => {
+  it("reads the stored mark when the conversation changes", () => {
+    const load = between(
+      "const undeliveredMarkRef =",
+      "shouldClearUndeliveredMark(rowStatus))"
+    )
+    expect(load).toContain("readUndeliveredMark(dbConversationId)")
+  })
+
+  it("stores the mark when marking and clears it when done", () => {
+    const mark = between(
+      "shouldClearUndeliveredMark(rowStatus))",
+      "const handleQueueDelete"
+    )
+    expect(mark).toContain(
+      "writeUndeliveredMark(id, undeliveredMarkRef.current)"
+    )
+    expect(mark).toContain("writeUndeliveredMark(dbConversationId, null)")
+    const del = between("const handleQueueDelete", "// 排队区等连接的那组保护")
+    expect(del).toContain("writeUndeliveredMark(id, null)")
+  })
+})

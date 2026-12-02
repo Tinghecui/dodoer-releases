@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 
 import type { QueueFailureKind } from "@/hooks/use-message-queue"
 
@@ -8,6 +8,8 @@ import {
   shouldMarkUndeliveredMessage,
   type UndeliveredMark,
   type UndeliveredMessageInput,
+  readUndeliveredMark,
+  writeUndeliveredMark,
 } from "./undelivered-first-message"
 
 const base: UndeliveredMessageInput = {
@@ -222,5 +224,50 @@ describe("shouldClearUndeliveredMark", () => {
   it("还是本轮未完成、还不知道状态的留着", () => {
     expect(shouldClearUndeliveredMark("cancelled")).toBe(false)
     expect(shouldClearUndeliveredMark(null)).toBe(false)
+  })
+})
+
+// #2091：标记要存下来，刷新后删光排队区还能按原来的状态改回去
+describe("存下的未送达标记", () => {
+  afterEach(() => localStorage.clear())
+
+  const mark: UndeliveredMark = {
+    conversationId: 7,
+    previousStatus: "completed",
+    previousUnread: false,
+  }
+
+  it("存了以后（刷新后）按会话读得回来", () => {
+    writeUndeliveredMark(7, mark)
+    expect(readUndeliveredMark(7)).toEqual(mark)
+    expect(readUndeliveredMark(8)).toBeNull()
+  })
+
+  it("刷新后读回的标记照样能改回原来的状态", () => {
+    writeUndeliveredMark(7, mark)
+    expect(
+      restoreStatusAfterUndeliveredDelete(
+        readUndeliveredMark(7),
+        { conversationId: 7, otherItemsLeft: false },
+        "cancelled"
+      )
+    ).toEqual({ status: "completed", unread: false })
+  })
+
+  it("传 null 删掉", () => {
+    writeUndeliveredMark(7, mark)
+    writeUndeliveredMark(7, null)
+    expect(readUndeliveredMark(7)).toBeNull()
+  })
+
+  it("读不懂、会话号对不上的给 null", () => {
+    writeUndeliveredMark(7, mark)
+    const key = Object.keys(localStorage).find((k) => k.endsWith(":7"))!
+    localStorage.setItem(key, "{bad")
+    expect(readUndeliveredMark(7)).toBeNull()
+    localStorage.setItem(key, JSON.stringify({ ...mark, conversationId: 9 }))
+    expect(readUndeliveredMark(7)).toBeNull()
+    localStorage.setItem(key, JSON.stringify({ conversationId: 7 }))
+    expect(readUndeliveredMark(7)).toBeNull()
   })
 })

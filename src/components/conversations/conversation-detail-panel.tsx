@@ -195,6 +195,8 @@ import {
   shouldClearUndeliveredMark,
   shouldMarkUndeliveredMessage,
   type UndeliveredMark,
+  readUndeliveredMark,
+  writeUndeliveredMark,
 } from "@/lib/cowork/undelivered-first-message"
 import {
   isConversationUnreadNow,
@@ -1484,12 +1486,21 @@ const ConversationTabView = memo(function ConversationTabView({
   // 改之前的状态：用户在排队区删掉这条后改回去（见 handleQueueDelete）。重试
   // 发出去以后后端照常写「进行中」，不用这里改。
   const undeliveredMarkRef = useRef<UndeliveredMark | null>(null)
+  // #2091：标记按会话存着，刷新后、换会话时读回来：刷新后读回的失败消息是
+  // restored，不会重新打标记，没有存下的标记删光排队区时就改不回去。
+  // 要写在清标记的 effect 前面：读回来以后同一次提交里照常按状态清掉
+  useEffect(() => {
+    undeliveredMarkRef.current =
+      dbConversationId == null ? null : readUndeliveredMark(dbConversationId)
+  }, [dbConversationId])
   // 会话不再是「本轮未完成」（重试发出去、新的一轮开始了）就清掉标记：这一轮
   // 后来被停止、中途崩溃时后端标的是真正的未完成，不能再按旧标记改回去。
   // 要写在标记的 effect 前面：同一次提交里先清旧的、再记新的
   useEffect(() => {
-    if (shouldClearUndeliveredMark(rowStatus)) undeliveredMarkRef.current = null
-  }, [rowStatus])
+    if (!shouldClearUndeliveredMark(rowStatus)) return
+    undeliveredMarkRef.current = null
+    if (dbConversationId != null) writeUndeliveredMark(dbConversationId, null)
+  }, [dbConversationId, rowStatus])
   useEffect(() => {
     if (dbConversationId == null) return
     if (
@@ -1518,6 +1529,7 @@ const ConversationTabView = memo(function ConversationTabView({
             previousUnread: isConversationUnreadNow(row),
           }
         : null
+    writeUndeliveredMark(id, undeliveredMarkRef.current)
     updateConversationLocal(id, { status: "cancelled" })
     updateConversationStatus(id, "cancelled").catch((err) => {
       console.error("[conversation] mark undelivered message:", err)
@@ -1550,6 +1562,7 @@ const ConversationTabView = memo(function ConversationTabView({
       if (restore == null || dbConversationId == null) return
       undeliveredMarkRef.current = null
       const id = dbConversationId
+      writeUndeliveredMark(id, null)
       updateConversationLocal(id, { status: restore.status })
       updateConversationStatus(id, restore.status)
         .then(() => {

@@ -12,6 +12,7 @@
 // （见 restoreStatusAfterUndeliveredDelete）。
 
 import type { QueueFailureKind } from "@/hooks/use-message-queue"
+import { getActiveRemoteConnectionId } from "@/lib/transport"
 
 export interface UndeliveredMessageInput {
   /** 排队区队首是不是发送失败 */
@@ -108,4 +109,65 @@ export function restoreStatusAfterUndeliveredDelete(
  */
 export function shouldClearUndeliveredMark(rowStatus: string | null): boolean {
   return rowStatus != null && rowStatus !== "cancelled"
+}
+
+// #2091：标记只放在内存里时，刷新以后就没了；刷新后读回的那条失败消息是
+// restored，不会重新打标记，删光排队区以后不知道该改回什么，会话一直挂着
+// 「本轮未完成」。所以按会话存进 localStorage（同排队区、失败那一轮的做法）。
+const UNDELIVERED_MARK_PREFIX = "cowork:undelivered-mark:v1"
+
+function undeliveredMarkKey(conversationId: number): string {
+  const remoteId = getActiveRemoteConnectionId()
+  const scope = remoteId == null ? "local" : `remote-${remoteId}`
+  return `${UNDELIVERED_MARK_PREFIX}:${scope}:${conversationId}`
+}
+
+function localStore(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage
+  } catch {
+    return null
+  }
+}
+
+/** 存下（`mark` 为 null 时删掉）会话 `conversationId` 的未送达标记。 */
+export function writeUndeliveredMark(
+  conversationId: number,
+  mark: UndeliveredMark | null
+): void {
+  const store = localStore()
+  if (!store) return
+  const key = undeliveredMarkKey(conversationId)
+  try {
+    if (mark == null) store.removeItem(key)
+    else store.setItem(key, JSON.stringify(mark))
+  } catch {
+    // 存不下、删不掉：只留在内存里，刷新后删光时不改回，同以前
+  }
+}
+
+/** 读回会话 `conversationId` 存着的未送达标记；没有、读不懂的给 null。 */
+export function readUndeliveredMark(
+  conversationId: number
+): UndeliveredMark | null {
+  const store = localStore()
+  if (!store) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(
+      store.getItem(undeliveredMarkKey(conversationId)) ?? "null"
+    )
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== "object") return null
+  const {
+    conversationId: id,
+    previousStatus,
+    previousUnread,
+  } = parsed as Record<string, unknown>
+  if (id !== conversationId) return null
+  if (typeof previousStatus !== "string") return null
+  if (typeof previousUnread !== "boolean") return null
+  return { conversationId, previousStatus, previousUnread }
 }

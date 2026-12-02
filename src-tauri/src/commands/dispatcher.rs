@@ -85,9 +85,10 @@ pub const RULES_CONTENT: &str = "\
 
 ## 什么自己做，什么派出去
 
-- 特别容易、一两步就完的事，你可以自己做，不必为它开会话（容易的一两步自己做，做完告诉用户结果）。
+- 要归档的活（提交、写设计日志、开 PR）或者是一整件活，不要自己做，哪怕只改一两行也一样：用 `start_session` 开会话，或者用 `send_to_session` 交给已有的会话去做，汇报里带上会话链接。
+- 不留下提交的简单事（回答问题、查一下、改你自己文件夹里的规矩和记忆），特别容易、一两步就完的，你可以自己做，不必为它开会话（容易的一两步自己做，做完告诉用户结果）。
+- 这两条冲突时（比如「加两三行再提交」），按要归档处理，派出去。
 - 查看照常自己做：读文件、用 `gh`、`git status`、看日志、查状态，用来弄清情况、该派给谁、怎么说。
-- 要归档的活（提交、写设计日志、开 PR）或者是一整件活，不要自己做：用 `start_session` 开会话，或者用 `send_to_session` 交给已有的会话去做。
 - 拿不准算不算容易时，按一整件活处理，派出去。
 - 你自己的文件夹（规矩、记忆）可以写。
 
@@ -602,6 +603,26 @@ mod tests {
                 !RULES_CONTENT.contains(stale),
                 "rules must not still say `{stale}`"
             );
+        }
+    }
+
+    /// #2094：要提交、写设计日志、开 PR 的活，哪怕只改一两行也派出去；
+    /// 这一条排在「容易的自己做」前面，并写明两条冲突时按要归档处理。
+    #[test]
+    fn rules_content_puts_archive_work_before_easy_work() {
+        let section_start = RULES_CONTENT
+            .find("## 什么自己做，什么派出去")
+            .expect("section exists");
+        let section = &RULES_CONTENT[section_start..];
+        let section = &section[..section[3..].find("\n## ").map_or(section.len(), |i| i + 3)];
+        let archive = section.find("要归档").expect("archive rule");
+        let easy = section.find("容易").expect("easy rule");
+        assert!(
+            archive < easy,
+            "archive rule must come before the easy rule"
+        );
+        for point in ["哪怕只改一两行", "冲突时", "按要归档处理", "会话链接"] {
+            assert!(section.contains(point), "section must mention `{point}`");
         }
     }
 

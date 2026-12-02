@@ -415,6 +415,10 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
      * 输入框为空时把预测的下一句填进去、光标放到末尾，什么都不发送。裸 Tab 和
      * 触屏的「填入」按钮共用这一个。填了返回 true；有内容或没有预测时不动。
      */
+    // 触屏点灰字：这次按下时输入框是不是已经有焦点（见 handleDOMEvents）。
+    // null = 没收到 pointerdown，click 时按当下的焦点算。
+    const focusedAtPressRef = useRef<boolean | null>(null)
+
     const fillPromptSuggestion = useCallback((): boolean => {
       const suggestion = promptSuggestionRef.current?.trim()
       const ed = editorInstanceRef.current
@@ -631,10 +635,21 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
         },
         handleDrop: (_view, event) => onDropFilesRef.current?.(event) === true,
         handleDOMEvents: {
+          // 记下按下那一刻输入框有没有焦点：浏览器在按下之后才把焦点给它，
+          // 到 click 时已经聚焦，分不出这一下是不是只为弹出键盘。
+          pointerdown: (view) => {
+            focusedAtPressRef.current = view.hasFocus()
+            return false
+          },
           // 触屏上点在灰色的预测文字上，和按 Tab 一样填入。用 click（tap 之后
           // 才来），不拦第一次 focus，键盘照常弹出；灰字以外的空白不算。
+          // 按下时还没焦点的那一下只弹键盘、不填入：不然猜的那句会和接着打的
+          // 字一起发出去。键盘出来以后再点灰字才填。
           click: (view, event) => {
+            const focusedAtPress = focusedAtPressRef.current ?? view.hasFocus()
+            focusedAtPressRef.current = null
             if (!isPrimaryPointerCoarse() || !view.editable) return false
+            if (!focusedAtPress) return false
             if (!promptSuggestionRef.current?.trim()) return false
             if (!editorInstanceRef.current?.isEmpty) return false
             const paragraph = view.dom.firstElementChild

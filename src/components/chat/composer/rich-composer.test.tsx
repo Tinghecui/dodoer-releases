@@ -1173,6 +1173,15 @@ describe("RichComposer tap on the predicted follow-up (touch)", () => {
     const dom = ref.current!.getEditor()!.view.dom as HTMLElement
     const el = target ?? dom.firstElementChild ?? dom
     act(() => {
+      // 真机上一次 tap 是 pointerdown → (聚焦) → click
+      el.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY,
+        })
+      )
       el.dispatchEvent(
         new MouseEvent("click", {
           bubbles: true,
@@ -1196,6 +1205,8 @@ describe("RichComposer tap on the predicted follow-up (touch)", () => {
       promptSuggestion: "Run the tests",
       promptSuggestionFillLabel: "Use",
     })
+    // 键盘已经弹出来（输入框有焦点）以后再点灰字
+    act(() => ref.current?.getEditor()?.view.focus())
     tap(ref, 50, 20)
     expect(ref.current?.getText()).toBe("Run the tests")
     expect(onSubmit).not.toHaveBeenCalled()
@@ -1203,6 +1214,45 @@ describe("RichComposer tap on the predicted follow-up (touch)", () => {
     const { selection, doc } = ref.current!.getEditor()!.state
     expect(selection.empty).toBe(true)
     expect(selection.to).toBe(doc.content.size - 1)
+  })
+
+  // 为了弹出键盘点的第一下（按下时输入框还没焦点）落在灰字上，只聚焦、不填入；
+  // 不然猜的那句会和接着打的字一起发出去。
+  it("does not fill on the first tap that only focuses the composer; the next tap does", async () => {
+    stubCoarsePointer()
+    stubPlaceholderLine()
+    const { ref } = await mount({
+      placeholder: "Run the tests (tap to use)",
+      promptSuggestion: "Run the tests",
+      promptSuggestionFillLabel: "Use",
+    })
+    const view = ref.current!.getEditor()!.view
+    expect(view.hasFocus()).toBe(false)
+    const paragraph = view.dom.firstElementChild!
+    act(() => {
+      paragraph.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 50,
+          clientY: 20,
+        })
+      )
+      // 浏览器在按下之后把焦点给输入框，click 来的时候已经聚焦
+      view.focus()
+      paragraph.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 50,
+          clientY: 20,
+        })
+      )
+    })
+    expect(ref.current?.isEmpty()).toBe(true)
+    // 键盘出来以后再点灰字，才填入
+    tap(ref, 50, 20)
+    expect(ref.current?.getText()).toBe("Run the tests")
   })
 
   it("does not fill when the tap lands beside or below the gray text", async () => {

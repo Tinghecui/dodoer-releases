@@ -4681,10 +4681,22 @@ describe("MessageInput predicted follow-up on a coarse pointer", () => {
       return original.call(this)
     })
   }
+  // 一次 tap：pointerdown → 浏览器把焦点给输入框 → click
   const tapGrayText = () => {
-    const dom = composerHandle.current!.getEditor()!.view.dom as HTMLElement
+    const view = composerHandle.current!.getEditor()!.view
+    const dom = view.dom as HTMLElement
+    const target = dom.firstElementChild ?? dom
     act(() => {
-      ;(dom.firstElementChild ?? dom).dispatchEvent(
+      target.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 50,
+          clientY: 20,
+        })
+      )
+      view.focus()
+      target.dispatchEvent(
         new MouseEvent("click", {
           bubbles: true,
           cancelable: true,
@@ -4700,9 +4712,38 @@ describe("MessageInput predicted follow-up on a coarse pointer", () => {
     const { onSend } = await mountComposer({
       promptSuggestion: "Run the tests",
     })
+    // 第一下只弹键盘，键盘出来以后再点灰字才填入
+    tapGrayText()
+    expect(composerHandle.current?.isEmpty()).toBe(true)
     tapGrayText()
     expect(composerHandle.current?.getText()).toBe("Run the tests")
     expect(onSend).not.toHaveBeenCalled()
+    vi.mocked(Element.prototype.getClientRects).mockRestore()
+  })
+
+  it("sends only the newly typed words after the tap that opened the keyboard landed on the gray text", async () => {
+    stubPlaceholderLine()
+    const { onSend } = await mountComposer({
+      promptSuggestion: "Reply OK",
+    })
+    tapGrayText()
+    const editor = composerHandle.current!.getEditor()!
+    act(() => {
+      editor.commands.insertContent("new words")
+    })
+    act(() => {
+      ;(editor.view.dom as HTMLElement).dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend.mock.calls[0][0].blocks).toEqual([
+      { type: "text", text: "new words" },
+    ])
     vi.mocked(Element.prototype.getClientRects).mockRestore()
   })
 

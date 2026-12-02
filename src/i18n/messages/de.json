@@ -4874,7 +4874,8 @@
       "commandFailed": "Projekterstellungsbefehl fehlgeschlagen.",
       "saveDirectoryMissing": "Das Speicherverzeichnis existiert nicht. Wähle einen vorhandenen Ordner.",
       "saveDirectoryNoPermission": "Keine Berechtigung für das Speicherverzeichnis. Prüfe die Berechtigungen oder wähle einen anderen Ordner.",
-      "toolMissing": "Das zum Erstellen des Projekts benötigte Kommandozeilenwerkzeug wurde nicht gefunden. Installiere zuerst Node.js oder den gewählten Paketmanager."
+      "toolMissing": "Das zum Erstellen des Projekts benötigte Kommandozeilenwerkzeug wurde nicht gefunden. Installiere zuerst Node.js oder den gewählten Paketmanager.",
+      "createTimedOut": "Das Erstellen hat zu lange gedauert und die Seite wartet nicht mehr, aber das Projekt wird möglicherweise noch erstellt oder ist bereits fertig. Prüfe die Seitenleiste, bevor du es mit demselben Namen erneut erstellst"
     }
   },
   "WebServiceSettings": {

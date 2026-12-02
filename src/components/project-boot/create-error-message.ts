@@ -1,5 +1,6 @@
 import type { useTranslations } from "next-intl"
 import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
+import { isRequestTimedOut } from "@/lib/cowork/uncertain-send"
 
 type ProjectBootT = ReturnType<typeof useTranslations<"ProjectBoot">>
 
@@ -11,6 +12,8 @@ export function projectCreateErrorMessage(
   err: unknown,
   t: ProjectBootT
 ): string {
+  // 网页请求等超时放弃了，后台可能还在建或已经建好（#2092），不能说成失败。
+  if (isRequestTimedOut(err)) return t("errors.createTimedOut")
   const appErr = extractAppCommandError(err)
   switch (appErr?.code) {
     case "already_exists":

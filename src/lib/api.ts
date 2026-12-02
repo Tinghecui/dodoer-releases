@@ -4153,13 +4153,18 @@ export async function createShadcnProject(params: {
   packageManager: string
   targetDir: string
 }): Promise<string> {
-  return getTransport().call("create_shadcn_project", {
-    projectName: params.projectName,
-    template: params.template,
-    presetCode: params.presetCode,
-    packageManager: params.packageManager,
-    targetDir: params.targetDir,
-  })
+  // 脚手架要装依赖，慢网下两三分钟；网页默认 60 秒就放弃（#2092），和 HyperFrames 一样等 10 分钟。
+  return getTransport().call(
+    "create_shadcn_project",
+    {
+      projectName: params.projectName,
+      template: params.template,
+      presetCode: params.presetCode,
+      packageManager: params.packageManager,
+      targetDir: params.targetDir,
+    },
+    { timeoutMs: 600_000 }
+  )
 }
 
 /**

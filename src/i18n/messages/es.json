@@ -4874,7 +4874,8 @@
       "commandFailed": "El comando de creación del proyecto falló.",
       "saveDirectoryMissing": "El directorio de guardado no existe. Elige una carpeta existente.",
       "saveDirectoryNoPermission": "No tienes permiso para acceder al directorio de guardado. Revisa sus permisos o elige otra carpeta.",
-      "toolMissing": "No se encontró la herramienta de línea de comandos necesaria para crear el proyecto. Instala primero Node.js o el gestor de paquetes seleccionado."
+      "toolMissing": "No se encontró la herramienta de línea de comandos necesaria para crear el proyecto. Instala primero Node.js o el gestor de paquetes seleccionado.",
+      "createTimedOut": "La creación tardó demasiado y la página dejó de esperar, pero el proyecto puede seguir creándose o ya estar listo. Revisa la barra lateral antes de volver a crearlo con el mismo nombre"
     }
   },
   "WebServiceSettings": {

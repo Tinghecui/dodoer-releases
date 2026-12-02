@@ -4874,7 +4874,8 @@
       "commandFailed": "项目创建命令执行失败。",
       "saveDirectoryMissing": "保存目录不存在，请换一个已有的目录",
       "saveDirectoryNoPermission": "没有权限访问保存目录，请检查目录权限或换一个目录",
-      "toolMissing": "找不到创建项目要用的命令行工具，请先安装 Node.js 或所选的包管理器"
+      "toolMissing": "找不到创建项目要用的命令行工具，请先安装 Node.js 或所选的包管理器",
+      "createTimedOut": "创建花的时间太长，界面不再等了，但项目可能还在后台创建或已经建好。请先看侧栏里有没有这个项目，不要马上用同一个名字再建"
     }
   },
   "WebServiceSettings": {

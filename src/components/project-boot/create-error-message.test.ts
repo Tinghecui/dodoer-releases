@@ -52,4 +52,10 @@ describe("projectCreateErrorMessage", () => {
       )
     ).toBe("项目创建命令执行失败。")
   })
+
+  it("网页请求等超时时说明项目可能已经建好，不显示英文原文", () => {
+    const msg = projectCreateErrorMessage(new Error("Request timed out"), t)
+    expect(msg).not.toContain("Request timed out")
+    expect(msg).toContain("侧栏")
+  })
 })

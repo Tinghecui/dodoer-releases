@@ -4874,7 +4874,8 @@
       "commandFailed": "Project creation command failed.",
       "saveDirectoryMissing": "Save directory does not exist. Choose an existing folder.",
       "saveDirectoryNoPermission": "No permission to access the save directory. Check its permissions or choose another folder.",
-      "toolMissing": "The command-line tool needed to create the project was not found. Install Node.js or the selected package manager first."
+      "toolMissing": "The command-line tool needed to create the project was not found. Install Node.js or the selected package manager first.",
+      "createTimedOut": "Creating the project took too long and the page stopped waiting, but it may still be in progress or already done. Check the sidebar for the project before creating it again with the same name"
     }
   },
   "WebServiceSettings": {

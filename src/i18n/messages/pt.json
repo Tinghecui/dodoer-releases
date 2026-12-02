@@ -4874,7 +4874,8 @@
       "commandFailed": "O comando de criação do projeto falhou.",
       "saveDirectoryMissing": "O diretório de salvamento não existe. Escolha uma pasta existente.",
       "saveDirectoryNoPermission": "Sem permissão para acessar o diretório de salvamento. Verifique as permissões ou escolha outra pasta.",
-      "toolMissing": "A ferramenta de linha de comando necessária para criar o projeto não foi encontrada. Instale primeiro o Node.js ou o gerenciador de pacotes selecionado."
+      "toolMissing": "A ferramenta de linha de comando necessária para criar o projeto não foi encontrada. Instale primeiro o Node.js ou o gerenciador de pacotes selecionado.",
+      "createTimedOut": "A criação demorou demais e a página parou de esperar, mas o projeto pode ainda estar sendo criado ou já estar pronto. Verifique a barra lateral antes de criá-lo novamente com o mesmo nome"
     }
   },
   "WebServiceSettings": {

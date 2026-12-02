@@ -11,11 +11,14 @@ import { extractAppCommandError, isFetchNetworkError } from "@/lib/app-error"
  * 这几种情况下服务器可能已经收下并开始跑这一轮了（#984：回复照常出来了，
  * 排队区却留着一条「发送失败」）。
  */
+/** 网页 `web-transport` 等不到回应、到点放弃时抛的错误。 */
+export function isRequestTimedOut(error: unknown): boolean {
+  return error instanceof Error && error.message === "Request timed out"
+}
+
 export function isUncertainSendError(error: unknown): boolean {
   if (isFetchNetworkError(error)) return true
-  if (error instanceof Error && error.message === "Request timed out") {
-    return true
-  }
+  if (isRequestTimedOut(error)) return true
   const appError = extractAppCommandError(error)
   return (
     appError?.code === "network_error" &&

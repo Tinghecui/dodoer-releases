@@ -39,6 +39,8 @@ import { ConversationCornerReserve } from "@/components/layout/conversation-corn
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
+import { useOptionalSidebarContext } from "@/contexts/sidebar-context"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { useStatusCapsuleLift } from "@/hooks/use-status-capsule-lift"
 import {
   TEAM_SIGNED_OUT_CODE,
@@ -56,6 +58,7 @@ import {
   continueSessionRef,
   parkContinuePrompt,
 } from "@/lib/cowork/continue-handoff"
+import { MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS } from "@/lib/mobile-safe-area"
 import { formatTimeAgo } from "@/lib/relative-time"
 import { cn, copyTextToClipboard } from "@/lib/utils"
 import {
@@ -105,6 +108,15 @@ export function SharedSessionHost({ children }: { children: ReactNode }) {
   const workspace = useOptionalWorkspaceActions()
   const openConversations = route?.openConversations
   const activateConversationPane = workspace?.activateConversationPane
+  const isMobile = useIsMobile()
+  const setSidebarOpen = useOptionalSidebarContext()?.setOpen
+  // #2171：手机上点关闭按钮，收起视图后重新打开侧栏抽屉，停在刚才的列表
+  // （范围记在本机，抽屉重新挂上时照旧）。只有关闭按钮这样：点自己的会话、
+  // 换标签、「接着做」收起视图时用户是要去别处，不开抽屉；宽屏也不碰侧栏。
+  const closeFromButton = useCallback(() => {
+    close()
+    if (isMobile) setSidebarOpen?.(true)
+  }, [close, isMobile, setSidebarOpen])
 
   // 每次打开（换看另一个、开着时再点同一条也算）都先回到会话区域：停在
   // 自动化这类整页功能上时切回会话工作区；文件区铺满时放下它（和侧栏点
@@ -156,7 +168,7 @@ export function SharedSessionHost({ children }: { children: ReactNode }) {
           // 再点就重新拉、恢复轮询，不会一直停在「已取消分享」。
           key={`${viewing.owner}/${viewing.id}/${openCount}`}
           target={viewing}
-          onClose={close}
+          onClose={closeFromButton}
         />
       )}
     </>
@@ -349,6 +361,8 @@ function SharedSessionView({
 }) {
   const t = useTranslations("CoworkTeam")
   const locale = useLocale()
+  // #2171：手机上只看、不留言；顶部按钮只留图标，免得一行挤不下。
+  const isMobile = useIsMobile()
   const portalUrl = useCoworkTeamStore((s) => s.status?.portalUrl ?? null)
   const [entries, setEntries] = useState<TeamEntry[]>([])
   const [agent, setAgent] = useState<TeamAgentInfo | null>(null)
@@ -490,7 +504,13 @@ function SharedSessionView({
       >
         {/* #1401：这一行落在窗口左上、右上角的浮动工具栏下面，像会话顶栏一样
             给它们留出位置，复制链接和关闭叉号才点得到。 */}
-        <div className="flex min-w-0 items-center gap-2">
+        <div
+          className={cn(
+            "flex min-w-0 items-center gap-2",
+            // 竖屏让开左右安全区，和会话标题行一样；横屏由根容器整列让出。
+            isMobile && MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS
+          )}
+        >
           <ConversationCornerReserve side="left" line={false} />
           <Eye
             aria-hidden="true"
@@ -510,26 +530,42 @@ function SharedSessionView({
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[0.75rem] text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label={
+                isMobile
+                  ? copied
+                    ? t("sharedViewLinkCopied")
+                    : t("sharedViewCopyLink")
+                  : undefined
+              }
+              title={isMobile ? t("sharedViewCopyLink") : undefined}
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded-md text-[0.75rem] text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                isMobile ? "h-8 w-8 justify-center" : "h-6 px-1.5"
+              )}
             >
               {copied ? (
                 <Check aria-hidden="true" className="h-3.5 w-3.5" />
               ) : (
                 <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
               )}
-              {copied ? t("sharedViewLinkCopied") : t("sharedViewCopyLink")}
+              {!isMobile &&
+                (copied ? t("sharedViewLinkCopied") : t("sharedViewCopyLink"))}
             </button>
           )}
           {!gone && (
             <button
               type="button"
               onClick={handleContinue}
+              aria-label={isMobile ? t("sharedViewContinue") : undefined}
               title={t("sharedViewContinueHint")}
               data-shared-session-continue=""
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[0.75rem] text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded-md text-[0.75rem] text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                isMobile ? "h-8 w-8 justify-center" : "h-6 px-1.5"
+              )}
             >
               <Bot aria-hidden="true" className="h-3.5 w-3.5" />
-              {t("sharedViewContinue")}
+              {!isMobile && t("sharedViewContinue")}
             </button>
           )}
           <button
@@ -537,7 +573,10 @@ function SharedSessionView({
             onClick={onClose}
             aria-label={t("sharedViewClose")}
             title={t("sharedViewClose")}
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              "inline-flex shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              isMobile ? "h-8 w-8" : "h-6 w-6"
+            )}
           >
             <X aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
@@ -606,22 +645,27 @@ function SharedSessionView({
                   <SessionLinksInert>
                     <SharedEntry entry={entry} />
                   </SessionLinksInert>
-                  <div className="absolute -top-1 end-0 opacity-0 group-hover/entry:opacity-100 focus-within:opacity-100">
-                    <CommentOnEntryButton
-                      onClick={() =>
-                        setCommentTarget({
-                          kind: "entry",
-                          seq: entry.seq,
-                          preview: entryPreview(entry.text),
-                        })
-                      }
-                    />
-                  </div>
+                  {/* 手机上不留言（#2171），「对这条留言」也不画。 */}
+                  {!isMobile && (
+                    <div className="absolute -top-1 end-0 opacity-0 group-hover/entry:opacity-100 focus-within:opacity-100">
+                      <CommentOnEntryButton
+                        onClick={() =>
+                          setCommentTarget({
+                            kind: "entry",
+                            seq: entry.seq,
+                            preview: entryPreview(entry.text),
+                          })
+                        }
+                      />
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
           </div>
-          {!gone && (
+          {/* 手机上留言栏本来就不画（CommentsSidebar 返回空），输入框一起
+              藏起来，免得只能发、看不到线程（#2171）。 */}
+          {!gone && !isMobile && (
             <SharedCommentFooter>
               <CommentComposer
                 api={comments}

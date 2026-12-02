@@ -81,6 +81,14 @@ export function useSidebarContext() {
   return ctx
 }
 
+/**
+ * 不在 SidebarProvider 里时给 null，不抛错：只读视图外壳（#2171）手机上关闭时
+ * 要重新打开侧栏抽屉，单独渲染它的地方（测试等）没有侧栏。
+ */
+export function useOptionalSidebarContext() {
+  return useContext(SidebarContext)
+}
+
 function clampWidth(width: number, minWidth: number) {
   return Math.max(minWidth, Math.min(MAX_WIDTH, width))
 }

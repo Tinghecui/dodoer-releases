@@ -51,10 +51,14 @@ const chrome = vi.hoisted(() => ({
   sidebarOpen: true,
   auxOpen: false,
   mode: "conversation" as "conversation" | "files" | "fusion",
+  mobile: false,
 }))
-vi.mock("@/contexts/sidebar-context", () => ({
-  useSidebarContext: () => ({ isOpen: chrome.sidebarOpen }),
-}))
+// #2171：手机上关掉只读视图时要重新打开侧栏抽屉，换成能看到调用的替身。
+const sidebarSetOpen = vi.hoisted(() => vi.fn<(open: boolean) => void>())
+vi.mock("@/contexts/sidebar-context", () => {
+  const ctx = () => ({ isOpen: chrome.sidebarOpen, setOpen: sidebarSetOpen })
+  return { useSidebarContext: ctx, useOptionalSidebarContext: ctx }
+})
 const auxSetOpen = vi.hoisted(() => vi.fn<(open: boolean) => void>())
 vi.mock("@/contexts/aux-panel-context", () => ({
   useAuxPanelContext: () => ({ isOpen: chrome.auxOpen }),
@@ -66,7 +70,7 @@ vi.mock("@/contexts/aux-panel-context", () => ({
 vi.mock("@/hooks/use-appearance", () => ({
   useZoomLevel: () => ({ zoomLevel: 100, setZoomLevel: vi.fn() }),
 }))
-vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => chrome.mobile }))
 // 打开只读视图时要切回会话工作区、放下铺满的文件区：换成能看到调用的替身。
 vi.mock("@/contexts/workbench-route-context", () => ({
   useOptionalWorkbenchRoute: () => ({
@@ -212,6 +216,8 @@ beforeEach(() => {
   chrome.sidebarOpen = true
   chrome.auxOpen = false
   chrome.mode = "conversation"
+  chrome.mobile = false
+  sidebarSetOpen.mockReset()
   auxSetOpen.mockReset()
   auxSetOpen.mockImplementation((open) => {
     chrome.auxOpen = open
@@ -1138,6 +1144,120 @@ describe("SharedSessionHost", () => {
       expect(
         screen.queryByRole("button", { name: "Let my agent continue" })
       ).toBeNull()
+    })
+  })
+
+  describe("手机布局（#2171）", () => {
+    it("顶部「复制链接」「接着做」只留图标、保留无障碍名称，关闭按钮常在", async () => {
+      chrome.mobile = true
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([entry(0, "user", "a")]))
+      renderHost()
+      await open()
+
+      const copy = screen.getByRole("button", { name: "Copy link" })
+      const cont = screen.getByRole("button", { name: "Let my agent continue" })
+      const close = screen.getByRole("button", { name: "Close" })
+      for (const b of [copy, cont, close]) expect(b).toBeTruthy()
+      // 文字标签不画：按钮里没有看得见的字。
+      expect(copy.textContent).toBe("")
+      expect(cont.textContent).toBe("")
+      expect(close.textContent).toBe("")
+      // 顶部一行竖屏让开左右安全区。
+      const row = document.querySelector("[data-shared-session-bar] > div")
+      expect(row?.className).toContain(
+        "portrait:pl-[env(safe-area-inset-left)]"
+      )
+    })
+
+    it("宽屏上按钮照旧带文字", async () => {
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([entry(0, "user", "a")]))
+      renderHost()
+      await open()
+      expect(
+        screen.getByRole("button", { name: "Copy link" }).textContent
+      ).toBe("Copy link")
+      expect(
+        screen.getByRole("button", { name: "Let my agent continue" })
+          .textContent
+      ).toBe("Let my agent continue")
+      const row = document.querySelector("[data-shared-session-bar] > div")
+      expect(row?.className).not.toContain("safe-area-inset")
+    })
+
+    it("手机上不显示底部留言输入框，宽屏上还在", async () => {
+      chrome.mobile = true
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([entry(0, "user", "a")]))
+      const { unmount } = renderHost()
+      await open()
+      expect(view()).not.toBeNull()
+      expect(
+        screen.queryByPlaceholderText(
+          "Leave a comment for Wang — it won't be sent to their agent"
+        )
+      ).toBeNull()
+      unmount()
+      act(() => {
+        useCoworkTeamStore.getState().closeSharedSession()
+      })
+
+      chrome.mobile = false
+      renderHost()
+      await open()
+      expect(
+        screen.queryByPlaceholderText(
+          "Leave a comment for Wang — it won't be sent to their agent"
+        )
+      ).not.toBeNull()
+    })
+
+    it("手机上点关闭：收起视图并重新打开侧栏抽屉", async () => {
+      chrome.mobile = true
+      chrome.sidebarOpen = false
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      renderHost()
+      await open()
+      fireEvent.click(screen.getByRole("button", { name: "Close" }))
+      expect(view()).toBeNull()
+      expect(sidebarSetOpen).toHaveBeenCalledWith(true)
+    })
+
+    it("宽屏上点关闭不碰侧栏", async () => {
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      renderHost()
+      await open()
+      fireEvent.click(screen.getByRole("button", { name: "Close" }))
+      expect(view()).toBeNull()
+      expect(sidebarSetOpen).not.toHaveBeenCalled()
+    })
+
+    it("手机上点自己的会话、或「接着做」收起视图时不打开抽屉", async () => {
+      chrome.mobile = true
+      chrome.sidebarOpen = false
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <button data-conversation-id="7">mine</button>
+          <SharedSessionHost>
+            <div />
+          </SharedSessionHost>
+        </NextIntlClientProvider>
+      )
+      await open()
+      fireEvent.pointerDown(screen.getByText("mine"))
+      expect(view()).toBeNull()
+
+      await open()
+      fireEvent.click(
+        screen.getByRole("button", { name: "Let my agent continue" })
+      )
+      expect(view()).toBeNull()
+      expect(sidebarSetOpen).not.toHaveBeenCalled()
     })
   })
 })

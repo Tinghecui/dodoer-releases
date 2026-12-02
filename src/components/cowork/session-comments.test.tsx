@@ -19,6 +19,7 @@ import {
 } from "@/stores/cowork-team-store"
 import { SharedSessionHost } from "./shared-session-view"
 import {
+  COMMENTS_POLL_MS,
   COMMENTS_RETRY_MS,
   OwnSessionComments,
   SessionCommentsButton,
@@ -603,12 +604,16 @@ describe("comments in the read-only view", () => {
       expect(api.teamComments).toHaveBeenCalledTimes(2)
       expect(sidebar()?.textContent).toContain("back again")
       expect(sidebar()?.textContent).not.toContain("Couldn't load")
-      // 恢复以后不再定时重读。
-      await act(async () => {
-        vi.advanceTimersByTime(COMMENTS_RETRY_MS * 3)
-      })
-      await flush()
-      expect(api.teamComments).toHaveBeenCalledTimes(2)
+      // 恢复以后失败重读停了，只剩留言栏平常的定时重拉（#2096），一个周期
+      // 只拉一次，不叠两套定时器。
+      for (let i = 1; i <= 3; i++) {
+        await act(async () => {
+          vi.advanceTimersByTime(COMMENTS_POLL_MS)
+        })
+        await flush()
+        expect(api.teamComments).toHaveBeenCalledTimes(2 + i)
+      }
+      expect(sidebar()?.textContent).toContain("back again")
     } finally {
       vi.useRealTimers()
       warn.mockRestore()
@@ -634,6 +639,77 @@ describe("comments in the read-only view", () => {
       document.querySelector("[data-comments-sidebar]")?.textContent
     ).toContain("No comments yet")
     warn.mockRestore()
+  })
+
+  it("#2096：留言栏开着时同事新写的留言几秒内自己出现，不用刷新", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    })
+    try {
+      // summary 里没有这个会话的未读（别人会话上的顶层留言不算我的未读）。
+      setSummary([])
+      await openView()
+      const sidebar = () => document.querySelector("[data-comments-sidebar]")
+      expect(sidebar()?.textContent).toContain("No comments yet")
+      expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+
+      api.teamComments.mockResolvedValue(
+        commentsPage([comment({ id: "c7", body: "live comment two" })])
+      )
+      await act(async () => {
+        vi.advanceTimersByTime(COMMENTS_POLL_MS)
+      })
+      await flush()
+      expect(sidebar()?.textContent).toContain("live comment two")
+      expect(api.teamCommentsSeen).toHaveBeenCalledTimes(2)
+
+      // 内容没变：照样拉，但不再标已读。
+      const calls = api.teamComments.mock.calls.length
+      await act(async () => {
+        vi.advanceTimersByTime(COMMENTS_POLL_MS * 2)
+      })
+      await flush()
+      expect(api.teamComments.mock.calls.length).toBeGreaterThan(calls)
+      expect(api.teamCommentsSeen).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("#2096：页面藏起来时不拉留言，切回前台马上拉一次", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    })
+    const hidden = vi.spyOn(document, "hidden", "get")
+    try {
+      await openView()
+      const calls = api.teamComments.mock.calls.length
+      hidden.mockReturnValue(true)
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(COMMENTS_POLL_MS * 3)
+      })
+      await flush()
+      expect(api.teamComments.mock.calls.length).toBe(calls)
+
+      api.teamComments.mockResolvedValue(
+        commentsPage([comment({ id: "c8", body: "while away" })])
+      )
+      hidden.mockReturnValue(false)
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+      await flush()
+      expect(api.teamComments.mock.calls.length).toBe(calls + 1)
+      expect(
+        document.querySelector("[data-comments-sidebar]")?.textContent
+      ).toContain("while away")
+    } finally {
+      hidden.mockRestore()
+      vi.useRealTimers()
+    }
   })
 
   it("keeps what was typed while the comment was being sent", async () => {

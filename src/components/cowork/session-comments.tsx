@@ -5,10 +5,11 @@
 // - 自己的会话：顶栏的「留言」入口（有新留言时写「留言（N 条新）」）、右侧
 //   留言栏，每条留言上「交给我的智能体」把它放进这个会话的排队区。
 //
-// 留言只在这几个时候拉一次 `comments`（不另起轮询）：打开留言栏或只读视图时、
-// 自己发了或删了一条之后、`summary` 每次轮询回来这个会话还有未读留言时（条数
-// 和上次一样也重拉）。拉到之后调一次 `comments_seen`。不算我未读的留言（比如
-// 只读视图里别人写给主人的）不会触发重拉，要重新打开才看到。
+// 留言在这几个时候拉 `comments`：打开留言栏或只读视图时、自己发了或删了一条
+// 之后、`summary` 每次轮询回来这个会话还有未读留言时（条数和上次一样也重拉），
+// 以及留言栏开着、页面在前台时每 `COMMENTS_POLL_MS` 一次（#2096：不算我未读的
+// 留言，比如只读视图里别人写给主人的，summary 不会提醒）。拉到的和上次不一样
+// （或 summary 说有未读）时才调一次 `comments_seen`。
 //
 // 别人写的字（留言正文、名字、记录开头）一律按纯文字画。交给智能体的文字只来自
 // 主人点的那一条留言，前面加一行固定的来源说明；留言不会自己进智能体。
@@ -176,6 +177,13 @@ interface SessionCommentsApi {
 /** 读取留言失败、还一条都没拉到时，隔多久自动再拉一次（#1591）。 */
 export const COMMENTS_RETRY_MS = 5000
 
+/**
+ * 留言栏开着、页面在前台时，隔多久重拉一次留言（#2096）：别人会话上同事写的
+ * 留言不算我的未读，`summary` 不会提醒，只能靠这里自己拉。和门户留言区一样
+ * 几秒一次。
+ */
+export const COMMENTS_POLL_MS = 5000
+
 /** 留言草稿属于哪个团队账号：门户地址 + 我的账号名。 */
 export interface CommentDraftViewer {
   name: string
@@ -199,7 +207,8 @@ export function commentDraftKey(
 
 /**
  * 一个会话的留言：挂上时拉一次、之后每次 `summary` 轮询回来这个会话还有未读
- * 就再拉一次，拉到后调 `comments_seen`。`mine` = 这是我自己的会话。
+ * 就再拉一次，页面在前台时还每 `COMMENTS_POLL_MS` 拉一次；拉到新内容后调
+ * `comments_seen`。`mine` = 这是我自己的会话。
  */
 export function useSessionComments(
   owner: string,
@@ -222,12 +231,21 @@ export function useSessionComments(
     setTargetState(next)
   }, [])
 
+  // 上一次拉到的留言（整页的 JSON）：定时重拉回来一模一样时不重画、不再标
+  // 已读（#2096）。换了会话时清掉。
+  const lastSig = useRef<{ key: string; sig: string } | null>(null)
+  // summary 说这个会话还有未读：下一次拉到时哪怕内容没变也要再标一次已读。
+  const forceSeen = useRef(false)
+
   // 轮询到这个会话还有未读（新的一次 summary）就重拉；挂上时那一次不算，
   // 下面的 effect 本来就会拉。
   useEffect(() => {
     if (unreadSummary === seenSummary.current) return
     seenSummary.current = unreadSummary
-    if (unreadSummary) setReloadKey((k) => k + 1)
+    if (unreadSummary) {
+      forceSeen.current = true
+      setReloadKey((k) => k + 1)
+    }
   }, [unreadSummary])
 
   useEffect(() => {
@@ -243,8 +261,14 @@ export function useSessionComments(
     teamComments(owner, id, 0).then(
       (next) => {
         if (!current) return
-        setPage(next)
         setError(null)
+        const key = `${owner}/${id}`
+        const sig = JSON.stringify(next)
+        const same = lastSig.current?.key === key && lastSig.current.sig === sig
+        if (same && !forceSeen.current) return
+        forceSeen.current = false
+        lastSig.current = { key, sig }
+        if (!same) setPage(next)
         // 正在回复的那条留言已经不在了（别人删的、另一个窗口删的）：回复条
         // 跟着去掉，框里的字当普通留言发（#1669）。
         const cur = targetRef.current
@@ -365,6 +389,25 @@ export function useSessionComments(
     }
     // reloadKey：每重试一次还失败，就再排下一次。
   }, [failed, reloadKey, retry])
+
+  // 留言栏开着时定时重拉（#2096）：同事在别人会话上写的留言不算我的未读，
+  // summary 不会提醒。拉到过一次以后才开始（还没拉到时走上面的失败重试，
+  // 不叠两套定时器）；页面藏起来时不拉，切回前台马上拉一次。
+  const loaded = page !== null
+  useEffect(() => {
+    if (!loaded) return
+    const timer = setInterval(() => {
+      if (!document.hidden) retry()
+    }, COMMENTS_POLL_MS)
+    const onVisibility = () => {
+      if (!document.hidden) retry()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [loaded, retry])
 
   const viewerName = useCoworkTeamStore((s) => s.status?.me.name ?? "")
   const viewerPortal = useCoworkTeamStore((s) => s.status?.portalUrl ?? null)

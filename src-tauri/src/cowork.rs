@@ -521,7 +521,7 @@ async fn prompting_connections(cm: &crate::acp::manager::ConnectionManager) -> V
 }
 
 /// Cowork 升级 / `systemctl restart codeg@…` 时 systemd 发 SIGTERM。上游的 server 直接退出，正在跑的 turn 没头没尾地断在
-/// transcript 里，重连后要靠事后收敛。这里：先把本进程连接上还在跑的回合标成被打断（`cancelled` 并写上 `interrupted_at`，
+/// transcript 里，重连后要靠事后收敛。这里：先关上发消息的闸门（之后来的消息回 `TurnInProgress`，网页放回排队区，#2177），再把本进程连接上还在跑的回合标成被打断（`cancelled` 并写上 `interrupted_at`，
 /// 界面上和用户点「停止」分得开），再对每个 `prompting` 的连接发 cancel（这时 cancel 的 CAS 落空，不会再记成普通的「已取消」），
 /// 等 agent 应答最多 5 秒，再 `disconnect_all`（它自带 500ms 宽限和兜底 kill 进程树），最后触发 WebSocket 任务退出、
 /// axum 停收新连接。给 `axum::serve(...).with_graceful_shutdown`。
@@ -543,8 +543,25 @@ pub async fn graceful_shutdown(
             tracing::info!("[cowork] stdin closed: cancelling running turns, disconnecting agents");
         }
     }
+    stop_agents_for_exit(&state).await;
+    shutdown.trigger();
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        tracing::warn!("[cowork] stop: connections still open after 8s, exiting anyway");
+        std::process::exit(0);
+    });
+}
+
+/// 停机信号到了以后、axum 停收之前：打断在跑的回合、关终端、断开所有 agent 连接。
+async fn stop_agents_for_exit(state: &Arc<AppState>) {
     let cm = &state.connection_manager;
-    // 第一件事：本进程还在跑的回合先标成被打断，再发 cancel（cancel 的 CAS 这时落空，不会再写成普通的「已取消」）。
+    // 最先关上发消息的闸门（#2177）：下面取消回合时网页看到这一轮结束，会把排队区的头一条发过来；
+    // 这时收下它，它会写进对话、几秒后随连接一起断掉，重启后也不在接着做的名单里。关上以后
+    // 回 `TurnInProgress`，网页把它放回排队区（不标失败），重启连上、空闲了再自己发。
+    cm.prompt_gate()
+        .shut_for_exit(std::time::Duration::from_secs(2))
+        .await;
+    // 然后：本进程还在跑的回合先标成被打断，再发 cancel（cancel 的 CAS 这时落空，不会再写成普通的「已取消」）。
     // 有有效的重启意图时顺便记下这次打断了哪些对话，起来以后自己接上（`restart_resume`）。
     crate::restart_resume::interrupt_turns_for_shutdown(&state.data_dir, &state.db.conn, cm).await;
     let prompting = prompting_connections(cm).await;
@@ -577,12 +594,6 @@ pub async fn graceful_shutdown(
         "[cowork] stop: cancelled {} turn(s), closed {terminals} terminal(s), disconnected {n} agent connection(s)",
         prompting.len()
     );
-    shutdown.trigger();
-    tokio::spawn(async {
-        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-        tracing::warn!("[cowork] stop: connections still open after 8s, exiting anyway");
-        std::process::exit(0);
-    });
 }
 
 async fn wait_for_stop_signal() {
@@ -2045,6 +2056,32 @@ mod tests {
         let idle_row = rows.iter().find(|c| c.id == "idle").unwrap();
         assert_ne!(idle_row.status, ConnectionStatus::Prompting);
         assert_eq!(prompting_connections(&cm).await, vec!["busy".to_string()]);
+    }
+
+    /// #2177：停机收尾那几秒里网页看到回合结束会把排队区的头一条发过来。闸门要先关上，
+    /// 这条回 `TurnInProgress`（网页放回排队区、不标失败，重启连上以后自己发），
+    /// 不能收下来写进对话、再随连接一起断掉。
+    #[tokio::test]
+    async fn prompts_arriving_after_the_stop_signal_are_bounced_not_accepted() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new_for_test(db, dir.path().to_path_buf()));
+        stop_agents_for_exit(&state).await;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            state.connection_manager.send_prompt(
+                "no-such-connection",
+                vec![crate::acp::types::PromptInputBlock::Text {
+                    text: "排队的那句".to_string(),
+                }],
+            ),
+        )
+        .await
+        .expect("停机以后发来的要马上回，不排着等");
+        assert!(
+            matches!(result, Err(crate::acp::error::AcpError::TurnInProgress)),
+            "{result:?}"
+        );
     }
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {

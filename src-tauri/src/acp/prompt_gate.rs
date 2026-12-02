@@ -38,6 +38,8 @@ struct Inner {
     phase: Phase,
     /// 拿着通行证、还没走完的发消息。
     in_flight: usize,
+    /// 进程要退出了（[`PromptGate::shut_for_exit`]）：一直是 `Committed`，交接的守卫被丢掉也不再打开。
+    shut: bool,
 }
 
 /// 见模块说明。`clone` 出来的是同一个闸门。
@@ -60,6 +62,7 @@ impl Default for PromptGate {
                 state: Mutex::new(Inner {
                     phase: Phase::Open,
                     in_flight: 0,
+                    shut: false,
                 }),
                 changed: Notify::new(),
             }),
@@ -136,13 +139,44 @@ impl PromptGate {
         }
     }
 
+    /// 进程要退出了（停机信号，#2177）：闸门永远关上，排着的和之后来的都回 `TurnInProgress`，
+    /// 网页把消息放回排队区、不标失败，重启连上以后自己发。正在交接也一样（交接的守卫
+    /// 之后被丢掉也不再打开）。再等手里拿着通行证的走完，最多 `limit`：走完的那几条已经
+    /// 落进连接的队列，算在接下来被打断、重启后接着做的回合里。
+    pub async fn shut_for_exit(&self, limit: Duration) {
+        {
+            let mut inner = self.lock();
+            inner.shut = true;
+            inner.phase = Phase::Committed;
+        }
+        self.inner.changed.notify_waiters();
+        let drained = async {
+            loop {
+                let notified = self.inner.changed.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.lock().in_flight == 0 {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        let _ = tokio::time::timeout(limit, drained).await;
+    }
+
     /// 闸门现在是不是关着（交接中或者要换程序了）。
     pub fn is_closed(&self) -> bool {
         self.lock().phase != Phase::Open
     }
 
     fn set_phase(&self, phase: Phase) {
-        self.lock().phase = phase;
+        {
+            let mut inner = self.lock();
+            if inner.shut {
+                return;
+            }
+            inner.phase = phase;
+        }
         self.inner.changed.notify_waiters();
     }
 }
@@ -325,6 +359,54 @@ mod tests {
             matches!(after, Err(AcpError::ConnectionNotFound(_))),
             "{after:?}"
         );
+    }
+
+    /// 停机（#2177）：排着的、之后来的都回 `TurnInProgress`；正在做的交接回滚也不再打开。
+    #[tokio::test]
+    async fn shutting_for_exit_bounces_prompts_and_stays_shut() {
+        let gate = PromptGate::default();
+        let closed = gate.close().await.unwrap();
+        let waiting = tokio::spawn({
+            let gate = gate.clone();
+            async move { gate.enter().await.map(drop) }
+        });
+        tokio::time::sleep(SHORT).await;
+        gate.shut_for_exit(SHORT).await;
+        let result = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(result, Err(AcpError::TurnInProgress)),
+            "{result:?}"
+        );
+        drop(closed);
+        assert!(gate.is_closed(), "停机以后交接回滚也不能把闸门打开");
+        assert!(matches!(gate.enter().await, Err(AcpError::TurnInProgress)));
+    }
+
+    /// 停机时手里拿着通行证的：等它走完再往下（最多 `limit`），等不到也不挂着。
+    #[tokio::test]
+    async fn shutting_for_exit_waits_for_prompts_inside_but_not_forever() {
+        let gate = PromptGate::default();
+        let pass = gate.enter().await.unwrap();
+        let shutting = tokio::spawn({
+            let gate = gate.clone();
+            async move { gate.shut_for_exit(Duration::from_secs(5)).await }
+        });
+        tokio::time::sleep(SHORT).await;
+        assert!(!shutting.is_finished(), "拿着通行证的没走完，要等");
+        drop(pass);
+        tokio::time::timeout(Duration::from_secs(5), shutting)
+            .await
+            .expect("走完以后往下走")
+            .unwrap();
+
+        let gate = PromptGate::default();
+        let _stuck = gate.enter().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), gate.shut_for_exit(SHORT))
+            .await
+            .expect("等到点就往下走");
     }
 
     #[tokio::test]

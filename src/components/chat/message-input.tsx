@@ -1893,14 +1893,24 @@ export function MessageInput({
       const editor = editorRef.current?.getEditor()
       if (!editor) return
       // Append at the very end, separated by a space when the document isn't
-      // empty (and doesn't already end in whitespace).
+      // empty. A multi-line block (the terminal's selection, fenced) starts on
+      // a line of its own instead, or its opening fence would not read as one.
+      // Written LITERALLY, node by node: `insertContent(string)` parses HTML,
+      // which would eat terminal output like `<dir>` and fold its newlines.
       const ed = editorRef.current
-      const needsSpace = ed != null && !ed.isEmpty()
+      const needsSeparator = ed != null && !ed.isEmpty()
+      const separator = needsSeparator
+        ? appendText.includes("\n")
+          ? "\n"
+          : " "
+        : ""
       editor
         .chain()
         .focus("end")
-        .insertContent(`${needsSpace ? " " : ""}${appendText}`)
+        .insertContent(textToInlineContent(`${separator}${appendText}`))
         .run()
+      // Read by the sender the moment `dispatchEvent` returns.
+      customEvent.detail.accepted = true
     }
 
     window.addEventListener(APPEND_TEXT_TO_SESSION_EVENT, handleAppendText)

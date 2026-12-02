@@ -552,6 +552,10 @@
         "title": "現在のターミナルを閉じる",
         "description": "ターミナルにフォーカスがあるとき現在のタブを閉じます"
       },
+      "send_terminal_selection_to_chat": {
+        "title": "ターミナルの選択をチャットに送る",
+        "description": "ターミナルで選択したテキストをコードブロックとして現在の会話の入力欄に追加します"
+      },
       "toggle_aux_panel": {
         "title": "右パネルを切り替え",
         "description": "補助情報パネルを表示または非表示にします"
@@ -2858,6 +2862,10 @@
       "processExited": "プロセスが終了しました",
       "processExitedWithCode": "プロセスが終了しました（コード {code}）",
       "unavailable": "ターミナルセッションを利用できません。終了したか、バックエンドが再起動した可能性があります。",
+      "sendToChat": "チャットに送る",
+      "copySelection": "コピー",
+      "sendToChatDone": "ターミナルの選択内容を入力欄に追加しました",
+      "sendToChatNoSession": "先に会話を開いてから選択内容を送ってください",
       "keybar": {
         "label": "仮想ターミナルキー",
         "show": "仮想キーを表示",

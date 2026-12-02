@@ -92,9 +92,14 @@ export default function LoginPage() {
       // probe: check its token, with the form on screen saying so, and leave
       // it in the form with the reason should it be rejected. A Cowork build
       // first asks whether the portal already signed the browser in (#873).
-      setToken(fromLink)
-      setSsoChecking(false)
-      setLoading(true)
+      // #2185：Cowork 版在门户探测回来之前什么都不画（ssoChecking 保持
+      // true），已登录时直接进工作区，不先闪一下令牌表单和「连接中」。
+      const showForm = (checking: boolean) => {
+        setToken(fromLink)
+        setSsoChecking(false)
+        setLoading(checking)
+      }
+      if (!COWORK_BUILD) showForm(true)
       void (async () => {
         // #873: behind the Cowork portal the proxy swaps any token for the
         // employee's real one, so every link token "passes". With a portal
@@ -119,10 +124,12 @@ export default function LoginPage() {
             // 凭据。只有探测明确拒绝（没有门户会话）才用链接里的令牌；这里
             // 令牌留在表单里，提示连不上服务器。
             linkToken.current = null
-            setLoading(false)
+            showForm(false)
             setFailure({ kind: "network" })
             return
           }
+          // 门户明确拒绝：亮出表单，带着链接里的令牌去校验
+          showForm(true)
         }
         if (cancelled) return
         const result = await checkToken(fromLink)

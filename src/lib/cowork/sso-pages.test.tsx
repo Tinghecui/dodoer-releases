@@ -128,6 +128,53 @@ describe("login page", () => {
     }
   })
 
+  // #2185：已登录时打开带令牌的链接，门户探测回来之前不能先闪出令牌表单
+  // 和「连接中」，探测通过后直接进工作区。
+  it("shows nothing while the portal probe for a sign-in link is pending", async () => {
+    let answer: (probe: string) => void = () => {}
+    sso.probeCoworkSso.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    window.history.replaceState(null, "", "/login?token=bogus")
+    try {
+      const { container } = renderLogin()
+      await waitFor(() => expect(sso.probeCoworkSso).toHaveBeenCalled())
+      expect(container).toBeEmptyDOMElement()
+      expect(screen.queryByPlaceholderText("Access Token")).toBeNull()
+      expect(screen.queryByText("Connecting...")).toBeNull()
+      answer("ok")
+      await waitFor(() =>
+        expect(router.replace).toHaveBeenCalledWith("/workspace")
+      )
+      expect(container).toBeEmptyDOMElement()
+      expect(takeLinkTokenIgnored()).toBe(true)
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      window.history.replaceState(null, "", "/")
+    }
+  })
+
+  it("shows the form checking the link's token once the portal probe is denied", async () => {
+    sso.probeCoworkSso.mockResolvedValue("denied")
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise(() => {})))
+    window.history.replaceState(null, "", "/login?token=link-tok")
+    try {
+      renderLogin()
+      expect(await screen.findByText("Connecting...")).toBeInTheDocument()
+      expect(screen.getByPlaceholderText("Access Token")).toHaveValue(
+        "link-tok"
+      )
+    } finally {
+      vi.unstubAllGlobals()
+      window.history.replaceState(null, "", "/")
+    }
+  })
+
   // #873 返工：门户探测临时失败（网络错误、5xx）时说不清有没有门户会话，
   // 紧接着的校验又可能被网关替换成真令牌而“通过”：不能用链接里的令牌。
   it("does not use a sign-in link's token when the portal probe is unavailable", async () => {

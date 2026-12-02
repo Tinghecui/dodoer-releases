@@ -552,6 +552,10 @@
         "title": "Aktuelles Terminal schließen",
         "description": "Schließt den aktuellen Terminal-Tab, wenn das Terminal fokussiert ist"
       },
+      "send_terminal_selection_to_chat": {
+        "title": "Terminal-Auswahl an Chat senden",
+        "description": "Fügt den im Terminal markierten Text als Codeblock in das Eingabefeld der aktuellen Unterhaltung ein"
+      },
       "toggle_aux_panel": {
         "title": "Rechtes Panel umschalten",
         "description": "Zeigt das Zusatzinformations-Panel an oder blendet es aus"
@@ -2858,6 +2862,10 @@
       "processExited": "Prozess beendet",
       "processExitedWithCode": "Prozess beendet (Code {code})",
       "unavailable": "Terminalsitzung nicht verfügbar. Sie wurde möglicherweise beendet oder das Backend neu gestartet.",
+      "sendToChat": "An Chat senden",
+      "copySelection": "Kopieren",
+      "sendToChatDone": "Terminal-Auswahl zum Eingabefeld hinzugefügt",
+      "sendToChatNoSession": "Öffne zuerst eine Unterhaltung und sende dann die Auswahl",
       "keybar": {
         "label": "Virtuelle Terminaltasten",
         "show": "Virtuelle Tasten anzeigen",

@@ -1,7 +1,9 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
+import { MessageSquarePlus } from "lucide-react"
 import { onTransportReady, subscribe } from "@/lib/platform"
 import {
   terminalSpawn,
@@ -11,6 +13,21 @@ import {
   terminalKill,
 } from "@/lib/api"
 import { createWriteQueue, type WriteQueue } from "@/lib/terminal/write-queue"
+import { formatTerminalSelectionForChat } from "@/lib/terminal/selection-to-chat"
+import { emitAppendTextToSession } from "@/lib/session-attachment-events"
+import {
+  formatShortcutLabel,
+  matchShortcutEvent,
+} from "@/lib/keyboard-shortcuts"
+import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
+import { useTabStore } from "@/contexts/tab-context"
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu"
 import { getTerminalTheme } from "@/lib/terminal/theme"
 import {
   copyTerminalSelection,
@@ -38,6 +55,10 @@ import {
 import { detectPlatform } from "@/hooks/use-platform"
 import type { TerminalEvent, TerminalSnapshot } from "@/lib/types"
 import type { ITerminalAddon, Terminal as XTermTerminal } from "@xterm/xterm"
+
+/** 「发到聊天」小按钮大约的宽高（px），用来把它夹在终端区域以内。 */
+const CHAT_CHIP_WIDTH = 120
+const CHAT_CHIP_HEIGHT = 26
 
 function computeTerminalFontSize(base: number, zoomLevel: number): number {
   return Math.round((base * zoomLevel) / 100)
@@ -192,6 +213,49 @@ export function TerminalView({
   const tRef = useRef(t)
   tRef.current = t
 
+  // ---- 选中内容发到聊天（浮动按钮、右键菜单、快捷键三个入口）----
+  // 发到哪个会话：顶栏当前标签是会话时就是它（和编辑器「添加选区到会话」一样）。
+  const activeSessionTabId = useTabStore((s) => {
+    const tab = s.tabs.find((candidate) => candidate.id === s.activeTabId)
+    return tab && tab.kind === "conversation" ? tab.id : null
+  })
+  const activeSessionTabIdRef = useRef(activeSessionTabId)
+  activeSessionTabIdRef.current = activeSessionTabId
+  const { shortcuts } = useShortcutSettings()
+  const sendShortcut = shortcuts.send_terminal_selection_to_chat
+  const sendShortcutRef = useRef(sendShortcut)
+  sendShortcutRef.current = sendShortcut
+  const isMac = detectPlatform() === "macos"
+  // 浮动按钮的位置（相对终端区域），没有可见的选区时为 null。
+  const [chatChip, setChatChip] = useState<{
+    top: number
+    left: number
+  } | null>(null)
+  // 右键菜单打开那一刻有没有选区，决定两项是否置灰。
+  const [menuHasSelection, setMenuHasSelection] = useState(false)
+  // 菜单里发出去以后焦点归输入框，菜单关上时不再抢回终端。
+  const sentFromMenuRef = useRef(false)
+
+  // 三个入口共用：取选区、包成代码块、追加到当前会话输入框。只读 ref，所以
+  // 挂在 xterm 按键处理里的那份闭包不会过期。
+  const sendSelectionToChat = useCallback((): boolean => {
+    const term = termRef.current
+    if (!term) return false
+    const text = formatTerminalSelectionForChat(term.getSelection())
+    if (!text) return false
+    const tabId = activeSessionTabIdRef.current
+    const accepted = tabId != null && emitAppendTextToSession({ tabId, text })
+    if (!accepted) {
+      // 没有开着的会话（或它的输入框没收下）：选区留着，用户开了会话再发。
+      toast(tRef.current("sendToChatNoSession"))
+      return false
+    }
+    toast(tRef.current("sendToChatDone"))
+    // 发完清掉选区，浮动按钮随之收起，不会被再点一次发重。
+    term.clearSelection()
+    return true
+  }, [])
+
   // ---- 移动端虚拟键栏（CTRL/ALT 闩锁 + 软键盘跟随）----
   // modsRef 是编码真值（xterm.onData 闭包里读它不会过期）；modsUi 只驱动按钮
   // 高亮。两者经 setMods() 同步，避免 setMods 引用漂移。
@@ -308,6 +372,35 @@ export function TerminalView({
       term.loadAddon(webLinksAddon)
       term.open(containerRef.current)
 
+      // 选区变了（或滚动了）就重新摆「发到聊天」按钮：放在选区最后一行的下面、
+      // 结尾那一列附近，夹在终端区域以内；选区末尾滚出可见区域时先收起。
+      const placeChatChip = () => {
+        const el = containerRef.current
+        const pos = term.hasSelection()
+          ? term.getSelectionPosition()
+          : undefined
+        if (!el || !pos || term.cols <= 0 || term.rows <= 0) {
+          setChatChip(null)
+          return
+        }
+        // xterm 实际给的是从 0 起的缓冲区坐标，end.x 指向选区后一格。
+        const row = pos.end.y - term.buffer.active.viewportY
+        if (row < 0 || row >= term.rows) {
+          setChatChip(null)
+          return
+        }
+        const cellWidth = el.clientWidth / term.cols
+        const cellHeight = el.clientHeight / term.rows
+        const maxTop = Math.max(0, el.clientHeight - CHAT_CHIP_HEIGHT)
+        const maxLeft = Math.max(0, el.clientWidth - CHAT_CHIP_WIDTH)
+        setChatChip({
+          top: Math.min(Math.max(0, (row + 1) * cellHeight + 2), maxTop),
+          left: Math.min(Math.max(0, pos.end.x * cellWidth), maxLeft),
+        })
+      }
+      const onSelectionDisposable = term.onSelectionChange(placeChatChip)
+      const onScrollDisposable = term.onScroll(placeChatChip)
+
       fitAddonRef.current = fitAddon
       termRef.current = term
       const replays = { pending: 0 }
@@ -358,6 +451,17 @@ export function TerminalView({
         // Ctrl+Shift+C never falls through to the PTY.
         if (isTerminalCopyShortcut(e, isMac)) {
           void copyTerminalSelection(term)
+          e.preventDefault()
+          return false
+        }
+
+        // 选中内容发到聊天（默认 ⌘⇧L / Ctrl+Shift+L）。只在有选区时接管，
+        // 没选中时照常交给终端：用户把它改成 Ctrl+L 也不会吞掉 shell 清屏。
+        if (
+          term.hasSelection() &&
+          matchShortcutEvent(e, sendShortcutRef.current)
+        ) {
+          sendSelectionToChat()
           e.preventDefault()
           return false
         }
@@ -449,6 +553,8 @@ export function TerminalView({
         themeObserver.disconnect()
         onDataDisposable.dispose()
         onResizeDisposable.dispose()
+        onSelectionDisposable.dispose()
+        onScrollDisposable.dispose()
         for (const stop of stopListening) stop()
         stopListening.length = 0
         term.dispose()
@@ -795,8 +901,16 @@ export function TerminalView({
       // when this effect re-runs for another terminal (or unmounts) the
       // menu must not outlive it and open the old terminal's link.
       setLinkClick(null)
+      setChatChip(null)
     }
-  }, [terminalId, workingDir, shell, initialCommand, attach])
+  }, [
+    terminalId,
+    workingDir,
+    shell,
+    initialCommand,
+    attach,
+    sendSelectionToChat,
+  ])
 
   // Refit and focus when becoming active or panel becomes visible
   useEffect(() => {
@@ -888,7 +1002,73 @@ export function TerminalView({
             : undefined
         }
       >
-        <div ref={containerRef} className="min-h-0 flex-1" />
+        <ContextMenu
+          onOpenChange={(open) => {
+            if (!open) return
+            sentFromMenuRef.current = false
+            setMenuHasSelection(termRef.current?.hasSelection() ?? false)
+          }}
+        >
+          {/* 手机上长按是终端自己的选字手势，不弹这个菜单；浮动按钮照样能用。 */}
+          <ContextMenuTrigger asChild disabled={mobile}>
+            <div data-terminal-surface className="relative min-h-0 flex-1">
+              <div ref={containerRef} className="h-full w-full" />
+              {chatChip && isActive && (
+                <button
+                  type="button"
+                  aria-label={t("sendToChat")}
+                  title={
+                    sendShortcut
+                      ? `${t("sendToChat")} (${formatShortcutLabel(sendShortcut, isMac)})`
+                      : t("sendToChat")
+                  }
+                  className="absolute z-10 flex items-center gap-1 rounded-md border bg-popover px-2 py-0.5 text-xs text-popover-foreground shadow-sm hover:bg-accent"
+                  style={{ top: chatChip.top, left: chatChip.left }}
+                  // 按下时不抢焦点、不让 xterm 把这次点击当成新的选择起点。
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                  }}
+                  onClick={() => {
+                    if (!sendSelectionToChat()) termRef.current?.focus()
+                  }}
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  {t("sendToChat")}
+                </button>
+              )}
+            </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent
+            onCloseAutoFocus={(e) => {
+              e.preventDefault()
+              if (!sentFromMenuRef.current) termRef.current?.focus()
+            }}
+          >
+            <ContextMenuItem
+              disabled={!menuHasSelection}
+              onSelect={() => {
+                const term = termRef.current
+                if (term) void copyTerminalSelection(term)
+              }}
+            >
+              {t("copySelection")}
+            </ContextMenuItem>
+            <ContextMenuItem
+              disabled={!menuHasSelection}
+              onSelect={() => {
+                sentFromMenuRef.current = sendSelectionToChat()
+              }}
+            >
+              {t("sendToChat")}
+              {sendShortcut && (
+                <ContextMenuShortcut>
+                  {formatShortcutLabel(sendShortcut, isMac)}
+                </ContextMenuShortcut>
+              )}
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
         {showKeybar && (
           <TermKeybar
             mods={modsUi}

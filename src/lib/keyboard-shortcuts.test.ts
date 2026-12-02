@@ -113,6 +113,29 @@ describe("numbered tab shortcuts", () => {
   })
 })
 
+describe("终端选区发到聊天", () => {
+  it("登记在快捷键页，默认 Ctrl/Cmd+Shift+L，Ctrl+L 留给 shell 清屏", () => {
+    const ids = SHORTCUT_DEFINITIONS.map((definition) => definition.id)
+    expect(ids).toContain("send_terminal_selection_to_chat")
+    const chord = DEFAULT_SHORTCUTS.send_terminal_selection_to_chat
+    expect(chord).toBe("mod+shift+l")
+    expect(
+      matchShortcutEvent(
+        keyEvent("L", { ctrlKey: true, shiftKey: true }),
+        chord
+      )
+    ).toBe(true)
+    expect(matchShortcutEvent(keyEvent("l", { ctrlKey: true }), chord)).toBe(
+      false
+    )
+    // 不和已有的任何默认快捷键撞车。
+    for (const id of ids) {
+      if (id === "send_terminal_selection_to_chat") continue
+      expect(shortcutsConflict(DEFAULT_SHORTCUTS[id], chord)).toBe(false)
+    }
+  })
+})
+
 describe("reopen last closed tab", () => {
   it("defaults to Ctrl/Cmd+Shift+T", () => {
     const ids = SHORTCUT_DEFINITIONS.map((definition) => definition.id)

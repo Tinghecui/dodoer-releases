@@ -552,6 +552,10 @@
         "title": "Fechar terminal atual",
         "description": "Fecha a aba de terminal atual quando o foco está no terminal"
       },
+      "send_terminal_selection_to_chat": {
+        "title": "Enviar seleção do terminal para o chat",
+        "description": "Adiciona o texto selecionado no terminal à caixa de entrada da conversa atual como bloco de código"
+      },
       "toggle_aux_panel": {
         "title": "Alternar painel direito",
         "description": "Mostra ou oculta o painel de informações auxiliares"
@@ -2858,6 +2862,10 @@
       "processExited": "Processo encerrado",
       "processExitedWithCode": "Processo encerrado (código {code})",
       "unavailable": "Sessão do terminal indisponível. Ela pode ter terminado ou o servidor pode ter reiniciado.",
+      "sendToChat": "Enviar para o chat",
+      "copySelection": "Copiar",
+      "sendToChatDone": "Seleção do terminal adicionada à caixa de entrada",
+      "sendToChatNoSession": "Abra uma conversa primeiro e depois envie a seleção",
       "keybar": {
         "label": "Teclas virtuais do terminal",
         "show": "Mostrar teclas virtuais",

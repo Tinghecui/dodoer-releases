@@ -100,16 +100,22 @@ export const APPEND_TEXT_TO_SESSION_EVENT = "codeg:append-text-to-session"
 
 export interface AppendTextToSessionDetail {
   tabId: string
+  /** 原样追加的文字（不按 HTML 解析），多行的另起一行接在末尾。 */
   text: string
+  /** 收下它的输入框设成 true。派发是同步的，发送方在返回时就读得到；
+   *  会话没开着、没人接时保持 undefined，不能当成「已加到输入框」报给用户。 */
+  accepted?: boolean
 }
 
+/** 往某个会话的输入框末尾追加文字。返回有没有输入框收下。 */
 export function emitAppendTextToSession(
   detail: AppendTextToSessionDetail
-): void {
-  if (typeof window === "undefined") return
-  window.dispatchEvent(
-    new CustomEvent<AppendTextToSessionDetail>(APPEND_TEXT_TO_SESSION_EVENT, {
-      detail,
-    })
+): boolean {
+  if (typeof window === "undefined") return false
+  const event = new CustomEvent<AppendTextToSessionDetail>(
+    APPEND_TEXT_TO_SESSION_EVENT,
+    { detail }
   )
+  window.dispatchEvent(event)
+  return event.detail.accepted === true
 }

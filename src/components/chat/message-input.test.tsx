@@ -30,6 +30,7 @@ import {
   emitAttachFileToSession,
   emitAttachPageToSession,
   emitAttachSessionToSession,
+  emitAppendTextToSession,
 } from "@/lib/session-attachment-events"
 import type { DbConversationSummary } from "@/lib/types"
 import {
@@ -814,6 +815,51 @@ describe("MessageInput attach-to-chat insertion position", () => {
 
 // `injectContent` is the composer's inbox for content pushed in from outside:
 // welcome quick actions (replace) and quoted transcript selections (append).
+describe("MessageInput append-text-to-session（终端选区发到聊天）", () => {
+  afterEach(() => {
+    cleanup()
+    composerHandle.current = null
+  })
+
+  // 终端输出里常有 `<dir>` 这类尖括号和多行：按 HTML 解析会把它们吃掉、把换行
+  // 压成空格。要原样逐行写进输入框，并告诉发送方收下了。
+  it("把多行终端输出原样追加到输入框末尾，并回报已收下", async () => {
+    renderInput({ attachmentTabId: "tab-1" })
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+    const editor = composerHandle.current?.getEditor()
+    if (!editor) throw new Error("composer editor not mounted")
+    act(() => {
+      editor.commands.setContent("看看这个")
+    })
+    const text = "```text\n<dir>  build\n<span data-reference>x</span>\n```"
+    let accepted = false
+    act(() => {
+      accepted = emitAppendTextToSession({ tabId: "tab-1", text })
+    })
+    expect(accepted).toBe(true)
+    const shown = serializeDocToDisplayText(editor.state.doc)
+    expect(shown.startsWith("看看这个")).toBe(true)
+    // 代码块另起一行开头，围栏才认得出来。
+    expect(shown).toContain(`\n${text}`)
+  })
+
+  it("别的会话的输入框不接，发送方能知道没送到", async () => {
+    renderInput({ attachmentTabId: "tab-1" })
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+    let accepted = true
+    act(() => {
+      accepted = emitAppendTextToSession({ tabId: "tab-2", text: "ls" })
+    })
+    expect(accepted).toBe(false)
+  })
+})
+
 describe("MessageInput injectContent", () => {
   afterEach(() => {
     cleanup()

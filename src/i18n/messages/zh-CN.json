@@ -552,6 +552,10 @@
         "title": "关闭当前终端",
         "description": "当最近鼠标活动在终端时关闭当前终端标签"
       },
+      "send_terminal_selection_to_chat": {
+        "title": "终端选区发到聊天",
+        "description": "把终端里选中的文字作为代码块加到当前会话的输入框"
+      },
       "toggle_aux_panel": {
         "title": "切换右侧面板",
         "description": "显示或隐藏辅助信息面板"
@@ -2858,6 +2862,10 @@
       "processExited": "进程已退出",
       "processExitedWithCode": "进程已退出（代码 {code}）",
       "unavailable": "终端会话不可用；它可能已结束，或后端已重启。",
+      "sendToChat": "发到聊天",
+      "copySelection": "复制",
+      "sendToChatDone": "已把终端选区加到输入框",
+      "sendToChatNoSession": "请先打开一个会话，再把选中内容发过去",
       "keybar": {
         "label": "终端虚拟键",
         "show": "显示虚拟键",

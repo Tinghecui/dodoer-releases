@@ -552,6 +552,10 @@
         "title": "Close Current Terminal",
         "description": "Close the current terminal tab when focus is on terminal"
       },
+      "send_terminal_selection_to_chat": {
+        "title": "Send Terminal Selection to Chat",
+        "description": "Add the text selected in the terminal to the current conversation's input box as a code block"
+      },
       "toggle_aux_panel": {
         "title": "Toggle Right Panel",
         "description": "Show or hide the auxiliary info panel"
@@ -2858,6 +2862,10 @@
       "processExited": "Process exited",
       "processExitedWithCode": "Process exited (code {code})",
       "unavailable": "Terminal session unavailable. It may have ended or the backend restarted.",
+      "sendToChat": "Send to Chat",
+      "copySelection": "Copy",
+      "sendToChatDone": "Added the terminal selection to the input box",
+      "sendToChatNoSession": "Open a conversation first, then send the selection to it",
       "keybar": {
         "label": "Terminal virtual keys",
         "show": "Show virtual keys",

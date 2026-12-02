@@ -552,6 +552,10 @@
         "title": "關閉目前終端",
         "description": "當最近滑鼠活動在終端時關閉目前終端分頁"
       },
+      "send_terminal_selection_to_chat": {
+        "title": "終端機選取發到聊天",
+        "description": "把終端機裡選取的文字作為程式碼區塊加到目前對話的輸入框"
+      },
       "toggle_aux_panel": {
         "title": "切換右側面板",
         "description": "顯示或隱藏輔助資訊面板"
@@ -2858,6 +2862,10 @@
       "processExited": "程序已結束",
       "processExitedWithCode": "程序已結束（代碼 {code}）",
       "unavailable": "終端工作階段無法使用。它可能已結束，或後端已重新啟動。",
+      "sendToChat": "發到聊天",
+      "copySelection": "複製",
+      "sendToChatDone": "已把終端機選取內容加到輸入框",
+      "sendToChatNoSession": "請先開啟一個對話，再把選取內容送過去",
       "keybar": {
         "label": "終端虛擬鍵",
         "show": "顯示虛擬鍵",

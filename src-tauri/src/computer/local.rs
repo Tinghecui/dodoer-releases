@@ -17,7 +17,10 @@
 //! helper then speaks first; on macOS codeg asks the kernel who is on the
 //! other end of its socket and checks that process against the helper's
 //! designated requirement (`CODEG_COMPUTER_HELPER_REQUIREMENT`), and every
-//! later frame against the process it verified. A development codeg checks
+//! later frame against the process it verified. A build signed with a fixed
+//! certificate of our own has no Team ID to name in a launch requirement: it
+//! compiles in the requirement alone and gets only the check after launch
+//! (`HelperTrust::SelfSigned`). A development codeg checks
 //! instead that the helper was built from its own sources (the fingerprint
 //! `build.rs` compiles into both): `pnpm tauri dev` rebuilds only codeg after
 //! an edit — and not the helper at all under `CODEG_SKIP_SIDECAR=1` — and a
@@ -71,12 +74,42 @@ pub const HELPER_SIGNING_ID: &str = "app.codeg.computer-helper";
 /// (`helper_app`).
 pub const HELPER_APP: &str = "codeg-computer-helper.app";
 
-// A release build pins both or neither: a requirement checked after launch
-// without the launch requirement would let a wrapper run first.
+// A Team ID comes with the requirement: a launch requirement without the
+// check after launch would take any helper the kernel let through. The
+// requirement may come alone — a build signed with our own fixed certificate
+// has no Team ID, so it gets the check after launch but no launch
+// requirement (`HelperTrust::SelfSigned`).
 const _: () = assert!(
-    HELPER_REQUIREMENT.is_some() == HELPER_TEAM_ID.is_some(),
-    "CODEG_COMPUTER_HELPER_REQUIREMENT and CODEG_COMPUTER_TEAM_ID are set together"
+    HELPER_TEAM_ID.is_none() || HELPER_REQUIREMENT.is_some(),
+    "CODEG_COMPUTER_TEAM_ID needs CODEG_COMPUTER_HELPER_REQUIREMENT"
 );
+
+/// How this build checks its helper, from what was compiled in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum HelperTrust<'a> {
+    /// No requirement: a development build, which checks nothing.
+    Development,
+    /// A requirement but no Team ID: a build signed with our own fixed
+    /// certificate. The helper is checked against the requirement once it
+    /// speaks; the kernel holds its launch to nothing, since a launch
+    /// requirement can only name a Developer ID team.
+    SelfSigned { requirement: &'a str },
+    /// A requirement and a Team ID: a Developer ID build, checked at launch
+    /// and after.
+    DeveloperId { requirement: &'a str, team: &'a str },
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn helper_trust<'a>(requirement: Option<&'a str>, team: Option<&'a str>) -> HelperTrust<'a> {
+    let requirement = requirement.filter(|r| !r.trim().is_empty());
+    let team = team.filter(|t| !t.trim().is_empty());
+    match (requirement, team) {
+        (None, _) => HelperTrust::Development,
+        (Some(requirement), None) => HelperTrust::SelfSigned { requirement },
+        (Some(requirement), Some(team)) => HelperTrust::DeveloperId { requirement, team },
+    }
+}
 
 /// How long one request may take to go out. A helper that stops reading is
 /// wedged, and half a frame on the socket cannot be taken back.
@@ -1131,13 +1164,17 @@ fn helper_environment() -> Vec<(String, String)> {
     )]
 }
 
-/// What the kernel holds a helper launch to in a release build: this team's
-/// Developer ID build of the helper, and nothing else from that path.
+/// What the kernel holds a helper launch to in a Developer ID build: this
+/// team's build of the helper, and nothing else from that path. A
+/// self-signed build has no team to name and launches without one.
 #[cfg(target_os = "macos")]
 fn helper_launch_requirement() -> Option<Vec<u8>> {
-    HELPER_TEAM_ID
-        .filter(|team| !team.trim().is_empty())
-        .map(|team| super::launch_req::signed_by(team, HELPER_SIGNING_ID))
+    match helper_trust(HELPER_REQUIREMENT, HELPER_TEAM_ID) {
+        HelperTrust::DeveloperId { team, .. } => {
+            Some(super::launch_req::signed_by(team, HELPER_SIGNING_ID))
+        }
+        HelperTrust::SelfSigned { .. } | HelperTrust::Development => None,
+    }
 }
 
 /// Have a helper started for the purpose ask macOS for `permission`, and say
@@ -1269,9 +1306,19 @@ impl VerifiedPeer {
 #[cfg(target_os = "macos")]
 fn check_helper(peer_fd: PeerFd, peer: PeerCheck) -> Result<Option<VerifiedPeer>, String> {
     use super::codesign::{check_guest, peer_audit_token, Guest};
-    let Some(requirement) = HELPER_REQUIREMENT.filter(|r| !r.trim().is_empty()) else {
-        tracing::warn!("[computer] development build: not checking the helper's signature");
-        return Ok(None);
+    let requirement = match helper_trust(HELPER_REQUIREMENT, HELPER_TEAM_ID) {
+        HelperTrust::Development => {
+            tracing::warn!("[computer] development build: not checking the helper's signature");
+            return Ok(None);
+        }
+        HelperTrust::SelfSigned { requirement } => {
+            tracing::info!(
+                "[computer] self-signed build: checking the helper's signature after launch, \
+                 no launch requirement"
+            );
+            requirement
+        }
+        HelperTrust::DeveloperId { requirement, .. } => requirement,
     };
     // A release codeg only ever launches a release helper, which checks
     // codeg in turn; one that did not is not the helper that shipped.
@@ -1305,6 +1352,39 @@ async fn forward_stderr(stderr: Box<dyn AsyncRead + Send + Unpin>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const REQ: &str = r#"identifier "app.codeg.computer-helper" and certificate root = H"00""#;
+
+    #[test]
+    fn helper_trust_without_a_requirement_is_development() {
+        assert_eq!(helper_trust(None, None), HelperTrust::Development);
+        assert_eq!(helper_trust(Some("  "), None), HelperTrust::Development);
+    }
+
+    /// Signed with our own fixed certificate: a requirement, no Team ID. The
+    /// helper is still checked, only without a launch requirement.
+    #[test]
+    fn helper_trust_with_a_requirement_and_no_team_is_self_signed() {
+        assert_eq!(
+            helper_trust(Some(REQ), None),
+            HelperTrust::SelfSigned { requirement: REQ }
+        );
+        assert_eq!(
+            helper_trust(Some(REQ), Some(" ")),
+            HelperTrust::SelfSigned { requirement: REQ }
+        );
+    }
+
+    #[test]
+    fn helper_trust_with_a_requirement_and_a_team_is_developer_id() {
+        assert_eq!(
+            helper_trust(Some(REQ), Some("TEAM123456")),
+            HelperTrust::DeveloperId {
+                requirement: REQ,
+                team: "TEAM123456"
+            }
+        );
+    }
 
     /// The whole codeg side against a real helper and the real pinned
     /// driver: launch disclaimed over a socketpair, the first-frame

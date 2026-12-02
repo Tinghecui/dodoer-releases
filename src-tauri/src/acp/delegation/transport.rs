@@ -618,6 +618,12 @@ pub enum DispatchOp {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        /// #2111：开在新的工作树里，不动项目目录的分支。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        worktree: bool,
+        /// #2111：`worktree` 时新分支的名字。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
     },
     /// `get_project_memory`：只读，`project` 的说明和记忆文件。
     GetProjectMemory { project: String },

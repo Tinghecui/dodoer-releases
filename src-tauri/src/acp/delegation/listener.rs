@@ -3718,6 +3718,8 @@ mod tests {
             agent_type: None,
             model: None,
             title: None,
+            worktree: false,
+            branch: None,
         }
     }
 

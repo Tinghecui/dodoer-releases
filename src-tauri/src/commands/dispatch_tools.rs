@@ -337,6 +337,8 @@ impl DispatchTools {
                 agent_type,
                 model,
                 title,
+                worktree,
+                branch,
             } => {
                 let params = StartSessionParams {
                     project,
@@ -344,16 +346,14 @@ impl DispatchTools {
                     agent_type,
                     model,
                     title,
+                    worktree,
+                    branch,
                 };
                 match start_session_core(&self.db, &self.emitter, self.launcher.as_ref(), params)
                     .await
                 {
                     Ok(started) => {
-                        let text = format!(
-                            "Started session {} in project \"{}\": {}. Tell the user which session \
-                             you started, with this link.",
-                            started.session_id, started.project.name, started.link
-                        );
+                        let text = start_answer_text(&started);
                         DispatchAnswer::done(
                             text,
                             serde_json::to_value(&started).unwrap_or_default(),
@@ -682,6 +682,10 @@ pub struct StartSessionParams {
     pub agent_type: Option<String>,
     pub model: Option<String>,
     pub title: Option<String>,
+    /// #2111：开在新的工作树里（新分支），不动项目目录的分支。
+    pub worktree: bool,
+    /// #2111：`worktree` 时新分支的名字；没给就起一个 `dispatch/` 开头的。
+    pub branch: Option<String>,
 }
 
 /// `start_session` 的结果。
@@ -693,6 +697,12 @@ pub struct StartedSession {
     pub title: Option<String>,
     pub project: DispatchProject,
     pub agent_type: String,
+    /// #2111：会话所在的分支（测不出来时没有）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// #2111：开在工作树里时工作树的路径。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
 }
 
 /// 开一个普通会话并发出第一条消息。见模块说明。
@@ -706,7 +716,7 @@ pub async fn start_session_core(
     if prompt.is_empty() {
         return Err("`prompt` is required and must not be empty".to_string());
     }
-    let (folder, project) = resolve_project(&db.conn, &params.project).await?;
+    let (mut folder, mut project) = resolve_project(&db.conn, &params.project).await?;
     let agent = match non_blank(params.agent_type.as_deref()) {
         Some(raw) => parse_agent(raw).ok_or_else(|| {
             format!("Unknown agent_type \"{raw}\". Use an agent id such as `claude_code` or `codex`, or omit it.")
@@ -719,6 +729,39 @@ pub async fn start_session_core(
     let model = non_blank(params.model.as_deref()).map(String::from);
     let title = non_blank(params.title.as_deref())
         .map(|t| t.chars().take(MAX_TITLE_CHARS).collect::<String>());
+
+    // #2111：要工作树时先从项目开一个新分支的工作树，会话开在工作树里，项目目录
+    // 的分支不动。agent 按原项目的默认选（上面已经选好）。
+    let mut worktree_path = None;
+    if params.worktree {
+        let branch = match non_blank(params.branch.as_deref()) {
+            Some(b) => b.to_string(),
+            None => default_dispatch_branch(),
+        };
+        let created = crate::commands::folders::create_conversation_worktree_core(
+            emitter,
+            db,
+            folder.id,
+            crate::commands::folders::ConversationWorktreeSpec::BranchOff { branch, base: None },
+        )
+        .await
+        .map_err(|e| {
+            let detail = e
+                .detail
+                .as_deref()
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
+            format!(
+                "Could not open a worktree for project \"{}\": {}{detail}. Nothing was started. \
+                 Fix it, or omit `worktree` to work in the project folder itself without \
+                 switching its branch.",
+                project.name, e.message
+            )
+        })?;
+        crate::commands::folders::emit_folder_upsert(emitter, created.folder.clone());
+        (folder, project) = resolve_project(&db.conn, &created.folder.path).await?;
+        worktree_path = Some(folder.path.clone());
+    }
 
     // 先起连接再建会话行（和自动化一样）：起不来就什么都不留。
     let conn_id = launcher
@@ -784,13 +827,52 @@ pub async fn start_session_core(
         .ok()
         .and_then(|v| v.as_str().map(String::from))
         .unwrap_or_default();
+    // #2111：建会话时测到的分支，汇报里写明会话在哪个分支上。
+    let branch = conversation_service::get_by_id(&db.conn, conversation_id)
+        .await
+        .ok()
+        .and_then(|row| row.git_branch);
     Ok(StartedSession {
         session_id: conversation_id,
         link: format!("{SESSION_LINK_PREFIX}{conversation_id}"),
         title,
         project,
         agent_type,
+        branch,
+        worktree_path,
     })
+}
+
+/// #2111：`start_session` 要工作树又没给分支名时用的新分支：`dispatch/` 加一段
+/// 随机的短串，几个会话同时开也不会撞名。
+fn default_dispatch_branch() -> String {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    format!("dispatch/{}", &id[..8])
+}
+
+/// `start_session` 回给调度员的话：开了哪个会话、链接，和它在哪个分支、哪个工作树
+/// （#2111：汇报时要写明）。
+fn start_answer_text(started: &StartedSession) -> String {
+    let mut text = format!(
+        "Started session {} in project \"{}\": {}.",
+        started.session_id, started.project.name, started.link
+    );
+    match (&started.worktree_path, &started.branch) {
+        (Some(path), Some(branch)) => text.push_str(&format!(
+            " It works in its own worktree `{path}` on the new branch `{branch}`; the project \
+             folder stays on its own branch."
+        )),
+        (Some(path), None) => text.push_str(&format!(" It works in its own worktree `{path}`.")),
+        (None, Some(branch)) => text.push_str(&format!(
+            " It works in the project folder itself, on branch `{branch}`."
+        )),
+        (None, None) => {}
+    }
+    text.push_str(
+        " Tell the user which session you started, with this link, and which branch and \
+         worktree it works in.",
+    );
+    text
 }
 
 /// 空白当没给。
@@ -1461,6 +1543,7 @@ mod tests {
                 agent_type: Some("codex".to_string()),
                 model: Some("gpt-5.5".to_string()),
                 title: Some("登录页修复".to_string()),
+                ..Default::default()
             },
         )
         .await
@@ -1515,6 +1598,143 @@ mod tests {
             *launcher.announced.lock().await,
             vec![(folder_id, started.session_id)]
         );
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// #2111：`worktree: true` 时会话开在新的工作树里（新分支），项目目录还在
+    /// 原来的分支上；结果写明分支和工作树路径，会话行记的是工作树的分支。
+    #[tokio::test]
+    async fn start_session_with_worktree_leaves_the_project_on_its_branch() {
+        let db = fresh_in_memory_db().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo = tmp.path().join("demo-wt");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let folder_id = seed_folder(&db, repo.to_str().unwrap()).await;
+        let wt_root = tempfile::tempdir().expect("tempdir");
+        let settings = crate::models::work_task::WorkTaskFolderSettings {
+            worktree_root: Some(wt_root.path().to_str().unwrap().to_string()),
+            ..Default::default()
+        };
+        crate::db::service::work_task_service::settings_set(&db.conn, folder_id, &settings)
+            .await
+            .unwrap();
+
+        let launcher = StubLauncher::default();
+        let started = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            StartSessionParams {
+                worktree: true,
+                branch: Some("aiqa/flow-k".to_string()),
+                ..params("demo-wt", "建个文件并提交")
+            },
+        )
+        .await
+        .expect("start");
+
+        let wt_path = started.worktree_path.clone().expect("worktree path");
+        assert!(
+            std::path::Path::new(&wt_path).starts_with(wt_root.path()),
+            "{wt_path}"
+        );
+        assert_eq!(started.branch.as_deref(), Some("aiqa/flow-k"));
+        assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+        assert_eq!(
+            git(
+                std::path::Path::new(&wt_path),
+                &["rev-parse", "--abbrev-ref", "HEAD"]
+            ),
+            "aiqa/flow-k"
+        );
+        assert_eq!(launcher.spawns.lock().await[0].1, wt_path);
+        let row = conversation_service::get_by_id(&db.conn, started.session_id)
+            .await
+            .unwrap();
+        assert_ne!(row.folder_id, folder_id, "opened in the worktree folder");
+        assert_eq!(row.git_branch.as_deref(), Some("aiqa/flow-k"));
+        assert_eq!(started.project.path, wt_path);
+    }
+
+    /// #2111：没给 `branch` 时起一个 `dispatch/` 开头的新分支；不是 git 仓库的
+    /// 项目要 `worktree` 时拒绝，什么都不起。不要工作树时结果里写项目当前的分支。
+    #[tokio::test]
+    async fn start_session_worktree_defaults_and_refusals() {
+        let db = fresh_in_memory_db().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo = tmp.path().join("demo-auto");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let folder_id = seed_folder(&db, repo.to_str().unwrap()).await;
+        let wt_root = tempfile::tempdir().expect("tempdir");
+        let settings = crate::models::work_task::WorkTaskFolderSettings {
+            worktree_root: Some(wt_root.path().to_str().unwrap().to_string()),
+            ..Default::default()
+        };
+        crate::db::service::work_task_service::settings_set(&db.conn, folder_id, &settings)
+            .await
+            .unwrap();
+        let launcher = StubLauncher::default();
+        let started = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            StartSessionParams {
+                worktree: true,
+                ..params("demo-auto", "改代码")
+            },
+        )
+        .await
+        .expect("start");
+        let branch = started.branch.clone().expect("branch");
+        assert!(branch.starts_with("dispatch/"), "{branch}");
+        assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+
+        let plain = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            params("demo-auto", "只看看"),
+        )
+        .await
+        .expect("start");
+        assert_eq!(plain.branch.as_deref(), Some("main"));
+        assert_eq!(plain.worktree_path, None);
+
+        let not_git = tmp.path().join("plain-dir");
+        std::fs::create_dir_all(&not_git).unwrap();
+        seed_folder(&db, not_git.to_str().unwrap()).await;
+        let before = launcher.spawns.lock().await.len();
+        let refused = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            StartSessionParams {
+                worktree: true,
+                ..params("plain-dir", "改代码")
+            },
+        )
+        .await
+        .expect_err("not a git repo");
+        assert!(refused.contains("worktree"), "{refused}");
+        assert_eq!(launcher.spawns.lock().await.len(), before);
     }
 
     /// 没给标题时不锁（自动标题照常补）；没给 agent 时用文件夹的默认 agent。

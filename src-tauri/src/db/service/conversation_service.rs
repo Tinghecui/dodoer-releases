@@ -381,6 +381,33 @@ pub async fn seed_model_if_empty(
     Ok(res.rows_affected > 0)
 }
 
+/// #2111：把会话行的 `git_branch` 改成 `branch`（工作目录现在所在的分支）。
+/// 和原来一样时不写，返回 `false`；写了返回 `true`，调用方再广播。不碰
+/// `updated_at`：分支变了不是用户的动作，不该把会话顶到侧栏最上面。
+pub async fn update_git_branch_if_changed(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    branch: &str,
+) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let branch = branch.trim();
+    if branch.is_empty() {
+        return Ok(false);
+    }
+    let res = conversation::Entity::update_many()
+        .col_expr(conversation::Column::GitBranch, Expr::value(branch))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(
+            sea_orm::Condition::any()
+                .add(conversation::Column::GitBranch.is_null())
+                .add(conversation::Column::GitBranch.ne(branch)),
+        )
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected > 0)
+}
+
 /// Lock a row's title WITHOUT rewriting it. For a conversation whose name was
 /// typed by the user somewhere else — a work task's title, an automation's name
 /// — the seed passed to [`create`] already IS the name; all that's missing is

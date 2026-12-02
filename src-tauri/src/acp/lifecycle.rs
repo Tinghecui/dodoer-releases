@@ -571,6 +571,15 @@ async fn handle_event(
                         .await?;
                 }
             }
+            // #2111：智能体可能在这一轮里切了分支（`checkout -b`），重新测一次，
+            // 会话详情和侧栏悬停卡写的才是真实分支。测不出来或写不进只记警告。
+            if let Err(e) = crate::commands::conversations::refresh_conversation_git_branch(
+                db_conn, &emitter, cid,
+            )
+            .await
+            {
+                tracing::warn!(conversation_id = cid, error = %e, "[lifecycle] git branch not refreshed");
+            }
 
             // If this conversation was spawned by a delegation, resolve the
             // pending broker call. The broker maps the outcome onto the

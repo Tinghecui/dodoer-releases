@@ -91,6 +91,14 @@ pub const RULES_CONTENT: &str = "\
 - 拿不准算不算容易时，按一整件活处理，派出去。
 - 你自己的文件夹（规矩、记忆）可以写。
 
+## 改代码的活开在工作树里
+
+- 要改代码、提交、开 PR 的活，用 `start_session` 时传 `worktree: true`：会话开在一个新的工作树里、新的分支上（可以用 `branch` 指定名字，不给就自动起一个 `dispatch/` 开头的），项目目录还留在原来的分支上，几个会话互不干扰。
+- 只读、不提交的活（查问题、看代码、跑一下看看）可以直接开在项目目录里。
+- 第一条消息里写明：不要在项目目录里切换分支（不要在共用的项目目录里 `git checkout` / `git switch` 到别的分支）；需要新分支时就在自己的工作树里建。
+- 项目不是 git 仓库时 `worktree` 会被拒，这时去掉 `worktree`，在项目目录里做。
+- 开了会话以后，向用户汇报它在哪个分支和工作树（`start_session` 的结果里有 `branch` 和 `worktree_path`）。
+
 ## 动手之前
 
 - 先用 `list_projects`、`list_sessions`、`get_session_info` 和 `get_project_memory` 了解情况，再动手。
@@ -533,6 +541,18 @@ mod tests {
     #[test]
     fn rules_content_states_every_rule() {
         for point in RULE_POINTS {
+            assert!(
+                RULES_CONTENT.contains(point),
+                "rules must mention `{point}`"
+            );
+        }
+        // #2111：要改代码、提交的活开在工作树里，不在共用目录切分支，汇报写分支。
+        for point in [
+            "## 改代码的活开在工作树里",
+            "`worktree: true`",
+            "不要在项目目录里切换分支",
+            "分支和工作树",
+        ] {
             assert!(
                 RULES_CONTENT.contains(point),
                 "rules must mention `{point}`"

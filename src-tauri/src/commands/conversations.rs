@@ -3411,6 +3411,40 @@ async fn detect_git_branch(path: &str) -> Option<String> {
     Some(branch)
 }
 
+/// #2111：一轮结束后重新看一次会话工作目录所在的分支，和行里记的不一样就改掉
+/// 并广播，会话详情和侧栏悬停卡跟着变（智能体在这一轮里 `checkout -b` 了）。
+/// 返回是不是改了。分支测不出来（不是 git 仓库、HEAD 游离、目录没了）时不动。
+/// 只改这一个会话：同一目录下以前的会话记的是它们当时的分支，不跟着改。
+pub async fn refresh_conversation_git_branch(
+    conn: &sea_orm::DatabaseConnection,
+    emitter: &EventEmitter,
+    conversation_id: i32,
+) -> Result<bool, AppCommandError> {
+    let summary = conversation_service::get_by_id(conn, conversation_id)
+        .await
+        .map_err(AppCommandError::from)?;
+    let Some(folder) = folder_service::get_folder_by_id(conn, summary.folder_id)
+        .await
+        .map_err(AppCommandError::from)?
+    else {
+        return Ok(false);
+    };
+    let Some(branch) = detect_git_branch(&folder.path).await else {
+        return Ok(false);
+    };
+    if summary.git_branch.as_deref() == Some(branch.as_str()) {
+        return Ok(false);
+    }
+    let changed =
+        conversation_service::update_git_branch_if_changed(conn, conversation_id, &branch)
+            .await
+            .map_err(AppCommandError::from)?;
+    if changed {
+        emit_conversation_upsert(emitter, conn, conversation_id).await;
+    }
+    Ok(changed)
+}
+
 pub async fn update_conversation_status_core(
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,
@@ -9507,6 +9541,53 @@ mod tests {
         let row = conversation_service::get_by_id(&db.conn, id).await.unwrap();
         assert_eq!(row.folder_id, worktree);
         assert_eq!(row.git_branch.as_deref(), Some("aiqa/x"));
+    }
+
+    /// #2111：会话在共用目录里 `checkout -b` 以后，一轮结束时重新测分支，
+    /// 行里的 git_branch 改成新分支并广播；没变时不写、不广播。
+    #[tokio::test]
+    async fn refresh_git_branch_follows_a_checkout_in_the_folder() {
+        fn git(dir: &std::path::Path, args: &[&str]) {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, repo.to_str().unwrap()).await;
+        let id = create_conversation_core(&db.conn, folder, AgentType::ClaudeCode, None)
+            .await
+            .unwrap();
+        let (broadcaster, emitter) = sync_test_emitter();
+        let mut rx = broadcaster.subscribe();
+
+        // 分支没变：不改、不广播。
+        assert!(!refresh_conversation_git_branch(&db.conn, &emitter, id)
+            .await
+            .unwrap());
+        assert!(rx.try_recv().is_err());
+
+        git(&repo, &["checkout", "-q", "-b", "aiqa/flow-x"]);
+        assert!(refresh_conversation_git_branch(&db.conn, &emitter, id)
+            .await
+            .unwrap());
+        let row = conversation_service::get_by_id(&db.conn, id).await.unwrap();
+        assert_eq!(row.git_branch.as_deref(), Some("aiqa/flow-x"));
+        let evt = rx.try_recv().expect("upsert should broadcast");
+        assert_eq!(evt.payload["summary"]["git_branch"], "aiqa/flow-x");
     }
 
     #[tokio::test]

@@ -1770,11 +1770,13 @@ impl ClaudeParser {
                     .map(|s| s.to_string());
             }
 
-            if git_branch.is_none() {
-                git_branch = value
-                    .get("gitBranch")
-                    .and_then(|s| s.as_str())
-                    .map(|s| s.to_string());
+            // #2111：会话中途切了分支，后面的行带新分支；取最后一个非空的。
+            if let Some(branch) = value
+                .get("gitBranch")
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                git_branch = Some(branch.to_string());
             }
 
             if let Some(ts_str) = value.get("timestamp").and_then(|t| t.as_str()) {
@@ -2317,11 +2319,13 @@ impl ClaudeRecordAccumulator {
                 .and_then(|s| s.as_str())
                 .map(|s| s.to_string());
         }
-        if git_branch.is_none() {
-            *git_branch = value
-                .get("gitBranch")
-                .and_then(|s| s.as_str())
-                .map(|s| s.to_string());
+        // #2111：取最后一个非空的分支（会话中途可能 `checkout -b`）。
+        if let Some(branch) = value
+            .get("gitBranch")
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            *git_branch = Some(branch.to_string());
         }
 
         if let Some(ts_str) = value.get("timestamp").and_then(|t| t.as_str()) {
@@ -7177,6 +7181,81 @@ mod tests {
 
         assert_eq!(detail.turns.len(), 1, "only the user turn is rendered");
         assert_eq!(summary.message_count, 1);
+    }
+
+    /// #2111：会话中途 `checkout -b` 以后，记录里后面的行带新分支。列表和详情
+    /// 都要写最后一个分支，不能停在第一行的 main。
+    #[test]
+    fn git_branch_follows_the_latest_record() {
+        let path = std::env::temp_dir().join(format!(
+            "codeg-claude-branch-{}.jsonl",
+            uuid::Uuid::new_v4()
+        ));
+        let mut file = fs::File::create(&path).expect("create temp jsonl");
+        let lines = [
+            serde_json::json!({
+                "type": "user",
+                "sessionId": "session-branch",
+                "timestamp": "2026-03-01T10:00:00Z",
+                "uuid": "u1",
+                "cwd": "/tmp/demo",
+                "gitBranch": "main",
+                "message": {"content": [{"type": "text", "text": "make a file"}]}
+            }),
+            serde_json::json!({
+                "type": "assistant",
+                "sessionId": "session-branch",
+                "timestamp": "2026-03-01T10:00:02Z",
+                "uuid": "a1",
+                "cwd": "/tmp/demo",
+                "gitBranch": "main",
+                "message": {
+                    "model": "claude-sonnet-4-6",
+                    "content": [{"type": "text", "text": "switching branch"}]
+                }
+            }),
+            serde_json::json!({
+                "type": "user",
+                "sessionId": "session-branch",
+                "timestamp": "2026-03-01T10:01:00Z",
+                "uuid": "u2",
+                "cwd": "/tmp/demo",
+                "gitBranch": "feature/demo-x",
+                "message": {"content": [{"type": "text", "text": "and commit"}]}
+            }),
+            serde_json::json!({
+                "type": "assistant",
+                "sessionId": "session-branch",
+                "timestamp": "2026-03-01T10:01:02Z",
+                "uuid": "a2",
+                "cwd": "/tmp/demo",
+                "gitBranch": "",
+                "message": {
+                    "model": "claude-sonnet-4-6",
+                    "content": [{"type": "text", "text": "committed"}]
+                }
+            }),
+        ];
+        for line in lines {
+            writeln!(file, "{line}").expect("write line");
+        }
+        drop(file);
+
+        let parser = ClaudeParser {
+            base_dirs: Vec::new(),
+            context_window_cap: None,
+        };
+        let summary = parser
+            .parse_jsonl_summary(&path)
+            .expect("parse summary")
+            .expect("summary");
+        let detail = parser
+            .parse_conversation_detail(&path, "session-branch")
+            .expect("parse conversation detail");
+        fs::remove_file(&path).expect("cleanup temp jsonl");
+
+        assert_eq!(summary.git_branch.as_deref(), Some("feature/demo-x"));
+        assert_eq!(detail.summary.git_branch.as_deref(), Some("feature/demo-x"));
     }
 
     #[test]

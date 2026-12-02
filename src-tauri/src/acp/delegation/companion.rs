@@ -1325,6 +1325,13 @@ async fn build_tools_call_spawn(
                     agent_type: text("agent_type"),
                     model: text("model"),
                     title: text("title"),
+                    // #2111：布尔值；有的模型会传字符串 "true"，也认。
+                    worktree: match arguments.get("worktree") {
+                        Some(Value::Bool(b)) => *b,
+                        Some(Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+                        _ => false,
+                    },
+                    branch: text("branch"),
                 }
             } else {
                 DispatchOp::GetProjectMemory { project }

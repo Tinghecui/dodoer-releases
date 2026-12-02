@@ -34,6 +34,7 @@ import {
 import { Bot, Check, Eye, Link2, X } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { MessageResponse } from "@/components/ai-elements/message"
+import { SessionLinksInert } from "@/components/ai-elements/session-reference-link"
 import { ConversationCornerReserve } from "@/components/layout/conversation-corner-reserve"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
@@ -601,7 +602,10 @@ function SharedSessionView({
               )}
               {entries.map((entry) => (
                 <div key={entry.seq} className="group/entry relative">
-                  <SharedEntry entry={entry} />
+                  {/* 会话链接里的编号是对方实例的，在这边打开会是错的会话：只画标签。 */}
+                  <SessionLinksInert>
+                    <SharedEntry entry={entry} />
+                  </SessionLinksInert>
                   <div className="absolute -top-1 end-0 opacity-0 group-hover/entry:opacity-100 focus-within:opacity-100">
                     <CommentOnEntryButton
                       onClick={() =>

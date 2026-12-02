@@ -4094,6 +4094,7 @@
         "watchNotice": "تذكير المراقبة",
         "watchNoticeHint": "أرسله codeg تلقائيًا",
         "openSessionFailed": "تعذّر فتح هذه الجلسة",
+        "sessionLabel": "الجلسة {id}",
         "turnFailed": "فشلت هذه الجولة: {message}",
         "copyMessage": "نسخ",
         "forkFromHere": "تفريع من هنا",

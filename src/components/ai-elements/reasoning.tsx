@@ -15,6 +15,7 @@ import { LIVE_REMEND, normalizeMathDelimiters } from "./message"
 import { rehypePluginsAllowingCodeg } from "./rehype-allow-codeg"
 import { rehypeListDirection } from "./rehype-list-direction"
 import { remarkTrimCjkAutolinkTail } from "./remark-cjk-autolink-tail"
+import { remarkSessionLinks } from "./remark-session-links"
 import { withRelativeFileLinks } from "./rehype-relative-file-links"
 import { remarkRewriteFileUriLinks } from "./remark-file-uri-links"
 import { remarkRestoreWindowsPaths } from "./remark-windows-paths"
@@ -39,6 +40,8 @@ const remarkPlugins = [
   remarkRestoreWindowsPaths,
   remarkRewriteFileUriLinks,
   remarkTrimCjkAutolinkTail,
+  // 裸写的 codeg://session/<编号> 变成链接，画成能点的会话标签。
+  remarkSessionLinks,
   remarkReasoningBreaks,
 ]
 

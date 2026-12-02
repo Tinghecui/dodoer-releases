@@ -4094,6 +4094,7 @@
         "watchNotice": "Watch reminder",
         "watchNoticeHint": "sent by codeg automatically",
         "openSessionFailed": "Couldn't open that session",
+        "sessionLabel": "Session {id}",
         "turnFailed": "Turn failed: {message}",
         "copyMessage": "Copy",
         "forkFromHere": "Fork from here",

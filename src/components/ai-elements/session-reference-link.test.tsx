@@ -22,11 +22,14 @@ vi.mock("@/contexts/workbench-route-context", () => ({
     openConversations: mocks.openConversations,
   }),
 }))
-vi.mock("@/stores/app-workspace-store", () => ({
-  useAppWorkspaceStore: {
-    getState: () => ({ conversations: mocks.conversations }),
-  },
-}))
+vi.mock("@/stores/app-workspace-store", () => {
+  const state = () => ({ conversations: mocks.conversations })
+  const useAppWorkspaceStore = <T,>(
+    selector: (s: ReturnType<typeof state>) => T
+  ) => selector(state())
+  useAppWorkspaceStore.getState = state
+  return { useAppWorkspaceStore }
+})
 vi.mock("@/lib/api", () => ({
   getFolderConversation: mocks.getFolderConversation,
 }))

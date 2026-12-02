@@ -4094,6 +4094,7 @@
         "watchNotice": "巡檢提醒",
         "watchNoticeHint": "codeg 自動傳送",
         "openSessionFailed": "打不開這個會話",
+        "sessionLabel": "會話 {id}",
         "turnFailed": "本輪失敗：{message}",
         "copyMessage": "複製",
         "forkFromHere": "從此處分叉",

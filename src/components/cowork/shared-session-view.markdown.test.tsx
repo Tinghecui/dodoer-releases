@@ -139,4 +139,55 @@ describe("SharedSessionHost markdown (real renderer)", () => {
       expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "42")
     )
   })
+
+  it("draws session links as inert badges: the id belongs to the other instance", async () => {
+    api.teamEntries.mockResolvedValue({
+      agent: {
+        owner: "member-a",
+        ownerLabel: "Wang",
+        id: "42",
+        title: "Fix login",
+        state: "running",
+        updatedAt: "2026-11-23T09:57:00Z",
+      },
+      entries: [
+        entry(
+          0,
+          "assistant",
+          "sent to codeg://session/224 and [notes](codeg://session/8)"
+        ),
+      ],
+      total: 1,
+      reason: null,
+    })
+    const { container } = render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SharedSessionHost>
+          <div>own conversation</div>
+        </SharedSessionHost>
+      </NextIntlClientProvider>
+    )
+    act(() => {
+      useCoworkTeamStore.getState().openSharedSession({
+        owner: "member-a",
+        ownerLabel: "Wang",
+        id: "42",
+        title: "Fix login",
+        via: { kind: "shared" },
+      })
+    })
+
+    await waitFor(() => {
+      const block = container.querySelector('[data-shared-entry="assistant"]')
+      expect(
+        block?.querySelectorAll(
+          "[data-reference-badge][data-ref-type='session']"
+        )
+      ).toHaveLength(2)
+    })
+    const block = container.querySelector('[data-shared-entry="assistant"]')!
+    expect(block.textContent).toContain("Session 224")
+    expect(block.textContent).toContain("notes")
+    expect(block.querySelector("[data-session-link]")).toBeNull()
+  })
 })

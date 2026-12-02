@@ -4094,6 +4094,7 @@
         "watchNotice": "Aviso de supervisão",
         "watchNoticeHint": "enviado automaticamente pelo codeg",
         "openSessionFailed": "Não foi possível abrir a sessão",
+        "sessionLabel": "Sessão {id}",
         "turnFailed": "O turno falhou: {message}",
         "copyMessage": "Copiar",
         "forkFromHere": "Bifurcar a partir daqui",

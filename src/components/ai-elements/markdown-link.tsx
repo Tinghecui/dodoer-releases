@@ -117,7 +117,11 @@ export function MarkdownLink({
   // editor uses on draft restore recovers refType/id/meta from the uri; the link
   // text is the label.
   if (href.toLowerCase().startsWith("codeg:")) {
-    const reference = parseCodegReferenceUri(href, nodeText(children))
+    // 文字就是链接本身：裸写的会话链接（remark-session-links 生成的），
+    // 没有自带标题，交给 SessionReferenceLink 定标签文字。
+    const text = nodeText(children)
+    const bare = text === href
+    const reference = parseCodegReferenceUri(href, bare ? "" : text)
     if (reference) {
       // 会话标记点了打开那个会话；别的标记只是个标记。
       const conversationId = sessionReferenceConversationId(reference)
@@ -126,6 +130,7 @@ export function MarkdownLink({
           <SessionReferenceLink
             data={reference}
             conversationId={conversationId}
+            autoLabel={bare}
           />
         )
       }

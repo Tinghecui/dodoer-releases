@@ -4094,6 +4094,7 @@
         "watchNotice": "巡回リマインダー",
         "watchNoticeHint": "codeg が自動送信",
         "openSessionFailed": "このセッションを開けませんでした",
+        "sessionLabel": "セッション {id}",
         "turnFailed": "このターンは失敗しました：{message}",
         "copyMessage": "コピー",
         "forkFromHere": "ここから分岐",

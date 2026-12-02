@@ -4094,6 +4094,7 @@
         "watchNotice": "Kontrollhinweis",
         "watchNoticeHint": "automatisch von codeg gesendet",
         "openSessionFailed": "Sitzung konnte nicht geöffnet werden",
+        "sessionLabel": "Sitzung {id}",
         "turnFailed": "Runde fehlgeschlagen: {message}",
         "copyMessage": "Kopieren",
         "forkFromHere": "Ab hier verzweigen",

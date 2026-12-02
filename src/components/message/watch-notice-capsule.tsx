@@ -2,10 +2,18 @@
 
 // 调度员巡检发进对话的提醒（`watch-notice.ts`）。技术上是用户消息，但不是用户
 // 说的话：画成和「执行过程」一样的胶囊，默认收起，点开看提醒全文。
+// 提醒里裸写的会话链接（`codeg://session/<编号>`）画成能点的会话标签，
+// 和回复正文里的一样（remark-session-links）。
 
 import { memo, useId, useState } from "react"
 import { useTranslations } from "next-intl"
 
+import { splitSessionLinks } from "@/components/ai-elements/remark-session-links"
+import {
+  SessionReferenceLink,
+  sessionReferenceConversationId,
+} from "@/components/ai-elements/session-reference-link"
+import { parseCodegReferenceUri } from "@/components/chat/composer/reference-uri"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { RowChevron } from "./activity/activity-row"
 
@@ -52,7 +60,22 @@ export const WatchNoticeCapsule = memo(function WatchNoticeCapsule({
           <div className="mb-1 text-activity-muted-strong">
             {t("watchNoticeHint")}
           </div>
-          {text}
+          {splitSessionLinks(text).map((part, i) => {
+            if (typeof part === "string") return part
+            const reference = parseCodegReferenceUri(part.url, "")
+            const conversationId = reference
+              ? sessionReferenceConversationId(reference)
+              : null
+            if (!reference || conversationId == null) return part.url
+            return (
+              <SessionReferenceLink
+                key={i}
+                data={reference}
+                conversationId={conversationId}
+                autoLabel
+              />
+            )
+          })}
         </div>
       ) : null}
     </div>

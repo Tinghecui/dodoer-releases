@@ -22,6 +22,7 @@ import {
   hasShellServers,
 } from "./shell-servers"
 import { clearStoredToken } from "./sso"
+import { markOfflineCachePurge } from "@/lib/offline-cache"
 
 export const COWORK_ACCOUNT_URL = "/_cowork/account"
 export const COWORK_LOGOUT_URL = "/_cowork/logout"
@@ -48,6 +49,9 @@ export function coworkCanSignOut(): boolean {
 export function coworkSignOut(): Promise<void> {
   const finish = () => {
     clearStoredToken()
+    // #2161：这台设备上这个服务器的离线缓存（会话列表和内容）一起清掉。同步打
+    // 标记再开始删，页面随即跳走也不怕：下次打开时先按标记清完再读。
+    markOfflineCachePurge()
     window.location.assign(COWORK_LOGOUT_URL)
   }
   if (!hasShellCredentials()) {

@@ -92,6 +92,7 @@ import {
 import {
   AlertCircle,
   CheckIcon,
+  CloudOff,
   CopyIcon,
   Loader2,
   Plus,
@@ -149,6 +150,8 @@ import {
 } from "@/stores/transcript-insights-store"
 import { useModelLabels } from "@/hooks/use-model-labels"
 import { useChatAnimationsEnabled } from "@/hooks/use-appearance"
+import { useWebOffline } from "@/hooks/use-web-offline"
+import { OfflineSnapshotNotice } from "./offline-snapshot-notice"
 import { usePageHandoffName } from "@/lib/browser/use-page-handoff-name"
 import { unescapeComposerText } from "@/lib/composer-copy-text"
 import { useStickToBottomContext } from "use-stick-to-bottom"
@@ -1625,6 +1628,8 @@ export function MessageListView({
   const session = useConversationRuntimeStore(
     (s) => s.byConversationId.get(conversationId) ?? null
   )
+  // #2161：离线、内容又没加载出来时，错误页改说「离线，这个会话还没存到本机」。
+  const webOffline = useWebOffline()
   const liveMessage = session?.liveMessage ?? null
   // Cowork: what this conversation's agent is parked on the user for — the
   // sidebar's "needs your answer" source, by the same external session id —
@@ -2482,6 +2487,9 @@ export function MessageListView({
   if (renderedLoadError) {
     const showActions = Boolean(onReload || onNewSession)
     const reloading = detailLoading
+    // #2161：拉内容失败而且现在离线：本机也没存过这个会话（存过的会直接画出来，
+    // 见 `detailCachedAt`）。说清楚是离线、联网后自动加载，不是「加载失败」。
+    const offlineNotCached = blockingLoadError == null && webOffline
     return (
       <SessionViewerHost>
         <div className="relative flex h-full min-h-0 flex-col">
@@ -2490,14 +2498,27 @@ export function MessageListView({
             className="flex min-h-0 flex-1 items-center justify-center p-6"
           >
             <div className="flex max-w-md flex-col items-center gap-4 text-center">
-              <AlertCircle
-                aria-hidden="true"
-                className="h-8 w-8 text-destructive"
-              />
+              {offlineNotCached ? (
+                <CloudOff
+                  aria-hidden="true"
+                  className="h-8 w-8 text-muted-foreground"
+                />
+              ) : (
+                <AlertCircle
+                  aria-hidden="true"
+                  className="h-8 w-8 text-destructive"
+                />
+              )}
               <div className="space-y-1">
-                <h3 className="text-sm font-medium">{t("errorTitle")}</h3>
+                <h3 className="text-sm font-medium">
+                  {offlineNotCached
+                    ? t("offlineNotCachedTitle")
+                    : t("errorTitle")}
+                </h3>
                 <p className="text-sm text-muted-foreground break-words">
-                  {renderedLoadError}
+                  {offlineNotCached
+                    ? t("offlineNotCachedHint")
+                    : renderedLoadError}
                 </p>
               </div>
               {showActions && (
@@ -2551,6 +2572,7 @@ export function MessageListView({
         ref={selectionBoxRef}
         className="chat-motion-scope relative flex h-full min-h-0 flex-col"
       >
+        <OfflineSnapshotNotice conversationId={conversationId} />
         <ConversationMessageThread
           key={`${conversationId}:${isActive}`}
           loading={detailLoading}

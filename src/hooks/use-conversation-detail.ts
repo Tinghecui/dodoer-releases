@@ -93,9 +93,11 @@ export function useConversationDetail(
       // no ongoing turn holding the session. Exposed only as booleans: a
       // streaming batch can't flip them — once a stream is under way (or a
       // detail exists) they are already false — so the slice stays stable.
+      // #2161：离线时从本机读出来的那份（`detailCachedAt`）不算加载好了，
+      // 照样按重试计划去服务器取。
       const admissible =
         session == null ||
-        (session.detail == null &&
+        ((session.detail == null || session.detailCachedAt != null) &&
           !session.detailLoading &&
           !sessionHoldsActiveTurns(session))
       return {

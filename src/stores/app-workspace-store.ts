@@ -33,6 +33,11 @@ import type {
   SidebarLayoutEntry,
 } from "@/lib/types"
 import type { FolderThemeColor } from "@/lib/theme-presets"
+import {
+  isOfflineFailure,
+  loadConversationListFromCache,
+  saveConversationListToCache,
+} from "@/lib/offline-cache"
 
 /**
  * Workspace-level shared state (folders, conversations, branches) as a Zustand
@@ -470,8 +475,25 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       try {
         const list = await listAllConversations({ include_loops: true })
         set({ ...withConversations(list), conversationsError: null })
+        // #2161：存一份到本机，离线时侧栏从这里读。不等它存完。
+        void saveConversationListToCache(list)
       } catch (err) {
         set({ conversationsError: toErrorMessage(err) })
+        // #2161：离线、手上一条都没有（没网时打开、刷新页面）：拿本机存的上一份
+        // 列表来显示。错误照旧记着，侧栏据此加一行「离线，显示的是上次的列表」；
+        // 联网后下一次拉成功就整份换成服务器的。
+        if (get().conversations.length === 0 && isOfflineFailure(err)) {
+          const cached = await loadConversationListFromCache()
+          const now = get()
+          if (
+            cached &&
+            cached.conversations.length > 0 &&
+            now.conversations.length === 0 &&
+            now.conversationsError != null
+          ) {
+            set(withConversations(cached.conversations))
+          }
+        }
         if (isRateLimitedError(err) && conversationsRetryTimer === null) {
           conversationsRetryTimer = setTimeout(() => {
             conversationsRetryTimer = null

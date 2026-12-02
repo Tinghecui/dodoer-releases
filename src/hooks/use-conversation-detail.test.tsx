@@ -362,6 +362,31 @@ describe("useConversationDetail after a failed fetch", () => {
     expect(result.current.loading).toBe(false)
   })
 
+  // #2161：离线时读出来的本机那份不算「已经加载好了」：照样按计划重试，
+  // 取到服务器的内容就整份换掉。
+  it("keeps retrying while it shows the offline copy", async () => {
+    vi.useFakeTimers()
+    const cached = makeDetail()
+    seedSession(cached, {
+      detailCachedAt: 1_000,
+      detailError: "offline",
+    })
+    const fresh = makeDetail()
+    mockGet.mockResolvedValueOnce(fresh)
+
+    const { result } = renderHook(() => useConversationDetail(CID))
+    await act(async () => {})
+    expect(result.current.detail).toBe(cached)
+    expect(mockGet).not.toHaveBeenCalled()
+
+    await act(async () => {
+      vi.advanceTimersByTime(DETAIL_RETRY_DELAYS_MS[0])
+    })
+    expect(mockGet).toHaveBeenCalledTimes(1)
+    expect(result.current.detail).toBe(fresh)
+    expect(result.current.error).toBeNull()
+  })
+
   it("holds a pending retry while the view is hidden", async () => {
     vi.useFakeTimers()
     failEveryFetch("server down")

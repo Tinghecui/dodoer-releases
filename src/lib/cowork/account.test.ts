@@ -71,6 +71,28 @@ describe("cowork account navigation", () => {
     expect(coworkCanSignOut()).toBe(false)
   })
 
+  // #2161：退出登录清掉这台设备上这个服务器的离线缓存。页面马上跳走，异步的
+  // 删除不一定做完，所以同步打的标记也要让下次打开时读不到旧内容。
+  it("wipes this server's offline cache on sign-out", async () => {
+    const cache = await import("@/lib/offline-cache")
+    const backend = cache.createMemoryOfflineCacheBackend()
+    cache.__setOfflineCacheForTests({
+      backend,
+      scope: "https://james.example.com",
+    })
+    try {
+      await cache.saveConversationListToCache([])
+      expect(backend.dump().size).toBe(1)
+      coworkSignOut()
+      expect(assign).toHaveBeenCalledWith("/_cowork/logout")
+      expect(await cache.loadConversationListFromCache()).toBeNull()
+      expect(backend.dump().size).toBe(0)
+    } finally {
+      cache.__setOfflineCacheForTests({ backend: null })
+      localStorage.clear()
+    }
+  })
+
   it("clears the token before signing out", () => {
     expect(coworkCanSignOut()).toBe(true)
     localStorage.setItem("codeg_token", "cowork-sso")

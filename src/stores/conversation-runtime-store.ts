@@ -44,6 +44,11 @@ import { collapseLiveCollabBlocks } from "@/lib/collab-collapse"
 import { kimiTodoWriteEntries } from "@/lib/plan-parse"
 import { toErrorMessage } from "@/lib/app-error"
 import {
+  isOfflineFailure,
+  loadConversationDetailFromCache,
+  saveConversationDetailToCache,
+} from "@/lib/offline-cache"
+import {
   BACKGROUND_TASK_MARKER,
   isAsyncLaunchAckText,
   parseBackgroundTaskMarker,
@@ -173,6 +178,14 @@ export interface ConversationRuntimeSession {
   detail: DbConversationDetail | null
   detailLoading: boolean
   detailError: string | null
+  /**
+   * #2161：`detail` 是离线时从本机缓存读出来的那份时，是它存下的时间（毫秒），
+   * 否则 null。这时 `detailError` 仍记着那次失败：自动重试照旧进行，联网后
+   * 从服务器取一段新的尾巴整份替换（不按本机那份的位置去接，也不往上翻页），
+   * 替换后回到 null。界面据此标「离线，显示的是 X 时间存的内容」。
+   * 可省略（等同 null），老的测试里手写的会话不用跟着改。
+   */
+  detailCachedAt?: number | null
 
   // ACP `session/load` failed in a way codeg cannot paper over: the agent
   // reports ResourceNotFound for the historical session_id, the session or
@@ -318,6 +331,13 @@ type Action =
   | {
       type: "FETCH_DETAIL_START"
       conversationId: number
+    }
+  | {
+      /** #2161：离线时读出本机存的内容来显示（见 `detailCachedAt`）。 */
+      type: "LOAD_CACHED_DETAIL"
+      conversationId: number
+      detail: DbConversationDetail
+      savedAt: number
     }
   | {
       type: "FETCH_DETAIL_SUCCESS"
@@ -542,6 +562,7 @@ function createEmptySession(
     detail: null,
     detailLoading: false,
     detailError: null,
+    detailCachedAt: null,
     acpLoadError: null,
     localTurns: [],
     backgroundTurns: [],
@@ -2347,6 +2368,7 @@ function reducer(
         detail: action.detail,
         detailLoading: false,
         detailError: null,
+        detailCachedAt: null,
         // This response re-parsed the transcript, so any out-of-turn content
         // the wire dropped is either in `detail.turns` now or never persisted.
         // Either way the pill has nothing left to offer. Deliberately NOT
@@ -2411,6 +2433,19 @@ function reducer(
         detailLoading: false,
         detailError: action.error,
       }))
+
+    case "LOAD_CACHED_DETAIL": {
+      // 只补「手上什么都没有」的会话：服务器的内容、正在跑的一轮都比本机的新。
+      const current = state.byConversationId.get(action.conversationId)
+      if (!current || current.detailLoading) return state
+      if (current.detail && current.detailCachedAt == null) return state
+      if (sessionHoldsActiveTurns(current)) return state
+      return updateSessionInState(state, action.conversationId, (cur) => ({
+        ...cur,
+        detail: action.detail,
+        detailCachedAt: action.savedAt,
+      }))
+    }
 
     // Session-existence guarded for the same reason as the LOAD_OLDER cases
     // below: an event for a conversation whose tab already closed must not
@@ -3063,6 +3098,7 @@ function reducer(
         ...from,
         conversationId: action.toConversationId,
         detail: to.detail ?? from.detail,
+        detailCachedAt: to.detail ? to.detailCachedAt : from.detailCachedAt,
         detailLoading: to.detailLoading || from.detailLoading,
         detailError: to.detailError ?? from.detailError,
         localTurns: [...from.localTurns, ...to.localTurns],
@@ -4448,12 +4484,84 @@ function computeTimeline(
   return deduped
 }
 
+/**
+ * #2161：会话手上那份从服务器来的内容；离线时从本机读的那份（`detailCachedAt`）
+ * 不算。按已加载位置接着读、往上翻页都只认服务器的，本机那份只用来显示。
+ */
+function serverDetail(
+  session: ConversationRuntimeSession | null | undefined
+): DbConversationDetail | null {
+  if (!session || session.detailCachedAt != null) return null
+  return session.detail
+}
+
+// #2161：存到本机的写入，每个会话同时只有一次在进行；进行中又来了新内容，
+// 只记最新的一份，等这次写完再写（流式输出时内容变得很快，不每次都写）。
+const offlineSaveInFlight = new Set<number>()
+const offlineSavePending = new Map<number, DbConversationDetail>()
+
+function rememberDetailOffline(
+  conversationId: number,
+  detail: DbConversationDetail
+): void {
+  if (!Number.isFinite(conversationId) || conversationId <= 0) return
+  if (offlineSaveInFlight.has(conversationId)) {
+    offlineSavePending.set(conversationId, detail)
+    return
+  }
+  offlineSaveInFlight.add(conversationId)
+  void saveConversationDetailToCache(conversationId, detail).finally(() => {
+    offlineSaveInFlight.delete(conversationId)
+    const next = offlineSavePending.get(conversationId)
+    if (next) {
+      offlineSavePending.delete(conversationId)
+      rememberDetailOffline(conversationId, next)
+    }
+  })
+}
+
 export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
   set,
   get
 ) => {
   const dispatch = (action: Action): void => {
     set((state) => reducer(state, action))
+    // #2161：服务器给的内容落下来了就存一份到本机（离线阅读用）。
+    if (action.type === "FETCH_DETAIL_SUCCESS") {
+      const session = get().byConversationId.get(action.conversationId)
+      if (session?.detail) {
+        rememberDetailOffline(
+          session.dbConversationId ?? action.conversationId,
+          session.detail
+        )
+      }
+    }
+  }
+
+  /**
+   * #2161：拉内容失败、而且是离线造成的，手上又没有内容时，读本机存的那份来
+   * 显示。只在这次失败之后没有更新的读取发出过时才放进去。
+   */
+  const showCachedDetailIfOffline = (
+    conversationId: number,
+    fetchId: number,
+    generation: number,
+    error: unknown
+  ): void => {
+    if (!isOfflineFailure(error)) return
+    // 手上已经有内容（服务器的，或者已经放上的本机那份）就不再读：重读会换一个
+    // 新对象，自动重试把它当成「加载好了」，退避又从头算。
+    const session = get().byConversationId.get(conversationId)
+    if (session?.detail) return
+    void loadConversationDetailFromCache(fetchId).then((cached) => {
+      if (!cached || !isLatestGeneration(conversationId, generation)) return
+      dispatch({
+        type: "LOAD_CACHED_DETAIL",
+        conversationId,
+        detail: cached.detail,
+        savedAt: cached.savedAt,
+      })
+    })
   }
 
   /**
@@ -4548,7 +4656,13 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
 
   const fetchDetail = (conversationId: number): void => {
     const session = get().byConversationId.get(conversationId)
-    if (session?.detail || session?.detailLoading) return
+    // 手上是离线时读的本机那份（`detailCachedAt`）的，照样去服务器取。
+    if (
+      (session?.detail && session.detailCachedAt == null) ||
+      session?.detailLoading
+    ) {
+      return
+    }
 
     // Skip fetch if session has active data (ongoing conversation)
     if (session && sessionHoldsActiveTurns(session)) return
@@ -4567,6 +4681,12 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
           conversationId,
           error: toErrorMessage(error),
         })
+        showCachedDetailIfOffline(
+          conversationId,
+          conversationId,
+          generation,
+          error
+        )
       })
   }
 
@@ -4586,7 +4706,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     const fetchId = session?.dbConversationId ?? conversationId
     const generation = bumpFetchGeneration(conversationId)
     dispatch({ type: "FETCH_DETAIL_START", conversationId })
-    fetchDetailWindowed(fetchId, session?.detail ?? null)
+    fetchDetailWindowed(fetchId, serverDetail(session))
       .then((detail) => {
         if (!isLatestGeneration(conversationId, generation)) return
         dispatch({
@@ -4604,6 +4724,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
           conversationId,
           error: toErrorMessage(error),
         })
+        showCachedDetailIfOffline(conversationId, fetchId, generation, error)
       })
   }
 
@@ -4630,7 +4751,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     limit: number
   ): Promise<boolean> | null => {
     const session = get().byConversationId.get(conversationId)
-    const detail = session?.detail ?? null
+    const detail = serverDetail(session)
     if (!session || !detail || !isWindowedDetail(detail)) return null
     const beforeIndex = detail.turns_offset
     if (beforeIndex <= 0 || session.loadingOlderTurns) return null
@@ -4803,7 +4924,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       // times and the attempt cap bounds each run — but it's why this is the one
       // detail fetcher that both triggers and can re-trigger itself.
       const generation = bumpFetchGeneration(conversationId)
-      fetchDetailTail(fetchId, cur.detail)
+      fetchDetailTail(fetchId, serverDetail(cur))
         .then((detail) => {
           if (cancelled) return
           const cur2 = get().byConversationId.get(conversationId)
@@ -4962,7 +5083,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
         return
       }
       const generation = bumpFetchGeneration(conversationId)
-      fetchDetailTail(fetchId, cur.detail)
+      fetchDetailTail(fetchId, serverDetail(cur))
         .then((detail) => {
           if (cancelled) return
           const now = get().byConversationId.get(conversationId)
@@ -5086,7 +5207,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
         return
       }
       const generation = bumpFetchGeneration(conversationId)
-      fetchDetailTail(fetchId, cur.detail)
+      fetchDetailTail(fetchId, serverDetail(cur))
         .then((detail) => {
           if (cancelled) return
           const now = get().byConversationId.get(conversationId)

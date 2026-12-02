@@ -307,3 +307,38 @@ describe("TurnStats zeroed counters", () => {
     expect(screen.getByLabelText(tokenStatsLabel)).toBeInTheDocument()
   })
 })
+
+describe("TurnStats 用其他智能体从此处继续（#2182）", () => {
+  const continueLabel =
+    enMessages.Folder.chat.messageList.continueWithAgentFromHere
+
+  it("回复下面能选别的智能体接着聊", async () => {
+    const onContinue = vi.fn()
+    renderStats(
+      <TurnStats
+        copyText="hello"
+        continueAgents={[
+          { agentType: "codex", name: "Codex" },
+          { agentType: "gemini", name: "Gemini CLI" },
+        ]}
+        onContinueWithAgent={onContinue}
+      />
+    )
+    await userEvent.click(screen.getByLabelText(continueLabel))
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /Codex/ })
+    )
+    expect(onContinue).toHaveBeenCalledWith("codex")
+  })
+
+  it("没有别的智能体可选时不画这个按钮", () => {
+    renderStats(
+      <TurnStats
+        copyText="hello"
+        continueAgents={[]}
+        onContinueWithAgent={vi.fn()}
+      />
+    )
+    expect(screen.queryByLabelText(continueLabel ?? "x")).toBeNull()
+  })
+})

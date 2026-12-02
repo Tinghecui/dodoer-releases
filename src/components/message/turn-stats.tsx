@@ -7,6 +7,7 @@ import {
   CheckIcon,
   Coins,
   CopyIcon,
+  ArrowRightLeft,
   ListTodo,
   Split,
 } from "lucide-react"
@@ -17,6 +18,14 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { AgentIcon } from "@/components/agent-icon"
 import { useMessageScroll } from "@/components/message/message-scroll-context"
 import { useChatAnimationsEnabled } from "@/hooks/use-appearance"
 import { useArrivedOnCompletion } from "@/hooks/use-chat-motion"
@@ -24,7 +33,7 @@ import { useModelLabel } from "@/components/message/model-label-context"
 import { useCreateTaskFromMessage } from "./use-create-task-from-message"
 import { formatTokensCompact } from "@/lib/token-format"
 import { cn, copyTextToClipboard } from "@/lib/utils"
-import type { TurnUsage } from "@/lib/types"
+import type { AgentType, TurnUsage } from "@/lib/types"
 
 interface TurnStatsProps {
   usage?: TurnUsage | null
@@ -48,6 +57,11 @@ interface TurnStatsProps {
    * name the backend can resolve yet (`unnamed` — the post-turn reparse fills
    * it in a moment later). Only read while `forkDisabled`. */
   forkDisabledReason?: "busy" | "unnamed"
+  /** #2182「用其他智能体从此处继续」：能选的智能体（不含这个会话自己的）。
+   *  空的或没给 `onContinueWithAgent` 时不画这个按钮。 */
+  continueAgents?: readonly { agentType: AgentType; name: string }[]
+  /** 选了智能体：新开一个它的会话，把到这条回复为止的记录带过去。 */
+  onContinueWithAgent?: (agentType: AgentType) => void
 }
 
 const iconButtonClass =
@@ -65,6 +79,8 @@ export function TurnStats({
   onForkFromHere,
   forkDisabled = false,
   forkDisabledReason = "busy",
+  continueAgents,
+  onContinueWithAgent,
 }: TurnStatsProps) {
   const locale = useLocale()
   const t = useTranslations("Folder.chat.messageList")
@@ -176,7 +192,15 @@ export function TurnStats({
   if (!isResponseComplete) return null
   // Deliberately not gated on `hasDuration`: nothing in this row renders a
   // duration any more, so a turn carrying only one would open an empty row.
-  if (!hasCopy && !hasUsage && !hasCompletedAt && !hasJump && !onForkFromHere)
+  const hasContinue = !!onContinueWithAgent && !!continueAgents?.length
+  if (
+    !hasCopy &&
+    !hasUsage &&
+    !hasCompletedAt &&
+    !hasJump &&
+    !onForkFromHere &&
+    !hasContinue
+  )
     return null
 
   return (
@@ -254,6 +278,45 @@ export function TurnStats({
                 : t("forkFromHere")}
             </TooltipContent>
           </Tooltip>
+        )}
+        {hasContinue && (
+          // 换别的智能体接着聊不靠这个会话的连接，回合进行中也能点：带走的是
+          // 这条回复为止已经写完的记录。
+          <DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className={iconButtonClass}
+                    aria-label={t("continueWithAgentFromHere")}
+                  >
+                    <ArrowRightLeft
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5"
+                    />
+                  </button>
+                </DropdownMenuTrigger>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                {t("continueWithAgentFromHere")}
+              </TooltipContent>
+            </Tooltip>
+            <DropdownMenuContent align="start" side="top">
+              <DropdownMenuLabel>
+                {t("continueWithAgentFromHere")}
+              </DropdownMenuLabel>
+              {continueAgents?.map((agent) => (
+                <DropdownMenuItem
+                  key={agent.agentType}
+                  onSelect={() => onContinueWithAgent?.(agent.agentType)}
+                >
+                  <AgentIcon agentType={agent.agentType} className="h-4 w-4" />
+                  <span>{agent.name}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
         {displayModels.length > 0 && (
           <Tooltip>

@@ -73,6 +73,7 @@ import {
   type AskSelectionParkedDetail,
 } from "@/lib/ask-selection-handoff"
 import { useContinuePromptDrain } from "@/lib/cowork/continue-handoff"
+import { startAgentHandoff } from "@/lib/agent-handoff"
 import {
   useConnectionLifecycle,
   type SendFailedCallback,
@@ -3174,6 +3175,67 @@ const ConversationTabView = memo(function ConversationTabView({
     handleContinuePrompt
   )
 
+  // #2182「用其他智能体从此处继续」：在某条回复上选了别的智能体，在同一个
+  // 项目、同一个目录（工作树）里开一个那个智能体的空白草稿，把原会话到这条
+  // 回复为止的记录整理成交接文字放进它的输入框（和「让我的智能体接着做」同一
+  // 条交接路），用户看过、补一句再发。原会话不动；交接文字里带原会话的链接，
+  // 新会话里点了能跳回来。记录在点的那一刻从时间线上取。
+  const continueAgents = useMemo(
+    () =>
+      acpAgents
+        .filter(
+          (a) => a.enabled && a.available && a.agent_type !== selectedAgent
+        )
+        .map((a) => ({
+          agentType: a.agent_type,
+          name: getAgentLabel(a.agent_type),
+        })),
+    [acpAgents, selectedAgent]
+  )
+  const handleContinueFromTurn = useCallback(
+    (turnId: string, agentType: AgentType) => {
+      const convId = dbConvIdRef.current
+      if (askFolderId == null || workingDirForConnection == null) return
+      if (convId == null) return
+      const title =
+        useConversationRuntimeStore
+          .getState()
+          .byConversationId.get(effectiveConversationId)?.detail?.summary
+          .title || String(convId)
+      startAgentHandoff({
+        turns: getTimelineTurns(effectiveConversationId).map((e) => e.turn),
+        upToTurnId: turnId,
+        conversationId: convId,
+        labels: {
+          intro: tMessageList("handoffIntro", {
+            title,
+            agent: getAgentLabel(selectedAgent),
+          }),
+          user: tMessageList("handoffUser"),
+          reply: tMessageList("handoffReply"),
+          truncated: (count) => tMessageList("handoffTruncated", { count }),
+          outro: tMessageList("handoffOutro"),
+        },
+        agentType,
+        openDraft: (forceAgent) =>
+          openNewConversationTab(askFolderId, workingDirForConnection, {
+            targetGroup: groupId,
+            forceAgent,
+            freshDraft: true,
+          }),
+      })
+    },
+    [
+      askFolderId,
+      effectiveConversationId,
+      groupId,
+      openNewConversationTab,
+      selectedAgent,
+      tMessageList,
+      workingDirForConnection,
+    ]
+  )
+
   const canShowDetailErrorActions =
     hasPersistedConversation && dbConversationId != null && !!folder
   const handleReloadDetail = useCallback(() => {
@@ -3520,6 +3582,14 @@ const ConversationTabView = memo(function ConversationTabView({
                 ? handleForkFromTurn
                 : undefined
             }
+            // 换别的智能体接着聊不用这个会话的连接，只要是存过的会话、能在
+            // 同一个项目里开草稿就给。
+            onContinueFromTurn={
+              hasPersistedConversation && canAskSelection
+                ? handleContinueFromTurn
+                : undefined
+            }
+            continueAgents={continueAgents}
           />
         </TurnErrorRetryProvider>
       </ActivityLiveProvider>

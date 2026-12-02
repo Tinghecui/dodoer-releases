@@ -255,6 +255,13 @@ interface MessageListViewProps {
    */
   onForkFromTurn?: (turnId: string) => void
   /**
+   * #2182「用其他智能体从此处继续」：在某条回复上选了别的智能体，带上这条回复
+   * 最后一个回合的 id。不给就不画这个按钮；只有拥有这个会话的界面给。
+   */
+  onContinueFromTurn?: (turnId: string, agentType: AgentType) => void
+  /** 「用其他智能体从此处继续」能选的智能体。MUST be referentially stable. */
+  continueAgents?: readonly { agentType: AgentType; name: string }[]
+  /**
    * The connection's work that can outlive a turn, for the "N running" chip
    * on the live activity row above the composer (see `LiveRunsChip`). Every
    * surface with a connection passes it — the conversation page, a canvas
@@ -1348,6 +1355,8 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   onForkFromTurn,
   forkDisabled = false,
   isThreadTail = false,
+  onContinueFromTurn,
+  continueAgents,
 }: {
   group: ResolvedMessageGroup
   dimmed?: boolean
@@ -1364,6 +1373,8 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   /** Whether nothing follows this group in the thread — the one position where
    *  a turn the backend cannot name still forks where the user pointed. */
   isThreadTail?: boolean
+  onContinueFromTurn?: (turnId: string, agentType: AgentType) => void
+  continueAgents?: readonly { agentType: AgentType; name: string }[]
 }) {
   // A message the user has just sent rises into the thread. Decided once, as
   // it mounts on its way (`dimmed`): the virtual list bringing a stored one
@@ -1470,6 +1481,14 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
               ? () => {
                   onForkFromTurn(forkPoint.source_turn_id ?? forkPoint.id)
                 }
+              : undefined
+          }
+          continueAgents={continueAgents}
+          onContinueWithAgent={
+            // 带走的是写完的记录：回复还在写时不给。时间线上的 id 就能认，
+            // 不用等解析器的名字。
+            onContinueFromTurn && isResponseComplete && forkPoint
+              ? (agentType) => onContinueFromTurn(forkPoint.id, agentType)
               : undefined
           }
         />
@@ -1613,6 +1632,8 @@ export function MessageListView({
   onAskSelection,
   onSaveNoteSelection,
   onForkFromTurn,
+  onContinueFromTurn,
+  continueAgents,
   liveRuns = null,
 }: MessageListViewProps) {
   const t = useTranslations("Folder.chat.messageList")
@@ -1993,6 +2014,8 @@ export function MessageListView({
                 onForkFromTurn={onForkFromTurn}
                 forkDisabled={forkBusy}
                 isThreadTail={item.isThreadTail}
+                onContinueFromTurn={onContinueFromTurn}
+                continueAgents={continueAgents}
               />
             </div>
           )
@@ -2034,6 +2057,8 @@ export function MessageListView({
       handleRoundOpenChange,
       onForkFromTurn,
       forkBusy,
+      onContinueFromTurn,
+      continueAgents,
     ]
   )
 

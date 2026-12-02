@@ -32,7 +32,16 @@ use crate::web::event_bridge::{
 /// （`cancelled`），侧栏不再一直转圈。只在没有别的进程用这个数据目录时调（见调用处）。
 /// 只打日志、不返回错误。
 pub async fn interrupt_stranded_turns_core(conn: &sea_orm::DatabaseConnection) {
-    match conversation_service::interrupt_in_progress(conn, None).await {
+    interrupt_stranded_turns_except_core(conn, &[]).await
+}
+
+/// 和 [`interrupt_stranded_turns_core`] 一样，只是 `keep` 里的对话不扫：启动认领（#1982）时
+/// 交接清单里的对话由原来的 agent 进程接着跑，不是上次留下的。
+pub async fn interrupt_stranded_turns_except_core(
+    conn: &sea_orm::DatabaseConnection,
+    keep: &[i32],
+) {
+    match conversation_service::interrupt_in_progress_except(conn, keep).await {
         Ok(ids) if ids.is_empty() => {}
         Ok(ids) => tracing::info!(
             "[startup] turns left running by the last run marked interrupted: {ids:?}"

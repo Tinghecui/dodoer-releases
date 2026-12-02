@@ -114,6 +114,17 @@ pub fn resume_message(lang: AppLocale, list: ResumeList, upgrade: bool) -> Strin
     }
 }
 
+/// 交接（#1982）换完程序以后，向原来那条连接发的那句话：进程和后台任务都还在，接着做。
+/// 简体、繁体各一份，别的都用英文；开头写明是自动发送的。
+pub fn handoff_resume_message(lang: AppLocale) -> String {
+    match lang {
+        AppLocale::ZhCn => "（自动发送）服务刚刚升级，上一轮没跑完就被打断了，智能体进程和后台任务都还在。请从被打断的地方接着做完。",
+        AppLocale::ZhTw => "（自動傳送）服務剛剛升級，上一輪還沒跑完就被打斷了，智能體程序和背景工作都還在。請從被打斷的地方接著做完。",
+        _ => "(Sent automatically) The service was just upgraded, so the last turn was interrupted before it finished. The agent process and its background tasks are still running. Continue from where you were interrupted.",
+    }
+    .to_string()
+}
+
 // ---- 停机 ----
 
 /// 停机时代替 [`crate::commands::conversations::interrupt_running_turns_core`]：先读意图，
@@ -196,6 +207,57 @@ fn write_resume_file(data_dir: &Path, file: &ResumeFile) -> std::io::Result<()> 
     let tmp = data_dir.join(format!("{RESUME_FILE}.tmp"));
     std::fs::write(&tmp, body)?;
     std::fs::rename(&tmp, data_dir.join(RESUME_FILE))
+}
+
+/// 启动认领（#1982 第 7 行）以后：认领回来的对话由原来的 agent 进程接着做（被打断的发
+/// 一句 [`handoff_resume_message`]，后台任务本来就还在），从 `restart-resume.json` 的两份
+/// 名单里去掉，免得 [`run_live`] 再新起一个 agent 去接。没认领上的留着，照计划内重启接。
+/// 没有这个文件不算错；改写失败只打 warn。
+pub fn forget_adopted(data_dir: &Path, adopted: &[i32]) {
+    if adopted.is_empty() {
+        return;
+    }
+    let path = data_dir.join(RESUME_FILE);
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            tracing::warn!("[restart] reading the conversations to resume: {e}");
+            return;
+        }
+    };
+    let mut file: ResumeFile = match serde_json::from_str(&raw) {
+        Ok(file) => file,
+        Err(e) => {
+            tracing::warn!("[restart] the conversations to resume are unreadable: {e}");
+            return;
+        }
+    };
+    file.turns.retain(|id| !adopted.contains(id));
+    file.background.retain(|id| !adopted.contains(id));
+    if let Err(e) = write_resume_file(data_dir, &file) {
+        tracing::warn!("[restart] rewriting the conversations to resume: {e}");
+    }
+}
+
+/// 启动认领做完以后删掉交接编排写的兜底意图（`reason` 是 `reason` 的那份）：意图只在
+/// 停机时读，留着的话 15 分钟内一次不相干的重启也会被当成计划内的。别的意图不碰。
+pub fn remove_intent_with_reason(data_dir: &Path, reason: &str) {
+    let path = data_dir.join(INTENT_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let matches = serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .is_some_and(|v| v.get("reason").and_then(|r| r.as_str()) == Some(reason));
+    if !matches {
+        return;
+    }
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!("[restart] removing the restart intent: {e}"),
+    }
 }
 
 // ---- 启动以后 ----
@@ -558,7 +620,7 @@ fn failed(category: &'static str, error: String) -> ResumeOutcome {
 }
 
 /// 没删除的对话行。
-async fn live_row(
+pub(crate) async fn live_row(
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,
 ) -> Option<crate::db::entities::conversation::Model> {
@@ -711,6 +773,73 @@ mod tests {
                 resume_message(AppLocale::En, ResumeList::Turns, true)
             );
         }
+    }
+
+    // ---- #1982 第 7 行：交接以后发给原来那条连接的话 ----
+
+    #[test]
+    fn handoff_message_in_three_languages() {
+        assert_eq!(
+            handoff_resume_message(AppLocale::ZhCn),
+            "（自动发送）服务刚刚升级，上一轮没跑完就被打断了，智能体进程和后台任务都还在。请从被打断的地方接着做完。"
+        );
+        assert_eq!(
+            handoff_resume_message(AppLocale::ZhTw),
+            "（自動傳送）服務剛剛升級，上一輪還沒跑完就被打斷了，智能體程序和背景工作都還在。請從被打斷的地方接著做完。"
+        );
+        assert_eq!(
+            handoff_resume_message(AppLocale::En),
+            "(Sent automatically) The service was just upgraded, so the last turn was interrupted before it finished. The agent process and its background tasks are still running. Continue from where you were interrupted."
+        );
+        for lang in [AppLocale::Ja, AppLocale::De, AppLocale::Ar] {
+            assert_eq!(
+                handoff_resume_message(lang),
+                handoff_resume_message(AppLocale::En)
+            );
+        }
+    }
+
+    #[test]
+    fn adopted_conversations_leave_both_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        record_for_restart(
+            dir.path(),
+            Some(intent_value()),
+            vec![1, 2, 3],
+            vec![4, 5],
+            at(NOW),
+        );
+        forget_adopted(dir.path(), &[2, 5, 99]);
+        let raw = std::fs::read_to_string(dir.path().join(RESUME_FILE)).expect("still there");
+        let file: ResumeFile = serde_json::from_str(&raw).unwrap();
+        assert_eq!(file.turns, vec![1, 3], "认领上的不再新起 agent 去接");
+        assert_eq!(file.background, vec![4]);
+        assert_eq!(file.intent, intent_value(), "别的原样");
+        assert_eq!(file.stopped_at, at(NOW));
+
+        // 没有文件：什么都不做。
+        let empty = tempfile::tempdir().unwrap();
+        forget_adopted(empty.path(), &[1]);
+        assert!(!empty.path().join(RESUME_FILE).exists());
+    }
+
+    #[test]
+    fn only_the_handoff_intent_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(INTENT_FILE);
+        std::fs::write(&path, intent_at("2026-11-17T19:59:00Z")).unwrap();
+        remove_intent_with_reason(dir.path(), "handoff");
+        assert!(path.exists(), "别人写的意图（upgrade）不碰");
+
+        std::fs::write(
+            &path,
+            r#"{"reason":"handoff","requested_at":"2026-11-17T19:59:00Z"}"#,
+        )
+        .unwrap();
+        remove_intent_with_reason(dir.path(), "handoff");
+        assert!(!path.exists(), "交接写的兜底意图删掉");
+        // 没有也不算错。
+        remove_intent_with_reason(dir.path(), "handoff");
     }
 
     // ---- 完成标准 14：停机时记名单 ----

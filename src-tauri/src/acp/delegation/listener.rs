@@ -4845,6 +4845,32 @@ mod tests {
         );
     }
 
+    /// 启动认领（#1982 第 7 行）：原地换程序 pid 不变，委派 socket 还在同一个路径上，
+    /// 上一代的 socket 文件还在（它的监听 fd 在 `execve` 时随 close-on-exec 关掉了，没人
+    /// 删文件）。「先绑临时名再改名」要能盖掉它，绑完拨得通。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn binding_over_the_previous_generations_socket_file_succeeds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir
+            .path()
+            .join(format!("codeg-delegation-{}.sock", std::process::id()));
+        // 上一代：绑上、监听 fd 关掉，文件留在原地。
+        drop(tokio::net::UnixListener::bind(&path).expect("previous generation"));
+        assert!(path.exists(), "上一代的 socket 文件还在");
+        assert!(
+            tokio::net::UnixStream::connect(&path).await.is_err(),
+            "上一代的 socket 已经没人听了"
+        );
+
+        let bound = DelegationListener::bind(&path)
+            .await
+            .expect("同一个路径上重新绑成功");
+        let dialed = tokio::net::UnixStream::connect(&path).await;
+        drop(bound);
+        assert!(dialed.is_ok(), "新绑的拨得通：{:?}", dialed.err());
+    }
+
     // ── computer use ───────────────────────────────────────────────────────
 
     #[derive(Default)]

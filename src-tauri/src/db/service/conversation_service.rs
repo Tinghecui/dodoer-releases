@@ -219,6 +219,15 @@ pub async fn interrupt_in_progress(
     conn: &DatabaseConnection,
     only: Option<&[i32]>,
 ) -> Result<Vec<i32>, DbError> {
+    interrupt_in_progress_filtered(conn, only, &[]).await
+}
+
+/// [`interrupt_in_progress`] 和 [`interrupt_in_progress_except`] 共用的那一份。
+async fn interrupt_in_progress_filtered(
+    conn: &DatabaseConnection,
+    only: Option<&[i32]>,
+    except: &[i32],
+) -> Result<Vec<i32>, DbError> {
     use sea_orm::sea_query::Expr;
     if only.is_some_and(<[i32]>::is_empty) {
         return Ok(Vec::new());
@@ -230,6 +239,9 @@ pub async fn interrupt_in_progress(
         .filter(conversation::Column::Kind.ne(ConversationKind::Loop));
     if let Some(ids) = only {
         running = running.filter(conversation::Column::Id.is_in(ids.iter().copied()));
+    }
+    if !except.is_empty() {
+        running = running.filter(conversation::Column::Id.is_not_in(except.iter().copied()));
     }
     let ids: Vec<i32> = running.into_tuple().all(conn).await?;
     if ids.is_empty() {
@@ -249,6 +261,15 @@ pub async fn interrupt_in_progress(
         .exec(conn)
         .await?;
     Ok(ids)
+}
+
+/// 和 [`interrupt_in_progress`] 的全扫（`None`）一样，只是 `except` 里的 id 不碰：
+/// 启动认领（#1982 第 7 行）时交接清单里的对话由原来的 agent 进程接着跑，不算遗留。
+pub async fn interrupt_in_progress_except(
+    conn: &DatabaseConnection,
+    except: &[i32],
+) -> Result<Vec<i32>, DbError> {
+    interrupt_in_progress_filtered(conn, None, except).await
 }
 
 /// Manual rename: set the title AND lock it. Once locked, the per-turn
@@ -2269,6 +2290,35 @@ mod tests {
         assert_eq!(marked, vec![a]);
         assert_eq!(status_of(&db.conn, a).await.status, S::Cancelled);
         assert_eq!(status_of(&db.conn, b).await.status, S::InProgress);
+    }
+
+    /// 启动认领（#1982 第 7 行）：交接清单里的对话不扫，别的照扫。
+    #[tokio::test]
+    async fn interrupt_in_progress_except_skips_the_given_ids() {
+        use conversation::ConversationStatus as S;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-interrupt-except").await;
+        let kept = seed_conv(&db.conn, folder, "kept").await;
+        let stranded = seed_conv(&db.conn, folder, "stranded").await;
+
+        let marked = interrupt_in_progress_except(&db.conn, &[kept])
+            .await
+            .expect("scan");
+        assert_eq!(marked, vec![stranded]);
+        assert_eq!(status_of(&db.conn, kept).await.status, S::InProgress);
+        assert_eq!(status_of(&db.conn, kept).await.interrupted_at, None);
+        assert_eq!(status_of(&db.conn, stranded).await.status, S::Cancelled);
+
+        // 没有要跳过的：和全扫一样。
+        let other = seed_conv(&db.conn, folder, "other").await;
+        let marked = interrupt_in_progress_except(&db.conn, &[])
+            .await
+            .expect("scan all");
+        let mut marked = marked;
+        marked.sort_unstable();
+        let mut expected = vec![kept, other];
+        expected.sort_unstable();
+        assert_eq!(marked, expected);
     }
 
     #[tokio::test]

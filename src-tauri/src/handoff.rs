@@ -26,6 +26,9 @@ pub mod exec;
 // 交接编排：`POST /api/handoff` 背后的流程（第 6 行）。第 1 阶段只在 Linux 上做。
 #[cfg(target_os = "linux")]
 pub mod orchestrate;
+// 启动认领：换上来的程序读清单、把连接一条条认领回来（第 7 行）。
+#[cfg(target_os = "linux")]
+pub mod adopt;
 
 /// 这里能不能交接：只有 Linux 上的 `codeg-server`（不是桌面版），而且不是「stdin 断开即退出」
 /// 起的（桌面 app 起的本地 daemon、`codeg-cli --standalone`）。`exit_on_stdin_eof` 是

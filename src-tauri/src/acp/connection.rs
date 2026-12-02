@@ -3284,6 +3284,7 @@ pub(crate) async fn adopt_agent_connection(
     process: crate::acp::agent_process::adopted::AdoptedProcess,
     runtime_env: BTreeMap<String, String>,
     emitter: EventEmitter,
+    scratch: Option<crate::acp::scratch_dir::LaunchScratch>,
     connections: Arc<tokio::sync::Mutex<HashMap<String, AgentConnection>>>,
     delegation_injection: Option<DelegationInjection>,
     terminal_shell_config: TerminalShellRuntimeConfig,
@@ -3346,6 +3347,8 @@ pub(crate) async fn adopt_agent_connection(
     }
     // 交接前的状态。
     initial_state.restore_from_snapshot(snapshot);
+    // 原来那个 `codeg-mcp` 拿的就是这个令牌，登记回令牌表见下面（登记进连接表以后）。
+    let restored_token = delegation_token.clone();
     initial_state.delegation_token = delegation_token;
     initial_state.delegation_enabled = delegation_enabled;
     initial_state.result_tool_available = result_tool_available;
@@ -3353,6 +3356,10 @@ pub(crate) async fn adopt_agent_connection(
     initial_state.async_task_activity_at = async_task_activity_at;
     // 认领回来的连接下次升级时照样能交出去。
     let handoff_slot = (!cfg!(feature = "tauri-runtime")).then(HandoffSlot::default);
+    // 登记回去的临时目录名照样记在交出槽上，下次交出时进清单（#1982 第 7 行）。
+    if let (Some(slot), Some(scratch)) = (handoff_slot.as_ref(), scratch.as_ref()) {
+        slot.set_scratch_dir(Some(scratch.name().to_string()));
+    }
     initial_state.handoff = handoff_slot.clone();
     let session_state = Arc::new(RwLock::new(initial_state));
 
@@ -3375,9 +3382,18 @@ pub(crate) async fn adopt_agent_connection(
             let child_pid = Arc::clone(&child_pid);
             move |pid| child_pid.store(pid, std::sync::atomic::Ordering::SeqCst)
         })
+        // 和新起的连接一样：agent 收尸以后才放掉临时目录（见 `spawn_agent_connection`）。
         .on_exit({
             let child_pid = Arc::clone(&child_pid);
-            move || child_pid.store(0, std::sync::atomic::Ordering::SeqCst)
+            let scratch = std::sync::Mutex::new(scratch);
+            move || {
+                child_pid.store(0, std::sync::atomic::Ordering::SeqCst);
+                if let Ok(mut held) = scratch.lock() {
+                    if let Some(scratch) = held.take() {
+                        scratch.release();
+                    }
+                }
+            }
         });
 
     let fs_policy = FsAccessPolicy::from_env(&launch_cwd, agent_type, &runtime_env);
@@ -3415,6 +3431,21 @@ pub(crate) async fn adopt_agent_connection(
                 child_pid,
             },
         );
+    }
+    // 委派令牌登记回令牌表（#1982 第 7 行）：原来那个 `codeg-mcp` 还拿着它，pid 和 socket
+    // 路径都没变，令牌一回来它调工具就照常能过。和注入时登记的一样；连接结束时照常收回。
+    if let (Some(injection), Some(token)) = (delegation_injection.as_ref(), restored_token) {
+        injection
+            .tokens
+            .register(
+                token,
+                crate::acp::delegation::listener::TokenEntry {
+                    parent_connection_id: connection_id.clone(),
+                    working_dir: launch_cwd.clone(),
+                    agent_hosts_tools: !host_tools.hosts_channels(),
+                },
+            )
+            .await;
     }
     tracing::info!(
         "[ACP] adopting connection id={connection_id} agent={agent_type:?} session={session_id}"

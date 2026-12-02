@@ -660,7 +660,13 @@ async fn an_adopted_connection_keeps_its_state_and_answers_without_a_handshake()
 
     let manager = crate::acp::manager::ConnectionManager::new();
     let id = manager
-        .adopt_connection(seed.clone(), process, BTreeMap::new(), EventEmitter::Noop)
+        .adopt_connection(
+            seed.clone(),
+            process,
+            BTreeMap::new(),
+            EventEmitter::Noop,
+            None,
+        )
         .await
         .expect("认领");
     assert_eq!(id, "conn-handoff", "connection_id 不变");
@@ -760,7 +766,7 @@ async fn a_client_reattaches_to_an_adopted_connection_with_its_old_cursor() {
     let since = seed.snapshot.event_seq;
     let manager = crate::acp::manager::ConnectionManager::new();
     manager
-        .adopt_connection(seed, process, BTreeMap::new(), EventEmitter::Noop)
+        .adopt_connection(seed, process, BTreeMap::new(), EventEmitter::Noop, None)
         .await
         .expect("认领");
 
@@ -813,7 +819,7 @@ async fn an_adopted_connection_reads_the_leftover_bytes_first() {
         .to_vec();
     let manager = crate::acp::manager::ConnectionManager::new();
     manager
-        .adopt_connection(seed, process, BTreeMap::new(), EventEmitter::Noop)
+        .adopt_connection(seed, process, BTreeMap::new(), EventEmitter::Noop, None)
         .await
         .expect("认领");
     let state = manager.get_state("conn-handoff").await.expect("登记着");
@@ -851,10 +857,89 @@ async fn adopting_over_a_registered_connection_is_refused() {
         .insert_test_connection("conn-handoff", AgentType::Gemini, None, EventEmitter::Noop)
         .await;
     let err = manager
-        .adopt_connection(seed, process, BTreeMap::new(), EventEmitter::Noop)
+        .adopt_connection(seed, process, BTreeMap::new(), EventEmitter::Noop, None)
         .await
         .expect_err("同号的连接已经在了");
     assert!(err.to_string().contains("already registered"), "{err}");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(process_is_running(pid), "拒绝认领时不杀 agent");
+}
+
+/// 启动认领（#1982 第 7 行）：委派令牌登记回令牌表（原来那个 `codeg-mcp` 拿原来的令牌
+/// 调工具能过令牌这一关），连接断开时照常收回；登记回去的临时目录交给认领回来的连接：
+/// 下次交出时照样进清单，agent 退出以后删掉。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_adopted_connection_gets_its_delegation_token_and_scratch_dir_back() {
+    let mut h = Harness::start().await;
+    h.turn("hello").await;
+    give_it_some_state(&h).await;
+    let pid = h.pid.load(std::sync::atomic::Ordering::SeqCst);
+    let ticket = h.handoff().await.expect("回合之间能交出");
+    let (seed, process) = take_over(ticket);
+    assert_eq!(seed.delegation_token.as_deref(), Some("tok-made-up"));
+
+    let manager = crate::acp::manager::ConnectionManager::new();
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    let data = tempfile::tempdir().unwrap();
+    let (_broker, tokens, ..) = crate::app_state::build_delegation_stack(
+        &manager,
+        db.conn.clone(),
+        data.path().to_path_buf(),
+    );
+    assert!(
+        tokens.lookup("tok-made-up").await.is_none(),
+        "新进程的令牌表是空的"
+    );
+
+    let root = crate::acp::scratch_dir::scratch_root();
+    crate::acp::scratch_dir::create_root(&root).unwrap();
+    let name = format!(
+        "{}-{}",
+        std::process::id(),
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    let dir = root.join(&name);
+    std::fs::create_dir(&dir).unwrap();
+    let scratch = crate::acp::scratch_dir::adopt(&name).expect("临时目录登记回去");
+
+    manager
+        .adopt_connection(
+            seed,
+            process,
+            BTreeMap::new(),
+            EventEmitter::Noop,
+            Some(scratch),
+        )
+        .await
+        .expect("认领");
+
+    let entry = tokens
+        .lookup("tok-made-up")
+        .await
+        .expect("原来的令牌登记回令牌表了");
+    assert_eq!(entry.parent_connection_id, "conn-handoff");
+    let candidates = manager.handoff_candidates().await;
+    assert_eq!(candidates.len(), 1);
+    // 交出槽只有 `codeg-server` 才配（桌面版不交接）。
+    if !cfg!(feature = "tauri-runtime") {
+        assert_eq!(
+            candidates[0].scratch_dir.as_deref(),
+            Some(name.as_str()),
+            "下次交出时临时目录照样进清单"
+        );
+    }
+
+    let (cmd_tx, _) = registered(&manager, "conn-handoff").await.expect("登记着");
+    let _ = cmd_tx.send(ConnectionCommand::Disconnect).await;
+    h.wait_until("认领回来的连接断开以后 agent 结束", || {
+        !process_is_running(pid)
+    })
+    .await;
+    wait_unregistered(&manager, "conn-handoff").await;
+    assert!(
+        tokens.lookup("tok-made-up").await.is_none(),
+        "连接断开时令牌照常收回"
+    );
+    h.wait_until("agent 退出以后临时目录删掉", || !dir.exists())
+        .await;
 }

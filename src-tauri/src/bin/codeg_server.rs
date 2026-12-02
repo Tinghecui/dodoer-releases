@@ -105,6 +105,13 @@ fn main() -> ExitCode {
         .unwrap_or_else(|_| default_data_dir());
     let resolved_data_dir = codeg_lib::git_credential::absolutize(&resolved_data_dir);
     std::env::set_var("CODEG_DATA_DIR", &resolved_data_dir);
+    // 交接（#1982）：原地换上来的程序先收下上一代交出来的连接：清单改名存档、清单里的 fd
+    // 补上 close-on-exec、agent 的临时目录登记回去。在这里做：还是单线程、还没起任何
+    // 子进程（不会带走这些 fd）、启动清扫之前（不删这些临时目录）。日志等日志开了再打。
+    let boot = Boot {
+        #[cfg(target_os = "linux")]
+        handoff: codeg_lib::handoff::adopt::take_at_boot(&resolved_data_dir),
+    };
     // This process's `codeg-cli` discovery file, for everything it starts: a
     // CLI run from one of its terminals or agents connects back to THIS
     // runtime, not to whichever else shares the data directory. Overrides a
@@ -136,6 +143,7 @@ fn main() -> ExitCode {
     let _log_guard =
         codeg_lib::handoff::exec::HeldLogGuard::hold(codeg_lib::logging::init::init_server());
     codeg_lib::cowork::log_startup();
+    boot.log();
     // Cowork fork: Sentry, when CODEG_TELEMETRY_* says so (`telemetry`). Now,
     // before any thread exists: threads started later inherit the client.
     // Dropped before `_log_guard`, so what is queued is sent first.
@@ -192,6 +200,8 @@ fn main() -> ExitCode {
     // Before anything opens the database (see `runtime_lock`): every server
     // shares the data directory, and waits while a `codeg-cli --standalone`
     // server has it — which itself takes it alone, or leaves untouched.
+    // 交接换上来的程序也在这里重新拿锁（上一代的锁随 close-on-exec 在 `execve` 时放掉了）：
+    // 清单在上面已经收下，这之前没有任何东西碰数据库。
     // 启动时要不要把上次留下的 `in_progress` 标成被打断：探测一定在拿自己的锁之前
     // （拿了以后自己的锁也算「别人」）。桌面版的子进程也扫：app 拿着共享锁但自己不跑智能体，
     // 子进程崩了 app 会重启它，只按「只有自己」判断的话永远扫不到。
@@ -275,7 +285,45 @@ fn main() -> ExitCode {
             proxy_auth_config,
             stdin_closed,
             scan_stranded_turns,
+            boot,
         ))
+}
+
+/// 启动时收下的交接（#1982 第 7 行），只有 Linux 上有。
+struct Boot {
+    #[cfg(target_os = "linux")]
+    handoff: codeg_lib::handoff::adopt::BootFinding,
+}
+
+impl Boot {
+    /// 日志开了以后打：有没有清单、认不认领、哪些连接的 fd 已经不在。
+    fn log(&self) {
+        #[cfg(target_os = "linux")]
+        match &self.handoff {
+            codeg_lib::handoff::adopt::BootFinding::Nothing => {}
+            codeg_lib::handoff::adopt::BootFinding::Ignored(reason) => tracing::warn!(
+                "[handoff] not adopting from the handoff manifest, starting normally: {reason}"
+            ),
+            codeg_lib::handoff::adopt::BootFinding::Found(handoff) => {
+                tracing::info!(
+                    "[handoff] handoff manifest found: {} connection(s) to adopt",
+                    handoff.connections.len()
+                );
+                for (id, reason) in &handoff.dropped {
+                    tracing::warn!("[handoff] connection {id} cannot be adopted: {reason}");
+                }
+            }
+        }
+    }
+
+    /// 启动扫描不把它们当遗留 `in_progress` 的对话：交接清单里的，由原来的 agent 接着跑。
+    fn keep_conversations(&self) -> Vec<i32> {
+        #[cfg(target_os = "linux")]
+        if let codeg_lib::handoff::adopt::BootFinding::Found(handoff) = &self.handoff {
+            return handoff.conversation_ids();
+        }
+        Vec::new()
+    }
 }
 
 /// stdin 关闭以后最多等这么久就退出：停机要先取消回合（最多 5 秒）、断开智能体
@@ -286,6 +334,7 @@ async fn async_main(
     proxy_auth_config: Option<codeg_lib::web::proxy_auth::ProxyAuthConfig>,
     stdin_closed: Option<tokio::sync::oneshot::Receiver<()>>,
     scan_stranded_turns: bool,
+    boot: Boot,
 ) -> ExitCode {
     let port: u16 = std::env::var("CODEG_PORT")
         .ok()
@@ -349,8 +398,13 @@ async fn async_main(
     codeg_lib::cowork::secure_db_files(&data_dir);
 
     // 任何引擎和服务起来之前：上次没跑完（崩溃、被杀、断电）留下的回合标成被打断。
+    // 交接清单里的对话不扫：原来的 agent 进程还在，换完接着跑。
     if scan_stranded_turns {
-        codeg_lib::commands::conversations::interrupt_stranded_turns_core(&db.conn).await;
+        codeg_lib::commands::conversations::interrupt_stranded_turns_except_core(
+            &db.conn,
+            &boot.keep_conversations(),
+        )
+        .await;
     }
 
     // Logging phase 2: override the default level from the persisted
@@ -592,6 +646,27 @@ async fn async_main(
             (None, None) => Arc::new(codeg_lib::acp::computer_tools::NoComputerDesktop),
         },
     );
+
+    // 交接（#1982 第 7 行）：委派服务有了以后、开始接请求以前，一条一条认领上一代交出来的
+    // 连接（委派令牌登记回去），认领上的对话从 `restart-resume.json` 里去掉（下面
+    // `run_live` 只接没认领上的）。交接前被取消的回合各发一句接着做，发到原来那条连接。
+    #[cfg(target_os = "linux")]
+    if let codeg_lib::handoff::adopt::BootFinding::Found(handoff) = boot.handoff {
+        let host = codeg_lib::handoff::adopt::ServerAdoptHost {
+            db: codeg_lib::db::AppDatabase {
+                conn: state.db.conn.clone(),
+            },
+            manager: state.connection_manager.clone_ref(),
+            emitter: state.emitter.clone(),
+            data_dir: state.data_dir.clone(),
+        };
+        let report = codeg_lib::handoff::adopt::adopt_all(&host, &state.data_dir, handoff).await;
+        tokio::spawn(async move {
+            codeg_lib::handoff::adopt::send_auto_messages(&host, report.messages).await;
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = boot;
 
     // Awaited: auto-connect has been tried for every chat channel before the
     // server binds.

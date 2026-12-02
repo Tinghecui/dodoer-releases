@@ -2802,7 +2802,7 @@ impl ConnectionManager {
 
     /// 认领上一代交出来的一条连接（#1982 第 4 行），用原来的 `connection_id` 登记，
     /// 见 [`crate::acp::connection::adopt_agent_connection`]。`runtime_env` 是这个 agent
-    /// 现在的启动环境，和新起一个时一样算。
+    /// 现在的启动环境，和新起一个时一样算；`scratch` 是登记回去的 agent 临时目录。
     ///
     /// 启动认领（第 7 行）一条一条调它，不要一次起很多。
     #[cfg(target_os = "linux")]
@@ -2812,6 +2812,7 @@ impl ConnectionManager {
         process: crate::acp::agent_process::adopted::AdoptedProcess,
         runtime_env: BTreeMap<String, String>,
         emitter: EventEmitter,
+        scratch: Option<crate::acp::scratch_dir::LaunchScratch>,
     ) -> Result<String, AcpError> {
         let connection_id = seed.connection_id.clone();
         crate::acp::connection::adopt_agent_connection(
@@ -2819,6 +2820,7 @@ impl ConnectionManager {
             process,
             runtime_env,
             emitter,
+            scratch,
             self.connections.clone(),
             self.delegation_snapshot(),
             self.terminal_shell_config.clone(),

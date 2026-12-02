@@ -607,6 +607,37 @@ pub fn create(agent: AgentType) -> Option<LaunchScratch> {
     None
 }
 
+/// 启动认领（#1982 第 7 行）：上一代起 agent 时建的临时目录（`name` 是交接清单里记的目录名）
+/// 登记回登记表，交给认领回来的连接，agent 退出时照常 `release`。
+///
+/// 原地换程序 pid 不变，目录名里的 pid 还是自己的：不登记的话启动清扫
+/// （[`sweep_own_orphans`]）会把它当成遗留删掉，而 agent 还在用它。要在启动清扫之前调。
+/// 名字不是自己 pid 的、哪个清扫根下都没有这个目录、已经登记过的，回 `None`。
+pub fn adopt(name: &str) -> Option<LaunchScratch> {
+    adopt_in(&sweep_roots(), name, std::process::id())
+}
+
+/// [`adopt`] over explicit roots and pid, for tests.
+fn adopt_in(roots: &[PathBuf], name: &str, our_pid: u32) -> Option<LaunchScratch> {
+    // 只认 `<pid>-<8 位十六进制>` 的形状（名字从清单来，带 `/`、`..` 的对不上这个形状）。
+    if pid_from_dir_name(name) != Some(our_pid) {
+        return None;
+    }
+    let path = roots
+        .iter()
+        .map(|root| root.join(name))
+        .find(|path| path.is_dir())?;
+    // INVARIANT 1 的同一条规矩：登记了才算自己的。已经登记过的不再交出第二份。
+    if !register(name) {
+        return None;
+    }
+    Some(LaunchScratch {
+        name: name.to_string(),
+        path,
+        released: false,
+    })
+}
+
 /// `create_dir_all` for the root, private on Unix and refused if it is not ours.
 ///
 /// `0700` rather than the umask default because `short_root` puts the root in
@@ -1377,6 +1408,56 @@ mod tests {
             !orphan.exists(),
             "and the guard must not cost a real orphan its reclaim"
         );
+    }
+
+    /// 启动认领：上一代的临时目录登记回去以后，启动清扫不删它；认领回来的连接结束时
+    /// 照常 `release` 掉。
+    #[test]
+    fn an_adopted_scratch_dir_survives_the_startup_sweep() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let roots = [root.path().to_path_buf()];
+        let name = new_dir_name(std::process::id());
+        let kept = root.path().join(&name);
+        let orphan = root.path().join(new_dir_name(std::process::id()));
+        for dir in [&kept, &orphan] {
+            std::fs::create_dir(dir).expect("create");
+        }
+
+        let scratch = adopt_in(&roots, &name, std::process::id()).expect("登记回去");
+        assert_eq!(scratch.name(), name);
+        assert_eq!(scratch.path(), kept.as_path());
+        assert!(is_registered(&name));
+
+        sweep_own_orphans_in(&roots, Path::new("/nonexistent-temp"));
+        assert!(kept.exists(), "登记回去的目录不被启动清扫删掉");
+        assert!(!orphan.exists(), "没登记的照删");
+
+        // 同一个名字不能认领两遍。
+        assert!(adopt_in(&roots, &name, std::process::id()).is_none());
+
+        scratch.release();
+        assert!(!is_registered(&name));
+    }
+
+    /// 别的 pid 的目录、不存在的目录、不是临时目录形状的名字（含路径）不认领。
+    #[test]
+    fn only_our_own_existing_scratch_dirs_are_adopted() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let roots = [root.path().to_path_buf()];
+        let foreign = new_dir_name(std::process::id().wrapping_add(1));
+        std::fs::create_dir(root.path().join(&foreign)).expect("create");
+        assert!(adopt_in(&roots, &foreign, std::process::id()).is_none());
+        assert!(!is_registered(&foreign));
+        assert!(root.path().join(&foreign).exists());
+
+        let missing = new_dir_name(std::process::id());
+        assert!(adopt_in(&roots, &missing, std::process::id()).is_none());
+        assert!(!is_registered(&missing));
+
+        let ours = new_dir_name(std::process::id());
+        std::fs::create_dir(root.path().join(&ours)).expect("create");
+        let sneaky = format!("../{ours}");
+        assert!(adopt_in(&roots, &sneaky, std::process::id()).is_none());
     }
 
     #[test]

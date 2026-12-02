@@ -6,6 +6,9 @@
 //! - 带哪些 fd：只有交接清单里列的（agent 的三个管道）去掉 close-on-exec，其余 3 号以上的
 //!   一律补上 close-on-exec，`execve` 以后一个都不多留。`execve` 失败时改过的都改回去。
 //! - `execve` 不跑析构：日志的 guard 在这之前手动丢掉（丢掉就是把缓冲的日志写完）。
+//! - 启动时读走的密钥（令牌、遥测配置）：写进一根新管道，读端也带过去，fd 号放在换上去的
+//!   程序的环境里（[`exec_handing_secrets`]，第 8 行）；新程序在 `cowork::init_process_env`
+//!   一开头读完、关掉。
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -172,6 +175,17 @@ pub fn exec_keeping(
     argv: &[OsString],
     keep: &[std::os::fd::RawFd],
 ) -> std::io::Error {
+    exec_keeping_with_env(target, argv, keep, &[])
+}
+
+/// [`exec_keeping`]，换上去的程序的环境在现在的基础上再加上 `env`（本进程的环境不改）。
+#[cfg(target_os = "linux")]
+fn exec_keeping_with_env(
+    target: &std::path::Path,
+    argv: &[OsString],
+    keep: &[std::os::fd::RawFd],
+    env: &[(&str, &str)],
+) -> std::io::Error {
     use std::os::unix::process::CommandExt;
 
     let changed = match prepare_fds(keep) {
@@ -188,10 +202,39 @@ pub fn exec_keeping(
     if let Some((argv0, rest)) = argv.split_first() {
         command.arg0(argv0).args(rest);
     }
+    command.envs(env.iter().copied());
     let err = command.exec();
     changed.restore();
     tracing::error!("[handoff] execve {} failed: {err}", target.display());
     err
+}
+
+/// 交接时真正用的换法：[`exec_keeping`]，另外把启动时读走的密钥（令牌、遥测配置，
+/// [`crate::cowork::handoff_secrets`]）写进一根新管道，读端也带过去，fd 号放在
+/// [`crate::cowork::HANDOFF_SECRETS_FD_ENV`] 里（只在换上去的程序的环境里，不改本进程的）。
+/// 密钥不落盘、不进环境变量、不出现在命令行。返回的一定是错误，这时管道已经关掉。
+#[cfg(target_os = "linux")]
+pub fn exec_handing_secrets(
+    target: &std::path::Path,
+    argv: &[OsString],
+    keep: &[std::os::fd::RawFd],
+) -> std::io::Error {
+    use std::os::fd::AsRawFd;
+
+    let secrets = match crate::cowork::secrets_pipe(&crate::cowork::handoff_secrets()) {
+        Ok(read_end) => read_end,
+        Err(e) => return e,
+    };
+    let mut keep = keep.to_vec();
+    keep.push(secrets.as_raw_fd());
+    let fd = secrets.as_raw_fd().to_string();
+    exec_keeping_with_env(
+        target,
+        argv,
+        &keep,
+        &[(crate::cowork::HANDOFF_SECRETS_FD_ENV, fd.as_str())],
+    )
+    // 失败：`secrets` 在这里丢掉，管道关掉。
 }
 
 #[cfg(test)]

@@ -36,7 +36,6 @@ pub async fn handoff(
     if let Some(reason) = crate::handoff::unsupported_reason(exit_on_stdin_eof.as_deref()) {
         return Err(not_supported(reason));
     }
-    crate::cowork::ensure_handoff_allowed()?;
     run(state, params.deadline()).await
 }
 

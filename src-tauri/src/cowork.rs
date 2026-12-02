@@ -50,6 +50,10 @@
 //! or supplied through `CODEG_TOKEN_FILE` / `CODEG_TOKEN`); in-place restarts
 //! (self-update, restart, rollback) are refused when it came from a file,
 //! since the stripped `CODEG_TOKEN_FILE` would not survive the re-exec.
+//! The handoff (`/api/handoff`, #1982) is not refused: it hands the token, its
+//! source and the telemetry settings to the new program through an inherited
+//! pipe ([`HandoffSecrets`]), never on disk, in the environment or on the
+//! command line.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -96,7 +100,8 @@ const SECRET_VARS: &[&str] = &[
 const SECRET_PREFIXES: &[&str] = &["COWORK_TOKEN"];
 
 /// Where the access token came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TokenSource {
     /// `CODEG_TOKEN_FILE` (or its alias).
     File,
@@ -366,6 +371,8 @@ fn make_non_dumpable() {}
 /// reads `CODEG_*`. An `Err` is fatal (fail closed: a configured token file
 /// that cannot be read must not fall back to a generated token).
 pub fn init_process_env() -> Result<(), String> {
+    // 交接（#1982）原地换上来的：上一代把令牌、遥测配置经一根继承的管道交过来了。
+    let handed = take_handed_secrets()?;
     let env = |k: &str| std::env::var(k).ok();
     for (name, value) in alias_exports(&env) {
         std::env::set_var(name, value);
@@ -376,15 +383,17 @@ pub fn init_process_env() -> Result<(), String> {
     // `settings()` hands out.
     let env_token = settings.env_token.take();
 
-    let (token, source) = match settings.token_file.as_deref() {
-        Some(path) => {
+    let (token, source) = match (&handed, settings.token_file.as_deref()) {
+        // 令牌文件、`CODEG_TOKEN` 都已经从环境里删掉（fd 0 也换成了空设备），用交过来的。
+        (Some(handed), _) => (handed.token.clone(), handed.token_source),
+        (None, Some(path)) => {
             let token = read_token_file(path)?;
             if reads_stdin(path) {
                 detach_stdin();
             }
             (Some(token), TokenSource::File)
         }
-        None => match env_token {
+        (None, None) => match env_token {
             Some(t) => (Some(t), TokenSource::Env),
             None => (None, TokenSource::Default),
         },
@@ -400,13 +409,16 @@ pub fn init_process_env() -> Result<(), String> {
     }
 
     // `CODEG_TELEMETRY_*`: read here and removed, like the secrets below.
-    crate::telemetry::take_env();
+    // 交接换上来的：用上一代启动时读到的那几个（环境里已经没有了）。
+    let secrets_handed_stripped = handed.as_ref().is_some_and(|h| h.secrets_stripped);
+    crate::telemetry::take_env_from(handed.map(|h| h.telemetry_env));
 
     let stripped = strip_secret_env();
+    let secrets_stripped = !stripped.is_empty() || secrets_handed_stripped;
     // The original environment block stays readable at /proc/<pid>/environ
     // after `remove_var`; hide it (and our memory) from same-user processes
     // whenever it held a secret or the token came from a file.
-    if source == TokenSource::File || !stripped.is_empty() {
+    if source == TokenSource::File || secrets_stripped {
         make_non_dumpable();
     }
 
@@ -414,7 +426,7 @@ pub fn init_process_env() -> Result<(), String> {
         settings,
         token,
         source,
-        secrets_stripped: !stripped.is_empty(),
+        secrets_stripped,
     });
     Ok(())
 }
@@ -631,41 +643,160 @@ fn reexec_allowed_for(source: TokenSource, supervised: bool) -> Result<(), AppCo
     }
 }
 
-/// 交接入口（`/api/handoff`，#1982）能不能原地换程序：启动时读走、从环境里删掉的东西
-/// （令牌文件或 `CODEG_TOKEN` 给的令牌、`strip_secret_env` 删掉的密钥、环境变量给的遥测配置）
-/// `execve` 以后新程序拿不到，令牌丢了就是所有人都登不进来。这些东西经继承的匿名 fd
-/// 交过去是 #1982 第 8 行的事，在那之前有它们就拒绝。
+// ---- 交接时带给新程序的密钥（#1982 第 8 行）----
+
+/// 原地换程序（`/api/handoff`）时，旧程序把启动时读走、从环境里删掉的东西经一个继承下去的
+/// 匿名管道交给新程序，管道读端的 fd 号放在这个环境变量里（只有 fd 号，不是密钥）。
+/// 新程序在 [`init_process_env`] 一开头读完、关掉，并把变量删掉。
+pub const HANDOFF_SECRETS_FD_ENV: &str = "CODEG_HANDOFF_SECRETS_FD";
+
+/// 交给新程序的东西读不读得完的上限：令牌加几个遥测配置，远小于这个数，也小于管道的
+/// 内核缓冲（64 KiB），写的一方不会卡住。
+pub const HANDOFF_SECRETS_MAX: usize = 32 * 1024;
+
+/// 交接时带给新程序的：启动时读走、`execve` 以后新程序从环境和 fd 0 都拿不到的东西。
 ///
-/// 和 [`ensure_reexec_allowed`] 分开：交接不看 `CODEG_UPDATE_DISABLED`（Cowork 一直开着它，
-/// 版本由控制面换，换的正是这个入口），也不看 supervisor（原地换程序不经过它的环境）。
-/// 网页的「重启 / 自升级」照旧走 [`ensure_reexec_allowed`]。
-pub fn ensure_handoff_allowed() -> Result<(), AppCommandError> {
-    let (source, stripped) = match resolved() {
-        Some(r) => (r.source, r.secrets_stripped),
-        None => (TokenSource::Default, false),
-    };
-    handoff_allowed_for(source, stripped, crate::telemetry::config_came_from_env())
+/// - 令牌和它的来源：`CODEG_TOKEN_FILE`（fd 0 读完换成了空设备）、`CODEG_TOKEN` 都已经从
+///   环境里删掉，新程序拿不到就会换一个令牌，所有人都登不进来；
+/// - 遥测配置：`CODEG_TELEMETRY_*` 读完就从环境里删掉（[`crate::telemetry::take_env`]）；
+/// - 启动时有没有删过密钥：新程序据此照旧把自己设成不可转储。
+///
+/// `strip_secret_env` 删掉的另外几个（`PASEO_PASSWORD`、`COWORK_PASSWORD`、令牌的别名）
+/// 服务端自己不用，只是不让子进程继承，不传。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffSecrets {
+    pub token: Option<String>,
+    pub token_source: TokenSource,
+    pub secrets_stripped: bool,
+    /// 启动时读到的 `CODEG_TELEMETRY_*`、`COWORK_TELEMETRY_*`，原样。
+    #[serde(default)]
+    pub telemetry_env: BTreeMap<String, String>,
 }
 
-fn handoff_allowed_for(
-    source: TokenSource,
-    secrets_stripped: bool,
-    telemetry_from_env: bool,
-) -> Result<(), AppCommandError> {
-    let lost = match source {
-        TokenSource::File => Some("the access token (CODEG_TOKEN_FILE)"),
-        TokenSource::Env => Some("the access token (CODEG_TOKEN)"),
-        TokenSource::Default if secrets_stripped => Some("secrets removed from the environment"),
-        TokenSource::Default if telemetry_from_env => {
-            Some("the telemetry settings (CODEG_TELEMETRY_*)")
-        }
-        TokenSource::Default => None,
+impl std::fmt::Debug for HandoffSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 令牌、遥测的 DSN 不进日志、不进断言的报错。
+        f.debug_struct("HandoffSecrets")
+            .field("token", &self.token.as_ref().map(|_| "(hidden)"))
+            .field("token_source", &self.token_source)
+            .field("secrets_stripped", &self.secrets_stripped)
+            .field(
+                "telemetry_env",
+                &self.telemetry_env.keys().collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+/// 这个进程现在要交给新程序的东西。
+pub fn handoff_secrets() -> HandoffSecrets {
+    let (secrets_stripped, token_source) = match resolved() {
+        Some(r) => (r.secrets_stripped, r.source),
+        None => (false, token_source()),
     };
-    match lost {
-        Some(what) => Err(AppCommandError::permission_denied(format!(
-            "Handoff is not available yet: {what} would not survive replacing the program in place; restart the service instead"
-        ))),
-        None => Ok(()),
+    HandoffSecrets {
+        token: token_override(),
+        token_source,
+        secrets_stripped,
+        telemetry_env: crate::telemetry::taken_env(),
+    }
+}
+
+/// 把 `secrets` 写进一根新管道，写端关掉，返回读端（带 close-on-exec：只有交接编排把它
+/// 列进 `execve` 要带的 fd 时才带过去）。不落盘，不进环境变量，不出现在命令行。
+///
+/// 用管道不用 memfd：读走就没了，新程序读完以后，别人再打开这个 fd 也什么都读不到。
+#[cfg(unix)]
+pub fn secrets_pipe(secrets: &HandoffSecrets) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+
+    let body = serde_json::to_vec(secrets).map_err(std::io::Error::other)?;
+    if body.len() > HANDOFF_SECRETS_MAX {
+        return Err(std::io::Error::other(format!(
+            "the secrets to hand over are {} bytes, more than {HANDOFF_SECRETS_MAX}",
+            body.len()
+        )));
+    }
+    // 两头都带 close-on-exec。
+    let (reader, mut writer) = std::io::pipe()?;
+    // 写端不阻塞：万一写不下（内核缓冲比这还小）就报错放弃交接，不卡住交接编排。
+    // SAFETY: 只改这个刚建的 fd 的标志。
+    unsafe {
+        let fd = writer.as_raw_fd();
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    writer.write_all(&body)?;
+    // 写端关掉：读的一方读到结尾就是读完了。
+    drop(writer);
+    Ok(std::os::fd::OwnedFd::from(reader))
+}
+
+/// 读 `fd` 里交过来的东西，读完关掉。`fd` 必须是一根管道、不是 0～2。
+#[cfg(unix)]
+fn read_handed_secrets_fd(fd: std::os::fd::RawFd) -> Result<HandoffSecrets, String> {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+
+    // 0～2 是自己的标准输入输出，不是交过来的。
+    if fd < 3 {
+        return Err(format!(
+            "{HANDOFF_SECRETS_FD_ENV}={fd} is not a handed-over pipe"
+        ));
+    }
+    // SAFETY: fstat 只往这块栈上的内存里写；fd 不开着时返回 -1。
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut stat) } != 0 {
+        return Err(format!(
+            "{HANDOFF_SECRETS_FD_ENV}={fd}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if stat.st_mode & libc::S_IFMT != libc::S_IFIFO {
+        return Err(format!("{HANDOFF_SECRETS_FD_ENV}={fd} is not a pipe"));
+    }
+    // SAFETY: 上面查过它开着、是一根管道；它是上一代特意交过来的，本进程别处不会拿着它。
+    // 交给 `File` 管，读完（或出错）时关掉。
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut body = Vec::new();
+    file.take(HANDOFF_SECRETS_MAX as u64 + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("reading the handed-over secrets: {e}"))?;
+    if body.len() > HANDOFF_SECRETS_MAX {
+        return Err(format!(
+            "the handed-over secrets are more than {HANDOFF_SECRETS_MAX} bytes"
+        ));
+    }
+    serde_json::from_slice(&body)
+        .map_err(|e| format!("the handed-over secrets are unreadable: {e}"))
+}
+
+/// [`init_process_env`] 一开头调：有 [`HANDOFF_SECRETS_FD_ENV`] 就是交接换上来的，读出
+/// 上一代交过来的东西（变量删掉、fd 读完关掉）；没有回 `None`。读不了是致命错误
+/// （fail closed：拿不到原来的令牌就不能起来，systemd 会照普通重启再拉起来）。
+fn take_handed_secrets() -> Result<Option<HandoffSecrets>, String> {
+    let Some(raw) = std::env::var_os(HANDOFF_SECRETS_FD_ENV) else {
+        return Ok(None);
+    };
+    std::env::remove_var(HANDOFF_SECRETS_FD_ENV);
+    // 交过来的有令牌：读之前就不让同一账户的进程（agent）读这个进程的内存和 fd。
+    make_non_dumpable();
+    let fd = raw
+        .to_str()
+        .and_then(|v| v.parse::<i32>().ok())
+        .ok_or_else(|| format!("{HANDOFF_SECRETS_FD_ENV} is not an fd number"))?;
+    #[cfg(unix)]
+    {
+        read_handed_secrets_fd(fd).map(Some)
+    }
+    #[cfg(not(unix))]
+    {
+        Err(format!(
+            "{HANDOFF_SECRETS_FD_ENV}={fd}: handoff is not supported on this platform"
+        ))
     }
 }
 
@@ -2740,23 +2871,74 @@ mod tests {
         assert!(get(&[("CODEG_BRIDGE_HOST_PATTERN", "*.dev.x")], true).is_empty());
     }
 
-    /// 交接（#1982）：令牌、删掉的密钥、环境变量给的遥测配置在原地换程序以后都会丢，
-    /// 有其中任何一样就拒绝；和网页的「重启 / 自升级」不同，不看 supervisor。
-    #[test]
-    fn handoff_needs_everything_read_at_startup_to_survive() {
-        assert!(handoff_allowed_for(TokenSource::Default, false, false).is_ok());
-        for (source, stripped, telemetry) in [
-            (TokenSource::File, false, false),
-            (TokenSource::Env, false, false),
-            (TokenSource::Default, true, false),
-            (TokenSource::Default, false, true),
-        ] {
-            let err = handoff_allowed_for(source, stripped, telemetry).unwrap_err();
-            assert_eq!(err.code, crate::app_error::AppErrorCode::PermissionDenied);
-            assert!(err.message.contains("Handoff"), "{}", err.message);
+    fn made_up_secrets() -> HandoffSecrets {
+        HandoffSecrets {
+            token: Some("tok-made-up-for-handoff".into()),
+            token_source: TokenSource::File,
+            secrets_stripped: true,
+            telemetry_env: BTreeMap::from([
+                (
+                    "CODEG_TELEMETRY_ENV".to_string(),
+                    "staging-made-up".to_string(),
+                ),
+                ("CODEG_TELEMETRY".to_string(), "off".to_string()),
+            ]),
         }
-        // 网页的「重启 / 自升级」的限制不变。
-        assert!(reexec_allowed_for(TokenSource::Env, true).is_ok());
+    }
+
+    #[cfg(unix)]
+    fn fd_is_open(fd: std::os::fd::RawFd) -> bool {
+        // SAFETY: F_GETFD 只查不改。
+        unsafe { libc::fcntl(fd, libc::F_GETFD) != -1 }
+    }
+
+    /// 交接（#1982 第 8 行）：令牌、来源、遥测配置经一根管道原样交过去；读的一方读完就关；
+    /// 管道读端带 close-on-exec（只有交接编排列进清单时才带过 `execve`）。
+    #[cfg(unix)]
+    #[test]
+    fn handoff_secrets_go_through_a_pipe_and_the_reader_closes_it() {
+        use std::os::fd::IntoRawFd;
+        let secrets = made_up_secrets();
+        let read_end = secrets_pipe(&secrets).expect("写进管道");
+        // SAFETY: 只查。
+        let flags =
+            unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&read_end), libc::F_GETFD) };
+        assert!(flags & libc::FD_CLOEXEC != 0, "平时不带过 execve");
+        let fd = read_end.into_raw_fd();
+        assert_eq!(read_handed_secrets_fd(fd).expect("读回来"), secrets);
+        assert!(!fd_is_open(fd), "读完就关");
+        // 调试输出里没有令牌。
+        assert!(!format!("{secrets:?}").contains("tok-made-up"));
+    }
+
+    /// 环境变量指着的不是管道（普通文件、0～2）：拒绝，不读。
+    #[cfg(unix)]
+    #[test]
+    fn a_handed_secrets_fd_that_is_not_a_pipe_is_refused() {
+        use std::os::fd::IntoRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not-a-pipe");
+        std::fs::write(&path, serde_json::to_vec(&made_up_secrets()).unwrap()).unwrap();
+        let fd = std::fs::File::open(&path).unwrap().into_raw_fd();
+        assert!(read_handed_secrets_fd(fd).is_err());
+        for fd in 0..=2 {
+            assert!(read_handed_secrets_fd(fd).is_err());
+            assert!(fd_is_open(fd), "0～2 不碰");
+        }
+    }
+
+    /// 管道里的东西不完整（写的一方中途没了）：拒绝。
+    #[cfg(unix)]
+    #[test]
+    fn a_truncated_handoff_payload_is_refused() {
+        use std::io::Write;
+        use std::os::fd::IntoRawFd;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(br#"{"token":"tok-made-up","tok"#).unwrap();
+        drop(writer);
+        let fd = std::os::fd::OwnedFd::from(reader).into_raw_fd();
+        assert!(read_handed_secrets_fd(fd).is_err());
+        assert!(!fd_is_open(fd));
     }
 
     #[test]

@@ -29,6 +29,9 @@ pub mod orchestrate;
 // 启动认领：换上来的程序读清单、把连接一条条认领回来（第 7 行）。
 #[cfg(target_os = "linux")]
 pub mod adopt;
+// 端到端：真的另起一个进程交接、`execve`、认领（第 8 行）。交出槽只有 `codeg-server` 才配。
+#[cfg(all(test, target_os = "linux", not(feature = "tauri-runtime")))]
+mod e2e_tests;
 
 /// 这里能不能交接：只有 Linux 上的 `codeg-server`（不是桌面版），而且不是「stdin 断开即退出」
 /// 起的（桌面 app 起的本地 daemon、`codeg-cli --standalone`）。`exit_on_stdin_eof` 是

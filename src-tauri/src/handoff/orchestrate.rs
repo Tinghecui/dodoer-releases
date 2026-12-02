@@ -497,7 +497,7 @@ impl Replacement for InPlaceExec {
     }
 
     fn exec(&self, keep: &[i32]) -> std::io::Error {
-        super::exec::exec_keeping(&self.target, &self.argv, keep)
+        super::exec::exec_handing_secrets(&self.target, &self.argv, keep)
     }
 }
 

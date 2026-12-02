@@ -83,20 +83,41 @@ pub const FEATURES: &[&str] = &[
     "resume_after_restart",
 ];
 
+/// 服务端原地换程序、agent 不断（`POST /api/handoff`，#1982）。不在 [`FEATURES`] 里：
+/// 只有能交接的才报（[`features_for`]），控制面据此决定升级时调交接还是照旧重启。
+pub const HANDOFF_FEATURE: &str = "handoff";
+
+/// 这个服务端报的功能：[`FEATURES`]，能交接时（Linux 上的 `codeg-server`，不是
+/// 「stdin 断开即退出」起的）再加 [`HANDOFF_FEATURE`]。`exit_on_stdin_eof` 是
+/// `CODEG_EXIT_ON_STDIN_EOF` 的值。
+pub fn features_for(exit_on_stdin_eof: Option<&str>) -> Vec<&'static str> {
+    let mut features = FEATURES.to_vec();
+    if crate::handoff::unsupported_reason(exit_on_stdin_eof).is_none() {
+        features.push(HANDOFF_FEATURE);
+    }
+    features
+}
+
+/// 这个进程的 [`features_for`]。
+pub fn features() -> Vec<&'static str> {
+    let exit_on_stdin_eof = std::env::var(crate::runtime_lock::EXIT_ON_STDIN_EOF_ENV).ok();
+    features_for(exit_on_stdin_eof.as_deref())
+}
+
 /// The contract as one value: the `server_info` frame carries it as is
 /// (`ServerMsg::ServerInfo`), `/api/health` as [`health_fields`].
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ServerInfo {
     pub api_version: u32,
     pub min_desktop_version: &'static str,
-    pub features: &'static [&'static str],
+    pub features: Vec<&'static str>,
 }
 
 pub fn server_info() -> ServerInfo {
     ServerInfo {
         api_version: API_VERSION,
         min_desktop_version: MIN_DESKTOP_VERSION,
-        features: FEATURES,
+        features: features(),
     }
 }
 
@@ -125,9 +146,7 @@ mod tests {
             fields["min_desktop_version"],
             serde_json::json!(MIN_DESKTOP_VERSION)
         );
-        assert_eq!(
-            fields["features"],
-            serde_json::json!([
+        let mut expected = serde_json::json!([
                 "cowork_info",
                 "host_bridge_ws",
                 "system_resources",
@@ -139,8 +158,32 @@ mod tests {
                 "conversation_device_split",
                 "reload_web",
                 "resume_after_restart"
-            ])
-        );
+        ]);
+        if crate::handoff::unsupported_reason(
+            std::env::var(crate::runtime_lock::EXIT_ON_STDIN_EOF_ENV)
+                .ok()
+                .as_deref(),
+        )
+        .is_none()
+        {
+            expected.as_array_mut().unwrap().push("handoff".into());
+        }
+        assert_eq!(fields["features"], expected);
+    }
+
+    /// `handoff` 只在 Linux 上的 `codeg-server`（不是桌面版）报，「stdin 断开即退出」起的
+    /// （桌面 app 起的本地 daemon）不报；别的功能照报。
+    #[test]
+    fn handoff_is_reported_only_where_a_handoff_can_run() {
+        let server = cfg!(all(target_os = "linux", not(feature = "tauri-runtime")));
+        assert_eq!(features_for(None).contains(&HANDOFF_FEATURE), server);
+        assert_eq!(features_for(Some("0")).contains(&HANDOFF_FEATURE), server);
+        assert!(!features_for(Some("1")).contains(&HANDOFF_FEATURE));
+        for feature in FEATURES {
+            assert!(features_for(Some("1")).contains(feature));
+            assert!(features_for(None).contains(feature));
+        }
+        assert!(!FEATURES.contains(&HANDOFF_FEATURE), "只经 features_for 报");
     }
 
     #[test]

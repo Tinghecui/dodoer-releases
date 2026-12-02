@@ -55,15 +55,34 @@ pub const ERROR_ENVELOPES_PER_MINUTE: u32 = 30;
 const PAUSED_WITHOUT_ERRORS: &str = "transaction;span;log_item;log_byte;session;internal";
 
 static TAKEN: OnceLock<config::TelemetryConfig> = OnceLock::new();
+/// 读到的 `CODEG_TELEMETRY_*` 原样：交接（#1982）时交给原地换上来的新程序。
+static TAKEN_ENV: OnceLock<BTreeMap<String, String>> = OnceLock::new();
 
 /// Read the `CODEG_TELEMETRY_*` variables and remove them from the process
 /// environment. Call while still single-threaded (`cowork::init_process_env`).
 pub fn take_env() {
-    let config = config::resolve(&|k| std::env::var(k).ok());
+    take_env_from(None);
+}
+
+/// [`take_env`]，`handed` 给了时（交接换上来的程序：上一代启动时读到的那几个）按它算，
+/// 不看环境（环境里早就没有了）。环境里的照样删掉。
+pub fn take_env_from(handed: Option<BTreeMap<String, String>>) {
+    let raw = handed.unwrap_or_else(|| {
+        config::env_names()
+            .filter_map(|name| Some((name.clone(), std::env::var(&name).ok()?)))
+            .collect()
+    });
+    let config = config::resolve(&|k| raw.get(k).cloned());
     for name in config::env_names() {
         std::env::remove_var(name);
     }
     let _ = TAKEN.set(config);
+    let _ = TAKEN_ENV.set(raw);
+}
+
+/// 启动时读到的 `CODEG_TELEMETRY_*`（[`take_env_from`]），交接时交给新程序。
+pub fn taken_env() -> BTreeMap<String, String> {
+    TAKEN_ENV.get().cloned().unwrap_or_default()
 }
 
 /// What the web UI is told in `cowork_info.telemetry`.
@@ -140,12 +159,6 @@ pub fn is_db_refusal(error: &ApiError) -> bool {
 pub struct TelemetryGuard {
     #[cfg(feature = "telemetry")]
     _client: Option<client::ClientGuard>,
-}
-
-/// 遥测配置是不是启动时从环境变量读来的（读完已经从环境里删掉）。原地换程序（#1982）
-/// 以后新程序拿不到它，交接入口据此拒绝（`cowork::ensure_handoff_allowed`）。
-pub fn config_came_from_env() -> bool {
-    TAKEN.get().is_some_and(|config| config.from_env())
 }
 
 fn taken_config() -> config::TelemetryConfig {

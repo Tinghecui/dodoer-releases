@@ -79,9 +79,16 @@
     {
       "id": 7,
       "feature": "文件树、预览、文件搜索、文件标签跟随项目和刷新恢复",
-      "status": "stories-only",
-      "web": [],
-      "stories": "B3–B13"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/files.spec.mjs",
+          "stories": [
+            "B4"
+          ]
+        }
+      ],
+      "stories": "B3、B5–B13 只有故事；B4 的固定用例盖了展开目录、代码高亮、Markdown 预览、图片"
     },
     {
       "id": 8,
@@ -313,9 +320,16 @@
     {
       "id": 33,
       "feature": "Office、PDF 预览",
-      "status": "stories-only",
-      "web": [],
-      "stories": "K1–K3，K1 每次都报问题"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/files.spec.mjs",
+          "stories": [
+            "K2"
+          ]
+        }
+      ],
+      "stories": "K1 K3 只有故事，K1 每次都报问题；K2 的固定用例盖了 PDF 翻页、缩放、和会话并排"
     },
     {
       "id": 34,

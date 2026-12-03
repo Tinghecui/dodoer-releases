@@ -33,9 +33,13 @@
         {
           "file": "e2e/web/p0-1-portal.spec.mjs",
           "stories": ["Q6"]
+        },
+        {
+          "file": "e2e/web/portal-admin.spec.mjs",
+          "stories": ["Q7"]
         }
       ],
-      "stories": "Q7 Q8 Q14 Q15，Q8 Q14 几乎每晚报问题"
+      "stories": "Q8 Q14 Q15 只有故事，Q8 Q14 几乎每晚报问题；Q7 的固定用例盖了现开一次性员工、停用后登录被拒、启用后能登录、重置登录密码后原来的登录失效、停用和重置先确认、审计页有记录（不看兼管理员在工作区里的团队管理）"
     },
     {
       "id": 4,

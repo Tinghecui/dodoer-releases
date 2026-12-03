@@ -1,0 +1,14 @@
+{
+  "name": "push-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "通知中转站：手机应用登记换通知凭证，服务器带凭证发通知，Apple 推送密钥只放在这里",
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test --disable-warning=ExperimentalWarning tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

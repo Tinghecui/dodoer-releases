@@ -60,6 +60,9 @@ const eslintConfig = defineConfig([
     // The control plane: plain Node TypeScript with its own conventions and
     // its own test runner (`node --test`), not part of the Next app.
     "control/**",
+    // The push relay: the same kind of plain Node TypeScript service, with its
+    // own `node --test` tests (push-relay/README.md).
+    "push-relay/**",
   ]),
   eslintConfigPrettier,
   eslintPluginPrettierRecommended,

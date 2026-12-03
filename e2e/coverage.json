@@ -189,9 +189,16 @@
     {
       "id": 23,
       "feature": "自动化（模板、cron、立即运行、停用删除）",
-      "status": "stories-only",
-      "web": [],
-      "stories": "F1–F4、X7（X7 从没走过）"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/automations.spec.mjs",
+          "stories": [
+            "F4"
+          ]
+        }
+      ],
+      "stories": "F1–F3、X7 只有故事（X7 从没走过）；F4 的固定用例盖了从模板新建、停用后列表和筛选显示停用、删除先确认再消失，不等到点运行"
     },
     {
       "id": 24,

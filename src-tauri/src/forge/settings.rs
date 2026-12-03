@@ -49,6 +49,10 @@ pub const MAX_RULE_PATTERNS: usize = 100;
 pub const MAX_PATTERN_CHARS: usize = 200;
 /// Longest webhook secret accepted. Far above anything a forge generates.
 pub const MAX_SECRET_CHARS: usize = 256;
+/// 新保存的 webhook 口令最短多少个字符。这个接口不用登录就能访问，
+/// 只靠口令签名证明来源，太短的口令能被猜出来。已经存着的短口令照常读取、
+/// 照常校验，只在保存时要求换。
+pub const MIN_SECRET_CHARS: usize = 32;
 
 /// Reserved [`ForgePanelSettings::scenario_prompts`] key whose text is appended
 /// for EVERY scenario — the mirror of `STAGE_PROMPT_ALL`.
@@ -298,9 +302,17 @@ impl ForgeAutoSettings {
         }
         self.webhook_secret = trim_option(self.webhook_secret);
         if let Some(secret) = &self.webhook_secret {
-            if secret.chars().count() > MAX_SECRET_CHARS {
+            let chars = secret.chars().count();
+            if chars > MAX_SECRET_CHARS {
                 return Err(DbError::Validation(format!(
                     "the webhook secret is longer than {MAX_SECRET_CHARS} characters"
+                )));
+            }
+            // 只在保存时检查（这里是保存前的整理），读取已有配置不经过这里，
+            // 老的短口令换之前照常生效。
+            if chars < MIN_SECRET_CHARS {
+                return Err(DbError::Validation(format!(
+                    "the webhook secret must be at least {MIN_SECRET_CHARS} characters"
                 )));
             }
         }
@@ -911,17 +923,85 @@ mod tests {
         assert_eq!(off.webhook_secret.as_deref(), Some(secret.as_str()));
         assert_eq!(off.active_secret(), None, "off means deliveries are refused");
 
+        let typed = "my-own-secret-".repeat(3);
         let mine = ForgeAutoSettings {
-            webhook_secret: Some("  my-own-secret  ".into()),
+            webhook_secret: Some(format!("  {typed}  ")),
             ..auto_on(false, true)
         }
         .normalized()
         .expect("valid");
-        assert_eq!(mine.webhook_secret.as_deref(), Some("my-own-secret"));
+        assert_eq!(mine.webhook_secret.as_deref(), Some(typed.as_str()));
 
         // Two fresh secrets are not the same secret.
         let again = auto_on(false, true).normalized().expect("valid");
         assert_ne!(again.webhook_secret, on.webhook_secret);
+    }
+
+    /// 保存时口令至少 MIN_SECRET_CHARS 个字符：短口令能被猜出来，而这个
+    /// webhook 不用登录就能访问。按字符算、先去掉首尾空白再数；正好在边界上的放行。
+    #[test]
+    fn a_short_webhook_secret_is_refused_on_save() {
+        let short = ForgeAutoSettings {
+            webhook_secret: Some("s3cret12".into()),
+            ..auto_on(false, true)
+        };
+        let err = short.normalized().expect_err("too short");
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("webhook secret"), "{err}");
+
+        // 空白不算数：31 个字符加两边空格还是太短。
+        let padded = ForgeAutoSettings {
+            webhook_secret: Some(format!(" {} ", "x".repeat(MIN_SECRET_CHARS - 1))),
+            ..auto_on(false, true)
+        };
+        assert!(padded.normalized().is_err());
+
+        // webhook 关着也一样：保存下来的口令以后打开就会生效。
+        let off = ForgeAutoSettings {
+            webhook: false,
+            webhook_secret: Some("tiny".into()),
+            ..Default::default()
+        };
+        assert!(off.normalized().is_err());
+
+        // 边界本身放行；中文按字符数。
+        for ok in ["x".repeat(MIN_SECRET_CHARS), "密".repeat(MIN_SECRET_CHARS)] {
+            let stored = ForgeAutoSettings {
+                webhook_secret: Some(ok.clone()),
+                ..auto_on(false, true)
+            }
+            .normalized()
+            .expect("at the minimum");
+            assert_eq!(stored.webhook_secret.as_deref(), Some(ok.as_str()));
+        }
+    }
+
+    /// 已经存着的短口令（加最短长度之前保存的）读出来照常生效，不被清掉；
+    /// 保存别的范围时也不会因为它报错。只有保存它所在的范围时才要求换。
+    #[test]
+    fn an_existing_short_secret_still_loads_and_verifies() {
+        let raw = serde_json::json!({
+            "global": { "auto": { "webhook": true, "webhook_secret": "old-short" } },
+            "folders": {}
+        })
+        .to_string();
+        let mut store = decode(&raw).expect("decodes");
+        assert_eq!(
+            store.global.auto.webhook_secret.as_deref(),
+            Some("old-short")
+        );
+        assert_eq!(store.effective(7).auto.active_secret(), Some("old-short"));
+
+        // 保存一个文件夹自己的设置，不碰全局那份短口令。
+        store
+            .apply(Some(7), Some(ForgePanelSettings::default()), now())
+            .expect("another scope saves");
+        assert_eq!(store.global.auto.active_secret(), Some("old-short"));
+
+        // 原样再存全局：要求换口令，存着的那份不动。
+        let again = store.global.clone();
+        assert!(store.apply(None, Some(again), now()).is_err());
+        assert_eq!(store.global.auto.active_secret(), Some("old-short"));
     }
 
     /// The clock starts when auto-processing is switched ON, survives every

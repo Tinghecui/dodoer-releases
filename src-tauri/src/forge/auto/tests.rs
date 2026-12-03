@@ -60,6 +60,11 @@ async fn save_auto(p: &AutoProcessor, folder_id: Option<i32>, auto: ForgeAutoSet
     .expect("settings saved");
 }
 
+// 口令保存时至少 32 个字符（`settings::MIN_SECRET_CHARS`）。
+const SECRET: &str = "s3cret-s3cret-s3cret-s3cret-s3cret";
+const GLOBAL_SECRET: &str = "global-secret-global-secret-global";
+const FOLDER_SECRET: &str = "folder-secret-folder-secret-folder";
+
 fn webhook_on(secret: &str) -> ForgeAutoSettings {
     ForgeAutoSettings {
         webhook: true,
@@ -359,7 +364,7 @@ async fn a_delivery_nobody_takes_is_404() {
     let p = processor().await;
     let body = issue_payload("acme/app", "github.com");
     let outcome = p
-        .handle_webhook(&signed(&body, "s3cret", "issues"), &body)
+        .handle_webhook(&signed(&body, SECRET, "issues"), &body)
         .await;
     assert_eq!(outcome.status, 404, "{outcome:?}");
 }
@@ -371,13 +376,13 @@ async fn a_delivery_that_does_not_verify_is_401_and_nudges_nothing() {
     let p = processor().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let folder = project_folder(&p, dir.path(), "https://github.com/acme/app.git").await;
-    save_auto(&p, None, webhook_on("s3cret")).await;
+    save_auto(&p, None, webhook_on(SECRET)).await;
 
     let body = issue_payload("acme/app", "github.com");
     for headers in [
         signed(&body, "wrong secret", "issues"),
         http::HeaderMap::new(),
-        signed(b"another body", "s3cret", "issues"),
+        signed(b"another body", SECRET, "issues"),
     ] {
         let outcome = p.handle_webhook(&headers, &body).await;
         assert_eq!(outcome.status, 401, "{outcome:?}");
@@ -390,17 +395,15 @@ async fn pings_and_unrelated_events_are_answered_without_a_scan() {
     let p = processor().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let folder = project_folder(&p, dir.path(), "https://github.com/acme/app.git").await;
-    save_auto(&p, None, webhook_on("s3cret")).await;
+    save_auto(&p, None, webhook_on(SECRET)).await;
 
     let ping = br#"{"zen":"Keep it logically awesome."}"#;
-    let outcome = p
-        .handle_webhook(&signed(ping, "s3cret", "ping"), ping)
-        .await;
+    let outcome = p.handle_webhook(&signed(ping, SECRET, "ping"), ping).await;
     assert_eq!((outcome.status, outcome.message.as_str()), (200, "pong"));
 
     let body = issue_payload("acme/app", "github.com");
     let outcome = p
-        .handle_webhook(&signed(&body, "s3cret", "push"), &body)
+        .handle_webhook(&signed(&body, SECRET, "push"), &body)
         .await;
     assert_eq!(outcome.status, 200);
     assert!(outcome.message.contains("ignored"), "{outcome:?}");
@@ -414,11 +417,11 @@ async fn a_verified_delivery_for_another_repository_is_ignored() {
     let p = processor().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let folder = project_folder(&p, dir.path(), "https://github.com/acme/app.git").await;
-    save_auto(&p, None, webhook_on("s3cret")).await;
+    save_auto(&p, None, webhook_on(SECRET)).await;
 
     let body = issue_payload("acme/other", "github.com");
     let outcome = p
-        .handle_webhook(&signed(&body, "s3cret", "issues"), &body)
+        .handle_webhook(&signed(&body, SECRET, "issues"), &body)
         .await;
     assert_eq!(outcome.status, 200, "{outcome:?}");
     assert!(
@@ -436,17 +439,17 @@ async fn each_folder_verifies_against_the_secret_it_runs_under() {
     let p = processor().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let folder = project_folder(&p, dir.path(), "https://github.com/acme/app.git").await;
-    save_auto(&p, None, webhook_on("global-secret")).await;
-    save_auto(&p, Some(folder), webhook_on("folder-secret")).await;
+    save_auto(&p, None, webhook_on(GLOBAL_SECRET)).await;
+    save_auto(&p, Some(folder), webhook_on(FOLDER_SECRET)).await;
 
     let body = issue_payload("acme/app", "github.com");
     let outcome = p
-        .handle_webhook(&signed(&body, "global-secret", "issues"), &body)
+        .handle_webhook(&signed(&body, GLOBAL_SECRET, "issues"), &body)
         .await;
     assert_eq!(outcome.status, 401, "{outcome:?}");
 
     let outcome = p
-        .handle_webhook(&signed(&body, "folder-secret", "issues"), &body)
+        .handle_webhook(&signed(&body, FOLDER_SECRET, "issues"), &body)
         .await;
     assert_eq!(outcome.status, 202, "{outcome:?}");
 }
@@ -460,11 +463,11 @@ async fn a_verified_delivery_for_the_folders_repository_starts_a_scan() {
     let p = processor().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let folder = project_folder(&p, dir.path(), "git@github.com:Acme/App.git").await;
-    save_auto(&p, None, webhook_on("s3cret")).await;
+    save_auto(&p, None, webhook_on(SECRET)).await;
 
     let body = issue_payload("acme/app", "github.com");
     let outcome = p
-        .handle_webhook(&signed(&body, "s3cret", "issues"), &body)
+        .handle_webhook(&signed(&body, SECRET, "issues"), &body)
         .await;
     assert_eq!(outcome.status, 202, "{outcome:?}");
     assert!(p.with_state(folder, |s| s.last_delivery_at).is_some());

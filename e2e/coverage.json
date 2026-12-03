@@ -420,6 +420,18 @@
         }
       ],
       "stories": "O3；固定用例只盖改会话名，两边同时发消息、排队不互相覆盖仍归故事（要智能体回话）"
+    },
+    {
+      "id": 46,
+      "feature": "安全：文件面板的写操作不顺着软链目录写到工作区外",
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/security/symlink-write.spec.mjs",
+          "stories": ["S15"]
+        }
+      ],
+      "stories": "固定用例只盖新建文件；保存、新建文件夹、重命名、移动由后端单元测试盖"
     }
   ]
 }

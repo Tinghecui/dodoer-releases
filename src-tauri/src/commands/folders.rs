@@ -4706,6 +4706,37 @@ pub(crate) fn is_within_workspace(canonical_root: &Path, canonical_target: &Path
         || crate::folder_links::is_allowed(canonical_root, canonical_target)
 }
 
+/// 写操作被拒时 `AppCommandError::detail` 里的标记：目标所在目录实际解析到工作区外。
+pub(crate) const PATH_OUTSIDE_WORKSPACE: &str = "path_outside_workspace";
+
+/// 文件面板写操作（保存、另存副本、新建、重命名、移动）的边界：`dir` 是要写进去的
+/// 那个目录，把它和工作区根都 canonicalize 以后，必须落在根下面（或用户登记过的链接
+/// 文件夹里，见 [`is_within_workspace`]），否则拒绝。
+///
+/// 和上传（`web::handlers::workspace_files` 的 `resolve_upload_chain`）同一套严格规则：
+/// 读和浏览可以顺着软链进去（#430，[`ensure_user_navigable_path`]），写不行——
+/// 仓库里带一个 `docs -> ~/.ssh`，往里新建、保存就会写到工作区外。
+/// 根本身是软链（`~/work` 指向别的盘）也没关系：两边都先 canonicalize 再比。
+fn ensure_write_dir_in_workspace(root: &Path, dir: &Path) -> Result<(), AppCommandError> {
+    let canonical_root = std::fs::canonicalize(root).map_err(|e| {
+        AppCommandError::io_error("Failed to resolve workspace root").with_detail(e.to_string())
+    })?;
+    let canonical_dir = std::fs::canonicalize(dir).map_err(|e| {
+        AppCommandError::io_error("Failed to resolve target directory").with_detail(e.to_string())
+    })?;
+    if !is_within_workspace(&canonical_root, &canonical_dir) {
+        return Err(path_outside_workspace_error());
+    }
+    Ok(())
+}
+
+fn path_outside_workspace_error() -> AppCommandError {
+    AppCommandError::invalid_input(
+        "Path resolves outside the workspace (through a symlink); refusing to write there",
+    )
+    .with_detail(PATH_OUTSIDE_WORKSPACE)
+}
+
 /// The workspace boundary for a path the user picked in the file panel.
 ///
 /// `target` must have been composed by [`resolve_tree_path`] (or the web
@@ -4720,7 +4751,8 @@ pub(crate) fn is_within_workspace(canonical_root: &Path, canonical_target: &Path
 /// Canonicalizing here is what made a symlinked folder impossible to open: the
 /// tree showed it, and every click answered "Path is outside workspace root"
 /// (issue #430). `rename`/`move`/`delete` have always drawn the boundary
-/// exactly here; this brings the read/write commands in line.
+/// exactly here; this brings the read commands in line. 写操作在此之外还要过
+/// [`ensure_write_dir_in_workspace`]：可以顺着软链读，不能顺着软链写到工作区外。
 ///
 /// The strict, registry-only rule stays where the path is *not* user-driven —
 /// see [`is_within_workspace`].
@@ -4897,7 +4929,8 @@ fn ensure_entry_is_in_workspace(
     if !is_within_workspace(&canonical_root, &canonical_parent) {
         return Err(AppCommandError::invalid_input(format!(
             "Cannot {action} an entry that resolves outside the workspace"
-        )));
+        ))
+        .with_detail(PATH_OUTSIDE_WORKSPACE));
     }
 
     // The check above vouches for the entry's *parent*, which is all a normal
@@ -6011,6 +6044,11 @@ pub async fn save_file_content(
 
     run_file_io(move || {
         ensure_user_navigable_path(&root, &target)?;
+        // 能顺着软链打开，但写回去要求文件所在目录实际在工作区里
+        let parent = target
+            .parent()
+            .ok_or_else(|| AppCommandError::invalid_input("Cannot save path without parent"))?;
+        ensure_write_dir_in_workspace(&root, parent)?;
 
         let link_meta = std::fs::symlink_metadata(&target).map_err(AppCommandError::io)?;
         if link_meta.file_type().is_symlink() {
@@ -6124,6 +6162,7 @@ pub async fn save_file_copy(
             })?
             .to_path_buf();
         ensure_user_navigable_path(&root, &parent)?;
+        ensure_write_dir_in_workspace(&root, &parent)?;
 
         let source_name = source
             .file_name()
@@ -6390,20 +6429,7 @@ pub async fn move_file_tree_entry(
     // The destination is a directory, so it is confined directly rather than
     // through its parent — otherwise a link could be used to move entries out
     // of the workspace entirely.
-    {
-        let canonical_root = std::fs::canonicalize(&root).map_err(|e| {
-            AppCommandError::io_error("Failed to resolve workspace root").with_detail(e.to_string())
-        })?;
-        let canonical_dest = std::fs::canonicalize(&dest).map_err(|e| {
-            AppCommandError::io_error("Failed to resolve destination directory")
-                .with_detail(e.to_string())
-        })?;
-        if !is_within_workspace(&canonical_root, &canonical_dest) {
-            return Err(AppCommandError::invalid_input(
-                "Destination resolves outside the workspace",
-            ));
-        }
-    }
+    ensure_write_dir_in_workspace(&root, &dest)?;
 
     // Reject moving a directory into itself or one of its own descendants —
     // `starts_with` is component-wise, so `src` is not mistaken for `src-utils`.
@@ -6534,6 +6560,9 @@ pub async fn create_file_tree_entry(
             resolved
         }
     };
+
+    // 新建的东西还不存在，看的是它要落进去的目录
+    ensure_write_dir_in_workspace(&root, &parent_dir)?;
 
     let target = parent_dir.join(validated_name);
     if target.exists() {
@@ -11873,19 +11902,7 @@ mod workspace_confinement_tests {
             .await
             .expect("open a file inside a symlinked folder for edit");
         assert_eq!(edit.content, "hello");
-
-        save_file_content(
-            root_arg.clone(),
-            "kb/note.md".to_string(),
-            "bye".to_string(),
-            Some(edit.etag),
-        )
-        .await
-        .expect("save through the link");
-        assert_eq!(
-            std::fs::read_to_string(stray.path().join("note.md")).expect("read back"),
-            "bye"
-        );
+        // 写回去不再允许（见下面的 write_* 测试），读和浏览照旧。
 
         // The lexical boundary is still enforced: `..` never resolves.
         assert!(
@@ -11915,6 +11932,170 @@ mod workspace_confinement_tests {
             res.is_err(),
             "sub-resource inlining must not follow a stray link"
         );
+    }
+
+    /// 工作区里放一个指向外部目录的软链 `kb`，外部目录里有 `note.md`。
+    fn root_with_stray_link() -> (tempfile::TempDir, tempfile::TempDir, String) {
+        let root = tempfile::tempdir().expect("root");
+        let stray = tempfile::tempdir().expect("stray");
+        std::fs::write(stray.path().join("note.md"), b"hello").expect("write");
+        symlink(stray.path(), root.path().join("kb")).expect("symlink");
+        let root_arg = root.path().to_string_lossy().into_owned();
+        (root, stray, root_arg)
+    }
+
+    fn assert_outside_workspace<T: std::fmt::Debug>(res: Result<T, AppCommandError>, what: &str) {
+        let err = res.expect_err(what);
+        assert_eq!(
+            err.detail.as_deref(),
+            Some(PATH_OUTSIDE_WORKSPACE),
+            "{what}: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_save_into_a_stray_symlinked_directory_is_refused() {
+        let (_root, stray, root_arg) = root_with_stray_link();
+        let res =
+            save_file_content(root_arg, "kb/note.md".to_string(), "bye".to_string(), None).await;
+        assert_outside_workspace(res, "save through a stray link");
+        assert_eq!(
+            std::fs::read_to_string(stray.path().join("note.md")).expect("read back"),
+            "hello"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_save_copy_into_a_stray_symlinked_directory_is_refused() {
+        let (_root, stray, root_arg) = root_with_stray_link();
+        let res = save_file_copy(root_arg, "kb/note.md".to_string(), "bye".to_string()).await;
+        assert_outside_workspace(res, "save a copy through a stray link");
+        assert!(!stray.path().join("note.local.md").exists());
+    }
+
+    #[tokio::test]
+    async fn write_create_file_in_a_stray_symlinked_directory_is_refused() {
+        let (_root, stray, root_arg) = root_with_stray_link();
+        let res = create_file_tree_entry(
+            root_arg.clone(),
+            "kb".to_string(),
+            "planted.txt".to_string(),
+            "file".to_string(),
+        )
+        .await;
+        assert_outside_workspace(res, "create a file through a stray link");
+        assert!(!stray.path().join("planted.txt").exists());
+
+        // 选中的是链接目录里的文件时，新建落在它的父目录，同样拒绝。
+        let res = create_file_tree_entry(
+            root_arg,
+            "kb/note.md".to_string(),
+            "planted.txt".to_string(),
+            "file".to_string(),
+        )
+        .await;
+        assert_outside_workspace(res, "create next to a file behind a stray link");
+        assert!(!stray.path().join("planted.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn write_create_dir_in_a_stray_symlinked_directory_is_refused() {
+        let (_root, stray, root_arg) = root_with_stray_link();
+        let res = create_file_tree_entry(
+            root_arg,
+            "kb".to_string(),
+            "planted".to_string(),
+            "dir".to_string(),
+        )
+        .await;
+        assert_outside_workspace(res, "create a directory through a stray link");
+        assert!(!stray.path().join("planted").exists());
+    }
+
+    #[tokio::test]
+    async fn write_rename_in_a_stray_symlinked_directory_is_refused() {
+        let (_root, stray, root_arg) = root_with_stray_link();
+        let res =
+            rename_file_tree_entry(root_arg, "kb/note.md".to_string(), "renamed.md".to_string())
+                .await;
+        assert_outside_workspace(res, "rename through a stray link");
+        assert!(stray.path().join("note.md").exists());
+        assert!(!stray.path().join("renamed.md").exists());
+    }
+
+    #[tokio::test]
+    async fn write_move_into_or_out_of_a_stray_symlinked_directory_is_refused() {
+        let (root, stray, root_arg) = root_with_stray_link();
+        std::fs::write(root.path().join("a.txt"), b"x").expect("write");
+
+        let res =
+            move_file_tree_entry(root_arg.clone(), "a.txt".to_string(), "kb".to_string()).await;
+        assert_outside_workspace(res, "move into a stray link");
+        assert!(root.path().join("a.txt").exists());
+        assert!(!stray.path().join("a.txt").exists());
+
+        let res = move_file_tree_entry(root_arg, "kb/note.md".to_string(), String::new()).await;
+        assert_outside_workspace(res, "move out of a stray link");
+        assert!(stray.path().join("note.md").exists());
+    }
+
+    /// 工作区根本身是软链、目录软链指回工作区里面、用户登记过的链接文件夹：
+    /// 这些都实际落在工作区里，照常能写。
+    #[tokio::test]
+    async fn write_still_allowed_when_the_resolved_directory_is_inside_the_workspace() {
+        let real = tempfile::tempdir().expect("real");
+        std::fs::create_dir(real.path().join("docs")).expect("mkdir");
+        std::fs::write(real.path().join("docs/a.md"), b"a").expect("write");
+        symlink(real.path().join("docs"), real.path().join("docs-alias")).expect("symlink");
+        let holder = tempfile::tempdir().expect("holder");
+        let root_link = holder.path().join("work");
+        symlink(real.path(), &root_link).expect("symlink root");
+        let root_arg = root_link.to_string_lossy().into_owned();
+
+        create_file_tree_entry(
+            root_arg.clone(),
+            "docs".to_string(),
+            "b.md".to_string(),
+            "file".to_string(),
+        )
+        .await
+        .expect("create under a symlinked root");
+        create_file_tree_entry(
+            root_arg.clone(),
+            "docs-alias".to_string(),
+            "c.md".to_string(),
+            "file".to_string(),
+        )
+        .await
+        .expect("create through a link that stays inside");
+        save_file_content(
+            root_arg.clone(),
+            "docs/a.md".to_string(),
+            "A".to_string(),
+            None,
+        )
+        .await
+        .expect("save under a symlinked root");
+        assert_eq!(
+            std::fs::read_to_string(real.path().join("docs/a.md")).expect("read"),
+            "A"
+        );
+        assert!(real.path().join("docs/c.md").exists());
+
+        let linked = tempfile::tempdir().expect("linked");
+        symlink(linked.path(), real.path().join("api")).expect("symlink");
+        let canonical_target = std::fs::canonicalize(linked.path()).expect("canon");
+        crate::folder_links::register(&root_link, &canonical_target);
+        let res = create_file_tree_entry(
+            root_arg,
+            "api".to_string(),
+            "new.ts".to_string(),
+            "file".to_string(),
+        )
+        .await;
+        crate::folder_links::unregister(&root_link, &canonical_target);
+        res.expect("create inside a registered folder link");
+        assert!(linked.path().join("new.ts").exists());
     }
 
     #[tokio::test]

@@ -460,6 +460,18 @@
         }
       ],
       "stories": "固定用例只盖文档预览地址顶层打开（要 officecli，没装就跳过）；流程图的清理由 vitest 盖"
+    },
+    {
+      "id": 49,
+      "feature": "安全：导入聊天记录 ZIP 时带越界路径和软链的条目不写到数据目录外",
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/security/zip-import.spec.mjs",
+          "stories": ["S18"]
+        }
+      ],
+      "stories": "固定用例只盖设置里的「导入记录」；整机备份恢复、宠物包、更新包的解压由后端单元测试盖"
     }
   ]
 }

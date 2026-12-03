@@ -7393,6 +7393,7 @@
         "format_changed": "El proveedor responde ahora con otro tipo de lista; vuelve a obtenerla y elige.",
         "provider_not_codeg": "La lista de modelos solo puede venir del proveedor que configura codeg.",
         "provider_not_found": "El proveedor de modelos vinculado ya no existe.",
+        "key_host_mismatch": "La dirección no coincide con la guardada: vuelve a introducir la clave de API.",
         "key_source_not_allowed": "La lista de un proveedor vinculado se obtiene con la clave propia del proveedor.",
         "config_changed": "La configuración de Codex cambió mientras se guardaba; inténtalo de nuevo.",
         "database": "No se pudo leer la configuración: {message}"
@@ -7444,6 +7445,7 @@
       "network": "No se pudo contactar con el proveedor: {message}",
       "not_json": "El proveedor no respondió con JSON.",
       "provider_not_found": "El proveedor de modelos vinculado ya no existe.",
+      "key_host_mismatch": "La dirección no coincide con la guardada: vuelve a introducir la clave de API.",
       "not_found": "No hay lista de modelos en {url} (HTTP {status}).",
       "unrecognized_shape": "No es una lista de modelos."
     },

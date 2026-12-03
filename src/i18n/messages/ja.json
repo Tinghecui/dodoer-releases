@@ -7393,6 +7393,7 @@
         "format_changed": "プロバイダーの一覧の形式が変わりました。再取得して選び直してください。",
         "provider_not_codeg": "モデル一覧は codeg が設定するプロバイダーからのみ取得できます。",
         "provider_not_found": "紐付けたモデルプロバイダーが存在しません。",
+        "key_host_mismatch": "アドレスが保存済みのものと異なります。API キーを入力し直してください。",
         "key_source_not_allowed": "紐付けたプロバイダーの一覧は、そのプロバイダー自身のキーで取得します。",
         "config_changed": "保存中に Codex の設定が別の場所で変更されました。もう一度お試しください。",
         "database": "設定を読み込めませんでした：{message}"
@@ -7444,6 +7445,7 @@
       "network": "プロバイダーに接続できません：{message}",
       "not_json": "プロバイダーの応答が JSON ではありません。",
       "provider_not_found": "紐付けたモデルプロバイダーが存在しません。",
+      "key_host_mismatch": "アドレスが保存済みのものと異なります。API キーを入力し直してください。",
       "not_found": "{url} にモデル一覧がありません（HTTP {status}）。",
       "unrecognized_shape": "モデル一覧ではありません。"
     },

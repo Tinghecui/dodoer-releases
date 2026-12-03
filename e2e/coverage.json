@@ -292,6 +292,10 @@
         {
           "file": "e2e/web/p0-3-settings.spec.mjs",
           "stories": ["O9"]
+        },
+        {
+          "file": "e2e/web/security/stored-key-host.spec.mjs",
+          "stories": ["S13"]
         }
       ],
       "stories": "O9 剩下的（日志页、导出文件）"

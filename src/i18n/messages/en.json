@@ -7393,6 +7393,7 @@
         "format_changed": "The provider now answers with another kind of list; fetch again and pick.",
         "provider_not_codeg": "The model list can only come from the provider codeg configures.",
         "provider_not_found": "The bound model provider no longer exists.",
+        "key_host_mismatch": "The address differs from the saved one: enter the API key again.",
         "key_source_not_allowed": "A bound provider's list is fetched with the provider's own key.",
         "config_changed": "The Codex configuration changed while saving; try again.",
         "database": "Couldn't read the settings: {message}"
@@ -7444,6 +7445,7 @@
       "network": "Couldn't reach the provider: {message}",
       "not_json": "The provider did not answer with JSON.",
       "provider_not_found": "The bound model provider no longer exists.",
+      "key_host_mismatch": "The address differs from the saved one: enter the API key again.",
       "not_found": "No model list at {url} (HTTP {status}).",
       "unrecognized_shape": "That is not a model list."
     },

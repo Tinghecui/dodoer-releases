@@ -7393,6 +7393,7 @@
         "format_changed": "공급자의 목록 형식이 바뀌었습니다. 다시 가져와서 선택하세요.",
         "provider_not_codeg": "모델 목록은 codeg가 구성하는 공급자에서만 가져올 수 있습니다.",
         "provider_not_found": "연결된 모델 공급자가 더 이상 없습니다.",
+        "key_host_mismatch": "주소가 저장된 주소와 다릅니다. API 키를 다시 입력하세요.",
         "key_source_not_allowed": "연결된 공급자의 목록은 해당 공급자의 키로 가져옵니다.",
         "config_changed": "저장하는 동안 Codex 설정이 다른 곳에서 변경되었습니다. 다시 시도하세요.",
         "database": "설정을 읽지 못했습니다: {message}"
@@ -7444,6 +7445,7 @@
       "network": "공급자에 연결할 수 없습니다: {message}",
       "not_json": "공급자의 응답이 JSON이 아닙니다.",
       "provider_not_found": "연결된 모델 공급자가 더 이상 없습니다.",
+      "key_host_mismatch": "주소가 저장된 주소와 다릅니다. API 키를 다시 입력하세요.",
       "not_found": "{url}에 모델 목록이 없습니다(HTTP {status}).",
       "unrecognized_shape": "모델 목록이 아닙니다."
     },

@@ -10,6 +10,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import zhCNMessages from "@/i18n/messages/zh-CN.json"
 import {
   providerModelsRequest,
   useProviderModels,
@@ -327,5 +328,45 @@ describe("FetchedModelPicker — the list in the dialog", () => {
     expect(
       within(dialog).getByText("1 selected · 1 model · relay.test")
     ).toBeVisible()
+  })
+})
+
+describe("a saved key asked for at another address", () => {
+  beforeEach(() => {
+    vi.mocked(listProviderModels).mockReset()
+  })
+
+  // 后端拒绝把已保存的密钥发往别的地址（key_host_mismatch）时，界面要说清楚
+  // 是地址变了、要重新输入密钥，而不是只显示后端的英文原话。
+  it("says the address differs from the saved one and asks for the key again", async () => {
+    const user = userEvent.setup()
+    vi.mocked(listProviderModels).mockRejectedValue({
+      code: "network_error",
+      message: "backend wording",
+      i18n_key: "providerModels.key_host_mismatch",
+      i18n_params: {},
+    })
+    renderWithIntl(<Form initialKey="" />)
+    await user.type(screen.getByLabelText("key"), "x")
+    await user.click(screen.getByRole("button", CHOOSE))
+    expect(
+      await screen.findByText(
+        "The address differs from the saved one: enter the API key again."
+      )
+    ).toBeVisible()
+    expect(screen.queryByText("backend wording")).toBeNull()
+  })
+
+  it("is worded in Chinese for the provider list and the Codex catalog", () => {
+    expect(zhCNMessages.ProviderModels.errors).toHaveProperty(
+      "key_host_mismatch",
+      "地址和已保存的不一致，请重新输入 API Key。"
+    )
+    expect(
+      zhCNMessages.CodexModelEditor.catalogSource.codexCatalog
+    ).toHaveProperty(
+      "key_host_mismatch",
+      "地址和已保存的不一致，请重新输入 API Key。"
+    )
   })
 })

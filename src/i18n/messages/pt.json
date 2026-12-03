@@ -7393,6 +7393,7 @@
         "format_changed": "O provedor agora responde com outro tipo de lista; busque de novo e escolha.",
         "provider_not_codeg": "A lista de modelos só pode vir do provedor que o codeg configura.",
         "provider_not_found": "O provedor de modelos vinculado não existe mais.",
+        "key_host_mismatch": "O endereço difere do salvo: insira a chave de API novamente.",
         "key_source_not_allowed": "A lista de um provedor vinculado é buscada com a chave do próprio provedor.",
         "config_changed": "A configuração do Codex mudou durante o salvamento; tente de novo.",
         "database": "Não foi possível ler as configurações: {message}"
@@ -7444,6 +7445,7 @@
       "network": "Não foi possível acessar o provedor: {message}",
       "not_json": "O provedor não respondeu com JSON.",
       "provider_not_found": "O provedor de modelos vinculado não existe mais.",
+      "key_host_mismatch": "O endereço difere do salvo: insira a chave de API novamente.",
       "not_found": "Não há lista de modelos em {url} (HTTP {status}).",
       "unrecognized_shape": "Isto não é uma lista de modelos."
     },

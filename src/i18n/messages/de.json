@@ -7393,6 +7393,7 @@
         "format_changed": "Der Anbieter antwortet jetzt mit einer anderen Art Liste; ruf sie erneut ab und wähle aus.",
         "provider_not_codeg": "Die Modellliste kann nur vom Anbieter kommen, den codeg konfiguriert.",
         "provider_not_found": "Der verknüpfte Modellanbieter existiert nicht mehr.",
+        "key_host_mismatch": "Die Adresse weicht von der gespeicherten ab: Gib den API-Schlüssel erneut ein.",
         "key_source_not_allowed": "Die Liste eines verknüpften Anbieters wird mit dessen eigenem Schlüssel abgerufen.",
         "config_changed": "Die Codex-Konfiguration wurde beim Speichern geändert; versuche es erneut.",
         "database": "Die Einstellungen konnten nicht gelesen werden: {message}"
@@ -7444,6 +7445,7 @@
       "network": "Der Anbieter ist nicht erreichbar: {message}",
       "not_json": "Der Anbieter hat nicht mit JSON geantwortet.",
       "provider_not_found": "Der verknüpfte Modellanbieter existiert nicht mehr.",
+      "key_host_mismatch": "Die Adresse weicht von der gespeicherten ab: Gib den API-Schlüssel erneut ein.",
       "not_found": "Unter {url} gibt es keine Modellliste (HTTP {status}).",
       "unrecognized_shape": "Das ist keine Modellliste."
     },

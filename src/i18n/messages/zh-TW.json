@@ -7393,6 +7393,7 @@
         "format_changed": "介面回傳的清單格式變了，請重新取得並選擇。",
         "provider_not_codeg": "只有 codeg 設定的 provider 才能從介面取得模型清單。",
         "provider_not_found": "綁定的模型供應商已不存在。",
+        "key_host_mismatch": "位址和已儲存的不一致，請重新輸入 API Key。",
         "key_source_not_allowed": "綁定的供應商只能用它自己的金鑰取得清單。",
         "config_changed": "儲存期間 Codex 設定被其他地方修改了，請重試。",
         "database": "讀取設定失敗：{message}"
@@ -7444,6 +7445,7 @@
       "network": "無法連線到供應商：{message}",
       "not_json": "供應商回傳的不是 JSON。",
       "provider_not_found": "綁定的模型供應商已不存在。",
+      "key_host_mismatch": "位址和已儲存的不一致，請重新輸入 API Key。",
       "not_found": "{url} 沒有模型清單（HTTP {status}）。",
       "unrecognized_shape": "這不是模型清單。"
     },

@@ -7393,6 +7393,7 @@
         "format_changed": "接口返回的列表格式变了，请重新获取并选择。",
         "provider_not_codeg": "只有 codeg 配置的 provider 才能从接口获取模型列表。",
         "provider_not_found": "绑定的模型供应商已不存在。",
+        "key_host_mismatch": "地址和已保存的不一致，请重新输入 API Key。",
         "key_source_not_allowed": "绑定的供应商只能用它自己的密钥获取列表。",
         "config_changed": "保存期间 Codex 配置被别处修改了，请重试。",
         "database": "读取设置失败：{message}"
@@ -7444,6 +7445,7 @@
       "network": "连不上供应商：{message}",
       "not_json": "供应商返回的不是 JSON。",
       "provider_not_found": "绑定的模型供应商已不存在。",
+      "key_host_mismatch": "地址和已保存的不一致，请重新输入 API Key。",
       "not_found": "{url} 没有模型列表（HTTP {status}）。",
       "unrecognized_shape": "这不是模型列表。"
     },

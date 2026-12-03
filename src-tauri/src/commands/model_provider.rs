@@ -470,6 +470,20 @@ pub struct ListProviderModelsParams {
 /// The i18n namespace the pages localize these errors under.
 const MODELS_ERROR_NAMESPACE: &str = "providerModels";
 
+/// 已保存的密钥能不能发往 `target`：和服务商保存的地址同源（协议、主机、端口
+/// 都相同）才行，路径不比。保存的地址解析不了的一律不行。
+pub(crate) fn stored_key_may_go_to(saved_api_url: &str, target: &url::Url) -> bool {
+    let origin = |u: &url::Url| {
+        (
+            u.scheme().to_string(),
+            u.host_str().map(str::to_ascii_lowercase),
+            u.port_or_known_default(),
+        )
+    };
+    provider_models::parse_http_url(saved_api_url)
+        .is_ok_and(|saved| origin(&saved) == origin(target))
+}
+
 /// The models a provider lists, asked the way the agent itself would ask.
 pub async fn list_provider_models_core(
     db: &AppDatabase,
@@ -484,7 +498,7 @@ pub async fn list_provider_models_core(
         } => match api_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()) {
             Some(typed) => typed,
             None => {
-                model_provider_service::get_by_id(&db.conn, provider_id)
+                let saved = model_provider_service::get_by_id(&db.conn, provider_id)
                     .await
                     .map_err(AppCommandError::from)?
                     .ok_or_else(|| {
@@ -493,8 +507,17 @@ pub async fn list_provider_models_core(
                             format!("model provider not found: {provider_id}"),
                         )
                         .to_app_error(MODELS_ERROR_NAMESPACE)
-                    })?
-                    .api_key
+                    })?;
+                // 存着的密钥只发往这个服务商自己的地址；地址改了就要重新输入密钥。
+                let target = provider_models::parse_http_url(&params.base_url).ok();
+                if !target.is_some_and(|t| stored_key_may_go_to(&saved.api_url, &t)) {
+                    return Err(provider_models::EndpointError::new(
+                        "key_host_mismatch",
+                        "the address differs from the saved one; enter the API key again",
+                    )
+                    .to_app_error(MODELS_ERROR_NAMESPACE));
+                }
+                saved.api_key
             }
         },
         ModelsKeySource::PiAuth { provider } => {
@@ -679,10 +702,12 @@ mod tests {
     #[tokio::test]
     async fn a_saved_providers_models_are_listed_with_its_stored_key_unless_one_is_typed() {
         let db = fresh_in_memory_db().await;
+        let (base, seen) = serve_list(r#"{"data":[{"id":"glm-5.2"}]}"#).await;
+        // 保存的地址不带 /v1 也算同一个地址：只比协议、主机、端口。
         let provider = create_model_provider_core(
             &db,
             "Relay".to_string(),
-            "https://relay.example/v1".to_string(),
+            base.trim_end_matches("/v1").to_string(),
             "sk-stored".to_string(),
             "claude_code".to_string(),
             None,
@@ -690,7 +715,6 @@ mod tests {
         .await
         .unwrap();
 
-        let (base, seen) = serve_list(r#"{"data":[{"id":"glm-5.2"}]}"#).await;
         let source = ModelsKeySource::Provider {
             provider_id: provider.id,
             api_key: None,
@@ -722,6 +746,52 @@ mod tests {
             err.i18n_key.as_deref(),
             Some("providerModels.provider_not_found")
         );
+    }
+
+    /// 已保存的密钥只发往这个服务商保存的地址：换了地址又没重新输入密钥的，
+    /// 一个请求都不发，报 key_host_mismatch；自己输入了密钥的照常发。
+    #[tokio::test]
+    async fn a_stored_key_is_never_sent_to_another_address() {
+        let db = fresh_in_memory_db().await;
+        let provider = create_model_provider_core(
+            &db,
+            "Relay".to_string(),
+            "https://relay.example/v1".to_string(),
+            "sk-stored".to_string(),
+            "claude_code".to_string(),
+            None,
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let elsewhere = format!("http://{}/v1", listener.local_addr().unwrap());
+        for base in [
+            elsewhere.as_str(),
+            // 同一个主机，协议或端口不同也不行。
+            "http://relay.example/v1",
+            "https://relay.example:8443/v1",
+        ] {
+            let source = ModelsKeySource::Provider {
+                provider_id: provider.id,
+                api_key: Some("  ".to_string()),
+            };
+            let err = list_provider_models_core(
+                &db,
+                std::path::Path::new("."),
+                list_params(base, source),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err.i18n_key.as_deref(),
+                Some("providerModels.key_host_mismatch"),
+                "{base}"
+            );
+            assert!(!format!("{err:?}").contains("sk-stored"));
+        }
+        let nothing_sent =
+            tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+        assert!(nothing_sent.is_err(), "the stored key was sent elsewhere");
     }
 
     #[test]

@@ -486,7 +486,11 @@ pub async fn validate_gitlab_token(
         }
     };
 
-    let client = reqwest::Client::new();
+    // 和 forge 一样只在同源内跟随重定向：`PRIVATE-TOKEN` 是自定义头，
+    // reqwest 跨主机时不会替我们去掉它。
+    let client = crate::forge::http_client().map_err(|e| {
+        AppCommandError::network("Failed to connect to GitLab API").with_detail(e.to_string())
+    })?;
     let response = client
         .get(format!("{origin}/api/v4/user"))
         .header("PRIVATE-TOKEN", trimmed_token)
@@ -982,5 +986,60 @@ mod git_identity_tests {
             read_identity(Some(&file)).await.expect("read"),
             GitIdentity::default()
         );
+    }
+}
+
+#[cfg(test)]
+mod gitlab_redirect_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// 读一个请求，回一段固定的响应，把请求原文交回来。
+    async fn answer_once(
+        listener: tokio::net::TcpListener,
+        response: String,
+    ) -> tokio::task::JoinHandle<String> {
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let _ = sock.write_all(response.as_bytes()).await;
+            let _ = sock.shutdown().await;
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        })
+    }
+
+    /// GitLab 地址把校验请求 302 到别的主机时，令牌不能跟着过去。
+    #[tokio::test]
+    async fn a_redirect_to_another_host_never_carries_the_token() {
+        let elsewhere = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let elsewhere_port = elsewhere.local_addr().unwrap().port();
+        let gitlab = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gitlab_addr = gitlab.local_addr().unwrap();
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://localhost:{elsewhere_port}/api/v4/user\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let first = answer_once(gitlab, redirect).await;
+        let body = r#"{"username":"someone"}"#;
+        let ok = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let second = answer_once(elsewhere, ok).await;
+
+        let _ =
+            validate_gitlab_token(format!("http://{gitlab_addr}"), "glpat-made-up".into()).await;
+        assert!(first.await.unwrap().contains("glpat-made-up"));
+        // 别的主机要么根本没收到请求，要么收到的请求里没有令牌。
+        match tokio::time::timeout(std::time::Duration::from_millis(300), second).await {
+            Err(_) => {}
+            Ok(seen) => {
+                let seen = seen.unwrap();
+                assert!(
+                    !seen.contains("glpat-made-up"),
+                    "token followed the redirect: {seen}"
+                );
+            }
+        }
     }
 }

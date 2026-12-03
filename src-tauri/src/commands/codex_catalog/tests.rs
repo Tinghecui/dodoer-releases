@@ -1299,3 +1299,62 @@ async fn a_rollback_never_undoes_a_save_made_meanwhile() {
     );
     assert_eq!(now.model_provider_id, None);
 }
+
+/// 已保存服务商的密钥只发往它保存的地址（只比协议、主机、端口）：
+/// 换了地址或列表地址又没重新输入密钥的，一个请求都不发。
+#[tokio::test]
+async fn a_saved_providers_key_goes_only_to_its_own_address() {
+    let env = Env::new();
+    let db = codex_db().await;
+    let (elsewhere, hits) = serve(vec![(200, native_body(&["r1"]))]).await;
+    let id = add_provider(&db, "https://relay.test/v1", "sk-p", None).await;
+    let stored = |base: &str, catalog_url: Option<&str>| CodexCatalogRequestParams {
+        catalog_url: catalog_url.map(str::to_string),
+        key_source: KeySource::Provider {
+            provider_id: id,
+            api_key: None,
+        },
+        ..inline(base, "")
+    };
+    for (base, catalog_url) in [
+        (elsewhere.as_str(), None),
+        ("https://relay.test/v1", Some(format!("{elsewhere}/models"))),
+        ("http://relay.test/v1", None),
+    ] {
+        let e = fetch_at(
+            &db,
+            &env.home(),
+            &env.cache,
+            &stored(base, catalog_url.as_deref()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.code, "key_host_mismatch", "{base} {catalog_url:?}");
+        assert!(!e.message.contains("sk-p"));
+    }
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    // 路径不比。
+    let same = draft_request(&db, &env.published(), &stored("https://relay.test/", None))
+        .await
+        .unwrap();
+    let expected = draft_request(
+        &db,
+        &env.published(),
+        &inline("https://relay.test/", "sk-p"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(same.key_digest(), expected.key_digest());
+    // 自己输入的密钥去哪都行。
+    let typed = CodexCatalogRequestParams {
+        key_source: KeySource::Provider {
+            provider_id: id,
+            api_key: Some("sk-typed".into()),
+        },
+        ..inline(&elsewhere, "")
+    };
+    fetch_at(&db, &env.home(), &env.cache, &typed)
+        .await
+        .unwrap();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

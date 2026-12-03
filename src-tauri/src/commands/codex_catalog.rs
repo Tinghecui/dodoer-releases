@@ -668,7 +668,7 @@ async fn draft_request(
         } => match api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             Some(typed) => typed.to_string(),
             None => {
-                model_provider_service::get_by_id(&db.conn, *provider_id)
+                let saved = model_provider_service::get_by_id(&db.conn, *provider_id)
                     .await
                     .map_err(db_error)?
                     .ok_or_else(|| {
@@ -676,8 +676,21 @@ async fn draft_request(
                             "provider_not_found",
                             format!("model provider not found: {provider_id}"),
                         )
-                    })?
-                    .api_key
+                    })?;
+                // 和 CodexAuth 一样：存着的密钥只发往它所属的地址，按真正请求的
+                // 列表地址查；地址或列表地址改了就要重新输入密钥。
+                let target =
+                    endpoint::resolve_catalog_url(&params.base_url, params.catalog_url.as_deref())
+                        .ok();
+                if !target.is_some_and(|t| {
+                    crate::commands::model_provider::stored_key_may_go_to(&saved.api_url, &t)
+                }) {
+                    return Err(err(
+                        "key_host_mismatch",
+                        "the address differs from the saved one; enter the API key again",
+                    ));
+                }
+                saved.api_key
             }
         },
         KeySource::CodexAuth => {

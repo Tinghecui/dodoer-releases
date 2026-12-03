@@ -8,13 +8,7 @@
       "web": [
         {
           "file": "e2e/web/p0-1-portal.spec.mjs",
-          "stories": [
-            "A1",
-            "A2",
-            "Q1",
-            "Q3",
-            "Q5"
-          ]
+          "stories": ["A1", "A2", "Q1", "Q3", "Q5"]
         }
       ],
       "stories": "Q4（进别人的工作区）、A3、N4、Q13 只有故事，A3、Q13 常报问题"
@@ -26,9 +20,7 @@
       "web": [
         {
           "file": "e2e/web/p0-1-portal.spec.mjs",
-          "stories": [
-            "Q2"
-          ]
+          "stories": ["Q2"]
         }
       ],
       "stories": ""
@@ -40,9 +32,7 @@
       "web": [
         {
           "file": "e2e/web/p0-1-portal.spec.mjs",
-          "stories": [
-            "Q6"
-          ]
+          "stories": ["Q6"]
         }
       ],
       "stories": "Q7 Q8 Q14 Q15，Q8 Q14 几乎每晚报问题"
@@ -68,10 +58,7 @@
       "web": [
         {
           "file": "e2e/web/p0-2-workspace.spec.mjs",
-          "stories": [
-            "B1",
-            "B2"
-          ]
+          "stories": ["B1", "B2"]
         }
       ],
       "stories": ""
@@ -83,9 +70,7 @@
       "web": [
         {
           "file": "e2e/web/files.spec.mjs",
-          "stories": [
-            "B4"
-          ]
+          "stories": ["B4"]
         }
       ],
       "stories": "B3、B5–B13 只有故事；B4 的固定用例盖了展开目录、代码高亮、Markdown 预览、图片"
@@ -189,9 +174,7 @@
       "web": [
         {
           "file": "e2e/web/p0-2-workspace.spec.mjs",
-          "stories": [
-            "E1"
-          ]
+          "stories": ["E1"]
         }
       ],
       "stories": "E2（连过 21，真智能体）、E3 E5–E10、X6；E4 从没走过"
@@ -217,16 +200,11 @@
       "web": [
         {
           "file": "e2e/web/p0-2-workspace.spec.mjs",
-          "stories": [
-            "G1"
-          ]
+          "stories": ["G1"]
         },
         {
           "file": "e2e/web/terminal.spec.mjs",
-          "stories": [
-            "G3",
-            "G5"
-          ]
+          "stories": ["G3", "G5"]
         }
       ],
       "stories": "G2 G4 只有故事，G2 每次都报问题；G3 的固定用例盖了新终端在当前项目、切项目后新终端在新项目，G5 盖了刷新后终端还在（或明确显示已断开）"
@@ -238,16 +216,11 @@
       "web": [
         {
           "file": "e2e/web/p0-2-workspace.spec.mjs",
-          "stories": [
-            "H1",
-            "H2"
-          ]
+          "stories": ["H1", "H2"]
         },
         {
           "file": "e2e/web/git.spec.mjs",
-          "stories": [
-            "H4"
-          ]
+          "stories": ["H4"]
         }
       ],
       "stories": "H3、H5–H8、X6 只有故事；H4 的固定用例盖了没有远端时推送窗口说明没有远程仓库、推送按不了，「提交并推送」提示没推送，都没有 git 原文"
@@ -259,9 +232,7 @@
       "web": [
         {
           "file": "e2e/web/canvas.spec.mjs",
-          "stories": [
-            "I1"
-          ]
+          "stories": ["I1"]
         }
       ],
       "stories": "I2、I3 只有故事，I2 每次都报问题；I1 的固定用例盖了新建画布、放进会话 / 文件 / 终端 / 便签四样、拖动便签、视图放大缩小，用完删画布"
@@ -273,9 +244,7 @@
       "web": [
         {
           "file": "e2e/web/p0-3-settings.spec.mjs",
-          "stories": [
-            "J1"
-          ]
+          "stories": ["J1"]
         }
       ],
       "stories": "J1 剩下的（字体字号、登录页和弹窗）"
@@ -287,10 +256,7 @@
       "web": [
         {
           "file": "e2e/web/p0-3-settings.spec.mjs",
-          "stories": [
-            "J4",
-            "Q10"
-          ]
+          "stories": ["J4", "Q10"]
         }
       ],
       "stories": ""
@@ -317,9 +283,7 @@
       "web": [
         {
           "file": "e2e/web/p0-3-settings.spec.mjs",
-          "stories": [
-            "O9"
-          ]
+          "stories": ["O9"]
         }
       ],
       "stories": "O9 剩下的（日志页、导出文件）"
@@ -331,9 +295,7 @@
       "web": [
         {
           "file": "e2e/web/app.spec.mjs",
-          "stories": [
-            "O8"
-          ]
+          "stories": ["O8"]
         }
       ],
       "stories": "O5 O6 每晚必查；O6 每晚都报漏翻；O8 的固定用例只查未捕获的页面异常，控制台 error 日志仍归故事"
@@ -352,9 +314,7 @@
       "web": [
         {
           "file": "e2e/web/files.spec.mjs",
-          "stories": [
-            "K2"
-          ]
+          "stories": ["K2"]
         }
       ],
       "stories": "K1 K3 只有故事，K1 每次都报问题；K2 的固定用例盖了 PDF 翻页、缩放、和会话并排"
@@ -448,9 +408,7 @@
       "web": [
         {
           "file": "e2e/web/app.spec.mjs",
-          "stories": [
-            "O3"
-          ]
+          "stories": ["O3"]
         }
       ],
       "stories": "O3；固定用例只盖改会话名，两边同时发消息、排队不互相覆盖仍归故事（要智能体回话）"

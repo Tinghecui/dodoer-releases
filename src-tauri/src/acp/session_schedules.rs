@@ -229,7 +229,61 @@ fn str_at<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
 pub(crate) fn followups(state: &SessionState, payload: &AcpEvent) -> Vec<AcpEvent> {
     let mut out: Vec<AcpEvent> = tool_followup(state, payload).into_iter().collect();
     out.extend(restored_followup(state, payload));
+    out.extend(ended_turn_followup(state, payload));
     out
+}
+
+// ── 智能体自己开的一轮（Cowork 加的，#1747）─────────────────────────────────────
+
+/// Claude Code 0.97+ 把定时任务到点、ScheduleWakeup 唤醒这类它自己开的一轮报成一条
+/// async task（registry.rs 的 (gggg)），codeg 原来只等适配器的结束帧收它。
+const AUTONOMOUS_TURN_TASK_TYPE: &str = "turn";
+const COMPLETED_STATE: &str = "completed";
+
+/// 这条连接上一轮 `TurnComplete` 时，还没收尾的 `turn` 行：补一条 `completed`。
+/// transcript watcher 读到智能体自己开的那一轮结束（不是半小时没动静的超时）时，
+/// 由 `background_watch::run_watch` 调 [`close_autonomous_turns`] 收，见那里。
+fn ended_turn_followup(state: &SessionState, payload: &AcpEvent) -> Vec<AcpEvent> {
+    if !matches!(payload, AcpEvent::TurnComplete { .. }) {
+        return Vec::new();
+    }
+    close_autonomous_turns(state)
+}
+
+/// 还没收尾的 `turn` 行，每条一个 `completed` 增量。适配器没发结束帧时，这条
+/// 「Claude is working」会一直挂着，把旁边的定时任务盖成「等待后台任务」。
+/// 适配器的结束帧照常来了的话，它已经是终态，这里什么也不发。
+///
+/// 只在确实知道这一轮结束了的时候调：watcher 半小时没读到新记录就当一轮结束
+/// （`BACKGROUND_TURN_STALE`），那时智能体可能还在跑一个很长的命令，收掉这行
+/// 任务条上的停止按钮就没了，所以那条边不收。
+pub(crate) fn close_autonomous_turns(state: &SessionState) -> Vec<AcpEvent> {
+    close_turn_rows(open_autonomous_turn_ids(state))
+}
+
+/// Cowork 加的（#1747）：还没结束的 `turn` 行的 id，排好序。
+pub(crate) fn open_autonomous_turn_ids(state: &SessionState) -> Vec<String> {
+    let mut ids: Vec<String> = state
+        .async_tasks
+        .values()
+        .filter(|t| {
+            t.task_type == AUTONOMOUS_TURN_TASK_TYPE && !async_task_state_is_terminal(&t.state)
+        })
+        .map(|t| t.task_id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Cowork 加的（#1747）：把这几行 `turn` 补成 completed 的增量。
+pub(crate) fn close_turn_rows(ids: Vec<String>) -> Vec<AcpEvent> {
+    ids.into_iter()
+        .map(|id| {
+            let mut d = delta(id, false);
+            d.state = Some(COMPLETED_STATE.into());
+            AcpEvent::AsyncTask { delta: d }
+        })
+        .collect()
 }
 
 // ── Restored on resume ──────────────────────────────────────────────────────

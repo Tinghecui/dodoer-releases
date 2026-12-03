@@ -645,13 +645,22 @@ async fn run_watch(
     // `AcpEvent::BackgroundTurn`.
     let mut reported_background_turn = false;
     let mut reported_background_turns_started = 0u64;
+    // Cowork fork (#1747): the `turn` rows still open after the last tick.
+    let mut turn_rows_seen = TurnRowsSeen::default();
     // A wire title the notification loop holds for this watch wakes it, so the
     // title is settled within a tick of arriving (`publish_tick_titles`).
     let wire_title_wake = Arc::clone(&state.read().await.wire_title_wake);
     loop {
         wait_for_poll(ws.poll_delay(), &wire_title_wake).await;
 
-        let (session_id, session_changed_at, is_prompting, turn_ended_abnormally, ended_tasks) = {
+        let (
+            session_id,
+            session_changed_at,
+            is_prompting,
+            turn_ended_abnormally,
+            ended_tasks,
+            turn_rows_before,
+        ) = {
             let s = state.read().await;
             (
                 s.external_id.clone(),
@@ -659,6 +668,9 @@ async fn run_watch(
                 s.status == ConnectionStatus::Prompting,
                 s.last_turn_ended_abnormally,
                 s.ended_async_tasks(),
+                // Cowork fork (#1747): the `turn` rows open before this tick's
+                // records, only used before the first tick, see [`TurnRowsSeen`].
+                crate::acp::session_schedules::open_autonomous_turn_ids(&s),
             )
         };
         let Some(session_id) = session_id else {
@@ -793,7 +805,76 @@ async fn run_watch(
             );
             emit_with_state(&state, &emitter, AcpEvent::BackgroundTurn { running }).await;
         }
+        // Cowork fork (#1747): the transcript showed the agent's own turn end
+        // (also when only the silence timeout had ended it before, with no
+        // edge left to report), so the `turn` row the adapter reported for it
+        // ends too (it may never send the closing frame). Not on the timeout
+        // itself: the turn may still be running.
+        if ws.take_turn_close_due() {
+            let closes = {
+                let s = state.read().await;
+                let ids = turn_rows_seen.owed(
+                    &turn_rows_before,
+                    crate::acp::session_schedules::open_autonomous_turn_ids(&s),
+                    ws.background_turn_running(),
+                );
+                crate::acp::session_schedules::close_turn_rows(ids)
+            };
+            for close in closes {
+                emit_with_state(&state, &emitter, close).await;
+            }
+        }
+        let open_after_tick = {
+            let s = state.read().await;
+            crate::acp::session_schedules::open_autonomous_turn_ids(&s)
+        };
+        turn_rows_seen.remember(open_after_tick);
     }
+}
+
+/// Cowork 加的（#1747）：记着上一次 tick 收完以后还开着的 `turn` 行。
+///
+/// 下一轮已经在跑时，「读取之前就开着」不能拿这次 tick 开头的快照算：适配器在
+/// 两次 tick 之间就把新一轮的行报上来的话，它也在那份快照里，会被当成上一轮的
+/// 一起收掉。拿上一次 tick 结束时的就不会：那时新一轮还没开始，它的行还没报。
+#[derive(Default)]
+struct TurnRowsSeen {
+    last_tick: Option<Vec<String>>,
+}
+
+impl TurnRowsSeen {
+    /// 这次 tick 要收掉的 `turn` 行。第一次 tick 前没有记录，退回这次 tick 开头的快照。
+    fn owed(
+        &self,
+        open_at_tick_start: &[String],
+        open_now: Vec<String>,
+        new_turn_running: bool,
+    ) -> Vec<String> {
+        let before = self.last_tick.as_deref().unwrap_or(open_at_tick_start);
+        turn_rows_owed_closing(open_now, before, new_turn_running)
+    }
+
+    /// 每次 tick 收完以后记下还开着的 `turn` 行。
+    fn remember(&mut self, open_now: Vec<String>) {
+        self.last_tick = Some(open_now);
+    }
+}
+
+/// Cowork 加的（#1747）：这次 tick 读到智能体自己那一轮结束了，要收掉的 `turn` 行。
+/// 同一次读取里结束以后又开始了下一轮（tick 结束时还在跑），只收上一次 tick 结束时
+/// 就开着的那几行（[`TurnRowsSeen`]）：之后才报上来的是新一轮的，不能跟着收掉。
+fn turn_rows_owed_closing(
+    open_now: Vec<String>,
+    open_before: &[String],
+    new_turn_running: bool,
+) -> Vec<String> {
+    if !new_turn_running {
+        return open_now;
+    }
+    open_now
+        .into_iter()
+        .filter(|id| open_before.contains(id))
+        .collect()
 }
 
 /// Cowork 加的：AIR 那边已经结束的一个 async task（见 [`WatchState::settle_ended_async_tasks`]）。
@@ -1028,6 +1109,18 @@ pub(crate) struct WatchState {
     /// `AcpEvent::BackgroundTurn`, which the lifecycle worker writes onto the
     /// conversation row.
     background_turn_running: bool,
+    /// Cowork fork: `background_turn_running` was last cleared by
+    /// [`BACKGROUND_TURN_STALE`], not by a record that ended the turn. The
+    /// agent may still be inside a long tool call, so `run_watch` leaves its
+    /// `turn` async-task row (and the strip's stop button) alone (#1747).
+    background_turn_timed_out: bool,
+    /// Cowork fork (#1747): a record ended the agent's own turn (it was
+    /// running, or only the timeout had ended it) and `run_watch` hasn't yet
+    /// closed its `turn` async-task row. Survives the timeout, so an end read
+    /// after it still closes the row although no `BackgroundTurn` edge fires,
+    /// and a next turn starting in the same tick ([`turn_rows_owed_closing`]
+    /// keeps that one's row).
+    turn_close_due: bool,
     /// Cowork 加的（#1592）：[`Self::background_turn_running`] 从没在跑变成在跑的
     /// 次数。醒来的一轮很短时，开始和结束落在同一次轮询里，轮询结束时看到的
     /// 还是没在跑；`run_watch` 靠这个计数知道中间跑过一轮
@@ -1104,6 +1197,8 @@ impl WatchState {
             read_failed: false,
             rolled_over_id: None,
             background_turn_running: false,
+            background_turn_timed_out: false,
+            turn_close_due: false,
             background_turns_started: 0,
         }
     }
@@ -1112,6 +1207,37 @@ impl WatchState {
     /// field).
     pub(crate) fn background_turn_running(&self) -> bool {
         self.background_turn_running
+    }
+
+    /// Whether the last end of the agent's own turn was only the silence
+    /// timeout (see the field).
+    #[cfg(test)]
+    pub(crate) fn background_turn_timed_out(&self) -> bool {
+        self.background_turn_timed_out
+    }
+
+    /// Cowork fork: a record (not the timeout) set whether the agent's own
+    /// turn runs. Ending one that ran or had only timed out owes `run_watch`
+    /// closing its `turn` row, also when the next one starts before it is
+    /// taken; a start counts ([`Self::background_turns_started`], #1592).
+    fn set_background_turn_by_record(&mut self, running: bool) {
+        if running {
+            if !self.background_turn_running {
+                self.background_turns_started += 1;
+            }
+        } else if self.background_turn_running || self.background_turn_timed_out {
+            self.turn_close_due = true;
+        }
+        self.background_turn_running = running;
+        self.background_turn_timed_out = false;
+    }
+
+    /// Cowork fork (#1747): whether the agent's own turn ended for real since
+    /// the last call, so `run_watch` closes its `turn` async-task rows. Apart
+    /// from the `AcpEvent::BackgroundTurn` edges ([`background_turn_reports`]):
+    /// a real end read after the timeout has no edge left to report.
+    pub(crate) fn take_turn_close_due(&mut self) -> bool {
+        std::mem::take(&mut self.turn_close_due)
     }
 
     /// How many out-of-turn turns this watch has seen start (see the field).
@@ -1327,6 +1453,7 @@ impl WatchState {
                 BACKGROUND_TURN_STALE
             );
             self.background_turn_running = false;
+            self.background_turn_timed_out = true;
         }
 
         // Locate the transcript (it may not exist yet for a brand-new
@@ -2063,7 +2190,7 @@ impl WatchState {
                 self.mode = Mode::Foreground;
                 self.foreground_awaiting_reply = true;
                 self.foreground_submission_id = None;
-                self.background_turn_running = false;
+                self.set_background_turn_by_record(false);
                 return;
             }
         }
@@ -2079,7 +2206,7 @@ impl WatchState {
                 self.mode = Mode::Foreground;
                 self.foreground_awaiting_reply = true;
                 self.foreground_submission_id = record_submission_id(value);
-                self.background_turn_running = false;
+                self.set_background_turn_by_record(false);
                 return;
             }
             // A `<task-notification>` is never part of a submission: it is
@@ -2182,10 +2309,7 @@ impl WatchState {
                 episode.acc.feed_value(value.clone());
             }
             if let Some(running) = background_turn_edge(value) {
-                if running && !self.background_turn_running {
-                    self.background_turns_started += 1;
-                }
-                self.background_turn_running = running;
+                self.set_background_turn_by_record(running);
             }
         }
     }
@@ -6517,6 +6641,161 @@ mod tests {
         write_lines(&path, &[&assistant_stopped("a-2", "end_turn")]);
         let _ = tick_now(&mut ws, &ledger);
         assert!(!ws.background_turn_running(), "its answer ended the turn");
+    }
+
+    /// Cowork fork (#1747): the silence timeout ends the agent's own turn as
+    /// far as the row goes, but says it was only the timeout, so `run_watch`
+    /// leaves the `turn` async-task row (and its stop button) running. A
+    /// record ending the turn afterwards is a real end again.
+    #[test]
+    fn a_silent_background_turn_times_out_without_counting_as_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        write_lines(&path, &[]);
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::with_file_for_test("s1", path.clone());
+        let _ = tick_now(&mut ws, &ledger);
+
+        write_lines(&path, &[&cron_prompt("check the build")]);
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(ws.background_turn_running());
+        assert!(!ws.background_turn_timed_out());
+        assert!(!ws.take_turn_close_due());
+
+        ws.last_disk_activity =
+            Instant::now().checked_sub(BACKGROUND_TURN_STALE + Duration::from_secs(1));
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(
+            !ws.background_turn_running(),
+            "silent past the stale window"
+        );
+        assert!(ws.background_turn_timed_out(), "only the timeout ended it");
+        assert!(
+            !ws.take_turn_close_due(),
+            "the timeout reports the edge but keeps the turn row"
+        );
+
+        // The long command comes back and the turn ends, both in one tick:
+        // the row already says it ended, so no edge — but the turn row closes.
+        write_lines(
+            &path,
+            &[
+                &tool_result("u-late"),
+                &assistant_stopped("a-late", "end_turn"),
+            ],
+        );
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(!ws.background_turn_running());
+        assert!(
+            !ws.background_turn_timed_out(),
+            "its end_turn record ended it for real"
+        );
+        assert!(
+            ws.take_turn_close_due(),
+            "the real end after the timeout closes the turn row"
+        );
+        assert!(!ws.take_turn_close_due(), "once");
+    }
+
+    /// Cowork fork (#1747): an end record read after the timeout, on a tick of
+    /// its own, closes the turn row too.
+    #[test]
+    fn an_end_read_after_the_timeout_closes_the_turn_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        write_lines(&path, &[]);
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::with_file_for_test("s1", path.clone());
+        let _ = tick_now(&mut ws, &ledger);
+        write_lines(&path, &[&cron_prompt("check the build")]);
+        let _ = tick_now(&mut ws, &ledger);
+        let _ = ws.take_turn_close_due();
+        ws.last_disk_activity =
+            Instant::now().checked_sub(BACKGROUND_TURN_STALE + Duration::from_secs(1));
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(!ws.background_turn_running());
+        assert!(!ws.take_turn_close_due());
+
+        write_lines(&path, &[&assistant_stopped("a-late", "end_turn")]);
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(ws.take_turn_close_due());
+    }
+
+    /// Cowork fork (#1747): one read ending the agent's turn and starting its
+    /// next still owes closing the ended turn's row.
+    #[test]
+    fn an_end_then_a_new_turn_in_one_tick_still_closes_the_ended_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        write_lines(&path, &[]);
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::with_file_for_test("s1", path.clone());
+        let _ = tick_now(&mut ws, &ledger);
+        write_lines(&path, &[&cron_prompt("check the build")]);
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(ws.background_turn_running());
+        assert!(!ws.take_turn_close_due());
+
+        write_lines(
+            &path,
+            &[
+                &assistant_stopped("a-1", "end_turn"),
+                &cron_prompt("check the build again"),
+            ],
+        );
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(ws.background_turn_running(), "the next turn runs");
+        assert!(
+            ws.take_turn_close_due(),
+            "the ended turn's row is still owed its close"
+        );
+    }
+
+    /// Cowork fork (#1747): with the next turn already running, only the rows
+    /// open before the tick close; one reported during it is the new turn's.
+    #[test]
+    fn turn_rows_owed_closing_keeps_the_new_turns_row() {
+        let before = vec!["autonomous-turn-old".to_string()];
+        let now = vec![
+            "autonomous-turn-new".to_string(),
+            "autonomous-turn-old".to_string(),
+        ];
+        assert_eq!(
+            turn_rows_owed_closing(now.clone(), &before, true),
+            vec!["autonomous-turn-old".to_string()]
+        );
+        assert_eq!(turn_rows_owed_closing(now.clone(), &before, false), now);
+    }
+
+    /// Cowork fork (#1747): the adapter reporting the next turn's row between
+    /// two ticks (so it is already open when this tick starts) still keeps it
+    /// when the tick reads the previous turn ending and the next one starting.
+    #[test]
+    fn a_new_turns_row_reported_before_the_tick_is_kept() {
+        let old = "autonomous-turn-old".to_string();
+        let new = "autonomous-turn-new".to_string();
+        let mut seen = TurnRowsSeen::default();
+        // 上一次 tick 结束：只有上一轮的行开着。
+        seen.remember(vec![old.clone()]);
+        // 两次 tick 之间适配器报了新一轮的行；这次 tick 读到结束和新一轮开始。
+        let at_start = vec![new.clone(), old.clone()];
+        assert_eq!(
+            seen.owed(&at_start, at_start.clone(), true),
+            vec![old.clone()],
+            "only the ended turn's row closes"
+        );
+        // 新一轮没在跑：开着的全收。
+        assert_eq!(seen.owed(&at_start, at_start.clone(), false), at_start);
+        // 还没有上一次 tick 的记录：退回 tick 开头的快照。
+        let first = TurnRowsSeen::default();
+        assert_eq!(
+            first.owed(
+                std::slice::from_ref(&old),
+                vec![new.clone(), old.clone()],
+                true
+            ),
+            vec![old]
+        );
     }
 
     /// Cowork fork: a codeg prompt taking the transcript over ends the

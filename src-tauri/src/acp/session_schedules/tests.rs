@@ -582,3 +582,96 @@ fn a_one_shot_past_its_time_is_no_longer_pending() {
     assert!(!s.waits_on_schedules_only());
     assert_eq!(blocker(&s, Utc::now()), None);
 }
+
+// ── 智能体自己开的一轮收尾（#1747）──────────────────────────────────────────────
+
+/// 定时任务到点后 Claude Code 0.97+ 自己开的一轮，报成一条 `turn` 行。
+fn autonomous_turn(task_id: &str) -> AcpEvent {
+    AcpEvent::AsyncTask {
+        delta: serde_json::from_value(json!({
+            "task_id": task_id, "spawned": true, "name": "Claude is working",
+            "task_type": "turn", "state": "running", "can_stop": true,
+            "description": "回复当前时间"
+        }))
+        .unwrap(),
+    }
+}
+
+/// 像 event bridge 那样：应用事件，再应用它带出来的后续事件。
+fn apply_with_followups(s: &mut SessionState, event: &AcpEvent) {
+    s.apply_event(event);
+    let mut queue: std::collections::VecDeque<AcpEvent> = followups(s, event).into();
+    while let Some(next) = queue.pop_front() {
+        s.apply_event(&next);
+        queue.extend(followups(s, &next));
+    }
+}
+
+#[test]
+fn a_finished_autonomous_turn_leaves_only_the_schedule_waiting() {
+    let turn_complete = AcpEvent::TurnComplete {
+        session_id: "s".into(),
+        stop_reason: "end_turn".into(),
+        agent_type: "claude_code".into(),
+    };
+    // 两种确实结束了的情况：这条连接上一轮 TurnComplete（走 followups），
+    // watcher 读到这一轮的结束记录（run_watch 调 close_autonomous_turns）。
+    for via_turn_complete in [true, false] {
+        let mut s = claude();
+        s.apply_event(&schedule_row("cron-1", "2099-01-01T08:00:00+00:00"));
+        s.apply_event(&autonomous_turn("autonomous-turn-1"));
+        assert!(!s.waits_on_schedules_only());
+
+        // 这一轮还在跑时，开始的边不收尾。
+        apply_with_followups(&mut s, &AcpEvent::BackgroundTurn { running: true });
+        assert_eq!(s.background_pending().0, 2);
+
+        // 适配器没发结束帧，这一轮结束了：codeg 自己把 turn 行收掉。
+        if via_turn_complete {
+            apply_with_followups(&mut s, &turn_complete);
+        } else {
+            apply_with_followups(&mut s, &AcpEvent::BackgroundTurn { running: false });
+            for close in close_autonomous_turns(&s) {
+                apply_with_followups(&mut s, &close);
+            }
+        }
+        assert_eq!(
+            s.async_tasks
+                .get("autonomous-turn-1")
+                .map(|r| r.state.as_str()),
+            Some("completed"),
+            "via_turn_complete={via_turn_complete}"
+        );
+        assert_eq!(s.background_pending(), (1, vec!["patrol".to_string()]));
+        let tasks = s.background_pending_tasks();
+        assert_eq!(tasks.len(), 1);
+        assert!(tasks[0].scheduled);
+        assert!(s.waits_on_schedules_only());
+        // 定时任务行不受影响。
+        assert_eq!(
+            s.async_tasks.get("cron-1").map(|r| r.state.as_str()),
+            Some("scheduled")
+        );
+        // 已经收尾的不再重复发。
+        assert!(followups(&s, &turn_complete).is_empty());
+        assert!(close_autonomous_turns(&s).is_empty());
+    }
+}
+
+/// watcher 半小时没读到新记录也会发 BackgroundTurn{running:false}（超时），
+/// 那时智能体可能还在跑一个长命令：光这条边不能把 turn 行收掉（审查意见，#1747）。
+#[test]
+fn a_background_turn_end_edge_alone_leaves_the_turn_row_running() {
+    let mut s = claude();
+    s.apply_event(&schedule_row("cron-1", "2099-01-01T08:00:00+00:00"));
+    s.apply_event(&autonomous_turn("autonomous-turn-1"));
+    apply_with_followups(&mut s, &AcpEvent::BackgroundTurn { running: true });
+    apply_with_followups(&mut s, &AcpEvent::BackgroundTurn { running: false });
+    assert_eq!(
+        s.async_tasks
+            .get("autonomous-turn-1")
+            .map(|r| r.state.as_str()),
+        Some("running")
+    );
+    assert_eq!(s.background_pending().0, 2);
+}

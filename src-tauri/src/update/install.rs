@@ -692,8 +692,9 @@ fn extract_zip(bytes: &[u8], dest: &Path, max: u64) -> Result<(), AppCommandErro
         // Bound the *actual* decompressed bytes (a small compressed entry can
         // expand without bound — zip bomb), not the declared uncompressed size.
         let remaining = max - extracted;
+        // 只留读写执行位，丢掉 setuid / setgid / sticky（RUSTSEC-2026-0367 那一类）。
         #[cfg(unix)]
-        let mode = file.unix_mode();
+        let mode = file.unix_mode().map(|m| m & 0o777);
         let mut writer = std::fs::File::create(&out).map_err(AppCommandError::io)?;
         let written = std::io::copy(&mut file.by_ref().take(remaining + 1), &mut writer)
             .map_err(AppCommandError::io)?;
@@ -1791,6 +1792,37 @@ mod tests {
             builder.finish().unwrap();
         }
         gz.finish().unwrap()
+    }
+
+    /// 更新包里的 zip 条目带 setuid / setgid / sticky 位时，解出来的文件
+    /// 只保留普通的读写执行位（RUSTSEC-2026-0367 那一类：解压保留特殊权限位）。
+    #[cfg(unix)]
+    #[test]
+    fn extract_zip_drops_setuid_setgid_bits() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        w.start_file("bundle/codeg-server", opts).unwrap();
+        w.write_all(b"#!/bin/sh\n").unwrap();
+        let mut bytes = w.finish().unwrap().into_inner();
+        // 写入接口会把权限截到 0o777，这里直接改中央目录的外部属性（偏移 38，
+        // 高 16 位是 unix mode），造一个带 setuid/setgid 的条目。
+        let cd = bytes
+            .windows(4)
+            .position(|s| s == [0x50, 0x4b, 0x01, 0x02])
+            .unwrap();
+        let attrs: u32 = (0o100000 | 0o6755) << 16;
+        bytes[cd + 38..cd + 42].copy_from_slice(&attrs.to_le_bytes());
+
+        let dir = tempfile::tempdir().unwrap();
+        extract_zip(&bytes, dir.path(), MAX_EXTRACTED_BYTES).unwrap();
+        let mode = std::fs::metadata(dir.path().join("bundle/codeg-server"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o755, "special bits must be dropped");
     }
 
     #[test]

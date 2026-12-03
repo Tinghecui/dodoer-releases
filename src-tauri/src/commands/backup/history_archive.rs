@@ -285,7 +285,11 @@ fn plan_import(zip: &mut ZipArchive<File>) -> Result<ImportPlan, AppCommandError
     };
     for i in 0..zip.len() {
         let entry = zip.by_index(i).map_err(|_| not_history_archive())?;
-        let raw_name = entry.name().to_string();
+        // zip 9 起 `name()` 会因为文件名解码失败返回错误，按包不对处理。
+        let raw_name = entry
+            .name()
+            .map_err(|_| not_history_archive())?
+            .into_owned();
         if raw_name == MANIFEST {
             plan.has_manifest = true;
             continue;

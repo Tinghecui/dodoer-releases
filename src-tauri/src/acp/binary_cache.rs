@@ -1301,7 +1301,7 @@ fn extract_zip(archive: &PathBuf, dest: &Path) -> Result<(), AcpError> {
         let Some(rel) = entry.enclosed_name() else {
             return Err(AcpError::DownloadFailed(format!(
                 "failed to extract zip: unsafe path entry {:?}",
-                entry.name()
+                String::from_utf8_lossy(entry.name_raw())
             )));
         };
         if entry.is_symlink() {
@@ -2087,9 +2087,11 @@ mod tests {
         let mode: u32 = 0o107_755;
         let attrs = (mode << 16).to_le_bytes();
         bytes[cd + 38..cd + 42].copy_from_slice(&attrs);
+        // zip 9 起读的时候就把特殊权限位去掉了（RUSTSEC-2026-0367），
+        // 这里确认读到的只剩文件类型和读写执行位。
         let reader = std::io::Cursor::new(bytes.clone());
         let mut check = zip::ZipArchive::new(reader).unwrap();
-        assert_eq!(check.by_index(0).unwrap().unix_mode(), Some(mode));
+        assert_eq!(check.by_index(0).unwrap().unix_mode(), Some(mode & !0o7000));
         std::fs::write(&archive, bytes).unwrap();
 
         extract_zip(&archive, &dest).unwrap();

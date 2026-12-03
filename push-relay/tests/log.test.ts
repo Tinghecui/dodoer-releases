@@ -32,13 +32,26 @@ test("每个请求一行：方法、路由模板、状态码、凭证 id、来�
 });
 
 test("带特殊标记的标题、路径、密文：日志和数据库文件里都搜不到", async () => {
-  const env = await start();
+  // 用假的 Apple 客户端，让内容真的拼出来、发出去，成功后还会写一次最近发送时间
+  const sent: unknown[] = [];
+  const env = await start({
+    apns: {
+      async send(msg) {
+        sent.push(msg.payload);
+        return { status: 200 };
+      },
+      close() {},
+    },
+  });
   try {
     const { handle } = await register(env);
     const mark = "MARK-7f3a9c";
     await call(env, "POST", "/v1/push", { handle, body: { kind: "finished", title: `标题${mark}`, path: `/p/${mark}`, enc: `enc${mark}` } });
     await call(env, "POST", "/v1/push", { handle, body: { kind: "awaiting", title: mark, path: `/${mark}`, toolKind: "edit", group: mark } });
     assert.equal(env.logs.length, 3);
+    assert.equal(sent.length, 2);
+    assert.ok(JSON.stringify(sent).includes(mark));
+    assert.deepEqual(env.logs.slice(1).map((l) => JSON.parse(l).status), [200, 200]);
     const out = env.logs.join("\n");
     assert.ok(!out.includes(mark));
     assert.ok(!out.includes(handle));

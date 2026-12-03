@@ -5,8 +5,10 @@
 //   不记原始路径、请求体，也就不会出现标题、路径、密文、凭证明文、推送编号
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { performance } from "node:perf_hooks";
+import type { ApnsClient, ApnsResult } from "./apns.ts";
 import { clientIp } from "./client-ip.ts";
 import { hashHandle, openStore, type ApnsEnv, type HandleRow, type Store } from "./db.ts";
+import { buildPayload, parsePush } from "./payload.ts";
 import { SlidingWindow } from "./ratelimit.ts";
 
 export const MAX_BODY = 8 * 1024;
@@ -18,6 +20,8 @@ export type RelayOptions = {
   // 只收这个应用的登记（APNS_BUNDLE）
   bundle: string;
   trustedProxies: string[];
+  // 连 Apple 的客户端；没配 Apple 密钥时是 null，POST /v1/push 回 503 apns_unconfigured
+  apns?: ApnsClient | null;
   now?: () => number;
   log?: (line: string) => void;
   // 测试里换掉，好手动触发每天一次的清理
@@ -59,6 +63,8 @@ type Ctx = {
   params: Record<string, string>;
   // 认出了凭证时填上，日志里记
   id?: string;
+  // 发过 Apple 时填上 Apple 回的状态码和原因，日志里记（原因是 Apple 的固定英文，不含内容）
+  apns?: ApnsResult;
 };
 type Handler = (ctx: Ctx) => Promise<unknown>;
 type Route = { method: string; template: string; pattern: RegExp; handler: Handler };
@@ -186,13 +192,33 @@ export function createRelay(opts: RelayOptions): Relay {
     return { ok: true };
   });
 
-  // 发通知。第 1 步只做到认凭证和限速，Apple 那一段在第 2 步接上；现在一律回 503 apns_unconfigured
+  // 发通知：认凭证、限速、校验，拼好固定的内容发给 Apple，按 Apple 的结果回。不重试，由调用方决定
   route("POST", "/v1/push", async (ctx) => {
     limit(pushPerIp, ctx.ip);
-    await readBody(ctx.req);
+    const body = await readBody(ctx.req);
     const row = authenticate(ctx);
     limit(pushPerHandle, row.id);
-    throw new RelayError(503, "apns_unconfigured", "中转站还没有配置 Apple 推送密钥");
+    const req = parsePush(body);
+    if (typeof req === "string") throw invalid(req);
+    if (!opts.apns) throw new RelayError(503, "apns_unconfigured", "中转站还没有配置 Apple 推送密钥");
+    let result: ApnsResult;
+    try {
+      result = await opts.apns.send({ token: row.apns_token, env: row.env, payload: buildPayload(req, row.id) });
+    } catch {
+      ctx.apns = { status: 0 };
+      throw new RelayError(502, "apns_failed", "发给 Apple 推送服务失败");
+    }
+    ctx.apns = result;
+    if (result.status === 200) {
+      store.touchPush(row.id, now());
+      return { ok: true };
+    }
+    // 这部手机的推送编号失效了（卸载、换了应用、环境不对）：这张凭证没用了，删掉，让调用方也删掉登记
+    if (result.status === 410 || (result.status === 400 && (result.reason === "BadDeviceToken" || result.reason === "DeviceTokenNotForTopic"))) {
+      store.remove(row.id, row.handle_hash);
+      throw new RelayError(410, "gone", "这张通知凭证对应的手机已经收不到通知了，已作废");
+    }
+    throw new RelayError(502, "apns_failed", "Apple 推送服务没有收下这条通知");
   });
 
   function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -251,6 +277,8 @@ export function createRelay(opts: RelayOptions): Relay {
           route: template,
           status,
           id: ctx.id,
+          apns: ctx.apns?.status,
+          reason: ctx.apns?.reason,
           ip: ctx.ip,
           ms: Math.round((performance.now() - started) * 10) / 10,
         })
@@ -284,6 +312,7 @@ export function createRelay(opts: RelayOptions): Relay {
     async close() {
       timer?.stop?.();
       timer = null;
+      opts.apns?.close();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();

@@ -1,4 +1,4 @@
-// HTTP 层：健康检查、统一的错误格式、请求体大小、不认识的路由、POST /v1/push 在第一步先回 503（完成标准 2、3）
+// HTTP 层：健康检查、统一的错误格式、请求体大小、不认识的路由、没配 Apple 密钥时 POST /v1/push 回 503（完成标准 2、3）
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { call, register, start, type Env } from "./helpers.ts";

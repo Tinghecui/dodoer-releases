@@ -1149,13 +1149,16 @@ pub enum BackgroundPendingState {
     Abandoned,
 }
 
-/// Cowork 加的：「?」的原因，三个值和 dodoer 一样。
+/// Cowork 加的：「?」的原因，前三个值和 dodoer 一样。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundUncertainReason {
     AgentExited,
     BackgroundProcessExited,
     SilentWithoutChildren,
+    /// #1681：服务重启过，停机前的「?」或还在等的后台任务跟着停掉了（停机时落盘、
+    /// 启动时放回来的）。
+    ServerRestarted,
 }
 
 /// Cowork 加的：一个还没完的后台任务，给「?」的悬停写任务名。

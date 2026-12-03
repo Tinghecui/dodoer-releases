@@ -2400,6 +2400,7 @@
       "statusUncertainAgentExited": "The agent process has exited",
       "statusUncertainBackgroundExited": "A background task's process is gone, but no finish notice came",
       "statusUncertainSilent": "No new activity for a long time, and no live child processes",
+      "statusUncertainServerRestarted": "The service restarted; background tasks were stopped",
       "statusBackgroundTasks": "Tasks: {names}",
       "statusAbandonedBackgroundTasks": "Background tasks did not finish: {names}",
       "statusUndeliveredMessage": "Last message wasn't sent — retry or delete it in the queue",

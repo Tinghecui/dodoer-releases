@@ -2400,6 +2400,7 @@
       "statusUncertainAgentExited": "انتهت عملية الوكيل",
       "statusUncertainBackgroundExited": "اختفت عملية مهمة في الخلفية، لكن لم يصل إشعار بانتهائها",
       "statusUncertainSilent": "لا نشاط جديد منذ وقت طويل، ولا توجد عمليات فرعية حية",
+      "statusUncertainServerRestarted": "أُعيد تشغيل الخدمة، وتوقفت المهام في الخلفية",
       "statusBackgroundTasks": "المهام: {names}",
       "statusAbandonedBackgroundTasks": "مهام في الخلفية لم تكتمل: {names}",
       "statusUndeliveredMessage": "آخر رسالة لم تُرسل — أعد المحاولة أو احذفها من قائمة الانتظار",

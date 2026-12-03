@@ -272,9 +272,13 @@ mod tauri_app {
                     .ok()
                     .map(|dir| crate::paths::resolve_effective_data_dir(&dir));
                 match data_dir.filter(|_| embedded) {
-                    Some(dir) => tauri::async_runtime::block_on(
-                        crate::restart_resume::interrupt_turns_for_shutdown(&dir, &db.conn, &cm),
-                    ),
+                    Some(dir) => {
+                        tauri::async_runtime::block_on(
+                            crate::restart_resume::interrupt_turns_for_shutdown(
+                                &dir, &db.conn, &cm,
+                            ),
+                        );
+                    }
                     None => {
                         tauri::async_runtime::block_on(
                             crate::commands::conversations::interrupt_running_turns_core(

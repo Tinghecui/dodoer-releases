@@ -820,6 +820,8 @@ async fn async_main(
     let serve = axum::serve(listener, router).with_graceful_shutdown(
         codeg_lib::cowork::graceful_shutdown(state.clone(), stop_signal, stdin_closed),
     );
+    // #1681：上次停机时落盘的「?」先放回来（接请求、自动接上对话之前），侧栏照样画「?」。
+    codeg_lib::restart_resume::restore_background_marks(&state.data_dir, &state.event_broadcaster);
     // 计划内重启以后：停机时记下的对话一个一个接上（`restart_resume`）。监听已经开好，
     // 这个任务和接请求一起跑。
     tokio::spawn(codeg_lib::restart_resume::run_live(

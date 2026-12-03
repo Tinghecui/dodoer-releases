@@ -2400,6 +2400,7 @@
       "statusUncertainAgentExited": "エージェントのプロセスが終了しました",
       "statusUncertainBackgroundExited": "バックグラウンドタスクのプロセスが消えましたが、終了通知が届いていません",
       "statusUncertainSilent": "長い間新しい動きがなく、稼働中の子プロセスもありません",
+      "statusUncertainServerRestarted": "サービスが再起動したため、バックグラウンドタスクは停止しました",
       "statusBackgroundTasks": "タスク：{names}",
       "statusAbandonedBackgroundTasks": "バックグラウンドタスクが完了していません：{names}",
       "statusUndeliveredMessage": "最後のメッセージは送信されていません。キューで再試行または削除できます",

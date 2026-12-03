@@ -2400,6 +2400,7 @@
       "statusUncertainAgentExited": "Le processus de l'agent s'est arrêté",
       "statusUncertainBackgroundExited": "Le processus d'une tâche en arrière-plan a disparu, sans avis de fin",
       "statusUncertainSilent": "Aucune nouvelle activité depuis longtemps, et aucun processus enfant actif",
+      "statusUncertainServerRestarted": "Le service a redémarré ; les tâches d'arrière-plan ont été arrêtées",
       "statusBackgroundTasks": "Tâches : {names}",
       "statusAbandonedBackgroundTasks": "Tâches en arrière-plan non terminées : {names}",
       "statusUndeliveredMessage": "Le dernier message n'a pas été envoyé — réessayez ou supprimez-le dans la file",

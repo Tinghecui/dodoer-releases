@@ -986,6 +986,8 @@ export type BackgroundUncertainReason =
   | "agent_exited"
   | "background_process_exited"
   | "silent_without_children"
+  /** #1681：服务重启过，停机前的「?」或还在等的后台任务跟着停掉了。 */
+  | "server_restarted"
 
 /** Cowork fork (#386): 一个还没完的后台任务。 */
 export interface BackgroundPendingTask {

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use serde::{ser::SerializeStruct, Serialize, Serializer};
+use serde::{ser::SerializeStruct, Deserialize, Serialize, Serializer};
 use tokio::sync::{broadcast, RwLock};
 
 use crate::acp::types::{
@@ -106,6 +106,19 @@ impl LiveBinding {
 
 type BackgroundSlots = HashMap<i32, BackgroundSlot>;
 
+/// #1681：停机时落盘的一个「?」（数据目录的 `background-marks.json`，见
+/// [`crate::restart_resume`]），重启后放回表里，侧栏照样画「?」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedBackgroundMark {
+    pub conversation_id: i32,
+    /// 停机时还没完的后台任务，给悬停写任务名。
+    #[serde(default)]
+    pub tasks: Vec<BackgroundPendingTask>,
+    /// 留下「?」的那条连接的智能体会话 id（#441），没有就是 `None`。
+    #[serde(default)]
+    pub external_id: Option<String>,
+}
+
 /// #1117：`payload` 是不是智能体在这一轮里回的东西（文字、思考、工具调用、计划、要权限）。
 /// 只有它说明消息真的交给了智能体：`UserMessage`、`StatusChanged` 是我们自己在发请求前发的。
 fn is_agent_answer(payload: &AcpEvent) -> bool {
@@ -196,6 +209,57 @@ impl WebEventBroadcaster {
         }
         entries.sort_by_key(|e| e.conversation_id);
         entries
+    }
+
+    /// #1681：停机前要落盘的「?」。`listed` 是这一刻侧栏会看到的
+    /// （[`crate::acp::manager::ConnectionManager::list_background_pending_with_uncertain`]）：
+    /// 「?」和还在等后台的都算（后台任务跟着进程一起停掉），没跑完的后台任务（`abandoned`，
+    /// 红叉）不算，`interrupted`（这次停机打断的回合，会画成被打断）也不算。
+    pub fn background_marks_for_restart(
+        &self,
+        listed: &[BackgroundPendingEntry],
+        interrupted: &[i32],
+    ) -> Vec<SavedBackgroundMark> {
+        let slots = self.lock_background_slots();
+        let mut marks: Vec<SavedBackgroundMark> = listed
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.state,
+                    BackgroundPendingState::Waiting | BackgroundPendingState::Uncertain
+                ) && !interrupted.contains(&e.conversation_id)
+            })
+            .map(|e| SavedBackgroundMark {
+                conversation_id: e.conversation_id,
+                tasks: e.tasks.clone(),
+                external_id: slots
+                    .get(&e.conversation_id)
+                    .filter(|slot| slot.uncertain.is_some() && !holds_abandoned(slot))
+                    .and_then(|slot| slot.external_id.clone()),
+            })
+            .collect();
+        marks.sort_by_key(|m| m.conversation_id);
+        marks.dedup_by_key(|m| m.conversation_id);
+        marks
+    }
+
+    /// #1681：启动时把停机前落盘的「?」放回表里，原因写成「服务重启过」。编号记 0：
+    /// 之后任何连接都比它新，但只是连上不认领（[`LiveBinding::claims`]、#1246），要真的
+    /// 跑完一轮、报出自己的后台任务，或者对话完成、取消、删掉才清。表里已经有的不覆盖。
+    pub fn restore_background_marks(&self, marks: Vec<SavedBackgroundMark>) {
+        let mut slots = self.lock_background_slots();
+        for mark in marks {
+            let slot = slots.entry(mark.conversation_id).or_default();
+            if slot.uncertain.is_some() {
+                continue;
+            }
+            slot.uncertain = Some(BackgroundPendingEntry::uncertain(
+                mark.conversation_id,
+                BackgroundUncertainReason::ServerRestarted,
+                mark.tasks,
+            ));
+            slot.external_id = mark.external_id;
+        }
     }
 
     /// Serialize `payload` once and broadcast. Returns the serialized
@@ -2296,6 +2360,87 @@ mod tests {
             .merge_background_pending_with(Vec::new(), &[binding(newer_generation)])
             .is_empty());
         assert!(broadcaster.merge_background_pending(Vec::new()).is_empty());
+    }
+
+    /// #1681：停机前留下的「?」，落盘再放进新进程的表（重启），照样列出来，原因写成
+    /// 「服务重启过」、任务名还在；新进程里打开会话自动起的连接只是连上、绑上对话、报
+    /// `count` 0，不清它；那条连接真跑完一轮才清。
+    #[tokio::test]
+    async fn an_uncertain_mark_survives_a_restart_until_a_turn_completes() {
+        use crate::acp::types::{BackgroundPendingState, BackgroundUncertainReason};
+        let (before, emitter, _rx) = web_emitter();
+        leave_uncertain_mark(&emitter).await;
+        let listed = before.merge_background_pending(Vec::new());
+        let saved = before.background_marks_for_restart(&listed, &[]);
+        let raw = serde_json::to_string(&saved).unwrap();
+
+        let (after, emitter, mut rx) = web_emitter();
+        after.restore_background_marks(serde_json::from_str(&raw).unwrap());
+        let listed = after.merge_background_pending_with(
+            Vec::new(),
+            &[LiveBinding {
+                conversation_id: Some(7),
+                external_id: Some("sid-old".into()),
+                resumed_from: Some("sid-old".into()),
+                generation: u64::MAX,
+                completed_turn: false,
+            }],
+        );
+        assert_eq!(listed.len(), 1, "重启以后「?」还在");
+        assert_eq!(listed[0].conversation_id, 7);
+        assert_eq!(listed[0].state, BackgroundPendingState::Uncertain);
+        assert_eq!(
+            listed[0].reason,
+            Some(BackgroundUncertainReason::ServerRestarted)
+        );
+        assert_eq!(listed[0].tasks.len(), 1);
+        assert_eq!(listed[0].tasks[0].name, "Watch CI");
+
+        let next = fresh_state();
+        emit_with_state(
+            &next,
+            &emitter,
+            AcpEvent::SessionStarted {
+                session_id: "sid-old".into(),
+            },
+        )
+        .await;
+        emit_with_state(&next, &emitter, linked(7)).await;
+        emit_with_state(&next, &emitter, watcher_activity(&[], 2)).await;
+        assert!(background_events(&mut rx).is_empty());
+        assert_eq!(after.merge_background_pending(Vec::new()).len(), 1);
+
+        emit_with_state(&next, &emitter, turn_complete()).await;
+        assert_eq!(background_events(&mut rx), vec![idle_entry(7)]);
+        assert!(after.merge_background_pending(Vec::new()).is_empty());
+    }
+
+    /// #1681：停机时还在等后台的对话也落盘成「?」（后台任务跟着智能体停掉）；这次停机打断
+    /// 的回合、没跑完的后台任务（红叉）不留。
+    #[test]
+    fn marks_for_restart_keep_waiting_and_uncertain_rows_only() {
+        use crate::acp::types::{BackgroundPendingTask, BackgroundUncertainReason};
+        let task = BackgroundPendingTask {
+            task_id: "b1".into(),
+            name: "sleep 600".into(),
+            ..Default::default()
+        };
+        let listed = vec![
+            BackgroundPendingEntry::reading(3, 1, vec!["sleep 600".into()], vec![task.clone()]),
+            BackgroundPendingEntry::uncertain(
+                4,
+                BackgroundUncertainReason::AgentExited,
+                vec![task.clone()],
+            ),
+            BackgroundPendingEntry::abandoned(5, vec![task.clone()]),
+            BackgroundPendingEntry::reading(6, 1, Vec::new(), vec![task.clone()]),
+            BackgroundPendingEntry::idle(8),
+        ];
+        let broadcaster = WebEventBroadcaster::new();
+        let saved = broadcaster.background_marks_for_restart(&listed, &[6]);
+        let ids: Vec<i32> = saved.iter().map(|m| m.conversation_id).collect();
+        assert_eq!(ids, vec![3, 4]);
+        assert_eq!(saved[0].tasks, vec![task]);
     }
 
     fn turn_complete() -> AcpEvent {

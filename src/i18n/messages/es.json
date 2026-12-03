@@ -2400,6 +2400,7 @@
       "statusUncertainAgentExited": "El proceso del agente ha terminado",
       "statusUncertainBackgroundExited": "El proceso de una tarea en segundo plano ya no existe, pero no llegó ningún aviso de finalización",
       "statusUncertainSilent": "Sin actividad nueva desde hace mucho y sin procesos hijos activos",
+      "statusUncertainServerRestarted": "El servicio se reinició; las tareas en segundo plano se detuvieron",
       "statusBackgroundTasks": "Tareas: {names}",
       "statusAbandonedBackgroundTasks": "Tareas en segundo plano sin terminar: {names}",
       "statusUndeliveredMessage": "El último mensaje no se envió: reinténtalo o bórralo en la cola",

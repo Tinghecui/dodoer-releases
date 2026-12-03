@@ -563,7 +563,17 @@ async fn stop_agents_for_exit(state: &Arc<AppState>) {
         .await;
     // 然后：本进程还在跑的回合先标成被打断，再发 cancel（cancel 的 CAS 这时落空，不会再写成普通的「已取消」）。
     // 有有效的重启意图时顺便记下这次打断了哪些对话，起来以后自己接上（`restart_resume`）。
-    crate::restart_resume::interrupt_turns_for_shutdown(&state.data_dir, &state.db.conn, cm).await;
+    let interrupted =
+        crate::restart_resume::interrupt_turns_for_shutdown(&state.data_dir, &state.db.conn, cm)
+            .await;
+    // #1681：侧栏上的「?」和还在等后台的对话落盘，重启后照样画「?」（断开以前，名单只在连接上）。
+    crate::restart_resume::save_background_marks(
+        &state.data_dir,
+        cm,
+        &state.event_broadcaster,
+        &interrupted,
+    )
+    .await;
     let prompting = prompting_connections(cm).await;
     for id in &prompting {
         if let Err(e) = cm.cancel(&state.db.conn, id).await {

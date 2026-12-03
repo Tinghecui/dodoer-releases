@@ -129,12 +129,13 @@ pub fn handoff_resume_message(lang: AppLocale) -> String {
 
 /// 停机时代替 [`crate::commands::conversations::interrupt_running_turns_core`]：先读意图，
 /// 照旧把还在跑的回合标成被打断；意图有效就把名单写进 `restart-resume.json`。
-/// 要在 `disconnect_all` 之前调（后台任务的名单只在连接上）。不返回错误。
+/// 要在 `disconnect_all` 之前调（后台任务的名单只在连接上）。不返回错误；返回这次打断了
+/// 哪些对话（#1681：[`save_background_marks`] 不给它们留「?」）。
 pub async fn interrupt_turns_for_shutdown(
     data_dir: &Path,
     conn: &sea_orm::DatabaseConnection,
     manager: &crate::acp::manager::ConnectionManager,
-) {
+) -> Vec<i32> {
     let intent = read_intent(data_dir, Utc::now());
     let turns = crate::commands::conversations::interrupt_running_turns_core(conn, manager).await;
     let background = if intent.is_some() {
@@ -142,7 +143,8 @@ pub async fn interrupt_turns_for_shutdown(
     } else {
         Vec::new()
     };
-    record_for_restart(data_dir, intent, turns, background, Utc::now());
+    record_for_restart(data_dir, intent, turns.clone(), background, Utc::now());
+    turns
 }
 
 /// 读意图文件，有效时回原样的 JSON。没有这个文件不打日志。
@@ -198,6 +200,84 @@ pub fn record_for_restart(
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => tracing::warn!("[restart] removing the restart intent: {e}"),
+    }
+}
+
+/// #1681：停机时落盘的「?」。
+pub const BACKGROUND_MARKS_FILE: &str = "background-marks.json";
+/// #1681：启动时读过的「?」改名成这个，只用一次。
+pub const BACKGROUND_MARKS_DONE_FILE: &str = "background-marks.done.json";
+
+/// #1681：停机时把侧栏上的「?」和还在等后台的对话落盘（不管有没有重启意图：后台任务
+/// 都跟着智能体一起停掉）。`interrupted` 是这次停机打断的回合（[`interrupt_turns_for_shutdown`]
+/// 的返回值），它们画成被打断，不留「?」。要在 `disconnect_all` 之前调。不返回错误。
+pub async fn save_background_marks(
+    data_dir: &Path,
+    manager: &crate::acp::manager::ConnectionManager,
+    broadcaster: &crate::web::event_bridge::WebEventBroadcaster,
+    interrupted: &[i32],
+) {
+    let listed = manager
+        .list_background_pending_with_uncertain(broadcaster)
+        .await;
+    let marks = broadcaster.background_marks_for_restart(&listed, interrupted);
+    write_background_marks(data_dir, &marks);
+}
+
+/// #1681：[`save_background_marks`] 写文件的那一半。没有要留的就删掉旧文件、不写。
+fn write_background_marks(
+    data_dir: &Path,
+    marks: &[crate::web::event_bridge::SavedBackgroundMark],
+) {
+    let path = data_dir.join(BACKGROUND_MARKS_FILE);
+    if marks.is_empty() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!("[restart] removing the saved background marks: {e}"),
+        }
+        return;
+    }
+    let written = serde_json::to_vec_pretty(marks)
+        .map_err(std::io::Error::other)
+        .and_then(|body| {
+            let tmp = data_dir.join(format!("{BACKGROUND_MARKS_FILE}.tmp"));
+            std::fs::write(&tmp, body)?;
+            std::fs::rename(&tmp, &path)
+        });
+    match written {
+        Ok(()) => tracing::info!("[restart] saved {} background mark(s)", marks.len()),
+        Err(e) => tracing::warn!("[restart] cannot save the background marks: {e}"),
+    }
+}
+
+/// #1681：启动时（接请求之前）把停机时落盘的「?」放回 `broadcaster`。文件先改名成
+/// `background-marks.done.json` 再读，只用一次。没有文件什么都不做。
+pub fn restore_background_marks(
+    data_dir: &Path,
+    broadcaster: &crate::web::event_bridge::WebEventBroadcaster,
+) {
+    let path = data_dir.join(BACKGROUND_MARKS_FILE);
+    if !path.exists() {
+        return;
+    }
+    let done = data_dir.join(BACKGROUND_MARKS_DONE_FILE);
+    if let Err(e) = std::fs::rename(&path, &done) {
+        tracing::warn!("[restart] cannot set the saved background marks aside: {e}");
+        return;
+    }
+    let parsed = std::fs::read_to_string(&done)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| {
+            serde_json::from_str::<Vec<crate::web::event_bridge::SavedBackgroundMark>>(&raw)
+                .map_err(|e| e.to_string())
+        });
+    match parsed {
+        Ok(marks) => {
+            tracing::info!("[restart] restored {} background mark(s)", marks.len());
+            broadcaster.restore_background_marks(marks);
+        }
+        Err(e) => tracing::warn!("[restart] the saved background marks are unreadable: {e}"),
     }
 }
 
@@ -875,6 +955,52 @@ mod tests {
         record_for_restart(dir.path(), None, vec![1], vec![2], at(NOW));
         assert!(!dir.path().join(RESUME_FILE).exists());
         assert!(!dir.path().join(INTENT_FILE).exists());
+    }
+
+    // ---- #1681：「?」跨重启 ----
+
+    #[test]
+    fn saved_background_marks_are_restored_once() {
+        use crate::web::event_bridge::{SavedBackgroundMark, WebEventBroadcaster};
+        let dir = tempfile::tempdir().unwrap();
+        write_background_marks(
+            dir.path(),
+            &[SavedBackgroundMark {
+                conversation_id: 7,
+                tasks: Vec::new(),
+                external_id: Some("sid-made-up".into()),
+            }],
+        );
+        assert!(dir.path().join(BACKGROUND_MARKS_FILE).exists());
+
+        let first = WebEventBroadcaster::new();
+        restore_background_marks(dir.path(), &first);
+        let listed = first.merge_background_pending_with(Vec::new(), &[]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].conversation_id, 7);
+        assert_eq!(
+            listed[0].reason,
+            Some(crate::acp::types::BackgroundUncertainReason::ServerRestarted)
+        );
+        assert!(!dir.path().join(BACKGROUND_MARKS_FILE).exists());
+        assert!(dir.path().join(BACKGROUND_MARKS_DONE_FILE).exists());
+
+        let second = WebEventBroadcaster::new();
+        restore_background_marks(dir.path(), &second);
+        assert!(
+            second
+                .merge_background_pending_with(Vec::new(), &[])
+                .is_empty(),
+            "第二次启动不再放回来"
+        );
+    }
+
+    #[test]
+    fn no_marks_to_keep_removes_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(BACKGROUND_MARKS_FILE), "[]").unwrap();
+        write_background_marks(dir.path(), &[]);
+        assert!(!dir.path().join(BACKGROUND_MARKS_FILE).exists());
     }
 
     // ---- 完成标准 18：按名单逐个接 ----

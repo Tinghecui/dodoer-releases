@@ -45,10 +45,12 @@ const UNCERTAIN_REASON: Record<
   | "statusUncertainAgentExited"
   | "statusUncertainBackgroundExited"
   | "statusUncertainSilent"
+  | "statusUncertainServerRestarted"
 > = {
   agent_exited: "statusUncertainAgentExited",
   background_process_exited: "statusUncertainBackgroundExited",
   silent_without_children: "statusUncertainSilent",
+  server_restarted: "statusUncertainServerRestarted",
 }
 
 /**

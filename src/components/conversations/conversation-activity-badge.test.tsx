@@ -119,6 +119,28 @@ describe("ConversationActivityBadge schedule watch", () => {
   })
 })
 
+// #1681：服务重启后放回来的「?」，悬停多一句「服务重启过，后台任务已停止」，任务名还在。
+describe("ConversationActivityBadge uncertain after a server restart", () => {
+  it("says the server restarted and the background tasks stopped", () => {
+    const { container } = render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        <ConversationActivityBadge
+          running={false}
+          cancelled={false}
+          uncertain={{ reason: "server_restarted", names: ["sleep 600"] }}
+        />
+      </NextIntlClientProvider>
+    )
+    const mark = container.querySelector("[data-background-uncertain]")!
+    expect(mark.getAttribute("data-background-uncertain")).toBe(
+      "server_restarted"
+    )
+    expect(mark.getAttribute("title")).toBe(
+      "状态存疑：没有活着的进程在推进这个会话\n服务重启过，后台任务已停止\n任务：sleep 600"
+    )
+  })
+})
+
 // #2045：最后一条消息没发出去、还在排队区：红叉的悬停写明消息没发出去
 describe("ConversationActivityBadge undelivered message", () => {
   it("says the last message was not sent under the cross's title", () => {

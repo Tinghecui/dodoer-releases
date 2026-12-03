@@ -9,6 +9,7 @@ import {
   E,
   COWORK,
   VERIFY,
+  BARE,
   ME,
   point,
   shot,
@@ -19,12 +20,15 @@ import {
 
 const DEMO = E.AIQA_PROJECT_DIR || "/home/cw-alice/work/demo"
 const WORK = DEMO.replace(/\/[^/]+$/, "")
-// 以 alice 的身份在她的家目录里跑命令（runner 有免密 sudo；只在现搭的环境里用）
+// 以 alice 的身份在她的家目录里跑命令（runner 有免密 sudo；只在现搭的环境里用）。裸 codeg-server 的项目就是 runner 自己的，直接跑
 const asAlice = (...args) =>
-  execFileSync(
-    "sudo",
-    ["-n", "-u", "cw-alice", "env", "HOME=/home/cw-alice", ...args],
-    { encoding: "utf8" }
+  (BARE
+    ? execFileSync(args[0], args.slice(1), { encoding: "utf8" })
+    : execFileSync(
+        "sudo",
+        ["-n", "-u", "cw-alice", "env", "HOME=/home/cw-alice", ...args],
+        { encoding: "utf8" }
+      )
   ).trim()
 
 const term = (page) =>
@@ -83,85 +87,98 @@ async function changesWith(page, file) {
   return aux
 }
 
-test("G1 新开终端跑命令", { tag: "@smoke-readonly" }, async ({ page }) => {
-  test.skip(!COWORK && !VERIFY, "只在真 Cowork 和验收机上走")
-  await enterWorkspace(page)
-  await openProject(page)
-  await point(
-    "新建终端，出现终端输入框",
-    "新建终端后没有可输入的终端",
-    async () => {
-      const btn = page.getByRole("button", { name: "新建终端" }).first()
-      // 按主面板占多大判断终端面板开没开：终端面板收成 0 高时，新建终端按钮也算「看得见」，只是被主面板盖着（run 137）。
-      // 「切换终端」按钮没有 aria-pressed，看不出开关状态
-      const mainSize = async () =>
-        Number(
-          (await page
-            .locator("#folder-main-workspace-panel")
-            .getAttribute("data-panel-size", { timeout: 3_000 })
-            .catch(() => "100")) || 100
-        )
-      if ((await mainSize()) >= 99)
-        await page.getByRole("button", { name: "切换终端" }).first().click()
-      await expect.poll(mainSize, { timeout: 10_000 }).toBeLessThan(99)
-      await expect(btn).toBeEnabled({ timeout: 15_000 })
-      // 终端面板刚展开、新会话页刚渲染时，按钮会被主面板短暂盖住（run 125：「folder-main-workspace-panel intercepts pointer events」）：隔一会儿再点
-      await expect(async () => {
-        await btn.click({ timeout: 2_000 })
-      }).toPass({ timeout: 30_000, intervals: [500, 1000, 2000] })
-      await expect(term(page)).toBeAttached({ timeout: 20_000 })
-    }
-  )
-  await point(
-    "跑 pwd 和 echo，输出正确、在项目目录里",
-    "终端里跑命令没有正确输出",
-    async () => {
-      await run(page, "pwd; echo P0-$((6*7))")
-      await expect
-        .poll(() => termRows(page), { timeout: 15_000 })
-        .toContain("P0-42")
-      expect(await termRows(page)).toMatch(/\/home\/[^\s]+\/work\//)
-    }
-  )
-  await point("带颜色的输出显示成彩色", "终端里彩色输出没有颜色", async () => {
-    await run(
-      page,
-      "printf '\\033[31mP0RED\\033[0m \\033[32mP0GREEN\\033[0m\\n'"
+test(
+  "G1 新开终端跑命令",
+  { tag: ["@smoke-readonly", "@pr"] },
+  async ({ page }) => {
+    test.skip(
+      !COWORK && !VERIFY && !BARE,
+      "只在真 Cowork、验收机和 PR 快测上走"
     )
-    await expect
-      .poll(() => termRows(page), { timeout: 15_000 })
-      .toContain("P0GREEN")
-    const cls = await page.evaluate(() => {
-      const rows = [...document.querySelectorAll(".xterm-rows")].pop()
-      const span =
-        rows &&
-        [...rows.querySelectorAll("span")].find(
-          (s) => s.textContent === "P0RED"
+    await enterWorkspace(page)
+    await openProject(page)
+    await point(
+      "新建终端，出现终端输入框",
+      "新建终端后没有可输入的终端",
+      async () => {
+        const btn = page.getByRole("button", { name: "新建终端" }).first()
+        // 按主面板占多大判断终端面板开没开：终端面板收成 0 高时，新建终端按钮也算「看得见」，只是被主面板盖着（run 137）。
+        // 「切换终端」按钮没有 aria-pressed，看不出开关状态
+        const mainSize = async () =>
+          Number(
+            (await page
+              .locator("#folder-main-workspace-panel")
+              .getAttribute("data-panel-size", { timeout: 3_000 })
+              .catch(() => "100")) || 100
+          )
+        if ((await mainSize()) >= 99)
+          await page.getByRole("button", { name: "切换终端" }).first().click()
+        await expect.poll(mainSize, { timeout: 10_000 }).toBeLessThan(99)
+        await expect(btn).toBeEnabled({ timeout: 15_000 })
+        // 终端面板刚展开、新会话页刚渲染时，按钮会被主面板短暂盖住（run 125：「folder-main-workspace-panel intercepts pointer events」）：隔一会儿再点
+        await expect(async () => {
+          await btn.click({ timeout: 2_000 })
+        }).toPass({ timeout: 30_000, intervals: [500, 1000, 2000] })
+        await expect(term(page)).toBeAttached({ timeout: 20_000 })
+      }
+    )
+    await point(
+      "跑 pwd 和 echo，输出正确、在项目目录里",
+      "终端里跑命令没有正确输出",
+      async () => {
+        await run(page, "pwd; echo P0-$((6*7))")
+        await expect
+          .poll(() => termRows(page), { timeout: 15_000 })
+          .toContain("P0-42")
+        expect(await termRows(page)).toMatch(/\/home\/[^\s]+\/work\//)
+      }
+    )
+    await point(
+      "带颜色的输出显示成彩色",
+      "终端里彩色输出没有颜色",
+      async () => {
+        await run(
+          page,
+          "printf '\\033[31mP0RED\\033[0m \\033[32mP0GREEN\\033[0m\\n'"
         )
-      return span ? `${span.className} ${span.getAttribute("style") || ""}` : ""
-    })
-    expect(cls).toMatch(/xterm-fg-1\b|color/)
-  })
-  await point(
-    "Ctrl+C 能中断正在跑的命令",
-    "终端里 Ctrl+C 中断不了命令",
-    async () => {
-      await run(page, "sleep 30")
-      await page.waitForTimeout(1500)
-      await page.keyboard.press("Control+c")
-      await run(page, "echo P0rc=$?")
-      await expect
-        .poll(() => termRows(page), { timeout: 15_000 })
-        .toContain("P0rc=130")
-    }
-  )
-  await shot(page, "G1", "terminal")
-})
+        await expect
+          .poll(() => termRows(page), { timeout: 15_000 })
+          .toContain("P0GREEN")
+        const cls = await page.evaluate(() => {
+          const rows = [...document.querySelectorAll(".xterm-rows")].pop()
+          const span =
+            rows &&
+            [...rows.querySelectorAll("span")].find(
+              (s) => s.textContent === "P0RED"
+            )
+          return span
+            ? `${span.className} ${span.getAttribute("style") || ""}`
+            : ""
+        })
+        expect(cls).toMatch(/xterm-fg-1\b|color/)
+      }
+    )
+    await point(
+      "Ctrl+C 能中断正在跑的命令",
+      "终端里 Ctrl+C 中断不了命令",
+      async () => {
+        await run(page, "sleep 30")
+        await page.waitForTimeout(1500)
+        await page.keyboard.press("Control+c")
+        await run(page, "echo P0rc=$?")
+        await expect
+          .poll(() => termRows(page), { timeout: 15_000 })
+          .toContain("P0rc=130")
+      }
+    )
+    await shot(page, "G1", "terminal")
+  }
+)
 
-test("H1 查看改动", async ({ page }) => {
+test("H1 查看改动", { tag: "@pr" }, async ({ page }) => {
   test.skip(
-    !COWORK,
-    "只在现搭的真 Cowork 上走（验收机上 demo 的改动是前几轮留下的，不固定）"
+    !COWORK && !BARE,
+    "只在现搭的环境上走（验收机上 demo 的改动是前几轮留下的，不固定）"
   )
   await enterWorkspace(page)
   await openProject(page)
@@ -457,8 +474,8 @@ test("B2 打开已有文件夹", async ({ page }) => {
   await shot(page, "B2", "opened")
 })
 
-test("B1 新建项目", async ({ page }) => {
-  test.skip(!COWORK, "只在现搭的真 Cowork 上走")
+test("B1 新建项目", { tag: "@pr" }, async ({ page }) => {
+  test.skip(!COWORK && !BARE, "只在现搭的环境上走")
   const NAME = `p0-b1-${Date.now().toString(36).slice(-4)}`
   await enterWorkspace(page)
   const d = page.getByRole("dialog").last()

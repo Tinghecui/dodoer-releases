@@ -15,7 +15,7 @@ name: report-status
 
 on:
   workflow_run:
-    workflows: [Test, cowork-release, desktop-macos, desktop-linux, desktop-e2e, desktop-windows, rust-windows, release-train]
+    workflows: [Test, cowork-release, desktop-macos, desktop-linux, desktop-e2e, desktop-windows, rust-windows, release-train, e2e-pr]
     types: [requested, completed]
 
 permissions: {}

@@ -23,6 +23,8 @@ export const E =
 export const MODE = E.AIQA_MODE || ""
 export const COWORK = MODE === "cowork"
 export const VERIFY = MODE === "verify"
+// 裸 codeg-server（PR 上的快测，e2e/serve.sh 起的）：没有门户，用 /login?token= 登录，接口带 Bearer；用例打 @pr 标签的才在这里跑
+export const BARE = MODE === "bare"
 const SHOTS = E.AIQA_SHOTS_DIR || process.env.P0_OUT || "/tmp"
 // 脚本留给后面测试员的话（比如 bob 改成了什么密码）：s_p0 读了写进测试员的提示词，不进产物
 const NOTES_FILE = process.env.P0_ENV_NOTES || ""
@@ -104,7 +106,15 @@ export async function portalLogin(
 
 // 以 ME 登录并等工作区出来（侧栏里有项目）
 export async function enterWorkspace(page, { project = "demo" } = {}) {
-  await portalLogin(page, ME.name, ME.password, { expectHost: hostOf(ME.url) })
+  if (BARE) {
+    await page.goto(
+      `${ME.url}/login?token=${encodeURIComponent(E.AIQA_TOKEN || "")}`
+    )
+    await page.waitForURL(/\/workspace/, { timeout: 30_000 }).catch(() => {})
+  } else
+    await portalLogin(page, ME.name, ME.password, {
+      expectHost: hostOf(ME.url),
+    })
   if (!/\/workspace/.test(page.url())) await page.goto(`${ME.url}/workspace`)
   await expect(page.locator("aside").first()).toContainText(project, {
     timeout: 30_000,
@@ -115,8 +125,11 @@ export async function enterWorkspace(page, { project = "demo" } = {}) {
 // nginx 按连接数限流（cowork_conn），页面刚刷新、一堆请求同时在飞时会回 429：等一下再试，不算产品的问题
 export async function api(page, base, name, data = {}) {
   for (let i = 0; ; i++) {
+    const headers =
+      BARE && E.AIQA_TOKEN ? { authorization: `Bearer ${E.AIQA_TOKEN}` } : {}
     const r = await page.request.post(`${base}/api/${name}`, {
       data,
+      headers,
       maxRedirects: 0,
       failOnStatusCode: false,
     })

@@ -5,6 +5,7 @@ import {
   E,
   COWORK,
   VERIFY,
+  BARE,
   ME,
   point,
   shot,
@@ -40,8 +41,8 @@ async function pick(page, i, option) {
   return was
 }
 
-test("J1 通用与外观", async ({ page }) => {
-  test.skip(!COWORK && !VERIFY, "只在真 Cowork 和验收机上走")
+test("J1 通用与外观", { tag: "@pr" }, async ({ page }) => {
+  test.skip(!COWORK && !VERIFY && !BARE, "只在真 Cowork、验收机和 PR 快测上走")
   await enterWorkspace(page)
   let theme = "",
     lang = ""

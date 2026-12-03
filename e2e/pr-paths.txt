@@ -1,0 +1,8 @@
+# 改到这些文件的私有 PR，公开同步会推一份到 e2e/pr/<n>，公开仓库的 e2e-pr 跑 e2e/web/ 里打了 @pr 的用例（只报告，不挡合并）。
+# 一行一个正则（grep -E），对 PR 改了的文件路径；也可以给 PR 打 e2e-pr 标签强制跑。
+^src/
+^src-tauri/src/
+^src-tauri/Cargo\.(toml|lock)$
+^e2e/
+^package\.json$
+^pnpm-lock\.yaml$

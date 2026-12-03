@@ -90,6 +90,34 @@ export async function api(page, base, name, data = {}) {
   }
 }
 
+// 记下页面的未捕获异常（pageerror）：每条记一个 p0-pageerror 注解，同一个浏览器上下文后开的页面（第二个标签页、提交窗口）也挂上。
+// 返回的数组是这条用例到现在为止的全部异常（{ where: 主机+路径, message: 第一行 }），O8 拿它按页面归类
+export function watchPageErrors(page) {
+  const errors = []
+  const hook = (p) =>
+    p.on("pageerror", (err) => {
+      let where = p.url()
+      try { const u = new URL(where); where = `${u.host}${u.pathname}` } catch {}
+      const message = String(err?.message || err).split("\n")[0].slice(0, 300)
+      errors.push({ where, message })
+      try { test.info().annotations.push({ type: "p0-pageerror", description: `${where}：${message}` }) } catch {}
+    })
+  hook(page)
+  page.context().on("page", hook)
+  return errors
+}
+
+// 未捕获异常按页面归类成一段话：「页面 A：异常 1；异常 2 ｜ 页面 B：…」
+export function pageErrorsByPage(errors) {
+  const by = new Map()
+  for (const { where, message } of errors) {
+    const list = by.get(where) || []
+    if (!list.includes(message)) list.push(message)
+    by.set(where, list)
+  }
+  return [...by].map(([where, list]) => `${where}：${list.join("；")}`).join(" ｜ ")
+}
+
 // 页面上的文字（找报错、找提示用）
 export const bodyText = (page) => page.evaluate(() => document.body.innerText)
 

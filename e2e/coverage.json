@@ -292,9 +292,16 @@
     {
       "id": 31,
       "feature": "全站：中英文文案、控制台干净、空 / 错 / 加载三态",
-      "status": "stories-only",
-      "web": [],
-      "stories": "O5 O6 O8 每晚必查；O6 每晚都报漏翻"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/app.spec.mjs",
+          "stories": [
+            "O8"
+          ]
+        }
+      ],
+      "stories": "O5 O6 每晚必查；O6 每晚都报漏翻；O8 的固定用例只查未捕获的页面异常，控制台 error 日志仍归故事"
     },
     {
       "id": 32,
@@ -391,6 +398,20 @@
       "status": "stories-only",
       "web": [],
       "stories": "V1 第 ③ 步、S3"
+    },
+    {
+      "id": 45,
+      "feature": "多个页面同步：同一会话开两个页面",
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/app.spec.mjs",
+          "stories": [
+            "O3"
+          ]
+        }
+      ],
+      "stories": "O3；固定用例只盖改会话名，两边同时发消息、排队不互相覆盖仍归故事（要智能体回话）"
     }
   ]
 }

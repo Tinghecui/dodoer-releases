@@ -3608,6 +3608,7 @@
       "stopCommandTitle": "停止: {command}",
       "localUnavailable": "ローカルコマンドはデスクトップアプリでのみ利用できます",
       "localRunFailed": "ローカルコマンドの実行に失敗しました",
+      "localCancelled": "キャンセルしました。コマンドは実行されていません",
       "globalCommand": "すべてのフォルダーで利用可能",
       "localCommand": "このコンピューターで実行",
       "manageDialog": {

@@ -27,7 +27,11 @@ import {
   listGlobalCommands,
   withoutGlobalIds,
 } from "@/lib/global-commands"
-import { getRemoteHostName, isLocalCommand } from "@/lib/local-command"
+import {
+  getRemoteHostName,
+  isLocalCommand,
+  isLocalCommandCancelled,
+} from "@/lib/local-command"
 import { isDesktop, isRemoteDesktopMode } from "@/lib/transport"
 import type { FolderCommand } from "@/lib/types"
 import {
@@ -229,9 +233,16 @@ export function CommandDropdown({
             // can't be read: it tells the backend `folderPath` is the server's.
             remote ? (getRemoteHostName() ?? "") : null,
             // Only a local window's folder exists on this computer to run in.
-            remote ? null : folderPath
+            remote ? null : folderPath,
+            // A remote window's command is confirmed per server, id and text.
+            cmd.id
           )
         } catch (err) {
+          // The user said no in the backend's confirmation dialog.
+          if (isLocalCommandCancelled(err)) {
+            toast.info(t("localCancelled"))
+            return
+          }
           toast.error(t("localRunFailed"), {
             description: toErrorMessage(err),
           })

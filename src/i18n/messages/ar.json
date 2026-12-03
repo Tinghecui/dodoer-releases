@@ -3608,6 +3608,7 @@
       "stopCommandTitle": "إيقاف: {command}",
       "localUnavailable": "الأوامر المحلية متاحة فقط في تطبيق سطح المكتب",
       "localRunFailed": "فشل تشغيل الأمر المحلي",
+      "localCancelled": "تم الإلغاء — لم يتم تشغيل الأمر",
       "globalCommand": "متاح في كل المجلدات",
       "localCommand": "يعمل على هذا الكمبيوتر",
       "manageDialog": {

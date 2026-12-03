@@ -3608,6 +3608,7 @@
       "stopCommandTitle": "停止：{command}",
       "localUnavailable": "本機命令僅在桌面應用程式中可用",
       "localRunFailed": "執行本機命令失敗",
+      "localCancelled": "已取消，命令沒有執行",
       "globalCommand": "所有資料夾可用",
       "localCommand": "在本機執行",
       "manageDialog": {

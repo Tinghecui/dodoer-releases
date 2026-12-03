@@ -3608,6 +3608,7 @@
       "stopCommandTitle": "Stop: {command}",
       "localUnavailable": "Local commands are only available in the desktop app",
       "localRunFailed": "Failed to run local command",
+      "localCancelled": "Cancelled — the command was not run",
       "globalCommand": "Shown in all folders",
       "localCommand": "Runs on this computer",
       "manageDialog": {

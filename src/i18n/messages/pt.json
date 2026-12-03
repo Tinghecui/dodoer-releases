@@ -3608,6 +3608,7 @@
       "stopCommandTitle": "Parar: {command}",
       "localUnavailable": "Comandos locais estão disponíveis apenas no aplicativo de desktop",
       "localRunFailed": "Falha ao executar o comando local",
+      "localCancelled": "Cancelado — o comando não foi executado",
       "globalCommand": "Disponível em todas as pastas",
       "localCommand": "Executa neste computador",
       "manageDialog": {

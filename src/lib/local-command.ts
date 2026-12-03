@@ -1,3 +1,4 @@
+import { extractAppCommandError } from "@/lib/app-error"
 import { getServerBaseUrl, isRemoteDesktopMode } from "@/lib/transport"
 import type { FolderCommand } from "@/lib/types"
 
@@ -19,4 +20,13 @@ export function getRemoteHostName(): string | null {
   } catch {
     return null
   }
+}
+
+/** `i18n_key` of the error the backend returns when the user dismisses the
+ *  native dialog that confirms a remote window's local command. */
+export const LOCAL_COMMAND_CANCELLED_KEY = "localCommand.cancelled"
+
+/** Whether `error` means the user cancelled the run in that dialog. */
+export function isLocalCommandCancelled(error: unknown): boolean {
+  return extractAppCommandError(error)?.i18n_key === LOCAL_COMMAND_CANCELLED_KEY
 }

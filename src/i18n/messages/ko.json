@@ -3608,6 +3608,7 @@
       "stopCommandTitle": "중지: {command}",
       "localUnavailable": "로컬 명령은 데스크톱 앱에서만 사용할 수 있습니다",
       "localRunFailed": "로컬 명령 실행 실패",
+      "localCancelled": "취소됨 — 명령이 실행되지 않았습니다",
       "globalCommand": "모든 폴더에서 사용 가능",
       "localCommand": "이 컴퓨터에서 실행",
       "manageDialog": {

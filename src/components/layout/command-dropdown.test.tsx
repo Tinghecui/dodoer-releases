@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   create: vi.fn(async () => "launched-terminal"),
   runLocal: vi.fn(async () => {}),
   toastError: vi.fn(),
+  toastInfo: vi.fn(),
   desktop: true,
   remote: true,
   baseUrl: "https://devbox.example:3080",
@@ -34,7 +35,9 @@ vi.mock("next-intl", () => ({
   useTranslations: () => h.t,
   useLocale: () => "en",
 }))
-vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
+vi.mock("sonner", () => ({
+  toast: { error: h.toastError, info: h.toastInfo },
+}))
 vi.mock("@/lib/transport", () => ({
   isDesktop: () => h.desktop,
   isRemoteDesktopMode: () => h.remote,
@@ -98,6 +101,8 @@ describe("CommandDropdown", () => {
     h.create.mockImplementation(async () => "launched-terminal")
     h.runLocal.mockClear()
     h.toastError.mockClear()
+    h.toastInfo.mockClear()
+    h.runLocal.mockImplementation(async () => {})
     h.desktop = true
     h.remote = true
     h.baseUrl = "https://devbox.example:3080"
@@ -146,7 +151,8 @@ describe("CommandDropdown", () => {
         'open -a Zed "$CODEG_FOLDER_PATH"',
         "/repo",
         null,
-        "/repo"
+        "/repo",
+        5
       )
     )
     expect(h.create).not.toHaveBeenCalled()
@@ -173,7 +179,8 @@ describe("CommandDropdown", () => {
         'zed "ssh://$CODEG_REMOTE_HOST$CODEG_FOLDER_PATH"',
         "/repo",
         "devbox.example",
-        null
+        null,
+        5
       )
     )
     expect(h.toastError).not.toHaveBeenCalled()
@@ -194,7 +201,8 @@ describe("CommandDropdown", () => {
         'zed "ssh://$CODEG_REMOTE_HOST$CODEG_FOLDER_PATH"',
         "/repo",
         "devbox.example",
-        null
+        null,
+        -1
       )
     )
     expect(h.create).not.toHaveBeenCalled()
@@ -213,9 +221,46 @@ describe("CommandDropdown", () => {
         "echo %CODEG_FOLDER_PATH%",
         "/repo",
         "",
-        null
+        null,
+        -1
       )
     )
+  })
+
+  it("says the run was cancelled when the confirmation dialog is dismissed", async () => {
+    // The backend's native dialog was answered "cancel": nothing ran, and that
+    // is the user's own choice — not a failure.
+    h.runLocal.mockImplementation(async () => {
+      throw {
+        code: "permission_denied",
+        message: "Running the local command was cancelled",
+        i18n_key: "localCommand.cancelled",
+      }
+    })
+    h.command = "zed ."
+    h.isLocal = true
+    render(<CommandDropdown />)
+    fireEvent.click(await screen.findByTitle("runCommandTitle"))
+    await waitFor(() =>
+      expect(h.toastInfo).toHaveBeenCalledWith("localCancelled")
+    )
+    expect(h.toastError).not.toHaveBeenCalled()
+  })
+
+  it("still reports a local command that failed for another reason", async () => {
+    h.runLocal.mockImplementation(async () => {
+      throw { code: "external_command_failed", message: "no shell" }
+    })
+    h.command = "zed ."
+    h.isLocal = true
+    render(<CommandDropdown />)
+    fireEvent.click(await screen.findByTitle("runCommandTitle"))
+    await waitFor(() =>
+      expect(h.toastError).toHaveBeenCalledWith("localRunFailed", {
+        description: expect.any(String),
+      })
+    )
+    expect(h.toastInfo).not.toHaveBeenCalled()
   })
 
   it("refuses a command set to run on this computer outside the desktop app", async () => {
@@ -243,7 +288,8 @@ describe("CommandDropdown", () => {
       "echo mine",
       "/repo",
       "devbox.example",
-      null
+      null,
+      -1
     )
   })
 
@@ -293,7 +339,8 @@ describe("CommandDropdown", () => {
         "zed .",
         "/repo",
         "devbox.example",
-        null
+        null,
+        -1
       )
     )
   })

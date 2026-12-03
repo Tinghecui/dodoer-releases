@@ -3913,15 +3913,22 @@ export async function openInCode(path: string): Promise<void> {
  * backend then treats `folderPath` as the remote server's, not this machine's.
  * It runs in `workingDir` when that is a directory on this machine, else in
  * the home directory. Desktop only.
+ *
+ * In a remote window the backend first asks, in a native dialog, before it
+ * runs a command it hasn't seen approved for this server, `commandId` and
+ * exact text; a dismissed dialog rejects with the `localCommand.cancelled`
+ * error (`isLocalCommandCancelled`).
  */
 export async function runLocalCommand(
   command: string,
   folderPath: string,
   remoteHost: string | null,
-  workingDir: string | null
+  workingDir: string | null,
+  commandId: number
 ): Promise<void> {
   return getShellTransport().call("run_local_command", {
     command,
+    commandId,
     folderPath,
     remoteHost,
     workingDir,

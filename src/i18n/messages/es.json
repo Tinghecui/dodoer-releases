@@ -3608,6 +3608,7 @@
       "stopCommandTitle": "Detener: {command}",
       "localUnavailable": "Los comandos locales solo están disponibles en la aplicación de escritorio",
       "localRunFailed": "No se pudo ejecutar el comando local",
+      "localCancelled": "Cancelado: el comando no se ejecutó",
       "globalCommand": "Disponible en todas las carpetas",
       "localCommand": "Se ejecuta en este equipo",
       "manageDialog": {

@@ -3608,6 +3608,7 @@
       "stopCommandTitle": "Stoppen: {command}",
       "localUnavailable": "Lokale Befehle sind nur in der Desktop-App verfügbar",
       "localRunFailed": "Lokaler Befehl konnte nicht ausgeführt werden",
+      "localCancelled": "Abgebrochen – der Befehl wurde nicht ausgeführt",
       "globalCommand": "In allen Ordnern verfügbar",
       "localCommand": "Läuft auf diesem Computer",
       "manageDialog": {

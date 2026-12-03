@@ -5,10 +5,7 @@
  */
 
 import { isImeCompositionKey } from "@/lib/ime-composition"
-import {
-  matchShortcutEvent,
-  type TouchEnterKeyMode,
-} from "@/lib/keyboard-shortcuts"
+import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
 
 /** The subset of a keydown event the submit decision depends on. */
 export interface SubmitKeyEvent {
@@ -66,12 +63,10 @@ export interface ComposerKeyBindings {
 /** 和设备有关的选项。 */
 export interface ComposerKeyOptions {
   /**
-   * 主指针是手指（`isPrimaryPointerCoarse()`）：不带修饰键的回车按 `enterKey`
-   * 发送或换行，Shift+回车换行；电脑上的发送 / 换行绑定不再管回车。
+   * 主指针是手指（`isPrimaryPointerCoarse()`）：不带修饰键的回车发送，
+   * Shift+回车换行；电脑上的发送 / 换行绑定不再管回车。
    */
   touch?: boolean
-  /** 触屏上「手机上回车键」的设置。不给按 `newline`。电脑上不看。 */
-  enterKey?: TouchEnterKeyMode
 }
 
 /** What a keydown should do in the composer, or `null` to keep the editor default. */
@@ -109,10 +104,9 @@ export function decideComposerKey(
   if (bareEnter && (context.inCodeBlock || context.inList)) return null
 
   if (options.touch) {
-    // 触屏设备：回车照「手机上回车键」的设置。设为发送时像微信，按回车直接发，
-    // 换行靠输入框上的换行按钮或外接键盘的 Shift+回车；设为换行时回车只换行，
-    // 发送只靠发送按钮。
-    if (bareEnter) return options.enterKey === "send" ? "submit" : "newline"
+    // 触屏设备：回车一律发送，像微信；换行靠输入框上的换行按钮或外接键盘的
+    // Shift+回车。
+    if (bareEnter) return "submit"
     const shiftEnter =
       event.key === "Enter" &&
       event.shiftKey &&

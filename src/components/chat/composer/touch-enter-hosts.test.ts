@@ -3,12 +3,14 @@ import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
 
 /**
- * 「手机上回车键」只在一个地方接进输入框（MessageInput 把设置交给
- * RichComposer），所以每个用这个输入框的地方行为都一样：普通会话、画布卡片、
+ * 触屏上回车发送只在一个地方接进输入框（MessageInput 的 RichComposer，
+ * 带发送函数），所以每个用这个输入框的地方行为都一样：普通会话、画布卡片、
  * 调度员页面、头脑风暴打开的会话。这里按源码确认这几处走的是同一条链：
  * 调度员 / 头脑风暴 / 画布 → CanvasConversationSurface → ConversationShell，
  * 会话标签页 → ConversationDetailPanel → ConversationShell，
- * ConversationShell → ChatInput → MessageInput → RichComposer（带 touchEnterKey）。
+ * ConversationShell → ChatInput → MessageInput → RichComposer（带 onSubmit 和
+ * sendOnTouchEnter）。别的输入框（工作任务、自动化编辑器）不打开 sendOnTouchEnter，
+ * 触屏上回车换行。
  */
 function readSource(path: string): string {
   return readFileSync(resolve(process.cwd(), path), "utf8")
@@ -59,10 +61,10 @@ describe("touch Enter key reaches every composer host", () => {
     ).toBe(true)
   })
 
-  it("MessageInput hands the setting to its RichComposer", () => {
+  it("MessageInput renders a RichComposer that can send", () => {
     const source = readSource("src/components/chat/message-input.tsx")
     expect(rendersComponent(source, "RichComposer")).toBe(true)
-    expect(source).toContain("useTouchEnterKey()")
-    expect(source).toContain("touchEnterKey={touchEnterKey}")
+    expect(source).toMatch(/<RichComposer[\s\S]*?onSubmit=/)
+    expect(source).toMatch(/<RichComposer[\s\S]*?sendOnTouchEnter\b/)
   })
 })

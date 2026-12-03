@@ -180,101 +180,62 @@ describe("decideComposerKey on a touch device", () => {
     submit: "enter",
     newline: "shift+enter",
   }
-  const NEWLINE = { touch: true, enterKey: "newline" } as const
-  const SEND = { touch: true, enterKey: "send" } as const
+  const TOUCH = { touch: true } as const
 
-  describe("with the Enter key set to newline", () => {
-    it("turns a plain Enter into a newline instead of sending", () => {
-      expect(decideComposerKey(plainEnter, topLevel, DEFAULT, NEWLINE)).toBe(
-        "newline"
-      )
-    })
-
-    it("keeps Shift+Enter a newline", () => {
-      expect(
-        decideComposerKey(
-          { ...plainEnter, shiftKey: true },
-          topLevel,
-          DEFAULT,
-          NEWLINE
-        )
-      ).toBe("newline")
-    })
-
-    it("never sends from a non-Enter submit binding either", () => {
-      const tab = { ...plainEnter, key: "Tab" }
-      expect(
-        decideComposerKey(tab, topLevel, { ...DEFAULT, submit: "tab" }, NEWLINE)
-      ).toBeNull()
-    })
-
-    it("still leaves the IME-confirming Enter to the input method", () => {
-      expect(
-        decideComposerKey(
-          { ...plainEnter, isComposing: true },
-          topLevel,
-          DEFAULT,
-          NEWLINE
-        )
-      ).toBeNull()
-    })
-
-    it("is what an omitted enterKey means", () => {
-      expect(
-        decideComposerKey(plainEnter, topLevel, DEFAULT, { touch: true })
-      ).toBe("newline")
-    })
+  // 触屏上回车一律发送（像微信），换行靠换行按钮或外接键盘的 Shift+回车。
+  it("sends on a plain Enter", () => {
+    expect(decideComposerKey(plainEnter, topLevel, DEFAULT, TOUCH)).toBe(
+      "submit"
+    )
   })
 
-  describe("with the Enter key set to send (like a chat app)", () => {
-    it("sends on a plain Enter", () => {
-      expect(decideComposerKey(plainEnter, topLevel, DEFAULT, SEND)).toBe(
-        "submit"
-      )
-    })
-
-    it("sends on a plain Enter even when the desktop binding is elsewhere", () => {
-      expect(
-        decideComposerKey(
-          plainEnter,
-          topLevel,
-          { submit: "mod+enter", newline: "enter" },
-          SEND
-        )
-      ).toBe("submit")
-    })
-
-    it("keeps Shift+Enter (an external keyboard) a newline", () => {
-      expect(
-        decideComposerKey(
-          { ...plainEnter, shiftKey: true },
-          topLevel,
-          { submit: "mod+enter", newline: "enter" },
-          SEND
-        )
-      ).toBe("newline")
-    })
-
-    it.each([
-      ["isComposing", { ...plainEnter, isComposing: true }, topLevel],
-      ["keyCode 229", { ...plainEnter, keyCode: 229 }, topLevel],
-      ["view.composing", plainEnter, { ...topLevel, composing: true }],
-    ] as const)("never sends mid-composition (%s)", (_n, event, context) => {
-      expect(decideComposerKey(event, context, DEFAULT, SEND)).toBeNull()
-    })
-  })
-
-  it("leaves a mouse device's Enter-to-send unchanged", () => {
-    expect(
-      decideComposerKey(plainEnter, topLevel, DEFAULT, { touch: false })
-    ).toBe("submit")
-    // 电脑上不看这个设置
+  it("sends on a plain Enter even when the desktop binding is elsewhere", () => {
     expect(
       decideComposerKey(
         plainEnter,
         topLevel,
         { submit: "mod+enter", newline: "enter" },
-        { touch: false, enterKey: "send" }
+        TOUCH
+      )
+    ).toBe("submit")
+  })
+
+  it("keeps Shift+Enter (an external keyboard) a newline", () => {
+    expect(
+      decideComposerKey(
+        { ...plainEnter, shiftKey: true },
+        topLevel,
+        { submit: "mod+enter", newline: "enter" },
+        TOUCH
+      )
+    ).toBe("newline")
+  })
+
+  it("never sends from a non-Enter submit binding", () => {
+    const tab = { ...plainEnter, key: "Tab" }
+    expect(
+      decideComposerKey(tab, topLevel, { ...DEFAULT, submit: "tab" }, TOUCH)
+    ).toBeNull()
+  })
+
+  it.each([
+    ["isComposing", { ...plainEnter, isComposing: true }, topLevel],
+    ["keyCode 229", { ...plainEnter, keyCode: 229 }, topLevel],
+    ["view.composing", plainEnter, { ...topLevel, composing: true }],
+  ] as const)("never sends mid-composition (%s)", (_n, event, context) => {
+    expect(decideComposerKey(event, context, DEFAULT, TOUCH)).toBeNull()
+  })
+
+  it("leaves a mouse device's Enter unchanged", () => {
+    expect(
+      decideComposerKey(plainEnter, topLevel, DEFAULT, { touch: false })
+    ).toBe("submit")
+    expect(
+      decideComposerKey(
+        plainEnter,
+        topLevel,
+        { submit: "mod+enter", newline: "enter" },
+        { touch: false }
       )
     ).toBe("newline")
   })

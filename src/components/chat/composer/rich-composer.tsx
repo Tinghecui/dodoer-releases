@@ -26,10 +26,7 @@ import {
   NO_KNOWN_INVOCATIONS,
   type KnownInvocations,
 } from "@/lib/invocation-token"
-import {
-  matchShortcutEvent,
-  type TouchEnterKeyMode,
-} from "@/lib/keyboard-shortcuts"
+import { matchShortcutEvent } from "@/lib/keyboard-shortcuts"
 import { useVisibleMentionTabs } from "@/lib/mention-panel-prefs"
 import { cn } from "@/lib/utils"
 
@@ -262,12 +259,12 @@ export interface RichComposerProps {
    */
   promptSuggestionFillLabel?: string
   /**
-   * 触屏上回车键做什么（「手机上回车键」设置）。`send`：不带修饰键的回车发送
-   * （要有 `onSubmit`），`@`、`/` 菜单开着时回车什么都不做；`newline`（不给时）：
-   * 回车换行，只靠发送按钮发。软键盘回车键上的字（`enterkeyhint`）跟着变，改了
-   * 立即生效。电脑上不看它。
+   * 触屏（粗指针）上不带修饰键的回车是否发送（要同时有 `onSubmit`）。只有会话
+   * 输入框打开它：它有换行按钮。不给时触屏回车换行，工作任务的输入框（追问、
+   * 追加指令、重启）和自动化编辑器都是这样，它们没有换行按钮。软键盘回车键上
+   * 的字（`enterkeyhint`）跟着变。电脑上不看它。
    */
-  touchEnterKey?: TouchEnterKeyMode
+  sendOnTouchEnter?: boolean
 }
 
 /**
@@ -306,7 +303,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       onPlainPaste,
       promptSuggestion,
       promptSuggestionFillLabel,
-      touchEnterKey = "newline",
+      sendOnTouchEnter = false,
     },
     ref
   ) {
@@ -334,7 +331,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
     const onDropFilesRef = useRef(onDropFiles)
     const onPlainPasteRef = useRef(onPlainPaste)
     const promptSuggestionRef = useRef(promptSuggestion)
-    const touchEnterKeyRef = useRef(touchEnterKey)
+    const sendOnTouchEnterRef = useRef(sendOnTouchEnter)
     // The live editor, captured for command access inside editorProps handlers
     // (which are created before `editor` is assigned in this closure).
     const editorInstanceRef = useRef<Editor | null>(null)
@@ -357,7 +354,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       onDropFilesRef.current = onDropFiles
       onPlainPasteRef.current = onPlainPaste
       promptSuggestionRef.current = promptSuggestion
-      touchEnterKeyRef.current = touchEnterKey
+      sendOnTouchEnterRef.current = sendOnTouchEnter
     })
 
     // ── Unified `@` mention panel state bridge ──
@@ -477,7 +474,6 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
           // 也不被拿去选条目，选条目靠点。方向键、Tab、Esc 照旧交给菜单（平板
           // 外接键盘时还能用）。
           const touch = isPrimaryPointerCoarse()
-          const touchEnter = touchEnterKeyRef.current
           if (
             touch &&
             event.key === "Enter" &&
@@ -486,14 +482,16 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             !event.ctrlKey &&
             !event.metaKey
           ) {
-            const menuOpen =
-              mentionOpenRef.current || !!isExternalMenuOpenRef.current
-            if (touchEnter === "send") {
-              // 回车是发送：菜单开着时既不发送也不选条目，免得把没打完的
-              // 命令发出去；菜单关着时往下走，和电脑一样由发送判断接手。
+            if (sendOnTouchEnterRef.current && onSubmitRef.current) {
+              // 会话输入框，回车是发送：菜单开着时既不发送也不选条目，
+              // 免得把没打完的命令发出去；菜单关着时往下走，和电脑一样由
+              // 发送判断接手。
+              const menuOpen =
+                mentionOpenRef.current || !!isExternalMenuOpenRef.current
               if (menuOpen) return true
             } else {
-              // 回车是换行：一律换行，菜单开着也一样。
+              // 别的输入框（自动化编辑器、工作任务，没有换行按钮）：回车
+              // 一律换行，菜单开着也一样。
               const ed = editorInstanceRef.current
               if (!ed) return false
               ed.commands.setHardBreak()
@@ -591,7 +589,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             keyEvent,
             { composing: view.composing, inCodeBlock: false, inList: false },
             bindings,
-            { touch, enterKey: touchEnter }
+            { touch }
           )
           if (action === "submit") {
             // Only consume the key once a handler actually runs; otherwise let
@@ -697,11 +695,11 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       editor?.setEditable(!disabled, false)
     }, [editor, disabled])
 
-    // 软键盘回车键上的字跟着触屏回车的实际行为走：设为发送、而且这个输入框
-    // 能发送时显示「发送」，否则显示换行；电脑上不加。直接改在编辑器节点上而
-    // 不放进 editorProps.attributes：那里只在创建编辑器时读一次，设置改了以后
-    // 已经打开的输入框就对不上了。
-    const canSubmit = !!onSubmit
+    // 软键盘回车键上的字跟着触屏回车的实际行为走：打开了 sendOnTouchEnter、
+    // 而且这个输入框能发送时显示「发送」，否则显示换行；电脑上不加。直接改在
+    // 编辑器节点上而不放进 editorProps.attributes：那里只在创建编辑器时读一次，
+    // 发送函数后来才给的输入框就对不上了。
+    const enterSends = sendOnTouchEnter && !!onSubmit
     useEffect(() => {
       const dom = editor?.view.dom
       if (!dom) return
@@ -709,11 +707,8 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
         dom.removeAttribute("enterkeyhint")
         return
       }
-      dom.setAttribute(
-        "enterkeyhint",
-        touchEnterKey === "send" && canSubmit ? "send" : "enter"
-      )
-    }, [editor, isCoarsePointer, touchEnterKey, canSubmit])
+      dom.setAttribute("enterkeyhint", enterSends ? "send" : "enter")
+    }, [editor, isCoarsePointer, enterSends])
 
     useEffect(() => {
       placeholderRef.current = placeholder

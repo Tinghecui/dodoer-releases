@@ -35,6 +35,7 @@ import { AssistantsSync } from "@/stores/assistants-store"
 import { BackgroundPendingSync } from "@/stores/background-pending-store"
 import { AwaitingUserSync } from "@/stores/awaiting-user-store"
 import { SessionUsageSync } from "@/lib/cowork/session-usage"
+import { ShellPushTokenSync } from "@/lib/cowork/notify"
 import { ConversationTagsSync } from "@/stores/conversation-tags-store"
 import { ConversationTagsManagerHost } from "@/components/conversations/conversation-tags-manager"
 import { useActiveFolder } from "@/contexts/active-folder-context"
@@ -1596,6 +1597,8 @@ function WorkspaceLayoutInner({ children }: { children: React.ReactNode }) {
                     wait on the user for, for rows with no connection here. */}
                 <AwaitingUserSync />
                 <SessionUsageSync />
+                {/* iPhone 应用（#2244）：这部手机开着通知时核对一次推送令牌。 */}
+                <ShellPushTokenSync />
                 {/* The tag manager, opened from tag pickers, folder menus and
                     the sidebar's tag filter — all popovers or menus that
                     unmount as they close, so none can host it. */}

@@ -515,12 +515,6 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "Shortcuts",
-    "touchEnterKey": {
-      "title": "Enter key on phones",
-      "description": "On touch screens, what the on-screen keyboard's Enter key does. Saved on this device only.",
-      "send": "Send",
-      "newline": "New line"
-    },
     "resetDefault": "Reset defaults",
     "recordInstruction": "Click the right-side button, then press a key combination. Use Ctrl/Cmd, Alt, and Shift. Press Esc to cancel recording.",
     "recording": "Press shortcut...",
@@ -6068,6 +6062,20 @@
       "short": "Create and manage work tasks.",
       "hint": "Queue a card on the to-do board from the conversation. Off by default — it writes app state."
     }
+  },
+  "MobileNotificationSettings": {
+    "title": "Phone notifications",
+    "description": "When a session finishes, stops on an error, or is waiting for your answer, this phone gets a notification. Turn it on separately for each server.",
+    "unavailable": "This server hasn't set up phone notifications yet.",
+    "denied": "Allow CoTeam to send notifications in iPhone Settings → Notifications.",
+    "enableFailed": "Couldn't turn on phone notifications: {reason}",
+    "disableFailed": "Couldn't turn off phone notifications: {reason}",
+    "saveFailed": "Couldn't save: {reason}",
+    "noToken": "the phone didn't provide a notification ID, try again later",
+    "signedOut": "your sign-in has expired, reload the page",
+    "unknownError": "unknown error",
+    "hideContent": "Hide notification content",
+    "hideContentHint": "When on, notifications only say \"A session has stopped\", without the session title."
   },
   "DesktopNotificationSettings": {
     "title": "Desktop notifications",

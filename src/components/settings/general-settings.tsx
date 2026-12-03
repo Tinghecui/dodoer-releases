@@ -46,6 +46,7 @@ import { ClearUnreadSettingsSection } from "@/components/settings/clear-unread-s
 import { CloseBehaviorSettingsSection } from "@/components/settings/close-behavior-settings"
 import { CrashReportSettingsSection } from "@/components/settings/crash-report-settings"
 import { DesktopNotificationSettingsSection } from "@/components/settings/desktop-notification-settings"
+import { MobileNotificationSettingsSection } from "@/components/settings/mobile-notification-settings"
 import { MentionPanelSettingsSection } from "@/components/settings/mention-panel-settings"
 import { SettingScopeBadge } from "@/components/settings/settings-scope"
 import { NotificationSoundSettingsSection } from "@/components/settings/notification-sound-settings"
@@ -525,6 +526,9 @@ export function GeneralSettings() {
         <MentionPanelSettingsSection />
 
         <CloseBehaviorSettingsSection />
+
+        {/* iPhone 应用里的手机通知（#2244），只在壳带推送标记时出现。 */}
+        <MobileNotificationSettingsSection />
 
         {/* "How Codeg gets my attention", adjacent on purpose: a banner in
             the OS notification centre, the window's own taskbar entry or Dock

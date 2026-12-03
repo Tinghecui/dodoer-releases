@@ -515,12 +515,6 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "Kurzbefehle",
-    "touchEnterKey": {
-      "title": "Eingabetaste auf dem Handy",
-      "description": "Was die Eingabetaste der Bildschirmtastatur auf Touch-Geräten tut. Wird nur auf diesem Gerät gespeichert.",
-      "send": "Senden",
-      "newline": "Neue Zeile"
-    },
     "resetDefault": "Standardwerte zurücksetzen",
     "recordInstruction": "Klicke auf die rechte Schaltfläche und drücke dann eine Tastenkombination. Verwende Ctrl/Cmd, Alt und Shift. Drücke Esc, um die Aufzeichnung abzubrechen.",
     "recording": "Kurzbefehl drücken...",
@@ -6068,6 +6062,20 @@
       "short": "Erstellt und verwaltet Arbeitsaufgaben.",
       "hint": "Stellt aus der Unterhaltung heraus eine Karte auf das To-do-Board. Standardmäßig aus – schreibt App-Zustand."
     }
+  },
+  "MobileNotificationSettings": {
+    "title": "Handy-Benachrichtigungen",
+    "description": "Wenn eine Sitzung fertig ist, wegen eines Fehlers stoppt oder auf deine Antwort wartet, bekommt dieses Handy eine Benachrichtigung. Für jeden Server einzeln einschalten.",
+    "unavailable": "Auf diesem Server sind Handy-Benachrichtigungen noch nicht eingerichtet.",
+    "denied": "Erlaube CoTeam in den iPhone-Einstellungen → Mitteilungen, Benachrichtigungen zu senden.",
+    "enableFailed": "Handy-Benachrichtigungen konnten nicht eingeschaltet werden: {reason}",
+    "disableFailed": "Handy-Benachrichtigungen konnten nicht ausgeschaltet werden: {reason}",
+    "saveFailed": "Speichern fehlgeschlagen: {reason}",
+    "noToken": "das Handy hat keine Benachrichtigungs-ID geliefert, bitte später erneut versuchen",
+    "signedOut": "deine Anmeldung ist abgelaufen, bitte die Seite neu laden",
+    "unknownError": "unbekannter Fehler",
+    "hideContent": "Inhalt der Benachrichtigung ausblenden",
+    "hideContentHint": "Wenn eingeschaltet, steht in der Benachrichtigung nur „Eine Sitzung wurde angehalten“, ohne den Sitzungstitel."
   },
   "DesktopNotificationSettings": {
     "title": "Desktop-Benachrichtigungen",

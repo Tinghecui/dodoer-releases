@@ -100,14 +100,16 @@ describe("api-contract.json against the sources", () => {
   })
 
   it("lets through only the commands a proxy in front of the server answers", () => {
-    // cowork_team、cowork_admin 由 CoTeam 的 nginx 回答，server 上没有它们
-    // 也不算对不上。
+    // cowork_team、cowork_admin、cowork_notify 由 CoTeam 的 nginx 回答，server
+    // 上没有它们也不算对不上。
     expect(Object.keys(FRONT_PROXY_COMMANDS)).toEqual([
       "cowork_team",
       "cowork_admin",
+      "cowork_notify",
     ])
     expect(frontendCalls().commands.has("cowork_team")).toBe(true)
     expect(frontendCalls().commands.has("cowork_admin")).toBe(true)
+    expect(frontendCalls().commands.has("cowork_notify")).toBe(true)
     for (const caller of Object.values(FRONT_PROXY_COMMANDS))
       expect(caller).toBeTruthy()
   })

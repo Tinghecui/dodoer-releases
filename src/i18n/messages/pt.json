@@ -515,12 +515,6 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "Atalhos",
-    "touchEnterKey": {
-      "title": "Tecla Enter no celular",
-      "description": "Em telas sensíveis ao toque, o que a tecla Enter do teclado virtual faz. Salvo apenas neste dispositivo.",
-      "send": "Enviar",
-      "newline": "Nova linha"
-    },
     "resetDefault": "Restaurar padrões",
     "recordInstruction": "Clique no botão à direita e pressione uma combinação de teclas. Use Ctrl/Cmd, Alt e Shift. Pressione Esc para cancelar a gravação.",
     "recording": "Pressione um atalho...",
@@ -6068,6 +6062,20 @@
       "short": "Cria e gere tarefas de trabalho.",
       "hint": "Coloca um cartão no quadro de tarefas a partir da conversa. Desativado por padrão — grava o estado do app."
     }
+  },
+  "MobileNotificationSettings": {
+    "title": "Notificações no telefone",
+    "description": "Quando uma sessão termina, para por erro ou está esperando sua resposta, este telefone recebe uma notificação. Ative separadamente em cada servidor.",
+    "unavailable": "Este servidor ainda não configurou notificações no telefone.",
+    "denied": "Permita que o CoTeam envie notificações em Ajustes → Notificações do iPhone.",
+    "enableFailed": "Não foi possível ativar as notificações no telefone: {reason}",
+    "disableFailed": "Não foi possível desativar as notificações no telefone: {reason}",
+    "saveFailed": "Não foi possível salvar: {reason}",
+    "noToken": "o telefone não forneceu um identificador de notificação, tente novamente mais tarde",
+    "signedOut": "seu login expirou, recarregue a página",
+    "unknownError": "erro desconhecido",
+    "hideContent": "Ocultar o conteúdo das notificações",
+    "hideContentHint": "Quando ativado, as notificações dizem apenas \"Uma sessão parou\", sem o título da sessão."
   },
   "DesktopNotificationSettings": {
     "title": "Notificações do sistema",

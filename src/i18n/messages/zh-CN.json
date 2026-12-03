@@ -515,12 +515,6 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "快捷键",
-    "touchEnterKey": {
-      "title": "手机上回车键",
-      "description": "触屏设备上，软键盘的回车键做什么。只在这台设备上生效。",
-      "send": "发送",
-      "newline": "换行"
-    },
     "resetDefault": "恢复默认",
     "recordInstruction": "点击右侧按钮后按下组合键即可修改。建议使用 Ctrl/Cmd、Alt、Shift 的组合。按 Esc 可取消录制。",
     "recording": "按下快捷键...",
@@ -6068,6 +6062,20 @@
       "short": "创建和管理工作任务。",
       "hint": "从对话中往待办看板排一张任务卡。默认关闭——它会写入应用状态。"
     }
+  },
+  "MobileNotificationSettings": {
+    "title": "手机通知",
+    "description": "会话跑完、出错停下、或者在等你回答时，这部手机会收到通知。每台服务器要各开一次。",
+    "unavailable": "这台服务器还没配置手机通知。",
+    "denied": "请到 iPhone 的「设置 → 通知」里允许 CoTeam 发通知。",
+    "enableFailed": "没能打开手机通知：{reason}",
+    "disableFailed": "没能关闭手机通知：{reason}",
+    "saveFailed": "没能保存：{reason}",
+    "noToken": "手机没有给出通知编号，请稍后再试",
+    "signedOut": "登录已过期，请刷新页面",
+    "unknownError": "未知错误",
+    "hideContent": "隐藏通知内容",
+    "hideContentHint": "打开以后，通知只写「有会话停下来了」，不带会话标题。"
   },
   "DesktopNotificationSettings": {
     "title": "桌面通知",

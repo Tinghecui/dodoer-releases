@@ -442,50 +442,8 @@ describe("RichComposer @ mention integration", () => {
   })
 })
 
-// 触屏上回车一律换行（软键盘的回车键提示就是换行）：`@` 面板开着时也不被面板
-// 拿去插入引用，选条目靠点。
-describe("RichComposer @ mention on a touch device", () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-  })
-
-  it("inserts a line break on Enter while the panel is open, not the reference", async () => {
-    vi.spyOn(window, "matchMedia").mockImplementation(
-      (query: string) =>
-        ({
-          matches: query === "(pointer: coarse)",
-          media: query,
-          onchange: null,
-          addEventListener: () => {},
-          removeEventListener: () => {},
-          addListener: () => {},
-          removeListener: () => {},
-          dispatchEvent: () => false,
-        }) as unknown as MediaQueryList
-    )
-    const onSubmit = vi.fn()
-    const { editor } = await mount(onSubmit)
-    act(() => {
-      editor.commands.insertContent("@app")
-    })
-    await screen.findByText("app.ts", {}, { timeout: 5000 })
-    act(() => {
-      ;(editor.view.dom as HTMLElement).dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Enter",
-          bubbles: true,
-          cancelable: true,
-        })
-      )
-    })
-    expect(onSubmit).not.toHaveBeenCalled()
-    expect(findReference(editor.getJSON())).toBeUndefined()
-    expect(JSON.stringify(editor.getJSON())).toContain('"type":"hardBreak"')
-  })
-})
-
-// 手机上回车键设为「发送」时，`@` 面板开着按回车：不发送，也不选条目（选条目靠点）。
-describe("RichComposer @ panel on a touch device with Enter set to send", () => {
+// 触屏上回车是发送：`@` 面板开着按回车时不发送，也不选条目（选条目靠点）。
+describe("RichComposer @ panel on a touch device", () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
@@ -511,7 +469,7 @@ describe("RichComposer @ panel on a touch device with Enter set to send", () => 
         ref={ref}
         referenceSearch={search}
         onSubmit={onSubmit}
-        touchEnterKey="send"
+        sendOnTouchEnter
       />
     )
     await waitFor(() => expect(ref.current?.getEditor()).not.toBeNull(), {

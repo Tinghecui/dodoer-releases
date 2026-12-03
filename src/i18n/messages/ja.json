@@ -515,12 +515,6 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "ショートカット",
-    "touchEnterKey": {
-      "title": "スマホの Enter キー",
-      "description": "タッチ端末で、画面キーボードの Enter キーの動作。この端末だけに保存されます。",
-      "send": "送信",
-      "newline": "改行"
-    },
     "resetDefault": "デフォルトに戻す",
     "recordInstruction": "右側のボタンをクリックしてからキーの組み合わせを押してください。Ctrl/Cmd、Alt、Shift が使用できます。Esc で記録をキャンセルします。",
     "recording": "ショートカットを入力...",
@@ -6068,6 +6062,20 @@
       "short": "作業タスクを作成・管理します。",
       "hint": "会話から ToDo ボードにカードを追加します。既定はオフ — アプリの状態を書き換えます。"
     }
+  },
+  "MobileNotificationSettings": {
+    "title": "スマホ通知",
+    "description": "セッションが完了したとき、エラーで止まったとき、あなたの回答を待っているときに、このスマホに通知が届きます。サーバーごとにオンにする必要があります。",
+    "unavailable": "このサーバーはまだスマホ通知が設定されていません。",
+    "denied": "iPhone の「設定 → 通知」で CoTeam の通知を許可してください。",
+    "enableFailed": "スマホ通知をオンにできませんでした：{reason}",
+    "disableFailed": "スマホ通知をオフにできませんでした：{reason}",
+    "saveFailed": "保存できませんでした：{reason}",
+    "noToken": "スマホから通知 ID を取得できませんでした。しばらくしてからもう一度お試しください",
+    "signedOut": "ログインの有効期限が切れました。ページを再読み込みしてください",
+    "unknownError": "不明なエラー",
+    "hideContent": "通知の内容を隠す",
+    "hideContentHint": "オンにすると、通知には「セッションが止まりました」とだけ表示され、セッションのタイトルは含まれません。"
   },
   "DesktopNotificationSettings": {
     "title": "デスクトップ通知",

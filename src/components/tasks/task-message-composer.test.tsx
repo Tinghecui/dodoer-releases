@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import type { Editor } from "@tiptap/core"
 import { NextIntlClientProvider } from "next-intl"
 import { createRef, useState } from "react"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { ReferenceSearch } from "@/components/chat/composer/suggestion/types"
@@ -334,5 +334,46 @@ describe("TaskMessageComposer", () => {
     rerender(<Host placeholder="What should it change?" />)
     expect(ref.current?.getEditor()).toBe(editor)
     expect(ref.current?.getText()).toContain("check the retry path")
+  })
+})
+
+// 工作任务的输入框（追问、追加指令、重启）在触屏上按回车是换行：它们没有
+// 换行按钮，回车发送就没法在指令里换行。发送靠发送按钮。
+describe("TaskMessageComposer on a touch device", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it("inserts a line break on Enter and does not send", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === "(pointer: coarse)",
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        }) as unknown as MediaQueryList
+    )
+    const { editor, onSubmit } = await mount()
+    act(() => {
+      editor.commands.insertContent("fix the header")
+      editor.commands.focus()
+    })
+    act(() => {
+      editor.view.dom.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(JSON.stringify(editor.getJSON())).toContain('"type":"hardBreak"')
+    expect(editor.view.dom.getAttribute("enterkeyhint")).toBe("enter")
   })
 })

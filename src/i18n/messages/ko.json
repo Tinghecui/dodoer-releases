@@ -515,12 +515,6 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "단축키",
-    "touchEnterKey": {
-      "title": "휴대폰 Enter 키",
-      "description": "터치 기기에서 화면 키보드의 Enter 키 동작입니다. 이 기기에만 저장됩니다.",
-      "send": "보내기",
-      "newline": "줄바꿈"
-    },
     "resetDefault": "기본값으로 재설정",
     "recordInstruction": "오른쪽 버튼을 클릭한 다음 키 조합을 누르세요. Ctrl/Cmd, Alt, Shift를 사용할 수 있습니다. Esc를 누르면 기록을 취소합니다.",
     "recording": "단축키 입력...",
@@ -6068,6 +6062,20 @@
       "short": "작업 태스크를 만들고 관리합니다.",
       "hint": "대화에서 할 일 보드에 카드를 추가합니다. 기본값은 꺼짐 — 앱 상태를 기록합니다."
     }
+  },
+  "MobileNotificationSettings": {
+    "title": "휴대폰 알림",
+    "description": "세션이 끝나거나, 오류로 멈추거나, 답변을 기다릴 때 이 휴대폰으로 알림이 옵니다. 서버마다 따로 켜야 합니다.",
+    "unavailable": "이 서버에는 아직 휴대폰 알림이 설정되지 않았습니다.",
+    "denied": "iPhone의 「설정 → 알림」에서 CoTeam의 알림을 허용해 주세요.",
+    "enableFailed": "휴대폰 알림을 켜지 못했습니다: {reason}",
+    "disableFailed": "휴대폰 알림을 끄지 못했습니다: {reason}",
+    "saveFailed": "저장하지 못했습니다: {reason}",
+    "noToken": "휴대폰에서 알림 ID를 받지 못했습니다. 잠시 후 다시 시도해 주세요",
+    "signedOut": "로그인이 만료되었습니다. 페이지를 새로고침해 주세요",
+    "unknownError": "알 수 없는 오류",
+    "hideContent": "알림 내용 숨기기",
+    "hideContentHint": "켜면 알림에 「세션이 멈췄습니다」만 표시되고 세션 제목은 나오지 않습니다."
   },
   "DesktopNotificationSettings": {
     "title": "데스크톱 알림",

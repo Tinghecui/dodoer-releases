@@ -515,12 +515,6 @@
   },
   "ShortcutSettings": {
     "sectionTitle": "Raccourcis",
-    "touchEnterKey": {
-      "title": "Touche Entrée sur mobile",
-      "description": "Sur écran tactile, ce que fait la touche Entrée du clavier virtuel. Enregistré sur cet appareil uniquement.",
-      "send": "Envoyer",
-      "newline": "Nouvelle ligne"
-    },
     "resetDefault": "Rétablir les valeurs par défaut",
     "recordInstruction": "Cliquez sur le bouton à droite, puis appuyez sur une combinaison de touches. Utilisez Ctrl/Cmd, Alt et Shift. Appuyez sur Échap pour annuler l’enregistrement.",
     "recording": "Appuyez sur un raccourci...",
@@ -6068,6 +6062,20 @@
       "short": "Crée et gère des tâches de travail.",
       "hint": "Ajoute une carte au tableau des tâches depuis la conversation. Désactivé par défaut : écrit l'état de l'application."
     }
+  },
+  "MobileNotificationSettings": {
+    "title": "Notifications sur le téléphone",
+    "description": "Quand une session se termine, s'arrête sur une erreur ou attend votre réponse, ce téléphone reçoit une notification. À activer séparément pour chaque serveur.",
+    "unavailable": "Ce serveur n'a pas encore configuré les notifications sur téléphone.",
+    "denied": "Autorisez CoTeam à envoyer des notifications dans Réglages → Notifications de l'iPhone.",
+    "enableFailed": "Impossible d'activer les notifications sur le téléphone : {reason}",
+    "disableFailed": "Impossible de désactiver les notifications sur le téléphone : {reason}",
+    "saveFailed": "Impossible d'enregistrer : {reason}",
+    "noToken": "le téléphone n'a pas fourni d'identifiant de notification, réessayez plus tard",
+    "signedOut": "votre connexion a expiré, rechargez la page",
+    "unknownError": "erreur inconnue",
+    "hideContent": "Masquer le contenu des notifications",
+    "hideContentHint": "Si activé, les notifications indiquent seulement « Une session s'est arrêtée », sans le titre de la session."
   },
   "DesktopNotificationSettings": {
     "title": "Notifications du bureau",

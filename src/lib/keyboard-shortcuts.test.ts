@@ -15,11 +15,6 @@ import {
   shortcutFromKeyboardEvent,
   shortcutsConflict,
   writeShortcutSettings,
-  DEFAULT_TOUCH_ENTER_KEY,
-  TOUCH_ENTER_KEY_STORAGE_KEY,
-  TOUCH_ENTER_KEY_UPDATED_EVENT,
-  readTouchEnterKey,
-  writeTouchEnterKey,
 } from "./keyboard-shortcuts"
 
 function keyEvent(
@@ -578,47 +573,5 @@ describe("a new default never steals a stored binding", () => {
       if (definition.id === "toggle_search") continue
       expect(settings[definition.id]).toBe(DEFAULT_SHORTCUTS[definition.id])
     }
-  })
-})
-
-// 手机上回车键：发送 / 换行，每台设备各自记在本机，和快捷键放在一起。
-describe("touch Enter key setting", () => {
-  beforeEach(() => {
-    localStorage.clear()
-  })
-
-  it("defaults to send", () => {
-    expect(DEFAULT_TOUCH_ENTER_KEY).toBe("send")
-    expect(readTouchEnterKey()).toBe("send")
-  })
-
-  it("round-trips through local storage", () => {
-    writeTouchEnterKey("newline")
-    expect(localStorage.getItem(TOUCH_ENTER_KEY_STORAGE_KEY)).toBe("newline")
-    expect(readTouchEnterKey()).toBe("newline")
-    writeTouchEnterKey("send")
-    expect(readTouchEnterKey()).toBe("send")
-  })
-
-  it("falls back to send for an unknown stored value", () => {
-    localStorage.setItem(TOUCH_ENTER_KEY_STORAGE_KEY, "shout")
-    expect(readTouchEnterKey()).toBe("send")
-  })
-
-  it("lives apart from the shortcut bindings", () => {
-    writeTouchEnterKey("newline")
-    expect(localStorage.getItem(SHORTCUTS_STORAGE_KEY)).toBeNull()
-    expect(readShortcutSettings()).toEqual(DEFAULT_SHORTCUTS)
-  })
-
-  it("announces a change so open composers follow it", () => {
-    let fired = 0
-    const onChange = () => {
-      fired += 1
-    }
-    window.addEventListener(TOUCH_ENTER_KEY_UPDATED_EVENT, onChange)
-    writeTouchEnterKey("newline")
-    window.removeEventListener(TOUCH_ENTER_KEY_UPDATED_EVENT, onChange)
-    expect(fired).toBe(1)
   })
 })

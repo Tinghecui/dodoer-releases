@@ -448,6 +448,18 @@
         }
       ],
       "stories": "没有故事"
+    },
+    {
+      "id": 48,
+      "feature": "安全：文档预览和流程图里的脚本拿不到工作台的登录状态",
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/security/preview-sandbox.spec.mjs",
+          "stories": ["S16"]
+        }
+      ],
+      "stories": "固定用例只盖文档预览地址顶层打开（要 officecli，没装就跳过）；流程图的清理由 vitest 盖"
     }
   ]
 }

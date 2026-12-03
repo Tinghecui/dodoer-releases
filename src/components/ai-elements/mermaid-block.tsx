@@ -65,6 +65,7 @@ import {
   type Point,
   type Size,
 } from "./mermaid-view"
+import { sanitizeMermaidSvg } from "./mermaid-sanitize"
 import { renderPlantUml } from "./plantuml-engine"
 import { useMermaidEngine } from "./streamdown-plugins"
 import { TOUCH_GAP_0_5 } from "@/lib/touch-target"
@@ -158,7 +159,8 @@ function useMermaidRenderer(config: MermaidConfig): DiagramRenderer | null {
       renderSeq += 1
       const id = `codeg-mermaid-${renderSeq}`
       const { svg } = await mermaid.getMermaid(config).render(id, source)
-      return svg
+      // 插进主页面之前再清理一遍，不只靠 Mermaid 自己的 strict 模式。
+      return sanitizeMermaidSvg(svg)
     }
   }, [ready, config])
 }
@@ -877,8 +879,14 @@ function MermaidBlockImpl({ source }: { source: string }) {
   // a live theme switch work at all: a context update pierces the `memo` around
   // `MessageResponse` and the one around Streamdown itself, neither of which
   // compares anything theme-shaped.
+  //
+  // `securityLevel` 写明 strict：插件现在的默认值也是 strict，但不能靠它，
+  // 图定义常常来自智能体或文档，换了默认值就会放进可点击的脚本链接。
   const config = useMemo<MermaidConfig>(
-    () => ({ theme: isDarkMode ? "dark" : "default" }),
+    () => ({
+      theme: isDarkMode ? "dark" : "default",
+      securityLevel: "strict",
+    }),
     [isDarkMode]
   )
   const render = useMermaidRenderer(config)

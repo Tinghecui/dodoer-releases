@@ -146,7 +146,10 @@ describe("MermaidBlock theming", () => {
   it("renders with Mermaid's light theme by default", async () => {
     renderWithIntl(mermaidFence())
     await waitFor(() =>
-      expect(mocks.getMermaid).toHaveBeenCalledWith({ theme: "default" })
+      expect(mocks.getMermaid).toHaveBeenCalledWith({
+        theme: "default",
+        securityLevel: "strict",
+      })
     )
   })
 
@@ -157,9 +160,70 @@ describe("MermaidBlock theming", () => {
     act(() => mocks.setDarkMode(true))
 
     await waitFor(() =>
-      expect(mocks.getMermaid).toHaveBeenLastCalledWith({ theme: "dark" })
+      expect(mocks.getMermaid).toHaveBeenLastCalledWith({
+        theme: "dark",
+        securityLevel: "strict",
+      })
     )
     expect(mocks.render).toHaveBeenCalledTimes(2)
+  })
+})
+
+// 图定义里藏的脚本：即使 Mermaid 某天放过了它们（换了默认设置、出了漏洞），
+// 插进主页面之前也要再清理一遍。
+const HOSTILE_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" ' +
+  'onload="window.__pwned = 1">' +
+  "<script>window.__pwned = 2</script>" +
+  '<g class="node" onclick="window.__pwned = 3">' +
+  '<rect width="10" height="10" onmouseover="window.__pwned = 4"></rect>' +
+  '<text x="0" y="10">plain label</text>' +
+  "</g>" +
+  '<foreignObject width="100" height="24">' +
+  '<div xmlns="http://www.w3.org/1999/xhtml" class="label">' +
+  '<span class="nodeLabel"><p>html label</p></span>' +
+  '<img src="x" onerror="window.__pwned = 5">' +
+  "<script>window.__pwned = 6</script>" +
+  "</div></foreignObject></svg>"
+
+describe("MermaidBlock sanitizing", () => {
+  it("asks Mermaid for its strict security level", async () => {
+    renderWithIntl(mermaidFence())
+    await waitFor(() => expect(mocks.getMermaid).toHaveBeenCalled())
+    for (const [config] of mocks.getMermaid.mock.calls) {
+      expect(config).toMatchObject({ securityLevel: "strict" })
+    }
+  })
+
+  it("strips <script> and on* handlers from the SVG before inserting it", async () => {
+    mocks.render.mockResolvedValue({ svg: HOSTILE_SVG })
+    const { container } = renderWithIntl(
+      mermaidFence('graph TD;\n  A["<script>x</script>"]-->B;')
+    )
+
+    await waitFor(() =>
+      expect(container.querySelector("svg text")?.textContent).toBe(
+        "plain label"
+      )
+    )
+    const block = container.querySelector('[data-codeg="mermaid-block"]')
+    const html = block?.innerHTML ?? ""
+    expect(html).not.toMatch(/<script/i)
+    expect(html).not.toMatch(/\son[a-z]+\s*=/i)
+    expect(container.querySelector("script")).toBeNull()
+    expect(container.querySelector("img")).toBeNull()
+  })
+
+  it("keeps the text of Mermaid's HTML labels inside foreignObject", async () => {
+    mocks.render.mockResolvedValue({ svg: HOSTILE_SVG })
+    const { container } = renderWithIntl(mermaidFence())
+
+    await waitFor(() =>
+      expect(container.querySelector("svg foreignObject")).not.toBeNull()
+    )
+    expect(container.querySelector("svg foreignObject")?.textContent).toContain(
+      "html label"
+    )
   })
 })
 

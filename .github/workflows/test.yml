@@ -36,6 +36,7 @@ jobs:
       actions: read
     outputs:
       frontend: ${{ steps.filter.outputs.frontend }}
+      lint: ${{ steps.filter.outputs.lint }}
       vitest: ${{ steps.filter.outputs.vitest }}
       rust: ${{ steps.filter.outputs.rust }}
       install: ${{ steps.filter.outputs.install }}
@@ -88,6 +89,11 @@ jobs:
               - "scripts/api-contract.mjs"
               - ".github/workflows/test.yml"
               - "scripts/ci/rerun-failed.mjs"
+            # `pnpm lint .` 查整个仓库：e2e/ 的用例也在里面，只改了它们的 PR 也要查，不然没格式化的合进来，
+            # 下一个改前端的 PR 才红、红在别人头上（2026-12-03 #2259 等几个只改 e2e/ 的 PR 就是这样，修在 #2289）。只多跑 lint，不跑编译和 vitest
+            lint:
+              - *frontend
+              - "e2e/**"
             # vitest 里有十几个测试读 Rust 源码、两边对着查（接口约定 api-contract.test.ts、WS 协议常量、API 版本……）：
             # 只改了 Rust 的 PR 也跑 vitest，不然改坏了要等下一个改前端的 PR 才红，红在别人头上
             vitest:
@@ -145,7 +151,7 @@ jobs:
   frontend-lint:
     name: Frontend lint
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:

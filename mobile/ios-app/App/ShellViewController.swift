@@ -1,4 +1,5 @@
 // 全屏网页视图和它的导航规则（规则本身在 ShellCore）。
+import Network
 import ShellCore
 import UIKit
 import WebKit
@@ -9,8 +10,26 @@ final class ShellViewController: UIViewController {
     /// 已保存的服务器（2026-12-01 起存在应用里，见 ShellCore/ServerList.swift）
     private let servers = ServerList(storage: UserDefaults.standard, secrets: Keychain())
     private lazy var bridge = ShellBridge(servers: servers)
-    /// 壳自己发起的「打开某台服务器」那次导航：它连不上时回启动页，让人换一台或改地址
+    /// 壳自己发起的「打开某台服务器」那次导航（联网或用缓存）：它的结果交给 `flow`
     private var serverOpening: WKNavigation?
+    /// 打开服务器的步骤：没网或没回音时用缓存、卡在加载画面时盖提示（cowork-codeg#2162，ShellCore/OpenFlow.swift）
+    private var flow = OpenFlow()
+    /// 正在打开（或已经打开）的那台服务器的地址
+    private var opening: URL?
+    private var openTimer: DispatchWorkItem?
+    private var bootCheck: DispatchWorkItem?
+    private var overlay: UnreachableOverlay?
+    /// 盖着提示时：每 10 秒、网络变化、回到前台探测一次服务器
+    private var probeTimer: Timer?
+    private var probing = false
+    private let pathMonitor = NWPathMonitor()
+    private lazy var probeSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 5
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
 
     // 状态栏隐藏（Info.plist 也写了）：它占的那一条算进安全区，页面要整条让开（用户 2026-11-30 定）
     override var prefersStatusBarHidden: Bool { true }
@@ -81,6 +100,15 @@ final class ShellViewController: UIViewController {
     // 升级前的列表还在启动页的 localStorage 里时，应用里是空的，也去启动页：它把旧列表搬过来再打开上次那台。
     override func viewDidLoad() {
         super.viewDidLoad()
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            DispatchQueue.main.async { self?.probe() }
+        }
+        pathMonitor.start(queue: .global(qos: .utility))
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(willEnterForeground),
+            name: UIApplication.willEnterForegroundNotification, object: nil
+        )
         if let last = servers.last, let url = URL(string: last) {
             openServer(url)
         } else {
@@ -90,7 +118,112 @@ final class ShellViewController: UIViewController {
 
     private func openServer(_ url: URL) {
         navigator.switchTo(url)
-        serverOpening = webView.load(URLRequest(url: url))
+        opening = url
+        run(flow.handle(.start))
+    }
+
+    private func run(_ actions: [OpenFlow.Action]) {
+        #if DEBUG
+        NSLog("[OpenFlow] phase=%@ overlay=%d actions=%@", "\(flow.phase)", flow.overlay ? 1 : 0, "\(actions)")
+        #endif
+        for action in actions {
+            switch action {
+            case .loadNetwork:
+                guard let opening else { continue }
+                serverOpening = webView.load(URLRequest(url: opening))
+            case .loadCache:
+                // 只用网页视图自己存的副本、不联网；地址不变，网页按 #2161 进离线模式
+                guard let opening else { continue }
+                serverOpening = webView.load(URLRequest(url: opening, cachePolicy: .returnCacheDataDontLoad))
+            case .startTimer:
+                openTimer?.cancel()
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.run(self.flow.handle(.timedOut))
+                }
+                openTimer = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + OpenFlow.networkTimeout, execute: item)
+            case .cancelTimer:
+                openTimer?.cancel()
+                openTimer = nil
+            case .checkBoot(let delay):
+                bootCheck?.cancel()
+                let item = DispatchWorkItem { [weak self] in
+                    self?.webView.evaluateJavaScript(OpenFlow.bootStuckScript) { result, _ in
+                        guard let self else { return }
+                        self.run(self.flow.handle(.bootChecked(stuck: result as? Bool == true)))
+                    }
+                }
+                bootCheck = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+            case .showOverlay:
+                showOverlay()
+            case .hideOverlay:
+                hideOverlay()
+            case .goToLauncher:
+                let failed = opening.flatMap { servers.server(matching: $0) }
+                goToLauncher(unreachable: failed ?? "")
+            }
+        }
+        overlay?.busy = probing || !flow.wantsProbe
+    }
+
+    private func showOverlay() {
+        guard overlay == nil else { return }
+        let overlay = UnreachableOverlay(frame: view.bounds)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        let server = opening.flatMap { servers.server(matching: $0) }
+        let name = servers.servers.first { $0.url == server }?.name ?? ""
+        overlay.show(server: name.isEmpty ? (opening?.host ?? server ?? "") : name)
+        overlay.onRetry = { [weak self] in
+            guard let self, let opening = self.opening else { return }
+            self.openServer(opening)
+        }
+        overlay.onSwitchServer = { [weak self] in
+            guard let self else { return }
+            self.run(self.flow.leave())
+        }
+        view.addSubview(overlay)
+        self.overlay = overlay
+        probeTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.probe() }
+    }
+
+    private func hideOverlay() {
+        overlay?.removeFromSuperview()
+        overlay = nil
+        probeTimer?.invalidate()
+        probeTimer = nil
+    }
+
+    /// 盖着提示、又没在加载时，看服务器能不能连上：收到任何 HTTP 回应（包括要登录的）就算能。
+    private func probe() {
+        guard flow.wantsProbe, !probing, let opening else { return }
+        probing = true
+        overlay?.busy = true
+        var request = URLRequest(url: opening, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = "HEAD"
+        probeSession.dataTask(with: request) { [weak self] _, response, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.probing = false
+                if response is HTTPURLResponse, self.opening == opening {
+                    self.run(self.flow.handle(.reachable))
+                } else {
+                    self.overlay?.busy = !self.flow.wantsProbe
+                }
+            }
+        }.resume()
+    }
+
+    @objc private func willEnterForeground() {
+        probe()
+    }
+
+    private func goToLauncher(unreachable: String) {
+        var components = URLComponents(url: navigator.launcher, resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "unreachable", value: unreachable)]
+        _ = navigator.handle(navigator.launcher)
+        webView.load(URLRequest(url: components.url!))
     }
 
     private func goToLauncher() {
@@ -142,26 +275,31 @@ extension ShellViewController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if navigation == serverOpening { serverOpening = nil }
+        guard navigation == serverOpening else { return }
+        serverOpening = nil
+        run(flow.handle(.committed))
     }
 
-    // 壳打开的服务器连不上（地址错了、服务器停了、没网）：回启动页，带上连不上的是哪台，
-    // 不然页面停在空白，设置在服务器的网页里，也进不去换服务器。用户自己在网页里点的链接失败不管。
+    // 壳打开的服务器加载失败：没网类的先用缓存，地址错了、服务器停了这类回启动页，带上连不上的是哪台，
+    // 不然页面停在空白，设置在服务器的网页里，也进不去换服务器（OpenFlow 里定）。用户自己在网页里点的链接失败不管。
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard navigation == serverOpening else { return }
         serverOpening = nil
         let nsError = error as NSError
-        if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
-        let failed = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL).flatMap { servers.server(matching: $0) }
-        var components = URLComponents(url: navigator.launcher, resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "unreachable", value: failed ?? "")]
-        _ = navigator.handle(navigator.launcher)
-        webView.load(URLRequest(url: components.url!))
+        #if DEBUG
+        NSLog("[OpenFlow] failed %@ %d", nsError.domain, nsError.code)
+        #endif
+        run(flow.handle(.failed(OpenFailure.classify(domain: nsError.domain, code: nsError.code))))
     }
 
-    // 网页内容进程被系统杀掉（内存紧张、长时间在后台）时页面会变白：重新加载
+    // 网页内容进程被系统杀掉（内存紧张、长时间在后台）时页面会变白：在服务器上的按打开服务器的步骤重开
+    // （没网时用缓存），在启动页上直接重新加载
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        webView.reload()
+        if let page = webView.url, servers.server(matching: page) != nil {
+            openServer(page)
+        } else {
+            webView.reload()
+        }
     }
 }
 

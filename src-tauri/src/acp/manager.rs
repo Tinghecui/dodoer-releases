@@ -12,7 +12,8 @@ use sea_orm::{
 
 use crate::acp::agent_mentions::strip_route_separator_from_prompt;
 use crate::acp::agent_process::{
-    finish_process_group_blocking, signal_process_group, ProcessGroupSignal, RunMarker,
+    finish_pending_marker_sweeps_blocking, finish_process_group_blocking,
+    has_pending_marker_sweeps, signal_process_group, ProcessGroupSignal, RunMarker,
 };
 use crate::acp::connection::{
     spawn_agent_connection, AgentConnection, ConnectionCommand, GoalControlAction, SetterOutcome,
@@ -184,10 +185,11 @@ fn wait_for_reap(cell: &std::sync::atomic::AtomicU32, budget: Duration) -> bool 
 /// agent a group leader), so a descendant already reparented out of the tree
 /// still gets both signals. A descendant that left the group (`setsid`) and
 /// the tree is found on Linux by the run marker `spawn_process` put in the
-/// agent's environment (`RunMarker`), or — when it cleared its environment —
+/// agent's environment (`RunMarker`), by the agent's own cgroup when codeg's
+/// cgroup is writable (`agent_cgroup`), or — when it cleared its environment —
 /// by the snapshot of the agent's tree taken before the first signal (the agent
 /// is a child subreaper, so orphaned commands stay in that tree while it lives);
-/// elsewhere it is left to the OS, and so
+/// on macOS by the run marker alone; elsewhere it is left to the OS, and so
 /// is everything outside the tree on Windows, which would need a job object.
 ///
 /// Blocking — call from `spawn_blocking`.
@@ -4005,7 +4007,9 @@ impl ConnectionManager {
                     .map(|c| c.pid.clone()),
             );
         }
-        if pid_cells.is_empty() {
+        // 智能体已经收尸、按标记收尾还在后台跑的，也得在下面收完：程序一退出，
+        // 后台任务就没了。
+        if pid_cells.is_empty() && !has_pending_marker_sweeps() {
             return disconnected;
         }
 
@@ -4019,10 +4023,12 @@ impl ConnectionManager {
         // waits on it. The pid is loaded inside, after the window — see the
         // doc comment.
         match tokio::task::spawn_blocking(move || {
-            pid_cells
+            let unconfirmed = pid_cells
                 .iter()
                 .filter(|cell| !kill_tree_and_wait(cell))
-                .count()
+                .count();
+            finish_pending_marker_sweeps_blocking(ESCALATE_TO_SIGKILL_AFTER);
+            unconfirmed
         })
         .await
         {

@@ -1,3 +1,4 @@
+pub(crate) mod agent_cgroup;
 pub mod agent_mentions;
 pub mod agent_process;
 pub mod agent_session;

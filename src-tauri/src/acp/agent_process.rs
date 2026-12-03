@@ -25,6 +25,8 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::acp::agent_cgroup::AgentCgroup;
+
 use agent_client_protocol::schema::v1::{EnvVariable, McpServer, McpServerStdio};
 use agent_client_protocol::{Client, Conductor, ConnectTo, Lines, Role};
 use tokio::process::Child;
@@ -469,6 +471,31 @@ impl AcpAgent {
                 // （见 [`RunMarker::sweep`]）。
                 let run_marker = uuid::Uuid::new_v4().to_string();
                 cmd.env(AGENT_RUN_ENV, &run_marker);
+                // Linux 上再给它一个自己的 cgroup（codeg 的 cgroup 可写时）：子进程
+                // 一律留在里面，清掉标记、离组、在记树间隙里起来的命令也跑不掉
+                // （见 [`crate::acp::agent_cgroup`]）。`procs` 要开到 spawn 返回，
+                // 子进程在 `pre_exec` 里往里写。
+                #[cfg(target_os = "linux")]
+                let (cgroup, cgroup_procs) =
+                    match crate::acp::agent_cgroup::AgentCgroup::create_for_agent(&run_marker) {
+                        Some((cgroup, procs)) => (Some(cgroup), Some(procs)),
+                        None => (None, None),
+                    };
+                #[cfg(target_os = "linux")]
+                if let Some(procs) = cgroup_procs.as_ref() {
+                    use std::os::fd::AsRawFd;
+                    let procs = procs.as_raw_fd();
+                    // SAFETY: 闭包在 fork 之后、exec 之前跑，只调一个 `write`，
+                    // 不分配内存、不碰锁，满足 `pre_exec` 的要求。
+                    unsafe {
+                        cmd.pre_exec(move || {
+                            crate::acp::agent_cgroup::join_in_child(procs);
+                            Ok(())
+                        });
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                let cgroup: Option<crate::acp::agent_cgroup::AgentCgroup> = None;
                 // 智能体自己当「收养人」（child subreaper）：它下面的命令父进程先退出时，
                 // 过继给智能体而不是 1 号进程，智能体活着时就一直在它的进程树里。
                 // 这样连 `env -i` 清掉了标记的命令，断开时也能按进程树找到
@@ -486,9 +513,25 @@ impl AcpAgent {
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped());
 
-                let mut child = cmd.spawn().map_err(agent_client_protocol::Error::into_internal_error)?;
-                if let Some(pid) = child.id() {
-                    register_run_marker(pid, run_marker);
+                let spawned = cmd.spawn();
+                #[cfg(target_os = "linux")]
+                drop(cgroup_procs);
+                let mut child = match spawned {
+                    Ok(child) => child,
+                    Err(e) => {
+                        if let Some(cgroup) = &cgroup {
+                            cgroup.remove();
+                        }
+                        return Err(agent_client_protocol::Error::into_internal_error(e));
+                    }
+                };
+                match child.id() {
+                    Some(pid) => register_run_marker(pid, run_marker, cgroup),
+                    None => {
+                        if let Some(cgroup) = &cgroup {
+                            cgroup.remove();
+                        }
+                    }
                 }
 
                 let child_stdin = child
@@ -695,9 +738,14 @@ async fn kill_tree_snapshot_tick(root: u32, marker: &mut RunMarker) {
         .await
         .unwrap_or_default();
     let orphaned = marker.refresh_tree(root, now);
-    if !orphaned.is_empty() {
+    if !orphaned.descendants.is_empty() || !orphaned.cgroups.is_empty() {
         tokio::task::spawn_blocking(move || {
-            finish_marked_processes_blocking(None, &orphaned, PROCESS_GROUP_KILL_GRACE);
+            finish_marked_processes_blocking(
+                None,
+                &orphaned.descendants,
+                &orphaned.cgroups,
+                PROCESS_GROUP_KILL_GRACE,
+            );
         });
     }
 }
@@ -812,22 +860,27 @@ pub(crate) fn finish_process_group_blocking(pgid: u32, grace: std::time::Duratio
 /// 它起的所有命令都继承下来。
 pub(crate) const AGENT_RUN_ENV: &str = "CODEG_AGENT_RUN";
 
-/// 还没收完尾的智能体：pid → 标记。退出兜底（`manager.rs` 的
+/// 还没收完尾的智能体：pid → 标记和它的 cgroup（有的话）。退出兜底（`manager.rs` 的
 /// `kill_tree_and_wait`）手里只有 pid，靠这张表找到标记。
-fn run_markers() -> &'static std::sync::Mutex<std::collections::HashMap<u32, String>> {
-    static MARKERS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32, String>>> =
-        std::sync::OnceLock::new();
+type RunMarkers = std::collections::HashMap<u32, (String, Option<AgentCgroup>)>;
+
+fn run_markers() -> &'static std::sync::Mutex<RunMarkers> {
+    static MARKERS: std::sync::OnceLock<std::sync::Mutex<RunMarkers>> = std::sync::OnceLock::new();
     MARKERS.get_or_init(Default::default)
 }
 
 /// `pid` 的智能体起的时候打的运行标记（交出连接时进清单，#1982）。表里的不摘。
 pub(crate) fn run_marker_of(pid: u32) -> Option<String> {
-    run_markers().lock().ok()?.get(&pid).cloned()
+    run_markers()
+        .lock()
+        .ok()?
+        .get(&pid)
+        .map(|(marker, _)| marker.clone())
 }
 
-fn register_run_marker(pid: u32, marker: String) {
+fn register_run_marker(pid: u32, marker: String, cgroup: Option<AgentCgroup>) {
     if let Ok(mut markers) = run_markers().lock() {
-        markers.insert(pid, marker);
+        markers.insert(pid, (marker, cgroup));
     }
 }
 
@@ -847,18 +900,35 @@ pub(crate) struct RunMarker {
     /// CLI 死了以后才读不到它的程序，所以每次记树时先记下来。只 Linux 读它。
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     child_programs: Vec<(u32, u64, PathBuf)>,
+    /// 智能体自己的 cgroup（见 [`crate::acp::agent_cgroup`]），建不了时是 `None`。
+    cgroup: Option<AgentCgroup>,
+    /// 智能体的直接子进程（CLI）各自挪进的子 cgroup：pid、启动时刻和目录。
+    /// 它死了，目录里剩下的就是它起的命令。只 Linux 用。
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    cli_cgroups: Vec<(u32, u64, AgentCgroup)>,
+}
+
+/// 智能体活着时发现要收的（见 [`RunMarker::refresh_tree`]）：死掉的 CLI 原来下面的
+/// 后代（pid 和启动时刻），和死掉的 CLI 的子 cgroup。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Default)]
+struct Orphans {
+    descendants: Vec<(u32, u64)>,
+    cgroups: Vec<AgentCgroup>,
 }
 
 impl RunMarker {
     /// `pid` 的智能体还没收尸时调，号才不会是别人的。
     pub(crate) fn for_pid(pid: u32) -> Option<Self> {
         let markers = run_markers().lock().ok()?;
-        markers.get(&pid).map(|value| Self {
+        markers.get(&pid).map(|(value, cgroup)| Self {
             pid,
             value: value.clone(),
             descendants: Vec::new(),
             tree: Vec::new(),
             child_programs: Vec::new(),
+            cgroup: cgroup.clone(),
+            cli_cgroups: Vec::new(),
         })
     }
 
@@ -895,8 +965,12 @@ impl RunMarker {
     /// 没有，这一次成了智能体新冒出来的直接子进程：跑的程序和智能体自己、
     /// 死掉的 CLI 都不一样的，算 CLI 留下的，连它下面的一起收。和它们跑同一个
     /// 程序的新直接子进程当成智能体新起的 CLI，不碰。
+    ///
+    /// 智能体有自己的 cgroup 时，还把还直接待在里面的直接子进程各挪进一个子
+    /// cgroup：它死了，子 cgroup 里剩下的（它起的、在记树间隙里起来的、早就
+    /// 离开它的树被智能体收养的）一并返回，不用再按程序猜。
     #[cfg(target_os = "linux")]
-    fn refresh_tree(&mut self, root: u32, now: Vec<(u32, u32, u64)>) -> Vec<(u32, u64)> {
+    fn refresh_tree(&mut self, root: u32, now: Vec<(u32, u32, u64)>) -> Orphans {
         let program = |pid: u32| std::fs::read_link(format!("/proc/{pid}/exe")).ok();
         let mut orphaned = orphaned_by_dead_children(root, &self.tree, &now);
         let dead = dead_direct_children(root, &self.tree, &now);
@@ -921,13 +995,51 @@ impl RunMarker {
             .filter(|(_, ppid, _)| *ppid == root)
             .filter_map(|(pid, _, start)| Some((*pid, *start, program(*pid)?)))
             .collect();
+        let mut cgroups = Vec::new();
+        self.cli_cgroups.retain(|(pid, start, cgroup)| {
+            if now.iter().any(|(p, _, s)| p == pid && s == start) {
+                true
+            } else {
+                cgroups.push(cgroup.clone());
+                false
+            }
+        });
+        if let Some(agent) = &self.cgroup {
+            for (pid, _, start) in now.iter().filter(|(_, ppid, _)| *ppid == root) {
+                // 已经在别的子 cgroup 里的（某个 CLI 起的、被智能体收养的）不挪，
+                // 不然它就从那个 CLI 的子 cgroup 里跑出来了。
+                if self
+                    .cli_cgroups
+                    .iter()
+                    .any(|(p, s, _)| p == pid && s == start)
+                    || !agent.directly_holds(*pid)
+                {
+                    continue;
+                }
+                if let Some(cli) = agent.adopt_into_child(&format!("cli-{pid}-{start}"), *pid) {
+                    // 记树到挪进去之间它可能已经死了、号又给了智能体下面的另一个
+                    // 进程（只有智能体 cgroup 里的才挪得动，都是智能体的）：按挪进去
+                    // 的那个进程现在的启动时刻记。已经不在了的，目录交给调用方收掉。
+                    match process_stat(*pid) {
+                        Some((_, _, started)) => self.cli_cgroups.push((*pid, started, cli)),
+                        None => cgroups.push(cli),
+                    }
+                }
+            }
+        }
         self.merge_tree(now);
-        orphaned
+        Orphans {
+            descendants: orphaned,
+            cgroups,
+        }
     }
 
     fn forget(&self) {
         if let Ok(mut markers) = run_markers().lock() {
-            if markers.get(&self.pid) == Some(&self.value) {
+            if markers
+                .get(&self.pid)
+                .is_some_and(|(value, _)| *value == self.value)
+            {
                 markers.remove(&self.pid);
             }
         }
@@ -936,62 +1048,248 @@ impl RunMarker {
     /// 智能体收尸以后调：把带这个标记、还在跑的进程收掉（先 SIGTERM，
     /// [`PROCESS_GROUP_KILL_GRACE`] 后还在就 SIGKILL）。扫进程表放在阻塞线程上，
     /// 不阻塞调用方；没有 tokio 运行时就当场 SIGTERM 加 SIGKILL。
+    ///
+    /// 摘标记之前先记进还没收完的表，收完才划掉：中间任何时候程序退出，
+    /// 退出兜底都找得到它（见 [`finish_pending_marker_sweeps_blocking`]）。
     fn sweep(self) {
+        let pending = begin_pending_sweep(&self.value, &self.descendants, self.cgroup.as_ref());
         self.forget();
+        let cgroups: Vec<AgentCgroup> = self.cgroup.into_iter().collect();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn_blocking(move || {
                     finish_marked_processes_blocking(
                         Some(&self.value),
                         &self.descendants,
+                        &cgroups,
                         PROCESS_GROUP_KILL_GRACE,
                     );
+                    end_pending_sweep(pending);
                 });
             }
-            Err(_) => finish_marked_processes_blocking(
-                Some(&self.value),
-                &self.descendants,
-                std::time::Duration::ZERO,
-            ),
+            Err(_) => {
+                finish_marked_processes_blocking(
+                    Some(&self.value),
+                    &self.descendants,
+                    &cgroups,
+                    std::time::Duration::ZERO,
+                );
+                end_pending_sweep(pending);
+            }
         }
     }
 
-    /// 阻塞版，给退出兜底用：返回时带标记的进程已经收到 SIGTERM，
-    /// `grace` 内没走的也补了 SIGKILL。只在阻塞线程上调。
+    /// 阻塞版，给退出兜底用：返回时带标记的进程、cgroup 里的进程已经收到
+    /// SIGTERM，`grace` 内没走的也补了 SIGKILL。只在阻塞线程上调。
     pub(crate) fn finish_blocking(self, grace: std::time::Duration) {
         self.forget();
-        finish_marked_processes_blocking(Some(&self.value), &self.descendants, grace);
+        let cgroups: Vec<AgentCgroup> = self.cgroup.into_iter().collect();
+        finish_marked_processes_blocking(Some(&self.value), &self.descendants, &cgroups, grace);
+    }
+}
+
+/// 智能体已经收尸、按标记收尾还没做完的：编号 → 标记和收尸前记下的后代。
+/// [`RunMarker::sweep`] 把标记从 [`run_markers`] 摘掉、退出回调把 pid 清零以后，
+/// 收尾还在后台跑（不理 SIGTERM 的要等 [`PROCESS_GROUP_KILL_GRACE`] 才补
+/// SIGKILL）。程序恰好这时退出，后台任务跟着没了，退出兜底靠这张表接着收完
+/// （见 [`finish_pending_marker_sweeps_blocking`]）。
+#[derive(Clone)]
+struct PendingSweep {
+    marker: String,
+    descendants: Vec<(u32, u64)>,
+    cgroup: Option<AgentCgroup>,
+}
+
+type PendingSweeps = std::collections::HashMap<u64, PendingSweep>;
+
+fn pending_sweeps() -> &'static std::sync::Mutex<PendingSweeps> {
+    static PENDING: std::sync::OnceLock<std::sync::Mutex<PendingSweeps>> =
+        std::sync::OnceLock::new();
+    PENDING.get_or_init(Default::default)
+}
+
+fn begin_pending_sweep(
+    marker: &str,
+    descendants: &[(u32, u64)],
+    cgroup: Option<&AgentCgroup>,
+) -> u64 {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut pending) = pending_sweeps().lock() {
+        pending.insert(
+            id,
+            PendingSweep {
+                marker: marker.to_string(),
+                descendants: descendants.to_vec(),
+                cgroup: cgroup.cloned(),
+            },
+        );
+    }
+    id
+}
+
+fn end_pending_sweep(id: u64) {
+    if let Ok(mut pending) = pending_sweeps().lock() {
+        pending.remove(&id);
+    }
+}
+
+/// 还有没收完的按标记收尾。
+pub(crate) fn has_pending_marker_sweeps() -> bool {
+    pending_sweeps()
+        .lock()
+        .map(|pending| !pending.is_empty())
+        .unwrap_or(false)
+}
+
+/// 退出兜底用：把还没收完的按标记收尾在当前线程上做完，返回时带标记的进程、
+/// 记下的后代已经收到 SIGTERM，`grace` 内没走的也补了 SIGKILL。后台那一份
+/// 可能同时在收，重复发信号无害（每次都重新扫、核对身份）。只在阻塞线程上调。
+pub(crate) fn finish_pending_marker_sweeps_blocking(grace: std::time::Duration) {
+    let pending: Vec<(u64, PendingSweep)> = match pending_sweeps().lock() {
+        Ok(pending) => pending
+            .iter()
+            .map(|(id, sweep)| (*id, sweep.clone()))
+            .collect(),
+        Err(_) => return,
+    };
+    for (id, sweep) in pending {
+        let cgroups: Vec<AgentCgroup> = sweep.cgroup.into_iter().collect();
+        finish_marked_processes_blocking(Some(&sweep.marker), &sweep.descendants, &cgroups, grace);
+        end_pending_sweep(id);
     }
 }
 
 /// 进程表里带 `CODEG_AGENT_RUN=<marker>` 的进程（不含 codeg 自己）。
-/// 只有 Linux 能读别的进程的初始环境（`/proc/<pid>/environ`，只读得到同一用户的）；
-/// 别的系统返回空，照旧只靠进程组和进程树。
+/// 只有 Linux、macOS 能读别的进程的初始环境（见 [`environ_has`]，都只读得到
+/// 同一用户的）；别的系统返回空，照旧只靠进程组和进程树。
 fn marked_processes(marker: &str) -> Vec<u32> {
+    let needle = format!("{AGENT_RUN_ENV}={marker}");
+    let me = std::process::id();
+    all_pids()
+        .into_iter()
+        .filter(|pid| *pid != me && environ_has(*pid, needle.as_bytes()))
+        .collect()
+}
+
+/// 进程表里所有的 pid。Linux 读 `/proc`，macOS 用 `proc_listallpids`，别的系统返回空。
+fn all_pids() -> Vec<u32> {
     #[cfg(target_os = "linux")]
     {
-        let needle = format!("{AGENT_RUN_ENV}={marker}");
-        let me = std::process::id();
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return Vec::new();
         };
         entries
             .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
-            .filter(|pid| *pid != me)
-            .filter(|pid| {
-                std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environ| {
-                    environ
-                        .split(|byte| *byte == 0)
-                        .any(|entry| entry == needle.as_bytes())
-                })
-            })
             .collect()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = marker;
+        // SAFETY: 传空指针只问有多少个进程。
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        if count <= 0 {
+            return Vec::new();
+        }
+        // 问完到取之间可能又起了几个，多留些位置。
+        let mut pids: Vec<libc::c_int> = vec![0; count as usize + 64];
+        let bytes = (pids.len() * std::mem::size_of::<libc::c_int>()) as libc::c_int;
+        // SAFETY: `pids` 有 `bytes` 个字节，`proc_listallpids` 最多写这么多，返回写了几个。
+        let filled = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        if filled <= 0 {
+            return Vec::new();
+        }
+        pids.truncate((filled as usize).min(pids.len()));
+        pids.into_iter()
+            .filter_map(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid != 0)
+            .collect()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
         Vec::new()
     }
+}
+
+/// `pid` 的初始环境里有 `needle`（`名字=值`）这一项。Linux 读
+/// `/proc/<pid>/environ`，macOS 用 `sysctl(KERN_PROCARGS2)` 读它启动时的参数和
+/// 环境（setsid 离组、被过继都不影响）。僵尸、读不到的、别的系统都算没有。
+fn environ_has(pid: u32, needle: &[u8]) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|environ| {
+            environ
+                .split(|byte| *byte == 0)
+                .any(|entry| entry == needle)
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_procargs(pid)
+            .and_then(|args| procargs_environment(&args).map(|env| env.contains(&needle)))
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (pid, needle);
+        false
+    }
+}
+
+/// macOS：`sysctl(KERN_PROCARGS2)` 读出的 `pid` 启动时的参数和环境，原样返回。
+#[cfg(target_os = "macos")]
+fn macos_procargs(pid: u32) -> Option<Vec<u8>> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size: libc::size_t = 0;
+    // SAFETY: 传空的输出缓冲区只问要多大，`size` 是我们的栈变量。
+    let asked = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if asked != 0 || size == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; size];
+    // SAFETY: `buffer` 有 `size` 个字节，内核最多写这么多，并把实际写的字节数写回 `size`。
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 {
+        return None;
+    }
+    buffer.truncate(size);
+    Some(buffer)
+}
+
+/// 从 `KERN_PROCARGS2` 的结果里取出环境变量：开头 4 字节是 argc，接着是可执行
+/// 文件路径和补齐用的 `\0`，再是 argc 个参数，之后到第一个空串为止都是环境。
+/// 格式不对返回 `None`。
+#[cfg(any(target_os = "macos", test))]
+fn procargs_environment(buffer: &[u8]) -> Option<Vec<&[u8]>> {
+    let argc = i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?);
+    let argc = usize::try_from(argc).ok()?;
+    let mut parts = buffer.get(4..)?.split(|byte| *byte == 0);
+    // 可执行文件路径。
+    parts.next()?;
+    // 路径后面补齐的 `\0`，然后是 argc 个参数（参数本身可以是空串）。
+    let mut parts = parts.skip_while(|part| part.is_empty());
+    for _ in 0..argc {
+        parts.next()?;
+    }
+    Some(parts.take_while(|part| !part.is_empty()).collect())
 }
 
 /// `/proc/<pid>/stat` 里的状态、父进程号和启动时刻（开机后的时钟滴答数）。
@@ -1138,10 +1436,15 @@ fn live_descendants(descendants: &[(u32, u64)]) -> Vec<u32> {
     }
 }
 
-/// 这次要收的进程：带标记的，加上收尸前记下、还活着的后代。
-fn marked_or_remembered(marker: Option<&str>, descendants: &[(u32, u64)]) -> Vec<u32> {
+/// 这次要收的进程：带标记的，加上收尸前记下、还活着的后代，和 `cgroups` 里的。
+fn marked_or_remembered(
+    marker: Option<&str>,
+    descendants: &[(u32, u64)],
+    cgroups: &[AgentCgroup],
+) -> Vec<u32> {
     let mut pids = marker.map(marked_processes).unwrap_or_default();
-    for pid in live_descendants(descendants) {
+    let members = cgroups.iter().flat_map(AgentCgroup::members);
+    for pid in live_descendants(descendants).into_iter().chain(members) {
         if !pids.contains(&pid) {
             pids.push(pid);
         }
@@ -1149,49 +1452,145 @@ fn marked_or_remembered(marker: Option<&str>, descendants: &[(u32, u64)]) -> Vec
     pids
 }
 
-/// 给带标记的进程和收尸前记下的后代发 SIGTERM，最多等 `grace`，还在的补 SIGKILL。
-/// `marker` 为 `None` 时只收 `descendants`。
+/// `pid` 现在还是这次要收的：环境里带这个标记，或者是收尸前记下的后代
+/// （启动时刻对得上、不是僵尸），或者在 `cgroups` 里。
+#[cfg(unix)]
+fn still_marked_or_remembered(
+    pid: u32,
+    marker: Option<&str>,
+    descendants: &[(u32, u64)],
+    cgroups: &[AgentCgroup],
+) -> bool {
+    let marked = marker
+        .is_some_and(|marker| environ_has(pid, format!("{AGENT_RUN_ENV}={marker}").as_bytes()));
+    marked
+        || live_descendants(descendants).contains(&pid)
+        || cgroups.iter().any(|cgroup| cgroup.contains(pid))
+}
+
+/// 给 `pid` 发 `signal`，前提是 `is_ours` 认它。Linux 上先用 pidfd 把进程钉住
+/// 再核对：核对时看到的和收信号的是同一个进程，扫进程表到发信号之间它退出了、
+/// 号被无关进程占去，信号也只会落空（ESRCH），打不到新进程上。
+/// 开不了 pidfd（5.3 以前的内核、fd 用完了）时不发：按号发总有号被复用、
+/// 打到无关进程的可能，宁可这一个不收（进程组那一路照收）。
+/// 别的 unix 没有 pidfd，核对完按号发。返回信号发出去了没有。
+#[cfg(unix)]
+fn signal_if_still_ours(pid: u32, signal: libc::c_int, is_ours: impl FnOnce(u32) -> bool) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        signal_through_pidfd(pid, signal, open_pidfd, is_ours)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if !is_ours(pid) {
+            return false;
+        }
+        // SAFETY: `kill` 只收整数，不碰我们的内存。
+        unsafe { libc::kill(pid as libc::pid_t, signal) == 0 }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn open_pidfd(pid: u32) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: `pidfd_open` 只收整数，成功时返回一个归我们的新 fd。
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fd 是上面刚开的、没有别人持有，交给 `OwnedFd` 负责关掉。
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as std::os::fd::RawFd) })
+}
+
+/// [`signal_if_still_ours`] 的 Linux 实现，`open` 换成别的好在测试里模拟
+/// 开不了 pidfd。开不了就不发，不退回按号发。
+#[cfg(target_os = "linux")]
+fn signal_through_pidfd(
+    pid: u32,
+    signal: libc::c_int,
+    open: impl FnOnce(u32) -> std::io::Result<std::os::fd::OwnedFd>,
+    is_ours: impl FnOnce(u32) -> bool,
+) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(fd) = open(pid) else {
+        return false;
+    };
+    if !is_ours(pid) {
+        return false;
+    }
+    // SAFETY: 只收 fd、信号号和空指针，不碰我们的内存。
+    unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            signal,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        ) == 0
+    }
+}
+
+/// 给带标记的进程、收尸前记下的后代和 `cgroups` 里的进程发 SIGTERM，最多等
+/// `grace`，还在的补 SIGKILL（cgroup 里的用 `cgroup.kill` 一次收完），最后把
+/// `cgroups` 的目录删掉。`marker` 为 `None` 时不按标记找。
 /// 每次都重新扫：带标记的按标记，记下的后代按启动时刻核对，pid 号被别人占去
-/// 也打不到别人（扫完到发信号之间那一下除外）。僵尸的 environ 读出来是空的，
+/// 也打不到别人；扫完到发信号之间那一下，Linux 上先拿 pidfd 钉住进程再核对一遍
+/// （见 [`signal_if_still_ours`]）。僵尸的 environ 读出来是空的，
 /// 记下的后代成了僵尸也不算，都不在内。
 fn finish_marked_processes_blocking(
     marker: Option<&str>,
     descendants: &[(u32, u64)],
+    cgroups: &[AgentCgroup],
     grace: std::time::Duration,
 ) {
     #[cfg(unix)]
     {
         let signal_all = |signal: libc::c_int| {
-            let pids = marked_or_remembered(marker, descendants);
+            let pids = marked_or_remembered(marker, descendants, cgroups);
             for pid in &pids {
-                // SAFETY: `kill` 只收整数，不碰我们的内存。
-                unsafe {
-                    libc::kill(*pid as libc::pid_t, signal);
-                }
+                signal_if_still_ours(*pid, signal, |pid| {
+                    still_marked_or_remembered(pid, marker, descendants, cgroups)
+                });
             }
             !pids.is_empty()
         };
-        if !signal_all(libc::SIGTERM) {
-            return;
-        }
-        let started = std::time::Instant::now();
-        while started.elapsed() < grace {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            if marked_or_remembered(marker, descendants).is_empty() {
+        let finish = || {
+            if !signal_all(libc::SIGTERM) {
                 return;
             }
-        }
-        // 收的时候又起了新的也一起收：最多补两轮。
-        for _ in 0..2 {
-            if !signal_all(libc::SIGKILL) {
-                return;
+            let started = std::time::Instant::now();
+            while started.elapsed() < grace {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                if marked_or_remembered(marker, descendants, cgroups).is_empty() {
+                    return;
+                }
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+            // 收的时候又起了新的也一起收：最多补两轮。
+            for _ in 0..2 {
+                for cgroup in cgroups {
+                    cgroup.kill_all();
+                }
+                if !signal_all(libc::SIGKILL) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        finish();
     }
     #[cfg(not(unix))]
     {
-        let _ = (marked_or_remembered(marker, descendants), grace);
+        let _ = (marked_or_remembered(marker, descendants, cgroups), grace);
+    }
+    // 进程收完以后目录才删得掉：SIGKILL 以后内核还要一点时间让它们退出。
+    for _ in 0..10 {
+        for cgroup in cgroups {
+            cgroup.remove();
+        }
+        if !cgroups.iter().any(AgentCgroup::exists) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -2618,11 +3017,13 @@ read -r _"#;
     }
 
     /// 起一个用 `setsid` 离开智能体进程组和会话的后台命令，读出它的 pid，
-    /// 等它真的换成 sleep 再返回。
+    /// 等它真的换成 sleep 再返回。`adopted` 时起它的子 shell 已经退出，
+    /// 还要等它被过继给智能体（收养人），断言它的父进程不再是那个子 shell。
     #[cfg(target_os = "linux")]
     async fn read_detached_sleeper(
         lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
         agent_pid: u32,
+        adopted: bool,
     ) -> HardKillOnDrop {
         let pid = lines.next_line().await.expect("read").expect("sleeper pid");
         let sleeper = HardKillOnDrop(pid.trim().to_string());
@@ -2641,6 +3042,20 @@ read -r _"#;
             pgid > 0 && pgid as u32 != agent_pid && sid as u32 != agent_pid,
             "测试前提：sleep 已经离开智能体的进程组和会话"
         );
+        if adopted {
+            let parent = || process_stat(pid as u32).map(|(_, ppid, _)| ppid);
+            for _ in 0..100 {
+                if parent() == Some(agent_pid) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert_eq!(
+                parent(),
+                Some(agent_pid),
+                "测试前提：起 sleep 的子 shell 已经退出，sleep 被过继给了智能体"
+            );
+        }
         sleeper
     }
 
@@ -2661,7 +3076,7 @@ read -r _"#;
         let (_stdin, stdout, stderr, child) = agent.spawn_process().expect("spawn agent");
         let agent_pid = child.id().expect("agent pid");
         let mut lines = tokio::io::BufReader::new(stdout).lines();
-        let sleeper = read_detached_sleeper(&mut lines, agent_pid).await;
+        let sleeper = read_detached_sleeper(&mut lines, agent_pid, true).await;
 
         let stderr = spawn_stderr_reader(stderr, None);
         let _ = monitor_child(child, stderr, STDERR_DRAIN_LIMIT, None).await;
@@ -2673,6 +3088,97 @@ read -r _"#;
         assert!(
             !process_is_running(&sleeper.0),
             "智能体退出 3 秒后，它用 setsid 起的后台命令还在跑：{}",
+            sleeper.0
+        );
+    }
+
+    /// 按号发信号前先用 pidfd 钉住进程再核对：核对不认的不发；核对时进程已经
+    /// 没了（号随时可能给了别人）的，信号落空，不会打到别的进程上。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signal_if_still_ours_checks_the_process_it_pinned() {
+        let mut target = std::process::Command::new("/bin/sleep")
+            .arg("300")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = target.id();
+
+        // 核对不认：不发。
+        assert!(!signal_if_still_ours(pid, libc::SIGKILL, |_| false));
+        assert!(process_is_running(&pid.to_string()));
+
+        // 钉住以后、发信号之前进程退出并收了尸：信号落空。
+        let mut other = std::process::Command::new("/bin/sleep")
+            .arg("300")
+            .spawn()
+            .expect("spawn sleep");
+        let other_pid = other.id();
+        let sent = signal_if_still_ours(other_pid, libc::SIGTERM, |_| {
+            let _ = other.kill();
+            let _ = other.wait();
+            true
+        });
+        assert!(!sent, "进程在核对时已经收了尸，信号不该发出去");
+
+        // 核对认了：发出去。
+        assert!(signal_if_still_ours(pid, libc::SIGKILL, |p| p == pid));
+        let _ = target.wait();
+    }
+
+    /// 开不了 pidfd（老内核、fd 用完了）时不能退回按号发：号可能已经给了无关进程。
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_a_pidfd_no_signal_is_sent_by_number() {
+        let mut target = std::process::Command::new("/bin/sleep")
+            .arg("300")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = target.id();
+        let sent = signal_through_pidfd(
+            pid,
+            libc::SIGKILL,
+            |_| Err(std::io::Error::from_raw_os_error(libc::ENOSYS)),
+            |_| true,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let alive = process_is_running(&pid.to_string());
+        let _ = target.kill();
+        let _ = target.wait();
+        assert!(!sent, "开不了 pidfd 时不该按号发信号");
+        assert!(alive, "开不了 pidfd 时按号发了 SIGKILL，进程被杀了");
+    }
+
+    /// 智能体自己退出、收尸以后，按标记收尾放在后台：不理 SIGTERM 的命令要等
+    /// 半秒才补 SIGKILL。程序恰好在这半秒里退出时，退出兜底手里的 pid 已经清零、
+    /// 标记也从表里摘了，得靠还没收完的那张表接着收完，返回时命令已经结束。
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_exit_backstop_finishes_a_marker_sweep_still_in_progress() {
+        use tokio::io::AsyncBufReadExt;
+
+        let agent = AcpAgent::from_args([
+            "/bin/sh",
+            "-c",
+            "(setsid /bin/sh -c 'trap \"\" TERM; exec /bin/sleep 300' >/dev/null 2>&1 & echo $!); sleep 0.3; exit 0",
+        ])
+        .unwrap();
+        let (_stdin, stdout, stderr, child) = agent.spawn_process().expect("spawn agent");
+        let agent_pid = child.id().expect("agent pid");
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let sleeper = read_detached_sleeper(&mut lines, agent_pid, true).await;
+
+        let stderr = spawn_stderr_reader(stderr, None);
+        let _ = monitor_child(child, stderr, STDERR_DRAIN_LIMIT, None).await;
+        // 智能体已经收尸，后台的收尾刚发出 SIGTERM。程序这时退出：
+        tokio::task::spawn_blocking(|| {
+            finish_pending_marker_sweeps_blocking(PROCESS_GROUP_KILL_GRACE)
+        })
+        .await
+        .expect("backstop");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            !process_is_running(&sleeper.0),
+            "退出兜底返回后，智能体用 setsid 起、不理 SIGTERM 的命令还在跑：{}",
             sleeper.0
         );
     }
@@ -2694,7 +3200,7 @@ read -r _"#;
         let (_stdin, stdout, _stderr, child) = agent.spawn_process().expect("spawn agent");
         let agent_pid = child.id().expect("agent pid");
         let mut lines = tokio::io::BufReader::new(stdout).lines();
-        let sleeper = read_detached_sleeper(&mut lines, agent_pid).await;
+        let sleeper = read_detached_sleeper(&mut lines, agent_pid, true).await;
 
         drop(ChildGuard::new(child, None));
 
@@ -2726,7 +3232,7 @@ read -r _"#;
         let (_stdin, stdout, _stderr, child) = agent.spawn_process().expect("spawn agent");
         let agent_pid = child.id().expect("agent pid");
         let mut lines = tokio::io::BufReader::new(stdout).lines();
-        let sleeper = read_detached_sleeper(&mut lines, agent_pid).await;
+        let sleeper = read_detached_sleeper(&mut lines, agent_pid, true).await;
         let environ = std::fs::read(format!("/proc/{}/environ", sleeper.0)).unwrap_or_default();
         assert!(
             !environ
@@ -2765,7 +3271,7 @@ read -r _"#;
         let (_stdin, stdout, stderr, child) = agent.spawn_process().expect("spawn agent");
         let agent_pid = child.id().expect("agent pid");
         let mut lines = tokio::io::BufReader::new(stdout).lines();
-        let sleeper = read_detached_sleeper(&mut lines, agent_pid).await;
+        let sleeper = read_detached_sleeper(&mut lines, agent_pid, true).await;
 
         let stderr = spawn_stderr_reader(stderr, None);
         let monitor = tokio::spawn(monitor_child(child, stderr, STDERR_DRAIN_LIMIT, None));
@@ -2805,7 +3311,7 @@ read -r _"#;
         let (_stdin, stdout, stderr, child) = agent.spawn_process().expect("spawn agent");
         let agent_pid = child.id().expect("agent pid");
         let mut lines = tokio::io::BufReader::new(stdout).lines();
-        let sleeper = read_detached_sleeper(&mut lines, agent_pid).await;
+        let sleeper = read_detached_sleeper(&mut lines, agent_pid, false).await;
         let cli = lines
             .next_line()
             .await
@@ -2869,7 +3375,7 @@ read -r _"#;
         tokio::time::sleep(TREE_SNAPSHOT_INTERVAL * 5 / 2).await;
         stdin.write_all(b"go\n").await.expect("write");
         stdin.flush().await.expect("flush");
-        let sleeper = read_detached_sleeper(&mut lines, agent_pid).await;
+        let sleeper = read_detached_sleeper(&mut lines, agent_pid, false).await;
         // SAFETY: 只给测试自己起的里层 sh 发信号。
         unsafe {
             libc::kill(cli, libc::SIGKILL);
@@ -2885,6 +3391,213 @@ read -r _"#;
         assert!(
             !still_running,
             "CLI 起了命令随即被杀，4 秒后命令还在跑：{}",
+            sleeper.0
+        );
+    }
+
+    /// macOS 按标记找进程读的是 `KERN_PROCARGS2`：跳过 argc、可执行文件路径、
+    /// 补齐的 `\0` 和参数（参数可以是空串），剩下到空串为止的才是环境。
+    #[test]
+    fn procargs_environment_skips_the_path_and_arguments() {
+        let mut buffer = 3i32.to_ne_bytes().to_vec();
+        buffer.extend_from_slice(b"/usr/bin/node\0\0\0\0node\0\0--flag\0");
+        buffer.extend_from_slice(b"CODEG_AGENT_RUN=abc\0HOME=/h\0\0\0apple=x\0");
+        let env = procargs_environment(&buffer).expect("well formed");
+        assert_eq!(env, vec![&b"CODEG_AGENT_RUN=abc"[..], &b"HOME=/h"[..]]);
+        // 参数里出现同样的字样不算环境。
+        let mut buffer = 1i32.to_ne_bytes().to_vec();
+        buffer.extend_from_slice(b"/bin/sh\0sh\0X=1\0");
+        assert_eq!(
+            procargs_environment(&buffer).expect("well formed"),
+            vec![&b"X=1"[..]]
+        );
+        let mut buffer = 2i32.to_ne_bytes().to_vec();
+        buffer.extend_from_slice(b"/bin/sh\0sh\0CODEG_AGENT_RUN=abc\0");
+        assert!(procargs_environment(&buffer)
+            .expect("well formed")
+            .is_empty());
+        // 截断的、argc 是负数的。
+        assert_eq!(procargs_environment(&[1, 0]), None);
+        assert_eq!(procargs_environment(&(-1i32).to_ne_bytes()), None);
+    }
+
+    /// 这台机器上能不能给智能体建 cgroup（codeg 自己的 cgroup 可写）。
+    /// 不能的话下面几个测试管不到，跳过：CI 的 runner 一般不可写，要在
+    /// `systemd-run --user --scope` 里跑才测得到。
+    #[cfg(target_os = "linux")]
+    fn agent_cgroups_available(test: &str) -> bool {
+        match crate::acp::agent_cgroup::AgentCgroup::create_for_agent(&format!(
+            "probe-{}",
+            uuid::Uuid::new_v4()
+        )) {
+            Some((cgroup, _procs)) => {
+                cgroup.remove();
+                true
+            }
+            None => {
+                eprintln!("跳过 {test}：codeg 所在的 cgroup 不可写，建不了智能体的 cgroup");
+                false
+            }
+        }
+    }
+
+    /// 等 `pid` 不在跑了，最多 `secs` 秒，返回它还在不在跑。
+    #[cfg(target_os = "linux")]
+    async fn still_running_after(pid: &str, secs: u64) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while process_is_running(pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        process_is_running(pid)
+    }
+
+    /// （#1598 第 1 条）智能体在两次记树之间起了命令：`env -i` 清掉标记、`setsid`
+    /// 离组、起它的子 shell 先退出，智能体又在下一次记树之前被杀。标记、进程组、
+    /// 记下的树都找不到它，靠智能体的 cgroup 也得收掉。
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_agent_killed_between_snapshots_ends_the_command_it_just_started() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        if !agent_cgroups_available(
+            "an_agent_killed_between_snapshots_ends_the_command_it_just_started",
+        ) {
+            return;
+        }
+
+        let agent = AcpAgent::from_args([
+            "/bin/sh",
+            "-c",
+            "read go; (env -i /usr/bin/setsid /bin/sh -c 'trap \"\" TERM; exec /bin/sleep 300' >/dev/null 2>&1 & echo $!); while :; do sleep 1; done",
+        ])
+        .unwrap();
+        let (mut stdin, stdout, stderr, child) = agent.spawn_process().expect("spawn agent");
+        let agent_pid = child.id().expect("agent pid");
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+
+        let stderr = spawn_stderr_reader(stderr, None);
+        let monitor = tokio::spawn(monitor_child(child, stderr, STDERR_DRAIN_LIMIT, None));
+        // 在两次记树正中间起命令，随即杀掉智能体，下一次记树来不及看到它。
+        tokio::time::sleep(TREE_SNAPSHOT_INTERVAL * 5 / 2).await;
+        stdin.write_all(b"go\n").await.expect("write");
+        stdin.flush().await.expect("flush");
+        let sleeper = read_detached_sleeper(&mut lines, agent_pid, true).await;
+        // SAFETY: 只给测试自己起的 sh 发信号。
+        unsafe {
+            libc::kill(agent_pid as libc::pid_t, libc::SIGKILL);
+        }
+        let _ = monitor.await;
+
+        assert!(
+            !still_running_after(&sleeper.0, 3).await,
+            "智能体在记树间隙里起了命令随即被杀，3 秒后命令还在跑：{}",
+            sleeper.0
+        );
+    }
+
+    /// （#1598 第 6 条）CLI 在两次记树之间起的命令和 CLI 跑同一个程序（都是 sh），
+    /// 「跑的程序不一样」那一套认不出它；CLI 被杀以后它也得结束。
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_same_program_command_ends_with_its_dead_cli() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        if !agent_cgroups_available("a_same_program_command_ends_with_its_dead_cli") {
+            return;
+        }
+
+        let agent = AcpAgent::from_args([
+            "/bin/sh",
+            "-c",
+            "/bin/sh -c 'echo $$; read go; env -i /usr/bin/setsid /bin/sh -c \"trap \\\"\\\" TERM; while :; do /bin/sleep 1; done\" >/dev/null 2>&1 & echo $!; wait'; while :; do sleep 1; done",
+        ])
+        .unwrap();
+        let (mut stdin, stdout, stderr, child) = agent.spawn_process().expect("spawn agent");
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let read_pid = |line: Option<String>| -> String { line.expect("pid").trim().to_string() };
+        let cli = read_pid(lines.next_line().await.expect("read"));
+
+        let stderr = spawn_stderr_reader(stderr, None);
+        let monitor = tokio::spawn(monitor_child(child, stderr, STDERR_DRAIN_LIMIT, None));
+        tokio::time::sleep(TREE_SNAPSHOT_INTERVAL * 5 / 2).await;
+        stdin.write_all(b"go\n").await.expect("write");
+        stdin.flush().await.expect("flush");
+        let command = HardKillOnDrop(read_pid(lines.next_line().await.expect("read")));
+        let program = |pid: &str| std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+        // `env`、`setsid` 换成 sh 要一点时间。
+        for _ in 0..100 {
+            if program(&command.0) == program(&cli) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            program(&command.0),
+            program(&cli),
+            "测试前提：命令和 CLI 跑的是同一个程序"
+        );
+        // SAFETY: 只给测试自己起的里层 sh 发信号。
+        unsafe {
+            libc::kill(cli.parse::<libc::pid_t>().expect("pid"), libc::SIGKILL);
+        }
+
+        let still_running = still_running_after(&command.0, 4).await;
+        monitor.abort();
+        let _ = monitor.await;
+        assert!(
+            !still_running,
+            "CLI 在记树间隙里起了和自己同一个程序的命令随即被杀，4 秒后命令还在跑：{}",
+            command.0
+        );
+    }
+
+    /// （#1598 第 5 条）CLI 起的后台服务在 CLI 死之前就离开了 CLI 的进程树
+    /// （起它的子 shell 先退出，被智能体收养），已经记进了树、挂在智能体下面。
+    /// CLI 死了，它也得跟着结束，不能等到智能体退出或重新连接。
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_service_adopted_before_its_cli_died_ends_with_the_cli() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        if !agent_cgroups_available("a_service_adopted_before_its_cli_died_ends_with_the_cli") {
+            return;
+        }
+
+        let agent = AcpAgent::from_args([
+            "/bin/sh",
+            "-c",
+            "/bin/sh -c 'echo $$; read go; (env -i /usr/bin/setsid /bin/sh -c \"trap \\\"\\\" TERM; exec /bin/sleep 300\" >/dev/null 2>&1 & echo $!); while :; do sleep 1; done'; while :; do sleep 1; done",
+        ])
+        .unwrap();
+        let (mut stdin, stdout, stderr, child) = agent.spawn_process().expect("spawn agent");
+        let agent_pid = child.id().expect("agent pid");
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let cli = lines
+            .next_line()
+            .await
+            .expect("read")
+            .expect("cli pid")
+            .trim()
+            .parse::<libc::pid_t>()
+            .expect("pid");
+
+        let stderr = spawn_stderr_reader(stderr, None);
+        let monitor = tokio::spawn(monitor_child(child, stderr, STDERR_DRAIN_LIMIT, None));
+        tokio::time::sleep(TREE_SNAPSHOT_INTERVAL * 3 / 2).await;
+        stdin.write_all(b"go\n").await.expect("write");
+        stdin.flush().await.expect("flush");
+        // 被过继给了智能体（收养人），不再在 CLI 下面。
+        let sleeper = read_detached_sleeper(&mut lines, agent_pid, true).await;
+        // 让它作为智能体的直接子进程进过记下的树，再杀 CLI。
+        tokio::time::sleep(TREE_SNAPSHOT_INTERVAL * 2).await;
+        // SAFETY: 只给测试自己起的里层 sh 发信号。
+        unsafe {
+            libc::kill(cli, libc::SIGKILL);
+        }
+
+        let still_running = still_running_after(&sleeper.0, 4).await;
+        monitor.abort();
+        let _ = monitor.await;
+        assert!(
+            !still_running,
+            "CLI 被杀 4 秒后，它起的、早已挂到智能体下面的后台服务还在跑：{}",
             sleeper.0
         );
     }

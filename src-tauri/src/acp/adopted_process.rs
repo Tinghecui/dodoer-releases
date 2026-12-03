@@ -91,7 +91,9 @@ impl AdoptedAgent {
         } = process;
         let pidfd = pidfd_open(pid)?;
         if let Some(marker) = run_marker {
-            register_run_marker(pid, marker);
+            // 上一代给它建的 cgroup 换程序以后还在，接着用，收尾时照样整个收掉。
+            let cgroup = crate::acp::agent_cgroup::AgentCgroup::find_for_agent(&marker, pid);
+            register_run_marker(pid, marker, cgroup);
         }
         Ok(Self {
             stdin,
@@ -453,7 +455,11 @@ done
             assert!(reply.get("result").is_some(), "握手应答：{reply}");
         }
 
-        let run_marker = run_markers().lock().unwrap().remove(&pid);
+        let run_marker = run_markers()
+            .lock()
+            .unwrap()
+            .remove(&pid)
+            .map(|(marker, _cgroup)| marker);
         assert!(run_marker.is_some(), "测试前提：spawn_process 打了运行标记");
         AdoptedProcess {
             pid,
@@ -670,6 +676,37 @@ done
         wait_until("智能体结束", || !process_is_running(pid)).await;
         wait_until("收尸以后报退出", || {
             exits.load(Ordering::SeqCst) == 1
+        })
+        .await;
+    }
+
+    /// 上一代给智能体建的 cgroup（#1598）认领以后接着用：标记表里这一条带着它，
+    /// 收尾时整个收掉、目录删掉。codeg 所在的 cgroup 不可写时没有 cgroup，跳过。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_adopted_agent_keeps_its_cgroup() {
+        let probe = format!("probe-{}", uuid::Uuid::new_v4());
+        match crate::acp::agent_cgroup::AgentCgroup::create_for_agent(&probe) {
+            Some((cgroup, _procs)) => cgroup.remove(),
+            None => {
+                eprintln!("跳过：codeg 所在的 cgroup 不可写，建不了智能体的 cgroup");
+                return;
+            }
+        }
+        let process = handshaken_agent().await;
+        let pid = process.pid;
+        let _cleanup = HardKillOnDrop(pid);
+        let adopted = AdoptedAgent::new(process).expect("认领");
+        let cgroup = run_markers()
+            .lock()
+            .unwrap()
+            .get(&pid)
+            .and_then(|(_, cgroup)| cgroup.clone());
+        let cgroup = cgroup.expect("认领以后标记表里带着上一代建的 cgroup");
+        assert!(cgroup.contains(pid), "测试前提：智能体在它的 cgroup 里");
+
+        drop(adopted);
+        wait_until("智能体结束、cgroup 目录删掉", || {
+            !process_is_running(pid) && !cgroup.exists()
         })
         .await;
     }

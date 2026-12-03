@@ -52,7 +52,7 @@ async function changesWith(page, file) {
   return aux
 }
 
-test("G1 新开终端跑命令", async ({ page }) => {
+test("G1 新开终端跑命令", { tag: "@smoke-readonly" }, async ({ page }) => {
   test.skip(!COWORK && !VERIFY, "只在真 Cowork 和验收机上走")
   await enterWorkspace(page)
   await openProject(page)

@@ -6,7 +6,7 @@ const DOMAIN = E.AIQA_DOMAIN || ""
 const sub = (u) => `https://${u}.${DOMAIN}`
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
-test("A1 没登录打开工作区被送去门户登录", async ({ page }) => {
+test("A1 没登录打开工作区被送去门户登录", { tag: "@smoke-readonly" }, async ({ page }) => {
   test.skip(!COWORK && !VERIFY, "只在真 Cowork 和验收机上走")
   await point("没登录打开工作区的 /login?token=… 被送到门户登录页", "没登录打开工作区的 token 链接没被送去门户", async () => {
     await page.goto(`${ME.url}/login?token=p0-not-a-token`)
@@ -28,7 +28,7 @@ test("A1 没登录打开工作区被送去门户登录", async ({ page }) => {
   await shot(page, "A1", "workspace")
 })
 
-test("A2 已登录时打开带错误 token 的链接", async ({ page }) => {
+test("A2 已登录时打开带错误 token 的链接", { tag: "@smoke-readonly" }, async ({ page }) => {
   test.skip(!COWORK && !VERIFY, "只在真 Cowork 和验收机上走")
   await enterWorkspace(page)
   // 门户模式下工作区进来后才写一个占位令牌（cowork-sso），刚进来时可能还是空的（run 130 验收机上就是）：等它写好再记

@@ -5,7 +5,7 @@
 name: ai-qa
 # 会开 issue 的轮次叫「ai-qa」，PR 验收、只搭环境的另起名字（源仓库 run.sh 的 s_wait_others 按名字找还在跑的轮次）
 # 整个值要加引号：里面的「 #」不加引号会被 YAML 当成注释截掉，整个文件失效（2026-11-13 #186 就这样，每晚那轮差点起不来）
-run-name: "${{ inputs.pr && format('ai-qa PR #{0}', inputs.pr) || inputs.setup_only && 'ai-qa 只搭环境' || 'ai-qa' }}"
+run-name: "${{ inputs.pr && format('ai-qa PR #{0}', inputs.pr) || inputs.smoke && format('ai-qa 冒烟 {0}', inputs.smoke) || inputs.setup_only && 'ai-qa 只搭环境' || 'ai-qa' }}"
 
 on:
   # 每晚那轮的兜底：准点的那次由生产机的 crontab 在 18:23 UTC 手动触发（-f nightly=true）；GitHub 的定时常晚几个小时，
@@ -68,6 +68,12 @@ on:
       setup_only:
         type: boolean
         default: false
+      # 发版后只读冒烟（源仓库 .cowork/journal/2026-12-03-e2e-smoke.md）：verify = 验收机、staging = 预发，每晚它们升级以后由生产机的 crontab 派。
+      # 只跑 e2e/web/ 里打了 @smoke-readonly 的用例，不搭环境、不叫 Claude；没过的开 issue。填了它，上面除 ref 以外的都不看
+      smoke:
+        type: choice
+        options: ["", verify, staging]
+        default: ""
       # 重派出来的（日志核对 ai-qa-seal 看到上一次死在机器上，源仓库 .cowork/ai-qa/redispatch.mjs）填 1：再死也不再派
       retry:
         description: "重派标记（自动填，人手动跑不用管）"
@@ -79,7 +85,7 @@ permissions:
 
 # 验收机的轮次单独一组：它不在这台机器上搭环境，和现搭环境的轮次不抢东西；会开 issue 的轮次之间照旧由 run.sh 的 s_wait_others 排先后
 concurrency:
-  group: ai-qa-${{ inputs.pr && format('pr-{0}', inputs.pr) || (inputs.setup_only && 'setup' || (inputs.env == 'verify' && 'verify' || 'run')) }}
+  group: ai-qa-${{ inputs.pr && format('pr-{0}', inputs.pr) || (inputs.smoke && format('smoke-{0}', inputs.smoke) || (inputs.setup_only && 'setup' || (inputs.env == 'verify' && 'verify' || 'run'))) }}
   cancel-in-progress: false
 
 jobs:
@@ -98,6 +104,7 @@ jobs:
       REAL_AGENT: ${{ (github.event_name == 'schedule' || inputs.nightly || inputs.real_agent) && 'true' || 'false' }}
       AIQA_ENV: ${{ inputs.env || 'cowork' }}
       SETUP_ONLY: ${{ inputs.setup_only && 'true' || 'false' }}
+      SMOKE: ${{ inputs.smoke }}
       HEAD_BUILD: ${{ inputs.head && 'true' || 'false' }}
       CHANGES: ${{ inputs.changes }}
       INPUT_VERSION: ${{ inputs.version }}

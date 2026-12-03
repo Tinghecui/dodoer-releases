@@ -135,7 +135,7 @@ test("Q10 门户模式遮蔽密钥：只改名字 key 不被冲掉", async ({ pa
   await shot(page, "Q10", "renamed")
 })
 
-test("O9 敏感信息不外露", async ({ page }) => {
+test("O9 敏感信息不外露", { tag: "@smoke-readonly" }, async ({ page }) => {
   test.skip(!COWORK && !VERIFY, "只在真 Cowork 和验收机上走")
   // 这一轮的密码、令牌，加上 J4 填的假 key：哪一个出现在接口响应、日志页、页面上都算外露
   const secrets = [FAKE_KEY, E.AIQA_API_TOKEN, E.AIQA_ADMIN_PASSWORD, E.AIQA_ALICE_PASSWORD, E.AIQA_BOB_INITIAL_PASSWORD, E.AIQA_CAROL_PASSWORD, E.AIQA_EVE_PASSWORD, ME.password]

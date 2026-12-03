@@ -35,6 +35,29 @@ export const VV_KEYBOARD_LIFT_VAR = "--app-kbd-lift"
 /** 可见高度比窗口高度少这么多，才算键盘弹起（和 kbdLiftPx 的阈值一致）。 */
 export const KEYBOARD_OPEN_MIN_PX = 80
 
+/**
+ * 软键盘弹没弹起来：可见高度比窗口高度少 KEYBOARD_OPEN_MIN_PX 以上算弹起。
+ * 跟踪可见区域（keyboardOpen）和输入框按键时判断「是不是实体键盘」共用这一条。
+ */
+export function isKeyboardOpen(
+  innerHeight: number,
+  visualHeight: number
+): boolean {
+  return innerHeight - visualHeight >= KEYBOARD_OPEN_MIN_PX
+}
+
+/**
+ * 按键这一刻软键盘是不是弹着（给输入框的键盘事件同步读）。浏览器没有
+ * visualViewport 时分不出来，当作软键盘。软键盘没弹起来却在打字，说明接的是
+ * 实体键盘。
+ */
+export function softKeyboardOpenNow(): boolean {
+  if (typeof window === "undefined") return true
+  const vv = window.visualViewport
+  if (!vv) return true
+  return isKeyboardOpen(window.innerHeight, vv.height)
+}
+
 export interface VisualViewportState {
   /** 可见高度；没有在跟踪（或浏览器没有 visualViewport）时为 null。 */
   height: number | null
@@ -64,7 +87,7 @@ function measure(vv: VisualViewport): VisualViewportState {
     height,
     offsetTop,
     keyboardLift: kbdLiftPx(innerHeight, vv.height, vv.offsetTop),
-    keyboardOpen: innerHeight - vv.height >= KEYBOARD_OPEN_MIN_PX,
+    keyboardOpen: isKeyboardOpen(innerHeight, vv.height),
   }
 }
 

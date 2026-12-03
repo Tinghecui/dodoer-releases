@@ -2417,23 +2417,25 @@ export function MessageInput({
     [handleModeSelect, onConfigOptionChange]
   )
 
-  // 触屏上回车是发送，换行靠这个按钮。按下时不抢焦点，iPhone 上键盘不先收起
-  // 再弹起。
-  const newlineButton = isCoarsePointer ? (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon"
-      className="h-8 w-8"
-      aria-label={t("insertNewline")}
-      title={t("insertNewline")}
-      onPointerDown={(event) => event.preventDefault()}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => editorRef.current?.insertNewline()}
-    >
-      <CornerDownLeft className="size-4" />
-    </Button>
-  ) : null
+  // 手机布局的触屏上回车是发送，换行靠这个按钮。宽屏布局（平板、大屏横屏）上
+  // 回车本来就换行，不出这个按钮（#2261）。按下时不抢焦点，iPhone 上键盘不先
+  // 收起再弹起。
+  const newlineButton =
+    isCoarsePointer && isMobileLayout ? (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="h-8 w-8"
+        aria-label={t("insertNewline")}
+        title={t("insertNewline")}
+        onPointerDown={(event) => event.preventDefault()}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => editorRef.current?.insertNewline()}
+      >
+        <CornerDownLeft className="size-4" />
+      </Button>
+    ) : null
 
   const actionButtons = isEditingQueueItem ? (
     <div className="flex items-center gap-1">

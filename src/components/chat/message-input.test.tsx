@@ -37,6 +37,7 @@ import {
   emitAppendTextToSession,
 } from "@/lib/session-attachment-events"
 import type { DbConversationSummary } from "@/lib/types"
+import { MOBILE_LAYOUT_QUERY } from "@/lib/in-page-navigation"
 import {
   armComposerTypeahead,
   resetComposerTypeaheadForTests,
@@ -4607,8 +4608,9 @@ describe("MessageInput predicted follow-up on a coarse pointer", () => {
   beforeEach(() => {
     pointerCoarse = true
     const desktop = window.matchMedia
+    // 手机布局（回车发送）的触屏
     vi.spyOn(window, "matchMedia").mockImplementation((query) =>
-      query === "(pointer: coarse)"
+      query === "(pointer: coarse)" || query === MOBILE_LAYOUT_QUERY
         ? ({
             media: query,
             get matches() {
@@ -4768,23 +4770,26 @@ describe("MessageInput predicted follow-up on a coarse pointer", () => {
   })
 })
 
-// 手机上回车键：默认「发送」，像微信按回车就发；输入框工具栏多一个「换行」按钮。
-// 设成「换行」就回到原来的样子（回车换行、只靠按钮发送）。
+// 手机布局上回车键：默认「发送」，像微信按回车就发；输入框工具栏多一个「换行」
+// 按钮。宽屏布局（平板、大屏横屏）上回车换行、发送靠发送按钮，不出换行按钮
+// （#2261）。
 describe("MessageInput Enter key on a coarse pointer", () => {
   // 已经删掉的「手机上回车键」设置以前存在本机的键。删掉以后不再读它，
   // 存过「换行」的设备回车也照样发送。拆开写，免得仓库里还搜得到这个名字。
   const LEGACY_ENTER_KEY = ["settings:touch", "enter", "key:v1"].join("-")
   let pointerCoarse = true
+  let phoneLayout = true
   beforeEach(() => {
     pointerCoarse = true
+    phoneLayout = true
     localStorage.removeItem(LEGACY_ENTER_KEY)
     const desktop = window.matchMedia
     vi.spyOn(window, "matchMedia").mockImplementation((query) =>
-      query === "(pointer: coarse)"
+      query === "(pointer: coarse)" || query === MOBILE_LAYOUT_QUERY
         ? ({
             media: query,
             get matches() {
-              return pointerCoarse
+              return query === MOBILE_LAYOUT_QUERY ? phoneLayout : pointerCoarse
             },
             addEventListener: () => {},
             removeEventListener: () => {},
@@ -4881,8 +4886,32 @@ describe("MessageInput Enter key on a coarse pointer", () => {
     )
   })
 
+  it("in the wide layout breaks the line on Enter and shows no newline button", async () => {
+    phoneLayout = false
+    const { onSend, editor } = await mountComposer()
+    act(() => {
+      editor.commands.insertContent("hello")
+    })
+    act(() => {
+      editor.commands.focus("end")
+    })
+    pressEnter(editor)
+    expect(onSend).not.toHaveBeenCalled()
+    expect(composerHandle.current?.getText()).toBe("hello\n")
+    await waitFor(() =>
+      expect(
+        (editor.view.dom as HTMLElement).getAttribute("enterkeyhint")
+      ).toBe("enter")
+    )
+    expect(newlineButton()).toBeNull()
+    // 发送按钮还在，点它发出
+    fireEvent.click(screen.getByTitle(enMessages.Folder.chat.messageInput.send))
+    expect(onSend).toHaveBeenCalledTimes(1)
+  })
+
   it("shows no newline button and keeps Enter-to-send with a mouse", async () => {
     pointerCoarse = false
+    phoneLayout = false
     const { onSend, editor } = await mountComposer()
     expect(newlineButton()).toBeNull()
     act(() => {

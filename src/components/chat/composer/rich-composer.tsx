@@ -20,8 +20,11 @@ import {
   isPrimaryPointerCoarse,
   useIsCoarsePointer,
 } from "@/hooks/use-is-coarse-pointer"
+import { useIsMobile } from "@/hooks/use-mobile"
+import { softKeyboardOpenNow } from "@/hooks/use-visual-viewport"
 import type { HistoryDirection } from "@/lib/composer-history"
 import { isImeCompositionKey } from "@/lib/ime-composition"
+import { MOBILE_LAYOUT_QUERY } from "@/lib/in-page-navigation"
 import {
   NO_KNOWN_INVOCATIONS,
   type KnownInvocations,
@@ -38,7 +41,7 @@ import {
 } from "./plain-text-content"
 import { isPointOnPlaceholder } from "./placeholder-hit"
 import { serializeDocToText } from "./to-prompt-blocks"
-import { decideComposerKey } from "./submit-key"
+import { decideComposerKey, decideTouchEnterMode } from "./submit-key"
 import type {
   MentionController,
   MentionRenderState,
@@ -259,12 +262,23 @@ export interface RichComposerProps {
    */
   promptSuggestionFillLabel?: string
   /**
-   * 触屏（粗指针）上不带修饰键的回车是否发送（要同时有 `onSubmit`）。只有会话
+   * 触屏（粗指针）、手机布局、软键盘弹着时不带修饰键的回车是否发送（要同时有
+   * `onSubmit`）；宽屏布局上回车一律换行，接了实体键盘时和电脑一样。只有会话
    * 输入框打开它：它有换行按钮。不给时触屏回车换行，工作任务的输入框（追问、
    * 追加指令、重启）和自动化编辑器都是这样，它们没有换行按钮。软键盘回车键上
    * 的字（`enterkeyhint`）跟着变。电脑上不看它。
    */
   sendOnTouchEnter?: boolean
+}
+
+/**
+ * 按键这一刻屏幕上是不是手机布局（和 `useIsMobile` 同一条查询）。不用
+ * `isMobileLayout()`：它在 iOS 应用里一律算手机，和屏幕上的布局对不上。
+ */
+function isPhoneLayoutNow(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function")
+    return false
+  return window.matchMedia(MOBILE_LAYOUT_QUERY).matches
 }
 
 /**
@@ -430,6 +444,8 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
     // 输入框此刻是不是空的：决定触屏的「填入」按钮出不出。每次改动后更新。
     const [docEmpty, setDocEmpty] = useState(true)
     const isCoarsePointer = useIsCoarsePointer()
+    // 屏幕上是不是手机布局，横竖屏切换时跟着变；键盘事件里另外同步读一次。
+    const isMobileLayout = useIsMobile()
 
     const editor = useEditor({
       // Static export / SSR safety: never render on the server.
@@ -470,10 +486,17 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
           // Enter that picks a CJK candidate must not select a slash command
           // (`decideComposerKey` repeats this for the submit/newline path).
           if (isImeCompositionKey(event) || view.composing) return false
-          // 触屏设备：不带修饰键的回车排在菜单前面，`@` 面板、`/` 菜单开着时
-          // 也不被拿去选条目，选条目靠点。方向键、Tab、Esc 照旧交给菜单（平板
-          // 外接键盘时还能用）。
-          const touch = isPrimaryPointerCoarse()
+          // 触屏 + 软键盘：不带修饰键的回车排在菜单前面，`@` 面板、`/` 菜单
+          // 开着时也不被拿去选条目，选条目靠点。方向键、Tab、Esc 照旧交给
+          // 菜单。布局和软键盘都按按键这一刻读，横竖屏切换后马上跟着变；接了
+          // 实体键盘（软键盘没弹出来）时和电脑一样（#2261）。
+          const touchMode = decideTouchEnterMode({
+            touch: isPrimaryPointerCoarse(),
+            phoneLayout: isPhoneLayoutNow(),
+            softKeyboard: softKeyboardOpenNow(),
+            canSend: sendOnTouchEnterRef.current && !!onSubmitRef.current,
+          })
+          const touch = touchMode !== "desktop"
           if (
             touch &&
             event.key === "Enter" &&
@@ -482,16 +505,16 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             !event.ctrlKey &&
             !event.metaKey
           ) {
-            if (sendOnTouchEnterRef.current && onSubmitRef.current) {
-              // 会话输入框，回车是发送：菜单开着时既不发送也不选条目，
-              // 免得把没打完的命令发出去；菜单关着时往下走，和电脑一样由
-              // 发送判断接手。
+            if (touchMode === "send") {
+              // 手机布局的会话输入框，回车是发送：菜单开着时既不发送也不选
+              // 条目，免得把没打完的命令发出去；菜单关着时往下走，和电脑一样
+              // 由发送判断接手。
               const menuOpen =
                 mentionOpenRef.current || !!isExternalMenuOpenRef.current
               if (menuOpen) return true
             } else {
-              // 别的输入框（自动化编辑器、工作任务，没有换行按钮）：回车
-              // 一律换行，菜单开着也一样。
+              // 宽屏布局（平板、大屏横屏），或者别的输入框（自动化编辑器、
+              // 工作任务）：回车一律换行，菜单开着也一样，发送靠发送按钮。
               const ed = editorInstanceRef.current
               if (!ed) return false
               ed.commands.setHardBreak()
@@ -695,11 +718,12 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       editor?.setEditable(!disabled, false)
     }, [editor, disabled])
 
-    // 软键盘回车键上的字跟着触屏回车的实际行为走：打开了 sendOnTouchEnter、
-    // 而且这个输入框能发送时显示「发送」，否则显示换行；电脑上不加。直接改在
-    // 编辑器节点上而不放进 editorProps.attributes：那里只在创建编辑器时读一次，
-    // 发送函数后来才给的输入框就对不上了。
-    const enterSends = sendOnTouchEnter && !!onSubmit
+    // 软键盘回车键上的字跟着触屏回车的实际行为走：手机布局、打开了
+    // sendOnTouchEnter、而且这个输入框能发送时显示「发送」，否则显示换行
+    // （宽屏布局上回车换行，#2261）；电脑上不加。直接改在编辑器节点上而不放进
+    // editorProps.attributes：那里只在创建编辑器时读一次，发送函数后来才给的
+    // 输入框就对不上了。
+    const enterSends = sendOnTouchEnter && !!onSubmit && isMobileLayout
     useEffect(() => {
       const dom = editor?.view.dom
       if (!dom) return

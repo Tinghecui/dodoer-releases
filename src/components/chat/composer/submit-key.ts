@@ -63,10 +63,40 @@ export interface ComposerKeyBindings {
 /** 和设备有关的选项。 */
 export interface ComposerKeyOptions {
   /**
-   * 主指针是手指（`isPrimaryPointerCoarse()`）：不带修饰键的回车发送，
-   * Shift+回车换行；电脑上的发送 / 换行绑定不再管回车。
+   * 触屏 + 软键盘（`decideTouchEnterMode` 不是 `desktop`）：不带修饰键的回车
+   * 发送，Shift+回车换行；电脑上的发送 / 换行绑定不再管回车。宽屏布局上不带
+   * 修饰键的回车在这之前就被输入框拿去换行了。
    */
   touch?: boolean
+}
+
+/** 触屏输入框此刻的状态，决定不带修饰键的回车怎么处理。 */
+export interface TouchEnterInput {
+  /** 主指针是手指（`isPrimaryPointerCoarse()`）。 */
+  touch: boolean
+  /** 屏幕上是手机布局（`MOBILE_LAYOUT_QUERY`，即 `useIsMobile()`）。 */
+  phoneLayout: boolean
+  /** 按键这一刻软键盘弹着（`softKeyboardOpenNow()`）；没弹着 = 实体键盘。 */
+  softKeyboard: boolean
+  /** 这个输入框回车能发送（打开了 `sendOnTouchEnter`，且有发送函数）。 */
+  canSend: boolean
+}
+
+/**
+ * 触屏回车的走法：
+ * - `desktop`：和电脑一样，按用户的发送 / 换行绑定走；
+ * - `send`：不带修饰键的回车发送（手机布局 + 软键盘，像微信）；
+ * - `newline`：不带修饰键的回车一律换行（宽屏布局 + 软键盘，或者不能发送）。
+ */
+export type TouchEnterMode = "desktop" | "send" | "newline"
+
+export function decideTouchEnterMode(input: TouchEnterInput): TouchEnterMode {
+  if (!input.touch) return "desktop"
+  // 软键盘没弹出来却在打字：接的是实体键盘，和电脑一样，不分布局。
+  if (!input.softKeyboard) return "desktop"
+  // 宽屏布局上键盘的回车键（含输入法单独的「换行」键）分不出是不是要发送，
+  // 一律换行，发送靠发送按钮；手机布局照旧回车发送，像微信。
+  return input.canSend && input.phoneLayout ? "send" : "newline"
 }
 
 /** What a keydown should do in the composer, or `null` to keep the editor default. */
@@ -104,8 +134,7 @@ export function decideComposerKey(
   if (bareEnter && (context.inCodeBlock || context.inList)) return null
 
   if (options.touch) {
-    // 触屏设备：回车一律发送，像微信；换行靠输入框上的换行按钮或外接键盘的
-    // Shift+回车。
+    // 触屏 + 软键盘：回车发送，像微信；换行靠输入框上的换行按钮或 Shift+回车。
     if (bareEnter) return "submit"
     const shiftEnter =
       event.key === "Enter" &&

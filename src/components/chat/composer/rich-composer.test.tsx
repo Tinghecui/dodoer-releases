@@ -2,6 +2,8 @@ import { act, render, waitFor } from "@testing-library/react"
 import { createRef } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { MOBILE_LAYOUT_QUERY } from "@/lib/in-page-navigation"
+
 import { PLACEHOLDER_PROBE_ATTR } from "./placeholder-hit"
 import { RichComposer, type RichComposerHandle } from "./rich-composer"
 
@@ -798,21 +800,65 @@ describe("RichComposer predicted follow-up prompt (Tab)", () => {
   })
 })
 
-/** 让 `(pointer: coarse)` 命中（手机、平板），其余媒体查询不命中。 */
-function stubCoarsePointer() {
+/** 屏幕上是不是手机布局（`MOBILE_LAYOUT_QUERY`），测试里可以中途改。 */
+let phoneLayout = false
+let layoutListeners = new Set<() => void>()
+
+/**
+ * 让 `(pointer: coarse)` 命中（手机、平板）；`phone` 为 true 时手机布局的
+ * 查询也命中（默认宽屏布局），其余媒体查询不命中。
+ */
+function stubCoarsePointer({ phone = false }: { phone?: boolean } = {}) {
+  phoneLayout = phone
+  layoutListeners = new Set()
   vi.spyOn(window, "matchMedia").mockImplementation(
     (query: string) =>
       ({
-        matches: query === "(pointer: coarse)",
+        get matches() {
+          if (query === MOBILE_LAYOUT_QUERY) return phoneLayout
+          return query === "(pointer: coarse)"
+        },
         media: query,
         onchange: null,
-        addEventListener: () => {},
-        removeEventListener: () => {},
+        addEventListener: (_type: string, listener: () => void) => {
+          if (query === MOBILE_LAYOUT_QUERY) layoutListeners.add(listener)
+        },
+        removeEventListener: (_type: string, listener: () => void) => {
+          layoutListeners.delete(listener)
+        },
         addListener: () => {},
         removeListener: () => {},
         dispatchEvent: () => false,
       }) as unknown as MediaQueryList
   )
+}
+
+/** 横竖屏切换：手机布局 / 宽屏布局互换，通知订阅了布局查询的组件。 */
+function setPhoneLayout(phone: boolean) {
+  phoneLayout = phone
+  act(() => {
+    for (const listener of layoutListeners) listener()
+  })
+}
+
+/**
+ * 接了实体键盘：软键盘没弹出来，可见高度和窗口一样高。jsdom 默认没有
+ * visualViewport，没有时输入框当作软键盘。
+ */
+function stubPhysicalKeyboard() {
+  Object.defineProperty(window, "visualViewport", {
+    configurable: true,
+    value: {
+      height: window.innerHeight,
+      offsetTop: 0,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+  })
+}
+
+function clearVisualViewport() {
+  Reflect.deleteProperty(window, "visualViewport")
 }
 
 // 没有发送函数的输入框（自动化编辑器、工作任务）：触屏上回车照旧换行，
@@ -889,14 +935,14 @@ describe("RichComposer with a mouse", () => {
   })
 })
 
-// 触屏上回车一律发送：像微信，按回车直接发；Shift+回车、换行按钮换行。
-describe("RichComposer on a touch device with a send handler", () => {
+// 手机布局 + 软键盘：回车发送，像微信；Shift+回车、换行按钮换行。
+describe("RichComposer on a touch device with a send handler (phone layout)", () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
   it("sends on Enter through the same onSubmit as the send button", async () => {
-    stubCoarsePointer()
+    stubCoarsePointer({ phone: true })
     const onSubmit = vi.fn()
     const { ref } = await mount({ onSubmit, sendOnTouchEnter: true })
     act(() => ref.current?.setText("hello"))
@@ -909,7 +955,7 @@ describe("RichComposer on a touch device with a send handler", () => {
   })
 
   it("keeps Shift+Enter a line break (an external keyboard)", async () => {
-    stubCoarsePointer()
+    stubCoarsePointer({ phone: true })
     const onSubmit = vi.fn()
     const { ref } = await mount({ onSubmit, sendOnTouchEnter: true })
     act(() => ref.current?.setText("hello"))
@@ -928,7 +974,7 @@ describe("RichComposer on a touch device with a send handler", () => {
   ] as const)(
     "does not send while an input method is composing (%s)",
     async (_n, init, viewComposing) => {
-      stubCoarsePointer()
+      stubCoarsePointer({ phone: true })
       const onSubmit = vi.fn()
       const { ref } = await mount({ onSubmit, sendOnTouchEnter: true })
       act(() => ref.current?.setText("ni"))
@@ -942,14 +988,14 @@ describe("RichComposer on a touch device with a send handler", () => {
   )
 
   it("hints the soft keyboard that Enter sends", async () => {
-    stubCoarsePointer()
+    stubCoarsePointer({ phone: true })
     const { ref } = await mount({ onSubmit: vi.fn(), sendOnTouchEnter: true })
     const dom = ref.current?.getEditor()?.view.dom as HTMLElement
     await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("send"))
   })
 
   it("moves the keyboard hint on an open editor when sending becomes possible", async () => {
-    stubCoarsePointer()
+    stubCoarsePointer({ phone: true })
     const { ref, rerender } = await mount({ sendOnTouchEnter: true })
     const dom = ref.current?.getEditor()?.view.dom as HTMLElement
     await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("enter"))
@@ -963,7 +1009,7 @@ describe("RichComposer on a touch device with a send handler", () => {
   })
 
   it("neither sends nor picks an item while the / menu is open", async () => {
-    stubCoarsePointer()
+    stubCoarsePointer({ phone: true })
     const onSubmit = vi.fn()
     const onExternalMenuKeyDown = vi.fn(() => true)
     const { ref } = await mount({
@@ -984,7 +1030,7 @@ describe("RichComposer on a touch device with a send handler", () => {
   })
 
   it("inserts a line break at the caret through the handle, keeping focus", async () => {
-    stubCoarsePointer()
+    stubCoarsePointer({ phone: true })
     const onSubmit = vi.fn()
     const { ref } = await mount({ onSubmit, sendOnTouchEnter: true })
     act(() => ref.current?.setText("ab"))
@@ -999,6 +1045,183 @@ describe("RichComposer on a touch device with a send handler", () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 })
+
+// 宽屏布局（平板、大屏横屏）+ 软键盘：回车（含输入法单独的「换行」键）一律
+// 换行、不发送，键盘上的键显示换行；发送靠发送按钮（#2261）。
+describe("RichComposer on a touch device with a send handler (wide layout)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it("inserts a line break on Enter without sending", async () => {
+    stubCoarsePointer()
+    const onSubmit = vi.fn()
+    const { ref } = await mount({ onSubmit, sendOnTouchEnter: true })
+    act(() => ref.current?.setText("hello"))
+    act(() => ref.current?.focus())
+    dispatchKey(ref, { key: "Enter" })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(JSON.stringify(ref.current?.getJSON())).toContain(
+      '"type":"hardBreak"'
+    )
+  })
+
+  it("inserts a line break instead of handing Enter to an open external menu", async () => {
+    stubCoarsePointer()
+    const onSubmit = vi.fn()
+    const onExternalMenuKeyDown = vi.fn(() => true)
+    const { ref } = await mount({
+      onSubmit,
+      sendOnTouchEnter: true,
+      isExternalMenuOpen: true,
+      onExternalMenuKeyDown,
+    })
+    act(() => ref.current?.setText("/he"))
+    act(() => ref.current?.focus())
+    dispatchKey(ref, { key: "Enter" })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onExternalMenuKeyDown).not.toHaveBeenCalled()
+    expect(JSON.stringify(ref.current?.getJSON())).toContain(
+      '"type":"hardBreak"'
+    )
+  })
+
+  it.each([
+    ["isComposing", { key: "Enter", isComposing: true }, false],
+    ["keyCode 229", { key: "Enter", keyCode: 229 }, false],
+    ["view.composing", { key: "Enter" }, true],
+  ] as const)(
+    "does nothing while an input method is composing (%s)",
+    async (_n, init, viewComposing) => {
+      stubCoarsePointer()
+      const onSubmit = vi.fn()
+      const { ref } = await mount({ onSubmit, sendOnTouchEnter: true })
+      act(() => ref.current?.setText("ni"))
+      const view = ref.current!.getEditor()!.view
+      if (viewComposing) {
+        vi.spyOn(view, "composing", "get").mockReturnValue(true)
+      }
+      dispatchKey(ref, init)
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(JSON.stringify(ref.current?.getJSON())).not.toContain(
+        '"type":"hardBreak"'
+      )
+    }
+  )
+
+  it("hints the soft keyboard that Enter starts a new line", async () => {
+    stubCoarsePointer()
+    const { ref } = await mount({ onSubmit: vi.fn(), sendOnTouchEnter: true })
+    const dom = ref.current?.getEditor()?.view.dom as HTMLElement
+    await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("enter"))
+  })
+
+  it("follows a rotation between the wide and the phone layout", async () => {
+    stubCoarsePointer()
+    const onSubmit = vi.fn()
+    const { ref } = await mount({ onSubmit, sendOnTouchEnter: true })
+    const dom = ref.current?.getEditor()?.view.dom as HTMLElement
+    await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("enter"))
+
+    // 转成竖屏（手机布局）：键盘上的字变成发送，回车发送
+    setPhoneLayout(true)
+    await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("send"))
+    act(() => ref.current?.setText("hello"))
+    act(() => ref.current?.focus())
+    dispatchKey(ref, { key: "Enter" })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // 再转回横屏（宽屏布局）：回车换行
+    setPhoneLayout(false)
+    await waitFor(() => expect(dom.getAttribute("enterkeyhint")).toBe("enter"))
+    dispatchKey(ref, { key: "Enter" })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(ref.current?.getJSON())).toContain(
+      '"type":"hardBreak"'
+    )
+  })
+})
+
+// 触屏接了实体键盘（软键盘没弹出来）：和电脑一样，回车发送、Shift+回车换行，
+// 不分宽屏还是手机布局（#2261）。
+describe.each([
+  ["wide", false],
+  ["phone", true],
+] as const)(
+  "RichComposer on a touch device with a hardware keyboard (%s layout)",
+  (_layout, phone) => {
+    afterEach(() => {
+      clearVisualViewport()
+      vi.restoreAllMocks()
+    })
+
+    it("sends on Enter and breaks on Shift+Enter", async () => {
+      stubCoarsePointer({ phone })
+      stubPhysicalKeyboard()
+      const onSubmit = vi.fn()
+      const { ref } = await mount({ onSubmit, sendOnTouchEnter: true })
+      act(() => ref.current?.setText("hello"))
+      act(() => ref.current?.focus())
+      dispatchKey(ref, { key: "Enter", shiftKey: true })
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(JSON.stringify(ref.current?.getJSON())).toContain(
+        '"type":"hardBreak"'
+      )
+      dispatchKey(ref, { key: "Enter" })
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+
+    it("honours the desktop bindings (mod+enter sends, Enter breaks)", async () => {
+      stubCoarsePointer({ phone })
+      stubPhysicalKeyboard()
+      const onSubmit = vi.fn()
+      const { ref } = await mount({
+        onSubmit,
+        sendOnTouchEnter: true,
+        submitShortcut: "mod+enter",
+        newlineShortcut: "enter",
+      })
+      act(() => ref.current?.setText("hello"))
+      act(() => ref.current?.focus())
+      dispatchKey(ref, { key: "Enter" })
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(JSON.stringify(ref.current?.getJSON())).toContain(
+        '"type":"hardBreak"'
+      )
+      dispatchKey(ref, { key: "Enter", metaKey: true })
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+
+    it("hands Enter to an open external menu, like a desktop", async () => {
+      stubCoarsePointer({ phone })
+      stubPhysicalKeyboard()
+      const onSubmit = vi.fn()
+      const onExternalMenuKeyDown = vi.fn(() => true)
+      const { ref } = await mount({
+        onSubmit,
+        sendOnTouchEnter: true,
+        isExternalMenuOpen: true,
+        onExternalMenuKeyDown,
+      })
+      act(() => ref.current?.setText("/he"))
+      act(() => ref.current?.focus())
+      dispatchKey(ref, { key: "Enter" })
+      expect(onExternalMenuKeyDown).toHaveBeenCalledTimes(1)
+      expect(onSubmit).not.toHaveBeenCalled()
+    })
+
+    it("does not send while an input method is composing", async () => {
+      stubCoarsePointer({ phone })
+      stubPhysicalKeyboard()
+      const onSubmit = vi.fn()
+      const { ref } = await mount({ onSubmit, sendOnTouchEnter: true })
+      act(() => ref.current?.setText("ni"))
+      dispatchKey(ref, { key: "Enter", isComposing: true })
+      dispatchKey(ref, { key: "Enter", keyCode: 229 })
+      expect(onSubmit).not.toHaveBeenCalled()
+    })
+  }
+)
 
 // 带发送函数、但没打开 sendOnTouchEnter 的输入框（工作任务的追问、追加指令、
 // 重启）：触屏上回车照旧换行，键盘回车键也显示换行。它们没有换行按钮，回车

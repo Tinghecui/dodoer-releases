@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { kbdLiftPx } from "@/lib/terminal/keybar"
 
 import {
+  isKeyboardOpen,
+  KEYBOARD_OPEN_MIN_PX,
+  softKeyboardOpenNow,
   useViewportTrackingEnabled,
   useVisualViewport,
   VV_HEIGHT_VAR,
@@ -205,5 +208,31 @@ describe("useVisualViewport", () => {
       const { result } = renderHook(() => useViewportTrackingEnabled(true))
       expect(result.current).toBe(true)
     })
+  })
+})
+
+describe("isKeyboardOpen", () => {
+  it("可见高度比窗口矮 KEYBOARD_OPEN_MIN_PX 以上才算弹起", () => {
+    expect(isKeyboardOpen(844, 844)).toBe(false)
+    expect(isKeyboardOpen(844, 844 - KEYBOARD_OPEN_MIN_PX + 1)).toBe(false)
+    expect(isKeyboardOpen(844, 844 - KEYBOARD_OPEN_MIN_PX)).toBe(true)
+    expect(isKeyboardOpen(844, 500)).toBe(true)
+  })
+})
+
+describe("softKeyboardOpenNow", () => {
+  it("可见区域没被压缩（接了实体键盘）时回 false", () => {
+    vv.height = 844
+    expect(softKeyboardOpenNow()).toBe(false)
+  })
+
+  it("可见区域被软键盘压缩时回 true", () => {
+    vv.height = 500
+    expect(softKeyboardOpenNow()).toBe(true)
+  })
+
+  it("浏览器没有 visualViewport 时当作软键盘", () => {
+    Reflect.deleteProperty(window, "visualViewport")
+    expect(softKeyboardOpenNow()).toBe(true)
   })
 })

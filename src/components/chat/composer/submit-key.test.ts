@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   decideComposerKey,
+  decideTouchEnterMode,
   shouldSubmitOnEnter,
   type ComposerKeyBindings,
   type SubmitKeyContext,
@@ -239,4 +240,35 @@ describe("decideComposerKey on a touch device", () => {
       )
     ).toBe("newline")
   })
+})
+
+// 触屏回车按布局和软键盘分（#2261）：手机布局 + 软键盘回车发送；宽屏布局 +
+// 软键盘回车换行；接了实体键盘（软键盘没弹出来）和电脑一样。
+describe("decideTouchEnterMode", () => {
+  it.each([
+    // touch, phoneLayout, softKeyboard, canSend → mode
+    [false, false, false, false, "desktop"],
+    [false, false, false, true, "desktop"],
+    [false, false, true, true, "desktop"],
+    [false, true, true, true, "desktop"],
+    [false, true, false, true, "desktop"],
+    // 手机布局 + 软键盘
+    [true, true, true, true, "send"],
+    [true, true, true, false, "newline"],
+    // 宽屏布局 + 软键盘：能发送也换行
+    [true, false, true, true, "newline"],
+    [true, false, true, false, "newline"],
+    // 实体键盘：不分布局，和电脑一样
+    [true, true, false, true, "desktop"],
+    [true, true, false, false, "desktop"],
+    [true, false, false, true, "desktop"],
+    [true, false, false, false, "desktop"],
+  ] as const)(
+    "touch=%s phoneLayout=%s softKeyboard=%s canSend=%s → %s",
+    (touch, phoneLayout, softKeyboard, canSend, mode) => {
+      expect(
+        decideTouchEnterMode({ touch, phoneLayout, softKeyboard, canSend })
+      ).toBe(mode)
+    }
+  )
 })

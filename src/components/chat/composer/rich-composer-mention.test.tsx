@@ -3,6 +3,7 @@ import type { JSONContent } from "@tiptap/core"
 import { createRef } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { MOBILE_LAYOUT_QUERY } from "@/lib/in-page-navigation"
 import {
   resetMentionPanelPrefs,
   saveMentionPanelPrefs,
@@ -442,8 +443,9 @@ describe("RichComposer @ mention integration", () => {
   })
 })
 
-// 触屏上回车是发送：`@` 面板开着按回车时不发送，也不选条目（选条目靠点）。
-describe("RichComposer @ panel on a touch device", () => {
+// 手机布局的触屏上回车是发送：`@` 面板开着按回车时不发送，也不选条目（选条目
+// 靠点）。
+describe("RichComposer @ panel on a touch device (phone layout)", () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
@@ -452,7 +454,8 @@ describe("RichComposer @ panel on a touch device", () => {
     vi.spyOn(window, "matchMedia").mockImplementation(
       (query: string) =>
         ({
-          matches: query === "(pointer: coarse)",
+          matches:
+            query === "(pointer: coarse)" || query === MOBILE_LAYOUT_QUERY,
           media: query,
           onchange: null,
           addEventListener: () => {},

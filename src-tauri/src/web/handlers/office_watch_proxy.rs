@@ -51,13 +51,22 @@
 //! `Access-Control-Allow-Origin: *` onto every `/api/*` response, this route
 //! included — so we deliberately add **no** CORS headers here (doing so would
 //! emit a duplicate `Access-Control-Allow-Origin`, which browsers reject).
+//!
+//! ## 沙箱头
+//!
+//! 代理的响应和工作台同源。iframe 的 sandbox 只在嵌在预览里时管用，有人把
+//! 预览地址直接在顶层打开时就没了，所以每个响应（包括被挡下的、出错的）都由
+//! [`harden_preview_response`] 补上 `Content-Security-Policy: sandbox …`（只给
+//! allow-scripts、allow-forms、allow-popups，不给 allow-same-origin，页面拿到
+//! 的是不透明 origin，读不到工作台的 localStorage 和登录状态）和
+//! `X-Content-Type-Options: nosniff`。
 
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxumPath, RawQuery};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 
@@ -203,6 +212,25 @@ fn inject_shim(html: &str, shim: &str) -> String {
     format!("{shim}{html}")
 }
 
+/// 预览响应统一带的沙箱策略，和 web 模式 iframe 的 sandbox 一致（没有
+/// allow-same-origin）。
+const PREVIEW_SANDBOX_CSP: &str = "sandbox allow-scripts allow-forms allow-popups";
+
+/// 给代理的每个响应补上沙箱头和 nosniff（见模块说明「沙箱头」）。用 insert
+/// 覆盖，不会出现两份。
+fn harden_preview_response(mut resp: Response) -> Response {
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(PREVIEW_SANDBOX_CSP),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
+
 pub async fn proxy_root(
     AxumPath(port): AxumPath<u16>,
     method: Method,
@@ -210,7 +238,9 @@ pub async fn proxy_root(
     raw_query: RawQuery,
     body: Bytes,
 ) -> Response {
-    proxy_inner(method, port, String::new(), headers, raw_query, body).await
+    harden_preview_response(
+        proxy_inner(method, port, String::new(), headers, raw_query, body).await,
+    )
 }
 
 pub async fn proxy(
@@ -220,7 +250,7 @@ pub async fn proxy(
     raw_query: RawQuery,
     body: Bytes,
 ) -> Response {
-    proxy_inner(method, port, rest, headers, raw_query, body).await
+    harden_preview_response(proxy_inner(method, port, rest, headers, raw_query, body).await)
 }
 
 async fn proxy_inner(
@@ -334,6 +364,121 @@ async fn proxy_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 拿响应头的值，没有就是空串。
+    fn header_of(resp: &Response, name: &str) -> String {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    fn assert_sandboxed(resp: &Response, what: &str) {
+        assert_eq!(
+            header_of(resp, "content-security-policy"),
+            "sandbox allow-scripts allow-forms allow-popups",
+            "{what} 缺沙箱头"
+        );
+        assert_eq!(
+            header_of(resp, "x-content-type-options"),
+            "nosniff",
+            "{what} 缺 nosniff"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejected_request_is_sandboxed_too() {
+        // 能力不对被挡下的响应也带上两个头（端口 1 不会有监视）。
+        let resp = proxy(
+            AxumPath((1, "x.js".to_string())),
+            Method::GET,
+            HeaderMap::new(),
+            RawQuery(Some("cap=nope".to_string())),
+            Bytes::new(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert_sandboxed(&resp, "401 响应");
+    }
+
+    /// 假的 officecli：根页面回 HTML，另外给一个脚本和一张图片。
+    #[cfg(feature = "test-utils")]
+    async fn spawn_fake_upstream() -> u16 {
+        use axum::routing::get;
+        let app = axum::Router::new()
+            .route(
+                "/",
+                get(|| async {
+                    (
+                        [("content-type", "text/html; charset=utf-8")],
+                        "<html><head></head><body>doc</body></html>",
+                    )
+                }),
+            )
+            .route(
+                "/app.js",
+                get(|| async { ([("content-type", "application/javascript")], "var a = 1;") }),
+            )
+            .route(
+                "/pic.png",
+                get(|| async {
+                    (
+                        [("content-type", "image/png")],
+                        vec![0x89u8, b'P', b'N', b'G'],
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        port
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[tokio::test]
+    async fn every_proxied_response_is_sandboxed_and_nosniff() {
+        use crate::office_watch::{insert_known_port_for_test, remove_known_port_for_test};
+        let port = spawn_fake_upstream().await;
+        insert_known_port_for_test(port, "testcap");
+        let query = || RawQuery(Some("cap=testcap".to_string()));
+
+        let html = proxy_root(
+            AxumPath(port),
+            Method::GET,
+            HeaderMap::new(),
+            query(),
+            Bytes::new(),
+        )
+        .await;
+        let js = proxy(
+            AxumPath((port, "app.js".to_string())),
+            Method::GET,
+            HeaderMap::new(),
+            query(),
+            Bytes::new(),
+        )
+        .await;
+        let png = proxy(
+            AxumPath((port, "pic.png".to_string())),
+            Method::GET,
+            HeaderMap::new(),
+            query(),
+            Bytes::new(),
+        )
+        .await;
+        remove_known_port_for_test(port);
+
+        assert_eq!(html.status(), StatusCode::OK);
+        assert!(header_of(&html, "content-type").contains("text/html"));
+        assert_sandboxed(&html, "HTML 响应");
+        assert_eq!(js.status(), StatusCode::OK);
+        assert!(header_of(&js, "content-type").contains("javascript"));
+        assert_sandboxed(&js, "JS 响应");
+        assert_eq!(png.status(), StatusCode::OK);
+        assert_eq!(header_of(&png, "content-type"), "image/png");
+        assert_sandboxed(&png, "图片响应");
+    }
 
     #[test]
     fn query_param_extracts_and_decodes() {

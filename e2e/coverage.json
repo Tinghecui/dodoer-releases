@@ -1,0 +1,396 @@
+{
+  "_": "每个产品功能有哪些固定的 e2e 用例（2026-12-03 起，.cowork/ai-qa/e2e-plan.md「功能清单」）。status：fixed 主路径有固定用例 / partial 只盖一部分 / stories-only 只有测试员的故事 / none 没覆盖。加了用例就改这里的 web 和 status；新功能加一行。stories 是测试员故事的编号和备注，只作参考。",
+  "features": [
+    {
+      "id": 1,
+      "feature": "登录与门户：门户登录、令牌链接、登出、停用账户",
+      "status": "fixed",
+      "web": [
+        {
+          "file": "e2e/web/p0-1-portal.spec.mjs",
+          "stories": [
+            "A1",
+            "A2",
+            "Q1",
+            "Q3",
+            "Q5"
+          ]
+        }
+      ],
+      "stories": "Q4（进别人的工作区）、A3、N4、Q13 只有故事，A3、Q13 常报问题"
+    },
+    {
+      "id": 2,
+      "feature": "新员工首次登录改密码",
+      "status": "fixed",
+      "web": [
+        {
+          "file": "e2e/web/p0-1-portal.spec.mjs",
+          "stories": [
+            "Q2"
+          ]
+        }
+      ],
+      "stories": ""
+    },
+    {
+      "id": 3,
+      "feature": "门户管理员：开号、停用 / 重置、Agent 和版本页、审计",
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/p0-1-portal.spec.mjs",
+          "stories": [
+            "Q6"
+          ]
+        }
+      ],
+      "stories": "Q7 Q8 Q14 Q15，Q8 Q14 几乎每晚报问题"
+    },
+    {
+      "id": 4,
+      "feature": "新同事第一天（开号→改密码→配 AI 账户→第一条回复→分享给组长）",
+      "status": "stories-only",
+      "web": [],
+      "stories": "V1，每晚必走（真智能体），每晚都有体验问题"
+    },
+    {
+      "id": 5,
+      "feature": "团队管理（客户端：成员、组、给同事装和开关 ccr、权限边界）",
+      "status": "stories-only",
+      "web": [],
+      "stories": "S1–S4，各走过 1 次"
+    },
+    {
+      "id": 6,
+      "feature": "项目：新建、打开已有文件夹",
+      "status": "fixed",
+      "web": [
+        {
+          "file": "e2e/web/p0-2-workspace.spec.mjs",
+          "stories": [
+            "B1",
+            "B2"
+          ]
+        }
+      ],
+      "stories": ""
+    },
+    {
+      "id": 7,
+      "feature": "文件树、预览、文件搜索、文件标签跟随项目和刷新恢复",
+      "status": "stories-only",
+      "web": [],
+      "stories": "B3–B13"
+    },
+    {
+      "id": 8,
+      "feature": "会话收发：新建、第一条消息、流式回复、续旧会话、多行和粘贴",
+      "status": "stories-only",
+      "web": [],
+      "stories": "C1（连过 21）、C7、C11（真智能体）"
+    },
+    {
+      "id": 9,
+      "feature": "工具卡片与权限请求",
+      "status": "stories-only",
+      "web": [],
+      "stories": "C2 C3（连过 21，真智能体）"
+    },
+    {
+      "id": 10,
+      "feature": "停止、刷新后恢复",
+      "status": "stories-only",
+      "web": [],
+      "stories": "C4 C6（连过 19–21，真智能体）"
+    },
+    {
+      "id": 11,
+      "feature": "排队消息、发送失败和重试",
+      "status": "partial",
+      "web": [],
+      "desktop": "desktop-e2e 03 只验了「桌面版重开后排队消息标失败、不自己发」",
+      "stories": "C5 C16–C18 C23"
+    },
+    {
+      "id": 12,
+      "feature": "草稿（侧栏「未发送的草稿」）",
+      "status": "stories-only",
+      "web": [],
+      "stories": "C22（走过 1 次）"
+    },
+    {
+      "id": 13,
+      "feature": "离线与断线重连",
+      "status": "stories-only",
+      "web": [],
+      "stories": "O2（P0，连过 15）、W1–W11 每晚轮 2 条；W7–W10 从没走过"
+    },
+    {
+      "id": 14,
+      "feature": "通知与未读标记、铃铛、桌面通知设置",
+      "status": "stories-only",
+      "web": [],
+      "stories": "C19–C21、J13，各走过 1 次"
+    },
+    {
+      "id": 15,
+      "feature": "分享与只读视图",
+      "status": "stories-only",
+      "web": [],
+      "stories": "Y1–Y3，各走过 1 次"
+    },
+    {
+      "id": 16,
+      "feature": "留言、交给智能体",
+      "status": "stories-only",
+      "web": [],
+      "stories": "Y4 Y5，各走过 1 次"
+    },
+    {
+      "id": 17,
+      "feature": "团队 / 组长视图",
+      "status": "stories-only",
+      "web": [],
+      "stories": "X1（流程组）"
+    },
+    {
+      "id": 18,
+      "feature": "调度员（派活、带话排队、代答授权、巡检）",
+      "status": "stories-only",
+      "web": [],
+      "stories": "D5–D8、X4；近三轮 3 个 P1 里有 2 个出在这里"
+    },
+    {
+      "id": 19,
+      "feature": "多智能体委派、换智能体续聊",
+      "status": "stories-only",
+      "web": [],
+      "stories": "D1–D4，D4 每次都报问题"
+    },
+    {
+      "id": 20,
+      "feature": "头脑风暴",
+      "status": "none",
+      "web": [],
+      "stories": "没有故事，只在改动验收时碰到过（#2084 那轮的 P1）"
+    },
+    {
+      "id": 21,
+      "feature": "待办任务：新建、跑在工作树、验收合并、交付为 PR、取消清理",
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/p0-2-workspace.spec.mjs",
+          "stories": [
+            "E1"
+          ]
+        }
+      ],
+      "stories": "E2（连过 21，真智能体）、E3 E5–E10、X6；E4 从没走过"
+    },
+    {
+      "id": 22,
+      "feature": "对话工作树（在新工作树里开会话、提交、推送）",
+      "status": "none",
+      "web": [],
+      "stories": "X9 写了但从没走过"
+    },
+    {
+      "id": 23,
+      "feature": "自动化（模板、cron、立即运行、停用删除）",
+      "status": "stories-only",
+      "web": [],
+      "stories": "F1–F4、X7（X7 从没走过）"
+    },
+    {
+      "id": 24,
+      "feature": "终端",
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/p0-2-workspace.spec.mjs",
+          "stories": [
+            "G1"
+          ]
+        }
+      ],
+      "stories": "G2–G5，G2 每次都报问题"
+    },
+    {
+      "id": 25,
+      "feature": "版本控制：改动、提交、推送、stash、合并冲突、生成提交信息",
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/p0-2-workspace.spec.mjs",
+          "stories": [
+            "H1",
+            "H2"
+          ]
+        }
+      ],
+      "stories": "H3–H8、X6"
+    },
+    {
+      "id": 26,
+      "feature": "无限画布",
+      "status": "stories-only",
+      "web": [],
+      "stories": "I1–I3，I2 每次都报问题"
+    },
+    {
+      "id": 27,
+      "feature": "设置：外观、语言",
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/p0-3-settings.spec.mjs",
+          "stories": [
+            "J1"
+          ]
+        }
+      ],
+      "stories": "J1 剩下的（字体字号、登录页和弹窗）"
+    },
+    {
+      "id": 28,
+      "feature": "设置：模型提供商、密钥遮蔽",
+      "status": "fixed",
+      "web": [
+        {
+          "file": "e2e/web/p0-3-settings.spec.mjs",
+          "stories": [
+            "J4",
+            "Q10"
+          ]
+        }
+      ],
+      "stories": ""
+    },
+    {
+      "id": 29,
+      "feature": "设置：智能体、自定义智能体、MCP、技能、快捷键、快捷消息、日志、聊天通道、设置搜索",
+      "status": "stories-only",
+      "web": [],
+      "stories": "J2 J3 J5–J12"
+    },
+    {
+      "id": 30,
+      "feature": "敏感信息不外露",
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/p0-3-settings.spec.mjs",
+          "stories": [
+            "O9"
+          ]
+        }
+      ],
+      "stories": "O9 剩下的（日志页、导出文件）"
+    },
+    {
+      "id": 31,
+      "feature": "全站：中英文文案、控制台干净、空 / 错 / 加载三态",
+      "status": "stories-only",
+      "web": [],
+      "stories": "O5 O6 O8 每晚必查；O6 每晚都报漏翻"
+    },
+    {
+      "id": 32,
+      "feature": "用量",
+      "status": "stories-only",
+      "web": [],
+      "stories": "C14"
+    },
+    {
+      "id": 33,
+      "feature": "Office、PDF 预览",
+      "status": "stories-only",
+      "web": [],
+      "stories": "K1–K3，K1 每次都报问题"
+    },
+    {
+      "id": 34,
+      "feature": "命令行 codeg-cli",
+      "status": "stories-only",
+      "web": [],
+      "stories": "M1–M3"
+    },
+    {
+      "id": 35,
+      "feature": "导入历史会话",
+      "status": "stories-only",
+      "web": [],
+      "stories": "A6"
+    },
+    {
+      "id": 36,
+      "feature": "手机和触屏布局",
+      "status": "stories-only",
+      "web": [],
+      "stories": "Z1–Z5、X3，各走过 1 次"
+    },
+    {
+      "id": 37,
+      "feature": "升级与重启后的留存",
+      "status": "partial",
+      "web": [],
+      "desktop": "desktop-e2e 02/03 盖了桌面版重开后的状态",
+      "stories": "服务器升级后数据还在不在只有预发上的 U1–U3（连过 19–21，真智能体）、X5"
+    },
+    {
+      "id": 38,
+      "feature": "桌面版：首次启动、开始页、远程工作区窗口、退出重开",
+      "status": "fixed",
+      "web": [],
+      "desktop": "desktop-e2e specs 01–03（Linux + macOS）",
+      "stories": "N3"
+    },
+    {
+      "id": 39,
+      "feature": "桌面版：自动更新（发现、下载、重启、回退、中途强杀）",
+      "status": "fixed",
+      "web": [],
+      "desktop": "desktop-e2e update（只在 macOS）",
+      "stories": "N5（Mac 那条线）"
+    },
+    {
+      "id": 40,
+      "feature": "桌面版：原生菜单、托盘、文件对话框、多窗口焦点",
+      "status": "fixed",
+      "web": [],
+      "desktop": "desktop-e2e native（只在 macOS arm64，历史最短）",
+      "stories": ""
+    },
+    {
+      "id": 41,
+      "feature": "桌面版：门户一键连桌面版、版本不兼容提示",
+      "status": "stories-only",
+      "web": [],
+      "stories": "N1 N2 只在 Mac 那条线上由 Claude 走"
+    },
+    {
+      "id": 42,
+      "feature": "内置浏览器、Computer Use",
+      "status": "partial",
+      "web": [],
+      "desktop": "desktop-e2e 只验了「开一个标签页、加载、关掉」",
+      "stories": "L1–L3，L2 从没走过"
+    },
+    {
+      "id": 43,
+      "feature": "其他入口：Forge 面板、工作台应用、思维导图、桌宠",
+      "status": "none",
+      "web": [],
+      "stories": "没有故事"
+    },
+    {
+      "id": 44,
+      "feature": "AI 账户和 ccr 登录（门户「AI 账户」、员工自己的 ccr）",
+      "status": "stories-only",
+      "web": [],
+      "stories": "V1 第 ③ 步、S3"
+    }
+  ]
+}

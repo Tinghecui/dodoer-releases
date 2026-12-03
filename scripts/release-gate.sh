@@ -1,7 +1,7 @@
 #!/bin/bash
 # 稳定版晋级的测试闸门（.cowork/journal/2026-11-29-release-gate.md）：promote-stable.sh 在看 Sentry 之前先过这一道。
 # 只看结果固定的两样，AI 测试员（LLM）的判断不算：
-#   (a) AI QA 的 P0 固定脚本（.cowork/ai-qa/p0/，每轮开头的 Playwright）：台账（私有仓库分支 ai-qa/memory 的 ledger.json）runs 里
+#   (a) AI QA 的 P0 固定脚本（e2e/web/，每轮开头的 Playwright）：台账（私有仓库分支 ai-qa/memory 的 ledger.json）runs 里
 #       最近一次「测的提交包含这一版」的真 Cowork 轮次（env cowork），P0 没过的是 0 条、走通的不少于 P0_MIN_PASSED 条
 #   (b) desktop-e2e（公开仓库的 desktop-e2e.yml）：main 上（每晚、手动跑 main）最近一次「测的提交包含这一版」的运行，结论是 success
 # 「最近一次」：按时间最新的那次说了算，更早的过了也不算（后来那次红了，多半这一版里也有那个问题，或者测试坏了，先停下来看）。

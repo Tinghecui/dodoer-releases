@@ -82,13 +82,14 @@ pub mod logging;
 pub mod mcp;
 pub mod mcp_service;
 pub mod model_provider;
+#[cfg(feature = "tauri-runtime")]
+pub mod notification;
+pub mod notify_sights;
 pub mod office_tools;
+pub mod open_in;
 /// OpenCode 2's provider credentials, through OpenCode's own API (both
 /// runtimes).
 pub mod opencode_credentials;
-pub mod open_in;
-#[cfg(feature = "tauri-runtime")]
-pub mod notification;
 pub mod pet;
 pub mod project_boot;
 pub mod question;

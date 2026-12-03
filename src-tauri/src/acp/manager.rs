@@ -4229,7 +4229,7 @@ impl ConnectionManager {
 
     /// Cowork 加的：每个对话看最新那条没断开的连接（编号最大的），`read` 返回 `None`
     /// 的对话不列（较旧的连接在等也不算）。
-    async fn read_newest_per_conversation<T>(
+    pub(crate) async fn read_newest_per_conversation<T>(
         &self,
         read: impl Fn(&crate::acp::session_state::SessionState, i32) -> Option<T>,
     ) -> HashMap<i32, T> {

@@ -1257,6 +1257,10 @@ pub fn build_router_with_proxy_auth(
             post(handlers::acp::acp_list_awaiting_user),
         )
         .route(
+            "/cowork_notify_sights",
+            post(handlers::acp::cowork_notify_sights),
+        )
+        .route(
             "/acp_get_session_snapshot",
             post(handlers::acp::acp_get_session_snapshot),
         )

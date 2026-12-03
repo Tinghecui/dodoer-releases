@@ -165,8 +165,7 @@ impl SessionSight {
     /// 这一轮的开始时间和亲自发话的时间是同一个。后来调度员发的一轮开始得更晚、
     /// 一轮中间用户插的话更晚于开始，都不算。
     fn finished_turn_by_user(&self) -> bool {
-        self.last_direct_user_at.is_some()
-            && self.last_turn_prompt_started_at == self.last_direct_user_at
+        turn_by_user(self.last_turn_prompt_started_at, self.last_direct_user_at)
     }
 }
 
@@ -678,24 +677,61 @@ pub struct ManagerWatchEyes {
     pub manager: ConnectionManager,
 }
 
-/// 从一条连接上读出来的那几样。
-type ConnectionRead = (
-    bool,
-    bool,
-    Option<DateTime<Utc>>,
-    Option<String>,
-    DateTime<Utc>,
-    Option<DateTime<Utc>>,
-    Option<String>,
-    // #1993：刚结束那一轮的开始时间、用户最近一次亲自发话。
-    (Option<DateTime<Utc>>, Option<DirectUserRecord>),
-);
+/// 从一条连接上读出来的那几样。巡检和通知读口（`notify_sights`，#2243）共用这一份读法。
+pub(crate) struct ConnectionRead {
+    pub errored: bool,
+    /// 在跑：和 `running_conversations` 一样，出错的连接不算。
+    pub running: bool,
+    pub turn_ended_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub last_progress_at: DateTime<Utc>,
+    pub prompt_started_at: Option<DateTime<Utc>>,
+    pub last_reply: Option<String>,
+    /// #1993：刚结束那一轮的开始时间、用户最近一次亲自发话。
+    pub last_turn_prompt_started_at: Option<DateTime<Utc>>,
+    pub direct: Option<DirectUserRecord>,
+}
+
+impl ConnectionRead {
+    /// #1993：刚结束的那一轮是不是用户亲自发起的（见 [`turn_by_user`]）。
+    pub(crate) fn turn_by_user(&self) -> bool {
+        turn_by_user(
+            self.last_turn_prompt_started_at,
+            self.direct.as_ref().map(|d| d.at),
+        )
+    }
+}
+
+/// 读一条连接这一刻的样子。
+pub(crate) fn read_connection(s: &crate::acp::session_state::SessionState) -> ConnectionRead {
+    use crate::acp::types::ConnectionStatus;
+    let errored = s.status == ConnectionStatus::Error;
+    ConnectionRead {
+        errored,
+        running: !errored && (s.turn_in_flight || s.status == ConnectionStatus::Prompting),
+        turn_ended_at: s.turn_ended_at,
+        last_error: s.last_error.as_ref().map(|e| e.message.clone()),
+        last_progress_at: s.last_progress_at,
+        prompt_started_at: s.prompt_started_at,
+        last_reply: s.last_assistant_text.clone(),
+        last_turn_prompt_started_at: s.last_turn_prompt_started_at,
+        direct: direct_user_of(s),
+    }
+}
+
+/// #1993：manager 接下用户亲自发的 prompt 时，这一轮的开始时间和亲自发话的时间是同一个。
+/// 后来调度员发的一轮开始得更晚、一轮中间用户插的话更晚于开始，都不算。
+pub(crate) fn turn_by_user(
+    last_turn_prompt_started_at: Option<DateTime<Utc>>,
+    last_direct_user_at: Option<DateTime<Utc>>,
+) -> bool {
+    last_direct_user_at.is_some() && last_turn_prompt_started_at == last_direct_user_at
+}
 
 #[async_trait]
 impl WatchEyes for ManagerWatchEyes {
     async fn sights(&self, ids: &[i32]) -> Vec<SessionSight> {
         use crate::acp::session_info::LiveSessionSource;
-        use crate::acp::types::ConnectionStatus;
         if ids.is_empty() {
             return Vec::new();
         }
@@ -723,36 +759,19 @@ impl WatchEyes for ManagerWatchEyes {
             };
             let read = self
                 .manager
-                .read_newest_for_conversation(row.id, |s| -> ConnectionRead {
-                    let errored = s.status == ConnectionStatus::Error;
-                    (
-                        errored,
-                        // 在跑：和 `running_conversations` 一样，出错的连接不算。
-                        !errored && (s.turn_in_flight || s.status == ConnectionStatus::Prompting),
-                        s.turn_ended_at,
-                        s.last_error.as_ref().map(|e| e.message.clone()),
-                        s.last_progress_at,
-                        s.prompt_started_at,
-                        s.last_assistant_text.clone(),
-                        (s.last_turn_prompt_started_at, direct_user_of(s)),
-                    )
-                })
+                .read_newest_for_conversation(row.id, read_connection)
                 .await;
-            if let Some((
-                conn_id,
-                (errored, running, ended, error, progress, started, reply, (last_turn, direct)),
-            )) = read
-            {
+            if let Some((conn_id, read)) = read {
                 sight.connection_id = Some(conn_id);
-                sight.errored = errored;
-                sight.running = running;
-                sight.turn_ended_at = ended;
-                sight.last_error = error;
-                sight.last_progress_at = Some(progress);
-                sight.prompt_started_at = started;
-                sight.last_reply = reply;
-                sight.last_turn_prompt_started_at = last_turn;
-                if let Some(direct) = direct {
+                sight.errored = read.errored;
+                sight.running = read.running;
+                sight.turn_ended_at = read.turn_ended_at;
+                sight.last_error = read.last_error;
+                sight.last_progress_at = Some(read.last_progress_at);
+                sight.prompt_started_at = read.prompt_started_at;
+                sight.last_reply = read.last_reply;
+                sight.last_turn_prompt_started_at = read.last_turn_prompt_started_at;
+                if let Some(direct) = read.direct {
                     sight.last_direct_user_at = Some(direct.at);
                     sight.last_direct_user_excerpt = Some(direct.excerpt);
                 }

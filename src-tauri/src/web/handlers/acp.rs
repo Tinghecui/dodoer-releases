@@ -651,6 +651,19 @@ pub async fn acp_list_awaiting_user(
     Ok(Json(state.connection_manager.list_awaiting_user().await))
 }
 
+/// Cowork 加的（#2243）：给控制面的通知服务看每个活着的顶层会话现在的样子，
+/// 见 `commands::notify_sights`。只读，不带正文。
+pub async fn cowork_notify_sights(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<Json<crate::commands::notify_sights::NotifySights>, AppCommandError> {
+    crate::commands::notify_sights::cowork_notify_sights_core(
+        &state.connection_manager,
+        &state.db.conn,
+    )
+    .await
+    .map(Json)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpGetSessionSnapshotParams {

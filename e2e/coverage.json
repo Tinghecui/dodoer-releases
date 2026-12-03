@@ -255,9 +255,16 @@
     {
       "id": 26,
       "feature": "无限画布",
-      "status": "stories-only",
-      "web": [],
-      "stories": "I1–I3，I2 每次都报问题"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/canvas.spec.mjs",
+          "stories": [
+            "I1"
+          ]
+        }
+      ],
+      "stories": "I2、I3 只有故事，I2 每次都报问题；I1 的固定用例盖了新建画布、放进会话 / 文件 / 终端 / 便签四样、拖动便签、视图放大缩小，用完删画布"
     },
     {
       "id": 27,

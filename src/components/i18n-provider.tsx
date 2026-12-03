@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react"
@@ -13,6 +14,7 @@ import { NextIntlClientProvider, type AbstractIntlMessages } from "next-intl"
 import { Direction } from "radix-ui"
 import { getFallbackMessages, getMessagesForLocale } from "@/i18n/messages"
 import {
+  DEFAULT_LANGUAGE_SETTINGS,
   fromIntlLocale,
   getSystemLocaleCandidates,
   LANGUAGE_COOKIE_KEY,
@@ -40,6 +42,9 @@ interface AppI18nContextValue {
 
 const AppI18nContext = createContext<AppI18nContextValue | null>(null)
 const LANGUAGE_SETTINGS_UPDATED_EVENT = "app://language-settings-updated"
+// 加载画面等语言设置、语言包各自最多等这么久（#2235）：网络正常时几百毫秒内就完，
+// 超过多半是连不上服务器，再等只是让人对着转圈。
+const BOOT_WAIT_MS = 3000
 
 function subscribeSystemLocale(onStoreChange: () => void) {
   if (typeof window === "undefined") return () => {}
@@ -108,6 +113,8 @@ export function AppI18nProvider({
       language: initialAppLocale,
     })
   const [languageSettingsLoaded, setLanguageSettingsLoaded] = useState(false)
+  // 加载画面不用再等语言设置了：本机存过、后端有了结果、或等满 BOOT_WAIT_MS
+  const [settingsBootReady, setSettingsBootReady] = useState(false)
   const [messages, setMessages] = useState<AbstractIntlMessages>(
     initialMessages ?? getFallbackMessages()
   )
@@ -193,7 +200,21 @@ export function AppI18nProvider({
     // 没网时打开或刷新页面（#2161）：先用本机存的副本，后端返回后再以它为准。
     // 放在 effect 里而不是 useState 的初始值里，免得和静态导出的首屏对不上。
     const stored = readStoredLanguageSettings()
-    if (stored) setLanguageSettingsState(stored)
+    if (stored) {
+      setLanguageSettingsState(stored)
+      // 存过就不等后端（#2235）；后端返回后照旧以它为准
+      setSettingsBootReady(true)
+    }
+
+    // 没存过、后端也没给出设置：按系统语言进界面，不写进本机副本
+    let bootSettled = Boolean(stored)
+    const settleBoot = () => {
+      if (cancelled || bootSettled) return
+      bootSettled = true
+      if (!fetched) setLanguageSettingsState(DEFAULT_LANGUAGE_SETTINGS)
+      setSettingsBootReady(true)
+    }
+    const bootTimer = bootSettled ? null : setTimeout(settleBoot, BOOT_WAIT_MS)
 
     const load = () => {
       if (cancelled || fetched) return
@@ -207,7 +228,10 @@ export function AppI18nProvider({
         .then((settings) => {
           if (cancelled) return
           fetched = true
+          if (bootTimer) clearTimeout(bootTimer)
+          bootSettled = true
           setLanguageSettings(settings)
+          setSettingsBootReady(true)
         })
         .catch((err) => {
           console.error("[i18n] load language settings failed:", err)
@@ -216,6 +240,8 @@ export function AppI18nProvider({
           inFlight = false
           if (cancelled) return
           setLanguageSettingsLoaded(true)
+          if (bootTimer) clearTimeout(bootTimer)
+          settleBoot()
           if (!fetched && retryPending) load()
         })
     }
@@ -227,6 +253,7 @@ export function AppI18nProvider({
 
     return () => {
       cancelled = true
+      if (bootTimer) clearTimeout(bootTimer)
       unsubscribeReady?.()
     }
   }, [setLanguageSettings])
@@ -256,11 +283,32 @@ export function AppI18nProvider({
       })
   }, [appLocale])
 
+  // 语言包失败或超时时，加载画面不再等这种语言（先用手上的英文文案进界面）
+  const [messagesGaveUpLocale, setMessagesGaveUpLocale] =
+    useState<AppLocale | null>(null)
+  // 语言包加载失败过：网页连接就绪时再加载一次（#2235）
+  const messagesFailedRef = useRef(false)
+  const [messagesRetry, setMessagesRetry] = useState(0)
+
+  useEffect(() => {
+    const unsubscribe = onTransportReady(() => {
+      if (!messagesFailedRef.current) return
+      messagesFailedRef.current = false
+      setMessagesRetry((n) => n + 1)
+    })
+    return () => {
+      unsubscribe?.()
+    }
+  }, [])
+
   useEffect(() => {
     if (appLocale === messagesLocale) {
       return
     }
     let cancelled = false
+    const giveUpTimer = setTimeout(() => {
+      if (!cancelled) setMessagesGaveUpLocale(appLocale)
+    }, BOOT_WAIT_MS)
 
     getMessagesForLocale(appLocale)
       .then((nextMessages) => {
@@ -271,15 +319,27 @@ export function AppI18nProvider({
       })
       .catch((err) => {
         console.error("[i18n] load locale messages failed:", err)
+        if (cancelled) return
+        messagesFailedRef.current = true
+        setMessagesGaveUpLocale(appLocale)
+      })
+      .finally(() => {
+        clearTimeout(giveUpTimer)
       })
 
     return () => {
       cancelled = true
+      clearTimeout(giveUpTimer)
     }
-  }, [appLocale, messagesLocale])
+  }, [appLocale, messagesLocale, messagesRetry])
 
-  const localeReady = appLocale === messagesLocale
-  const appReady = languageSettingsLoaded && localeReady
+  const localeReady =
+    appLocale === messagesLocale || messagesGaveUpLocale === appLocale
+  const appReady = settingsBootReady && localeReady
+  // 进过一次界面就不再退回加载画面：之后语言切换只换文案，不卸掉整个界面
+  // （否则本机副本先进界面、后端设置再切语言时，会把用户正在打的字一起卸掉）
+  const [booted, setBooted] = useState(false)
+  if (appReady && !booted) setBooted(true)
   const activeIntlLocale = toIntlLocale(messagesLocale)
   const dir = activeIntlLocale === "ar" ? "rtl" : "ltr"
 
@@ -306,7 +366,7 @@ export function AppI18nProvider({
             so in Arabic whatever sits inside a tab (switches, rows, menus)
             stays left-to-right while the page around it is right-to-left. */}
         <Direction.DirectionProvider dir={dir}>
-          {appReady ? children : <AppBootLoading />}
+          {appReady || booted ? children : <AppBootLoading />}
         </Direction.DirectionProvider>
       </NextIntlClientProvider>
     </AppI18nContext.Provider>

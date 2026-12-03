@@ -9,6 +9,21 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/api", () => api)
 
+// 语言包：默认走真的实现，个别测试改成失败或一直不返回
+const i18nMessages = vi.hoisted(() => ({
+  getMessagesForLocale: vi.fn(),
+}))
+vi.mock("@/i18n/messages", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/i18n/messages")>()
+  i18nMessages.getMessagesForLocale.mockImplementation(
+    actual.getMessagesForLocale
+  )
+  return {
+    ...actual,
+    getMessagesForLocale: i18nMessages.getMessagesForLocale,
+  }
+})
+
 // 网页连接「就绪」的回调：测试里手动触发，模拟断网后重新连上
 const platform = vi.hoisted(() => {
   const readyCallbacks = new Set<() => void>()
@@ -39,6 +54,7 @@ await import("@/lib/tauri")
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AppI18nProvider } from "./i18n-provider"
 import { LANGUAGE_SETTINGS_STORAGE_KEY } from "@/lib/i18n"
+import * as actualMessages from "@/i18n/messages"
 
 function renderTabs() {
   render(
@@ -224,5 +240,167 @@ describe("AppI18nProvider offline startup", () => {
     await waitFor(() =>
       expect(screen.getByTestId("locale")).toHaveTextContent("en")
     )
+  })
+})
+
+// #2235：加载画面有上限，连不上服务器时不一直转圈
+describe("AppI18nProvider boot deadline", () => {
+  const realGetMessages =
+    i18nMessages.getMessagesForLocale.getMockImplementation()!
+  const never = <T,>() => new Promise<T>(() => {})
+  const languagesSpy = () => vi.spyOn(window.navigator, "languages", "get")
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    window.localStorage.clear()
+    platform.readyCallbacks.clear()
+    api.getSystemLanguageSettings.mockReset()
+    i18nMessages.getMessagesForLocale.mockReset()
+    i18nMessages.getMessagesForLocale.mockImplementation(realGetMessages)
+  })
+
+  const zhMessages = { probe: { text: "中文" } }
+  const jaMessages = { probe: { text: "日本語" } }
+
+  function renderProbe() {
+    function Probe() {
+      const locale = useLocale()
+      return <div data-testid="locale">{locale}</div>
+    }
+    return render(
+      <AppI18nProvider>
+        <Probe />
+      </AppI18nProvider>
+    )
+  }
+
+  function storeLocal(settings: SystemLanguageSettings) {
+    window.localStorage.setItem(
+      LANGUAGE_SETTINGS_STORAGE_KEY,
+      JSON.stringify(settings)
+    )
+  }
+
+  const flush = async () => {
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  }
+  const bootScreen = () => document.querySelector('[data-codeg-boot="loading"]')
+
+  it("does not wait for the backend when a stored copy exists", async () => {
+    storeLocal({ mode: "manual", language: "zh_cn" })
+    let answer: (s: SystemLanguageSettings) => void = () => {}
+    api.getSystemLanguageSettings.mockReturnValue(
+      new Promise((r) => {
+        answer = r
+      })
+    )
+    i18nMessages.getMessagesForLocale.mockImplementation(async (l) =>
+      l === "zh_cn" ? zhMessages : actualMessages.getFallbackMessages()
+    )
+    renderProbe()
+    await waitFor(() =>
+      expect(screen.getByTestId("locale")).toHaveTextContent("zh-CN")
+    )
+
+    // 后端后来返回了不同的设置：照旧以后端为准
+    await act(async () => {
+      answer({ mode: "manual", language: "en" })
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId("locale")).toHaveTextContent("en")
+    )
+  })
+
+  it("waits at most 3 seconds for the backend without a stored copy", async () => {
+    vi.useFakeTimers()
+    languagesSpy().mockReturnValue(["ja-JP"])
+    let answer: (s: SystemLanguageSettings) => void = () => {}
+    api.getSystemLanguageSettings.mockReturnValue(
+      new Promise((r) => {
+        answer = r
+      })
+    )
+    i18nMessages.getMessagesForLocale.mockImplementation(async (l) =>
+      l === "ja" ? jaMessages : l === "zh_cn" ? zhMessages : {}
+    )
+    renderProbe()
+    await flush()
+    await act(async () => {
+      vi.advanceTimersByTime(2999)
+    })
+    await flush()
+    expect(screen.queryByTestId("locale")).toBeNull()
+    expect(bootScreen()).not.toBeNull()
+
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+    })
+    await flush()
+    // 没存过、后端没回：按系统语言（resolveAppLocale 的 system 规则）
+    expect(screen.getByTestId("locale")).toHaveTextContent("ja")
+
+    // 请求后来返回了：照旧应用
+    await act(async () => {
+      answer({ mode: "manual", language: "zh_cn" })
+    })
+    await flush()
+    expect(screen.getByTestId("locale")).toHaveTextContent("zh-CN")
+  })
+
+  it("enters with English when the locale messages fail, and retries once connected", async () => {
+    storeLocal({ mode: "manual", language: "zh_cn" })
+    api.getSystemLanguageSettings.mockRejectedValue(new Error("offline"))
+    i18nMessages.getMessagesForLocale.mockRejectedValueOnce(
+      new Error("chunk load failed")
+    )
+    renderProbe()
+    await waitFor(() =>
+      expect(screen.getByTestId("locale")).toHaveTextContent("en")
+    )
+    expect(i18nMessages.getMessagesForLocale).toHaveBeenCalledTimes(1)
+
+    i18nMessages.getMessagesForLocale.mockResolvedValue(zhMessages)
+    await act(async () => {
+      for (const cb of platform.readyCallbacks) cb()
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId("locale")).toHaveTextContent("zh-CN")
+    )
+    expect(i18nMessages.getMessagesForLocale).toHaveBeenLastCalledWith("zh_cn")
+  })
+
+  it("enters with English after 3 seconds when the locale messages hang", async () => {
+    vi.useFakeTimers()
+    storeLocal({ mode: "manual", language: "zh_cn" })
+    api.getSystemLanguageSettings.mockReturnValue(never())
+    let deliver: (m: typeof zhMessages) => void = () => {}
+    i18nMessages.getMessagesForLocale.mockReturnValue(
+      new Promise((r) => {
+        deliver = r
+      })
+    )
+    renderProbe()
+    await flush()
+    await act(async () => {
+      vi.advanceTimersByTime(2999)
+    })
+    await flush()
+    expect(screen.queryByTestId("locale")).toBeNull()
+
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+    })
+    await flush()
+    expect(screen.getByTestId("locale")).toHaveTextContent("en")
+
+    await act(async () => {
+      deliver(zhMessages)
+    })
+    await flush()
+    expect(screen.getByTestId("locale")).toHaveTextContent("zh-CN")
   })
 })

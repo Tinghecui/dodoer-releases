@@ -2,6 +2,9 @@
 // 组、留言、进组提示的编号都是 JSON 数字，会话号 `id`、`owner` 是文字。
 // 测试把它们读进来，再原样传回发请求的包装函数，确认发出去的还是同一个数字。
 // 账户都是编的：alice（爱丽丝）、bob（鲍勃），组「预发测试组」编号 1。
+// `waiting` 的会话分两种：真在等人的带 `awaiting`，做完等人看的不带。`awaiting` 照本仓库
+// 对话列表行上发的形状（`reason`、`since`、`via_child`，见 `acp/awaiting.rs` 的
+// `ConversationAwaiting` 和 COWORK.md「对话列表行上的『在等你』」），没有 `title`。
 
 export const TEAM_CONTRACT_FIXTURE = {
   status: {
@@ -126,12 +129,30 @@ export const TEAM_CONTRACT_FIXTURE = {
       id: "75",
       title: "修登录",
       state: "waiting",
+      awaiting: {
+        reason: "permission",
+        since: "2026-11-23T08:03:30Z",
+        via_child: false,
+      },
       updatedAt: "2026-11-23T08:04:00Z",
       note: "看看",
       sharedAt: "2026-11-23T08:01:00Z",
       isNew: true,
       summary: null,
       via: [{ type: "user" }, { type: "group", id: 1, name: "预发测试组" }],
+    },
+    {
+      owner: "alice",
+      ownerLabel: "爱丽丝",
+      id: "76",
+      title: "改注册页",
+      state: "waiting",
+      updatedAt: "2026-11-23T08:05:00Z",
+      note: "",
+      sharedAt: "2026-11-23T08:01:30Z",
+      isNew: false,
+      summary: null,
+      via: [{ type: "user" }],
     },
   ],
   team: {
@@ -143,18 +164,79 @@ export const TEAM_CONTRACT_FIXTURE = {
         name: "alice",
         label: "爱丽丝",
         running: 0,
-        waiting: 1,
+        waiting: 2,
         sessions: [
           {
             owner: "alice",
             id: "75",
             title: "修登录",
             state: "waiting",
+            awaiting: {
+              reason: "permission",
+              since: "2026-11-23T08:03:30Z",
+              via_child: false,
+            },
             updatedAt: "2026-11-23T08:04:00Z",
+            summary: null,
+          },
+          {
+            owner: "alice",
+            id: "76",
+            title: "改注册页",
+            state: "waiting",
+            updatedAt: "2026-11-23T08:05:00Z",
             summary: null,
           },
         ],
       },
     ],
+  },
+  // 只读视图 `entries` 的两页：一页真在等批准，一页做完等人看。
+  entries: {
+    awaiting: {
+      agent: {
+        owner: "alice",
+        ownerLabel: "爱丽丝",
+        id: "75",
+        title: "修登录",
+        state: "waiting",
+        awaiting: {
+          reason: "permission",
+          since: "2026-11-23T08:03:30Z",
+          via_child: false,
+        },
+        updatedAt: "2026-11-23T08:04:00Z",
+      },
+      entries: [
+        {
+          seq: 1,
+          kind: "user",
+          text: "修一下登录",
+          ts: "2026-11-23T08:00:00Z",
+        },
+      ],
+      total: 1,
+      reason: null,
+    },
+    review: {
+      agent: {
+        owner: "alice",
+        ownerLabel: "爱丽丝",
+        id: "76",
+        title: "改注册页",
+        state: "waiting",
+        updatedAt: "2026-11-23T08:05:00Z",
+      },
+      entries: [
+        {
+          seq: 1,
+          kind: "user",
+          text: "改一下注册页",
+          ts: "2026-11-23T08:01:00Z",
+        },
+      ],
+      total: 1,
+      reason: null,
+    },
   },
 } as const

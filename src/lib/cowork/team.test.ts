@@ -1002,4 +1002,46 @@ describe("契约样例：读进来的编号原样发回去还是同一个数字�
     expect(lastArgs().group).toBe(F.team.id)
     expect(typeof lastArgs().group).toBe("number")
   })
+
+  it("shared、team、entries 的 awaiting：真在等的读出原因，做完等人看的当 null（#1599）", () => {
+    // 样例里的 awaiting 照本仓库对话列表行上发的形状（reason、since、via_child，
+    // 见 acp/awaiting.rs 的 ConversationAwaiting），不带 title。
+    const shapes = [
+      F.shared[0].awaiting,
+      F.team.members[0].sessions[0].awaiting,
+      F.entries.awaiting.agent.awaiting,
+    ]
+    for (const a of shapes) {
+      expect(Object.keys(a).sort()).toEqual(["reason", "since", "via_child"])
+    }
+    const waitingPermission = { reason: "permission", title: null }
+    const shared = normalizeTeamShared(F.shared)
+    expect(shared.map((s) => [s.state, s.awaiting])).toEqual([
+      ["waiting", waitingPermission],
+      ["waiting", null],
+    ])
+    expect(shared.map((s) => teamStateLabelKey(s.state, s.awaiting))).toEqual([
+      "stateAwaitingPermission",
+      "stateReview",
+    ])
+    const sessions = normalizeTeamView(F.team).members[0].sessions
+    expect(sessions.map((s) => [s.state, s.awaiting])).toEqual([
+      ["waiting", waitingPermission],
+      ["waiting", null],
+    ])
+    expect(sessions.map((s) => teamStateLabelKey(s.state, s.awaiting))).toEqual(
+      ["stateAwaitingPermission", "stateReview"]
+    )
+    const agents = [F.entries.awaiting, F.entries.review].map(
+      (p) => normalizeTeamEntries(p).agent
+    )
+    expect(agents.map((a) => [a.state, a.awaiting])).toEqual([
+      ["waiting", waitingPermission],
+      ["waiting", null],
+    ])
+    expect(agents.map((a) => teamStateLabelKey(a.state, a.awaiting))).toEqual([
+      "stateAwaitingPermission",
+      "stateReview",
+    ])
+  })
 })

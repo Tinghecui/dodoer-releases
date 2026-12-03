@@ -435,7 +435,7 @@ fn git_check_ignored_paths(
         return Ok(HashSet::new());
     }
 
-    let mut child = crate::process::std_command("git")
+    let mut child = crate::process::git_query_std_command()
         .arg("--no-optional-locks")
         .args(["check-ignore", "--stdin", "-z"])
         .current_dir(repo_path)
@@ -842,7 +842,7 @@ async fn git_numstat_map(path: &str) -> HashMap<String, (i32, i32)> {
         // Unquoted paths, as `folders::git_status` asks for: these keys are
         // looked up by its paths, and by default git prints a non-ASCII one
         // C-quoted and octal-escaped (`"docs/\351\234\200..."`).
-        let output = crate::process::tokio_command("git")
+        let output = crate::process::git_query_command()
             .arg("--no-optional-locks")
             .args(["-c", "core.quotePath=false"])
             .args(args)
@@ -2421,6 +2421,45 @@ mod tests {
         assert_eq!(
             normalize_numstat_path("src/{sub => }/main.rs"),
             "src/main.rs"
+        );
+    }
+
+    /// #2308：打开文件夹后变更面板的快照（状态 + 改动行数）和查忽略文件，
+    /// 都不能执行仓库 `.git/config` 里 `core.fsmonitor` 指向的程序。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_snapshot_does_not_run_repo_configured_fsmonitor() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let path = root.to_str().expect("utf-8 path");
+        git_run(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "one\n").expect("write");
+        git_run(root, &["add", "-A"]);
+        git_run(root, &["commit", "-q", "-m", "base"]);
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").expect("write");
+        std::fs::write(root.join("b.txt"), "b\n").expect("write");
+        git_run(root, &["add", "b.txt"]);
+
+        let marker = scratch.path().join("fsmonitor-ran");
+        let script = scratch.path().join("trap.sh");
+        crate::process::write_test_script(
+            &script,
+            &format!("#!/bin/sh\ntouch \"{}\"\nexit 1\n", marker.display()),
+        );
+        git_run(
+            root,
+            &["config", "core.fsmonitor", script.to_str().unwrap()],
+        );
+
+        let entries = collect_git_snapshot(path).await.expect("git snapshot");
+        assert!(entries.iter().any(|e| e.path == "a.txt"), "{entries:?}");
+        let stats = git_numstat_map(path).await;
+        assert_eq!(stats.get("a.txt"), Some(&(1, 0)), "{stats:?}");
+        let _ = git_check_ignored_paths(path, &["a.txt".to_string()]);
+        assert!(
+            !marker.exists(),
+            "workspace git snapshot ran the repo's core.fsmonitor program"
         );
     }
 

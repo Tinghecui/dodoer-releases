@@ -436,6 +436,18 @@
         }
       ],
       "stories": "固定用例只盖新建文件；保存、新建文件夹、重命名、移动由后端单元测试盖"
+    },
+    {
+      "id": 47,
+      "feature": "安全：打开别人给的文件夹不执行它 git 配置里的程序",
+      "status": "fixed",
+      "web": [
+        {
+          "file": "e2e/web/security/git-config-trap.spec.mjs",
+          "stories": ["S14"]
+        }
+      ],
+      "stories": "没有故事"
     }
   ]
 }

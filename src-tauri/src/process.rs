@@ -134,6 +134,44 @@ where
     command
 }
 
+/// 让 git 不去跑任何钩子的 `core.hooksPath`（指向一个不存在钩子的空设备）。
+#[cfg(windows)]
+const GIT_NO_HOOKS_PATH: &str = "NUL";
+#[cfg(not(windows))]
+const GIT_NO_HOOKS_PATH: &str = "/dev/null";
+
+/// 工作环境自己发起的 git（提交、推送、切分支这类用户点了按钮的操作）。
+///
+/// 关掉 `core.fsmonitor`：打开一个别人给的文件夹时，它的 `.git/config` 可能把
+/// fsmonitor 指向任意程序，git 一查索引就会执行它（#2308）。钩子保留，
+/// 用户可能依赖 pre-commit 之类。只读查询用 [`git_query_command`]。
+pub fn git_command() -> tokio::process::Command {
+    let mut command = tokio_command("git");
+    command.args(["-c", "core.fsmonitor=false"]);
+    command
+}
+
+/// 工作环境在后台发起的只读 git 查询（状态、分支、差异、日志……）：
+/// 在 [`git_command`] 之外再把 `core.hooksPath` 指到空处，任何钩子都不跑。
+pub fn git_query_command() -> tokio::process::Command {
+    let mut command = git_command();
+    command.args(["-c", &format!("core.hooksPath={GIT_NO_HOOKS_PATH}")]);
+    command
+}
+
+/// [`git_query_command`] 的同步版本，给跑在 `spawn_blocking` 里的只读查询用
+/// （比如工作区状态的 check-ignore）。
+pub fn git_query_std_command() -> Command {
+    let mut command = std_command("git");
+    command.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        &format!("core.hooksPath={GIT_NO_HOOKS_PATH}"),
+    ]);
+    command
+}
+
 /// True when the OS refused to exec a file because something holds it open for
 /// writing (`ETXTBSY`). Checked by `ErrorKind` *and* raw errno: the kind is the
 /// portable form, the errno covers a target whose std leaves it unmapped.
@@ -778,6 +816,38 @@ mod tests {
     use super::{collect_lines_lossy, spawn_retrying_exec_busy, spawn_retrying_exec_busy_within};
     use std::io::Cursor;
     use std::time::Duration;
+
+    fn args_of(command: &tokio::process::Command) -> Vec<String> {
+        command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// #2308：用户的操作只关 fsmonitor、保留钩子；只读查询两样都关。
+    #[test]
+    fn git_commands_disable_repo_configured_programs() {
+        assert_eq!(
+            args_of(&super::git_command()),
+            ["-c", "core.fsmonitor=false"]
+        );
+        let query = args_of(&super::git_query_command());
+        assert_eq!(
+            query,
+            [
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                &format!("core.hooksPath={}", super::GIT_NO_HOOKS_PATH),
+            ]
+        );
+        let std_query: Vec<String> = super::git_query_std_command()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(std_query, query);
+    }
 
     /// The test process stands in for an app LaunchServices started: it marks
     /// itself "suspend on low swap" the way the launcher marks codeg, and the

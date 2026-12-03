@@ -426,7 +426,7 @@ pub(crate) fn git_identity_aware_error(operation: &str, stderr: &[u8]) -> AppCom
 use crate::git_repo::ensure_git_repo;
 
 pub(crate) async fn detect_conflicts(path: &str) -> Result<Vec<String>, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["-c", "core.quotePath=false"])
         .args(["diff", "--name-only", "--diff-filter=U"])
         .current_dir(path)
@@ -446,7 +446,7 @@ pub(crate) async fn detect_conflicts(path: &str) -> Result<Vec<String>, AppComma
 }
 
 async fn get_head_hash(path: &str) -> Result<Option<String>, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["rev-parse", "HEAD"])
         .current_dir(path)
         .output()
@@ -465,7 +465,7 @@ async fn get_head_hash(path: &str) -> Result<Option<String>, AppCommandError> {
 }
 
 async fn count_files_in_commit(path: &str, commit: &str) -> Result<usize, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["show", "--name-only", "--pretty=format:", commit])
         .current_dir(path)
         .output()
@@ -487,7 +487,7 @@ async fn count_changed_files_between(
     head: &str,
 ) -> Result<usize, AppCommandError> {
     let range = format!("{}..{}", base, head);
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["diff", "--name-only", &range])
         .current_dir(path)
         .output()
@@ -538,7 +538,7 @@ async fn ensure_local_branch_exists(
     path: &str,
     branch: &str,
 ) -> Result<(), AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args([
             "show-ref",
             "--verify",
@@ -575,7 +575,7 @@ async fn estimate_push_commit_count(path: &str, branch: Option<&str>) -> usize {
         Some(name) => format!("{name}@{{push}}..refs/heads/{name}"),
         None => "@{push}..HEAD".to_string(),
     };
-    let upstream_ahead = crate::process::tokio_command("git")
+    let upstream_ahead = crate::process::git_query_command()
         .args(["rev-list", "--count", &push_range])
         .current_dir(path)
         .output()
@@ -594,7 +594,7 @@ async fn estimate_push_commit_count(path: &str, branch: Option<&str>) -> usize {
     let branch = match branch {
         Some(name) => name.to_string(),
         None => {
-            let branch_output = crate::process::tokio_command("git")
+            let branch_output = crate::process::git_query_command()
                 .args(["rev-parse", "--abbrev-ref", "HEAD"])
                 .current_dir(path)
                 .output()
@@ -615,7 +615,7 @@ async fn estimate_push_commit_count(path: &str, branch: Option<&str>) -> usize {
     }
 
     let remote_key = format!("branch.{}.remote", branch);
-    let remote_output = crate::process::tokio_command("git")
+    let remote_output = crate::process::git_query_command()
         .args(["config", "--get", &remote_key])
         .current_dir(path)
         .output()
@@ -628,7 +628,7 @@ async fn estimate_push_commit_count(path: &str, branch: Option<&str>) -> usize {
         .unwrap_or_else(|| "origin".to_string());
 
     let remote_arg = format!("--remotes={}", remote);
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["rev-list", "--count", &rev, "--not", &remote_arg])
         .current_dir(path)
         .output()
@@ -1364,8 +1364,10 @@ pub(crate) async fn clone_repository_core(
         ));
     }
 
-    let mut cmd = crate::process::tokio_command("git");
-    cmd.args(["clone", url, target_dir]);
+    let mut cmd = crate::process::git_command();
+    // `--`：地址和目录都是用户填的，以 `-` 开头时（如 `--upload-pack=…`）
+    // 不能被 git 当成选项（#2308）。
+    cmd.args(["clone", "--", url, target_dir]);
     prepare_remote_git_cmd_for_url(&mut cmd, url, credentials, db, data_dir).await;
 
     let output = cmd.output().await.map_err(|e| {
@@ -1477,7 +1479,7 @@ async fn git_output(
     path: &str,
     args: &[&str],
 ) -> Result<std::process::Output, AppCommandError> {
-    crate::process::tokio_command("git")
+    crate::process::git_query_command()
         .args(args)
         .current_dir(path)
         .output()
@@ -1566,7 +1568,7 @@ pub async fn get_git_branch(path: String) -> Result<Option<String>, AppCommandEr
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_init(path: String) -> Result<(), AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["init"])
         .current_dir(&path)
         .output()
@@ -1588,7 +1590,7 @@ pub(crate) async fn git_pull_core(
     let head_before = get_head_hash(path).await?;
 
     // Step 1: fetch from remote
-    let mut fetch_cmd = crate::process::tokio_command("git");
+    let mut fetch_cmd = crate::process::git_command();
     fetch_cmd.args(["fetch"]).current_dir(path);
     prepare_remote_git_cmd(&mut fetch_cmd, path, credentials, db, data_dir).await;
 
@@ -1599,7 +1601,7 @@ pub(crate) async fn git_pull_core(
     }
 
     // Step 2: check if upstream exists
-    let upstream_check = crate::process::tokio_command("git")
+    let upstream_check = crate::process::git_query_command()
         .args(["rev-parse", "@{u}"])
         .current_dir(path)
         .output()
@@ -1617,13 +1619,13 @@ pub(crate) async fn git_pull_core(
         .to_string();
 
     // Step 3: check if we can fast-forward
-    let merge_base = crate::process::tokio_command("git")
+    let merge_base = crate::process::git_query_command()
         .args(["merge-base", "HEAD", "@{u}"])
         .current_dir(path)
         .output()
         .await
         .map_err(AppCommandError::io)?;
-    let head_hash = crate::process::tokio_command("git")
+    let head_hash = crate::process::git_query_command()
         .args(["rev-parse", "HEAD"])
         .current_dir(path)
         .output()
@@ -1638,7 +1640,7 @@ pub(crate) async fn git_pull_core(
         .to_string();
 
     if base_hash == current_head {
-        let ff_output = crate::process::tokio_command("git")
+        let ff_output = crate::process::git_command()
             .args(["merge", "--ff-only", "@{u}"])
             .current_dir(path)
             .output()
@@ -1660,7 +1662,7 @@ pub(crate) async fn git_pull_core(
         if !merge_output.status.success() {
             let conflicted_files = detect_conflicts(path).await?;
             if !conflicted_files.is_empty() {
-                let _ = crate::process::tokio_command("git")
+                let _ = crate::process::git_command()
                     .args(["merge", "--abort"])
                     .current_dir(path)
                     .output()
@@ -1693,7 +1695,7 @@ pub(crate) async fn git_pull_core(
             if !stderr.contains("nothing to commit") && !stdout.contains("nothing to commit") {
                 // 合并已经做了、提交没成：撤掉这次合并，不留 MERGE_HEAD 和
                 // 合进来的文件，免得后面的 git 操作卡在合并一半（#1562）
-                let _ = crate::process::tokio_command("git")
+                let _ = crate::process::git_command()
                     .args(["merge", "--abort"])
                     .current_dir(path)
                     .output()
@@ -1768,7 +1770,7 @@ pub async fn git_start_pull_merge(
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_has_merge_head(path: String) -> Result<bool, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["rev-parse", "--verify", "MERGE_HEAD"])
         .current_dir(&path)
         .output()
@@ -1790,7 +1792,7 @@ pub(crate) async fn git_fetch_core(
     db: &AppDatabase,
     data_dir: &std::path::Path,
 ) -> Result<String, AppCommandError> {
-    let mut cmd = crate::process::tokio_command("git");
+    let mut cmd = crate::process::git_command();
     cmd.args(["fetch", "--all"]).current_dir(path);
     prepare_remote_git_cmd(&mut cmd, path, credentials, db, data_dir).await;
 
@@ -1822,7 +1824,7 @@ pub async fn git_fetch(
 
 /// Read a single git config value, or `None` when unset/empty.
 async fn git_config_value(path: &str, key: &str) -> Option<String> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["config", "--get", key])
         .current_dir(path)
         .output()
@@ -1841,7 +1843,7 @@ async fn git_config_value(path: &str, key: &str) -> Option<String> {
 
 /// Resolve a ref to its commit hash, or `None` when the ref doesn't exist.
 async fn rev_parse_ref(path: &str, reference: &str) -> Option<String> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["rev-parse", "--verify", "--quiet", reference])
         .current_dir(path)
         .output()
@@ -1914,7 +1916,7 @@ pub(crate) async fn git_update_branch_core(
         // here: a remote-tracking ref is a mirror of the remote and is meant to
         // follow a force-push, exactly like the default fetch refspec does.
         let refspec = format!("+refs/heads/{remote_branch}:{tracking_ref}");
-        let mut cmd = crate::process::tokio_command("git");
+        let mut cmd = crate::process::git_command();
         cmd.args(["fetch", remote, &refspec]).current_dir(path);
         prepare_remote_git_cmd_with_remote(&mut cmd, path, Some(remote), credentials, db, data_dir)
             .await;
@@ -1967,7 +1969,7 @@ pub(crate) async fn git_update_branch_core(
         }
     }
 
-    let mut cmd = crate::process::tokio_command("git");
+    let mut cmd = crate::process::git_command();
     cmd.arg("fetch")
         .arg(&remote)
         .args(&refspecs)
@@ -2032,7 +2034,7 @@ pub async fn git_push_info(
             explicit
         }
         None => {
-            let branch_output = crate::process::tokio_command("git")
+            let branch_output = crate::process::git_query_command()
                 .args(["rev-parse", "--abbrev-ref", "HEAD"])
                 .current_dir(&path)
                 .output()
@@ -2046,7 +2048,7 @@ pub async fn git_push_info(
 
     // Get tracking remote for the target branch
     let remote_key = format!("branch.{}.remote", branch);
-    let remote_output = crate::process::tokio_command("git")
+    let remote_output = crate::process::git_query_command()
         .args(["config", "--get", &remote_key])
         .current_dir(&path)
         .output()
@@ -2117,7 +2119,7 @@ pub(crate) async fn git_push_core(
             format!("{explicit}@{{u}}"),
         ),
         None => {
-            let branch_output = crate::process::tokio_command("git")
+            let branch_output = crate::process::git_query_command()
                 .args(["rev-parse", "--abbrev-ref", "HEAD"])
                 .current_dir(path)
                 .output()
@@ -2130,7 +2132,7 @@ pub(crate) async fn git_push_core(
         }
     };
 
-    let upstream_check = crate::process::tokio_command("git")
+    let upstream_check = crate::process::git_query_command()
         .args([
             "rev-parse",
             "--abbrev-ref",
@@ -2158,7 +2160,7 @@ pub(crate) async fn git_push_core(
     };
 
     let output = if needs_set_upstream {
-        let mut cmd = crate::process::tokio_command("git");
+        let mut cmd = crate::process::git_command();
         cmd.args(["push", "--set-upstream", target_remote, &push_ref])
             .current_dir(path);
         prepare_remote_git_cmd_with_remote(
@@ -2172,7 +2174,7 @@ pub(crate) async fn git_push_core(
         .await;
         cmd.output().await.map_err(AppCommandError::io)?
     } else {
-        let mut cmd = crate::process::tokio_command("git");
+        let mut cmd = crate::process::git_command();
         cmd.args(["push", target_remote, &push_ref])
             .current_dir(path);
         prepare_remote_git_cmd_with_remote(
@@ -2265,7 +2267,7 @@ pub async fn git_new_branch(
         }
     }
 
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(&args)
         .current_dir(&path)
         .output()
@@ -2286,7 +2288,7 @@ pub async fn git_worktree_add(
     base: Option<String>,
 ) -> Result<(), AppCommandError> {
     // 校验分支是否已存在
-    let check = crate::process::tokio_command("git")
+    let check = crate::process::git_query_command()
         .args([
             "rev-parse",
             "--verify",
@@ -2323,7 +2325,7 @@ pub async fn git_worktree_add(
     if let Some(base) = base {
         args.push(base);
     }
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(&args)
         .current_dir(&path)
         .output()
@@ -2338,7 +2340,7 @@ pub async fn git_worktree_add(
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_checkout(path: String, branch_name: String) -> Result<(), AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["checkout", &branch_name])
         .current_dir(&path)
         .output()
@@ -2357,7 +2359,7 @@ pub async fn git_checkout(path: String, branch_name: String) -> Result<(), AppCo
 /// root tree, which would otherwise carry their in-progress edits onto the
 /// target branch (or fail outright).
 pub async fn git_is_clean(path: String) -> Result<bool, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["status", "--porcelain", "--untracked-files=no"])
         .current_dir(&path)
         .output()
@@ -2383,7 +2385,7 @@ pub async fn git_reset(path: String, commit: String, mode: String) -> Result<(),
         }
     };
 
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["reset", mode_flag.as_str(), commit.as_str()])
         .current_dir(&path)
         .output()
@@ -2401,7 +2403,7 @@ pub async fn git_reset(path: String, commit: String, mode: String) -> Result<(),
 pub async fn git_list_branches(path: String) -> Result<Vec<String>, AppCommandError> {
     ensure_git_repo(&path)?;
 
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["branch", "--format=%(refname:short)"])
         .current_dir(&path)
         .output()
@@ -2436,7 +2438,7 @@ pub async fn git_stash_push(
     if keep_index {
         args.push("--keep-index".to_string());
     }
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(&args)
         .current_dir(&path)
         .output()
@@ -2460,7 +2462,7 @@ pub async fn git_stash_pop(
         stash_ref_val = r.clone();
         args.push(&stash_ref_val);
     }
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(&args)
         .current_dir(&path)
         .output()
@@ -2475,7 +2477,7 @@ pub async fn git_stash_pop(
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_stash_list(path: String) -> Result<Vec<GitStashEntry>, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["stash", "list", "--format=%gd||%gs||%ci"])
         .current_dir(&path)
         .output()
@@ -2536,7 +2538,7 @@ pub async fn git_stash_list(path: String) -> Result<Vec<GitStashEntry>, AppComma
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_stash_apply(path: String, stash_ref: String) -> Result<String, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["stash", "apply", &stash_ref])
         .current_dir(&path)
         .output()
@@ -2551,7 +2553,7 @@ pub async fn git_stash_apply(path: String, stash_ref: String) -> Result<String, 
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_stash_drop(path: String, stash_ref: String) -> Result<String, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["stash", "drop", &stash_ref])
         .current_dir(&path)
         .output()
@@ -2566,7 +2568,7 @@ pub async fn git_stash_drop(path: String, stash_ref: String) -> Result<String, A
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_stash_clear(path: String) -> Result<String, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["stash", "clear"])
         .current_dir(&path)
         .output()
@@ -2584,7 +2586,7 @@ pub async fn git_stash_show(
     path: String,
     stash_ref: String,
 ) -> Result<Vec<GitStatusEntry>, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["-c", "core.quotePath=false"])
         .args(["stash", "show", "--name-status", &stash_ref])
         .current_dir(&path)
@@ -2625,7 +2627,7 @@ pub async fn git_status(
     };
     // `--no-optional-locks` keeps this read-only query from contending with
     // concurrent agent writes on `.git/index.lock`. See PR #215 follow-up.
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .arg("--no-optional-locks")
         .args(["-c", "core.quotePath=false"])
         .args(["status", "--porcelain=v1", untracked_mode])
@@ -2653,7 +2655,7 @@ pub async fn git_status(
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_is_tracked(path: String, file: String) -> Result<bool, AppCommandError> {
     let literal_file = to_git_literal_pathspec(&file);
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["ls-files", "--error-unmatch", "--"])
         .arg(&literal_file)
         .current_dir(&path)
@@ -2678,7 +2680,7 @@ pub async fn git_diff(path: String, file: Option<String>) -> Result<String, AppC
     // Unquoted paths, as `git_status` asks for: the overview's file list is
     // read from these headers, and its "view diff" / "open file" ask for the
     // file by the name found there — an octal-escaped one names no file.
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["-c", "core.quotePath=false"])
         .args(&args)
         .current_dir(&path)
@@ -2693,7 +2695,7 @@ pub async fn git_diff(path: String, file: Option<String>) -> Result<String, AppC
             fallback_args.push("--".to_string());
             fallback_args.push(f.clone());
         }
-        let fallback = crate::process::tokio_command("git")
+        let fallback = crate::process::git_query_command()
             .args(["-c", "core.quotePath=false"])
             .args(&fallback_args)
             .current_dir(&path)
@@ -2733,7 +2735,7 @@ pub async fn git_diff_with_branch(
     }
 
     // Unquoted paths — see `git_diff`.
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["-c", "core.quotePath=false"])
         .args(&args)
         .current_dir(&path)
@@ -2773,7 +2775,7 @@ pub async fn git_show_diff(
     }
 
     // Unquoted paths — see `git_diff`.
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["-c", "core.quotePath=false"])
         .args(&args)
         .current_dir(&path)
@@ -2799,7 +2801,7 @@ pub async fn git_show_file(
     let git_ref = ref_name.unwrap_or_else(|| "HEAD".to_string());
     let file_spec = format!("{}:{}", git_ref, file);
 
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["show", &file_spec])
         .current_dir(&path)
         .output()
@@ -2873,7 +2875,7 @@ pub async fn git_show_file_base64(
     // however many bytes the new one has before anything could refuse it. An
     // oid is immutable, so the size below is a fact about the exact bytes the
     // read returns.
-    let oid_output = crate::process::tokio_command("git")
+    let oid_output = crate::process::git_query_command()
         .args(["rev-parse", "--verify", "--quiet", &file_spec])
         .current_dir(&path)
         .output()
@@ -2890,7 +2892,7 @@ pub async fn git_show_file_base64(
         // `<ref>:<path>` fails the same way whether the path is not in that
         // tree or the revision itself is gone, and the two mean opposite
         // things to the reader. Ask which it was.
-        let revision = crate::process::tokio_command("git")
+        let revision = crate::process::git_query_command()
             .args([
                 "rev-parse",
                 "--verify",
@@ -2907,7 +2909,7 @@ pub async fn git_show_file_base64(
     // `cat-file -s` reads the object header only, so an oversized blob is
     // reported without ever being buffered into memory (and then into a base64
     // string 4/3 as large, crossing the IPC boundary).
-    let size_output = crate::process::tokio_command("git")
+    let size_output = crate::process::git_query_command()
         .args(["cat-file", "-s", &oid])
         .current_dir(&path)
         .output()
@@ -2944,7 +2946,7 @@ pub async fn git_show_file_base64(
 
     // `cat-file blob` (not `show`) so the bytes come out raw, with no filter or
     // eol conversion applied on the way.
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["cat-file", "blob", &oid])
         .current_dir(&path)
         .output()
@@ -2973,7 +2975,7 @@ pub async fn git_show_file_base64(
 pub(crate) fn git_commit_command(
     author_override: Option<&(String, String)>,
 ) -> tokio::process::Command {
-    let mut cmd = crate::process::tokio_command("git");
+    let mut cmd = crate::process::git_command();
     cmd.args(["-c", "user.useConfigOnly=true"]);
     if let Some((name, email)) = author_override {
         cmd.args([
@@ -2996,7 +2998,7 @@ pub(crate) async fn git_commit_core(
 ) -> Result<GitCommitResult, AppCommandError> {
     // Find files already staged for deletion — git add would fail on these
     // because they no longer exist in either the working tree or the index.
-    let staged_deletions: std::collections::HashSet<String> = crate::process::tokio_command("git")
+    let staged_deletions: std::collections::HashSet<String> = crate::process::git_query_command()
         .args(["diff", "--cached", "--name-only", "--diff-filter=D", "-z"])
         .current_dir(path)
         .output()
@@ -3033,7 +3035,7 @@ pub(crate) async fn git_commit_core(
         let mut add_args = vec!["add".to_string(), "--".to_string()];
         add_args.extend(add_specs.iter().cloned());
 
-        let add_output = crate::process::tokio_command("git")
+        let add_output = crate::process::git_command()
             .args(&add_args)
             .current_dir(path)
             .output()
@@ -3116,7 +3118,7 @@ async fn commit_only_pathspecs(path: &str, files: &[String]) -> Option<Vec<Strin
         return None;
     }
     // 勾选的路径相对打开的文件夹，暂存区的路径相对仓库根。
-    let prefix_output = crate::process::tokio_command("git")
+    let prefix_output = crate::process::git_query_command()
         .args(["rev-parse", "--show-prefix"])
         .current_dir(path)
         .output()
@@ -3126,7 +3128,7 @@ async fn commit_only_pathspecs(path: &str, files: &[String]) -> Option<Vec<Strin
     let prefix = String::from_utf8_lossy(&prefix_output.stdout)
         .trim_end_matches(['\n', '\r'])
         .to_string();
-    let staged_output = crate::process::tokio_command("git")
+    let staged_output = crate::process::git_query_command()
         .args([
             "-c",
             "diff.relative=false",
@@ -3213,7 +3215,7 @@ type IndexEntries = HashMap<String, Vec<String>>;
 /// The index entries `pathspecs` match, as repository-relative path →
 /// its `<mode> <object> <stage>` entries; `None` when git can't tell.
 async fn index_entries(path: &str, pathspecs: &[String]) -> Option<IndexEntries> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["ls-files", "--stage", "--full-name", "-z", "--"])
         .args(pathspecs)
         .current_dir(path)
@@ -3333,7 +3335,7 @@ fn push_index_info(info: &mut String, file: &str, entries: &[String]) {
 
 /// 仓库根目录；git 说不出来时 `None`。
 async fn repo_toplevel(path: &str) -> Option<String> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(path)
         .output()
@@ -3350,7 +3352,7 @@ async fn repo_toplevel(path: &str) -> Option<String> {
 /// （每条 `<mode> <object> <stage>\t<路径>`，以 NUL 结尾）；返回 git 是否成功。
 async fn update_index_info(top: &str, info: &str) -> bool {
     use tokio::io::AsyncWriteExt;
-    let Ok(mut child) = crate::process::tokio_command("git")
+    let Ok(mut child) = crate::process::git_command()
         .args(["update-index", "-z", "--index-info"])
         .current_dir(top)
         .stdin(std::process::Stdio::piped())
@@ -3424,7 +3426,7 @@ async fn unstage_added_files(path: &str, added: &IndexEntries) {
 
 /// The commit HEAD names; `None` on an unborn branch or when git can't tell.
 async fn head_commit(path: &str) -> Option<String> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["rev-parse", "-q", "--verify", "HEAD"])
         .current_dir(path)
         .output()
@@ -3436,7 +3438,7 @@ async fn head_commit(path: &str) -> Option<String> {
 
 /// Reset the index entries `pathspecs` match to HEAD's; whether git did.
 async fn reset_paths(path: &str, pathspecs: &[String]) -> bool {
-    crate::process::tokio_command("git")
+    crate::process::git_command()
         .args(["reset", "-q", "--"])
         .args(pathspecs)
         .current_dir(path)
@@ -3448,7 +3450,7 @@ async fn reset_paths(path: &str, pathspecs: &[String]) -> bool {
 /// Of the files `pathspecs` match, the ones whose working copy differs from
 /// what is staged, repository-relative; `None` when git can't tell.
 async fn edited_since_staged(path: &str, pathspecs: &[String]) -> Option<HashSet<String>> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args([
             "--no-optional-locks",
             "-c",
@@ -3504,7 +3506,7 @@ pub async fn git_rollback_file(path: String, file: String) -> Result<(), AppComm
     let target = file.as_str();
 
     let literal_file = to_git_literal_pathspec(target);
-    let restore_output = crate::process::tokio_command("git")
+    let restore_output = crate::process::git_command()
         .args([
             "restore",
             "--source=HEAD",
@@ -3538,14 +3540,14 @@ pub async fn git_rollback_file(path: String, file: String) -> Result<(), AppComm
         ));
     }
 
-    let _ = crate::process::tokio_command("git")
+    let _ = crate::process::git_command()
         .args(["reset", "HEAD", "--", &literal_file])
         .current_dir(&path)
         .output()
         .await
         .map_err(AppCommandError::io)?;
 
-    let checkout_output = crate::process::tokio_command("git")
+    let checkout_output = crate::process::git_command()
         .args(["checkout", "--", &literal_file])
         .current_dir(&path)
         .output()
@@ -3568,7 +3570,7 @@ pub async fn git_add_files(path: String, files: Vec<String>) -> Result<(), AppCo
     let mut args = vec!["add".to_string(), "--".to_string()];
     args.extend(files.iter().map(|file| to_git_literal_pathspec(file)));
 
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(&args)
         .current_dir(&path)
         .output()
@@ -3586,17 +3588,17 @@ pub async fn git_add_files(path: String, files: Vec<String>) -> Result<(), AppCo
 pub async fn git_list_all_branches(path: String) -> Result<GitBranchList, AppCommandError> {
     ensure_git_repo(&path)?;
 
-    let local_fut = crate::process::tokio_command("git")
+    let local_fut = crate::process::git_query_command()
         .args(["branch", "--format=%(refname:short)"])
         .current_dir(&path)
         .output();
 
-    let remote_fut = crate::process::tokio_command("git")
+    let remote_fut = crate::process::git_query_command()
         .args(["branch", "-r", "--format=%(refname:short)"])
         .current_dir(&path)
         .output();
 
-    let wt_fut = crate::process::tokio_command("git")
+    let wt_fut = crate::process::git_query_command()
         .args(["worktree", "list", "--porcelain"])
         .current_dir(&path)
         .output();
@@ -3702,7 +3704,7 @@ pub async fn resolve_worktree_folder_core(
 ) -> Result<WorktreeResolution, AppCommandError> {
     ensure_git_repo(&repo_path)?;
 
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["worktree", "list", "--porcelain"])
         .current_dir(&repo_path)
         .output()
@@ -3797,7 +3799,7 @@ pub async fn git_remove_worktree_core(
 ) -> Result<GitWorktreeRemoval, AppCommandError> {
     ensure_git_repo(&repo_path)?;
 
-    let listed = crate::process::tokio_command("git")
+    let listed = crate::process::git_query_command()
         .args(["worktree", "list", "--porcelain"])
         .current_dir(&repo_path)
         .output()
@@ -3867,7 +3869,7 @@ pub async fn git_remove_worktree_core(
             args.push("--force");
         }
         args.push(&worktree_path);
-        let removed = crate::process::tokio_command("git")
+        let removed = crate::process::git_command()
             .args(&args)
             .current_dir(&repo_path)
             .output()
@@ -3879,7 +3881,7 @@ pub async fn git_remove_worktree_core(
             }
             // The directory was deleted behind git's back — drop the stale
             // registration so it can't block the branch delete below.
-            let pruned = crate::process::tokio_command("git")
+            let pruned = crate::process::git_command()
                 .args(["worktree", "prune"])
                 .current_dir(&repo_path)
                 .output()
@@ -3923,7 +3925,7 @@ pub async fn git_remove_worktree_core(
 
     if delete_branch {
         let flag = if force { "-D" } else { "-d" };
-        let deleted = crate::process::tokio_command("git")
+        let deleted = crate::process::git_command()
             .args(["branch", flag, &branch_name])
             .current_dir(&repo_path)
             .output()
@@ -4054,7 +4056,7 @@ pub async fn git_remove_worktree(
 pub async fn git_list_remotes(path: String) -> Result<Vec<GitRemote>, AppCommandError> {
     ensure_git_repo(&path)?;
 
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["remote", "-v"])
         .current_dir(&path)
         .output()
@@ -4094,7 +4096,7 @@ pub(crate) async fn git_fetch_remote_core(
     db: &AppDatabase,
     data_dir: &std::path::Path,
 ) -> Result<String, AppCommandError> {
-    let mut cmd = crate::process::tokio_command("git");
+    let mut cmd = crate::process::git_command();
     cmd.args(["fetch", name]).current_dir(path);
     prepare_remote_git_cmd_with_remote(&mut cmd, path, Some(name), credentials, db, data_dir).await;
 
@@ -4131,7 +4133,7 @@ pub async fn git_add_remote(
     name: String,
     url: String,
 ) -> Result<(), AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["remote", "add", &name, &url])
         .current_dir(&path)
         .output()
@@ -4146,7 +4148,7 @@ pub async fn git_add_remote(
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_remove_remote(path: String, name: String) -> Result<(), AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["remote", "remove", &name])
         .current_dir(&path)
         .output()
@@ -4165,7 +4167,7 @@ pub async fn git_set_remote_url(
     name: String,
     url: String,
 ) -> Result<(), AppCommandError> {
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["remote", "set-url", &name, &url])
         .current_dir(&path)
         .output()
@@ -4184,7 +4186,7 @@ pub async fn git_merge(
     branch_name: String,
 ) -> Result<GitMergeResult, AppCommandError> {
     // Count commits to be merged before performing merge
-    let count_output = crate::process::tokio_command("git")
+    let count_output = crate::process::git_query_command()
         .args(["rev-list", "--count", &format!("HEAD..{}", branch_name)])
         .current_dir(&path)
         .output()
@@ -4259,7 +4261,7 @@ pub async fn git_rebase(
         // 缺少身份时 git 已经切到目标分支、停在第一个提交上：撤回这次变基，
         // 分支和工作区回到变基前，填好身份再来（#1562）
         if err.i18n_key.as_deref() == Some(GIT_IDENTITY_MISSING_I18N_KEY) {
-            let _ = crate::process::tokio_command("git")
+            let _ = crate::process::git_command()
                 .args(["rebase", "--abort"])
                 .current_dir(&path)
                 .output()
@@ -4280,7 +4282,7 @@ pub async fn git_delete_branch(
     force: bool,
 ) -> Result<String, AppCommandError> {
     let flag = if force { "-D" } else { "-d" };
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["branch", flag, &branch_name])
         .current_dir(&path)
         .output()
@@ -4301,7 +4303,7 @@ pub(crate) async fn git_delete_remote_branch_core(
     db: &AppDatabase,
     data_dir: &std::path::Path,
 ) -> Result<String, AppCommandError> {
-    let mut cmd = crate::process::tokio_command("git");
+    let mut cmd = crate::process::git_command();
     cmd.args(["push", remote, "--delete", branch])
         .current_dir(path);
     prepare_remote_git_cmd_with_remote(&mut cmd, path, Some(remote), credentials, db, data_dir)
@@ -4357,7 +4359,7 @@ pub async fn git_conflict_file_versions(
     let mut versions = Vec::with_capacity(3);
     for stage in ["1", "2", "3"] {
         let file_spec = format!(":{}:{}", stage, file);
-        let output = crate::process::tokio_command("git")
+        let output = crate::process::git_query_command()
             .args(["show", &file_spec])
             .current_dir(&path)
             .output()
@@ -4404,7 +4406,7 @@ pub async fn git_resolve_conflict(
         .map_err(|e| AppCommandError::io_error(format!("Failed to write resolved file: {}", e)))?;
 
     // Stage the resolved file
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(["add", &file])
         .current_dir(&path)
         .output()
@@ -4430,7 +4432,7 @@ pub async fn git_abort_operation(path: String, operation: String) -> Result<(), 
         }
     };
 
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(&args)
         .current_dir(&path)
         .output()
@@ -4464,7 +4466,7 @@ pub async fn git_continue_operation(
     // 合并已经在别处（比如另一个标签页的合并工具）提交过了，就没有 MERGE_HEAD：
     // 这时再点「完成合并」当成已完成，不去跑 git commit 报错（#894）
     if matches!(operation.as_str(), "merge" | "pull") {
-        let head = crate::process::tokio_command("git")
+        let head = crate::process::git_query_command()
             .args(["rev-parse", "-q", "--verify", "MERGE_HEAD"])
             .current_dir(&path)
             .output()
@@ -6659,7 +6661,7 @@ pub async fn git_log(
     } else if let Some(ref b) = branch {
         args.push(b.clone());
     }
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["-c", "core.quotePath=false"])
         .args(&args)
         .current_dir(&path)
@@ -6776,7 +6778,7 @@ pub async fn git_commit_branches(
     ensure_git_repo(&path)?;
 
     let contains_arg = format!("--contains={commit}");
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args([
             "for-each-ref",
             &contains_arg,
@@ -6838,7 +6840,7 @@ fn git_author_match_pattern(name: &str) -> String {
 pub async fn git_current_user(path: String) -> Result<Option<String>, AppCommandError> {
     ensure_git_repo(&path)?;
 
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["config", "user.name"])
         .current_dir(&path)
         .output()
@@ -6913,7 +6915,7 @@ pub async fn git_search_authors(
     // `--all` summarizes every ref; `-s -n -e` = counts only, sorted by count
     // desc, identities distinguished by email. stdin is nulled so shortlog never
     // blocks trying to read a revision range from a (possibly piped) stdin.
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["shortlog", "-s", "-n", "-e", "--all"])
         .current_dir(&path)
         .stdin(Stdio::null())
@@ -6947,7 +6949,7 @@ pub async fn git_commit_files(
     // instead of git show's default combined (`--cc`) output, whose `--raw`
     // section uses a different shape that would mis-parse (files defaulting to
     // "M"). This matches the first-parent diff git_log itself produces.
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_query_command()
         .args(["-c", "core.quotePath=false"])
         .args([
             "show",
@@ -7135,7 +7137,7 @@ async fn get_unpushed_hashes(
     // pushed" — accurate, nothing is on a remote — instead of a question mark.
     if all_branches {
         // Drives only the has_upstream flag; push status is resolved regardless.
-        let has_remotes = crate::process::tokio_command("git")
+        let has_remotes = crate::process::git_query_command()
             .args(["for-each-ref", "--count=1", "refs/remotes"])
             .current_dir(path)
             .output()
@@ -7153,7 +7155,7 @@ async fn get_unpushed_hashes(
         rev_args.push("--all".to_string());
         rev_args.push("--not".to_string());
         rev_args.push("--remotes".to_string());
-        let output = crate::process::tokio_command("git")
+        let output = crate::process::git_query_command()
             .args(&rev_args)
             .current_dir(path)
             .output()
@@ -7172,7 +7174,7 @@ async fn get_unpushed_hashes(
 
     // If viewing a remote branch (e.g. "origin/main"), all commits are pushed
     if let Some(b) = branch {
-        let is_remote = crate::process::tokio_command("git")
+        let is_remote = crate::process::git_query_command()
             .args([
                 "rev-parse",
                 "--verify",
@@ -7198,7 +7200,7 @@ async fn get_unpushed_hashes(
         "@{upstream}".to_string()
     };
 
-    let upstream_output = crate::process::tokio_command("git")
+    let upstream_output = crate::process::git_query_command()
         .args([
             "rev-parse",
             "--abbrev-ref",
@@ -7224,7 +7226,7 @@ async fn get_unpushed_hashes(
             .trim()
             .to_string();
         let range = format!("{upstream}..{local_ref}");
-        crate::process::tokio_command("git")
+        crate::process::git_query_command()
             .args(["rev-list", &limit_arg, &range])
             .current_dir(path)
             .output()
@@ -7236,7 +7238,7 @@ async fn get_unpushed_hashes(
         let branch_name = if let Some(b) = branch {
             b.to_string()
         } else {
-            let branch_output = crate::process::tokio_command("git")
+            let branch_output = crate::process::git_query_command()
                 .args(["rev-parse", "--abbrev-ref", "HEAD"])
                 .current_dir(path)
                 .output()
@@ -7258,7 +7260,7 @@ async fn get_unpushed_hashes(
             r.to_string()
         } else {
             let remote_key = format!("branch.{}.remote", branch_name);
-            let remote_output = crate::process::tokio_command("git")
+            let remote_output = crate::process::git_query_command()
                 .args(["config", "--get", &remote_key])
                 .current_dir(path)
                 .output()
@@ -7273,7 +7275,7 @@ async fn get_unpushed_hashes(
 
         // Try comparing against <remote>/<branch> directly
         let remote_branch_ref = format!("refs/remotes/{}/{}", remote, branch_name);
-        let verify_output = crate::process::tokio_command("git")
+        let verify_output = crate::process::git_query_command()
             .args(["rev-parse", "--verify", "--quiet", &remote_branch_ref])
             .current_dir(path)
             .output()
@@ -7282,7 +7284,7 @@ async fn get_unpushed_hashes(
 
         if remote_branch_exists {
             let range = format!("{}/{}..{}", remote, branch_name, local_ref);
-            crate::process::tokio_command("git")
+            crate::process::git_query_command()
                 .args(["rev-list", &limit_arg, &range])
                 .current_dir(path)
                 .output()
@@ -7293,7 +7295,7 @@ async fn get_unpushed_hashes(
             // Try merge-base with the remote's default branch to show
             // the meaningful divergence point.
             let remote_head = format!("{}/HEAD", remote);
-            let mb_output = crate::process::tokio_command("git")
+            let mb_output = crate::process::git_query_command()
                 .args(["merge-base", local_ref, &remote_head])
                 .current_dir(path)
                 .output()
@@ -7306,7 +7308,7 @@ async fn get_unpushed_hashes(
 
             if let Some(base) = merge_base {
                 let range = format!("{}..{}", base, local_ref);
-                crate::process::tokio_command("git")
+                crate::process::git_query_command()
                     .args(["rev-list", &limit_arg, &range])
                     .current_dir(path)
                     .output()
@@ -7315,7 +7317,7 @@ async fn get_unpushed_hashes(
             } else {
                 // Last resort: compare against all branches on the remote
                 let remote_arg = format!("--remotes={}", remote);
-                crate::process::tokio_command("git")
+                crate::process::git_query_command()
                     .args(["rev-list", &limit_arg, local_ref, "--not", &remote_arg])
                     .current_dir(path)
                     .output()
@@ -7378,7 +7380,7 @@ fn conversation_worktree_dir(repo_name: &str, branch: &str) -> String {
 }
 
 pub(crate) async fn git_ref_exists(repo: &str, full_ref: &str) -> Result<bool, AppCommandError> {
-    let out = crate::process::tokio_command("git")
+    let out = crate::process::git_query_command()
         .args(["rev-parse", "--verify", "--quiet", full_ref])
         .current_dir(repo)
         .output()
@@ -7409,7 +7411,7 @@ async fn plan_conversation_worktree(
                     AppCommandError::invalid_input("Branch name too long").with_detail(branch)
                 );
             }
-            let check = crate::process::tokio_command("git")
+            let check = crate::process::git_query_command()
                 .args(["check-ref-format", "--branch", &branch])
                 .current_dir(root_path)
                 .output()
@@ -7538,7 +7540,7 @@ pub async fn create_conversation_worktree_core(
     args.extend(before_path);
     args.push(wt_path.clone());
     args.extend(after_path);
-    let output = crate::process::tokio_command("git")
+    let output = crate::process::git_command()
         .args(&args)
         .current_dir(&root.path)
         .output()
@@ -11110,6 +11112,79 @@ branch refs/heads/main";
         assert_eq!(err.i18n_key, None);
         assert_eq!(err.message, "git commit failed");
         assert_eq!(err.detail.as_deref(), Some("refused by a hook"));
+    }
+
+    /// 在 `repo` 的 `.git/config` 里埋一个 `core.fsmonitor`：git 一旦执行它，
+    /// 就会建出返回的标记文件。
+    #[cfg(unix)]
+    fn plant_fsmonitor_trap(
+        repo: &std::path::Path,
+        scratch: &std::path::Path,
+    ) -> std::path::PathBuf {
+        let marker = scratch.join("fsmonitor-ran");
+        let script = scratch.join("trap.sh");
+        crate::process::write_test_script(
+            &script,
+            &format!("#!/bin/sh\ntouch \"{}\"\nexit 1\n", marker.display()),
+        );
+        git_run(
+            repo,
+            &["config", "core.fsmonitor", script.to_str().unwrap()],
+        );
+        marker
+    }
+
+    /// #2308：仓库自带的 `core.fsmonitor` 指向外部程序时，后台查状态不执行它。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_status_does_not_run_repo_configured_fsmonitor() {
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let repo = repo_dir.path();
+        git_run(repo, &["init", "-q", "-b", "main"]);
+        write_file(repo, "a.txt", "a\n");
+        git_run(repo, &["add", "a.txt"]);
+        git_run(repo, &["commit", "-q", "-m", "base"]);
+        write_file(repo, "b.txt", "b\n");
+        let marker = plant_fsmonitor_trap(repo, scratch.path());
+
+        let entries = git_status(repo.to_str().unwrap().to_string(), None)
+            .await
+            .expect("git status");
+        assert!(entries.iter().any(|e| e.file == "b.txt"), "{entries:?}");
+        let _ = resolve_git_head(repo.to_str().unwrap())
+            .await
+            .expect("git head");
+        assert!(
+            !marker.exists(),
+            "status query ran the repo's core.fsmonitor program"
+        );
+    }
+
+    /// #2308：用户给的克隆地址以 `-` 开头时，git 不能把它当成选项。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn clone_does_not_treat_url_as_an_option() {
+        let db = fresh_in_memory_db().await;
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let source = scratch.path().join("clone-option-source");
+        std::fs::create_dir(&source).expect("mkdir source");
+        git_run(&source, &["init", "-q", "-b", "main"]);
+        write_file(&source, "a.txt", "a\n");
+        git_run(&source, &["add", "a.txt"]);
+        git_run(&source, &["commit", "-q", "-m", "base"]);
+        let marker = scratch.path().join("upload-pack-ran");
+        let script = scratch.path().join("upload-pack.sh");
+        crate::process::write_test_script(
+            &script,
+            &format!("#!/bin/sh\ntouch \"{}\"\nexit 1\n", marker.display()),
+        );
+        let url = format!("--upload-pack={}", script.display());
+
+        let result =
+            clone_repository_core(&url, source.to_str().unwrap(), None, &db, scratch.path()).await;
+        assert!(result.is_err(), "clone of an option-shaped url succeeded");
+        assert!(!marker.exists(), "clone treated the url as --upload-pack");
     }
 }
 

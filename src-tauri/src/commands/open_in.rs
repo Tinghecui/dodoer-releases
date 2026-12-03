@@ -58,6 +58,9 @@ struct VsCodeLaunch {
     program: PathBuf,
     /// Extra args inserted before the target path (`open -a "Visual Studio Code"`).
     args_prefix: Vec<OsString>,
+    /// 在路径前面加 `--`，以 `-` 开头的路径不会被 Code 当成选项（#2308）。
+    /// 只给 Code 自己的程序加：macOS 的 `open` 不一定认 `--`。
+    end_options_before_target: bool,
 }
 
 impl VsCodeLaunch {
@@ -65,6 +68,7 @@ impl VsCodeLaunch {
         Self {
             program: prefer_gui_binary(program),
             args_prefix: Vec::new(),
+            end_options_before_target: true,
         }
     }
 
@@ -73,6 +77,7 @@ impl VsCodeLaunch {
         Self {
             program: PathBuf::from("open"),
             args_prefix: vec![OsString::from("-a"), OsString::from(app_name)],
+            end_options_before_target: false,
         }
     }
 }
@@ -205,6 +210,9 @@ fn spawn_vscode(launch: &VsCodeLaunch, target: &Path) -> Result<(), AppCommandEr
     for arg in &launch.args_prefix {
         command.arg(arg);
     }
+    if launch.end_options_before_target {
+        command.arg("--");
+    }
     command
         .arg(target)
         .stdin(Stdio::null())
@@ -231,7 +239,7 @@ mod tests {
             let stub = dir.join("code.cmd");
             fs::write(
                 &stub,
-                format!("@echo off\r\necho %1>\"{}\"\r\n", marker.display()),
+                format!("@echo off\r\necho %*>\"{}\"\r\n", marker.display()),
             )
             .expect("write stub");
             stub
@@ -242,7 +250,7 @@ mod tests {
             crate::process::write_test_script(
                 &stub,
                 &format!(
-                    "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"{}\"\n",
+                    "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"{}\"\n",
                     marker.display()
                 ),
             );
@@ -335,7 +343,7 @@ mod tests {
     }
 
     /// Run the stub against `dir/<target_name>` and return what it recorded as
-    /// its first argument.
+    /// its arguments (space-joined).
     async fn record_launch_arg(target_name: &str) -> (PathBuf, String) {
         let dir = tempfile::tempdir().expect("tempdir");
         let target = dir.path().join(target_name);
@@ -377,6 +385,14 @@ mod tests {
             recorded.contains(expected.as_ref()),
             "stub recorded {recorded:?}, expected to contain {expected:?} whole"
         );
+    }
+
+    /// #2308：路径前面要有 `--`，以 `-` 开头的文件名不会被 Code 当成选项。
+    #[tokio::test]
+    async fn spawn_ends_options_before_the_target_path() {
+        let (target, recorded) = record_launch_arg("-n").await;
+        let expected = format!("-- {}", target.to_string_lossy());
+        assert_eq!(recorded, expected, "stub recorded {recorded:?}");
     }
 
     #[tokio::test]

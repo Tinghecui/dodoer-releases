@@ -5653,6 +5653,7 @@
     "name": "Name",
     "baseUrl": "Dienst-URL",
     "token": "Zugriffstoken",
+    "tokenHint": "Für einen CoTeam-Arbeitsbereich ein Geräte-Token einfügen, das im Portal unter Mein Konto → Meine Geräte erstellt wurde – nicht das Anmeldepasswort.",
     "customHeaders": "Benutzerdefinierte Header",
     "customHeaderName": "Header-Name",
     "customHeaderValue": "Header-Wert",

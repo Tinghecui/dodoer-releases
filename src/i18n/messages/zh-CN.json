@@ -5673,6 +5673,7 @@
     "name": "名称",
     "baseUrl": "服务地址",
     "token": "访问 Token",
+    "tokenHint": "连 CoTeam 的工作环境时，这里填门户「我的账户 → 我的设备」里新建的设备令牌，不是登录密码。",
     "customHeaders": "自定义请求头",
     "customHeaderName": "请求头名称",
     "customHeaderValue": "请求头值",

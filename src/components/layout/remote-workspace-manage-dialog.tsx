@@ -588,10 +588,18 @@ export function RemoteWorkspaceManageDialog({
                         id="remote-workspace-token"
                         type="password"
                         value={draft.token}
+                        aria-describedby="remote-workspace-token-hint"
                         onChange={(event) =>
                           updateDraft({ token: event.target.value })
                         }
                       />
+                      {/* CoTeam 的工作环境只认设备令牌，登录密码连不上（cowork-codeg #2293） */}
+                      <p
+                        id="remote-workspace-token-hint"
+                        className="text-2xs text-muted-foreground"
+                      >
+                        {t("tokenHint")}
+                      </p>
                     </div>
                     <Collapsible
                       open={headersOpen}

@@ -5653,6 +5653,7 @@
     "name": "名稱",
     "baseUrl": "服務位址",
     "token": "存取 Token",
+    "tokenHint": "連 CoTeam 的工作環境時，這裡填入入口網站「我的帳戶 → 我的裝置」裡新建的裝置權杖，不是登入密碼。",
     "customHeaders": "自訂請求標頭",
     "customHeaderName": "標頭名稱",
     "customHeaderValue": "標頭值",

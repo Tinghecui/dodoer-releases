@@ -5673,6 +5673,7 @@
     "name": "Name",
     "baseUrl": "Service URL",
     "token": "Access token",
+    "tokenHint": "For a CoTeam workspace, paste a device token created under My account → My devices in the portal, not your login password.",
     "customHeaders": "Custom headers",
     "customHeaderName": "Header name",
     "customHeaderValue": "Header value",

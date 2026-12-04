@@ -5653,6 +5653,7 @@
     "name": "名前",
     "baseUrl": "サービス URL",
     "token": "アクセストークン",
+    "tokenHint": "CoTeam のワークスペースに接続する場合は、ポータルの「マイアカウント → マイデバイス」で作成したデバイストークンを入力してください。ログインパスワードではありません。",
     "customHeaders": "カスタムヘッダー",
     "customHeaderName": "ヘッダー名",
     "customHeaderValue": "ヘッダーの値",

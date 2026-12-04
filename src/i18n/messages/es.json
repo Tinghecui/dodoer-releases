@@ -5653,6 +5653,7 @@
     "name": "Nombre",
     "baseUrl": "URL del servicio",
     "token": "Token de acceso",
+    "tokenHint": "Para un espacio de trabajo de CoTeam, pega un token de dispositivo creado en Mi cuenta → Mis dispositivos del portal, no tu contraseña de inicio de sesión.",
     "customHeaders": "Encabezados personalizados",
     "customHeaderName": "Nombre del encabezado",
     "customHeaderValue": "Valor del encabezado",

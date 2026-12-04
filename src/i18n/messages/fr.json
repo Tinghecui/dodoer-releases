@@ -5653,6 +5653,7 @@
     "name": "Nom",
     "baseUrl": "URL du service",
     "token": "Jeton d’accès",
+    "tokenHint": "Pour un espace de travail CoTeam, collez un jeton d’appareil créé dans Mon compte → Mes appareils sur le portail, et non votre mot de passe de connexion.",
     "customHeaders": "En-têtes personnalisés",
     "customHeaderName": "Nom de l'en-tête",
     "customHeaderValue": "Valeur de l'en-tête",

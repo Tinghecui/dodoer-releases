@@ -5653,6 +5653,7 @@
     "name": "이름",
     "baseUrl": "서비스 URL",
     "token": "액세스 토큰",
+    "tokenHint": "CoTeam 작업 환경에 연결할 때는 포털의 「내 계정 → 내 기기」에서 만든 기기 토큰을 입력하세요. 로그인 비밀번호가 아닙니다.",
     "customHeaders": "사용자 지정 헤더",
     "customHeaderName": "헤더 이름",
     "customHeaderValue": "헤더 값",

@@ -190,18 +190,24 @@ test("B4 文件树浏览与预览", async ({ page }) => {
       }
     )
     await point(
-      "点 README.md 再切到「预览」，看到渲染出来的标题 demo",
+      "点 README.md，看到渲染出来的标题 demo",
       "Markdown 文件的预览没有渲染出标题",
       async () => {
         await openFromTree(page, aux, "README.md")
-        await filesPane(page)
-          .getByRole("button", { name: "预览", exact: true })
-          .click()
-        await expect(
-          filesPane(page)
-            .getByRole("heading", { name: "demo", exact: true })
-            .first()
-        ).toBeVisible({ timeout: 20_000 })
+        // Markdown 点开直接是渲染视图，只有切到「编辑源码」以后才有「预览」按钮（12-03 那轮等这个按钮超时）；
+        // 万一记住了上次的源码模式，才点「预览」切回来
+        const heading = filesPane(page)
+          .getByRole("heading", { name: "demo", exact: true })
+          .first()
+        const preview = filesPane(page).getByRole("button", {
+          name: "预览",
+          exact: true,
+        })
+        await expect(heading.or(preview).first()).toBeVisible({
+          timeout: 20_000,
+        })
+        if (!(await heading.isVisible())) await preview.click()
+        await expect(heading).toBeVisible({ timeout: 20_000 })
         // 渲染出来的是标题，不是带 # 的源码
         await expect(
           filesPane(page).getByText("# demo", { exact: true })

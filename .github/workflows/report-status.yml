@@ -82,12 +82,13 @@ jobs:
           echo "cowork-codeg@${sha:0:12}：公开 CI / $NAME → $state（$desc）"
 
   # PR 一同步过来就开审，和 Test 同时跑（审查员只读代码，不等 Test 的结果）
+  # AUTOPILOT_AGY=vm：审查员是源仓库 agy-review.yml（hil-agy 上的 Antigravity），这里不派；没审成由它派过来（源仓库 .cowork/journal/2026-12-04-agy-runner.md）
   review:
     name: 派自动审查
     if: >-
       github.event.workflow_run.name == 'Test' && github.event.action == 'requested' &&
       github.event.workflow_run.run_attempt == 1 && startsWith(github.event.workflow_run.head_branch, 'pr/') &&
-      vars.AUTOPILOT != 'off'
+      vars.AUTOPILOT != 'off' && vars.AUTOPILOT_AGY != 'vm'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

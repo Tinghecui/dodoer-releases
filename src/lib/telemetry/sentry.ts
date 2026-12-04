@@ -73,9 +73,13 @@ const SPAN_OK = 1
 const SPAN_ERROR = 2
 
 let config: ClientTelemetry | null = null
+/** start() 时定下的来源端。Sentry 的 tag 不会进日志的 attributes，
+ *  所以事件通道的日志要自己带上它，收集器里才能按 surface 查。 */
+let logSurface: Surface = "web"
 
 export function start(next: ClientTelemetry, surface: Surface): void {
   config = next
+  logSurface = surface
   init({
     dsn: next.dsn,
     environment: next.environment,
@@ -539,6 +543,7 @@ function logDroppedLive(): boolean {
     clean: false,
     alive_ms: droppedLive.aliveMs,
     reason: droppedLive.reason,
+    surface: logSurface,
     ...droppedLive.page,
   })
   droppedLive = null
@@ -568,12 +573,16 @@ export function noteWs(note: WsNote, at?: number): void {
         logger.info("Event socket back", {
           down_ms: Math.round(now - reconnect.since),
           attempts: note.attempts,
+          surface: logSurface,
           ...pageState(),
         })
         reconnect = null
         logged = true
       } else if (connectMs !== null) {
-        logger.info("Event socket ready", { connect_ms: connectMs })
+        logger.info("Event socket ready", {
+          connect_ms: connectMs,
+          surface: logSurface,
+        })
         logged = true
       }
       if (logged) sendNow()
@@ -586,6 +595,7 @@ export function noteWs(note: WsNote, at?: number): void {
         code: note.code,
         clean: note.wasClean,
         alive_ms: aliveMs ?? -1,
+        surface: logSurface,
         ...pageState(),
       }
       if (note.wasClean) logger.info("Event socket closed", attributes)
@@ -741,6 +751,7 @@ export function sendFeedback(message: string, context: FeedbackContext): void {
 /** Test hook: forget budgets and socket state. */
 export function resetForTests(): void {
   config = null
+  logSurface = "web"
   errorsSent = 0
   lastSent.clear()
   logWindowStart = 0

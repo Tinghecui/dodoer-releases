@@ -406,7 +406,50 @@ describe("noteWs", () => {
     noteWs({ type: "ready", attempts: 0 }, now)
     expect(sdk.logger.info).toHaveBeenCalledWith("Event socket ready", {
       connect_ms: 250,
+      surface: "web",
     })
+  })
+
+  it("tags every socket log with the surface it came from", () => {
+    start(CONFIG, "web")
+    noteWs({ type: "connecting" })
+    noteWs({ type: "ready", attempts: 0 })
+    noteWs({ type: "reconnecting", reason: "network_lost" })
+    noteWs({ type: "connecting" })
+    noteWs({ type: "ready", attempts: 0 })
+    noteWs({ type: "closed", code: 1000, wasClean: true })
+    noteWs({ type: "closed", code: 1006, wasClean: false })
+    const surface = { surface: "web" }
+    expect(sdk.logger.info).toHaveBeenCalledWith(
+      "Event socket ready",
+      expect.objectContaining(surface)
+    )
+    expect(sdk.logger.info).toHaveBeenCalledWith(
+      "Event socket back",
+      expect.objectContaining(surface)
+    )
+    expect(sdk.logger.warn).toHaveBeenCalledWith(
+      "Event socket closed",
+      expect.objectContaining({ ...surface, reason: "network_lost" })
+    )
+    expect(sdk.logger.info).toHaveBeenCalledWith(
+      "Event socket closed",
+      expect.objectContaining({ ...surface, code: 1000 })
+    )
+    expect(sdk.logger.warn).toHaveBeenCalledWith(
+      "Event socket closed",
+      expect.objectContaining({ ...surface, code: 1006 })
+    )
+  })
+
+  it("tags socket logs from a remote desktop window as such", () => {
+    start(CONFIG, "remote-desktop")
+    noteWs({ type: "connecting" })
+    noteWs({ type: "ready", attempts: 0 })
+    expect(sdk.logger.info).toHaveBeenCalledWith(
+      "Event socket ready",
+      expect.objectContaining({ surface: "remote-desktop" })
+    )
   })
 
   it("sends the drop and the comeback right away, not after the 5 s batch (#1331)", () => {

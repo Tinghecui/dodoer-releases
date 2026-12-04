@@ -4732,11 +4732,18 @@ fn ensure_write_dir_in_workspace(root: &Path, dir: &Path) -> Result<(), AppComma
     Ok(())
 }
 
+/// 写操作被拒时带的 i18n 键，前端在 `Folder.workspaceContext` 下翻译（#2348）。
+pub(crate) const PATH_OUTSIDE_WORKSPACE_I18N_KEY: &str = "errors.pathOutsideWorkspace";
+
 fn path_outside_workspace_error() -> AppCommandError {
     AppCommandError::invalid_input(
         "Path resolves outside the workspace (through a symlink); refusing to write there",
     )
     .with_detail(PATH_OUTSIDE_WORKSPACE)
+    .with_i18n(
+        PATH_OUTSIDE_WORKSPACE_I18N_KEY,
+        std::collections::BTreeMap::new(),
+    )
 }
 
 /// The workspace boundary for a path the user picked in the file panel.
@@ -6017,12 +6024,57 @@ pub async fn read_file_for_edit(
     .await
 }
 
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn save_file_content(
+/// 已登记的工作区根（所有没删掉的文件夹的路径），给保存、另存副本找文件真正所属的根。
+async fn registered_workspace_roots(db: &AppDatabase) -> Result<Vec<PathBuf>, AppCommandError> {
+    let paths = folder_service::list_live_folder_paths(&db.conn)
+        .await
+        .map_err(AppCommandError::db)?;
+    Ok(paths.into_iter().map(PathBuf::from).collect())
+}
+
+/// 写操作实际要守的工作区根：前端可能按「所在目录 + 文件名」发请求，`root` 就是文件
+/// 所在的目录（可能是工作区里指到外面的软链目录本身，#2348）。`root` 落在某个已登记的
+/// 工作区根下面（按字面比较，不解析软链）时，用最深的那个登记根做边界；不在任何工作区里
+/// （用绝对路径打开的文件）照旧用 `root`。
+fn effective_write_root(root: &Path, registered_roots: &[PathBuf]) -> PathBuf {
+    registered_roots
+        .iter()
+        .filter(|candidate| !candidate.as_os_str().is_empty() && root.starts_with(candidate))
+        .max_by_key(|candidate| candidate.components().count())
+        .cloned()
+        .unwrap_or_else(|| root.to_path_buf())
+}
+
+pub async fn save_file_content_core(
+    db: &AppDatabase,
     root_path: String,
     path: String,
     content: String,
     expected_etag: Option<String>,
+) -> Result<FileSaveResult, AppCommandError> {
+    let roots = registered_workspace_roots(db).await?;
+    save_file_content_checked(root_path, path, content, expected_etag, roots).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn save_file_content(
+    db: tauri::State<'_, AppDatabase>,
+    root_path: String,
+    path: String,
+    content: String,
+    expected_etag: Option<String>,
+) -> Result<FileSaveResult, AppCommandError> {
+    save_file_content_core(&db, root_path, path, content, expected_etag).await
+}
+
+/// 保存的本体。`registered_roots` 是已登记的工作区根，见 [`effective_write_root`]。
+pub(crate) async fn save_file_content_checked(
+    root_path: String,
+    path: String,
+    content: String,
+    expected_etag: Option<String>,
+    registered_roots: Vec<PathBuf>,
 ) -> Result<FileSaveResult, AppCommandError> {
     let root = PathBuf::from(&root_path);
     if !root.exists() || !root.is_dir() {
@@ -6050,7 +6102,7 @@ pub async fn save_file_content(
         let parent = target
             .parent()
             .ok_or_else(|| AppCommandError::invalid_input("Cannot save path without parent"))?;
-        ensure_write_dir_in_workspace(&root, parent)?;
+        ensure_write_dir_in_workspace(&effective_write_root(&root, &registered_roots), parent)?;
 
         let link_meta = std::fs::symlink_metadata(&target).map_err(AppCommandError::io)?;
         if link_meta.file_type().is_symlink() {
@@ -6122,11 +6174,33 @@ fn build_local_copy_file_name(original_name: &str, attempt: usize) -> String {
     }
 }
 
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn save_file_copy(
+pub async fn save_file_copy_core(
+    db: &AppDatabase,
     root_path: String,
     path: String,
     content: String,
+) -> Result<FileSaveResult, AppCommandError> {
+    let roots = registered_workspace_roots(db).await?;
+    save_file_copy_checked(root_path, path, content, roots).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn save_file_copy(
+    db: tauri::State<'_, AppDatabase>,
+    root_path: String,
+    path: String,
+    content: String,
+) -> Result<FileSaveResult, AppCommandError> {
+    save_file_copy_core(&db, root_path, path, content).await
+}
+
+/// 另存副本的本体。`registered_roots` 见 [`effective_write_root`]。
+pub(crate) async fn save_file_copy_checked(
+    root_path: String,
+    path: String,
+    content: String,
+    registered_roots: Vec<PathBuf>,
 ) -> Result<FileSaveResult, AppCommandError> {
     let root = PathBuf::from(&root_path);
     if !root.exists() || !root.is_dir() {
@@ -6164,7 +6238,7 @@ pub async fn save_file_copy(
             })?
             .to_path_buf();
         ensure_user_navigable_path(&root, &parent)?;
-        ensure_write_dir_in_workspace(&root, &parent)?;
+        ensure_write_dir_in_workspace(&effective_write_root(&root, &registered_roots), &parent)?;
 
         let source_name = source
             .file_name()
@@ -7711,9 +7785,14 @@ mod tests {
             .expect("watch");
 
         let root_str = root.to_string_lossy().to_string();
-        let first = save_file_copy(root_str.clone(), "README.md".into(), "draft".into())
-            .await
-            .expect("save copy");
+        let first = save_file_copy_checked(
+            root_str.clone(),
+            "README.md".into(),
+            "draft".into(),
+            Vec::new(),
+        )
+        .await
+        .expect("save copy");
         assert_eq!(first.path, "README.local.md");
         assert_eq!(
             std::fs::read_to_string(root.join("README.local.md")).expect("read"),
@@ -7747,9 +7826,10 @@ mod tests {
         assert!(!saw_temp, "不该经过 .codeg-edit 临时文件");
 
         // 已经有 README.local.md 时建 README.local.2.md，不覆盖原来的副本
-        let second = save_file_copy(root_str, "README.md".into(), "again".into())
-            .await
-            .expect("save second copy");
+        let second =
+            save_file_copy_checked(root_str, "README.md".into(), "again".into(), Vec::new())
+                .await
+                .expect("save second copy");
         assert_eq!(second.path, "README.local.2.md");
         assert_eq!(
             std::fs::read_to_string(root.join("README.local.md")).expect("read"),
@@ -12028,12 +12108,36 @@ mod workspace_confinement_tests {
         );
     }
 
+    /// 保存、另存副本被拒时还要带 i18n 键，前端才显示中文原因而不是错误码（#2348）。
+    fn assert_save_outside_workspace<T: std::fmt::Debug>(
+        res: Result<T, AppCommandError>,
+        what: &str,
+    ) {
+        let err = res.expect_err(what);
+        assert_eq!(
+            err.detail.as_deref(),
+            Some(PATH_OUTSIDE_WORKSPACE),
+            "{what}: {err:?}"
+        );
+        assert_eq!(
+            err.i18n_key.as_deref(),
+            Some(PATH_OUTSIDE_WORKSPACE_I18N_KEY),
+            "{what}: {err:?}"
+        );
+    }
+
     #[tokio::test]
     async fn write_save_into_a_stray_symlinked_directory_is_refused() {
         let (_root, stray, root_arg) = root_with_stray_link();
-        let res =
-            save_file_content(root_arg, "kb/note.md".to_string(), "bye".to_string(), None).await;
-        assert_outside_workspace(res, "save through a stray link");
+        let res = save_file_content_checked(
+            root_arg,
+            "kb/note.md".to_string(),
+            "bye".to_string(),
+            None,
+            Vec::new(),
+        )
+        .await;
+        assert_save_outside_workspace(res, "save through a stray link");
         assert_eq!(
             std::fs::read_to_string(stray.path().join("note.md")).expect("read back"),
             "hello"
@@ -12043,9 +12147,96 @@ mod workspace_confinement_tests {
     #[tokio::test]
     async fn write_save_copy_into_a_stray_symlinked_directory_is_refused() {
         let (_root, stray, root_arg) = root_with_stray_link();
-        let res = save_file_copy(root_arg, "kb/note.md".to_string(), "bye".to_string()).await;
-        assert_outside_workspace(res, "save a copy through a stray link");
+        let res = save_file_copy_checked(
+            root_arg,
+            "kb/note.md".to_string(),
+            "bye".to_string(),
+            Vec::new(),
+        )
+        .await;
+        assert_save_outside_workspace(res, "save a copy through a stray link");
         assert!(!stray.path().join("note.local.md").exists());
+    }
+
+    /// #2348：编辑器按「所在目录 + 文件名」发保存，根就是软链目录 `kb` 本身。
+    /// 后端要按已登记的工作区根判断，照样拒绝，外面的文件不能被改。
+    #[tokio::test]
+    async fn write_save_with_the_stray_link_itself_as_root_is_refused() {
+        let (root, stray, _root_arg) = root_with_stray_link();
+        let link_dir = root.path().join("kb").to_string_lossy().into_owned();
+        let res = save_file_content_checked(
+            link_dir,
+            "note.md".to_string(),
+            "hello changed".to_string(),
+            None,
+            vec![root.path().to_path_buf()],
+        )
+        .await;
+        assert_save_outside_workspace(res, "save with the stray link as root");
+        assert_eq!(
+            std::fs::read_to_string(stray.path().join("note.md")).expect("read back"),
+            "hello"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_save_copy_with_the_stray_link_itself_as_root_is_refused() {
+        let (root, stray, _root_arg) = root_with_stray_link();
+        let link_dir = root.path().join("kb").to_string_lossy().into_owned();
+        let res = save_file_copy_checked(
+            link_dir,
+            "note.md".to_string(),
+            "bye".to_string(),
+            vec![root.path().to_path_buf()],
+        )
+        .await;
+        assert_save_outside_workspace(res, "save a copy with the stray link as root");
+        assert!(!stray.path().join("note.local.md").exists());
+    }
+
+    /// 不在任何已登记工作区里的文件（用绝对路径打开的）照旧能保存。
+    #[tokio::test]
+    async fn write_save_outside_every_registered_root_still_works() {
+        let (root, stray, _root_arg) = root_with_stray_link();
+        let other = tempfile::tempdir().expect("other");
+        let res = save_file_content_checked(
+            stray.path().to_string_lossy().into_owned(),
+            "note.md".to_string(),
+            "bye".to_string(),
+            None,
+            vec![root.path().to_path_buf(), other.path().to_path_buf()],
+        )
+        .await;
+        res.expect("a file outside every workspace saves as before");
+        assert_eq!(
+            std::fs::read_to_string(stray.path().join("note.md")).expect("read back"),
+            "bye"
+        );
+    }
+
+    #[test]
+    fn effective_write_root_picks_the_deepest_registered_root() {
+        let registered = vec![
+            PathBuf::from("/ws"),
+            PathBuf::from("/ws/wt"),
+            PathBuf::from("/wsx"),
+        ];
+        assert_eq!(
+            effective_write_root(Path::new("/ws/wt/kb"), &registered),
+            PathBuf::from("/ws/wt")
+        );
+        assert_eq!(
+            effective_write_root(Path::new("/ws/kb/sub"), &registered),
+            PathBuf::from("/ws")
+        );
+        assert_eq!(
+            effective_write_root(Path::new("/ws"), &registered),
+            PathBuf::from("/ws")
+        );
+        assert_eq!(
+            effective_write_root(Path::new("/elsewhere/dir"), &registered),
+            PathBuf::from("/elsewhere/dir")
+        );
     }
 
     #[tokio::test]
@@ -12143,11 +12334,12 @@ mod workspace_confinement_tests {
         )
         .await
         .expect("create through a link that stays inside");
-        save_file_content(
+        save_file_content_checked(
             root_arg.clone(),
             "docs/a.md".to_string(),
             "A".to_string(),
             None,
+            vec![PathBuf::from(&root_arg)],
         )
         .await
         .expect("save under a symlinked root");

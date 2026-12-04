@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import { queueWaitsOnIdleConnection } from "@/lib/queue-flush"
 import type { QueueFailureKind, QueuedMessage } from "./use-message-queue"
@@ -15,10 +15,10 @@ export type QueueAgentUnavailable = "not_installed" | "connect_failed" | null
  * 一边漏了以后消息就一直写「正在等待就绪」。
  *
  *   - 智能体用不了（连接出错、没装）：队首立刻标 `send_failed`，带重试；
- *   - 连上了但目标不对 / 会话一直没初始化完（#792、#868）：等满时限再连一次，
- *     队首标 `not_ready`；
- *   - 连接停在「未连接」、又没有连接在进行（#1118）：等满时限再连一次，队首标
- *     `not_ready`；
+ *   - 连上了但目标不对 / 会话一直没初始化完（#792、#868）、连接停在「未连接」
+ *     又没有连接在进行（#1118）：第一次等满时限只再连一次（已连上、只是会话
+ *     还在初始化的不打断，接着等），不标失败；再等满一个时限还没就绪，再连
+ *     一次并把队首标 `not_ready`（#1539：服务重启后读回长会话常超过 15 秒）；
  *   - 标成 `not_ready` 的，连接就绪后自动重试一次（#1539）；
  *   - 连接还在起来、只是慢（#1006）：不标失败，返回已等的秒数和「重新连接」。
  *
@@ -90,6 +90,25 @@ export function useQueueConnectWatchdog({
   const selectorsLoadingRef = useRef(selectorsLoading)
   const canForceReconnect = linkUp && canAutoConnect && agentUnavailable == null
   const canForceReconnectRef = useRef(canForceReconnect)
+  // #1539：已经为哪一条队首宽限过一次（第一次到点只重连、不标失败）。
+  // 计时器回调里读 ref，换成 state 是为了让计时从头再来一个时限。
+  const headId = head?.id ?? null
+  const headIdRef = useRef(headId)
+  const [graceHeadId, setGraceHeadId] = useState<string | null>(null)
+  const graceHeadIdRef = useRef(graceHeadId)
+  useEffect(() => {
+    headIdRef.current = headId
+    graceHeadIdRef.current = graceHeadId
+  }, [headId, graceHeadId])
+  const graceGeneration = graceHeadId != null && graceHeadId === headId ? 1 : 0
+  /** 到点时调：这条队首还没宽限过就记下来、返回 true（这次只重连、不标失败）。 */
+  const takeGrace = useCallback((): boolean => {
+    const id = headIdRef.current
+    if (id == null || graceHeadIdRef.current === id) return false
+    graceHeadIdRef.current = id
+    setGraceHeadId(id)
+    return true
+  }, [])
   useEffect(() => {
     connectionReadyRef.current = connectionReady
     selectorsLoadingRef.current = selectorsLoading
@@ -100,6 +119,9 @@ export function useQueueConnectWatchdog({
   // 等满时限还没就绪：目标不对的再请求一次连接（参数对的会被 connect 去重，
   // 要先断开再连），队首标失败、带重试。强制重连后台也做：发完就切走的，
   // 切回来同参数的连接会被去重，点重试还得再等一轮。
+  // #1539：第一次到点只宽限：目标不对的重连，会话还在初始化的不打断（服务
+  // 重启后读回长会话常超过 15 秒，强制重连只会从头再等一轮），都不标失败；
+  // 第二个时限到了才照上面做。
   const staleConnectedTarget =
     connStatus === "connected" && (!connectionReady || selectorsLoading)
   useStaleTargetFail({
@@ -108,7 +130,12 @@ export function useQueueConnectWatchdog({
     queueLength,
     headFailed,
     isReady: () => connectionReadyRef.current && !selectorsLoadingRef.current,
+    generation: graceGeneration,
     onTimeout: () => {
+      if (takeGrace()) {
+        if (!connectionReadyRef.current) retargetConnection()
+        return
+      }
       if (!connectionReadyRef.current) retargetConnection()
       else if (canForceReconnectRef.current) void forceReconnect()
       failHead("not_ready")
@@ -116,7 +143,8 @@ export function useQueueConnectWatchdog({
   })
 
   // #1118：连接停在「未连接」、眼下又没有连接在进行，自动连接不会再跑，排队的
-  // 消息就一直等下去。等满时限：再连一次，并把队首标失败、带重试。
+  // 消息就一直等下去。等满时限：再连一次；第一次只连（#1539），再等满一个
+  // 时限还没连上才把队首标失败、带重试。
   const queueIdleDisconnected =
     linkUp &&
     isActive &&
@@ -128,14 +156,16 @@ export function useQueueConnectWatchdog({
     queueLength,
     headFailed,
     isReady: () => !queueWaitsOnIdleConnection(composerConnStatus),
+    generation: graceGeneration,
     onTimeout: () => {
       handleFocus()
+      if (takeGrace()) return
       failHead("not_ready")
     },
   })
 
-  // #1539：上面两条到点标的是 not_ready（消息还没发出去过），就绪以后自动
-  // 重试一次，由排队区照常发出。再超时就留着失败。
+  // #1539：上面两条宽限过后到点标的是 not_ready（消息还没发出去过），就绪
+  // 以后自动重试一次，由排队区照常发出。再超时就留着失败。
   useNotReadyAutoRetry({
     head,
     ready: connectionReady && !selectorsLoading && linkUp,
@@ -155,7 +185,18 @@ export function useQueueConnectWatchdog({
     !queueIdleDisconnected &&
     composerConnStatus !== "connected" &&
     composerConnStatus !== "prompting"
-  const queueSlowWaitSeconds = useSlowConnectWait(queueWaitingForConnect)
+  // #1539：上面两条在宽限（第二个时限）里也算在等：从开始等算起满时限后
+  // 同样写「启动较慢，已等待 N 秒」，不标红，到第二个时限才标失败。
+  const queueWaitingInGrace =
+    linkUp &&
+    isActive &&
+    queueLength > 0 &&
+    !headFailed &&
+    agentUnavailable == null &&
+    (staleConnectedTarget || queueIdleDisconnected)
+  const queueSlowWaitSeconds = useSlowConnectWait(
+    queueWaitingForConnect || queueWaitingInGrace
+  )
   const handleQueueReconnect = useCallback(() => {
     void forceReconnect()
   }, [forceReconnect])

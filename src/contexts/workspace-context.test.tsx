@@ -2990,6 +2990,9 @@ function DecoupleProbe({
   return (
     <div>
       <button onClick={() => void openFilePreview("a.ts")}>open-a-f1</button>
+      <button onClick={() => void openFilePreview("kb/note.md")}>
+        open-kb-note
+      </button>
       <button onClick={() => void openFilePreview("a.ts", { folderId: 2 })}>
         open-a-f2
       </button>
@@ -3182,6 +3185,35 @@ describe("file tabs decoupled from the active folder", () => {
     expect(mockedApi.saveFileContent).toHaveBeenCalledTimes(1)
     expect(mockedApi.saveFileContent.mock.calls[0][0]).toBe("/repo2")
     expect(mockedApi.saveFileContent.mock.calls[0][1]).toBe("a.ts")
+    expect(mockedApi.saveFileContent.mock.calls[0][2]).toBe("dirty-local")
+  })
+
+  // #2348：工作区里的文件保存时带工作区根 + 相对路径，不能拆成「所在目录 + 文件名」，
+  // 否则软链目录 kb 本身成了根，后端拦不住经软链写到工作区外。
+  it("saves a file in a subdirectory through the workspace root, not its own directory", async () => {
+    mockedApi.saveFileContent.mockResolvedValue({
+      path: "kb/note.md",
+      etag: "saved",
+      mtime_ms: 2,
+      readonly: false,
+      line_ending: "lf",
+    })
+    const snap = renderDecouple()
+
+    await act(async () => {
+      screen.getByText("open-kb-note").click()
+    })
+    expect(snap().activeId).toBe(fileTabId("/repo/kb/note.md"))
+    await act(async () => {
+      screen.getByText("edit").click()
+    })
+    await act(async () => {
+      screen.getByText("save").click()
+    })
+
+    expect(mockedApi.saveFileContent).toHaveBeenCalledTimes(1)
+    expect(mockedApi.saveFileContent.mock.calls[0][0]).toBe("/repo")
+    expect(mockedApi.saveFileContent.mock.calls[0][1]).toBe("kb/note.md")
     expect(mockedApi.saveFileContent.mock.calls[0][2]).toBe("dirty-local")
   })
 
@@ -3915,7 +3947,90 @@ describe("工作区差异标签跟着文件流刷新", () => {
     )
     expect(snap.activeId).toBe(fileTabId("/repo/a.ts"))
   })
+
+  it("分支 ↔ 工作区比较标签：外部改了文件后原地重读，不抢当前标签（#1444）", async () => {
+    let snap: {
+      activeId: string | null
+      diff: { original?: string; modified?: string; loading?: boolean } | null
+    } = { activeId: null, diff: null }
+    render(
+      <WorkspaceProvider>
+        <BranchDiffWatchProbe onCapture={(s) => (snap = s)} />
+      </WorkspaceProvider>
+    )
+
+    mockedApi.gitShowFile.mockResolvedValue("base line")
+    readFilePreview.mockResolvedValue({
+      path: "notes.txt",
+      content: "base linesecond line",
+    })
+    await act(async () => {
+      screen.getByText("open-compare").click()
+    })
+    expect(snap.diff).toMatchObject({
+      original: "base line",
+      modified: "base linesecond line",
+    })
+    await act(async () => {
+      screen.getByText("open-a").click()
+    })
+    expect(snap.activeId).toBe(fileTabId("/repo/a.ts"))
+
+    // 终端里往 notes.txt 追加了一行。
+    readFilePreview.mockResolvedValue({
+      path: "notes.txt",
+      content: "base linesecond linecomparecheck",
+    })
+    await act(async () => {
+      workspaceStoreMock.emitRoot("/repo", ["notes.txt"])
+    })
+
+    await waitFor(() =>
+      expect(snap.diff).toMatchObject({
+        original: "base line",
+        modified: "base linesecond linecomparecheck",
+        loading: false,
+      })
+    )
+    expect(snap.activeId).toBe(fileTabId("/repo/a.ts"))
+    expect(mockedApi.gitShowFile).toHaveBeenLastCalledWith(
+      "/repo",
+      "notes.txt",
+      "qa-x"
+    )
+  })
 })
+
+function BranchDiffWatchProbe({
+  onCapture,
+}: {
+  onCapture: (snapshot: {
+    activeId: string | null
+    diff: { original?: string; modified?: string; loading?: boolean } | null
+  }) => void
+}) {
+  const { openBranchDiff, openFilePreview, fileTabs, activeFileTabId } =
+    useWorkspaceContext()
+  const diff = fileTabs.find((t) => t.id === "diff:branch:1:qa-x:notes.txt")
+  onCapture({
+    activeId: activeFileTabId,
+    diff: diff
+      ? {
+          original: diff.originalContent,
+          modified: diff.modifiedContent,
+          loading: diff.loading,
+        }
+      : null,
+  })
+  return (
+    <div>
+      <button onClick={() => void openBranchDiff("qa-x", "notes.txt")}>
+        open-compare
+      </button>
+      <button onClick={() => void openFilePreview("a.ts")}>open-a</button>
+    </div>
+  )
+}
 
 describe("stale-aware save guard (all write paths funnel through saveFileTab)", () => {
   beforeEach(() => {

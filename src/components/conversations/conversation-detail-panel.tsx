@@ -1589,7 +1589,8 @@ const ConversationTabView = memo(function ConversationTabView({
   //     forceReconnect），队首标 not_ready；
   //   - #1118：连接停在「未连接」又没有连接在进行，等满时限 handleFocus 再连
   //     一次，队首标 not_ready；
-  //   - #1539：not_ready 的就绪后自动重试一次；
+  //   - #1539：上面两条第一次到点只重连（会话还在初始化的不打断）、不标失败，
+  //     第二个时限到了才标 not_ready；not_ready 的就绪后自动重试一次；
   //   - #1006：连接还在起来、只是慢，显示已等几秒和「重新连接」，不标失败。
   // 能不能强制重连按 canAutoConnect 判断（后台标签也做），同后台自动重发。
   // 网页和服务器之间的连接好不好（桌面端一直算好的）。断了的时候排队保护整组

@@ -3664,7 +3664,10 @@
       "diffDescriptionCommitPath": "{path} · commit {commit}",
       "diffDescriptionCommit": "commit {commit}",
       "diffTitleConflictFile": "Conflict · {name}",
-      "diffDescriptionConflict": "{path} · disk vs unsaved"
+      "diffDescriptionConflict": "{path} · disk vs unsaved",
+      "errors": {
+        "pathOutsideWorkspace": "This file is reached through a link that points outside the workspace, so it cannot be saved here"
+      }
     },
     "chat": {
       "interruptedTurn": {

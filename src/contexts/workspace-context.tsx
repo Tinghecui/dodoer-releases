@@ -56,6 +56,7 @@ import {
   isPathUnderRoot,
   joinRootRel,
   normalizeAbsPath,
+  resolveWriteIo,
   splitAbsPath,
 } from "@/lib/file-open-target"
 import { isAbsoluteFilePath } from "@/lib/file-path-display"
@@ -85,7 +86,12 @@ import {
   type ImageDiffSides,
   type ImageDiffSource,
 } from "@/lib/image-diff"
-import { isNotFoundError, toErrorMessage } from "@/lib/app-error"
+import {
+  type AppErrorTranslator,
+  isNotFoundError,
+  toErrorMessage,
+  toLocalizedErrorMessage,
+} from "@/lib/app-error"
 import {
   HIDDEN_TAB_CONTENT_BUDGET_CHARS,
   selectTabsToUnload,
@@ -2881,48 +2887,20 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     ]
   )
 
-  // 文件监视用：按标签 id 原地重读一个工作区差异标签（四种工作区差异都算），
-  // 不激活它。别的标签、已经关掉的标签什么都不做。
-  const refreshWorkingTreeDiffTab = useCallback(
-    (tabId: string) => {
-      const parts = parseFileTabId(tabId)
-      if (!parts) return
-      switch (parts.kind) {
-        case "diff-working-all":
-          void openWorkingTreeDiff(undefined, {
-            folderId: parts.folderId,
-            refreshOnly: true,
-          })
-          return
-        case "diff-working":
-        case "diff-working-unified":
-        case "diff-working-overview":
-          void openWorkingTreeDiff(parts.path, {
-            folderId: parts.folderId,
-            mode:
-              parts.kind === "diff-working"
-                ? "auto"
-                : parts.kind === "diff-working-unified"
-                  ? "unified"
-                  : "overview",
-            refreshOnly: true,
-          })
-          return
-        default:
-          return
-      }
-    },
-    [openWorkingTreeDiff]
-  )
-
   const openBranchDiff = useCallback(
     async (
       branch: string,
       rawPath?: string,
-      options?: { mode?: "default" | "overview"; folderId?: number }
+      options?: {
+        mode?: "default" | "overview"
+        folderId?: number
+        // 文件监视重读用：原地刷新已经开着的比较标签，不新建、不切换。
+        refreshOnly?: boolean
+      }
     ) => {
       const target = resolveTargetFolder(options?.folderId)
       if (!target) return
+      const refreshOnly = options?.refreshOnly === true
       const folderPath = target.path
       const targetBranch = branch.trim()
       if (!targetBranch) return
@@ -2962,7 +2940,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
           path,
           lang
         )
-        const decision = beginDiffLoad(seed)
+        const decision = beginDiffLoad(seed, refreshOnly)
         if (decision.skip) return
         const { gen } = decision
         if (isImageDiff) {
@@ -3006,7 +2984,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         path,
         "diff"
       )
-      const decision = beginDiffLoad(seed)
+      const decision = beginDiffLoad(seed, refreshOnly)
       if (decision.skip) return
       const { gen } = decision
       try {
@@ -3031,6 +3009,49 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       settleFetch,
       t,
     ]
+  )
+
+  // 文件监视用：按标签 id 原地重读一个工作区差异标签（四种 HEAD ↔ 工作区
+  // 差异和两种分支 ↔ 工作区比较都算），不激活它。别的标签、已经关掉的标签
+  // 什么都不做。
+  const refreshWorkingTreeDiffTab = useCallback(
+    (tabId: string) => {
+      const parts = parseFileTabId(tabId)
+      if (!parts) return
+      switch (parts.kind) {
+        case "diff-working-all":
+          void openWorkingTreeDiff(undefined, {
+            folderId: parts.folderId,
+            refreshOnly: true,
+          })
+          return
+        case "diff-working":
+        case "diff-working-unified":
+        case "diff-working-overview":
+          void openWorkingTreeDiff(parts.path, {
+            folderId: parts.folderId,
+            mode:
+              parts.kind === "diff-working"
+                ? "auto"
+                : parts.kind === "diff-working-unified"
+                  ? "unified"
+                  : "overview",
+            refreshOnly: true,
+          })
+          return
+        case "diff-branch":
+        case "diff-branch-overview":
+          void openBranchDiff(parts.branch, parts.path ?? undefined, {
+            folderId: parts.folderId,
+            mode: parts.kind === "diff-branch" ? "default" : "overview",
+            refreshOnly: true,
+          })
+          return
+        default:
+          return
+      }
+    },
+    [openWorkingTreeDiff, openBranchDiff]
   )
 
   const openCommitDiff = useCallback(
@@ -3332,7 +3353,11 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   const saveExternalConflictCopy = useCallback(async (): Promise<string> => {
     const head = externalConflictQueueRef.current[0]
     if (!head) throw new Error("no external conflict to resolve")
-    const io = splitAbsPath(head.path)
+    // 写操作带工作区根 + 相对路径，后端才拦得住经软链写到工作区外（#2348）
+    const io = resolveWriteIo(
+      head.path,
+      useAppWorkspaceStore.getState().allFolders
+    )
     if (!io) throw new Error("invalid file path")
     const tabId = buildFileTabId({ kind: "file", path: head.path })
     const latestTab = fileTabsRef.current.find(
@@ -3408,7 +3433,12 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       if (!tab.path) return false
       if (!tab.isDirty) return true
 
-      const io = splitAbsPath(tab.path)
+      // 在工作区里的文件带工作区根 + 相对路径，不拆成「所在目录 + 文件名」：
+      // 后者把软链目录本身当根，后端拦不住经软链写到工作区外（#2348）
+      const io = resolveWriteIo(
+        tab.path,
+        useAppWorkspaceStore.getState().allFolders
+      )
       if (!io) return false
 
       // 用户亲手点的保存：算选了留着自己的改动，不再接着做没做成的冲突重载。
@@ -3534,7 +3564,11 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
 
         return true
       } catch (error) {
-        const message = toErrorMessage(error)
+        // 经软链写到工作区外被拒时后端带 i18n 键，显示中文原因而不是错误码（#2348）
+        const message = toLocalizedErrorMessage(
+          error,
+          t as unknown as AppErrorTranslator
+        )
         setFileTabs((prev) =>
           prev.map((candidate) =>
             candidate.id === tabId

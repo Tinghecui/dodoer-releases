@@ -17,6 +17,7 @@ export function useStaleTargetFail({
   headFailed,
   isReady,
   onTimeout,
+  generation = 0,
 }: {
   stale: boolean
   /** 排队区有几条；只用来判断空不空，条数变了不重新计时。 */
@@ -25,6 +26,11 @@ export function useStaleTargetFail({
   /** 到点时再看一眼：已经就绪了就什么都不做。 */
   isReady: () => boolean
   onTimeout: () => void
+  /**
+   * #1539：变了就从头再计一个时限（第一次到点只重连、不标失败，换一个数
+   * 接着等第二个时限）。
+   */
+  generation?: number
 }): void {
   const isReadyRef = useRef(isReady)
   const onTimeoutRef = useRef(onTimeout)
@@ -41,5 +47,5 @@ export function useStaleTargetFail({
       onTimeoutRef.current()
     }, STALE_TARGET_FAIL_MS)
     return () => clearTimeout(timer)
-  }, [armed])
+  }, [armed, generation])
 }

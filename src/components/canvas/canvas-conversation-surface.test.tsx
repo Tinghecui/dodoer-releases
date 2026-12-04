@@ -886,6 +886,13 @@ describe("a bound card's queue does not wait for the agent forever", () => {
     expect(queued()).toHaveLength(1)
     expect(queued()[0].failed).toBeFalsy()
 
+    // #1539：第一次到点只再连一次，不标失败
+    await act(async () => {
+      vi.advanceTimersByTime(15_000)
+    })
+    expect(queued()[0].failed).toBeFalsy()
+    expect(lifecycle.handleFocus).toHaveBeenCalled()
+
     await act(async () => {
       vi.advanceTimersByTime(15_000)
     })
@@ -933,6 +940,9 @@ describe("a bound card's queue does not wait for the agent forever", () => {
     lifecycle.conn = connection("codex", "disconnected")
     const { rerender } = render(card())
     await send()
+    await act(async () => {
+      vi.advanceTimersByTime(15_000)
+    })
     await act(async () => {
       vi.advanceTimersByTime(15_000)
     })

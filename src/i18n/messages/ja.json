@@ -3664,7 +3664,10 @@
       "diffDescriptionCommitPath": "{path} · コミット {commit}",
       "diffDescriptionCommit": "コミット {commit}",
       "diffTitleConflictFile": "競合 · {name}",
-      "diffDescriptionConflict": "{path} · ディスク vs 未保存"
+      "diffDescriptionConflict": "{path} · ディスク vs 未保存",
+      "errors": {
+        "pathOutsideWorkspace": "このファイルはワークスペース外を指すリンク経由のため、ここでは保存できません"
+      }
     },
     "chat": {
       "interruptedTurn": {

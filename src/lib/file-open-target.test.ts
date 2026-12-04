@@ -14,6 +14,7 @@ import {
   joinRootRel,
   normalizeAbsPath,
   resetHomeDirCacheForTests,
+  resolveWriteIo,
   splitAbsPath,
 } from "@/lib/file-open-target"
 
@@ -203,6 +204,31 @@ describe("findOwningFolder", () => {
     ).toMatchObject({
       folderId: 7,
       relPath: "Dir/x.ts",
+    })
+  })
+})
+
+describe("resolveWriteIo", () => {
+  const folders = [
+    { id: 1, path: "/home/u/demo" },
+    { id: 2, path: "/home/u/demo/wt" },
+  ]
+
+  it("sends the owning workspace root plus the relative path (#2348)", () => {
+    expect(resolveWriteIo("/home/u/demo/kb/note.md", folders)).toEqual({
+      rootPath: "/home/u/demo",
+      ioPath: "kb/note.md",
+    })
+    expect(resolveWriteIo("/home/u/demo/wt/src/a.ts", folders)).toEqual({
+      rootPath: "/home/u/demo/wt",
+      ioPath: "src/a.ts",
+    })
+  })
+
+  it("keeps the dirname/basename split for a file outside every folder", () => {
+    expect(resolveWriteIo("/tmp/elsewhere/x.md", folders)).toEqual({
+      rootPath: "/tmp/elsewhere",
+      ioPath: "x.md",
     })
   })
 })

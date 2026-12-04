@@ -167,8 +167,9 @@ function tabPathAffected(tabPath: string, changedSet: Set<string>): boolean {
   return false
 }
 
-// 工作区差异标签（拿 HEAD 和工作区比的那几种）认出它属于哪个项目、比的是
-// 哪个相对路径。diff-working-all 比的是整个项目，记成 "."。
+// 工作区差异标签（拿 HEAD 或某个分支和工作区比的那几种）认出它属于哪个
+// 项目、比的是哪个相对路径。diff-working-all 和不带路径的分支比较比的是
+// 整个项目，记成 "."。提交差异两边都是固定版本，不算。
 function workingTreeDiffTarget(
   tabId: string
 ): { folderId: number; relPath: string } | null {
@@ -181,6 +182,9 @@ function workingTreeDiffTarget(
     case "diff-working-unified":
     case "diff-working-overview":
       return { folderId: parts.folderId, relPath: parts.path }
+    case "diff-branch":
+    case "diff-branch-overview":
+      return { folderId: parts.folderId, relPath: parts.path ?? "." }
     default:
       return null
   }
@@ -242,7 +246,7 @@ export interface UseOpenFileTabsWatchParams {
   enqueueExternalConflict: (conflict: WorkspaceExternalConflict) => void
   // One-shot save-echo suppression (owned by the provider's saveFileTab).
   consumeSelfWriteEcho: (path: string) => boolean
-  // 原地重读一个工作区差异标签，不切换当前标签。
+  // 原地重读一个工作区差异标签（含分支 ↔ 工作区比较），不切换当前标签。
   refreshWorkingTreeDiffTab: (tabId: string) => void
   // 有没存改动的标签，外部变化后读不到磁盘（只标了过期、没法出冲突框）时
   // 提示用户。同一个文件连着失败只提示一次，读成功过以后再失败才再提示。

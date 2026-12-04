@@ -847,6 +847,17 @@ pub async fn list_live_chat_folder_paths(
     Ok(rows.into_iter().map(|m| m.path).collect())
 }
 
+/// 所有没删掉的文件夹（任何种类）的路径。编辑器保存时用来找文件真正所属的工作区根
+/// （`commands::folders::save_file_content_core`），不能只信前端传的根。
+pub async fn list_live_folder_paths(conn: &DatabaseConnection) -> Result<Vec<String>, DbError> {
+    let rows = folder::Entity::find()
+        .filter(folder::Column::DeletedAt.is_null())
+        .all(conn)
+        .await?;
+
+    Ok(rows.into_iter().map(|m| m.path).collect())
+}
+
 /// Bulk-assign `sort_order` (and `group_id`) to the named folders in one
 /// statement. `assignments` is `(id, sort_order, group_id)`; a folder absent
 /// from it keeps whatever it had, which is how a closed folder's position

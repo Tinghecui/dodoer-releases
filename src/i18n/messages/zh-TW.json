@@ -3664,7 +3664,10 @@
       "diffDescriptionCommitPath": "{path} · 提交 {commit}",
       "diffDescriptionCommit": "提交 {commit}",
       "diffTitleConflictFile": "衝突 · {name}",
-      "diffDescriptionConflict": "{path} · 磁碟與未儲存內容"
+      "diffDescriptionConflict": "{path} · 磁碟與未儲存內容",
+      "errors": {
+        "pathOutsideWorkspace": "這個檔案經符號連結指向工作區外，不能在這裡儲存"
+      }
     },
     "chat": {
       "interruptedTurn": {

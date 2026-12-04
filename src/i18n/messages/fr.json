@@ -3664,7 +3664,10 @@
       "diffDescriptionCommitPath": "{path} · validation {commit}",
       "diffDescriptionCommit": "validation {commit}",
       "diffTitleConflictFile": "Conflit · {name}",
-      "diffDescriptionConflict": "{path} · disque vs non enregistré"
+      "diffDescriptionConflict": "{path} · disque vs non enregistré",
+      "errors": {
+        "pathOutsideWorkspace": "Ce fichier est atteint via un lien qui pointe hors de l'espace de travail ; il ne peut pas être enregistré ici"
+      }
     },
     "chat": {
       "interruptedTurn": {

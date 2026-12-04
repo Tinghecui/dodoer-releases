@@ -3664,7 +3664,10 @@
       "diffDescriptionCommitPath": "{path} · الالتزام {commit}",
       "diffDescriptionCommit": "الالتزام {commit}",
       "diffTitleConflictFile": "تعارض · {name}",
-      "diffDescriptionConflict": "{path} · القرص مقابل غير المحفوظ"
+      "diffDescriptionConflict": "{path} · القرص مقابل غير المحفوظ",
+      "errors": {
+        "pathOutsideWorkspace": "يتم الوصول إلى هذا الملف عبر رابط يشير إلى خارج مساحة العمل، لذا لا يمكن حفظه هنا"
+      }
     },
     "chat": {
       "interruptedTurn": {

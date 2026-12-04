@@ -153,6 +153,60 @@ describe("useOpenFileTabsWatch：工作区差异标签", () => {
   })
 })
 
+function branchDiffTab(
+  kind: "diff-branch" | "diff-branch-overview",
+  branch: string,
+  path: string | null
+): FileWorkspaceTab {
+  return {
+    id: buildFileTabId({ kind, folderId: FOLDER.id, branch, path }),
+    folderId: FOLDER.id,
+    kind: kind === "diff-branch" && path ? "rich-diff" : "diff",
+    title: `Compare · ${path ?? branch}`,
+    description: path ?? branch,
+    path,
+    language: "plaintext",
+    content: "",
+    loading: false,
+  } as FileWorkspaceTab
+}
+
+describe("useOpenFileTabsWatch：分支 ↔ 工作区比较标签（#1444）", () => {
+  beforeEach(() => {
+    listenersByRoot.clear()
+  })
+
+  it("只开着分支比较标签时也订阅项目根目录", () => {
+    const tab = branchDiffTab("diff-branch", "qa-x", "notes.txt")
+    setup([tab], tab.id)
+    expect(listenersByRoot.get(ROOT)?.size ?? 0).toBe(1)
+  })
+
+  it("比较的文件在工作区里变了就重读，别的文件变了不重读", async () => {
+    const tab = branchDiffTab("diff-branch", "qa-x", "notes.txt")
+    const other = branchDiffTab("diff-branch", "qa-x", "other.txt")
+    const { refreshWorkingTreeDiffTab, activeFileTabIdRef } = setup(
+      [tab, other],
+      tab.id
+    )
+    emit({ kind: "meta", changed_paths: ["notes.txt"] })
+    await waitFor(() =>
+      expect(refreshWorkingTreeDiffTab).toHaveBeenCalledWith(tab.id)
+    )
+    expect(refreshWorkingTreeDiffTab).not.toHaveBeenCalledWith(other.id)
+    expect(activeFileTabIdRef.current).toBe(tab.id)
+  })
+
+  it("整个分支的目录比较（不带路径）任何变化都重读", async () => {
+    const tab = branchDiffTab("diff-branch-overview", "qa-x", null)
+    const { refreshWorkingTreeDiffTab } = setup([tab], null)
+    emit({ kind: "meta", changed_paths: ["deep/any.ts"] })
+    await waitFor(() =>
+      expect(refreshWorkingTreeDiffTab).toHaveBeenCalledWith(tab.id)
+    )
+  })
+})
+
 function dirtyFileTab(path: string): FileWorkspaceTab {
   return {
     id: buildFileTabId({ kind: "file", path }),

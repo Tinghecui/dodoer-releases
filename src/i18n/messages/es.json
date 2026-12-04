@@ -3664,7 +3664,10 @@
       "diffDescriptionCommitPath": "{path} · confirmación {commit}",
       "diffDescriptionCommit": "confirmación {commit}",
       "diffTitleConflictFile": "Conflicto · {name}",
-      "diffDescriptionConflict": "{path} · disco vs sin guardar"
+      "diffDescriptionConflict": "{path} · disco vs sin guardar",
+      "errors": {
+        "pathOutsideWorkspace": "Este archivo se alcanza mediante un enlace que apunta fuera del espacio de trabajo, así que no se puede guardar aquí"
+      }
     },
     "chat": {
       "interruptedTurn": {

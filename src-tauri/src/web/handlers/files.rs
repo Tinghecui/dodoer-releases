@@ -1,15 +1,17 @@
 use axum::extract::Multipart;
 use axum::http::HeaderMap;
-use axum::Json;
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use crate::app_error::{
     AppCommandError, UPLOAD_I18N_KEY_QUOTA_EXCEEDED, UPLOAD_I18N_KEY_TOO_LARGE,
 };
+use crate::app_state::AppState;
 use crate::commands::folders as folder_commands;
 use crate::paths::{codeg_uploads_root, simplify_verbatim_path};
 
@@ -139,9 +141,11 @@ pub async fn read_file_for_edit(
 }
 
 pub async fn save_file_content(
+    Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<SaveFileContentParams>,
 ) -> Result<Json<folder_commands::FileSaveResult>, AppCommandError> {
-    let result = folder_commands::save_file_content(
+    let result = folder_commands::save_file_content_core(
+        &state.db,
         params.root_path,
         params.path,
         params.content,
@@ -152,10 +156,16 @@ pub async fn save_file_content(
 }
 
 pub async fn save_file_copy(
+    Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<SaveFileCopyParams>,
 ) -> Result<Json<folder_commands::FileSaveResult>, AppCommandError> {
-    let result =
-        folder_commands::save_file_copy(params.root_path, params.path, params.content).await?;
+    let result = folder_commands::save_file_copy_core(
+        &state.db,
+        params.root_path,
+        params.path,
+        params.content,
+    )
+    .await?;
     Ok(Json(result))
 }
 

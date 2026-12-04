@@ -3664,7 +3664,10 @@
       "diffDescriptionCommitPath": "{path} · Commit {commit}",
       "diffDescriptionCommit": "Commit {commit}",
       "diffTitleConflictFile": "Konflikt · {name}",
-      "diffDescriptionConflict": "{path} · Disk vs ungespeichert"
+      "diffDescriptionConflict": "{path} · Disk vs ungespeichert",
+      "errors": {
+        "pathOutsideWorkspace": "Diese Datei liegt hinter einem Link, der aus dem Arbeitsbereich hinauszeigt, und kann hier nicht gespeichert werden"
+      }
     },
     "chat": {
       "interruptedTurn": {

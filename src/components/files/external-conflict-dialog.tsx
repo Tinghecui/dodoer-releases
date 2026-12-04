@@ -3,7 +3,11 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { toErrorMessage } from "@/lib/app-error"
+import {
+  type AppErrorTranslator,
+  toErrorMessage,
+  toLocalizedErrorMessage,
+} from "@/lib/app-error"
 import { useWorkspaceExternalConflict } from "@/contexts/workspace-context"
 import { Button } from "@/components/ui/button"
 import {
@@ -29,6 +33,7 @@ import {
  */
 export function ExternalConflictDialog() {
   const t = useTranslations("Folder.fileTreeTab")
+  const tWorkspace = useTranslations("Folder.workspaceContext")
   const {
     externalConflict,
     compareExternalConflict,
@@ -48,8 +53,12 @@ export function ExternalConflictDialog() {
       const savedPath = await saveExternalConflictCopy()
       toast.success(t("toasts.savedAsCopy"), { description: savedPath })
     } catch (error) {
+      // 经软链写到工作区外被拒时显示中文原因，不显示错误码（#2348）
       toast.error(t("toasts.saveCopyFailed"), {
-        description: toErrorMessage(error),
+        description: toLocalizedErrorMessage(
+          error,
+          tWorkspace as unknown as AppErrorTranslator
+        ),
       })
     } finally {
       setSavingCopy(false)

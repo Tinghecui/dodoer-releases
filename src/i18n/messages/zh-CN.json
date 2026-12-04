@@ -3664,7 +3664,10 @@
       "diffDescriptionCommitPath": "{path} · 提交 {commit}",
       "diffDescriptionCommit": "提交 {commit}",
       "diffTitleConflictFile": "冲突 · {name}",
-      "diffDescriptionConflict": "{path} · 磁盘与未保存内容"
+      "diffDescriptionConflict": "{path} · 磁盘与未保存内容",
+      "errors": {
+        "pathOutsideWorkspace": "这个文件经软链接指向工作区外，不能在这里保存"
+      }
     },
     "chat": {
       "interruptedTurn": {

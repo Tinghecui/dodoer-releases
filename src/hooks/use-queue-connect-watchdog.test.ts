@@ -86,8 +86,11 @@ describe("useQueueConnectWatchdog", () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
-  it("fails the head not_ready and reconnects once nothing connects for the timeout", () => {
+  it("fails the head not_ready and reconnects once nothing connects for two timeouts", () => {
     const { failHead, handleFocus } = setup({ connStatus: "disconnected" })
+    act(() => {
+      vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
+    })
     act(() => {
       vi.advanceTimersByTime(STALE_TARGET_FAIL_MS - 1)
     })
@@ -96,7 +99,7 @@ describe("useQueueConnectWatchdog", () => {
       vi.advanceTimersByTime(1)
     })
     expect(failHead).toHaveBeenCalledWith("not_ready")
-    expect(handleFocus).toHaveBeenCalledTimes(1)
+    expect(handleFocus).toHaveBeenCalledTimes(2)
   })
 
   it("does not time out a background surface", () => {
@@ -134,7 +137,10 @@ describe("useQueueConnectWatchdog", () => {
     act(() => {
       vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
     })
-    expect(retargetConnection).toHaveBeenCalledTimes(1)
+    act(() => {
+      vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
+    })
+    expect(retargetConnection).toHaveBeenCalledTimes(2)
     expect(forceReconnect).not.toHaveBeenCalled()
     expect(failHead).toHaveBeenCalledWith("not_ready")
   })
@@ -144,6 +150,9 @@ describe("useQueueConnectWatchdog", () => {
       connStatus: "connected",
       connectionReady: true,
       selectorsLoading: true,
+    })
+    act(() => {
+      vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
     })
     act(() => {
       vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
@@ -285,8 +294,78 @@ describe("useQueueConnectWatchdog", () => {
       act(() => {
         vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
       })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
+      })
       expect(failHead).toHaveBeenCalledWith("not_ready")
+      expect(handleFocus).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  // #1539 复测：服务重启后智能体读回长会话常常超过 15 秒。第一次到点只再连
+  // 一次（已连上、只是会话还在初始化的连重连都不做，接着等），不标失败；
+  // 第二个时限到了还没就绪才标 not_ready。
+  describe("the first timeout only reconnects (#1539)", () => {
+    it("does not fail the head at the first timeout of an idle connection", () => {
+      const { failHead, handleFocus } = setup({ connStatus: "disconnected" })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
+      })
       expect(handleFocus).toHaveBeenCalledTimes(1)
+      expect(failHead).not.toHaveBeenCalled()
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
+      })
+      expect(handleFocus).toHaveBeenCalledTimes(2)
+      expect(failHead).toHaveBeenCalledWith("not_ready")
+    })
+
+    it("keeps waiting on a session still initializing, without interrupting it", () => {
+      const { failHead, forceReconnect } = setup({
+        connStatus: "connected",
+        connectionReady: true,
+        selectorsLoading: true,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
+      })
+      expect(forceReconnect).not.toHaveBeenCalled()
+      expect(failHead).not.toHaveBeenCalled()
+    })
+
+    it("marks nothing failed when the session gets ready during the second window", () => {
+      const { rerender, failHead, result } = setup({
+        connStatus: "connected",
+        connectionReady: true,
+        selectorsLoading: true,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS + 1000)
+      })
+      // 等待期间写「启动较慢，已等待 N 秒」，不标红
+      expect(result.current.queueSlowWaitSeconds).not.toBeNull()
+      rerender({
+        ...base,
+        connStatus: "connected",
+        connectionReady: true,
+        selectorsLoading: false,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS * 3)
+      })
+      expect(failHead).not.toHaveBeenCalled()
+    })
+
+    it("retargets once at the first timeout without failing the head", () => {
+      const { failHead, retargetConnection } = setup({
+        connStatus: "connected",
+        connectionReady: false,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
+      })
+      expect(retargetConnection).toHaveBeenCalledTimes(1)
+      expect(failHead).not.toHaveBeenCalled()
     })
   })
 })

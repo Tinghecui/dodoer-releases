@@ -187,6 +187,27 @@ export function findOwningFolder(
   return best
 }
 
+/**
+ * The `(root_path, relative)` pair for a WRITE (save, save-a-copy). A file
+ * inside a registered folder sends that folder's root plus the path relative
+ * to it, so the backend can refuse a write that a symlinked directory inside
+ * the workspace would carry outside it (#2348). Splitting into
+ * `(dirname, basename)` would hand the backend the symlinked directory itself
+ * as the root, and that directory always looks "inside" itself. A file
+ * outside every registered folder (opened by absolute path) keeps the
+ * `(dirname, basename)` split.
+ */
+export function resolveWriteIo(
+  absPath: string,
+  folders: ReadonlyArray<{ id: number; path: string }>
+): { rootPath: string; ioPath: string } | null {
+  const owner = findOwningFolder(absPath, folders)
+  if (owner && owner.relPath) {
+    return { rootPath: owner.rootPath, ioPath: owner.relPath }
+  }
+  return splitAbsPath(absPath)
+}
+
 // Home expansion is lazy (only `~` / `~/…` paths touch the backend) and the
 // promise is cached module-wide so concurrent expansions dedupe. A failed
 // lookup clears the cache (retry-able) and the input passes through

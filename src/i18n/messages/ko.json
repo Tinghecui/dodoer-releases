@@ -3664,7 +3664,10 @@
       "diffDescriptionCommitPath": "{path} · 커밋 {commit}",
       "diffDescriptionCommit": "커밋 {commit}",
       "diffTitleConflictFile": "충돌 · {name}",
-      "diffDescriptionConflict": "{path} · 디스크 vs 저장되지 않음"
+      "diffDescriptionConflict": "{path} · 디스크 vs 저장되지 않음",
+      "errors": {
+        "pathOutsideWorkspace": "이 파일은 작업 공간 밖을 가리키는 링크를 거치므로 여기에서 저장할 수 없습니다"
+      }
     },
     "chat": {
       "interruptedTurn": {

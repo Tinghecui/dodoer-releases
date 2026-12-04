@@ -433,9 +433,13 @@
         {
           "file": "e2e/web/security/symlink-write.spec.mjs",
           "stories": ["S15"]
+        },
+        {
+          "file": "e2e/web/regressions/R2348.spec.mjs",
+          "stories": ["PR2324"]
         }
       ],
-      "stories": "固定用例只盖新建文件；保存、新建文件夹、重命名、移动由后端单元测试盖"
+      "stories": "固定用例盖新建文件、编辑器保存（R2348）；另存副本、新建文件夹、重命名、移动由后端单元测试盖"
     },
     {
       "id": 47,

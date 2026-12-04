@@ -198,12 +198,14 @@ public func sameOrigin(_ a: URL, _ b: URL) -> Bool {
     scheme(a) == scheme(b) && host(a) == host(b) && portOrDefault(a) == portOrDefault(b)
 }
 
-/// 目标是不是当前服务器的「兄弟站点」：目标是 https，主机名 = 一段 + 「当前服务器主机名去掉第一段后的部分」，
+/// 目标是不是当前服务器的门户：目标是 https、端口和服务器一样，主机名 = `portal.` + 「当前服务器主机名去掉第一段后的部分」，
 /// 而且这部分至少有两段。比如服务器是 `alice.team.example.org` 时放行 `portal.team.example.org`
-/// （门户登录页），不放行 `a.b.team.example.org`、`xteam.example.org`；服务器只有两段（`example.com`）
-/// 时上级只剩 `com`，什么都不放行。IP 地址和 `localhost` 不算。端口不比。
+/// （门户登录页），不放行别的员工的 `bob.team.example.org`（交给系统浏览器，cowork-codeg#2299）、
+/// `a.b.team.example.org`、`xteam.example.org`；服务器只有两段（`example.com`）时上级只剩 `com`，
+/// 什么都不放行。IP 地址和 `localhost` 不算。
 public func sameSite(_ target: URL, server: URL) -> Bool {
     guard scheme(target) == "https",
+          portOrDefault(target) == portOrDefault(server),
           let targetHost = domain(target),
           let serverHost = domain(server),
           let dot = serverHost.firstIndex(of: ".")
@@ -211,8 +213,7 @@ public func sameSite(_ target: URL, server: URL) -> Bool {
     let parent = serverHost[serverHost.index(after: dot)...]
     // 上级至少两段，不然会放行整个顶级域名下的站点
     guard parent.contains("."), targetHost.hasSuffix("." + parent) else { return false }
-    let label = targetHost.dropLast(parent.count + 1)
-    return !label.isEmpty && !label.contains(".")
+    return targetHost.dropLast(parent.count + 1) == "portal"
 }
 
 private func isReturnToLauncher(_ target: URL) -> Bool {

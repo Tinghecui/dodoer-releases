@@ -160,9 +160,10 @@ public final class ServerList {
         return .success(())
     }
 
-    /// 这台现在记着的、或者上次忘记的令牌（换新令牌时的 previous）。
+    /// 这台上次忘记的令牌（换新令牌时的 previous）。现在记着的令牌不从这里给出去（cowork-codeg#2299）：
+    /// 网页只在这台没记着登录时才换令牌，用不到它。
     public func previousCredential(_ url: String) -> String? {
-        secrets.secret(forKey: Self.tokenKey(url)) ?? secrets.secret(forKey: Self.previousKey(url))
+        secrets.secret(forKey: Self.previousKey(url))
     }
 
     /// 记着登录的服务器：来源（`location.origin` 的写法）→ 令牌。地址整理过（小写、去掉默认端口），

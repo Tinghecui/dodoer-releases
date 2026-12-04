@@ -117,6 +117,8 @@ final class ServerListTests: XCTestCase {
         XCTAssertEqual(errorOf(list.setCredential("https://gone.example.com", token: "t", account: "")), .notFound)
         XCTAssertEqual(list.servers[0].account, "Alice")
         XCTAssertEqual(list.credentialsByOrigin()["https://alice.example.com"], "cwdev_a1")
+        // 现在记着的令牌不经 previousCredential 给出去
+        XCTAssertNil(list.previousCredential("https://alice.example.com"))
         // 名字记在列表里，令牌只在钥匙串里
         XCTAssertEqual(ServerList(storage: storage, secrets: secrets).servers[0].account, "Alice")
         XCTAssertFalse(String(decoding: storage.data(forKey: ServerList.key) ?? Data(), as: UTF8.self).contains("cwdev_"))

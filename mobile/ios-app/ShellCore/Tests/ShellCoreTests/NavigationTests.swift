@@ -53,14 +53,12 @@ final class NavigationTests: XCTestCase {
         }
     }
 
-    func testSiblingSiteUnderSameParentDomainLoads() {
+    func testPortalUnderSameParentDomainLoads() {
         let server = url("https://alice.team.example.org/")
         for target in [
             "https://portal.team.example.org/login?next=%2Fworkspace",
             "https://portal.team.example.org/",
-            // 端口不要求一样
-            "https://portal.team.example.org:8443/login",
-            "https://alice.team.example.org:8443/",
+            "https://portal.team.example.org:443/login",
             // 主机名大小写不算
             "https://Portal.Team.Example.org/",
         ] {
@@ -78,6 +76,10 @@ final class NavigationTests: XCTestCase {
             "https://xteam.example.org/",
             "https://a.b.team.example.org/",
             "http://portal.team.example.org/",
+            // 别的员工的子域名、同一主机的别的端口都交给系统浏览器（cowork-codeg#2299）
+            "https://bob.team.example.org/",
+            "https://portal.team.example.org:8443/login",
+            "https://alice.team.example.org:8443/",
         ] {
             XCTAssertEqual(decide(url(target), launcher: launcher, currentServer: server), .openExternal, target)
         }

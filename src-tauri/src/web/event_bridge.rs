@@ -1127,7 +1127,14 @@ where
                 } else {
                     Vec::new()
                 };
-                (s.conversation_id, s.background_pending(), tasks)
+                // #1043：回合没跑完就断开时，这一轮里起过、没正常跑完的后台任务。智能体进程
+                // 被杀，后台任务可能先跟着死、计数先归零，断开这一刻已经读不到它们。
+                let turn_tasks = if turn_failed {
+                    s.turn_background_pending_tasks()
+                } else {
+                    Vec::new()
+                };
+                (s.conversation_id, s.background_pending(), tasks, turn_tasks)
             });
         // #1117：这一轮里智能体真的回了东西（`Prompting` 里来了它的输出），新的一轮开始了，
         // 上一轮没跑完的后台任务不用再写。对话的 `in_progress` 和连接进入 `Prompting` 都不算：
@@ -1142,7 +1149,7 @@ where
         if let Some(conversation_id) = s.conversation_id.filter(|_| turn_answered) {
             clear_abandoned_background(emitter, conversation_id);
         }
-        if let Some((before_id, before, before_tasks)) = background_before {
+        if let Some((before_id, before, before_tasks, turn_tasks)) = background_before {
             // The CLI and the background work in it end with the
             // connection, whatever the counts last said.
             let (after, after_reason) = if disconnected {
@@ -1162,6 +1169,7 @@ where
                     generation: s.generation,
                     before: (before_id, before),
                     before_tasks,
+                    turn_tasks,
                     before_reason,
                     after: (s.conversation_id, after),
                     after_tasks,
@@ -1345,6 +1353,9 @@ struct BackgroundPendingUpdate {
     before: BackgroundPendingReading,
     /// 断开前还没完的后台任务（只在断开时读）。
     before_tasks: Vec<BackgroundPendingTask>,
+    /// #1043：这一轮里起过、没正常跑完的后台任务（只在 `turn_failed` 时读），
+    /// `before_tasks` 是空的时候给 `abandoned` 兜底。
+    turn_tasks: Vec<BackgroundPendingTask>,
     /// 事件前进程观察的结论（活着的连接上的「?」）。
     before_reason: Option<BackgroundUncertainReason>,
     after: BackgroundPendingReading,
@@ -1403,6 +1414,7 @@ pub(crate) fn publish_process_observation(
             generation: s.generation,
             before: (s.conversation_id, reading.clone()),
             before_tasks: Vec::new(),
+            turn_tasks: Vec::new(),
             before_reason: before,
             after: (s.conversation_id, reading),
             after_tasks,
@@ -1456,6 +1468,7 @@ fn background_pending_broadcasts(
         generation,
         before,
         before_tasks,
+        turn_tasks,
         before_reason,
         after,
         after_tasks,
@@ -1476,8 +1489,16 @@ fn background_pending_broadcasts(
     if disconnected {
         // #834：被取消的任务连接晚到的断开：编号虽然被挡住了，客户端上它的沙漏或「?」还得清。
         let retired = after_id.is_some_and(|id| is_retired_connection(slots, id, generation));
+        // #1043：回合没跑完就断开，断开前计数已经归零（进程被杀，后台任务先跟着死了），
+        // 但这一轮里起过没跑完的后台任务：照样记 `abandoned`，给红叉的悬停写任务名。
+        let abandoned_tasks = if before_tasks.is_empty() {
+            turn_tasks
+        } else {
+            before_tasks.clone()
+        };
+        let keep_abandoned = turn_failed && !abandoned_tasks.is_empty();
         // 断开不换对话。断开前在等后台，后台活跟着进程没了：留「?」。`count` 照旧 0。
-        if *before_count == 0 {
+        if *before_count == 0 && !keep_abandoned {
             // 只是在跑、被进程观察标了「?」的：不留（回合由 `handle_terminal_event` 标成
             // 取消），把客户端上那个「?」清掉。
             if let Some(conversation_id) = after_id.filter(|_| before_reason.is_some()) {
@@ -1494,7 +1515,7 @@ fn background_pending_broadcasts(
             // 任务取消了，不留「?」。回合没跑完的照 #817 记下没跑完的后台任务给红叉；
             // 跑完了的（待复查）发 `idle`，把客户端上的沙漏清掉。编号不动，挡板照旧。
             if turn_failed {
-                let entry = BackgroundPendingEntry::abandoned(conversation_id, before_tasks);
+                let entry = BackgroundPendingEntry::abandoned(conversation_id, abandoned_tasks);
                 if let Some(slot) = slots.get_mut(&conversation_id) {
                     slot.uncertain = Some(entry.clone());
                     slot.external_id = external_id;
@@ -1509,7 +1530,7 @@ fn background_pending_broadcasts(
             return out;
         }
         let entry = if turn_failed {
-            BackgroundPendingEntry::abandoned(conversation_id, before_tasks)
+            BackgroundPendingEntry::abandoned(conversation_id, abandoned_tasks)
         } else {
             BackgroundPendingEntry::uncertain(
                 conversation_id,
@@ -1967,6 +1988,69 @@ mod tests {
             );
             assert_eq!(background_events(&mut rx), vec![idle_entry(7)]);
             assert!(broadcaster.merge_background_pending(Vec::new()).is_empty());
+        }
+    }
+
+    /// #1043：智能体进程在回合中途被杀，后台任务先跟着死、被报成结束（计数归零），然后才
+    /// 断开：照样留 `abandoned`，带这一轮里起过的任务名，给红叉的悬停写「后台任务没有跑完」。
+    /// 正常跑完（`completed`）的任务不算。
+    #[tokio::test]
+    async fn a_mid_turn_kill_after_the_background_task_died_still_leaves_abandoned_tasks() {
+        fn settled(status: &str) -> AcpEvent {
+            AcpEvent::BackgroundActivity {
+                session_id: "sid".into(),
+                turns: vec![],
+                outstanding: 0,
+                outstanding_tasks: vec![],
+                settled: vec![crate::acp::types::BackgroundSettledInfo {
+                    task_id: "b1".into(),
+                    status: status.into(),
+                    summary: None,
+                    tool_use_id: None,
+                    result: None,
+                    interim: false,
+                }],
+                watermark: 2,
+            }
+        }
+        for status in ["killed", "completed"] {
+            let state = fresh_state();
+            state.write().await.conversation_id = Some(7);
+            let (broadcaster, emitter, mut rx) = web_emitter();
+            state.write().await.turn_in_flight = true;
+            emit_with_state(
+                &state,
+                &emitter,
+                watcher_activity(&[("b1", "Run sleep 600 in background")], 1),
+            )
+            .await;
+            emit_with_state(&state, &emitter, settled(status)).await;
+            let _ = background_events(&mut rx);
+
+            emit_with_state(&state, &emitter, disconnected()).await;
+            let events = background_events(&mut rx);
+            let listed = broadcaster.merge_background_pending(Vec::new());
+            if status == "completed" {
+                assert!(events.is_empty(), "{events:?}");
+                assert!(listed.is_empty(), "{listed:?}");
+                continue;
+            }
+            assert_eq!(
+                events,
+                vec![serde_json::json!({
+                    "conversation_id": 7,
+                    "count": 0,
+                    "names": [],
+                    "state": "abandoned",
+                    "reason": null,
+                    "tasks": [{ "task_id": "b1", "name": "Run sleep 600 in background" }],
+                })]
+            );
+            assert_eq!(listed.len(), 1);
+            assert_eq!(
+                listed[0].state,
+                crate::acp::types::BackgroundPendingState::Abandoned
+            );
         }
     }
 

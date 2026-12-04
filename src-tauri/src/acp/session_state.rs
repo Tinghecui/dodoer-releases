@@ -248,6 +248,14 @@ pub struct PendingUserMessage {
     pub blocks: Vec<crate::acp::types::UserMessageBlock>,
 }
 
+/// Cowork 加的（#1043）：[`SessionState::turn_background_tasks`] 的一项。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnBackgroundTask {
+    pub task: crate::acp::types::BackgroundPendingTask,
+    /// 发起它的工具调用，AIR async task 和 watcher 给同一个任务的 id 不一样时靠它认。
+    pub tool_call_id: Option<String>,
+}
+
 /// 后端权威的会话状态。每个 AgentConnection 持有一个 Arc<RwLock<SessionState>>。
 ///
 /// 字段范围：仅当前 turn 的 in-flight 数据 + 元信息 + 协商出的能力。
@@ -375,6 +383,11 @@ pub struct SessionState {
     /// exemption lapses after `background_keepalive_max_age()` instead of
     /// pinning the connection alive forever. Backend-internal; not serialized.
     pub background_activity_at: Option<DateTime<Utc>>,
+    /// Cowork 加的（#1043）：这一轮里出现过、还没正常跑完（`completed`）的后台任务。
+    /// 智能体进程被杀时，后台任务可能先跟着死、计数先归零，断开那一刻已经读不到它们；
+    /// 回合没跑完的断开拿它给红叉的悬停写「后台任务没有跑完：…」。新一轮 prompt 开始
+    /// （`UserMessage`）、一轮正常结束（`end_turn`）时清空。只在后端用，不序列化。
+    pub turn_background_tasks: Vec<TurnBackgroundTask>,
 
     // ACP 协商出的能力
     pub modes: Option<SessionModeStateInfo>,
@@ -995,6 +1008,7 @@ impl SessionState {
             tool_approvals: Vec::new(),
             background_outstanding: 0,
             background_outstanding_tasks: Vec::new(),
+            turn_background_tasks: Vec::new(),
             background_activity_at: None,
             modes: None,
             current_mode: None,
@@ -1670,6 +1684,8 @@ impl SessionState {
                             failure.resolved = true;
                         }
                     }
+                    // #1043：这一轮正常跑完了，不会再算「本轮未完成」。
+                    self.turn_background_tasks.clear();
                 }
                 // Snapshot the just-finished turn's FINAL assistant text — what
                 // `get_delegation_status` returns as the child result. We take
@@ -1822,6 +1838,8 @@ impl SessionState {
                 for failure in self.session_failures.values_mut() {
                     failure.resolved = true;
                 }
+                // #1043：新的一轮，上一轮的后台任务不再算这一轮的；还在跑的下一次读数会再记进来。
+                self.turn_background_tasks.clear();
             }
             AcpEvent::ConversationLinked {
                 conversation_id,
@@ -1995,6 +2013,7 @@ impl SessionState {
             AcpEvent::BackgroundActivity {
                 outstanding,
                 outstanding_tasks,
+                settled,
                 ..
             } => {
                 // Mirror the watcher's authoritative accounting so the idle
@@ -2005,6 +2024,14 @@ impl SessionState {
                 self.background_outstanding = *outstanding;
                 self.background_outstanding_tasks = outstanding_tasks.clone();
                 self.background_activity_at = Some(Utc::now());
+                // #1043：正常跑完的去掉，被杀、失败的留着。
+                for info in settled
+                    .iter()
+                    .filter(|i| !i.interim && i.status == "completed")
+                {
+                    self.forget_turn_background_task(&info.task_id, info.tool_use_id.as_deref());
+                }
+                self.note_turn_background_tasks();
             }
             AcpEvent::BackgroundTaskProgress { .. } => {
                 // The card patch is frontend-only. The tick itself is the agent
@@ -2073,6 +2100,16 @@ impl SessionState {
                 // on this connection, which is the only thing the keep-alive
                 // window asks.
                 self.async_task_activity_at = Some(Utc::now());
+                // #1043：正常跑完的去掉，被杀、失败、停掉的留着。
+                let completed = self
+                    .async_tasks
+                    .get(&delta.task_id)
+                    .filter(|t| t.state == "completed")
+                    .map(|t| t.tool_call_id.clone());
+                if let Some(tool_call_id) = completed {
+                    self.forget_turn_background_task(&delta.task_id, tool_call_id.as_deref());
+                }
+                self.note_turn_background_tasks();
             }
             AcpEvent::ClaudeSdkMessage { .. }
             | AcpEvent::ConfigOptionRejected { .. }
@@ -2156,6 +2193,79 @@ impl SessionState {
             return self.process_watch.last_waiting_tasks.clone();
         }
         tasks
+    }
+
+    /// #1043：这一轮里出现过、还没正常跑完的后台任务（[`Self::turn_background_tasks`]），
+    /// 给回合没跑完的断开在断开那一刻读不到任务时兜底。
+    pub fn turn_background_pending_tasks(&self) -> Vec<crate::acp::types::BackgroundPendingTask> {
+        let mut tasks: Vec<_> = self
+            .turn_background_tasks
+            .iter()
+            .map(|t| t.task.clone())
+            .collect();
+        tasks.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+        tasks.truncate(crate::acp::types::BACKGROUND_PENDING_TASKS_MAX);
+        tasks
+    }
+
+    /// #1043：把现在还没完的后台任务记进 [`Self::turn_background_tasks`]。AIR async task
+    /// 和 watcher 的任务都记；同一个任务两边的 id 可能不一样，按 id 或发起它的工具调用认，
+    /// 已经记过的不再记。
+    fn note_turn_background_tasks(&mut self) {
+        use crate::acp::session_schedules::is_pending;
+        use crate::acp::types::BackgroundPendingTask;
+        let now = Utc::now();
+        let mut seen: Vec<TurnBackgroundTask> = self
+            .background_pending_tasks()
+            .into_iter()
+            .map(|task| {
+                let tool_call_id = self
+                    .async_tasks
+                    .get(&task.task_id)
+                    .filter(|t| is_pending(t, now))
+                    .and_then(|t| t.tool_call_id.clone())
+                    .or_else(|| {
+                        self.background_outstanding_tasks
+                            .iter()
+                            .find(|t| t.task_id == task.task_id)
+                            .and_then(|t| t.tool_use_id.clone())
+                    });
+                TurnBackgroundTask { task, tool_call_id }
+            })
+            .collect();
+        // 有 async task 时上面只读到 async task，watcher 那边的也要记，免得 async task
+        // 先没了、名字跟着丢。
+        seen.extend(self.background_outstanding_tasks.iter().map(|t| {
+            TurnBackgroundTask {
+                task: BackgroundPendingTask {
+                    task_id: t.task_id.clone(),
+                    name: t
+                        .description
+                        .clone()
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or_else(|| t.task_id.clone()),
+                    ..Default::default()
+                },
+                tool_call_id: t.tool_use_id.clone(),
+            }
+        }));
+        for entry in seen {
+            let known = self.turn_background_tasks.iter().any(|t| {
+                t.task.task_id == entry.task.task_id
+                    || (entry.tool_call_id.is_some() && t.tool_call_id == entry.tool_call_id)
+            });
+            if !known {
+                self.turn_background_tasks.push(entry);
+            }
+        }
+    }
+
+    /// #1043：正常跑完（`completed`）的后台任务从 [`Self::turn_background_tasks`] 去掉。
+    fn forget_turn_background_task(&mut self, task_id: &str, tool_call_id: Option<&str>) {
+        self.turn_background_tasks.retain(|t| {
+            t.task.task_id != task_id
+                && (tool_call_id.is_none() || t.tool_call_id.as_deref() != tool_call_id)
+        });
     }
 
     /// Cowork 加的：还没完的后台任务，来源和 [`Self::background_pending`] 的名字一样：
@@ -4111,6 +4221,106 @@ mod tests {
         });
         assert!(!s.has_active_background_work(Utc::now()));
         assert!(s.background_outstanding_tasks.is_empty());
+    }
+
+    /// #1043：这一轮里起过、没正常跑完的后台任务。AIR async task 和 watcher 报的同一个任务
+    /// 只记一次；正常跑完（`completed`）的去掉，停掉、跟着进程没了的留着；新一轮 prompt
+    /// 开始、一轮正常结束时清空，取消收尾不清。
+    #[test]
+    fn turn_background_tasks_keep_what_did_not_complete() {
+        let mut s = fresh_state();
+        let watcher =
+            |tasks: Vec<(&str, &str)>, settled: Vec<(&str, &str)>| AcpEvent::BackgroundActivity {
+                session_id: "sid".into(),
+                turns: vec![],
+                outstanding: tasks.len() as u32,
+                outstanding_tasks: tasks
+                    .iter()
+                    .map(|(id, tool)| crate::acp::types::BackgroundOutstandingTask {
+                        task_id: (*id).into(),
+                        kind: crate::acp::types::BackgroundTaskKind::Shell,
+                        tool_use_id: Some((*tool).into()),
+                        description: Some(format!("watch {id}")),
+                        started_at_ms: 1_000,
+                    })
+                    .collect(),
+                settled: settled
+                    .iter()
+                    .map(|(id, status)| crate::acp::types::BackgroundSettledInfo {
+                        task_id: (*id).into(),
+                        status: (*status).into(),
+                        summary: None,
+                        tool_use_id: None,
+                        result: None,
+                        interim: false,
+                    })
+                    .collect(),
+                watermark: 1,
+            };
+        let spawn = |id: &str, tool: &str, name: &str| AcpEvent::AsyncTask {
+            delta: AsyncTaskDelta {
+                name: Some(name.into()),
+                task_type: Some("shell".into()),
+                tool_call_id: Some(tool.into()),
+                ..async_task_delta(id, true)
+            },
+        };
+        let finish = |id: &str, state: &str| AcpEvent::AsyncTask {
+            delta: AsyncTaskDelta {
+                state: Some(state.into()),
+                ..async_task_delta(id, false)
+            },
+        };
+        let names = |s: &SessionState| -> Vec<String> {
+            s.turn_background_pending_tasks()
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+
+        // 同一个后台 Bash：async task 和 watcher 各报一次，id 不一样，工具调用一样。
+        s.apply_event(&spawn("a1", "toolu_1", "Run sleep 600 in background"));
+        s.apply_event(&watcher(vec![("w1", "toolu_1")], vec![]));
+        // 另一个正常跑完。
+        s.apply_event(&spawn("a2", "toolu_2", "Run ls"));
+        s.apply_event(&finish("a2", "completed"));
+        assert_eq!(names(&s), vec!["Run sleep 600 in background"]);
+
+        // 跟着进程被杀：async task 停掉，watcher 报 killed、计数归零，名字还在。
+        s.apply_event(&finish("a1", "stopped"));
+        s.apply_event(&watcher(vec![], vec![("w1", "killed")]));
+        assert_eq!(s.background_pending().0, 0);
+        assert_eq!(names(&s), vec!["Run sleep 600 in background"]);
+
+        // 取消收尾不清（断开时那一轮可能就是失败的）。
+        s.apply_event(&AcpEvent::TurnComplete {
+            session_id: "ext".into(),
+            stop_reason: "cancelled".into(),
+            agent_type: "claude_code".into(),
+        });
+        assert_eq!(names(&s), vec!["Run sleep 600 in background"]);
+
+        // 新一轮 prompt 开始：清空。
+        s.apply_event(&AcpEvent::UserMessage {
+            message_id: "m1".into(),
+            blocks: vec![],
+        });
+        assert!(names(&s).is_empty());
+
+        // watcher 报正常跑完的也去掉。
+        s.apply_event(&watcher(vec![("w2", "toolu_3")], vec![]));
+        assert_eq!(names(&s), vec!["watch w2"]);
+        s.apply_event(&watcher(vec![], vec![("w2", "completed")]));
+        assert!(names(&s).is_empty());
+
+        // 一轮正常结束：清空。
+        s.apply_event(&watcher(vec![("w3", "toolu_4")], vec![]));
+        s.apply_event(&AcpEvent::TurnComplete {
+            session_id: "ext".into(),
+            stop_reason: "end_turn".into(),
+            agent_type: "claude_code".into(),
+        });
+        assert!(s.turn_background_tasks.is_empty());
     }
 
     /// #1065：智能体进程被杀、连接断开以后，后台任务跟着进程没了，不会再有「结束」

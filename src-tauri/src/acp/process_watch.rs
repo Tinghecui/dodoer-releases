@@ -583,6 +583,11 @@ pub(crate) fn idle_claude_exited(
     if input.running || input.waiting || watch.was_waiting {
         return false;
     }
+    // #1452：刚等完后台就判出「智能体进程已经退出」的连接，「?」要留着（侧栏「?」、心形
+    // 琥珀色），不当成空闲时进程没了把连接停掉：停掉一断开「?」就被清掉，变回「已完成」。
+    if watch.uncertain == Some(BackgroundUncertainReason::AgentExited) {
+        return false;
+    }
     if input.pid == 0 || watch.seen_pid != input.pid || watch.claude_child.is_none() {
         return false;
     }
@@ -1613,9 +1618,15 @@ mod tests {
         );
         assert!(!watch.was_waiting);
         // #1554：记下的留着，之后空闲时按它判 `idle_claude_exited`，不再进「?」。
+        // #1452 复测：「?」（智能体进程已经退出）还在时不停连接；「?」被清掉以后才停。
         assert!(watch.claude_child.is_some());
         assert_eq!(judge(&watch, &idle, &gone), None);
-        assert!(idle_claude_exited(&watch, &idle, &gone));
+        assert!(!idle_claude_exited(&watch, &idle, &gone));
+        let cleared = ProcessWatch {
+            uncertain: None,
+            ..watch.clone()
+        };
+        assert!(idle_claude_exited(&cleared, &idle, &gone));
 
         // Claude 进程还活着：后台任务正常做完，不标；写进程不在了、安静太久也不看。
         let mut watch = ProcessWatch {
@@ -1750,6 +1761,29 @@ mod tests {
             ..watch.clone()
         };
         assert!(!idle_claude_exited(&settling, &idle, &gone));
+    }
+
+    /// #1452 复测：刚等完后台就判出「智能体进程已经退出」的连接，下一次巡检已经是空闲的，
+    /// 不再算成「空闲时 Claude 进程退出」交出去停掉，「?」和琥珀色心形留着。
+    #[test]
+    fn an_agent_exited_mark_is_not_turned_into_an_idle_claude_exit() {
+        let idle = WatchInput {
+            running: false,
+            waiting: false,
+            ..input()
+        };
+        let gone = WatchSample {
+            claude_child_alive: Some(false),
+            ..healthy()
+        };
+        let mut watch = watched_with_claude();
+        watch.was_waiting = true;
+        assert_eq!(
+            observe(&mut watch, &idle, &[], &gone),
+            Some(BackgroundUncertainReason::AgentExited)
+        );
+        assert!(!watch.was_waiting);
+        assert!(!idle_claude_exited(&watch, &idle, &gone));
     }
 
     /// #1643：从没在在跑时看过的空闲 Claude 连接：第一次采样记下 pid、转接进程身份和 Claude

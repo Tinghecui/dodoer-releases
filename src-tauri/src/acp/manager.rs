@@ -11170,10 +11170,20 @@ mod tests {
         assert_eq!(sent[0]["state"], "uncertain");
         assert_eq!(sent[0]["reason"], "agent_exited");
 
-        // 再轮询：「?」留着，不重发。
-        mgr.refresh_process_watch_with(gone, chrono::Utc::now(), silence())
-            .await;
-        assert!(background_broadcasts(&mut rx).is_empty());
+        // 再轮询两次：「?」留着，不重发。#1452 复测：这时已经不在等后台，走的是空闲 Claude
+        // 连接那条路，判出「智能体进程已经退出」的连接不能被当成空闲时进程没了交出去停掉
+        // （停掉一断开，「?」就被清掉，侧栏变回「已完成」、心形变回未连接）。
+        for _ in 0..2 {
+            let ended = mgr
+                .refresh_process_watch_with(gone.clone(), chrono::Utc::now(), silence())
+                .await;
+            assert!(ended.is_empty(), "{ended:?}");
+            assert!(background_broadcasts(&mut rx).is_empty());
+        }
+        assert_eq!(
+            state.read().await.process_watch.uncertain,
+            Some(crate::acp::types::BackgroundUncertainReason::AgentExited)
+        );
         let listed = mgr
             .list_background_pending_with_uncertain(&broadcaster)
             .await;

@@ -5005,6 +5005,19 @@
     "connect": "Connecter",
     "disconnect": "Déconnecter",
     "test": "Tester la connexion",
+    "owner": {
+      "none": "Aucun propriétaire : le bot ignore tous les messages jusqu'à une association",
+      "bind": "Générer un code",
+      "regenerate": "Nouveau code",
+      "bindHint": "Dans les 10 minutes, envoyez ceci au bot :",
+      "copy": "Copier",
+      "copied": "Copié",
+      "bindFailed": "Impossible de générer le code",
+      "boundTo": "Propriétaire : {id} (seuls ses messages sont exécutés)",
+      "unbind": "Dissocier",
+      "unbindSuccess": "Propriétaire retiré. Le bot ignore les messages jusqu'à une nouvelle association.",
+      "unbindFailed": "Impossible de dissocier"
+    },
     "tabs": {
       "channels": "Canaux",
       "commands": "Commandes",

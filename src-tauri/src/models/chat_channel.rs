@@ -22,6 +22,23 @@ pub struct ChannelStatusInfo {
     pub status: String,
 }
 
+/// Who a chat channel answers to (`chat_channel::owner`). `owner_id` is the
+/// backend's own sender id, `None` until someone binds with a code.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatChannelOwnerInfo {
+    pub channel_id: i32,
+    pub owner_id: Option<String>,
+}
+
+/// A one-time bind code: `command` is what to send to the bot, prefix
+/// included; it stops working at `expires_at` (unix seconds).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatChannelBindCode {
+    pub channel_id: i32,
+    pub command: String,
+    pub expires_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatChannelMessageLogInfo {
     pub id: i32,

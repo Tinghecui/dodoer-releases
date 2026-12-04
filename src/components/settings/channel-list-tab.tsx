@@ -57,6 +57,7 @@ import {
 import { AddChatChannelDialog } from "./add-chat-channel-dialog"
 import { EditChatChannelDialog } from "./edit-chat-channel-dialog"
 import { WeixinQrcodeDialog } from "./weixin-qrcode-dialog"
+import { ChannelOwner } from "./channel-owner"
 import { SettingsLoadError } from "./settings-load-error"
 
 /**
@@ -331,6 +332,9 @@ export function ChannelListTab() {
                         {t("dailyReport")}: {ch.daily_report_time || "18:00"}
                       </span>
                     )}
+                  </div>
+                  <div className="mt-1">
+                    <ChannelOwner channelId={ch.id} />
                   </div>
                 </div>
 

@@ -1829,6 +1829,18 @@ pub fn build_router_with_proxy_auth(
             post(handlers::chat_channel::test_chat_channel),
         )
         .route(
+            "/get_chat_channel_owner",
+            post(handlers::chat_channel::get_chat_channel_owner),
+        )
+        .route(
+            "/create_chat_channel_bind_code",
+            post(handlers::chat_channel::create_chat_channel_bind_code),
+        )
+        .route(
+            "/clear_chat_channel_owner",
+            post(handlers::chat_channel::clear_chat_channel_owner),
+        )
+        .route(
             "/get_chat_channel_status",
             post(handlers::chat_channel::get_chat_channel_status),
         )

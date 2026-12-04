@@ -5025,6 +5025,19 @@
     "connect": "连接",
     "disconnect": "断开",
     "test": "测试连接",
+    "owner": {
+      "none": "还没有绑定主人：在绑定之前，机器人不执行任何消息",
+      "bind": "生成绑定码",
+      "regenerate": "换一个",
+      "bindHint": "10 分钟内把这条发给机器人：",
+      "copy": "复制",
+      "copied": "已复制",
+      "bindFailed": "生成绑定码失败",
+      "boundTo": "主人：{id}（只执行这个人的消息）",
+      "unbind": "解除绑定",
+      "unbindSuccess": "已解除绑定。重新绑定之前，机器人不执行任何消息。",
+      "unbindFailed": "解除绑定失败"
+    },
     "tabs": {
       "channels": "渠道",
       "commands": "指令",

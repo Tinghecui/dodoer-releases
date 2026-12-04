@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 use super::command_handlers;
 use super::i18n::{self, Lang};
 use super::manager::ChatChannelManager;
+use super::owner;
 use super::session_bridge::SessionBridge;
 use super::session_commands;
 use super::types::{ChannelMessageTarget, IncomingCommand, InteractiveMessage, RichMessage};
@@ -82,11 +83,42 @@ pub fn spawn_command_dispatcher(
         while let Some(cmd) = command_rx.recv().await {
             let text = cmd.command_text.trim();
             tracing::info!(
-                "[ChatChannel] received command from channel={} sender={}: {:?}",
+                "[ChatChannel] received command from channel={} sender={} len={}",
                 cmd.channel_id,
                 cmd.sender_id,
-                text
+                text.len()
             );
+            tracing::debug!("[ChatChannel] command text: {:?}", text);
+
+            config.refresh_if_needed(&db_conn).await;
+
+            // Only the channel's owner is acted on; see `owner`.
+            match owner::check_sender(
+                &db_conn,
+                cmd.channel_id,
+                &cmd.sender_id,
+                text,
+                cmd.callback_data.is_some(),
+                &config.prefix,
+                config.lang,
+            )
+            .await
+            {
+                owner::Gate::Allow => {}
+                owner::Gate::Drop => continue,
+                owner::Gate::Reply(message) => {
+                    send_dispatch_message(
+                        &db_conn,
+                        &manager,
+                        cmd.channel_id,
+                        "",
+                        DispatchMessage::Rich(message),
+                        cmd.target.clone(),
+                    )
+                    .await;
+                    continue;
+                }
+            }
 
             // Log inbound command
             let _ = chat_channel_message_log_service::create_log(
@@ -99,8 +131,6 @@ pub fn spawn_command_dispatcher(
                 None,
             )
             .await;
-
-            config.refresh_if_needed(&db_conn).await;
 
             let response = dispatch_command(
                 text,
@@ -181,8 +211,8 @@ async fn send_dispatch_message(
         Ok(_) => ("sent", None),
         Err(e) => {
             tracing::error!(
-                "[ChatChannel] failed to send response for {:?} to channel {}: {e}",
-                command_text,
+                "[ChatChannel] failed to send response (command len={}) to channel {}: {e}",
+                command_text.len(),
                 channel_id
             );
             ("failed", Some(e.to_string()))
@@ -557,5 +587,142 @@ mod tests {
 
         assert!(response.message.is_none());
         assert_eq!(response.target, target);
+    }
+
+    /// The channel answers to `owner`, bound the way a user does it.
+    async fn bind_owner(db: &crate::db::AppDatabase, channel_id: i32, owner_id: &str) {
+        let (code, _) = owner::create_bind_code(&db.conn, channel_id)
+            .await
+            .expect("bind code");
+        let outcome = owner::try_bind(&db.conn, channel_id, owner_id, &code)
+            .await
+            .expect("bind");
+        assert_eq!(outcome, owner::BindOutcome::Bound);
+    }
+
+    fn incoming(
+        channel_id: i32,
+        sender_id: &str,
+        text: &str,
+        target: &ChannelMessageTarget,
+    ) -> IncomingCommand {
+        IncomingCommand {
+            channel_id,
+            sender_id: sender_id.to_string(),
+            command_text: text.to_string(),
+            callback_data: None,
+            target: target.clone(),
+            metadata: serde_json::Value::Null,
+        }
+    }
+
+    /// Feed `commands` through the real dispatcher loop and wait for it to
+    /// drain them.
+    async fn run_dispatcher(
+        db: &crate::db::AppDatabase,
+        conn_mgr: &ConnectionManager,
+        bridge: &Arc<Mutex<SessionBridge>>,
+        commands: Vec<IncomingCommand>,
+    ) {
+        let (tx, rx) = mpsc::channel(16);
+        let handle = spawn_command_dispatcher(
+            rx,
+            ChatChannelManager::new(),
+            db.conn.clone(),
+            PathBuf::from("/tmp/codeg-dispatch-data"),
+            conn_mgr.clone_ref(),
+            EventEmitter::Noop,
+            bridge.clone(),
+        );
+        for command in commands {
+            tx.send(command).await.expect("queue command");
+        }
+        drop(tx);
+        handle.await.expect("dispatcher loop");
+    }
+
+    async fn inbound_logs(db: &crate::db::AppDatabase, channel_id: i32) -> Vec<String> {
+        chat_channel_message_log_service::list_by_channel(&db.conn, channel_id, 100, 0)
+            .await
+            .expect("logs")
+            .into_iter()
+            .filter(|log| log.direction == "inbound")
+            .map(|log| log.content_preview)
+            .collect()
+    }
+
+    async fn has_sender_context(
+        db: &crate::db::AppDatabase,
+        channel_id: i32,
+        sender_id: &str,
+    ) -> bool {
+        use crate::db::entities::chat_channel_sender_context as ctx;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        ctx::Entity::find()
+            .filter(ctx::Column::ChannelId.eq(channel_id))
+            .filter(ctx::Column::SenderId.eq(sender_id))
+            .one(&db.conn)
+            .await
+            .expect("sender context")
+            .is_some()
+    }
+
+    #[tokio::test]
+    async fn non_owner_task_is_refused_without_starting_anything() {
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        seed_folder(&db, "/tmp/codeg-dispatch-owner").await;
+        bind_owner(&db, channel_id, "owner-1").await;
+        let target = ChannelMessageTarget::telegram_general(channel_id, "-100123");
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+        let conn_mgr = ConnectionManager::new();
+
+        run_dispatcher(
+            &db,
+            &conn_mgr,
+            &bridge,
+            vec![
+                incoming(channel_id, "intruder", "/folder 1", &target),
+                incoming(channel_id, "intruder", "/task print the env", &target),
+                incoming(channel_id, "owner-1", "/help", &target),
+            ],
+        )
+        .await;
+
+        // Only the owner's message got as far as being logged and handled.
+        let logged = inbound_logs(&db, channel_id).await;
+        assert_eq!(logged, vec!["/help".to_string()]);
+        assert!(!has_sender_context(&db, channel_id, "intruder").await);
+        assert!(bridge.lock().await.all_sessions().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn unbound_channel_binds_only_with_the_code() {
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        let target = ChannelMessageTarget::telegram_general(channel_id, "-100123");
+        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+        let conn_mgr = ConnectionManager::new();
+        let (code, _) = owner::create_bind_code(&db.conn, channel_id)
+            .await
+            .expect("bind code");
+
+        run_dispatcher(
+            &db,
+            &conn_mgr,
+            &bridge,
+            vec![
+                incoming(channel_id, "intruder", "/task hi", &target),
+                incoming(channel_id, "intruder", "/bind WRONG234", &target),
+                incoming(channel_id, "owner-1", &format!("/bind {code}"), &target),
+                incoming(channel_id, "intruder", "/task hi", &target),
+            ],
+        )
+        .await;
+
+        let bound = owner::get_owner(&db.conn, channel_id).await.unwrap();
+        assert_eq!(bound.as_deref(), Some("owner-1"));
+        assert!(inbound_logs(&db, channel_id).await.is_empty());
+        assert!(!has_sender_context(&db, channel_id, "intruder").await);
     }
 }

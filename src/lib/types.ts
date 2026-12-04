@@ -6299,6 +6299,19 @@ export interface ChannelStatusInfo {
   status: ChannelConnectionStatus
 }
 
+/** Who a chat channel takes commands from; `null` until someone binds. */
+export interface ChatChannelOwnerInfo {
+  channel_id: number
+  owner_id: string | null
+}
+
+/** One-time code: send `command` to the bot before `expires_at` (unix s). */
+export interface ChatChannelBindCode {
+  channel_id: number
+  command: string
+  expires_at: number
+}
+
 export interface ChatChannelMessageLog {
   id: number
   channel_id: number

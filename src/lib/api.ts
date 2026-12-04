@@ -252,6 +252,8 @@ import type {
   McpMarketplaceItem,
   McpMarketplaceServerDetail,
   ChatChannelInfo,
+  ChatChannelOwnerInfo,
+  ChatChannelBindCode,
   ChannelStatusInfo,
   ChatChannelMessageLog,
   WebhookConfig,
@@ -6094,6 +6096,22 @@ export async function disconnectChatChannel(id: number): Promise<void> {
 
 export async function testChatChannel(id: number): Promise<void> {
   return getTransport().call("test_chat_channel", { id })
+}
+
+export async function getChatChannelOwner(
+  id: number
+): Promise<ChatChannelOwnerInfo> {
+  return getTransport().call("get_chat_channel_owner", { id })
+}
+
+export async function createChatChannelBindCode(
+  id: number
+): Promise<ChatChannelBindCode> {
+  return getTransport().call("create_chat_channel_bind_code", { id })
+}
+
+export async function clearChatChannelOwner(id: number): Promise<void> {
+  return getTransport().call("clear_chat_channel_owner", { id })
 }
 
 export async function getChatChannelStatus(): Promise<ChannelStatusInfo[]> {

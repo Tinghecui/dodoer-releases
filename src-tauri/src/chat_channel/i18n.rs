@@ -1640,6 +1640,154 @@ pub fn agent_responding(lang: Lang, agent_label: &str) -> String {
     }
 }
 
+// ── Channel owner ──
+
+pub fn owner_not_bound_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "还没有绑定",
+        Lang::ZhTw => "尚未綁定",
+        Lang::Ja => "未連携",
+        Lang::Ko => "아직 연결되지 않음",
+        Lang::Es => "Sin vincular",
+        Lang::De => "Nicht verknüpft",
+        Lang::Fr => "Non associé",
+        Lang::Pt => "Não vinculado",
+        Lang::Ar => "غير مرتبط",
+        Lang::En => "Not Bound",
+    }
+}
+
+pub fn owner_not_bound_body(lang: Lang, prefix: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!(
+            "这个机器人还没有绑定主人，暂时不执行任何命令。\n在应用的「设置 → 消息渠道」里为这个渠道生成绑定码，然后在这里发送 {prefix}bind <绑定码>。"
+        ),
+        Lang::ZhTw => format!(
+            "這個機器人尚未綁定擁有者，暫時不執行任何命令。\n在應用程式的「設定 → 訊息頻道」為這個頻道產生綁定碼，然後在這裡傳送 {prefix}bind <綁定碼>。"
+        ),
+        Lang::Ja => format!(
+            "このボットにはまだ所有者が連携されていないため、コマンドは実行されません。\nアプリの「設定 → チャットチャンネル」で連携コードを発行し、ここで {prefix}bind <コード> を送信してください。"
+        ),
+        Lang::Ko => format!(
+            "이 봇에는 아직 소유자가 연결되지 않아 명령을 실행하지 않습니다.\n앱의 「설정 → 채팅 채널」에서 연결 코드를 만든 뒤 여기에서 {prefix}bind <코드> 를 보내세요."
+        ),
+        Lang::Es => format!(
+            "Este bot aún no tiene propietario y no ejecutará comandos.\nGenera un código en Ajustes → Canales de chat y envía aquí {prefix}bind <código>."
+        ),
+        Lang::De => format!(
+            "Dieser Bot hat noch keinen Besitzer und führt keine Befehle aus.\nErzeuge unter Einstellungen → Chat-Kanäle einen Code und sende hier {prefix}bind <Code>."
+        ),
+        Lang::Fr => format!(
+            "Ce bot n'a pas encore de propriétaire et n'exécute aucune commande.\nGénérez un code dans Paramètres → Canaux de chat, puis envoyez ici {prefix}bind <code>."
+        ),
+        Lang::Pt => format!(
+            "Este bot ainda não tem dono e não executa comandos.\nGere um código em Configurações → Canais de chat e envie aqui {prefix}bind <código>."
+        ),
+        Lang::Ar => format!(
+            "لم يُربط هذا البوت بمالك بعد، لذلك لن ينفّذ أي أمر.\nأنشئ رمز ربط من الإعدادات ← قنوات المحادثة، ثم أرسل هنا \u{2068}{prefix}bind <الرمز>\u{2069}."
+        ),
+        Lang::En => format!(
+            "This bot has no owner yet, so it won't run commands.\nGenerate a bind code in Settings → Chat Channels, then send {prefix}bind <code> here."
+        ),
+    }
+}
+
+pub fn owner_bound_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "绑定成功",
+        Lang::ZhTw => "綁定成功",
+        Lang::Ja => "連携しました",
+        Lang::Ko => "연결됨",
+        Lang::Es => "Vinculado",
+        Lang::De => "Verknüpft",
+        Lang::Fr => "Associé",
+        Lang::Pt => "Vinculado",
+        Lang::Ar => "تم الربط",
+        Lang::En => "Bound",
+    }
+}
+
+pub fn owner_bound_body(lang: Lang, prefix: &str) -> String {
+    match lang {
+        Lang::ZhCn => {
+            format!("你现在是这个渠道的主人，只有你的消息会被执行。输入 {prefix}help 查看命令。")
+        }
+        Lang::ZhTw => {
+            format!("你現在是這個頻道的擁有者，只有你的訊息會被執行。輸入 {prefix}help 查看命令。")
+        }
+        Lang::Ja => format!(
+            "このチャンネルの所有者になりました。あなたのメッセージだけが実行されます。{prefix}help でコマンド一覧を表示。"
+        ),
+        Lang::Ko => format!(
+            "이제 이 채널의 소유자입니다. 당신의 메시지만 실행됩니다. {prefix}help 로 명령 보기."
+        ),
+        Lang::Es => format!(
+            "Ahora eres el propietario de este canal; solo se ejecutarán tus mensajes. Escribe {prefix}help para ver los comandos."
+        ),
+        Lang::De => format!(
+            "Du bist jetzt Besitzer dieses Kanals; nur deine Nachrichten werden ausgeführt. {prefix}help zeigt die Befehle."
+        ),
+        Lang::Fr => format!(
+            "Vous êtes maintenant propriétaire de ce canal ; seuls vos messages seront exécutés. Tapez {prefix}help pour les commandes."
+        ),
+        Lang::Pt => format!(
+            "Agora você é o dono deste canal; só as suas mensagens serão executadas. Digite {prefix}help para ver os comandos."
+        ),
+        Lang::Ar => format!(
+            "أصبحت مالك هذه القناة، ولن تُنفَّذ إلا رسائلك. أرسل \u{2068}{prefix}help\u{2069} لعرض الأوامر."
+        ),
+        Lang::En => format!(
+            "You are now this channel's owner; only your messages will be acted on. Send {prefix}help for commands."
+        ),
+    }
+}
+
+pub fn bind_code_rejected(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "绑定码不对或已过期。请在设置里重新生成一个。",
+        Lang::ZhTw => "綁定碼錯誤或已過期。請在設定裡重新產生一個。",
+        Lang::Ja => "連携コードが違うか、期限切れです。設定で新しいコードを発行してください。",
+        Lang::Ko => "연결 코드가 틀렸거나 만료되었습니다. 설정에서 새 코드를 만드세요.",
+        Lang::Es => "El código es incorrecto o ha caducado. Genera uno nuevo en Ajustes.",
+        Lang::De => {
+            "Der Code ist falsch oder abgelaufen. Erzeuge in den Einstellungen einen neuen."
+        }
+        Lang::Fr => "Code incorrect ou expiré. Générez-en un nouveau dans les Paramètres.",
+        Lang::Pt => "O código está errado ou expirou. Gere um novo nas Configurações.",
+        Lang::Ar => "رمز الربط غير صحيح أو منتهي الصلاحية. أنشئ رمزًا جديدًا من الإعدادات.",
+        Lang::En => "That bind code is wrong or has expired. Generate a new one in Settings.",
+    }
+}
+
+pub fn folder_not_in_workspace(lang: Lang, prefix: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!("只能选已经在应用里打开过的目录。发送 {prefix}folder 查看可选的目录。"),
+        Lang::ZhTw => format!("只能選已經在應用程式裡開啟過的目錄。傳送 {prefix}folder 查看可選的目錄。"),
+        Lang::Ja => format!(
+            "アプリで開いたことのあるフォルダーだけ選べます。{prefix}folder で一覧を表示。"
+        ),
+        Lang::Ko => format!("앱에서 연 적이 있는 폴더만 고를 수 있습니다. {prefix}folder 로 목록 보기."),
+        Lang::Es => format!(
+            "Solo puedes elegir carpetas ya abiertas en la app. Envía {prefix}folder para ver la lista."
+        ),
+        Lang::De => format!(
+            "Nur bereits in der App geöffnete Ordner sind wählbar. {prefix}folder zeigt die Liste."
+        ),
+        Lang::Fr => format!(
+            "Seuls les dossiers déjà ouverts dans l'app peuvent être choisis. Envoyez {prefix}folder pour la liste."
+        ),
+        Lang::Pt => format!(
+            "Só é possível escolher pastas já abertas no app. Envie {prefix}folder para ver a lista."
+        ),
+        Lang::Ar => format!(
+            "يمكن اختيار المجلدات المفتوحة مسبقًا في التطبيق فقط. أرسل \u{2068}{prefix}folder\u{2069} لعرض القائمة."
+        ),
+        Lang::En => format!(
+            "Only folders already open in the app can be picked. Send {prefix}folder for the list."
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

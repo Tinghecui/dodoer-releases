@@ -8,7 +8,10 @@ use crate::app_state::AppState;
 use crate::chat_channel::backends::weixin::{WeixinQrcodeInfo, WeixinQrcodeStatusPublic};
 use crate::chat_channel::webhook::WebhookConfig;
 use crate::commands::chat_channel as cc_commands;
-use crate::models::chat_channel::{ChannelStatusInfo, ChatChannelInfo, ChatChannelMessageLogInfo};
+use crate::models::chat_channel::{
+    ChannelStatusInfo, ChatChannelBindCode, ChatChannelInfo, ChatChannelMessageLogInfo,
+    ChatChannelOwnerInfo,
+};
 
 // ---------------------------------------------------------------------------
 // Param structs
@@ -162,6 +165,30 @@ pub async fn test_chat_channel(
     Json(params): Json<ChannelIdParams>,
 ) -> Result<Json<()>, AppCommandError> {
     cc_commands::test_chat_channel_core(&state.db, params.id).await?;
+    Ok(Json(()))
+}
+
+pub async fn get_chat_channel_owner(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ChannelIdParams>,
+) -> Result<Json<ChatChannelOwnerInfo>, AppCommandError> {
+    let info = cc_commands::get_chat_channel_owner_core(&state.db, params.id).await?;
+    Ok(Json(info))
+}
+
+pub async fn create_chat_channel_bind_code(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ChannelIdParams>,
+) -> Result<Json<ChatChannelBindCode>, AppCommandError> {
+    let code = cc_commands::create_chat_channel_bind_code_core(&state.db, params.id).await?;
+    Ok(Json(code))
+}
+
+pub async fn clear_chat_channel_owner(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ChannelIdParams>,
+) -> Result<Json<()>, AppCommandError> {
+    cc_commands::clear_chat_channel_owner_core(&state.db, params.id).await?;
     Ok(Json(()))
 }
 

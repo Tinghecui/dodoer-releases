@@ -5005,6 +5005,19 @@
     "connect": "Verbinden",
     "disconnect": "Trennen",
     "test": "Verbindung testen",
+    "owner": {
+      "none": "Kein Besitzer: Der Bot ignoriert alle Nachrichten, bis jemand verknüpft",
+      "bind": "Code erzeugen",
+      "regenerate": "Neuer Code",
+      "bindHint": "Innerhalb von 10 Minuten an den Bot senden:",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "bindFailed": "Code konnte nicht erzeugt werden",
+      "boundTo": "Besitzer: {id} (nur dessen Nachrichten werden ausgeführt)",
+      "unbind": "Verknüpfung lösen",
+      "unbindSuccess": "Besitzer entfernt. Der Bot ignoriert Nachrichten bis zur nächsten Verknüpfung.",
+      "unbindFailed": "Verknüpfung konnte nicht gelöst werden"
+    },
     "tabs": {
       "channels": "Kanäle",
       "commands": "Befehle",

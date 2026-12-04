@@ -5005,6 +5005,19 @@
     "connect": "Conectar",
     "disconnect": "Desconectar",
     "test": "Testar conexão",
+    "owner": {
+      "none": "Sem dono: o bot ignora todas as mensagens até alguém se vincular",
+      "bind": "Gerar código",
+      "regenerate": "Novo código",
+      "bindHint": "Em até 10 minutos, envie isto ao bot:",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "bindFailed": "Não foi possível gerar o código",
+      "boundTo": "Dono: {id} (só as mensagens dele são executadas)",
+      "unbind": "Desvincular",
+      "unbindSuccess": "Dono removido. O bot ignora mensagens até um novo vínculo.",
+      "unbindFailed": "Não foi possível desvincular"
+    },
     "tabs": {
       "channels": "Canais",
       "commands": "Comandos",

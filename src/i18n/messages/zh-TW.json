@@ -5005,6 +5005,19 @@
     "connect": "連線",
     "disconnect": "斷開",
     "test": "測試連線",
+    "owner": {
+      "none": "尚未綁定擁有者：綁定之前，機器人不執行任何訊息",
+      "bind": "產生綁定碼",
+      "regenerate": "換一個",
+      "bindHint": "10 分鐘內把這則傳給機器人：",
+      "copy": "複製",
+      "copied": "已複製",
+      "bindFailed": "產生綁定碼失敗",
+      "boundTo": "擁有者：{id}（只執行這個人的訊息）",
+      "unbind": "解除綁定",
+      "unbindSuccess": "已解除綁定。重新綁定之前，機器人不執行任何訊息。",
+      "unbindFailed": "解除綁定失敗"
+    },
     "tabs": {
       "channels": "頻道",
       "commands": "指令",

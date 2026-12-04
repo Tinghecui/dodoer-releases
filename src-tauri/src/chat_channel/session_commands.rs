@@ -107,7 +107,7 @@ pub async fn handle_folder(
     }
 
     // Treat as path
-    select_folder_by_path(db, args, channel_id, sender_id, lang).await
+    select_folder_by_path(db, args, channel_id, sender_id, lang, prefix).await
 }
 
 pub async fn handle_folder_picker(
@@ -249,24 +249,43 @@ async fn select_folder_by_id(
         .with_title(i18n::folder_selected_title(lang))
 }
 
+/// Only a folder already open in the app can be picked by path: a chat message
+/// must not be able to add a new directory for agents to work in.
 async fn select_folder_by_path(
     db: &DatabaseConnection,
     path: &str,
     channel_id: i32,
     sender_id: &str,
     lang: Lang,
+    prefix: &str,
 ) -> RichMessage {
-    let entry = match folder_service::add_folder(db, path).await {
-        Ok(e) => e,
+    let folders = match folder_service::list_folders(db).await {
+        Ok(f) => f,
         Err(e) => {
-            return RichMessage::error(format!("{}{e}", i18n::failed_to_add_folder_label(lang)));
+            return RichMessage::error(format!("{}{e}", i18n::failed_to_list_folders_label(lang)));
         }
+    };
+    let wanted = trim_trailing_separator(path);
+    let Some(entry) = folders
+        .into_iter()
+        .find(|f| trim_trailing_separator(&f.path) == wanted)
+    else {
+        return RichMessage::error(i18n::folder_not_in_workspace(lang, prefix));
     };
 
     let _ = sender_context_service::update_folder(db, channel_id, sender_id, Some(entry.id)).await;
 
     RichMessage::info(format!("{} ({})", entry.name, entry.path))
         .with_title(i18n::folder_selected_title(lang))
+}
+
+fn trim_trailing_separator(path: &str) -> &str {
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        path.trim()
+    } else {
+        trimmed
+    }
 }
 
 // ── /agent ──
@@ -2345,6 +2364,112 @@ mod tests {
 
         assert_eq!(answered_option(&mut rx).as_deref(), Some("reject"));
         assert_eq!(pending_request_id(&bridge).await, None);
+    }
+
+    /// Run `commands` from `sender_id` through the real dispatcher loop.
+    async fn dispatch_from(
+        db: &crate::db::AppDatabase,
+        conn_mgr: &ConnectionManager,
+        bridge: &Arc<Mutex<SessionBridge>>,
+        target: &ChannelMessageTarget,
+        sender_id: &str,
+        commands: &[&str],
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let handle = crate::chat_channel::command_dispatcher::spawn_command_dispatcher(
+            rx,
+            crate::chat_channel::manager::ChatChannelManager::new(),
+            db.conn.clone(),
+            std::path::PathBuf::from("/tmp/codeg-chat-permission-data"),
+            conn_mgr.clone_ref(),
+            EventEmitter::Noop,
+            bridge.clone(),
+        );
+        for text in commands {
+            let command = crate::chat_channel::types::IncomingCommand {
+                channel_id: target.channel_id,
+                sender_id: sender_id.to_string(),
+                command_text: text.to_string(),
+                callback_data: None,
+                target: target.clone(),
+                metadata: serde_json::Value::Null,
+            };
+            tx.send(command).await.expect("queue command");
+        }
+        drop(tx);
+        handle.await.expect("dispatcher loop");
+    }
+
+    async fn bind_owner(db: &crate::db::AppDatabase, channel_id: i32, owner_id: &str) {
+        use crate::chat_channel::owner;
+        let (code, _) = owner::create_bind_code(&db.conn, channel_id)
+            .await
+            .expect("bind code");
+        let outcome = owner::try_bind(&db.conn, channel_id, owner_id, &code)
+            .await
+            .expect("bind");
+        assert_eq!(outcome, owner::BindOutcome::Bound);
+    }
+
+    #[tokio::test]
+    async fn non_owner_approve_does_not_answer_the_owners_request() {
+        let db = fresh_in_memory_db().await;
+        let (channel_id, target, conn_mgr, mut rx, bridge) =
+            pending_permission_session(&db, decline_first_options()).await;
+        bind_owner(&db, channel_id, "sender-1").await;
+
+        // Someone else in the same chat, and someone posing as nobody.
+        for sender in ["intruder", ""] {
+            dispatch_from(
+                &db,
+                &conn_mgr,
+                &bridge,
+                &target,
+                sender,
+                &["/approve always", "/approve", "/deny"],
+            )
+            .await;
+        }
+
+        assert_eq!(answered_option(&mut rx), None);
+        assert_eq!(pending_request_id(&bridge).await.as_deref(), Some("req-1"));
+        let ctx = sender_context_service::get_or_create(&db.conn, channel_id, "sender-1")
+            .await
+            .expect("context");
+        assert!(!ctx.auto_approve);
+
+        // The owner still can.
+        dispatch_from(&db, &conn_mgr, &bridge, &target, "sender-1", &["/approve"]).await;
+        assert_eq!(answered_option(&mut rx).as_deref(), Some("allow-once"));
+    }
+
+    #[tokio::test]
+    async fn folder_path_must_already_be_open() {
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-chat-known").await;
+
+        handle_folder(&db.conn, "/etc", channel_id, "sender-1", Lang::En, "/").await;
+        let ctx = sender_context_service::get_or_create(&db.conn, channel_id, "sender-1")
+            .await
+            .expect("context");
+        assert_eq!(ctx.current_folder_id, None);
+        let known = folder_service::list_folders(&db.conn).await.unwrap();
+        assert!(known.iter().all(|f| f.path != "/etc"));
+
+        handle_folder(
+            &db.conn,
+            "/tmp/codeg-chat-known/",
+            channel_id,
+            "sender-1",
+            Lang::En,
+            "/",
+        )
+        .await;
+        let ctx = sender_context_service::get_or_create(&db.conn, channel_id, "sender-1")
+            .await
+            .expect("context");
+        assert_eq!(ctx.current_folder_id, Some(folder_id));
     }
 
     #[tokio::test]

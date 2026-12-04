@@ -1,11 +1,15 @@
 use crate::app_error::AppCommandError;
 use crate::chat_channel::backends::weixin::{WeixinQrcodeInfo, WeixinQrcodeStatusPublic};
 use crate::chat_channel::manager::ChatChannelManager;
+use crate::chat_channel::owner;
 use crate::chat_channel::types::ChannelType;
 use crate::chat_channel::webhook::WebhookConfig;
 use crate::db::service::{chat_channel_message_log_service, chat_channel_service};
 use crate::db::AppDatabase;
-use crate::models::chat_channel::{ChannelStatusInfo, ChatChannelInfo, ChatChannelMessageLogInfo};
+use crate::models::chat_channel::{
+    ChannelStatusInfo, ChatChannelBindCode, ChatChannelInfo, ChatChannelMessageLogInfo,
+    ChatChannelOwnerInfo,
+};
 
 // ---------------------------------------------------------------------------
 // Shared core functions (used by both Tauri commands and web handlers)
@@ -46,6 +50,11 @@ pub async fn create_chat_channel_core(
     )
     .await
     .map_err(AppCommandError::from)?;
+    // SQLite can hand a deleted channel's id to a new one; never let the new
+    // channel start out answering to the old owner.
+    owner::clear_owner(&db.conn, model.id)
+        .await
+        .map_err(AppCommandError::from)?;
     Ok(ChatChannelInfo::from(model))
 }
 
@@ -86,6 +95,9 @@ pub async fn delete_chat_channel_core(
         .await
         .map_err(AppCommandError::from)?;
     let _ = crate::keyring_store::delete_channel_token(id);
+    owner::clear_owner(&db.conn, id)
+        .await
+        .map_err(AppCommandError::from)?;
     Ok(())
 }
 
@@ -477,6 +489,64 @@ pub async fn weixin_check_qrcode_core(
     })
 }
 
+async fn ensure_channel_exists(db: &AppDatabase, id: i32) -> Result<(), AppCommandError> {
+    chat_channel_service::get_by_id(&db.conn, id)
+        .await
+        .map_err(AppCommandError::from)?
+        .ok_or_else(|| AppCommandError::not_found(format!("Chat channel {id} not found")))?;
+    Ok(())
+}
+
+pub async fn get_chat_channel_owner_core(
+    db: &AppDatabase,
+    id: i32,
+) -> Result<ChatChannelOwnerInfo, AppCommandError> {
+    ensure_channel_exists(db, id).await?;
+    let owner_id = owner::get_owner(&db.conn, id)
+        .await
+        .map_err(AppCommandError::from)?;
+    Ok(ChatChannelOwnerInfo {
+        channel_id: id,
+        owner_id,
+    })
+}
+
+/// A new one-time code for binding the channel's owner. Only allowed while the
+/// channel has no owner: to hand it to someone else, clear the owner first.
+pub async fn create_chat_channel_bind_code_core(
+    db: &AppDatabase,
+    id: i32,
+) -> Result<ChatChannelBindCode, AppCommandError> {
+    ensure_channel_exists(db, id).await?;
+    let current = owner::get_owner(&db.conn, id)
+        .await
+        .map_err(AppCommandError::from)?;
+    if current.is_some() {
+        return Err(AppCommandError::invalid_input(
+            "This channel already has an owner; unbind it first",
+        ));
+    }
+    let (code, expires_at) = owner::create_bind_code(&db.conn, id)
+        .await
+        .map_err(AppCommandError::from)?;
+    let prefix = get_chat_command_prefix_core(db).await?;
+    Ok(ChatChannelBindCode {
+        channel_id: id,
+        command: format!("{prefix}bind {code}"),
+        expires_at,
+    })
+}
+
+pub async fn clear_chat_channel_owner_core(
+    db: &AppDatabase,
+    id: i32,
+) -> Result<(), AppCommandError> {
+    ensure_channel_exists(db, id).await?;
+    owner::clear_owner(&db.conn, id)
+        .await
+        .map_err(AppCommandError::from)
+}
+
 // ---------------------------------------------------------------------------
 // Tauri commands (use tauri::State for injection)
 // ---------------------------------------------------------------------------
@@ -595,6 +665,33 @@ pub async fn test_chat_channel(
     id: i32,
 ) -> Result<(), AppCommandError> {
     test_chat_channel_core(&db, id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn get_chat_channel_owner(
+    db: tauri::State<'_, AppDatabase>,
+    id: i32,
+) -> Result<ChatChannelOwnerInfo, AppCommandError> {
+    get_chat_channel_owner_core(&db, id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn create_chat_channel_bind_code(
+    db: tauri::State<'_, AppDatabase>,
+    id: i32,
+) -> Result<ChatChannelBindCode, AppCommandError> {
+    create_chat_channel_bind_code_core(&db, id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn clear_chat_channel_owner(
+    db: tauri::State<'_, AppDatabase>,
+    id: i32,
+) -> Result<(), AppCommandError> {
+    clear_chat_channel_owner_core(&db, id).await
 }
 
 #[cfg(feature = "tauri-runtime")]

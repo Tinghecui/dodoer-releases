@@ -29,6 +29,12 @@ const api = vi.hoisted(() => ({
   connectChatChannel: vi.fn(),
   disconnectChatChannel: vi.fn(),
   testChatChannel: vi.fn(),
+  getChatChannelOwner: vi.fn(async () => ({
+    channel_id: 1,
+    owner_id: null,
+  })),
+  createChatChannelBindCode: vi.fn(),
+  clearChatChannelOwner: vi.fn(),
   updateChatChannel: vi.fn(),
   acpListAgents: vi.fn(),
   acpListAgentSkills: vi.fn(),

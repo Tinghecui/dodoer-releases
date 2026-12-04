@@ -5025,6 +5025,19 @@
     "connect": "Connect",
     "disconnect": "Disconnect",
     "test": "Test Connection",
+    "owner": {
+      "none": "No owner: the bot ignores every message until someone binds",
+      "bind": "Generate bind code",
+      "regenerate": "New code",
+      "bindHint": "Within 10 minutes, send this to the bot:",
+      "copy": "Copy",
+      "copied": "Copied",
+      "bindFailed": "Couldn't generate a bind code",
+      "boundTo": "Owner: {id} (only their messages are acted on)",
+      "unbind": "Unbind",
+      "unbindSuccess": "Owner removed. The bot ignores messages until someone binds again.",
+      "unbindFailed": "Couldn't remove the owner"
+    },
     "tabs": {
       "channels": "Channels",
       "commands": "Commands",

@@ -87,9 +87,13 @@
         {
           "file": "e2e/web/regressions/R1302.spec.mjs",
           "stories": ["explore"]
+        },
+        {
+          "file": "e2e/web/regressions/R1307.spec.mjs",
+          "stories": ["R1307"]
         }
       ],
-      "stories": "C1（连过 21）、C7、C11（真智能体）；R1302 只盖新建会话后马上打字不丢字"
+      "stories": "C1（连过 21）、C7、C11（真智能体）；R1302 只盖新建会话后马上打字不丢字；R1307 的固定用例只盖新建会话（Ctrl+T、侧栏「新建会话」）后输入框自动拿到光标、能直接打字"
     },
     {
       "id": 9,

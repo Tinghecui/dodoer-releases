@@ -422,6 +422,12 @@ function SelectorLoadingChip({ label }: { label: string }) {
   )
 }
 
+/**
+ * 没有接键框的普通自动聚焦，编辑器拿不到焦点（新草稿那一格还没显示好）时最多
+ * 再试几帧（约 1 秒，#1307）。有接键框时按 TYPEAHEAD_FOCUS_RETRY_FRAMES。
+ */
+const COMPOSER_FOCUS_RETRY_FRAMES = 60
+
 export function MessageInput({
   onDraftChange,
   suppressAutoFocus = false,
@@ -928,10 +934,49 @@ export function MessageInput({
       cancelTake = taken.cancel
       return taken.claimed
     }
-    if (!attempt()) editorRef.current?.focus()
+    // #1307：没有接键框的普通自动聚焦，这一帧编辑器也可能拿不到焦点（新草稿
+    // 那一格还没显示好），之后每帧看一次，没进编辑器就当场再聚焦，最多试
+    // COMPOSER_FOCUS_RETRY_FRAMES 帧。用户这期间点了别处、或者又开了接键框
+    // （又新建了会话），就不再抢焦点。
+    let plainRaf: number | null = null
+    let plainFrames = 0
+    const stopPlainRetry = () => {
+      if (plainRaf != null) cancelAnimationFrame(plainRaf)
+      plainRaf = null
+      document.removeEventListener("pointerdown", stopPlainRetry, true)
+      document.removeEventListener("mousedown", stopPlainRetry, true)
+    }
+    const plainCheck = () => {
+      plainRaf = null
+      if (cancelled) return
+      const view = editorRef.current?.getEditor()?.view
+      const active = document.activeElement
+      if (active instanceof HTMLElement && active.dataset.composerTypeahead) {
+        return stopPlainRetry()
+      }
+      if (view && !view.isDestroyed) {
+        if (view.hasFocus()) return stopPlainRetry()
+        // 当场聚焦（Tiptap 的 focus 命令要晚一帧才真的挪焦点）。
+        view.focus()
+        if (view.hasFocus()) return stopPlainRetry()
+      }
+      plainFrames += 1
+      if (plainFrames >= COMPOSER_FOCUS_RETRY_FRAMES) return stopPlainRetry()
+      plainRaf = requestAnimationFrame(plainCheck)
+    }
+    const startPlainRetry = () => {
+      document.addEventListener("pointerdown", stopPlainRetry, true)
+      document.addEventListener("mousedown", stopPlainRetry, true)
+      plainRaf = requestAnimationFrame(plainCheck)
+    }
+    if (!attempt()) {
+      editorRef.current?.focus()
+      startPlainRetry()
+    }
     return () => {
       cancelled = true
       if (retryRaf != null) cancelAnimationFrame(retryRaf)
+      stopPlainRetry()
       cancelTake()
     }
   }, [attachmentTabId, insertTypeahead])

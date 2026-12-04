@@ -4641,6 +4641,151 @@ describe("MessageInput 接住新建会话那一下打的字", () => {
     })
   })
 
+  // #1307：新草稿那一格在自动聚焦那一帧还拿不到焦点时，接键框不能先撤，
+  // 否则焦点掉到页面上、接着打的字没处去；输入框之后拿得到焦点时要把光标放进去。
+  describe("输入框第一下拿不到焦点", () => {
+    let blockEditorFocus = false
+    const realFocus = HTMLElement.prototype.focus
+    beforeEach(() => {
+      blockEditorFocus = false
+      HTMLElement.prototype.focus = function (
+        this: HTMLElement,
+        options?: FocusOptions
+      ) {
+        if (blockEditorFocus && this.getAttribute("contenteditable") === "true")
+          return
+        realFocus.call(this, options)
+      }
+    })
+    afterEach(() => {
+      HTMLElement.prototype.focus = realFocus
+    })
+
+    it("接键框留着接字，输入框拿到焦点后光标进去、前后打的字都在", async () => {
+      blockEditorFocus = true
+      armComposerTypeahead("tab-late")
+      typeIntoCatcher("AB")
+      const { container } = renderInput({
+        attachmentTabId: "tab-late",
+        isActive: true,
+      })
+      const editor = () =>
+        container.querySelector<HTMLElement>('[role="textbox"]')
+      await waitFor(() => expect(editor()).not.toBeNull(), { timeout: 5000 })
+      await nextFrame()
+      await nextFrame()
+      await nextFrame()
+      // 输入框还没拿到焦点：字还在接键框里，接键框还在、焦点还在它身上，
+      // 接着打的字有地方去。
+      expect(editor()?.textContent).toBe("")
+      const catcher = document.querySelector<HTMLTextAreaElement>(
+        "textarea[data-composer-typeahead]"
+      )
+      expect(catcher).not.toBeNull()
+      expect(document.activeElement).toBe(catcher)
+      typeIntoCatcher("CD")
+      blockEditorFocus = false
+      await waitFor(() => expect(document.activeElement).toBe(editor()), {
+        timeout: 5000,
+      })
+      await waitFor(() => expect(editor()?.textContent).toBe("ABCD"), {
+        timeout: 5000,
+      })
+      expect(document.querySelector("textarea[data-composer-typeahead]")).toBe(
+        null
+      )
+    })
+
+    // 审查意见：接键框留着时用户在里面用输入法打字，重试不能在组合中途把焦点
+    // 挪进输入框（半截拼音会原样上屏），等组合结束再交。
+    it("接键框里正在输入法组合时不挪焦点，组合结束后光标进输入框、确认的字都在", async () => {
+      blockEditorFocus = true
+      armComposerTypeahead("tab-ime")
+      typeIntoCatcher("AB")
+      const { container } = renderInput({
+        attachmentTabId: "tab-ime",
+        isActive: true,
+      })
+      const editor = () =>
+        container.querySelector<HTMLElement>('[role="textbox"]')
+      await waitFor(() => expect(editor()).not.toBeNull(), { timeout: 5000 })
+      await nextFrame()
+      await nextFrame()
+      await nextFrame()
+      expect(editor()?.textContent).toBe("")
+      const catcher = document.querySelector<HTMLTextAreaElement>(
+        "textarea[data-composer-typeahead]"
+      )!
+      expect(document.activeElement).toBe(catcher)
+      catcher.dispatchEvent(new CompositionEvent("compositionstart"))
+      catcher.value += "ni'hao"
+      blockEditorFocus = false
+      for (let i = 0; i < 5; i++) await nextFrame()
+      // 组合中：焦点还在接键框里。
+      expect(document.activeElement).toBe(catcher)
+      catcher.value = catcher.value.replace("ni'hao", "你好")
+      catcher.dispatchEvent(new CompositionEvent("compositionend"))
+      await waitFor(() => expect(document.activeElement).toBe(editor()), {
+        timeout: 5000,
+      })
+      await waitFor(() => expect(editor()?.textContent).toBe("AB你好"), {
+        timeout: 5000,
+      })
+      expect(document.querySelector("textarea[data-composer-typeahead]")).toBe(
+        null
+      )
+    })
+
+    // #1307 的原场景：Ctrl+T、侧栏「新建会话」都会先打开接键框，用户什么都没打。
+    // 这条路走 #1302 已有的交接重试：交的是空串，拿不到焦点时接键框留着。
+    it("打开了接键框但什么都没打：接键框留着，输入框拿到焦点后光标进去", async () => {
+      blockEditorFocus = true
+      armComposerTypeahead("tab-empty")
+      const { container } = renderInput({
+        attachmentTabId: "tab-empty",
+        isActive: true,
+      })
+      const editor = () =>
+        container.querySelector<HTMLElement>('[role="textbox"]')
+      await waitFor(() => expect(editor()).not.toBeNull(), { timeout: 5000 })
+      await nextFrame()
+      await nextFrame()
+      await nextFrame()
+      const catcher = document.querySelector<HTMLTextAreaElement>(
+        "textarea[data-composer-typeahead]"
+      )
+      expect(catcher).not.toBeNull()
+      expect(document.activeElement).toBe(catcher)
+      blockEditorFocus = false
+      await waitFor(() => expect(document.activeElement).toBe(editor()), {
+        timeout: 5000,
+      })
+      expect(editor()?.textContent).toBe("")
+      expect(document.querySelector("textarea[data-composer-typeahead]")).toBe(
+        null
+      )
+    })
+
+    it("没有接键框时也一直试，输入框拿得到焦点时光标进去", async () => {
+      blockEditorFocus = true
+      const { container } = renderInput({
+        attachmentTabId: "tab-plain",
+        isActive: true,
+      })
+      const editor = () =>
+        container.querySelector<HTMLElement>('[role="textbox"]')
+      await waitFor(() => expect(editor()).not.toBeNull(), { timeout: 5000 })
+      await nextFrame()
+      await nextFrame()
+      await nextFrame()
+      expect(document.activeElement).not.toBe(editor())
+      blockEditorFocus = false
+      await waitFor(() => expect(document.activeElement).toBe(editor()), {
+        timeout: 5000,
+      })
+    })
+  })
+
   it("别的标签的接键框不动", async () => {
     armComposerTypeahead("tab-other")
     typeIntoCatcher("xyz")

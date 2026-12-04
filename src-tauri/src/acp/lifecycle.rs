@@ -3606,6 +3606,21 @@ async fn connection_worker_loop(
 /// Cowork 加的：进程观察（侧栏的「?」）的轮询间隔。
 const PROCESS_WATCH_INTERVAL: Duration = Duration::from_secs(15);
 
+/// 哪些事件之后要不等定时器、另外看几次进程（每一项是距上一次的间隔），`None` 是不看。
+/// - `TurnComplete`（#1643）：马上看一次，记下这一轮的 Claude 进程。
+/// - `SessionStarted`、`SelectorsReady`（#1551）：连接刚建好、还没跑过一轮，Claude 进程
+///   可能起得晚一点，1 秒、5 秒后各看一次。不然在第一次定时巡检之前它就被杀的话，
+///   Claude 进程从没被记下，以后永远发现不了，连接一直算「已连接」。
+fn process_watch_delays(event: &AcpEvent) -> Option<&'static [Duration]> {
+    const AFTER_TURN: &[Duration] = &[Duration::ZERO];
+    const AFTER_CONNECT: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(4)];
+    match event {
+        AcpEvent::TurnComplete { .. } => Some(AFTER_TURN),
+        AcpEvent::SessionStarted { .. } | AcpEvent::SelectorsReady => Some(AFTER_CONNECT),
+        _ => None,
+    }
+}
+
 /// Subscribe to the in-process bus synchronously and return the dispatcher
 /// loop future. Filters out events the lifecycle worker doesn't care about
 /// (high-frequency ContentDelta / ToolCall / PermissionRequest etc.) and
@@ -3678,11 +3693,17 @@ pub fn lifecycle_subscriber_task(
 
                     // #1643：一轮回完马上看一次进程（不等 15 秒的定时器），记下 Claude 连接
                     // 转接进程下面的 Claude 进程：回完马上被杀的，第一次定时巡检已经读不到它了。
-                    // 另起任务，不挡事件分发。
-                    if matches!(envelope_arc.payload, AcpEvent::TurnComplete { .. }) {
+                    // #1551：连接刚建好（点「重试」新起的连接还没跑过一轮）也补看，见
+                    // `process_watch_delays`。另起任务，不挡事件分发。
+                    if let Some(delays) = process_watch_delays(&envelope_arc.payload) {
                         let watch_manager = manager.clone_ref();
                         tokio::spawn(async move {
-                            watch_manager.refresh_process_watch().await;
+                            for delay in delays {
+                                if !delay.is_zero() {
+                                    tokio::time::sleep(*delay).await;
+                                }
+                                watch_manager.refresh_process_watch().await;
+                            }
                         });
                     }
 
@@ -5403,6 +5424,83 @@ mod tests {
 
     use crate::acp::internal_bus::{EventBusMetrics, InternalEventBus};
     use std::time::Duration;
+
+    /// #1551：回完一轮马上看一次；连接建好、选项到齐后 1 秒和 5 秒各看一次；别的事件不看。
+    #[test]
+    fn process_watch_delays_cover_turn_complete_and_a_fresh_connection() {
+        assert_eq!(
+            process_watch_delays(&AcpEvent::TurnComplete {
+                session_id: "s".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "claude_code".into(),
+            }),
+            Some(&[Duration::ZERO][..])
+        );
+        let after_connect = [Duration::from_secs(1), Duration::from_secs(4)];
+        assert_eq!(
+            process_watch_delays(&AcpEvent::SessionStarted {
+                session_id: "s".into()
+            }),
+            Some(&after_connect[..])
+        );
+        assert_eq!(
+            process_watch_delays(&AcpEvent::SelectorsReady),
+            Some(&after_connect[..])
+        );
+        assert_eq!(
+            process_watch_delays(&AcpEvent::ContentDelta {
+                text: "hi".into(),
+                parent_tool_use_id: None,
+            }),
+            None
+        );
+    }
+
+    /// #1551：点「重试」新起的 Claude 连接还没跑过一轮，就得在 15 秒的定时巡检之前把
+    /// 转接进程记下来（连接建好、选项到齐后马上补看），不然它下面的 Claude 进程这时被杀，
+    /// 巡检永远发现不了，心形一直写「已连接」。用本测试进程当转接进程，读真的 `/proc`。
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dispatcher_samples_the_process_watch_soon_after_a_new_connection_is_ready() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let mgr = ConnectionManager::new();
+        let conn = fake_connection_with_state("c1", None);
+        conn.child_pid
+            .store(std::process::id(), std::sync::atomic::Ordering::SeqCst);
+        let state = Arc::clone(&conn.state);
+        mgr.connections.lock().await.insert("c1".to_string(), conn);
+
+        let metrics = Arc::new(EventBusMetrics::default());
+        let bus = Arc::new(InternalEventBus::new(metrics));
+        let dispatcher = tokio::spawn(lifecycle_subscriber_task(
+            db.conn.clone(),
+            mgr.clone_ref(),
+            bus.clone(),
+            None,
+        ));
+        bus.send(Arc::new(EventEnvelope {
+            seq: 1,
+            connection_id: "c1".to_string(),
+            payload: AcpEvent::SelectorsReady,
+        }));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        let mut seen = 0;
+        while tokio::time::Instant::now() < deadline {
+            seen = state.read().await.process_watch.seen_pid;
+            if seen != 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        drop(bus);
+        let _ = dispatcher.await;
+        assert_eq!(
+            seen,
+            std::process::id(),
+            "a fresh Claude connection must be sampled well before the 15s tick"
+        );
+    }
 
     /// Predicate must accept exactly the event types the worker handles.
     /// If a future worker arm starts caring about a new event type without

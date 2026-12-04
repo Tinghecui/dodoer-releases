@@ -65,6 +65,43 @@ describe("ConversationActivityBadge deleted task", () => {
     )
     expect(cross.getAttribute("title")).toBe("任务已删除")
   })
+
+  // #2357：跑完的会话（没有红叉）任务删掉后，时间旁边也要有灰色小标记。
+  function renderFinished(taskDeleted: boolean, timeLabel?: string) {
+    const { container } = render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        <ConversationActivityBadge
+          running={false}
+          cancelled={false}
+          taskDeleted={taskDeleted}
+          timeLabel={timeLabel}
+        />
+      </NextIntlClientProvider>
+    )
+    return container
+  }
+
+  it("marks a finished conversation's time when its task was deleted", () => {
+    const container = renderFinished(true, "3分钟")
+    const mark = container.querySelector("[data-task-deleted]")
+    expect(mark).not.toBeNull()
+    expect(mark!.getAttribute("title")).toBe("任务已删除")
+    expect(mark!.querySelector("svg")).not.toBeNull()
+    expect(container.textContent).toContain("3分钟")
+  })
+
+  it("still marks it without a time label", () => {
+    const container = renderFinished(true)
+    const mark = container.querySelector("[data-task-deleted]")
+    expect(mark).not.toBeNull()
+    expect(mark!.getAttribute("title")).toBe("任务已删除")
+  })
+
+  it("leaves a finished conversation's time alone while its task exists", () => {
+    const container = renderFinished(false, "3分钟")
+    expect(container.querySelector("[data-task-deleted]")).toBeNull()
+    expect(container.textContent).toBe("3分钟")
+  })
 })
 
 // upstream #1176：只剩会话自己设的定时任务时，沙漏换成日历和下次时间。

@@ -10,7 +10,8 @@ const TOKEN_KEY = "codeg_token"
 // of it vouched for the user (`CODEG_AUTH=proxy-jwt` on codeg-server).
 const PROXY_AUTH_KEY = "codeg_proxy_auth"
 // As long as the transport's own health probe waits (`web-transport.ts`).
-const PROBE_TIMEOUT_MS = 8_000
+// 登录页的门户探测和令牌校验也用这个上限（#2354）。
+export const PROBE_TIMEOUT_MS = 8_000
 
 // Codeg marks its own 401 with this bearer challenge (`web/auth.rs`). A 401
 // without it came from something in front of Codeg — typically an

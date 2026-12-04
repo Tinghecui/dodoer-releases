@@ -9,6 +9,7 @@ import {
   Loader2,
   MessageCircleQuestionMark,
   ShieldAlert,
+  Trash2,
   XCircle,
   type LucideIcon,
 } from "lucide-react"
@@ -120,7 +121,8 @@ export function ConversationActivityBadge({
    *  cross says "cancelled, not viewed yet" — the turn did not merely fail
    *  to finish, the user canceled it. */
   taskCanceled?: boolean
-  /** #2179：会话的任务已经删掉了：红叉不算未读时悬停写「任务已删除」。 */
+  /** #2179：会话的任务已经删掉了：红叉不算未读时悬停写「任务已删除」；
+   *  #2357：跑完的会话在时间旁边加灰色小标记，悬停写同样的话。 */
   taskDeleted?: boolean
   /** #817：这一轮没跑完时跟着没了的后台任务名，只写进红叉的悬停（多一行）。 */
   abandonedTasks?: string[]
@@ -310,8 +312,20 @@ export function ConversationActivityBadge({
       </span>
     )
   }
-  if (!timeLabel) return null
-  return (
+  // #2357：跑完的会话任务删掉了：时间旁边加一个灰色小垃圾桶，悬停写「任务已删除」；
+  // 没有时间时也画这个标记。
+  const deletedMark = taskDeleted ? (
+    <span
+      className="relative inline-flex shrink-0 items-center justify-center text-muted-foreground/70"
+      title={t("statusTaskDeletedBadge")}
+      data-task-deleted=""
+    >
+      <Trash2 className="size-3" aria-hidden />
+      <span className="sr-only">{t("statusTaskDeletedBadge")}</span>
+    </span>
+  ) : null
+  if (!timeLabel) return deletedMark
+  const time = (
     <span
       className={cn(
         "relative shrink-0 tabular-nums text-[0.71875rem]",
@@ -319,6 +333,13 @@ export function ConversationActivityBadge({
       )}
     >
       {timeLabel}
+    </span>
+  )
+  if (!deletedMark) return time
+  return (
+    <span className="relative inline-flex shrink-0 items-center gap-1">
+      {time}
+      {deletedMark}
     </span>
   )
 }

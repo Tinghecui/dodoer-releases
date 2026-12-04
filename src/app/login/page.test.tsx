@@ -103,6 +103,31 @@ describe("login page", () => {
   })
 })
 
+// #2354：校验令牌的请求一直不回时，表单不能一直停在「连接中」。
+describe("login page with a server that never answers", () => {
+  it("reports a network error after the token check times out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      fetchMock.mockImplementation(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener("abort", () =>
+              reject(new DOMException("aborted", "AbortError"))
+            )
+          })
+      )
+      submit("tok")
+      await vi.advanceTimersByTimeAsync(16_000)
+      expect(
+        await screen.findByText(enMessages.LoginPage.networkError)
+      ).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "Connect" })).toBeEnabled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe("login page behind a proxy", () => {
   it("goes straight to the workspace when the proxy already admits the browser", async () => {
     fetchMock.mockResolvedValue(reply(200))

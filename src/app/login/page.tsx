@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl"
 import { isDesktop } from "@/lib/platform"
 import {
   codegAuthHeaders,
+  PROBE_TIMEOUT_MS,
   probeProxyAuthentication,
   unauthorizedSource,
 } from "@/lib/transport/web-auth"
@@ -36,6 +37,9 @@ type TokenCheck =
 
 // Validate a token by calling a lightweight API endpoint.
 async function checkToken(token: string): Promise<TokenCheck> {
+  // #2354：服务器一直不回时，超时后算连不上，表单不再一直停在「连接中」。
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
   try {
     const res = await fetch("/api/health", {
       method: "POST",
@@ -44,6 +48,7 @@ async function checkToken(token: string): Promise<TokenCheck> {
         ...codegAuthHeaders(token),
       },
       body: "{}",
+      signal: controller.signal,
     })
     if (res.ok) return { kind: "ok" }
     if (res.status === 401) {
@@ -55,6 +60,8 @@ async function checkToken(token: string): Promise<TokenCheck> {
     return { kind: "status", status: res.status }
   } catch {
     return { kind: "network" }
+  } finally {
+    clearTimeout(timeout)
   }
 }
 

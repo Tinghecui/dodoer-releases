@@ -88,6 +88,28 @@ describe("tryCoworkSso", () => {
     await expect(probeCoworkSso()).resolves.toBe("ok")
   })
 
+  // #2354：/api/health 一直不回时，探测要在超时后报「连不上」，登录页才不会一直空白。
+  it("reports unavailable when /api/health never answers", async () => {
+    vi.useFakeTimers()
+    try {
+      fetchMock.mockImplementation(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener("abort", () =>
+              reject(new DOMException("aborted", "AbortError"))
+            )
+          })
+      )
+      let outcome: string | undefined
+      void probeCoworkSso().then((r) => (outcome = r))
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(outcome).toBe("unavailable")
+      expect(localStorage.getItem("codeg_token")).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("clearStoredToken removes the token", () => {
     localStorage.setItem("codeg_token", COWORK_SSO_TOKEN)
     clearStoredToken()

@@ -8,6 +8,8 @@
 // sends that everywhere. Without the proxy the placeholder is simply rejected
 // (401) and the regular token login form takes over.
 
+import { PROBE_TIMEOUT_MS } from "@/lib/transport/web-auth"
+
 export const COWORK_SSO_TOKEN = "cowork-sso"
 
 const TOKEN_KEY = "codeg_token"
@@ -27,30 +29,40 @@ export type SsoProbe = "ok" | "denied" | "unavailable"
  * may bounce to the portal's own login page, whose 200 must not count.
  */
 export async function probeCoworkSso(): Promise<SsoProbe> {
+  // #2354：服务器收了请求却一直不回时，超时后算「连不上」（unavailable），
+  // 登录页才会亮出表单和提示，而不是一直空白。读响应体也在这个时限里。
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
   let res: Response
+  let body: { status?: unknown } | null
   try {
-    res = await fetch("/api/health", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-      credentials: "same-origin",
-      redirect: "manual",
-    })
-  } catch {
-    return "unavailable"
+    try {
+      res = await fetch("/api/health", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        credentials: "same-origin",
+        redirect: "manual",
+        signal: controller.signal,
+      })
+    } catch {
+      return "unavailable"
+    }
+    if (
+      res.type === "opaqueredirect" ||
+      res.status === 401 ||
+      res.status === 403 ||
+      (res.status >= 300 && res.status < 400)
+    ) {
+      return "denied"
+    }
+    if (!res.ok) return "unavailable"
+    body = (await res.json().catch(() => null)) as {
+      status?: unknown
+    } | null
+  } finally {
+    clearTimeout(timeout)
   }
-  if (
-    res.type === "opaqueredirect" ||
-    res.status === 401 ||
-    res.status === 403 ||
-    (res.status >= 300 && res.status < 400)
-  ) {
-    return "denied"
-  }
-  if (!res.ok) return "unavailable"
-  const body = (await res.json().catch(() => null)) as {
-    status?: unknown
-  } | null
   if (!body || body.status !== "ok") return "unavailable"
   try {
     localStorage.setItem(TOKEN_KEY, COWORK_SSO_TOKEN)

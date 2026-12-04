@@ -56,6 +56,7 @@ vi.mock("@/components/chat/conversation-context-bar", () => ({
 
 import { ConversationDetailHeader } from "@/components/conversations/conversation-detail-header"
 import {
+  normalizeTeamStatus,
   probeCoworkTeam,
   refreshCoworkTeamSummary,
   resetCoworkTeamForTests,
@@ -201,6 +202,46 @@ describe("远程窗口回 signedOut：提示从门户重新连一次", () => {
 
     render(withIntl(<TeamConnectHint />))
     await probe()
+    expect(hint()).toBeNull()
+  })
+
+  // #2358：重开窗口时 store 是新的；探测收到 signedOut 时 callCoworkTeam 先不带
+  // 原因收起入口（probed 为真、probeFailure 还是 null），随后探测才写入
+  // signed_out。中间那一下不能当成「不再是没登录」把关掉的记录清掉。
+  it("重开窗口探测途中的过渡状态不清掉关掉的记录", () => {
+    env.desktop = true
+    env.remoteId = REMOTE_ID
+    window.localStorage.setItem(teamConnectHintKey(REMOTE_ID), "1")
+    render(withIntl(<TeamConnectHint />))
+    act(() => {
+      useCoworkTeamStore.getState().markUnavailable()
+    })
+    expect(window.localStorage.getItem(teamConnectHintKey(REMOTE_ID))).toBe("1")
+    act(() => {
+      useCoworkTeamStore.getState().markUnavailable({ reason: "signed_out" })
+    })
+    expect(window.localStorage.getItem(teamConnectHintKey(REMOTE_ID))).toBe("1")
+    expect(hint()).toBeNull()
+
+    act(() => {
+      useCoworkTeamStore.getState().setStatus(normalizeTeamStatus(STATUS))
+    })
+    expect(
+      window.localStorage.getItem(teamConnectHintKey(REMOTE_ID))
+    ).toBeNull()
+  })
+
+  it("关掉以后重开窗口（store 是新的）再探测，仍不显示", async () => {
+    useRemoteWindow({ status: { signedOut: true } })
+    const { unmount } = render(withIntl(<TeamConnectHint />))
+    await probe()
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    unmount()
+
+    resetCoworkTeamForTests()
+    render(withIntl(<TeamConnectHint />))
+    await probe()
+    expect(window.localStorage.getItem(teamConnectHintKey(REMOTE_ID))).toBe("1")
     expect(hint()).toBeNull()
   })
 

@@ -45,9 +45,16 @@ function writeDismissed(key: string, dismissed: boolean): void {
 
 export function TeamConnectHint() {
   const t = useTranslations("CoworkTeam")
-  const probed = useCoworkTeamStore((s) => s.probed)
   const signedOut = useCoworkTeamStore(
     (s) => s.probeFailure?.reason === "signed_out"
+  )
+  // 探测结果明确不是「没登录」：可用了，或者探测写了别的不可用原因。只看
+  // probed 不够：别的命令（含探测自己的 status）收到 signedOut 时先不带原因
+  // 收起入口，这一下 probed 为真、probeFailure 还是 null（#2358）。
+  const notSignedOut = useCoworkTeamStore(
+    (s) =>
+      s.available ||
+      (s.probeFailure !== null && s.probeFailure.reason !== "signed_out")
   )
   const remote = isRemoteDesktopWindow()
   const connectionId = remote ? getActiveRemoteConnectionId() : null
@@ -57,11 +64,11 @@ export function TeamConnectHint() {
 
   // 探测结果不再是「没登录」：清掉关掉的记录，下次再回「没登录」时重新提示。
   useEffect(() => {
-    if (!key || !probed || signedOut) return
+    if (!key || !notSignedOut) return
     writeDismissed(key, false)
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setDismissedNow(false)
-  }, [key, probed, signedOut])
+  }, [key, notSignedOut])
 
   if (!key || !signedOut || dismissedNow || readDismissed(key)) return null
 

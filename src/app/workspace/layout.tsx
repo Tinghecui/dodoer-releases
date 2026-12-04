@@ -636,7 +636,9 @@ function MobileWorkspaceContent({ children }: { children: React.ReactNode }) {
             </>
           }
         >
-          {children}
+          {/* Cowork（#2350）：和宽屏一样，只读看同事的会话时盖在会话上；
+              不包的话手机上点「分享给我」的条目只会收起抽屉。 */}
+          <SharedSessionHost>{children}</SharedSessionHost>
         </MobileWorkspacePanes>
       </KeptMountedSurface>
       {!isConversations ? (

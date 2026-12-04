@@ -93,6 +93,20 @@ describe("startTelemetry", () => {
     })
   })
 
+  it("starts the SDK with the surface before replaying socket steps (#1321)", async () => {
+    // 补发的「Event socket ready」要带上 start() 设的来源端：
+    // 补发挪到 start() 前面，远程桌面窗口的日志会被悄悄标成 web
+    noteWs({ type: "connecting" })
+    noteWs({ type: "ready", attempts: 0 })
+    await startTelemetry(CONFIG, "remote-desktop")
+    expect(backend.start).toHaveBeenCalledWith(CONFIG, "remote-desktop")
+    const startedAt = backend.start.mock.invocationCallOrder[0]
+    expect(backend.noteWs).toHaveBeenCalledTimes(2)
+    for (const replayedAt of backend.noteWs.mock.invocationCallOrder) {
+      expect(replayedAt).toBeGreaterThan(startedAt)
+    }
+  })
+
   it("loads the SDK once and sends the errors kept so far", async () => {
     const first = new Error("before start")
     reportError(first, { where: "boot" })

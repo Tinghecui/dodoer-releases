@@ -310,6 +310,24 @@ pub fn with_companion_feature_for(
     }
 }
 
+/// 调度员会话建连时追加进系统提示词的内容（#2094）：工作目录是调度员文件夹时给
+/// [`RULES_CONTENT`]，别的会话给 `None`。规矩只写在 [`RULES_FILE`] 里、靠模型自己去读时，
+/// 模型可能根本不读就动手；放进系统提示词，每一轮都看得到。
+pub fn system_prompt_append(working_dir: &Path) -> Option<&'static str> {
+    system_prompt_append_for(working_dir, DISPATCHER_DIR.get().map(PathBuf::as_path))
+}
+
+/// [`system_prompt_append`] 的纯函数版本，调度员文件夹由调用方给。
+pub fn system_prompt_append_for(
+    working_dir: &Path,
+    dispatcher_dir: Option<&Path>,
+) -> Option<&'static str> {
+    match dispatcher_dir {
+        Some(dir) if is_dispatcher_working_dir(working_dir, dir) => Some(RULES_CONTENT),
+        _ => None,
+    }
+}
+
 /// 调度员文件夹：第一次调用时在 `data_dir/dispatcher/` 建目录和文件、在库里登记；
 /// 以后每次都返回同一个。
 pub async fn ensure_dispatcher_core(
@@ -1292,6 +1310,25 @@ mod tests {
     }
 
     /// 注入：只有工作目录是调度员文件夹的连接才加 `dispatch`。
+    #[test]
+    fn system_prompt_append_only_for_the_dispatcher_working_dir() {
+        let tmp = tmp();
+        let dir = tmp.path().join(DISPATCHER_DIR_NAME);
+        std::fs::create_dir_all(&dir).unwrap();
+        let other = tmp.path().join("project");
+        std::fs::create_dir_all(&other).unwrap();
+        let rules = system_prompt_append_for(&dir, Some(&dir))
+            .expect("dispatcher sessions carry the rules");
+        assert!(rules.contains("## 什么自己做，什么派出去"));
+        assert!(rules.contains("这两条冲突时"));
+        assert_eq!(
+            system_prompt_append_for(&dir.join("."), Some(&dir)),
+            Some(RULES_CONTENT)
+        );
+        assert_eq!(system_prompt_append_for(&other, Some(&dir)), None);
+        assert_eq!(system_prompt_append_for(&dir, None), None);
+    }
+
     #[test]
     fn companion_feature_only_for_the_dispatcher_working_dir() {
         let data = tmp();

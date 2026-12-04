@@ -7526,6 +7526,10 @@ pub struct ClaudeSessionOptions {
     /// Settings for the CLI's `--settings` tier: the `/model` picker rows
     /// codeg adds ([`crate::acp::claude_model_picker`]).
     pub settings: Option<serde_json::Value>,
+    /// 追加在 Claude Code 默认系统提示词后面的内容（`_meta.systemPrompt.append`）。
+    /// 调度员会话带上它的内置规矩（[`crate::commands::dispatcher::system_prompt_append`]），
+    /// 不再指望模型自己去读规矩文件；别的会话都是 `None`。
+    pub system_prompt_append: Option<&'static str>,
 }
 
 impl ClaudeSessionOptions {
@@ -7533,6 +7537,7 @@ impl ClaudeSessionOptions {
         Self {
             prompt_suggestions,
             settings: None,
+            system_prompt_append: None,
         }
     }
 }
@@ -7585,6 +7590,15 @@ pub(crate) fn claude_raw_sdk_session_meta(
         "claudeCode".to_string(),
         serde_json::Value::Object(claude_code),
     );
+    // claude-agent-acp 把 `_meta.systemPrompt: {append}` 接在 `claude_code` 预设
+    // 后面（字符串则整个替换，codeg 不用）。同一条连接的 new / load / resume / fork
+    // 都带同一份，适配器不会因为参数变了重建会话。
+    if let Some(append) = claude.system_prompt_append {
+        meta.insert(
+            "systemPrompt".to_string(),
+            serde_json::json!({ "append": append }),
+        );
+    }
     Some(meta)
 }
 
@@ -34886,6 +34900,7 @@ mod tests {
             settings: Some(serde_json::json!({
                 "modelPicker": {"options": [{"model": "glm-5.2"}]}
             })),
+            system_prompt_append: None,
         };
         let meta = claude_raw_sdk_session_meta(AgentType::ClaudeCode, &claude).unwrap();
         assert_eq!(
@@ -34917,6 +34932,52 @@ mod tests {
             .get("promptSuggestions")
             .is_none());
         assert!(meta["claudeCode"]["options"].get("settings").is_some());
+    }
+
+    /// 调度员会话（#2094）：内置规矩以 `_meta.systemPrompt.append` 进系统提示词，
+    /// new、load、resume 带的一模一样；普通会话不带 `systemPrompt`。
+    #[test]
+    fn dispatcher_session_meta_appends_the_rules_to_the_system_prompt() {
+        let dir = std::path::PathBuf::from("/tmp/codeg-data/dispatcher");
+        let claude = ClaudeSessionOptions {
+            system_prompt_append: crate::commands::dispatcher::system_prompt_append_for(
+                &dir,
+                Some(&dir),
+            ),
+            ..ClaudeSessionOptions::new(true)
+        };
+        let sid = || SessionId::new("abc".to_string());
+        let new_req = build_new_session_request(AgentType::ClaudeCode, &dir, Vec::new(), &claude);
+        let meta = new_req.meta.clone().expect("claude gets a meta");
+        let append = meta["systemPrompt"]["append"]
+            .as_str()
+            .expect("dispatcher session/new appends to the system prompt");
+        assert!(append.contains("## 什么自己做，什么派出去"));
+        assert_eq!(append, crate::commands::dispatcher::RULES_CONTENT);
+        let load_req =
+            build_load_session_request(AgentType::ClaudeCode, sid(), &dir, Vec::new(), &claude);
+        let resume_req =
+            build_resume_session_request(AgentType::ClaudeCode, sid(), &dir, Vec::new(), &claude);
+        assert_eq!(new_req.meta, load_req.meta);
+        assert_eq!(new_req.meta, resume_req.meta);
+
+        // 普通会话不带。
+        let other = std::path::PathBuf::from("/tmp/codeg-data/project");
+        let plain = ClaudeSessionOptions {
+            system_prompt_append: crate::commands::dispatcher::system_prompt_append_for(
+                &other,
+                Some(&dir),
+            ),
+            ..ClaudeSessionOptions::new(true)
+        };
+        let req = build_new_session_request(AgentType::ClaudeCode, &other, Vec::new(), &plain);
+        assert!(!req
+            .meta
+            .expect("claude gets a meta")
+            .contains_key("systemPrompt"));
+        // 别的智能体不吃 `_meta`。
+        let req = build_new_session_request(AgentType::Codex, &dir, Vec::new(), &claude);
+        assert!(req.meta.is_none());
     }
 
     #[test]

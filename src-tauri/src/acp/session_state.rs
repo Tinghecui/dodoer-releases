@@ -954,6 +954,10 @@ impl SessionState {
         crate::acp::connection::ClaudeSessionOptions {
             prompt_suggestions: self.wants_prompt_suggestions,
             settings: self.claude_settings.clone(),
+            system_prompt_append: self
+                .working_dir
+                .as_deref()
+                .and_then(crate::commands::dispatcher::system_prompt_append),
         }
     }
 

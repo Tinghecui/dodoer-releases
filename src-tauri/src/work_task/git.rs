@@ -818,6 +818,11 @@ fn removal_refused(
     if std::fs::symlink_metadata(target.join(".git")).is_ok() {
         return git_command_error("worktree remove", git_stderr);
     }
+    directory_removal_failed(target, err)
+}
+
+/// 「这个目录删不掉」的那句报错：说出是哪个目录、io 错误是什么。
+fn directory_removal_failed(target: &std::path::Path, err: &std::io::Error) -> AppCommandError {
     // The same kinds `AppCommandError::io` distinguishes, so replacing it costs
     // only the message. `AlreadyExists` is in the list because POSIX lets
     // `rmdir` report a non-empty directory as `EEXIST` rather than `ENOTEMPTY`.
@@ -834,6 +839,69 @@ fn removal_refused(
             target.display()
         ),
     )
+}
+
+/// `target` 是不是 `repo_path` 这个仓库自己的 worktree、只是登记已经被 git
+/// 删掉了（#2352）。三条都满足才算：
+/// 1. `target/.git` 是普通文件（不是目录、不是软链），内容是 `gitdir: <路径>`；
+/// 2. 那个 gitdir 正好是 `<本仓库 common dir>/worktrees/<名字>`；
+/// 3. 那个 gitdir 已经不存在（登记还在的，git 自己的拒绝算数）。
+///
+/// 只有这种目录可以递归删：它是 git 亲手建的 checkout，`--force` 本来就要整个
+/// 删掉。任何一条读不出来、对不上，都当成不是，走原来不递归的那条路。
+async fn is_orphan_of(repo_path: &str, target: &std::path::Path) -> bool {
+    let marker = target.join(".git");
+    match std::fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        _ => return false,
+    }
+    let Ok(content) = std::fs::read_to_string(&marker) else {
+        return false;
+    };
+    let Some(gitdir) = content.trim().strip_prefix("gitdir:") else {
+        return false;
+    };
+    let gitdir = gitdir.trim();
+    if gitdir.is_empty() {
+        return false;
+    }
+    // 相对路径（`worktree.useRelativePaths`）是相对 worktree 目录本身的。
+    let gitdir = target.join(gitdir);
+    match std::fs::symlink_metadata(&gitdir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return false,
+    }
+    // 最后两段必须是普通的名字：`worktrees/<名字>`，不能是 `..` 之类。
+    let mut tail = gitdir.components().rev();
+    let (Some(std::path::Component::Normal(_)), Some(std::path::Component::Normal(parent))) =
+        (tail.next(), tail.next())
+    else {
+        return false;
+    };
+    if parent != "worktrees" {
+        return false;
+    }
+    let Some(admin_root) = gitdir.parent().and_then(|p| p.parent()) else {
+        return false;
+    };
+    let Ok(admin_root) = std::fs::canonicalize(admin_root) else {
+        return false;
+    };
+    let Ok(out) = run_git(repo_path, &["rev-parse", "--git-common-dir"]).await else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let common = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if common.is_empty() {
+        return false;
+    }
+    // 相对的输出是相对 `run_git` 的工作目录，也就是 `repo_path`。
+    let Ok(common) = std::fs::canonicalize(std::path::Path::new(repo_path).join(common)) else {
+        return false;
+    };
+    common == admin_root
 }
 
 /// Remove a task worktree directory + its branch. Runs from the project repo.
@@ -920,10 +988,24 @@ pub async fn remove_worktree_and_branch(
         // it can only ever succeed on an EMPTY directory: an ignored artifact,
         // or a file that appeared after the engine's own check, fails closed
         // and keeps both the file and the branch below.
-        match std::fs::remove_dir(&target) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(removal_refused(&target, &removed.stderr, &e)),
+        //
+        // 唯一的例外是这个仓库自己的、登记被 git 删掉了的 worktree（#2352）：
+        // `--force` 删目录删到一半失败（比如目录只读）时，git 照样删掉
+        // `.git/worktrees/<id>`，留下的 `.git` 指向一个已经不存在的 gitdir，
+        // 之后 git 再也不认它。那个目录 `--force` 本来就要整个删掉，这里替它
+        // 删完；删不掉时报目录和 io 错误，不报 git 那句「不是 worktree」。
+        if is_orphan_of(repo_path, &target).await {
+            if let Err(e) = std::fs::remove_dir_all(&target) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(directory_removal_failed(&target, &e));
+                }
+            }
+        } else {
+            match std::fs::remove_dir(&target) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(removal_refused(&target, &removed.stderr, &e)),
+            }
         }
         true
     };
@@ -1923,6 +2005,131 @@ mod tests {
         assert!(
             msg.contains(worktree_path) && msg.contains("could not be removed"),
             "the refusal names the directory and its reason: {msg}"
+        );
+    }
+
+    /// 建一个只有一次提交的仓库，加一个带分支的 worktree，返回 (仓库, worktree)。
+    fn repo_with_worktree(
+        dir: &std::path::Path,
+        name: &str,
+        branch: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let repo = dir.join("repo");
+        if !repo.exists() {
+            std::fs::create_dir(&repo).expect("mkdir");
+            git_run(&repo, &["init", "-q", "-b", "main"]);
+            std::fs::write(repo.join("a.txt"), "one\n").expect("write");
+            git_run(&repo, &["add", "-A"]);
+            git_run(&repo, &["commit", "-q", "-m", "base"]);
+        }
+        let worktree = dir.join(name);
+        let worktree_path = worktree.to_str().expect("utf-8 worktree");
+        git_run(
+            &repo,
+            &["worktree", "add", "-q", "-b", branch, worktree_path],
+        );
+        (repo, worktree)
+    }
+
+    /// `git worktree remove --force` 删目录失败（#2352：目录只读）时，git 照样
+    /// 删掉 `.git/worktrees/<id>` 的登记，目录里只剩一个指向已不存在的 gitdir
+    /// 的 `.git`。之后 git 不认这个目录，重试必须自己把它删掉（等于 `--force`
+    /// 本来要做的事），再删分支，否则修好原因后也永远删不掉。
+    #[tokio::test]
+    async fn an_orphaned_worktree_whose_registration_git_dropped_is_removed_on_retry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (repo, worktree) = repo_with_worktree(dir.path(), "wt-orphan", "task/orphan");
+        let repo_path = repo.to_str().expect("utf-8 path");
+        let worktree_path = worktree.to_str().expect("utf-8 worktree");
+        std::fs::write(worktree.join("draft.txt"), "uncommitted\n").expect("untracked");
+        // 第一次失败以后的样子：登记没了，目录和 `.git` 还在。
+        std::fs::remove_dir_all(repo.join(".git").join("worktrees").join("wt-orphan"))
+            .expect("drop registration");
+
+        remove_worktree_and_branch(repo_path, worktree_path, Some("task/orphan"), None)
+            .await
+            .expect("an orphan of this repo is removed");
+
+        assert!(!worktree.exists(), "the orphaned directory is gone");
+        assert!(
+            rev_parse(repo_path, "refs/heads/task/orphan")
+                .await
+                .is_err(),
+            "and so is its branch"
+        );
+    }
+
+    /// 只认「这个仓库自己的、登记已经没了的」worktree：`.git` 指向别的仓库的
+    /// worktrees 时不是我们的，不能递归删，文件和分支都要留着。
+    #[tokio::test]
+    async fn an_orphan_pointing_at_another_repository_is_not_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (repo, worktree) = repo_with_worktree(dir.path(), "wt-foreign", "task/foreign");
+        let repo_path = repo.to_str().expect("utf-8 path");
+        let worktree_path = worktree.to_str().expect("utf-8 worktree");
+        std::fs::write(worktree.join("draft.txt"), "keep me\n").expect("untracked");
+        std::fs::remove_dir_all(repo.join(".git").join("worktrees").join("wt-foreign"))
+            .expect("drop registration");
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other).expect("mkdir");
+        git_run(&other, &["init", "-q", "-b", "main"]);
+        let foreign_gitdir = other.join(".git").join("worktrees").join("wt-foreign");
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", foreign_gitdir.display()),
+        )
+        .expect("repoint marker");
+
+        remove_worktree_and_branch(repo_path, worktree_path, Some("task/foreign"), None)
+            .await
+            .expect_err("a directory belonging to another repo is not ours to delete");
+
+        assert_eq!(
+            std::fs::read_to_string(worktree.join("draft.txt")).expect("read draft"),
+            "keep me\n"
+        );
+        assert!(
+            rev_parse(repo_path, "refs/heads/task/foreign")
+                .await
+                .is_ok(),
+            "the branch survives the refusal"
+        );
+    }
+
+    /// #2352 的原样复现：目录只读时第一次删不掉（git 顺带删了登记），把权限
+    /// 改回来以后重试要能删干净，分支也一起删掉。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_read_only_worktree_fails_once_and_is_removed_after_the_fix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (repo, worktree) = repo_with_worktree(dir.path(), "wt-ro", "task/ro");
+        let repo_path = repo.to_str().expect("utf-8 path");
+        let worktree_path = worktree.to_str().expect("utf-8 worktree");
+        std::fs::write(worktree.join("draft.txt"), "uncommitted\n").expect("untracked");
+        std::fs::set_permissions(&worktree, std::fs::Permissions::from_mode(0o555))
+            .expect("chmod ro");
+        // root 不受目录权限限制，这台机器上复现不了第一次失败。
+        if std::fs::write(worktree.join("probe"), "x").is_ok() {
+            std::fs::set_permissions(&worktree, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod back");
+            return;
+        }
+
+        let first =
+            remove_worktree_and_branch(repo_path, worktree_path, Some("task/ro"), None).await;
+        std::fs::set_permissions(&worktree, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod back");
+        first.expect_err("a read-only directory cannot be removed");
+        assert!(worktree.join("draft.txt").exists(), "nothing removed yet");
+
+        remove_worktree_and_branch(repo_path, worktree_path, Some("task/ro"), None)
+            .await
+            .expect("the retry after the fix succeeds");
+        assert!(!worktree.exists(), "the directory is gone");
+        assert!(
+            rev_parse(repo_path, "refs/heads/task/ro").await.is_err(),
+            "and so is its branch"
         );
     }
 

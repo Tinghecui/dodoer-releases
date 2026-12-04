@@ -2007,6 +2007,8 @@ interface RejectFileTabSnapshot {
     saveState?: string
     saveError?: string | null
     loading: boolean
+    loadFailed?: boolean
+    loadNotFound?: boolean
   }>
 }
 
@@ -2031,6 +2033,8 @@ function RejectFileTabProbe({
       saveState: tab.saveState,
       saveError: tab.saveError ?? null,
       loading: tab.loading,
+      loadFailed: tab.kind === "file" ? tab.loadFailed : undefined,
+      loadNotFound: tab.kind === "file" ? tab.loadNotFound : undefined,
     })),
   })
   return (
@@ -2128,7 +2132,9 @@ describe("rejectFileTab missing-on-disk semantics", () => {
     const tabA = snap.tabs.find((t) => t.id === fileTabId("/repo/a.ts"))
     expect(tabA?.saveState).toBe("error")
     expect(tabA?.saveError).toBe("fileNoLongerExists")
-    expect(tabA?.content).toContain("fileNoLongerExists")
+    expect(tabA?.loadFailed).toBe(true)
+    // 编辑区靠这个标记只显示「已删除或移走」，不再显示「无法加载内容」
+    expect(tabA?.loadNotFound).toBe(true)
     expect(tabA?.content).not.toContain("File does not exist")
   })
 

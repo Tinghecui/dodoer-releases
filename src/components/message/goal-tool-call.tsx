@@ -1,6 +1,6 @@
 "use client"
 
-import { memo, useMemo, useState, type ReactNode } from "react"
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react"
 import type {
   AdaptedContentPart,
   AdaptedGoalRunPart,
@@ -15,8 +15,9 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 import { unwrapWholeFence } from "@/lib/fenced-text"
 import { formatTokensCompact } from "@/lib/token-format"
-import { PauseIcon, XIcon } from "lucide-react"
+import { Loader2Icon, PauseIcon, XIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import { useDisclosure } from "./activity/disclosure-store"
 import { useFoldBack } from "./activity/fold-back"
 import { useGoalControl } from "./goal-control-context"
@@ -26,6 +27,10 @@ type GoalToolPart = Extract<AdaptedContentPart, { type: "tool-call" }>
 /** The card's root, for the fold at the foot of its steps to find its
  *  trigger by. */
 const GOAL_CARD_SLOT = "goal-card"
+
+/** 点了「清除」以后最多等多久目标离开当前状态（#2228）。后端对 claude 先停这一轮、
+ *  最多等 10 秒再发清除，适配器再把它当成新的一轮执行，这里留出余量。 */
+export const GOAL_CLEAR_WAIT_MS = 20_000
 
 type ParsedGoal = {
   objective: string | null
@@ -316,6 +321,34 @@ function GoalCard({
     goalActions.includes("clear") &&
     (normalizedStatus === "active" || normalizedStatus === "paused")
 
+  // #2228：点了「清除」，按钮转圈、禁用，直到卡片的状态变了（清除成功时卡片收成
+  // 「已完成」，按钮随之消失）。记的是点击时的状态，状态一变等待就自然结束；超时
+  // 或请求本身失败就提示「没能清除目标」，按钮恢复，可以再点。
+  const [clearPendingFor, setClearPendingFor] = useState<string | null>(null)
+  const clearPending =
+    clearPendingFor !== null && clearPendingFor === normalizedStatus
+  useEffect(() => {
+    if (!clearPending) return
+    const timer = setTimeout(() => {
+      setClearPendingFor(null)
+      toast.error(t("clearFailed"))
+    }, GOAL_CLEAR_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [clearPending, t])
+  const requestClear = () => {
+    if (clearPending || !onGoalControl) return
+    const fail = () => {
+      setClearPendingFor(null)
+      toast.error(t("clearFailed"))
+    }
+    setClearPendingFor(normalizedStatus)
+    try {
+      onGoalControl("clear")?.catch(fail)
+    } catch {
+      fail()
+    }
+  }
+
   return (
     <Collapsible
       open={bodyOpen}
@@ -428,10 +461,19 @@ function GoalCard({
                 {showClear && (
                   <button
                     type="button"
-                    onClick={() => onGoalControl?.("clear")}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    onClick={requestClear}
+                    disabled={clearPending}
+                    aria-busy={clearPending || undefined}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-60"
                   >
-                    <XIcon aria-hidden="true" className="size-3" />
+                    {clearPending ? (
+                      <Loader2Icon
+                        aria-hidden="true"
+                        className="size-3 animate-spin"
+                      />
+                    ) : (
+                      <XIcon aria-hidden="true" className="size-3" />
+                    )}
                     {t("clear")}
                   </button>
                 )}

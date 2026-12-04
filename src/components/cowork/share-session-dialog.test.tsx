@@ -365,6 +365,35 @@ describe("ShareSessionDialog", () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
 
+  it("#1466：说明超过 200 字时写明上限、「分享」不能点，不发请求；200 字能分享", async () => {
+    makeAvailable()
+    renderDialog()
+    await waitFor(() => expect(candidateKeys()).toHaveLength(2))
+    fireEvent.click(screen.getByRole("checkbox", { name: "Lee" }))
+    const box = screen.getByLabelText("Add a note (optional)")
+    fireEvent.change(box, { target: { value: "x".repeat(201) } })
+    const count = document.querySelector("[data-share-note-count]")
+    expect(count).toHaveTextContent("201/200")
+    expect(count?.getAttribute("data-over")).toBe("true")
+    expect(
+      screen.getByText("Notes can be up to 200 characters")
+    ).toBeInTheDocument()
+    const share = screen.getByRole("button", { name: "Share" })
+    expect(share).toBeDisabled()
+    fireEvent.click(share)
+    expect(api.teamShare).not.toHaveBeenCalled()
+    expect(box).toHaveValue("x".repeat(201))
+
+    fireEvent.change(box, { target: { value: "x".repeat(200) } })
+    expect(count).toHaveTextContent("200/200")
+    expect(
+      screen.queryByText("Notes can be up to 200 characters")
+    ).not.toBeInTheDocument()
+    expect(share).not.toBeDisabled()
+    fireEvent.click(share)
+    await waitFor(() => expect(api.teamShare).toHaveBeenCalledTimes(1))
+  })
+
   it("逐个取消发带 target 的 unshare，列表按返回值更新", async () => {
     makeAvailable()
     renderDialog()
@@ -401,7 +430,9 @@ describe("ShareSessionDialog", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Lee" }))
     fireEvent.click(screen.getByRole("button", { name: "Share" }))
     const alert = await screen.findByRole("alert")
-    expect(alert).toHaveTextContent("Something went wrong. Try again later")
+    expect(alert).toHaveTextContent(
+      "This content isn't accepted. Edit it and try again"
+    )
     expect(alert).not.toHaveTextContent("note too long")
     expect(String(warn.mock.calls[0]?.[0])).toContain("note too long")
     warn.mockRestore()

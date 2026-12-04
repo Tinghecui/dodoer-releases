@@ -197,6 +197,27 @@ describe("ChatInput automatic collapse", () => {
     })
   }
 
+  /**
+   * 鼠标点开收起条（悬停不再展开，#1038），之后鼠标还停在输入框上。
+   * 光标进了编辑区。
+   */
+  function open(container: Element) {
+    const bar = container.querySelector<HTMLElement>(
+      "[data-composer-collapsed-bar]"
+    )!
+    pointerDown(bar, "mouse")
+    fireEvent.click(bar)
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    fireEvent.mouseMove(container)
+  }
+
+  /** 光标离开输入框（鼠标还停在上面）。 */
+  function release() {
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+  }
+
   function setup(overrides: Partial<ComponentProps<typeof ChatInput>> = {}) {
     let props: ComponentProps<typeof ChatInput> = {
       status: "connected",
@@ -226,9 +247,10 @@ describe("ChatInput automatic collapse", () => {
     expect(container).toHaveAttribute("data-composer-state", "collapsed")
     expect(screen.getByTestId("agent-icon")).not.toBeVisible()
     expect(lastProps.current?.suppressAutoFocus).toBe(true)
-    fireEvent.mouseEnter(container)
+    open(container)
     expect(container).toHaveAttribute("data-composer-state", "expanded")
     expect(screen.getByTestId("agent-icon")).toBeVisible()
+    release()
     leave(container)
     expect(container).toHaveAttribute("data-composer-state", "collapsed")
   })
@@ -255,7 +277,7 @@ describe("ChatInput automatic collapse", () => {
     expect(bar).toHaveTextContent("sendMessage")
     // Same width as the open composer: nothing narrows the collapsed box.
     expect(container.className).not.toMatch(/max-w-/)
-    fireEvent.mouseEnter(container)
+    open(container)
     expect(bar).not.toBeVisible()
   })
 
@@ -300,7 +322,7 @@ describe("ChatInput automatic collapse", () => {
       "[data-composer-collapsed-bar]"
     )!
     expect(bar.style.visibility).toBe("")
-    fireEvent.mouseEnter(container)
+    open(container)
     const body = bar.nextElementSibling as HTMLElement
     expect(body.style.visibility).toBe("")
   })
@@ -344,7 +366,7 @@ describe("ChatInput automatic collapse", () => {
 
   it("stays expanded while focused or hovered and collapses only after both leave", () => {
     const { container } = setup()
-    fireEvent.mouseEnter(container)
+    open(container)
     const editor = screen.getByTestId("agent-icon")
     act(() => editor.focus())
     leave(container)
@@ -377,12 +399,36 @@ describe("ChatInput automatic collapse", () => {
     expect(container).toHaveAttribute("data-composer-state", "collapsed")
   })
 
-  // #1038：鼠标一移上去就展开了，按下时已经不是收起状态；以前只有收起时按下
-  // 才把光标放进编辑区，点到卡片空白处的这一下光标没进去，接着打的字全丢了。
-  it("puts the caret in the editor when the press lands after hover already opened it", () => {
+  // #1038（定了：不再悬停展开）：以前鼠标一移上去就展开，收起条被盖住，栏窄时
+  // 按下去点中的是底行的按钮，光标没进编辑区，接着打的字全丢了。现在悬停不展开，
+  // 按下去一定按在收起条上，光标直接进编辑区。
+  it("does not open on hover, so the press lands on the folded bar and takes the caret", () => {
     const { container } = setup()
     fireEvent.mouseEnter(container)
+    fireEvent.mouseMove(container)
+    expect(container).toHaveAttribute("data-composer-state", "collapsed")
+    const bar = container.querySelector<HTMLElement>(
+      "[data-composer-collapsed-bar]"
+    )!
+    expect(bar).toBeVisible()
+    expect(screen.getByTestId("agent-icon")).not.toBeVisible()
+    pointerDown(bar, "mouse")
+    fireEvent.click(bar)
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
     expect(container).toHaveAttribute("data-composer-state", "expanded")
+    expect(document.activeElement).toBe(screen.getByTestId("editor"))
+  })
+
+  // #1038：已经展开、光标却不在编辑区时（比如光标被拿走了，鼠标还停着让它开着），
+  // 按卡片空白处也要把光标放回编辑区，不然接着打的字全丢了。
+  it("puts the caret in the editor when the open card is pressed without it", () => {
+    const { container } = setup()
+    open(container)
+    release()
+    expect(container).toHaveAttribute("data-composer-state", "expanded")
+    expect(document.activeElement).toBe(document.body)
     const card = screen.getByTestId("composer-card")
     pointerDown(card, "mouse")
     fireEvent.click(card)
@@ -521,12 +567,14 @@ describe("ChatInput automatic collapse", () => {
 
   it("does not block a mouse press after the caret is placed", () => {
     const { container } = setup()
-    fireEvent.mouseEnter(container)
+    open(container)
+    release()
     const card = screen.getByTestId("composer-card")
     pointerDown(card, "mouse")
     act(() => {
       vi.advanceTimersByTime(50)
     })
+    expect(document.activeElement).toBe(screen.getByTestId("editor"))
     const mousedown = new MouseEvent("mousedown", {
       bubbles: true,
       cancelable: true,
@@ -539,7 +587,7 @@ describe("ChatInput automatic collapse", () => {
   // 会把焦点移到 BODY，接着打的字就丢了。
   it("keeps the caret in the editor when a mouse presses the blank bottom row", () => {
     const { container } = setup()
-    fireEvent.mouseEnter(container)
+    open(container)
     const editor = screen.getByTestId("editor")
     act(() => editor.focus())
     const down = new MouseEvent("pointerdown", {
@@ -554,7 +602,7 @@ describe("ChatInput automatic collapse", () => {
 
   it("keeps the caret in the editor through a tap on the blank bottom row", () => {
     const { container } = setup()
-    fireEvent.mouseEnter(container)
+    open(container)
     const editor = screen.getByTestId("editor")
     act(() => editor.focus())
     const row = screen.getByTestId("bottom-row")
@@ -570,7 +618,7 @@ describe("ChatInput automatic collapse", () => {
 
   it("leaves a press on the bottom row's branch button to that button", () => {
     const { container } = setup()
-    fireEvent.mouseEnter(container)
+    open(container)
     act(() => screen.getByTestId("editor").focus())
     const branch = screen.getByTestId("branch-picker")
     const down = new MouseEvent("pointerdown", {
@@ -591,7 +639,7 @@ describe("ChatInput automatic collapse", () => {
 
   it("lets a press on plain card text start a text selection", () => {
     const { container } = setup()
-    fireEvent.mouseEnter(container)
+    open(container)
     act(() => screen.getByTestId("editor").focus())
     const text = screen.getByTestId("card-text")
     const down = new MouseEvent("pointerdown", {
@@ -613,16 +661,17 @@ describe("ChatInput automatic collapse", () => {
   // #1652：展开时编辑区不能等 visibility 的过渡延迟才变得可聚焦。
   it("makes the opened body focusable at once, without a delayed visibility", () => {
     const { container } = setup()
-    fireEvent.mouseEnter(container)
+    open(container)
     const body = container.querySelector<HTMLElement>("[data-composer-body]")!
     expect(body.className).not.toMatch(/visibility/)
+    release()
     leave(container)
     expect(body.className).toMatch(/visibility/)
   })
 
   it("leaves a press on a composer control to that control", () => {
     const { container } = setup()
-    fireEvent.mouseEnter(container)
+    open(container)
     const control = screen.getByTestId("agent-icon")
     pointerDown(control, "mouse")
     act(() => control.focus())
@@ -634,7 +683,8 @@ describe("ChatInput automatic collapse", () => {
 
   it("waits a moment before folding, and a return in time keeps it open", () => {
     const { container } = setup()
-    fireEvent.mouseEnter(container)
+    open(container)
+    release()
     fireEvent.mouseLeave(container)
     act(() => {
       vi.advanceTimersByTime(150)
@@ -660,7 +710,7 @@ describe("ChatInput automatic collapse", () => {
     expect(outline.style.height).toBe("48px")
     expect(outline.style.clipPath).toBe("")
     expect(body.className).toContain("absolute")
-    fireEvent.mouseEnter(container)
+    open(container)
     // Opening: still clipped while the height eases.
     expect(outline.style.clipPath).not.toBe("")
     act(() => {
@@ -671,6 +721,7 @@ describe("ChatInput automatic collapse", () => {
     expect(outline.style.clipPath).toBe("")
     expect(body.className).toContain("relative")
     // Folding again pins and clips at once, and lets go once it is down.
+    release()
     leave(container)
     expect(outline.style.height).toBe("48px")
     expect(outline.style.clipPath).not.toBe("")

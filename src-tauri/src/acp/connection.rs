@@ -5127,7 +5127,7 @@ const GROK_INCOMPATIBLE_AGENT_ERROR_CODE: &str = "grok_model_switch_incompatible
 const SESSION_LOAD_FALLBACK_ERROR_CODE: &str = "session_load_fallback";
 const SET_MODE_FAILED_ERROR_CODE: &str = "set_mode_failed";
 pub(crate) const SET_CONFIG_OPTION_FAILED_ERROR_CODE: &str = "set_config_option_failed";
-const GOAL_CONTROL_FAILED_ERROR_CODE: &str = "goal_control_failed";
+pub(crate) const GOAL_CONTROL_FAILED_ERROR_CODE: &str = "goal_control_failed";
 const IMAGE_DROPPED_ERROR_CODE: &str = "image_dropped";
 /// Accompanies a grok FAILED compaction card (see `compaction_failure_error`).
 /// The frontend draws nothing for it — the card already shows the failure.

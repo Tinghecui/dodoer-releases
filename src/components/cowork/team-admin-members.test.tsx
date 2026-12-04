@@ -29,6 +29,8 @@ import { CCR_INSTALL_POLL_MS, TeamAdminMembers } from "./team-admin-members"
 
 // 账户、组、门户地址、密码全是编的。
 const T = en.CoworkTeam
+const installingNow = (seconds: number) =>
+  T.adminCcrInstallingNow.replace("{seconds}", String(seconds))
 const PORTAL = "https://portal.example.test/"
 const USERS = [
   {
@@ -445,7 +447,7 @@ describe("ccr（#1882 完成标准 5）", () => {
       within(bob).getByRole("button", { name: T.adminCcrInstall })
     )
     const progress = await within(bob).findByRole("status")
-    expect(progress).toHaveTextContent(T.adminCcrInstallingNow)
+    expect(progress).toHaveTextContent(installingNow(0))
     expect(progress.querySelector(".animate-spin")).not.toBeNull()
     await act(async () => {
       finish({ ...CCR, enabled: true })
@@ -453,7 +455,42 @@ describe("ccr（#1882 完成标准 5）", () => {
     expect(
       await within(bob).findByText(T.adminCcrInstalledEnabled)
     ).toBeInTheDocument()
-    expect(within(bob).queryByText(T.adminCcrInstallingNow)).toBeNull()
+    expect(within(bob).queryByText(installingNow(0))).toBeNull()
+  })
+
+  it("正在安装时每秒更新已用秒数，装完提示消失、不再计时（#2048）", async () => {
+    let finish: (value: unknown) => void = () => {}
+    route({
+      ccr: () => ({ installed: false, loggedIn: false, enabled: false }),
+      ccr_install: () => new Promise((resolve) => (finish = resolve)),
+    })
+    renderMembers()
+    const bob = await expand("bob")
+    await within(bob).findByText(T.adminCcrNotInstalled)
+    // 展开、读完状态以后再换假时钟，后面每一秒都由测试推进
+    vi.useFakeTimers()
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminCcrInstall })
+    )
+    expect(within(bob).getByRole("status")).toHaveTextContent(installingNow(0))
+    expect(within(bob).getByRole("status")).toHaveTextContent(/\b0s so far/)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+    })
+    expect(within(bob).getByRole("status")).toHaveTextContent(installingNow(5))
+    expect(within(bob).getByRole("status")).toHaveTextContent(/\b5s so far/)
+    await act(async () => {
+      finish({ ...CCR, enabled: true })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(
+      within(bob).getByText(T.adminCcrInstalledEnabled)
+    ).toBeInTheDocument()
+    expect(vi.getTimerCount()).toBe(0)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000)
+    })
+    expect(within(bob).queryByText(/so far/)).toBeNull()
   })
 
   it("装完没启用时说明还没启用（#1966）", async () => {

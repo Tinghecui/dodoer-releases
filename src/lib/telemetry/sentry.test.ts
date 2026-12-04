@@ -409,6 +409,51 @@ describe("noteWs", () => {
     })
   })
 
+  it("sends the drop and the comeback right away, not after the 5 s batch (#1331)", () => {
+    start(CONFIG, "web")
+    noteWs({ type: "connecting" })
+    noteWs({ type: "ready", attempts: 0 })
+    noteWs({ type: "reconnecting", reason: "network_lost" })
+    sdk.flush.mockClear()
+    noteWs({ type: "connecting" })
+    noteWs({ type: "ready", attempts: 0 })
+    // 断网恢复后用户常马上刷新，等批量发送就丢了：写完就要 flush
+    expect(sdk.flush).toHaveBeenCalled()
+    const flushedAt = Math.max(...sdk.flush.mock.invocationCallOrder)
+    const closedAt =
+      sdk.logger.warn.mock.invocationCallOrder[
+        sdk.logger.warn.mock.calls.findIndex(
+          ([message]) => message === "Event socket closed"
+        )
+      ]
+    const backAt =
+      sdk.logger.info.mock.invocationCallOrder[
+        sdk.logger.info.mock.calls.findIndex(
+          ([message]) => message === "Event socket back"
+        )
+      ]
+    expect(flushedAt).toBeGreaterThan(closedAt)
+    expect(flushedAt).toBeGreaterThan(backAt)
+  })
+
+  it("sends the first ready right away, so a quick back still has it (#1331)", () => {
+    start(CONFIG, "web")
+    sdk.flush.mockClear()
+    noteWs({ type: "connecting" })
+    expect(sdk.flush).not.toHaveBeenCalled()
+    noteWs({ type: "ready", attempts: 0 })
+    expect(sdk.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it("sends a close right away", () => {
+    start(CONFIG, "web")
+    noteWs({ type: "connecting" })
+    noteWs({ type: "ready", attempts: 0 })
+    sdk.flush.mockClear()
+    noteWs({ type: "closed", code: 1000, wasClean: true })
+    expect(sdk.flush).toHaveBeenCalledTimes(1)
+  })
+
   it("ends the reconnect when the session expired", () => {
     start(CONFIG, "web")
     noteWs({ type: "reconnecting", reason: "network_lost" })

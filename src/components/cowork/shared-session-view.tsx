@@ -31,7 +31,7 @@ import {
   useState,
   type ReactNode,
 } from "react"
-import { Bot, Check, Eye, Link2, X } from "lucide-react"
+import { Bot, Check, Eye, Link2, MessageSquare, X } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { SessionLinksInert } from "@/components/ai-elements/session-reference-link"
@@ -50,6 +50,7 @@ import {
   toCoworkTeamError,
   type TeamAgentInfo,
   type TeamAwaitingReason,
+  type TeamComment,
   type TeamEntry,
   type TeamSharedVia,
 } from "@/lib/cowork/team"
@@ -379,6 +380,20 @@ function SharedSessionView({
   const setViewingAgent = useCoworkTeamStore((s) => s.setViewingAgent)
   const comments = useSessionComments(owner, id, false)
   const setCommentTarget = comments.setTarget
+  // #1820：右侧留言栏能收起（头部的「留言」按钮再打开）。收起时记下当时已有的
+  // 留言，按钮上写之后别人新写了几条。
+  const [commentsOpen, setCommentsOpen] = useState(true)
+  const [seenCommentIds, setSeenCommentIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  )
+  const commentList = comments.page?.comments
+  const closeComments = useCallback(() => {
+    setSeenCommentIds(new Set((commentList ?? []).map((c) => c.id)))
+    setCommentsOpen(false)
+  }, [commentList])
+  const newComments = commentsOpen
+    ? 0
+    : sharedNewCommentCount(commentList ?? [], seenCommentIds)
 
   useEffect(() => {
     let alive = true
@@ -552,6 +567,15 @@ function SharedSessionView({
                 (copied ? t("sharedViewLinkCopied") : t("sharedViewCopyLink"))}
             </button>
           )}
+          {!gone && !isMobile && (
+            <SharedCommentsButton
+              open={commentsOpen}
+              newCount={newComments}
+              onClick={() =>
+                commentsOpen ? closeComments() : setCommentsOpen(true)
+              }
+            />
+          )}
           {!gone && (
             <button
               type="button"
@@ -607,7 +631,8 @@ function SharedSessionView({
         )}
       </header>
       <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
+        {/* 保底宽度：这一行实在排不下时宁可溢出，也不把对话挤成一窄条（#1820）。 */}
+        <div className="flex min-w-[300px] flex-1 flex-col">
           <div
             ref={scrollRef}
             onScroll={handleScroll}
@@ -674,25 +699,76 @@ function SharedSessionView({
             </SharedCommentFooter>
           )}
         </div>
-        {!gone && <SharedCommentsSidebar api={comments} />}
+        {!gone && commentsOpen && (
+          <SharedCommentsSidebar api={comments} onClose={closeComments} />
+        )}
       </div>
     </div>
+  )
+}
+
+/** 留言栏收起以后，别人新写的留言条数（收起时已有的、我自己写的不算）。 */
+export function sharedNewCommentCount(
+  comments: readonly TeamComment[],
+  seen: ReadonlySet<string>
+): number {
+  return comments.filter((c) => !c.mine && !seen.has(c.id)).length
+}
+
+/**
+ * #1820：只读视图头部的「留言」：点了收起、再点打开右侧留言栏；收起期间有
+ * 新留言时写「留言（N 条新）」，和自己会话顶栏的留言按钮一样。
+ */
+function SharedCommentsButton({
+  open,
+  newCount,
+  onClick,
+}: {
+  open: boolean
+  newCount: number
+  onClick: () => void
+}) {
+  const t = useTranslations("CoworkTeam")
+  const label =
+    newCount > 0
+      ? t("commentsButtonNew", { count: newCount })
+      : t("commentsButton")
+  return (
+    <button
+      type="button"
+      data-shared-comments-button=""
+      aria-pressed={open}
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+      className={cn(
+        "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[0.75rem] text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+        open && "bg-[var(--g-hover)] text-foreground",
+        newCount > 0 && "text-primary"
+      )}
+    >
+      <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
+      {newCount > 0 && <span>{label}</span>}
+    </button>
   )
 }
 
 /**
  * #1820：右侧留言栏。和自己会话的留言栏（#1649）一样，对话列加留言栏这一行
  * 太窄、辅助面板又开着时先收起辅助面板，留言栏收起（视图关掉、会话不在了）时
- * 再打开，免得 1024 宽下对话列被挤成一窄条。
+ * 再打开，免得 1024 宽下对话列被挤成一窄条。收过一次以后用户又把辅助面板打开、
+ * 还是放不下时，收起留言栏（谁后打开谁留下，头部按钮能再打开）。
  */
 function SharedCommentsSidebar({
   api,
+  onClose,
 }: {
   api: ReturnType<typeof useSessionComments>
+  onClose: () => void
 }) {
   const asideRef = useRef<HTMLElement>(null)
-  useRoomForComments(asideRef)
-  return <CommentsSidebar api={api} asideRef={asideRef} />
+  useRoomForComments(asideRef, onClose)
+  return <CommentsSidebar api={api} asideRef={asideRef} onClose={onClose} />
 }
 
 /**

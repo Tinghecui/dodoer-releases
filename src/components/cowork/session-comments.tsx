@@ -39,7 +39,9 @@ import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
   TEAM_SIGNED_OUT_CODE,
+  COMMENT_MAX_CHARS,
   teamCommentAdd,
+  teamTextLength,
   teamCommentDelete,
   teamCommentForwarded,
   teamComments,
@@ -667,8 +669,16 @@ export function CommentComposer({
     }
   }, [draftKey, setText])
   const sending = api.sending || commentSendsInFlight.has(draftKey)
+  // 超了字数：字留着让用户自己删，按钮和 Ctrl+Enter 都不发（#1466）。
+  const length = teamTextLength(text)
+  const tooLong = length > COMMENT_MAX_CHARS
   const send = useCallback(() => {
-    if (api.sending || commentSendsInFlight.has(draftKey) || !text.trim())
+    if (
+      api.sending ||
+      commentSendsInFlight.has(draftKey) ||
+      !text.trim() ||
+      teamTextLength(text) > COMMENT_MAX_CHARS
+    )
       return
     const sent = text
     const key = draftKey
@@ -754,10 +764,30 @@ export function CommentComposer({
           type="button"
           size="sm"
           onClick={send}
-          disabled={sending || !text.trim()}
+          disabled={sending || !text.trim() || tooLong}
         >
           {t("commentSend")}
         </Button>
+      </div>
+      <div className="flex items-start gap-2 text-[0.6875rem]">
+        {tooLong ? (
+          <p className="min-w-0 flex-1 text-destructive">
+            {t("commentTooLong", { max: COMMENT_MAX_CHARS })}
+          </p>
+        ) : (
+          <span className="flex-1" />
+        )}
+        <span
+          data-comment-count=""
+          data-over={tooLong ? "true" : "false"}
+          className={
+            tooLong
+              ? "shrink-0 tabular-nums text-destructive"
+              : "shrink-0 tabular-nums text-muted-foreground"
+          }
+        >
+          {`${length}/${COMMENT_MAX_CHARS}`}
+        </span>
       </div>
       {api.addError !== null && (
         <p className="break-words text-[0.75rem] text-destructive">
@@ -767,7 +797,11 @@ export function CommentComposer({
                 api.addError.kind === "delete"
                   ? "commentDeleteFailed"
                   : "commentAddFailed",
-                { message: teamErrorText(api.addError.code, t) }
+                {
+                  message: teamErrorText(api.addError.code, t, {
+                    input: api.addError.kind === "add",
+                  }),
+                }
               )}
         </p>
       )}
@@ -875,36 +909,63 @@ const MIN_CONVERSATION_PX = 420
  * `MIN_CONVERSATION_PX`、右侧辅助面板又开着时，留言栏开着期间先把辅助面板收起，
  * 关掉留言栏（或切走会话）时再打开。一次打开只收一次：之后用户自己再打开辅助
  * 面板，不跟用户抢。同事会话的只读视图也用它（#1820）。
+ *
+ * `onTooNarrow`（#1820 复测）：给了时，收过一次辅助面板、看到它真的收起来以后，
+ * 用户又把辅助面板打开、这一行又放不下时调它（收起留言栏）：谁后打开谁留下。
  */
-export function useRoomForComments(asideRef: RefObject<HTMLElement | null>) {
+export function useRoomForComments(
+  asideRef: RefObject<HTMLElement | null>,
+  onTooNarrow?: () => void
+) {
   const aux = useOptionalAuxPanelContext()
   const auxRef = useRef(aux)
+  const onTooNarrowRef = useRef(onTooNarrow)
+  const checkRef = useRef<(() => void) | null>(null)
   useEffect(() => {
     auxRef.current = aux
+    onTooNarrowRef.current = onTooNarrow
   })
   useEffect(() => {
     const row = asideRef.current?.parentElement
     if (!row) return
-    let collapsed = false
+    // idle：还没收过；collapsing：刚叫辅助面板收起、还没看到它收；collapsed：
+    // 看到收起了，之后再打开就是用户自己开的。
+    let phase: "idle" | "collapsing" | "collapsed" = "idle"
     const check = () => {
       const current = auxRef.current
-      if (collapsed || !current?.isOpen) return
+      if (!current) return
+      if (!current.isOpen) {
+        if (phase === "collapsing") phase = "collapsed"
+        return
+      }
       const width = row.getBoundingClientRect().width
       // 0 是还没排版（或量不到），不当成窄屏。
-      if (width > 0 && width - COMMENTS_PANEL_PX < MIN_CONVERSATION_PX) {
-        collapsed = true
+      if (!(width > 0 && width - COMMENTS_PANEL_PX < MIN_CONVERSATION_PX)) {
+        return
+      }
+      if (phase === "idle") {
+        phase = "collapsing"
         current.setOpen(false)
+      } else if (phase === "collapsed") {
+        onTooNarrowRef.current?.()
       }
     }
+    checkRef.current = check
     check()
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check)
     observer?.observe(row)
     return () => {
+      checkRef.current = null
       observer?.disconnect()
-      if (collapsed) auxRef.current?.setOpen(true)
+      if (phase !== "idle") auxRef.current?.setOpen(true)
     }
   }, [asideRef])
+  // 辅助面板开、关时也看一次（不全靠这一行的尺寸变化）。
+  const auxOpen = aux?.isOpen ?? false
+  useEffect(() => {
+    checkRef.current?.()
+  }, [auxOpen])
 }
 
 function OwnSessionCommentsPanel({

@@ -102,8 +102,8 @@ export function projectFolderRoots(): FolderRoot[] {
 /**
  * 打开跟随时，把登记在某个项目组里、却在别的项目目录下的文件挪到那个项目的组里
  * （#740）。标签不跟随项目时标签栏是共用的一排，在 A 里点一下 B 的文件就登记进了
- * A 的组；不挪的话打开跟随后 A 的标签栏里有 B 的文件。挪走的是 A 的选中项时 A 不留
- * 选中项（工作区按顺序选一个开着的）；B 原来没有选中项的，和后台打开一样选上它。
+ * A 的组；不挪的话打开跟随后 A 的标签栏里有 B 的文件。挪走的是 A 的选中项时 A 改选
+ * 组里最后一个（最近开的，#1322）；B 原来没有选中项的，和后台打开一样选上它。
  * 按文件所在的目录归属，不管它是在哪个项目里、什么时候打开的。聊天会话的全局范围不动。
  */
 function regroupFileRefs(
@@ -112,6 +112,8 @@ function regroupFileRefs(
   const folders = projectFolderRoots()
   const fileRefs: Record<string, string[]> = { ...state.fileRefs }
   const fileSelection = { ...state.fileSelection }
+  // 选中项被挪走的项目：等全部挪完，改选组里最后一个（最近开的，#1322）。
+  const lostSelection = new Set<string>()
   for (const [scope, ids] of Object.entries(state.fileRefs)) {
     const home = Number(scope)
     if (scope === "global" || !Number.isInteger(home)) continue
@@ -122,11 +124,21 @@ function regroupFileRefs(
       if (owner == null) continue
       const target = String(owner)
       fileRefs[scope] = fileRefs[scope].filter((ref) => ref !== id)
-      if (fileSelection[scope] === id) fileSelection[scope] = null
+      if (fileSelection[scope] === id) {
+        fileSelection[scope] = null
+        lostSelection.add(scope)
+      }
       const refs = fileRefs[target] ?? []
       if (!refs.includes(id)) fileRefs[target] = [...refs, id]
-      fileSelection[target] ??= id
+      if (fileSelection[target] == null) {
+        fileSelection[target] = id
+        lostSelection.delete(target)
+      }
     }
+  }
+  for (const scope of lostSelection) {
+    const refs = fileRefs[scope] ?? []
+    fileSelection[scope] = refs[refs.length - 1] ?? null
   }
   return { fileRefs, fileSelection }
 }

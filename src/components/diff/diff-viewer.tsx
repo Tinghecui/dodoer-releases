@@ -60,6 +60,13 @@ function countLines(text: string): number {
   return text.endsWith("\n") ? parts - 1 : parts
 }
 
+// Drop one final newline ("\n" or "\r\n"); text without one is returned as is.
+function trimFinalNewline(text: string): string {
+  if (text.endsWith("\r\n")) return text.slice(0, -2)
+  if (text.endsWith("\n")) return text.slice(0, -1)
+  return text
+}
+
 // @monaco-editor/react tears the diff editor down in the wrong order on
 // unmount: it disposes both text models and only then the widget. Monaco
 // flags that as a self-check bug ("TextModel got disposed before
@@ -136,6 +143,9 @@ export function DiffViewer({
     []
   )
   const [currentChangeIndex, setCurrentChangeIndex] = useState(-1)
+  // Whether Monaco's diff has been read at least once, so "no line changes"
+  // can be told apart from "not computed yet".
+  const [diffRead, setDiffRead] = useState(false)
   // Initial diff read, deferred because the first computation lands after
   // mount. Cancelled on unmount so it can never poke a disposed widget.
   const initialDiffReadRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -147,6 +157,7 @@ export function DiffViewer({
     const updateDiffs = () => {
       const changes = editor.getLineChanges()
       setDiffChanges(changes ?? [])
+      setDiffRead(true)
       if (changes && changes.length > 0) {
         setCurrentChangeIndex(0)
         // Auto-scroll to the first change only once
@@ -293,6 +304,20 @@ export function DiffViewer({
     [oneSided, oneSidedText]
   )
 
+  // Only one side ends with a newline ("\\ No newline at end of file" in
+  // git). Monaco treats a final newline as starting one more (blank) line, so
+  // given the raw texts it draws an extra empty green / red last line on the
+  // side that has the newline ("edited line" → "edited linesecond line\n",
+  // #1252). That newline is taken off before the texts reach Monaco; the
+  // header's end-of-file marker is what says it changed.
+  const eofDiffers =
+    !oneSided && original.endsWith("\n") !== modified.endsWith("\n")
+  const shownOriginal = eofDiffers ? trimFinalNewline(original) : original
+  const shownModified = eofDiffers ? trimFinalNewline(modified) : modified
+  // Trimmed, both sides are identical ("a" → "a\n"): Monaco finds no change,
+  // yet git rewrites the last line. Shown as one change on that line.
+  const eofOnlyChange = eofDiffers && diffRead && diffChanges.length === 0
+
   const { additions, deletions } = useMemo(() => {
     // A side that is empty (new / untracked file, deleted file) is still one
     // blank line to Monaco, and its diff scoring prefers pairing that blank
@@ -305,22 +330,17 @@ export function DiffViewer({
         deletions: countLines(original),
       }
     }
-    // Monaco also treats a final newline as starting one more (blank) line, so
-    // when only one side ends with a newline its blank last line shows up in
-    // the change ("edited line" → "edited linesecond line\n" comes back as
-    // original 1-1 → modified 1-2, #1252). Clamp each range to the side's real
-    // line count so that blank line is not counted, the same as git.
-    const origLines = countLines(original)
-    const modLines = countLines(modified)
+    // Monaco's lines are the shown texts' lines; when both sides end with a
+    // newline it still counts a blank line after it, which the clamp drops.
+    const origLines = countLines(shownOriginal)
+    const modLines = countLines(shownModified)
     const span = (start: number, end: number, lines: number) =>
       Math.max(0, Math.min(end, lines) - start + 1)
     // Whether a side's last real line falls in a counted range.
     const covers = (start: number, end: number, lines: number) =>
       start <= lines && Math.min(end, lines) >= lines
-    // Only one side ends with a newline: git compares lines with their
-    // newlines, so the last line of the side without one ("a" vs "a\n")
-    // never equals a line on the other side.
-    const eofDiffers = original.endsWith("\n") !== modified.endsWith("\n")
+    // git compares lines with their newlines, so the last line of the side
+    // without one never equals a line on the other side.
     const noNewlineIsOriginal = !original.endsWith("\n")
     let noNewlineLastCounted = false
     let add = 0
@@ -358,26 +378,65 @@ export function DiffViewer({
         }
       }
     }
-    // If Monaco left that last line unchanged, it paired it with an equal
-    // line on the other side, which git sees as a rewrite: one line on each
-    // side ("a" → "a\n" is +1 -1). If a change already covers it, git agrees
-    // with Monaco and nothing is added ("a\n" → "a\nb" stays +1 -0).
+    // If Monaco left that last line unchanged, it paired it with the other
+    // side's (equal once trimmed) last line, which git sees as a rewrite: one
+    // line on each side ("a" → "a\n" is +1 -1). If a change already covers it,
+    // git agrees with Monaco and nothing is added ("a\n" → "a\nb" is +1 -0).
     if (eofDiffers && !noNewlineLastCounted) {
       del += 1
       add += 1
     }
     return { additions: add, deletions: del }
-  }, [diffChanges, original, modified])
+  }, [
+    diffChanges,
+    eofDiffers,
+    original,
+    modified,
+    shownOriginal,
+    shownModified,
+  ])
+
+  // Mark the rewritten last line on both panes when that is the only change,
+  // with Monaco's own diff line styles; Monaco has nothing to colour itself.
+  const shownOriginalLines = countLines(shownOriginal)
+  const shownModifiedLines = countLines(shownModified)
+  useEffect(() => {
+    const editor = diffEditorRef.current
+    if (!eofOnlyChange || !editor) return
+    const mark = (
+      pane: MonacoEditorNs.ICodeEditor,
+      line: number,
+      kind: "insert" | "delete"
+    ) =>
+      pane.createDecorationsCollection([
+        {
+          range: {
+            startLineNumber: line,
+            startColumn: 1,
+            endLineNumber: line,
+            endColumn: 1,
+          },
+          options: {
+            className: `line-${kind}`,
+            isWholeLine: true,
+            linesDecorationsClassName: `${kind}-sign codicon codicon-diff-${
+              kind === "insert" ? "insert" : "remove"
+            }`,
+            marginClassName: `gutter-${kind}`,
+          },
+        },
+      ])
+    const collections = [
+      mark(editor.getOriginalEditor(), shownOriginalLines, "delete"),
+      mark(editor.getModifiedEditor(), shownModifiedLines, "insert"),
+    ]
+    return () => collections.forEach((c) => c.clear())
+  }, [eofOnlyChange, shownOriginalLines, shownModifiedLines])
 
   // A one-sided diff is a single change; there is nothing to step through.
-  const changeCount = oneSided ? 1 : diffChanges.length
-
-  // Only one side ends with a newline: git marks this "\\ No newline at end of
-  // file"; the counts above count it the way git does, and this says why.
-  const eofNewlineChanged =
-    !oneSided &&
-    original !== "" &&
-    original.endsWith("\n") !== modified.endsWith("\n")
+  // Neither is a change to only the final newline.
+  const singleChange = oneSided !== null || eofOnlyChange
+  const changeCount = singleChange ? 1 : diffChanges.length
 
   return (
     <div className={cn("flex h-full flex-col", className)}>
@@ -394,7 +453,7 @@ export function DiffViewer({
             <span>
               {changeCount} {changeCount === 1 ? "change" : "changes"}
             </span>
-            {eofNewlineChanged && (
+            {eofDiffers && (
               <span className="rounded border border-border px-1 text-3xs">
                 {t("eofNewlineChanged")}
               </span>
@@ -403,21 +462,20 @@ export function DiffViewer({
               <button
                 type="button"
                 onClick={handlePrevChange}
-                disabled={oneSided !== null || currentChangeIndex <= 0}
+                disabled={singleChange || currentChangeIndex <= 0}
                 className="rounded border border-border bg-background px-2 py-0.5 text-3xs disabled:opacity-40 hover:bg-muted transition-colors inline-flex items-center gap-1"
               >
                 <ChevronLeft className="h-3 w-3" />
                 Prev
               </button>
               <span className="tabular-nums text-3xs">
-                {oneSided ? 1 : currentChangeIndex + 1} / {changeCount}
+                {singleChange ? 1 : currentChangeIndex + 1} / {changeCount}
               </span>
               <button
                 type="button"
                 onClick={handleNextChange}
                 disabled={
-                  oneSided !== null ||
-                  currentChangeIndex >= diffChanges.length - 1
+                  singleChange || currentChangeIndex >= diffChanges.length - 1
                 }
                 className="rounded border border-border bg-background px-2 py-0.5 text-3xs disabled:opacity-40 hover:bg-muted transition-colors inline-flex items-center gap-1"
               >
@@ -451,8 +509,8 @@ export function DiffViewer({
               timerRef={initialDiffReadRef}
             />
             <MonacoDiffEditor
-              original={original}
-              modified={modified}
+              original={shownOriginal}
+              modified={shownModified}
               language={language}
               theme={editorTheme}
               beforeMount={defineMonacoThemes}

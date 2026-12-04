@@ -622,13 +622,28 @@ pub fn steering_waits_out_open_permission(agent_type: AgentType) -> bool {
 /// than an unconditional behavior: `claude-agent-acp`'s `_session/goal` handler
 /// rewrites the request into the text `"/goal clear"` and delivers it as a
 /// STEERING message (falling back to a fresh `session/prompt` when idle).
-/// Cancelling the turn would kill the very message that carries the clear, so
-/// the goal would stay armed — strictly worse than doing nothing. Everything
+/// Cancelling the turn AFTER the request would kill the very message that
+/// carries the clear, so the goal would stay armed. Claude's clear goes the
+/// other way round instead — see [`goal_clear_stops_turn_first`]. Everything
 /// else, custom agents included, fails closed onto `false`: an unknown
 /// adapter's control channel is not something to guess at with a destructive
 /// action.
 pub fn goal_control_is_out_of_band(agent_type: AgentType) -> bool {
     matches!(agent_type, AgentType::Codex)
+}
+
+/// 清除目标时要不要「先停掉正在跑的这一轮，等它结束再发清除」（#2228）。
+///
+/// claude-agent-acp 把清除改写成文字「/goal clear」：回合在跑时作为插话塞进去，
+/// CLI 不把插话当命令执行，目标循环里回合又一直在跑，于是清除永远不生效，目标
+/// 一直跑到完成。先停这一轮、等回合结束，适配器看到的是空闲会话，会把它当成新
+/// 的一轮（`session/prompt`）发出去，CLI 按命令执行。代价是正在写的那一步可能
+/// 只写了一半，用户点清除就是要它停，这个代价可以接受。
+///
+/// 只管 claude：codex 的控制是带外的，走 [`goal_control_is_out_of_band`] 那条
+/// 「先发控制、再打断」；别的智能体不知道控制怎么走，不猜。
+pub fn goal_clear_stops_turn_first(agent_type: AgentType) -> bool {
+    matches!(agent_type, AgentType::ClaudeCode)
 }
 
 /// Whether this agent's resolved launch recipe runs Cursor's ACP adapter
@@ -8850,6 +8865,18 @@ mod tests {
             AgentType::Custom("acme"),
         ] {
             assert!(!goal_control_is_out_of_band(agent));
+        }
+    }
+
+    #[test]
+    fn goal_clear_stops_turn_first_only_for_claude() {
+        assert!(goal_clear_stops_turn_first(AgentType::ClaudeCode));
+        for agent in [
+            AgentType::Codex,
+            AgentType::Gemini,
+            AgentType::Custom("acme"),
+        ] {
+            assert!(!goal_clear_stops_turn_first(agent));
         }
     }
 

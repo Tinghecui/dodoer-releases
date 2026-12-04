@@ -28,7 +28,9 @@ import {
 import type { FolderDetail } from "@/lib/types"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { leftChromeReserve, rightChromeReserve } from "@/lib/window-chrome"
+import { COMMENTS_POLL_MS } from "./session-comments"
 import {
+  SHARED_VIEW_POLL_MS,
   SharedSessionHost,
   sharedSessionPortalLink,
 } from "./shared-session-view"
@@ -637,8 +639,9 @@ describe("SharedSessionHost", () => {
       "Leave a comment for Wang — it won't be sent to their agent"
     )
     // 留言以外的按钮只有收起和复制链接。
+    // 头部的「留言」按钮只收起、打开留言栏（#1820），也算留言的界面。
     const COMMENT_UI =
-      "[data-comment-composer], [data-comments-sidebar], [data-comment-on-entry]"
+      "[data-comment-composer], [data-comments-sidebar], [data-comment-on-entry], [data-shared-comments-button]"
     const buttons = Array.from(root.querySelectorAll("button"))
       .filter((b) => !b.closest(COMMENT_UI))
       .map((b) => b.getAttribute("aria-label") || b.textContent)
@@ -880,6 +883,98 @@ describe("SharedSessionHost", () => {
       } finally {
         spy.mockRestore()
       }
+    })
+
+    // 复测没过的那一步：收过一次辅助面板以后，用户又把它打开、还是放不下，
+    // 这时收起留言栏（谁后打开谁留下），头部「留言」按钮还在，点它重新打开留言栏，
+    // 辅助面板又被收起一次。
+    it("aux reopened by the user while still too narrow: closes the comments column, the header button reopens it", async () => {
+      chrome.auxOpen = true
+      const spy = measureRow(600)
+      try {
+        makeAvailable()
+        api.teamEntries.mockResolvedValue(page([]))
+        renderHost()
+        await open()
+        expect(auxSetOpen).toHaveBeenCalledTimes(1)
+        expect(auxSetOpen).toHaveBeenLastCalledWith(false)
+        // 下一次轮询重画，看到辅助面板确实收起了。
+        await act(async () => {
+          vi.advanceTimersByTime(SHARED_VIEW_POLL_MS)
+        })
+        await flush()
+        expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+        // 用户自己再打开辅助面板。
+        chrome.auxOpen = true
+        await act(async () => {
+          vi.advanceTimersByTime(SHARED_VIEW_POLL_MS)
+        })
+        await flush()
+        expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+        // 辅助面板留着，没被再收一次。
+        expect(chrome.auxOpen).toBe(true)
+        const button = document.querySelector(
+          "[data-shared-comments-button]"
+        ) as HTMLButtonElement | null
+        expect(button).not.toBeNull()
+        expect(button?.getAttribute("aria-pressed")).toBe("false")
+        const before = auxSetOpen.mock.calls.length
+        act(() => {
+          button?.click()
+        })
+        await flush()
+        expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+        expect(auxSetOpen.mock.calls.length).toBe(before + 1)
+        expect(auxSetOpen).toHaveBeenLastCalledWith(false)
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    it("the close button collapses the comments column and the header button shows new comments", async () => {
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      const comment = (id: string, mine = false) => ({
+        id,
+        seq: null,
+        parentId: null,
+        author: "member-a",
+        authorLabel: "Wang",
+        former: false,
+        body: `note ${id}`,
+        createdAt: "2026-11-23T09:50:00Z",
+        mine,
+        canDelete: mine,
+        anchor: null,
+        forwardedAt: null,
+      })
+      api.teamComments.mockResolvedValue({
+        isOwner: false,
+        ids: ["c1"],
+        comments: [comment("c1")],
+      })
+      renderHost()
+      await open()
+      await flush()
+      fireEvent.click(screen.getByRole("button", { name: "Close comments" }))
+      expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+      const button = document.querySelector(
+        "[data-shared-comments-button]"
+      ) as HTMLElement
+      expect(button.getAttribute("aria-label")).toBe("Comments")
+      api.teamComments.mockResolvedValue({
+        isOwner: false,
+        ids: ["c1", "c2", "c3"],
+        comments: [comment("c1"), comment("c2"), comment("c3", true)],
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(COMMENTS_POLL_MS)
+      })
+      await flush()
+      expect(button.getAttribute("aria-label")).toBe("Comments (1 new)")
+      fireEvent.click(button)
+      expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+      expect(button.getAttribute("aria-label")).toBe("Comments")
     })
 
     it("wide enough: leaves the aux panel alone", async () => {

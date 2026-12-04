@@ -35,6 +35,15 @@ describe("teamErrorText", () => {
     expect(teamErrorText("rate_limited", zhT)).toBe("操作太频繁，过一会儿再试")
   })
 
+  it("#1466：发内容时的 invalid 说内容要改，不说「稍后再试」", () => {
+    expect(teamErrorText("invalid", zhT, { input: true })).toBe(
+      "内容不符合要求，改一下再发"
+    )
+    expect(teamErrorText("rate_limited", zhT, { input: true })).toBe(
+      "操作太频繁，过一会儿再试"
+    )
+  })
+
   it("everything else is the generic sentence", () => {
     for (const code of ["invalid", "unknown", "", "not_implemented"]) {
       expect(teamErrorText(code, zhT)).toBe("出了点问题，稍后再试")
@@ -61,6 +70,9 @@ describe("CoworkTeam copy", () => {
     "errorSharingDisabled",
     "errorRateLimited",
     "errorGeneric",
+    "errorInvalid",
+    "commentTooLong",
+    "shareNoteTooLong",
     "commentDeleteFailed",
     "dialogClose",
   ]

@@ -19,11 +19,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Search, Share2, Users, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 import {
+  SHARE_NOTE_MAX_CHARS,
   TEAM_SIGNED_OUT_CODE,
   teamShare,
   teamShares,
   teamSessionId,
   teamTargets,
+  teamTextLength,
   teamUnshare,
   toCoworkTeamError,
   type TeamShare,
@@ -98,7 +100,11 @@ export function shareCandidates(
 }
 
 // 出错时记错误码，显示时按它写人话，不给员工看服务端原文。
-type Notice = { kind: "error"; code: string } | { kind: "justCreated" } | null
+/** `input`：失败的是「分享」（带着用户写的说明），见 teamErrorText。 */
+type Notice =
+  | { kind: "error"; code: string; input: boolean }
+  | { kind: "justCreated" }
+  | null
 
 export function ShareSessionDialog({
   open,
@@ -218,7 +224,11 @@ export function ShareSessionDialog({
             }
             return false
           }
-          setNotice({ kind: "error", code: noteTeamError("share", e) })
+          setNotice({
+            kind: "error",
+            code: noteTeamError("share", e),
+            input: isShare,
+          })
           return false
         }
       }
@@ -288,8 +298,17 @@ export function ShareSessionDialog({
     [candidates, selected]
   )
 
+  // 说明超了字数：字留着让用户自己删，「分享」不能点（#1466）。
+  const noteLength = teamTextLength(note)
+  const noteTooLong = noteLength > SHARE_NOTE_MAX_CHARS
+
   const handleShare = useCallback(() => {
-    if (picked.length === 0 || busy) return
+    if (
+      picked.length === 0 ||
+      busy ||
+      teamTextLength(note) > SHARE_NOTE_MAX_CHARS
+    )
+      return
     const trimmed = note.trim()
     // 成功（含 3 秒后自动重试成功）就清空勾选和说明、关掉对话框。
     void run(
@@ -341,7 +360,7 @@ export function ShareSessionDialog({
           >
             {notice.kind === "justCreated"
               ? t("shareJustCreated")
-              : teamErrorText(notice.code, t)}
+              : teamErrorText(notice.code, t, { input: notice.input })}
           </p>
         ) : null}
 
@@ -416,6 +435,25 @@ export function ShareSessionDialog({
                 aria-label={t("shareNotePlaceholder")}
                 className="min-h-12"
               />
+              <div className="flex items-start gap-2 text-xs">
+                {noteTooLong ? (
+                  <p className="min-w-0 flex-1 text-destructive">
+                    {t("shareNoteTooLong", { max: SHARE_NOTE_MAX_CHARS })}
+                  </p>
+                ) : (
+                  <span className="flex-1" />
+                )}
+                <span
+                  data-share-note-count=""
+                  data-over={noteTooLong ? "true" : "false"}
+                  className={cn(
+                    "shrink-0 tabular-nums",
+                    noteTooLong ? "text-destructive" : "text-muted-foreground"
+                  )}
+                >
+                  {`${noteLength}/${SHARE_NOTE_MAX_CHARS}`}
+                </span>
+              </div>
             </div>
 
             <div className="flex flex-col gap-1.5">
@@ -486,7 +524,7 @@ export function ShareSessionDialog({
             {t("shareCancel")}
           </Button>
           <Button
-            disabled={!loaded || picked.length === 0 || busy}
+            disabled={!loaded || picked.length === 0 || busy || noteTooLong}
             onClick={handleShare}
           >
             {t("shareConfirm")}

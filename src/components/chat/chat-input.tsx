@@ -494,9 +494,16 @@ export const ChatInput = memo(function ChatInput({
       // on each side (rows are `px-4` in the same `chat-content-w`, this is
       // `px-1`), collapsed bar included (erratum E2).
       className={cn("pt-0", flush ? "pb-1" : "px-1 pb-1")}
+      // #1038（定了）：收起时悬停不再展开，只有点一下、或用键盘切过去才展开。
+      // 悬停展开会让收起条被展开后的卡片盖住，按下去点中底行的按钮，光标进不去。
+      // hovered 只管「已经展开了，鼠标移开要等一会儿才收」。
       onMouseEnter={() => {
         cancelLeave()
-        setHovered(true)
+        if (!collapsed) setHovered(true)
+      }}
+      // 点开以后鼠标没出过框，不会再有 mouseenter，这里补记一下还停在上面。
+      onMouseMove={() => {
+        if (!collapsed && !hovered) setHovered(true)
       }}
       onMouseLeave={() => {
         cancelLeave()

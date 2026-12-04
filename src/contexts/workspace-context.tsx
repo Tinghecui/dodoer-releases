@@ -2334,7 +2334,8 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             saveState: "error",
             saveError: errorMessage,
             loadFailed: true,
-            loadNotFound: false,
+            // 编辑区靠它只显示「已删除或移走」（#1703）
+            loadNotFound: notFound === true,
           }
         })
       )

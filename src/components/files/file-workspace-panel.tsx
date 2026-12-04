@@ -781,6 +781,8 @@ export function FileWorkspacePanel() {
 
 function FileWorkspacePanelBody() {
   const t = useTranslations("Folder.fileWorkspacePanel")
+  // 读失败提示和工作区上下文写进标签的是同一套文案
+  const tWorkspace = useTranslations("Folder.workspaceContext")
   const { activeFileTab, pendingFileReveal, previewFileTabIds } =
     useWorkspaceFileTabs()
   const {
@@ -1934,6 +1936,23 @@ function FileWorkspacePanelBody() {
         // than into a second strip under it.
         chrome="hoisted"
       />
+    )
+  }
+
+  // 读失败的文件标签：content 里是报错文字，不是文件内容，不挂编辑器（不然
+  // 报错带着行号，看起来像文件内容）。文件被外部删掉或挪走只说这一句；别的
+  // 读失败说「无法加载内容」，下一行写原因（#1703）。
+  if (isFileTab && fileLoadFailed) {
+    return (
+      <div className="h-full flex items-center justify-center px-6 text-center">
+        <p className="max-w-md whitespace-pre-line break-words text-xs text-muted-foreground">
+          {activeFileTab.loadNotFound
+            ? tWorkspace("fileNoLongerExists")
+            : tWorkspace("unableLoadContent", {
+                message: activeFileTab.saveError ?? "",
+              })}
+        </p>
+      </div>
     )
   }
 

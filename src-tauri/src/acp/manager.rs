@@ -73,6 +73,27 @@ const CONFIRM_GONE_POLL: Duration = Duration::from_millis(50);
 /// exited but that nobody has reaped yet never zeroes its cell.
 const SIGKILL_SETTLE: Duration = Duration::from_millis(200);
 
+/// 清除 claude 目标前，停掉正在跑的这一轮以后最多等它结束多久（#2228）。
+/// 超过就照旧发清除，并报一个可恢复的错误。
+const GOAL_CLEAR_TURN_STOP_WAIT: Duration = Duration::from_secs(10);
+
+/// 等会话离开 `Prompting`（回合结束）。到时限还在跑回 `false`。
+async fn wait_until_not_prompting(
+    state: &Arc<tokio::sync::RwLock<crate::acp::session_state::SessionState>>,
+    limit: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        if state.read().await.status != ConnectionStatus::Prompting {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(CONFIRM_GONE_POLL).await;
+    }
+}
+
 /// What one pass of [`kill_tree_pass`] established about the target itself.
 #[derive(Debug, PartialEq, Eq)]
 enum KillPass {
@@ -2635,19 +2656,72 @@ impl ConnectionManager {
     /// disappears mid-await simply doesn't get the follow-up interrupt, which is
     /// the pre-existing behavior, never worse. The control itself is owned by
     /// the loop from the moment it is enqueued.
+    ///
+    /// claude 的清除反过来（#2228，`registry::goal_clear_stops_turn_first`）：
+    /// 目标在跑、回合也在跑时先停这一轮，等回合结束（最多
+    /// `GOAL_CLEAR_TURN_STOP_WAIT`）再发清除，让「/goal clear」作为新的一轮发出去。
     pub async fn goal_control(
         &self,
         db: &DatabaseConnection,
         conn_id: &str,
         action: GoalControlAction,
     ) -> Result<(), AcpError> {
-        let (cmd_tx, agent_type, state_arc) = {
+        let (cmd_tx, agent_type, state_arc, emitter) = {
             let connections = self.connections.lock().await;
             let conn = connections
                 .get(conn_id)
                 .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
-            (conn.cmd_tx.clone(), conn.agent_type, conn.state.clone())
+            (
+                conn.cmd_tx.clone(),
+                conn.agent_type,
+                conn.state.clone(),
+                conn.emitter.clone(),
+            )
         };
+        // #2228：claude 的清除是一句「/goal clear」插话，回合在跑时 CLI 不执行它。
+        // 目标在跑、回合也在跑时，先停这一轮，等回合结束再发清除（见
+        // `registry::goal_clear_stops_turn_first`）。
+        if action == GoalControlAction::Clear
+            && crate::acp::registry::goal_clear_stops_turn_first(agent_type)
+        {
+            let busy = {
+                let s = state_arc.read().await;
+                s.goal_active && s.status == ConnectionStatus::Prompting
+            };
+            if busy {
+                tracing::info!(
+                    "[ACP] goal clear on a running claude turn; stopping the turn first connection={}",
+                    conn_id
+                );
+                self.cancel(db, conn_id).await?;
+                if !wait_until_not_prompting(&state_arc, GOAL_CLEAR_TURN_STOP_WAIT).await {
+                    // 停不下来也照旧发清除（插话也许还能生效），但告诉用户。
+                    emit_with_state(
+                        &state_arc,
+                        &emitter,
+                        AcpEvent::Error {
+                            message: "Failed to control goal: the running turn did not stop \
+                                      in time, so the clear may not take effect"
+                                .to_string(),
+                            agent_type: agent_type.to_string(),
+                            code: Some(
+                                crate::acp::connection::GOAL_CONTROL_FAILED_ERROR_CODE.to_string(),
+                            ),
+                            details: None,
+                            terminal: false,
+                        },
+                    )
+                    .await;
+                }
+            }
+            return cmd_tx
+                .send(ConnectionCommand::GoalControl {
+                    action,
+                    reply: None,
+                })
+                .await
+                .map_err(|_| AcpError::ProcessExited);
+        }
         // Read the goal state as it was when the user clicked — reading it after
         // the round-trip would see the transition we just asked for.
         let interrupts = crate::acp::registry::goal_control_is_out_of_band(agent_type)
@@ -8498,13 +8572,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_claude_goal_clear_never_interrupts_the_turn_carrying_it() {
-        // claude-agent-acp implements `_session/goal` by STEERING the text
-        // "/goal clear" into the running turn (or prompting when idle).
-        // Cancelling would kill the message that carries the clear and leave
-        // the goal armed — worse than doing nothing. Same for every adapter
-        // whose control channel we haven't verified. No interrupt is intended,
-        // so no reply is even asked for and the call doesn't wait.
+    async fn a_claude_goal_clear_mid_turn_stops_the_turn_first_then_clears() {
+        // #2228：claude-agent-acp 把 `_session/goal` 改写成文字「/goal clear」，
+        // 回合在跑时作为插话塞进去，CLI 不当命令执行，目标一直跑到完成。所以
+        // 先停掉这一轮，等回合真的结束（status 离开 Prompting），再发清除：
+        // 适配器看到空闲会话，会把它当成新的一轮发出去。
         use crate::db::test_helpers;
         let db = test_helpers::fresh_in_memory_db().await;
         let mgr = ConnectionManager::new();
@@ -8512,19 +8584,91 @@ mod tests {
             insert_live_connection(&mgr, "c-goal-claude", AgentType::ClaudeCode, None).await;
         mark_prompting(&mgr, "c-goal-claude").await;
         mark_goal_active(&mgr, "c-goal-claude").await;
+        let state = mgr.get_state("c-goal-claude").await.expect("connection");
+
+        let loop_stub = tokio::spawn(async move {
+            assert!(
+                matches!(rx.recv().await, Some(ConnectionCommand::Cancel)),
+                "the running turn is stopped first"
+            );
+            // 回合还没结束时清除不能发出去。
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(rx.try_recv().is_err(), "clear waits for the turn to end");
+            state.write().await.status = ConnectionStatus::Connected;
+            match rx.recv().await {
+                Some(ConnectionCommand::GoalControl { action, reply }) => {
+                    assert_eq!(action, GoalControlAction::Clear);
+                    if let Some(reply) = reply {
+                        let _ = reply.send(true);
+                    }
+                }
+                _ => panic!("expected a GoalControl command after the turn ended"),
+            }
+            rx
+        });
 
         mgr.goal_control(&db.conn, "c-goal-claude", GoalControlAction::Clear)
             .await
             .unwrap();
 
+        let mut rx = loop_stub.await.unwrap();
+        assert!(rx.try_recv().is_err(), "nothing else is enqueued");
+    }
+
+    #[tokio::test]
+    async fn an_idle_claude_goal_clear_goes_straight_out_without_cancelling() {
+        // 回合没在跑：清除本来就会被当成新的一轮发出去，不用停什么。
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let mgr = ConnectionManager::new();
+        let mut rx =
+            insert_live_connection(&mgr, "c-goal-claude-idle", AgentType::ClaudeCode, None).await;
+        mark_goal_active(&mgr, "c-goal-claude-idle").await;
+
+        mgr.goal_control(&db.conn, "c-goal-claude-idle", GoalControlAction::Clear)
+            .await
+            .unwrap();
+
         match rx.try_recv() {
-            Ok(ConnectionCommand::GoalControl { action, reply }) => {
+            Ok(ConnectionCommand::GoalControl { action, .. }) => {
                 assert_eq!(action, GoalControlAction::Clear);
-                assert!(reply.is_none(), "nobody waits on an in-band control");
             }
             _ => panic!("expected a GoalControl command"),
         }
-        assert!(rx.try_recv().is_err(), "the carrying turn survives");
+        assert!(rx.try_recv().is_err(), "no cancel for an idle session");
+    }
+
+    #[tokio::test]
+    async fn a_claude_goal_clear_still_goes_out_when_the_turn_will_not_stop() {
+        // 回合一直停不下来：等到时限照旧发清除，并报一个可恢复的错误，不能卡住。
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        // 建好库以后再停住时钟（建库自己有超时），等待时限由测试时钟快进。
+        tokio::time::pause();
+        let mgr = ConnectionManager::new();
+        let mut rx =
+            insert_live_connection(&mgr, "c-goal-claude-stuck", AgentType::ClaudeCode, None).await;
+        mark_prompting(&mgr, "c-goal-claude-stuck").await;
+        mark_goal_active(&mgr, "c-goal-claude-stuck").await;
+
+        let loop_stub = tokio::spawn(async move {
+            assert!(matches!(rx.recv().await, Some(ConnectionCommand::Cancel)));
+            match rx.recv().await {
+                Some(ConnectionCommand::GoalControl { action, reply }) => {
+                    assert_eq!(action, GoalControlAction::Clear);
+                    if let Some(reply) = reply {
+                        let _ = reply.send(true);
+                    }
+                }
+                _ => panic!("expected a GoalControl command after the wait ran out"),
+            }
+            rx
+        });
+
+        mgr.goal_control(&db.conn, "c-goal-claude-stuck", GoalControlAction::Clear)
+            .await
+            .unwrap();
+        loop_stub.await.unwrap();
     }
 
     #[tokio::test]

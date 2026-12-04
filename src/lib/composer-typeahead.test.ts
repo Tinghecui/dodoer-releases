@@ -57,7 +57,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     expect(catcher()).not.toBeNull()
   })
 
-  it("回车不提交也不换行", () => {
+  it("回车不换行；没按回车时交出去的不带发送", () => {
     armComposerTypeahead("tab-1")
     type("hi")
     const enter = new KeyboardEvent("keydown", {
@@ -67,6 +67,121 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     })
     catcher()!.dispatchEvent(enter)
     expect(enter.defaultPrevented).toBe(true)
+    expect(catcher()!.value).toBe("hi")
+  })
+
+  it("接键框里按了回车：交出去时带上发送到哪个字为止，之后打的字留在输入框", () => {
+    armComposerTypeahead("tab-1")
+    type("ABC")
+    catcher()!.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+      })
+    )
+    type("DEF")
+    const onText = vi.fn()
+    takeComposerTypeahead("tab-1", onText)
+    expect(onText).toHaveBeenCalledWith("ABCDEF", { submitAt: 3 })
+  })
+
+  it("没按回车时交出去 submitAt 为 null", () => {
+    armComposerTypeahead("tab-1")
+    type("ABC")
+    const onText = vi.fn()
+    takeComposerTypeahead("tab-1", onText)
+    expect(onText).toHaveBeenCalledWith("ABC", { submitAt: null })
+  })
+
+  it("Shift+回车在接键框里换行，不算发送", () => {
+    armComposerTypeahead("tab-1")
+    type("A")
+    const shiftEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    catcher()!.dispatchEvent(shiftEnter)
+    expect(shiftEnter.defaultPrevented).toBe(true)
+    type("B")
+    const onText = vi.fn()
+    takeComposerTypeahead("tab-1", onText)
+    expect(onText).toHaveBeenCalledWith("A\nB", { submitAt: null })
+  })
+
+  it("输入法组合中的回车不算发送", () => {
+    armComposerTypeahead("tab-1")
+    type("ni")
+    catcher()!.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      })
+    )
+    const onText = vi.fn()
+    takeComposerTypeahead("tab-1", onText)
+    expect(onText).toHaveBeenCalledWith("ni", { submitAt: null })
+  })
+
+  it("输入框没接住（回调返回 false）时接键框留着、焦点不动，下次再拿", () => {
+    armComposerTypeahead("tab-1")
+    type("ABC")
+    const el = catcher()
+    const refuse = vi.fn(() => false)
+    expect(takeComposerTypeahead("tab-1", refuse).claimed).toBe(true)
+    expect(refuse).toHaveBeenCalledWith("ABC", { submitAt: null })
+    expect(catcher()).toBe(el)
+    expect(document.activeElement).toBe(el)
+    type("DEF")
+    const onText = vi.fn()
+    takeComposerTypeahead("tab-1", onText)
+    expect(onText).toHaveBeenCalledWith("ABCDEF", { submitAt: null })
+    expect(catcher()).toBeNull()
+  })
+
+  it("交字时接键框还在：回调里能先把焦点挪走再撤", () => {
+    armComposerTypeahead("tab-1")
+    type("ABC")
+    let presentDuringCallback = false
+    takeComposerTypeahead("tab-1", () => {
+      presentDuringCallback = catcher() !== null
+      button.focus()
+    })
+    expect(presentDuringCallback).toBe(true)
+    expect(catcher()).toBeNull()
+    expect(document.activeElement).toBe(button)
+  })
+
+  it("交字的回调里又来拿（输入框聚焦触发的）不会再交一次", () => {
+    armComposerTypeahead("tab-1")
+    type("ABC")
+    const nested = vi.fn()
+    const onText = vi.fn(() => {
+      expect(
+        takeComposerTypeahead("tab-1", nested, { focused: true }).claimed
+      ).toBe(true)
+    })
+    takeComposerTypeahead("tab-1", onText)
+    expect(onText).toHaveBeenCalledTimes(1)
+    expect(nested).not.toHaveBeenCalled()
+    expect(catcher()).toBeNull()
+  })
+
+  it("留给标签的字交出去时没接住，字还留着", () => {
+    armComposerTypeahead("tab-1")
+    type("AB")
+    catcher()!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true })
+    )
+    takeComposerTypeahead("tab-1", () => false, { focused: true })
+    expect(hasComposerTypeahead("tab-1")).toBe(true)
+    const onText = vi.fn()
+    takeComposerTypeahead("tab-1", onText, { focused: true })
+    expect(onText).toHaveBeenCalledWith("AB", { submitAt: null })
   })
 
   it("Esc 撤掉接键框、焦点还回去，字仍然留给那个标签", () => {
@@ -79,7 +194,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     expect(document.activeElement).toBe(button)
     const onText = vi.fn()
     takeComposerTypeahead("tab-1", onText, { focused: true })
-    expect(onText).toHaveBeenCalledWith("AB")
+    expect(onText).toHaveBeenCalledWith("AB", { submitAt: null })
   })
 
   it("Esc / 点别处撤掉以后，输入框准备好时的自动聚焦不交字、不抢焦点", () => {
@@ -101,7 +216,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
       // 用户自己点回输入框时再交。
       const onText = vi.fn()
       takeComposerTypeahead("tab-1", onText, { focused: true })
-      expect(onText).toHaveBeenCalledWith("AB")
+      expect(onText).toHaveBeenCalledWith("AB", { submitAt: null })
       expect(hasComposerTypeahead("tab-1")).toBe(false)
     }
   })
@@ -115,7 +230,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     expect(first).not.toHaveBeenCalled()
     const second = vi.fn()
     expect(takeComposerTypeahead("tab-1", second).claimed).toBe(true)
-    expect(second).toHaveBeenCalledWith("AB")
+    expect(second).toHaveBeenCalledWith("AB", { submitAt: null })
   })
 
   it("组合中又新建了别的会话：等组合确认，给上一个会话记下确认后的字", () => {
@@ -133,7 +248,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     expect(el.isConnected).toBe(false)
     const onText = vi.fn()
     expect(takeComposerTypeahead("tab-1", onText).claimed).toBe(true)
-    expect(onText).toHaveBeenCalledWith("不要用工具，直接")
+    expect(onText).toHaveBeenCalledWith("不要用工具，直接", { submitAt: null })
     expect(catcher()?.getAttribute("data-composer-typeahead")).toBe("tab-2")
   })
 
@@ -149,7 +264,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     expect(el.isConnected).toBe(false)
     const onText = vi.fn()
     takeComposerTypeahead("tab-1", onText)
-    expect(onText).toHaveBeenCalledWith("不要")
+    expect(onText).toHaveBeenCalledWith("不要", { submitAt: null })
   })
 
   it("组合中又给同一个会话新建：确认后的字接在新接键框的字前面", () => {
@@ -164,7 +279,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     el.dispatchEvent(new CompositionEvent("compositionend"))
     const onText = vi.fn()
     takeComposerTypeahead("tab-1", onText)
-    expect(onText).toHaveBeenCalledWith("不要用工具")
+    expect(onText).toHaveBeenCalledWith("不要用工具", { submitAt: null })
   })
 
   it("输入框过了好几秒还没准备好：接键框不撤，接着收字", () => {
@@ -177,7 +292,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     type("CD")
     const onText = vi.fn()
     takeComposerTypeahead("tab-1", onText)
-    expect(onText).toHaveBeenCalledWith("ABCD")
+    expect(onText).toHaveBeenCalledWith("ABCD", { submitAt: null })
   })
 
   it("点了别处就撤掉，不抢焦点", () => {
@@ -196,7 +311,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     expect(onText).not.toHaveBeenCalled()
     el.value = "你"
     el.dispatchEvent(new CompositionEvent("compositionend"))
-    expect(onText).toHaveBeenCalledWith("你")
+    expect(onText).toHaveBeenCalledWith("你", { submitAt: null })
     expect(catcher()).toBeNull()
   })
 
@@ -209,7 +324,9 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     type("直接回复")
     const onText = vi.fn()
     takeComposerTypeahead("tab-1", onText)
-    expect(onText).toHaveBeenCalledWith("不要用工具，直接回复")
+    expect(onText).toHaveBeenCalledWith("不要用工具，直接回复", {
+      submitAt: null,
+    })
   })
 
   it("新建了别的会话，上一个会话没拿走的字仍然留给它", () => {
@@ -223,7 +340,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     expect(
       takeComposerTypeahead("tab-1", onText, { focused: true }).claimed
     ).toBe(true)
-    expect(onText).toHaveBeenCalledWith("AB")
+    expect(onText).toHaveBeenCalledWith("AB", { submitAt: null })
     expect(catcher()?.getAttribute("data-composer-typeahead")).toBe("tab-2")
   })
 
@@ -246,7 +363,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     expect(
       takeComposerTypeahead("tab-1", onText, { focused: true }).claimed
     ).toBe(true)
-    expect(onText).toHaveBeenCalledWith("不要用工具，直接")
+    expect(onText).toHaveBeenCalledWith("不要用工具，直接", { submitAt: null })
   })
 
   it("组合中点了别处、一直等不到 compositionend：只记组合前的字", () => {
@@ -261,7 +378,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     expect(catcher()).toBeNull()
     const onText = vi.fn()
     takeComposerTypeahead("tab-1", onText, { focused: true })
-    expect(onText).toHaveBeenCalledWith("不要")
+    expect(onText).toHaveBeenCalledWith("不要", { submitAt: null })
   })
 
   it("组合中点回了输入框：等组合确认后把确认的字交给它", () => {
@@ -278,7 +395,7 @@ describe("composer typeahead（#1302 新建会话后马上打字）", () => {
     expect(onText).not.toHaveBeenCalled()
     el.value = "你"
     el.dispatchEvent(new CompositionEvent("compositionend"))
-    expect(onText).toHaveBeenCalledWith("你")
+    expect(onText).toHaveBeenCalledWith("你", { submitAt: null })
     expect(catcher()).toBeNull()
     expect(hasComposerTypeahead("tab-1")).toBe(false)
   })

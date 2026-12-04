@@ -9383,15 +9383,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     async (contextKey: string, action: "pause" | "clear") => {
       const conn = storeRef.current.connections.get(contextKey)
       if (!conn) return
-      // Fire-and-forget: there is no in-flight card UI to settle (unlike
-      // answerQuestion). The resulting goal snapshot arrives as a normal
-      // session_info_update, and a wire failure is surfaced by the backend's
-      // recoverable Error event — so log here and don't rethrow.
+      // The resulting goal snapshot arrives as a normal session_info_update,
+      // and a wire failure is surfaced by the backend's recoverable Error
+      // event. A request that never reached the backend is rethrown so the
+      // goal card can tell the user (#2228) instead of only logging it.
       try {
         lastActivityRef.current.set(contextKey, Date.now())
         await acpGoalControl(conn.connectionId, action)
       } catch (e) {
         console.error("[AcpConnections] goalControl failed:", e)
+        throw e
       }
     },
     []

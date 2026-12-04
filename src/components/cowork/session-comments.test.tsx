@@ -517,6 +517,42 @@ describe("comments in the read-only view", () => {
     warn.mockRestore()
   })
 
+  it("#1466：留言超过 2000 字时计数变红、发送按钮不能点，Ctrl+Enter 也不发，字留着", async () => {
+    await openView()
+    const long = "字".repeat(2001)
+    fireEvent.change(composer(), { target: { value: long } })
+    const count = document.querySelector("[data-comment-count]")
+    expect(count?.textContent).toBe("2001/2000")
+    expect(count?.getAttribute("data-over")).toBe("true")
+    expect(
+      screen.getByText("Comments can be up to 2000 characters")
+    ).toBeTruthy()
+    const send = screen.getByRole("button", { name: "Send" })
+    expect((send as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(send)
+    fireEvent.keyDown(composer(), { key: "Enter", ctrlKey: true })
+    await flush()
+    expect(api.teamCommentAdd).not.toHaveBeenCalled()
+    expect(composer().value).toBe(long)
+  })
+
+  it("#1466：正好 2000 字能发；表情按一个字算", async () => {
+    api.teamCommentAdd.mockResolvedValue(comment({ id: "c9" }))
+    await openView()
+    // 😀 在 JS 里是两个 UTF-16 单元，服务端按 [...s].length 算一个字。
+    const text = "😀".repeat(2000)
+    fireEvent.change(composer(), { target: { value: text } })
+    const count = document.querySelector("[data-comment-count]")
+    expect(count?.textContent).toBe("2000/2000")
+    expect(count?.getAttribute("data-over")).toBe("false")
+    expect(
+      screen.queryByText("Comments can be up to 2000 characters")
+    ).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    await flush()
+    expect(api.teamCommentAdd).toHaveBeenCalledTimes(1)
+  })
+
   async function openViewZh() {
     makeAvailable()
     render(
@@ -543,7 +579,9 @@ describe("comments in the read-only view", () => {
     fireEvent.change(box, { target: { value: "hey" } })
     fireEvent.click(screen.getByRole("button", { name: "发送" }))
     await flush()
-    expect(screen.getByText("没发出去：出了点问题，稍后再试")).toBeTruthy()
+    expect(
+      screen.getByText("没发出去：内容不符合要求，改一下再发")
+    ).toBeTruthy()
     expect(screen.queryByText(/要是整数/)).toBeNull()
     warn.mockRestore()
   })

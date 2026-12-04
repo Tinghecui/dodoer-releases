@@ -1045,6 +1045,22 @@ describe("Folder-tabs file refs when turning follow on", () => {
     expect(fileSelection["2"]).not.toBe(fileId("/repo1/a.ts"))
   })
 
+  it("选中的文件归回别的项目后，这个项目改选组里最近开的那个（#1322）", () => {
+    useAppWorkspaceStore.setState({ activeFolderId: 2 })
+    const store = useFolderTabsStore.getState()
+    // repo1 先开 intro、index，再点开 repo2 的 README 并选中它
+    store.addFile(fileId("/repo1/intro.md"), 1)
+    store.addFile(fileId("/repo1/index.md"), 1)
+    store.addFile(fileId("/repo2/README.md"), 1)
+    useFolderTabsStore.getState().setEnabled(true)
+    const { fileRefs, fileSelection } = useFolderTabsStore.getState()
+    expect(fileRefs["1"]).toEqual([
+      fileId("/repo1/intro.md"),
+      fileId("/repo1/index.md"),
+    ])
+    expect(fileSelection["1"]).toBe(fileId("/repo1/index.md"))
+  })
+
   it("只在别的项目里开过的文件也归过去，嵌套项目里属于外层项目目录的不挪", () => {
     const folders = [
       { id: 1, path: "/repo1" },

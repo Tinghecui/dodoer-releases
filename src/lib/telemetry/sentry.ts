@@ -523,8 +523,17 @@ let droppedLive: {
   page: ReturnType<typeof pageState>
 } | null = null
 
-function logDroppedLive(): void {
-  if (!droppedLive) return
+/** 事件通道的几条日志写下就立刻发，不等 SDK 约 5 秒一批：断网恢复后
+ *  用户常马上刷新，进了页面几秒就走也常见，等批量发送这些日志就跟着
+ *  页面一起没了；离开页面时补发（onPageHide）浏览器限制多，只当兜底。
+ *  这几条一页只有几次，不会多发多少请求（#1331）。 */
+function sendNow(): void {
+  void flush()
+}
+
+/** 记下被传输层自己断掉的连接，记了返回 true。 */
+function logDroppedLive(): boolean {
+  if (!droppedLive) return false
   logger.warn("Event socket closed", {
     code: 0,
     clean: false,
@@ -533,6 +542,7 @@ function logDroppedLive(): void {
     ...droppedLive.page,
   })
   droppedLive = null
+  return true
 }
 
 /** `at` is when it happened (`performance.now()`), for steps noted before
@@ -550,7 +560,7 @@ export function noteWs(note: WsNote, at?: number): void {
         connectingSince === null ? null : Math.round(now - connectingSince)
       connectingSince = null
       readySince = now
-      logDroppedLive()
+      let logged = logDroppedLive()
       if (reconnect) {
         reconnect.span.setAttribute("codeg.attempts", note.attempts)
         reconnect.span.setStatus({ code: SPAN_OK })
@@ -561,9 +571,12 @@ export function noteWs(note: WsNote, at?: number): void {
           ...pageState(),
         })
         reconnect = null
+        logged = true
       } else if (connectMs !== null) {
         logger.info("Event socket ready", { connect_ms: connectMs })
+        logged = true
       }
+      if (logged) sendNow()
       return
     }
     case "closed": {
@@ -577,6 +590,7 @@ export function noteWs(note: WsNote, at?: number): void {
       }
       if (note.wasClean) logger.info("Event socket closed", attributes)
       else logger.warn("Event socket closed", attributes)
+      sendNow()
       return
     }
     case "reconnecting":
@@ -601,7 +615,7 @@ export function noteWs(note: WsNote, at?: number): void {
     case "unauthorized":
       readySince = null
       // 拿到 401 说明网是通的，这时发得出去
-      logDroppedLive()
+      if (logDroppedLive()) sendNow()
       if (reconnect) {
         reconnect.span.setStatus({
           code: SPAN_ERROR,

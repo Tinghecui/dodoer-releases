@@ -82,9 +82,14 @@
     {
       "id": 8,
       "feature": "会话收发：新建、第一条消息、流式回复、续旧会话、多行和粘贴",
-      "status": "stories-only",
-      "web": [],
-      "stories": "C1（连过 21）、C7、C11（真智能体）"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/regressions/R1302.spec.mjs",
+          "stories": ["explore"]
+        }
+      ],
+      "stories": "C1（连过 21）、C7、C11（真智能体）；R1302 只盖新建会话后马上打字不丢字"
     },
     {
       "id": 9,

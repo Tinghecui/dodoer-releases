@@ -3388,9 +3388,7 @@ const ConversationTabView = memo(function ConversationTabView({
       (connStatus === "connected" || connStatus === "prompting")
     return {
       onGoalControl: live
-        ? (action) => {
-            void acpActions.goalControl(tabId, action)
-          }
+        ? (action) => acpActions.goalControl(tabId, action)
         : null,
       actions: goalActions,
     }

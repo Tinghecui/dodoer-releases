@@ -4462,6 +4462,63 @@ describe("MessageInput 接住新建会话那一下打的字", () => {
     )
   })
 
+  it("交接那一刻焦点已经在输入框里，不会掉到页面上（之后打的字不丢）", async () => {
+    armComposerTypeahead("tab-focus")
+    typeIntoCatcher("ABC")
+    // 接键框被撤掉的那一刻记下焦点在哪：tiptap 的 focus() 晚一帧才真的
+    // 聚焦，这一帧里打的字落到 body 上就丢了。
+    let focusAtRemoval: Element | null | undefined
+    const observer = new MutationObserver(() => {
+      if (
+        focusAtRemoval === undefined &&
+        !document.querySelector("textarea[data-composer-typeahead]")
+      ) {
+        focusAtRemoval = document.activeElement
+      }
+    })
+    observer.observe(document.body, { childList: true })
+    const { container } = renderInput({
+      attachmentTabId: "tab-focus",
+      isActive: true,
+    })
+    const editor = () => container.querySelector('[role="textbox"]')
+    await waitFor(() => expect(editor()?.textContent).toBe("ABC"), {
+      timeout: 5000,
+    })
+    observer.disconnect()
+    expect(focusAtRemoval).toBe(editor())
+  })
+
+  it("输入框准备好之前打完字按了回车：字放进输入框后照常发出去", async () => {
+    armComposerTypeahead("tab-send")
+    typeIntoCatcher("不要用工具，直接回复数字 42")
+    document
+      .querySelector<HTMLTextAreaElement>("textarea[data-composer-typeahead]")!
+      .dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    typeIntoCatcher("下一句")
+    const onSend = vi.fn()
+    const { container } = renderInput({
+      attachmentTabId: "tab-send",
+      isActive: true,
+      onSend,
+    })
+    const editor = () => container.querySelector('[role="textbox"]')
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1), {
+      timeout: 5000,
+    })
+    expect(onSend.mock.calls[0][0].displayText).toBe(
+      "不要用工具，直接回复数字 42"
+    )
+    // 回车之后打的字留在输入框里，没跟着发出去。
+    await waitFor(() => expect(editor()?.textContent).toBe("下一句"))
+  })
+
   it("新建会话复用了已经准备好的草稿时，也把字接过来", async () => {
     const { container } = renderInput({
       attachmentTabId: "tab-reused",

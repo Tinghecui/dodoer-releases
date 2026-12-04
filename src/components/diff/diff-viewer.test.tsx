@@ -34,7 +34,24 @@ const harness = vi.hoisted(() => {
       }
     }>
   } = { value: null, decorations: [] }
-  return { events, state, lineChanges, single }
+  // The texts the fake diff editor was handed, and the whole-line
+  // decorations the component put on each of its two panes.
+  const diff: {
+    original: string | null
+    modified: string | null
+    decorations: Record<
+      "original" | "modified",
+      Array<{
+        range: { startLineNumber: number; endLineNumber: number }
+        options: { className?: string; isWholeLine?: boolean }
+      }>
+    >
+  } = {
+    original: null,
+    modified: null,
+    decorations: { original: [], modified: [] },
+  }
+  return { events, state, lineChanges, single, diff }
 })
 
 // Stand-in for `@monaco-editor/react`'s DiffEditor that reproduces the two
@@ -68,17 +85,31 @@ vi.mock("@monaco-editor/react", async () => {
     }
     model = { original: makeModel("original"), modified: makeModel("modified") }
     harness.state.attached = model
-    const innerEditor = {
+    const makeInner = (side: "original" | "modified") => ({
       revealLineInCenter: () => {},
       setPosition: () => {},
-    }
+      createDecorationsCollection: (
+        decorations: (typeof harness.diff.decorations)["original"]
+      ) => {
+        harness.diff.decorations[side] = decorations
+        return {
+          clear: () => {
+            harness.diff.decorations[side] = []
+          },
+          set: () => {},
+        }
+      },
+    })
+    const originalEditor = makeInner("original")
+    const modifiedEditor = makeInner("modified")
     return {
       getModel: () => model,
       setModel: (next: typeof model) => {
         model = next
         harness.state.attached = next
       },
-      getModifiedEditor: () => innerEditor,
+      getOriginalEditor: () => originalEditor,
+      getModifiedEditor: () => modifiedEditor,
       getLineChanges: () => harness.lineChanges.current,
       onDidUpdateDiff: () => ({ dispose: () => {} }),
       dispose: () => harness.events.push("editor:dispose"),
@@ -86,10 +117,16 @@ vi.mock("@monaco-editor/react", async () => {
   }
 
   const DiffEditor = ({
+    original,
+    modified,
     onMount,
   }: {
+    original?: string
+    modified?: string
     onMount?: (editor: ReturnType<typeof makeDiffEditor>) => void
   }) => {
+    harness.diff.original = original ?? null
+    harness.diff.modified = modified ?? null
     useEffect(() => {
       const editor = makeDiffEditor()
       onMount?.(editor)
@@ -221,6 +258,9 @@ describe("DiffViewer change counts", () => {
     harness.lineChanges.current = []
     harness.single.value = null
     harness.single.decorations = []
+    harness.diff.original = null
+    harness.diff.modified = null
+    harness.diff.decorations = { original: [], modified: [] }
   })
 
   const expectCounts = async (add: string, del: string) => {
@@ -295,16 +335,18 @@ describe("DiffViewer change counts", () => {
     await expectCounts("+3", "-1")
   })
 
-  it("does not count the blank line after a newline added to a file that had none (#1252)", async () => {
-    // "edited line" → "edited linesecond line\n": Monaco sees the modified
-    // side as two lines (the second one blank) and reports original 1-1 →
-    // modified 1-2; git and the Changes list say +1 -1.
+  // When only one side ends with a newline, that newline is taken off before
+  // the texts reach Monaco, so Monaco never sees (or draws) a blank extra line;
+  // the line changes below are what Monaco reports for the trimmed texts.
+  it("hands Monaco the text without the extra blank line and counts +1 -1 (#1252)", async () => {
+    // "edited line" → "edited linesecond line\n": trimmed, Monaco compares
+    // "edited line" with "edited linesecond line" and reports 1-1 → 1-1.
     harness.lineChanges.current = [
       {
         originalStartLineNumber: 1,
         originalEndLineNumber: 1,
         modifiedStartLineNumber: 1,
-        modifiedEndLineNumber: 2,
+        modifiedEndLineNumber: 1,
       },
     ]
     render(
@@ -314,48 +356,29 @@ describe("DiffViewer change counts", () => {
       />
     )
     await expectCounts("+1", "-1")
+    expect(harness.diff.original).toBe("edited line")
+    expect(harness.diff.modified).toBe("edited linesecond line")
     expect(
       screen.getByText("Newline at end of file changed")
     ).toBeInTheDocument()
   })
 
-  it("does not count the blank line when the original's final newline is removed", async () => {
-    // "a\nb\n" → "a\nB": Monaco's original side is three lines (last blank).
+  it("trims a CRLF final newline the same way", async () => {
     harness.lineChanges.current = [
       {
         originalStartLineNumber: 2,
-        originalEndLineNumber: 3,
+        originalEndLineNumber: 2,
         modifiedStartLineNumber: 2,
         modifiedEndLineNumber: 2,
       },
     ]
-    render(<DiffViewer original={"a\nb\n"} modified={"a\nB"} />)
+    render(<DiffViewer original={"a\r\nb\r\n"} modified={"a\r\nB"} />)
     await expectCounts("+1", "-1")
-    expect(
-      screen.getByText("Newline at end of file changed")
-    ).toBeInTheDocument()
+    expect(harness.diff.original).toBe("a\r\nb")
+    expect(harness.diff.modified).toBe("a\r\nB")
   })
 
-  it("counts a change to only the final newline as git does (+1 -1)", async () => {
-    // "a" → "a\n": Monaco sees one blank line inserted after line 1, which
-    // clamps to nothing; git rewrites the last line and says +1 -1.
-    harness.lineChanges.current = [
-      {
-        originalStartLineNumber: 1,
-        originalEndLineNumber: 0,
-        modifiedStartLineNumber: 2,
-        modifiedEndLineNumber: 2,
-      },
-    ]
-    render(<DiffViewer original="a" modified={"a\n"} />)
-    await expectCounts("+1", "-1")
-    expect(
-      screen.getByText("Newline at end of file changed")
-    ).toBeInTheDocument()
-  })
-
-  it("adds the rewritten last line to other changes when the final newline changes", async () => {
-    // "x\nb" → "y\nb\n": git says -x -b +y +b, i.e. +2 -2.
+  it("leaves both texts alone when both end the same way", async () => {
     harness.lineChanges.current = [
       {
         originalStartLineNumber: 1,
@@ -363,11 +386,68 @@ describe("DiffViewer change counts", () => {
         modifiedStartLineNumber: 1,
         modifiedEndLineNumber: 1,
       },
+    ]
+    render(<DiffViewer original={"a\n"} modified={"b\n"} />)
+    await expectCounts("+1", "-1")
+    expect(harness.diff.original).toBe("a\n")
+    expect(harness.diff.modified).toBe("b\n")
+  })
+
+  it("does not count the blank line when the original's final newline is removed", async () => {
+    // "a\nb\n" → "a\nB": trimmed to "a\nb" vs "a\nB".
+    harness.lineChanges.current = [
       {
         originalStartLineNumber: 2,
-        originalEndLineNumber: 0,
-        modifiedStartLineNumber: 3,
-        modifiedEndLineNumber: 3,
+        originalEndLineNumber: 2,
+        modifiedStartLineNumber: 2,
+        modifiedEndLineNumber: 2,
+      },
+    ]
+    render(<DiffViewer original={"a\nb\n"} modified={"a\nB"} />)
+    await expectCounts("+1", "-1")
+    expect(harness.diff.original).toBe("a\nb")
+    expect(
+      screen.getByText("Newline at end of file changed")
+    ).toBeInTheDocument()
+  })
+
+  it("shows a change to only the final newline as one change of +1 -1 and marks the line", async () => {
+    // "a" → "a\n": trimmed, both sides are "a" and Monaco finds nothing; git
+    // rewrites the last line and says +1 -1.
+    harness.lineChanges.current = []
+    render(<DiffViewer original="a" modified={"a\n"} />)
+    await expectCounts("+1", "-1")
+    expect(screen.getByText(/1\s*change$/)).toBeInTheDocument()
+    expect(
+      screen.getByText("Newline at end of file changed")
+    ).toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        harness.diff.decorations.modified.map((d) => ({
+          start: d.range.startLineNumber,
+          end: d.range.endLineNumber,
+          className: d.options.className,
+        }))
+      ).toEqual([{ start: 1, end: 1, className: "line-insert" }])
+    )
+    expect(
+      harness.diff.decorations.original.map((d) => ({
+        start: d.range.startLineNumber,
+        end: d.range.endLineNumber,
+        className: d.options.className,
+      }))
+    ).toEqual([{ start: 1, end: 1, className: "line-delete" }])
+  })
+
+  it("adds the rewritten last line to other changes when the final newline changes", async () => {
+    // "x\nb" → "y\nb\n": git says -x -b +y +b, i.e. +2 -2. Trimmed, Monaco
+    // only sees line 1 change.
+    harness.lineChanges.current = [
+      {
+        originalStartLineNumber: 1,
+        originalEndLineNumber: 1,
+        modifiedStartLineNumber: 1,
+        modifiedEndLineNumber: 1,
       },
     ]
     render(<DiffViewer original={"x\nb"} modified={"y\nb\n"} />)
@@ -375,12 +455,12 @@ describe("DiffViewer change counts", () => {
   })
 
   it("does not count the kept last line when a line is appended after it", async () => {
-    // "a\n" → "a\nb": git keeps "a\n" and adds "b", i.e. +1 -0. Monaco
-    // replaces the original's blank line 2 with "b".
+    // "a\n" → "a\nb": git keeps "a\n" and adds "b", i.e. +1 -0. Trimmed to
+    // "a" vs "a\nb", Monaco inserts line 2.
     harness.lineChanges.current = [
       {
-        originalStartLineNumber: 2,
-        originalEndLineNumber: 2,
+        originalStartLineNumber: 1,
+        originalEndLineNumber: 0,
         modifiedStartLineNumber: 2,
         modifiedEndLineNumber: 2,
       },
@@ -395,8 +475,8 @@ describe("DiffViewer change counts", () => {
       {
         originalStartLineNumber: 2,
         originalEndLineNumber: 2,
-        modifiedStartLineNumber: 2,
-        modifiedEndLineNumber: 2,
+        modifiedStartLineNumber: 1,
+        modifiedEndLineNumber: 0,
       },
     ]
     render(<DiffViewer original={"a\nb"} modified={"a\n"} />)

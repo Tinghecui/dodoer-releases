@@ -407,6 +407,11 @@ function stripEmbeddedReferences(doc: JSONContent): JSONContent {
 const HELD_WHILE_RESPONDING_TOAST = "composer-held-while-responding"
 /** 编辑排队消息时删光再回车的提示（#1788），同一个 id 连按不叠。 */
 const EMPTY_QUEUE_EDIT_TOAST = "composer-empty-queue-edit"
+/**
+ * 接键框交字时编辑器拿不到焦点，最多再试多少帧（#1302）。试完了接键框还留着，
+ * 字不丢：用户点一下输入框就补进去。
+ */
+const TYPEAHEAD_FOCUS_RETRY_FRAMES = 30
 
 function SelectorLoadingChip({ label }: { label: string }) {
   return (
@@ -550,6 +555,8 @@ export function MessageInput({
   // Flips true once the RichComposer's async (immediatelyRender:false) editor has
   // mounted, so the hydration effect can use the imperative handle.
   const [composerReady, setComposerReady] = useState(false)
+  // 指向最新的 handleSend（在下面定义），接键框交字时按了发送键用（#1302）。
+  const handleSendRef = useRef<() => void>(() => {})
 
   const syncComposerEmpty = useCallback(() => {
     const ed = editorRef.current?.getEditor()
@@ -866,16 +873,68 @@ export function MessageInput({
   // 正在输入法组合时先不挪焦点（会打断组合），等交接时再聚焦。用户在输入框
   // 准备好之前按 Esc / 点了别处的，接键框认领但不交字，这里也不聚焦，焦点留在
   // 用户放的地方。
-  const focusAndClaimTypeahead = useCallback(() => {
-    const taken = takeComposerTypeahead(attachmentTabId, (text) => {
+  //
+  // 交接时接键框还拿着焦点：先同步把焦点拿到编辑器（tiptap 的 focus() 晚一帧
+  // 才真聚焦，先撤接键框的话这一帧焦点在页面上，打的字就丢了），拿到了才插字、
+  // 让接键框撤；拿不到（标签还没显示出来之类）就不接，接键框接着收字，下一帧
+  // 再试。用户在接键框里按了发送键的，插完那一段照常发送（没连上时和在输入框
+  // 里按回车一样进排队区），之后打的留在输入框里。
+  const insertTypeahead = useCallback(
+    (text: string, submitAt: number | null) => {
       const ed = editorRef.current
       if (!ed) return
-      ed.focus()
-      if (text) ed.insertTextAtCursor(text)
-    })
-    if (!taken.claimed) editorRef.current?.focus()
-    return taken.cancel
-  }, [attachmentTabId])
+      if (submitAt === null) {
+        if (text) ed.insertTextAtCursor(text)
+        return
+      }
+      const head = text.slice(0, submitAt)
+      const tail = text.slice(submitAt)
+      if (head) ed.insertTextAtCursor(head)
+      handleSendRef.current()
+      if (tail) ed.insertTextAtCursor(tail)
+    },
+    []
+  )
+  const focusAndClaimTypeahead = useCallback(() => {
+    let cancelled = false
+    let retryRaf: number | null = null
+    let retries = 0
+    let cancelTake = () => {}
+    const attempt = (): boolean => {
+      const taken = takeComposerTypeahead(
+        attachmentTabId,
+        (text, { submitAt }) => {
+          const ed = editorRef.current
+          const view = ed?.getEditor()?.view
+          if (ed && view && !view.isDestroyed) {
+            if (!view.hasFocus()) view.focus()
+            if (view.hasFocus()) {
+              // 光标放到末尾（草稿恢复之后）再插。
+              ed.focus()
+              insertTypeahead(text, submitAt)
+              return true
+            }
+          }
+          if (!cancelled && retries < TYPEAHEAD_FOCUS_RETRY_FRAMES) {
+            retries += 1
+            retryRaf = requestAnimationFrame(() => {
+              retryRaf = null
+              if (!cancelled) attempt()
+            })
+          }
+          return false
+        }
+      )
+      cancelTake = taken.cancel
+      return taken.claimed
+    }
+    if (!attempt()) editorRef.current?.focus()
+    return () => {
+      cancelled = true
+      if (retryRaf != null) cancelAnimationFrame(retryRaf)
+      cancelTake()
+    }
+  }, [attachmentTabId, insertTypeahead])
   useEffect(() => {
     // Historical chat composers manage expansion explicitly; autofocus on
     // activation or turn completion would reopen their collapsed input.
@@ -933,14 +992,12 @@ export function MessageInput({
     if (hasComposerTypeahead(attachmentTabId)) {
       takeComposerTypeahead(
         attachmentTabId,
-        (text) => {
-          if (text) editorRef.current?.insertTextAtCursor(text)
-        },
+        (text, { submitAt }) => insertTypeahead(text, submitAt),
         { focused: true }
       )
     }
     onFocus?.()
-  }, [attachmentTabId, onFocus])
+  }, [attachmentTabId, insertTypeahead, onFocus])
 
   // Re-hydrate when the user (re)edits a *different* queue item after the
   // initial mount hydration above. Keyed on the item id (not display text) so
@@ -2188,6 +2245,9 @@ export function MessageInput({
     effectiveDraftStorageKey,
     resetComposer,
   ])
+
+  // 接键框交字时按了发送键要调发送（#1302），它定义在上面的回调之前。
+  handleSendRef.current = handleSend
 
   // Mid-turn send over the session's live-feedback channel: a native push
   // inserts into the running turn; a pull-tool session records a waiting note

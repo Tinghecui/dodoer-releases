@@ -10,7 +10,13 @@
  * 聚焦它，收下这段时间打的所有字（包括输入法上屏）；新输入框准备好时用
  * `takeComposerTypeahead(tabId, …)` 把字拿走、插进编辑器。
  *
- * - 回车不提交（还没连上就半截发出去更糟），只拦下来，让用户在输入框里再按。
+ * - 交字时接键框还在、还拿着焦点：输入框在回调里先把焦点同步拿过去、插字，
+ *   之后才撤接键框，中间没有一帧焦点落到页面上（那一帧打的字会丢）。回调
+ *   返回 false（输入框这会儿拿不到焦点）就不撤，接着收字，下次再来拿。
+ * - 按发送键（用户设置的「发送消息」，默认回车）不换行，记下按的时候打到了
+ *   哪个字（`submitAt`），交给输入框时一起给它：输入框插完字照常发送这一段，
+ *   之后打的留在输入框里（用户按了发送就是要发，不能让他以为发了其实没发）。
+ *   「换行」键在接键框里换行；输入法组合中的回车两样都不算。
  * - 不按时间撤：新输入框准备得再慢，这期间打的字也接着收，直到输入框来拿。
  * - 按 Esc、鼠标点了别处，接键框撤掉（Esc 把焦点还回去）；已经收下的字不丢，
  *   记在 `leftovers` 里留给那个标签：那个标签的输入框下次拿到焦点时补进去，
@@ -23,11 +29,31 @@
  *   记下确认后的字。
  */
 
+import { isImeCompositionKey } from "@/lib/ime-composition"
+import {
+  matchShortcutEvent,
+  readShortcutSettings,
+} from "@/lib/keyboard-shortcuts"
+
 /**
  * 组合中被点了别处、浏览器一直没发 compositionend 时，最多等多久就撤掉接键框；
  * 这时只记组合开始前的字，不记半截拼音。
  */
 export const COMPOSER_TYPEAHEAD_COMPOSITION_GRACE_MS = 500
+
+/** 交字时一起给的：`submitAt` 是用户在接键框里按发送键时打到第几个字，没按为 null。 */
+export interface ComposerTypeaheadInfo {
+  submitAt: number | null
+}
+
+/**
+ * 输入框接字的回调。返回 `false` 表示这次没接住（拿不到焦点），字留在接键框
+ * （或 leftovers）里，下次再来拿；其他返回值都算接住了。
+ */
+export type ComposerTypeaheadTake = (
+  text: string,
+  info: ComposerTypeaheadInfo
+) => unknown
 
 interface Catcher {
   tabId: string
@@ -43,7 +69,11 @@ interface Catcher {
   text: string
   cleanup: (() => void) | null
   /** 正在组合时有人来拿，等 compositionend 再交给它。 */
-  pendingTake: ((text: string) => void) | null
+  pendingTake: ComposerTypeaheadTake | null
+  /** 按了发送键时 textarea 里有几个字；没按为 null。撤掉接键框时不留（用户点别处就是不发了）。 */
+  submitAt: number | null
+  /** 正在交字（回调里输入框拿焦点会触发它自己的聚焦处理再来拿，不能再交一次）。 */
+  delivering: boolean
 }
 
 let current: Catcher | null = null
@@ -119,10 +149,30 @@ function release(
   }
 }
 
-function deliver(c: Catcher, onText: (text: string) => void) {
+/** 交字。回调先跑（接键框还拿着焦点），接住了才撤；没接住返回 false、接键框不动。 */
+function deliver(c: Catcher, onText: ComposerTypeaheadTake): boolean {
   const text = readText(c)
+  const submitAt =
+    c.submitAt === null ? null : Math.min(c.submitAt, text.length)
+  c.delivering = true
+  let ok: unknown
+  try {
+    ok = onText(text, { submitAt })
+  } finally {
+    c.delivering = false
+  }
+  if (ok === false) return false
   release(c, { keep: false })
-  onText(text)
+  return true
+}
+
+/** 按了「发送消息」键吗（不在输入法组合中）。读用户的快捷键设置。 */
+function composerKeyAction(e: KeyboardEvent): "submit" | "newline" | null {
+  if (isImeCompositionKey(e)) return null
+  const shortcuts = readShortcutSettings()
+  if (matchShortcutEvent(e, shortcuts.send_message)) return "submit"
+  if (matchShortcutEvent(e, shortcuts.newline_in_message)) return "newline"
+  return null
 }
 
 /**
@@ -188,6 +238,8 @@ export function armComposerTypeahead(tabId: string | null | undefined) {
     text: "",
     cleanup: null,
     pendingTake: null,
+    submitAt: null,
+    delivering: false,
   }
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.isComposing || c.composing) return
@@ -197,8 +249,24 @@ export function armComposerTypeahead(tabId: string | null | undefined) {
       release(c, { restoreFocus: true, byUser: true })
       return
     }
+    const action = composerKeyAction(e)
+    if (action === "submit") {
+      // 记下发送到哪个字为止，交给输入框后照常发送（见文件头）。
+      e.preventDefault()
+      e.stopPropagation()
+      c.submitAt = textarea.value.length
+      return
+    }
+    if (action === "newline") {
+      e.preventDefault()
+      e.stopPropagation()
+      const start = textarea.selectionStart ?? textarea.value.length
+      const end = textarea.selectionEnd ?? start
+      textarea.setRangeText("\n", start, end, "end")
+      return
+    }
     if (e.key === "Enter") {
-      // 不提交、不换行：回车留给用户在真正的输入框里再按。
+      // 别的回车组合：不换行，免得和输入框里的效果不一样。
       e.preventDefault()
       e.stopPropagation()
     }
@@ -270,7 +338,7 @@ export function hasComposerTypeahead(tabId: string | null | undefined) {
 
 /**
  * 新输入框准备好时调用：把给这个标签接下的字交给 `onText`（可能是空串），
- * 并撤掉接键框；没有给这个标签的接键框时不调用，返回 false。正在输入法组合时
+ * 接住了（没返回 false）再撤掉接键框；没有给这个标签的接键框时不调用，返回 false。正在输入法组合时
  * 等组合结束再交（不能这时把焦点挪走，会打断组合）。`cancel` 在还没交出去时
  * 取消，字继续留着。
  *
@@ -280,7 +348,7 @@ export function hasComposerTypeahead(tabId: string | null | undefined) {
  */
 export function takeComposerTypeahead(
   tabId: string | null | undefined,
-  onText: (text: string) => void,
+  onText: ComposerTypeaheadTake,
   opts: { focused?: boolean } = {}
 ): { claimed: boolean; cancel: () => void } {
   if (!tabId) return { claimed: false, cancel: () => {} }
@@ -293,9 +361,14 @@ export function takeComposerTypeahead(
     const left = leftovers.get(tabId)
     if (left === undefined) return { claimed: false, cancel: () => {} }
     leftovers.delete(tabId)
-    onText(left)
+    if (onText(left, { submitAt: null }) === false) {
+      // 没接住：字放回去（这期间又攒下的接在后面）。
+      leftovers.set(tabId, left + (leftovers.get(tabId) ?? ""))
+    }
     return { claimed: true, cancel: () => {} }
   }
+  // 交字的回调里又来拿（输入框聚焦触发的）：这次交接已经在进行，不重复交。
+  if (c.delivering) return { claimed: true, cancel: () => {} }
   if (c.composing) {
     if (c.releaseAfterComposition && !opts.focused) {
       return { claimed: true, cancel: () => {} }

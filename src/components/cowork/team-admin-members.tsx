@@ -293,11 +293,18 @@ function CcrPanel({
   // 「收回」先确认：员工本机的 ccr 会马上用不了
   const [confirmUnbind, setConfirmUnbind] = useState(false)
   const mounted = useRef(true)
+  // 点下安装的时刻和已用秒数：装多久看网络，不写死预计时间，改成显示已经等了多久
+  const installStartedAt = useRef(0)
+  const [installSeconds, setInstallSeconds] = useState(0)
 
   const run = useCallback(
     (action: CcrAction, call: () => Promise<AdminCcr>) => {
       setBusy(true)
       setPending(action)
+      if (action === "install") {
+        installStartedAt.current = Date.now()
+        setInstallSeconds(0)
+      }
       setAfterInstall(false)
       setError(null)
       call().then(
@@ -340,6 +347,17 @@ function CcrPanel({
       mounted.current = false
     }
   }, [name])
+
+  // 点下安装、还没回：每秒更新一次已用秒数；回了或卸载时清掉
+  useEffect(() => {
+    if (pending !== "install") return
+    const timer = setInterval(() => {
+      setInstallSeconds(
+        Math.floor((Date.now() - installStartedAt.current) / 1000)
+      )
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [pending])
 
   // 还在安装：隔一阵子再看，直到没有 `installing`
   useEffect(() => {
@@ -420,7 +438,7 @@ function CcrPanel({
         >
           <Loader2 aria-hidden="true" className="size-3 animate-spin" />
           {pending === "install"
-            ? t("adminCcrInstallingNow")
+            ? t("adminCcrInstallingNow", { seconds: installSeconds })
             : t("adminCcrInstalling")}
         </p>
       )}

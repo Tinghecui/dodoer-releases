@@ -1429,6 +1429,112 @@ describe("FileTabsPersistence", () => {
     useAppWorkspaceStore.setState({ allFolders: [] })
   })
 
+  it("关着跟随时 docs-site 先开 intro 再开 index、又点了 demo 的 README：勾上跟随再刷新，docs-site 选中的是最近开的 index（#1322）", async () => {
+    useAppWorkspaceStore.setState({
+      allFolders: [
+        { id: 7, kind: "folder", path: "/docs" },
+        { id: 8, kind: "folder", path: "/demo" },
+      ] as never,
+      activeFolderId: 8,
+    })
+    writePersistedFileTabs(8, {
+      paths: [
+        "/demo/app.ts",
+        "/demo/package.json",
+        "/demo/version.ts",
+        "/demo/README.md",
+        "/demo/flags.ts",
+      ],
+      active: "/demo/README.md",
+    })
+    writePersistedFileTabs(7, {
+      paths: ["/docs/intro.md", "/docs/index.md", "/demo/README.md"],
+      active: "/demo/README.md",
+    })
+    // 关着跟随刷新过：共用那排恢复出来，docs-site 的组里先有 intro，再有 index，
+    // 最后点了 demo 的 README（选中的是它）
+    writeSharedFileTabs(
+      {
+        paths: [
+          "/docs/intro.md",
+          "/demo/README.md",
+          "/demo/flags.ts",
+          "/docs/index.md",
+        ],
+        active: "/demo/README.md",
+      },
+      "local",
+      new Map([
+        ["/docs/intro.md", [7]],
+        ["/demo/README.md", [8, 7]],
+        ["/demo/flags.ts", [8]],
+        ["/docs/index.md", [7]],
+      ])
+    )
+    const ids = (paths: string[]) => paths.map((path) => fileTab(path).id)
+    useFolderTabsStore.setState({
+      fileRefs: {
+        "7": ids(["/docs/intro.md", "/docs/index.md", "/demo/README.md"]),
+        "8": ids(["/demo/README.md", "/demo/flags.ts"]),
+      },
+      fileSelection: {
+        "7": fileTab("/demo/README.md").id,
+        "8": fileTab("/demo/README.md").id,
+      },
+    })
+    mocks.fileTabs = [
+      fileTab("/docs/intro.md"),
+      fileTab("/demo/README.md"),
+      fileTab("/demo/flags.ts"),
+      fileTab("/docs/index.md"),
+    ]
+    mocks.activeFileTabId = fileTab("/demo/README.md").id
+    mocks.folderId = 8
+    const first = mount()
+    await flush()
+    await flush()
+    // 在 demo 里重新勾上跟随
+    await act(async () => {
+      useFolderTabsStore.getState().setEnabled(true)
+      mocks.rerender?.()
+    })
+    await flush()
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(useFolderTabsStore.getState().fileSelection["7"]).toBe(
+      fileTab("/docs/index.md").id
+    )
+    expect(readPersistedFileTabs(7)).toEqual({
+      paths: ["/docs/intro.md", "/docs/index.md"],
+      active: "/docs/index.md",
+    })
+    first.unmount()
+    mocks.rerender = null
+
+    // 跟随开着刷新，切到 docs-site：选中的还是 index.md
+    resetFileTabsPersistenceForTests()
+    resetFolderTabsStore()
+    useFolderTabsStore.setState({
+      preferenceHydrated: true,
+      enabled: true,
+      scope: 7,
+    })
+    mocks.folderId = 7
+    mocks.openFilePreview.mockReset()
+    mocks.switchFileTab.mockReset()
+    const tabs = useScopedTabs(3)
+    mocks.fileTabs = []
+    mocks.activeFileTabId = null
+    mount()
+    await flush()
+    await flush()
+    await flush()
+    expect(tabs.paths(7)).toEqual(["/docs/intro.md", "/docs/index.md"])
+    expect(tabs.active(7)).toBe(fileTab("/docs/index.md").id)
+    useAppWorkspaceStore.setState({ allFolders: [] })
+  })
+
   it("跟随开着时在 docs-site 里打开 demo 的文件，关掉再打开跟随后它归回 demo（#740 定了按目录归属）", async () => {
     useAppWorkspaceStore.setState({
       allFolders: [

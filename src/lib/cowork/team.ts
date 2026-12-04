@@ -693,6 +693,21 @@ export function toCoworkTeamError(err: unknown): CoworkTeamError {
 }
 
 /** 别的命令收到 `{ signedOut: true }` 时抛的错误码。 */
+/**
+ * 留言和分享说明的字数上限（#1466）：要和控制面 control/src/core/service/
+ * comments.ts 的 COMMENT_MAX、sharing.ts 的 SHARE_NOTE_MAX 保持一致。
+ */
+export const COMMENT_MAX_CHARS = 2000
+export const SHARE_NOTE_MAX_CHARS = 200
+
+/**
+ * 按控制面的算法数字数：去掉前后空白后按字符（`[...s].length`）算，表情这类
+ * 占两个 UTF-16 单元的也只算一个字。
+ */
+export function teamTextLength(text: string): number {
+  return [...text.trim()].length
+}
+
 export const TEAM_SIGNED_OUT_CODE = "signed_out"
 
 /** `status`、`summary` 由探测和轮询自己看 signedOut，原样返回。 */

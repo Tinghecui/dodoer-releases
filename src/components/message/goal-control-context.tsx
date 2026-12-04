@@ -27,8 +27,10 @@ export interface GoalControlValue {
    * (which renders its own `MessageListView` with no provider). The goal card
    * hides its control buttons whenever this is `null`, so liveness/ownership are
    * decided once at the panel where the connection is owned, not in the card.
+   * A returned promise that rejects means the request never reached the
+   * backend; the card tells the user (#2228).
    */
-  onGoalControl: ((action: GoalControlAction) => void) | null
+  onGoalControl: ((action: GoalControlAction) => void | Promise<void>) | null
   /**
    * The action vocabulary this connection's adapter actually offers — the
    * advertised `_meta.goal.actions` for neutral-goal adapters (claude 0.66+

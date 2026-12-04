@@ -1,7 +1,7 @@
 import { type ReactElement } from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { GoalRunPart, GoalToolCallPart } from "./goal-tool-call"
 import { GoalControlProvider } from "./goal-control-context"
@@ -11,6 +11,9 @@ import type {
 } from "@/lib/adapters/ai-elements-adapter"
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
+
+const toastError = vi.hoisted(() => vi.fn())
+vi.mock("sonner", () => ({ toast: { error: toastError } }))
 
 function renderWithIntl(
   ui: ReactElement,
@@ -378,5 +381,90 @@ describe("GoalCard goal control (codex-acp #293)", () => {
     fireEvent.click(screen.getByRole("button"))
     expect(screen.queryByText("Pause")).not.toBeInTheDocument()
     expect(screen.queryByText("Clear")).not.toBeInTheDocument()
+  })
+})
+
+describe("GoalCard Clear waits for the goal to leave active (#2228)", () => {
+  beforeEach(() => {
+    toastError.mockReset()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function card(
+    status: string,
+    onGoalControl: (action: "pause" | "clear") => void | Promise<void>
+  ): ReactElement {
+    const toolName = status === "active" ? "create_goal" : "update_goal"
+    return (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <GoalControlProvider
+          value={{ onGoalControl, actions: ["set", "clear"] }}
+        >
+          <GoalToolCallPart
+            part={{
+              type: "tool-call",
+              toolCallId: "g-claude",
+              toolName,
+              input: JSON.stringify({ status }),
+              state: "output-available",
+              output: JSON.stringify({
+                goal: { objective: "Write the log", status },
+              }),
+            }}
+          />
+        </GoalControlProvider>
+      </NextIntlClientProvider>
+    )
+  }
+
+  function clearButton(): HTMLButtonElement {
+    return screen.getByText("Clear").closest("button") as HTMLButtonElement
+  }
+
+  it("spins and disables Clear until the snapshot is no longer active", () => {
+    const calls: string[] = []
+    const onGoalControl = (a: "pause" | "clear") => {
+      calls.push(a)
+    }
+    const { rerender } = render(card("active", onGoalControl))
+    fireEvent.click(screen.getByRole("button"))
+    fireEvent.click(clearButton())
+    expect(calls).toEqual(["clear"])
+    expect(clearButton()).toBeDisabled()
+    expect(clearButton()).toHaveAttribute("aria-busy", "true")
+    // 再点不会再发一次。
+    fireEvent.click(clearButton())
+    expect(calls).toEqual(["clear"])
+
+    // 快照离开「进行中」：等待结束。
+    rerender(card("paused", onGoalControl))
+    expect(clearButton()).not.toBeDisabled()
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("tells the user when the goal is still active after the wait", () => {
+    vi.useFakeTimers()
+    render(card("active", () => {}))
+    fireEvent.click(screen.getByRole("button"))
+    fireEvent.click(clearButton())
+    expect(clearButton()).toBeDisabled()
+
+    act(() => {
+      vi.advanceTimersByTime(20_000)
+    })
+    expect(toastError).toHaveBeenCalledWith("Couldn't clear the goal")
+    expect(clearButton()).not.toBeDisabled()
+  })
+
+  it("tells the user at once when the request itself fails", async () => {
+    render(card("active", () => Promise.reject(new Error("gone"))))
+    fireEvent.click(screen.getByRole("button"))
+    await act(async () => {
+      fireEvent.click(clearButton())
+    })
+    expect(toastError).toHaveBeenCalledWith("Couldn't clear the goal")
+    expect(clearButton()).not.toBeDisabled()
   })
 })

@@ -201,7 +201,7 @@ function restoreWindow(
 /**
  * 打开跟随时，各项目的记录按内存里那组标签摆一下（#1322）：那组标签挪到记录末尾
  * （它们是最近开的，刷新后只开末尾那几个），选中项改成那组眼下选中的（没有就是组里
- * 第一个，和工作区一样）。记录里别的（被上限挤掉的旧标签）照旧留在前面。
+ * 最后一个，也就是最近开的，和归位时改选的一样）。记录里别的（被上限挤掉的旧标签）照旧留在前面。
  */
 function alignRecordsWithGroups(
   server: string,
@@ -225,7 +225,7 @@ function alignRecordsWithGroups(
     const inGroup = new Set(group)
     const entries: PersistedFileTabs = {
       paths: [...recorded.paths.filter((path) => !inGroup.has(path)), ...group],
-      active: selected ?? group[0],
+      active: selected ?? group[group.length - 1],
     }
     if (samePersistedFileTabs(recorded, entries)) continue
     writePersistedFileTabs(folderId, entries, server)

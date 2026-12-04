@@ -2255,6 +2255,91 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
     })
   })
 
+  // #2227：服务器早于 #2106，没有重启接口。网页模式直接回 not_implemented；
+  // 桌面远端窗口经代理转一道，变成 network_error、原文放在 detail 里。
+  it.each([
+    [
+      "web",
+      {
+        code: "not_implemented",
+        message:
+          "API endpoint 'acp_restart_connection' is not available in web mode",
+      },
+    ],
+    [
+      "remote desktop proxy",
+      {
+        code: "network_error",
+        message: "Remote returned HTTP 501 Not Implemented",
+        detail: JSON.stringify({
+          code: "not_implemented",
+          message:
+            "API endpoint 'acp_restart_connection' is not available in web mode",
+        }),
+      },
+    ],
+  ])(
+    "falls back to disconnect + connect when the server has no restart endpoint (%s)",
+    async (_label, notImplemented) => {
+      await connectOwner()
+      h.acpConnect.mockClear()
+      h.acpRestartConnection.mockRejectedValue(notImplemented)
+      h.acpConnect.mockResolvedValue("legacy-conn")
+
+      let result: boolean | undefined
+      await act(async () => {
+        result = await h.actions!.reconnect(TAB)
+      })
+
+      expect(result).toBe(true)
+      // 旧做法：先断开旧进程，再起一个接着同一个会话。
+      expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
+      expect(h.acpConnect).toHaveBeenCalledWith(
+        "claude_code",
+        "/tmp/x",
+        "sess-1",
+        undefined,
+        {}
+      )
+      expect(h.store!.getConnectError(TAB)).toBeFalsy()
+      const conn = h.store!.getConnection(TAB)
+      expect(conn?.connectionId).toBe("legacy-conn")
+      // 新进程是这个界面起的，关标签时由它断开。
+      expect(conn?.isViewer).toBe(false)
+      // 提示一次服务器版本旧。
+      expect(
+        h.toastWarning.mock.calls.filter(
+          ([title]) => title === "restartServerOutdated"
+        )
+      ).toHaveLength(1)
+
+      // 关会话时断开的是新起的那条。
+      h.acpDisconnect.mockClear()
+      await act(async () => {
+        await h.actions!.disconnect(TAB)
+      })
+      expect(h.acpDisconnect).toHaveBeenCalledWith("legacy-conn")
+    }
+  )
+
+  it("reapplyConfig reports applied after the old-server fallback", async () => {
+    await connectOwner()
+    h.acpRestartConnection.mockRejectedValue({
+      code: "not_implemented",
+      message: "API endpoint 'acp_restart_connection' is not available",
+    })
+    h.acpConnect.mockResolvedValue("legacy-conn")
+
+    let applied: boolean | undefined
+    await act(async () => {
+      applied = await h.actions!.reapplyConfig(TAB)
+    })
+
+    expect(applied).toBe(true)
+    expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("legacy-conn")
+  })
+
   it("reconnects a tab whose connection is gone entirely", async () => {
     await connectOwner()
     await act(async () => {

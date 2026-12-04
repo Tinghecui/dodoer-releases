@@ -3336,7 +3336,8 @@ impl TaskEngine {
                     } else {
                         None
                     };
-                    let stats = self.snapshot_diff_stats(task_id).await;
+                    let measured = self.snapshot_diff_stats_with_binary(task_id).await;
+                    let stats = measured.map(|(stats, _)| stats);
                     // #538: Codex still ends with `end_turn` after an upstream
                     // 400. No assistant text and no diff added this turn, but
                     // the agent already reported an error — fail with that
@@ -3370,12 +3371,13 @@ impl TaskEngine {
                         .await
                         .unwrap_or(false)
                     } else {
-                        let settled = work_task_service::settle_review(
+                        let settled = work_task_service::settle_review_with_binary(
                             &self.db.conn,
                             task_id,
                             run_seq,
                             own_summary.or(summary),
                             stats,
+                            measured.map(|(_, binary)| binary),
                         )
                         .await
                         .unwrap_or(false);
@@ -3682,11 +3684,22 @@ impl TaskEngine {
     /// from [`own_work_anchor`], not from the review baseline (see that
     /// function for why the two differ on a pull-request task).
     async fn snapshot_diff_stats(&self, task_id: i32) -> Option<(i32, i32, i32)> {
+        self.snapshot_diff_stats_with_binary(task_id)
+            .await
+            .map(|(stats, _)| stats)
+    }
+
+    /// [`Self::snapshot_diff_stats`] 加上其中二进制文件的个数，写进 diff_stat
+    /// 事件，推进记录才能写「图片 / 二进制」而不是 +0 -0（#2356）。
+    async fn snapshot_diff_stats_with_binary(
+        &self,
+        task_id: i32,
+    ) -> Option<((i32, i32, i32), i32)> {
         let task = work_task_service::get_model(&self.db.conn, task_id).await.ok()?;
         let wt_id = task.worktree_folder_id?;
         let wt = get_folder_core(&self.db, wt_id).await.ok()?;
         let anchor = own_work_anchor(&wt.path, &task).await?;
-        diff_stats_from(&wt.path, &anchor).await
+        diff_stats_with_binary_from(&wt.path, &anchor).await
     }
 
     /// Boot pass: re-measure the counters of every task sitting in review.
@@ -6568,13 +6581,14 @@ impl TaskEngine {
             };
             let changed = match conv_status {
                 Some(ConversationStatus::PendingReview) | Some(ConversationStatus::Completed) => {
-                    let stats = self.snapshot_diff_stats(task.id).await;
-                    let settled = work_task_service::settle_review(
+                    let measured = self.snapshot_diff_stats_with_binary(task.id).await;
+                    let settled = work_task_service::settle_review_with_binary(
                         &self.db.conn,
                         task.id,
                         task.run_seq,
                         None,
-                        stats,
+                        measured.map(|(stats, _)| stats),
+                        measured.map(|(_, binary)| binary),
                     )
                     .await
                     .unwrap_or(false);
@@ -7000,12 +7014,24 @@ async fn stats_between(wt_path: &str, from: &str, to: &str) -> Option<(i32, i32,
 /// task lands in review, and a task whose new files are still untracked has
 /// done work all the same.
 async fn diff_stats_from(wt_path: &str, anchor: &str) -> Option<(i32, i32, i32)> {
+    diff_stats_with_binary_from(wt_path, anchor)
+        .await
+        .map(|(stats, _)| stats)
+}
+
+/// [`diff_stats_from`] 再加上二进制文件的个数（#2356）：图片这类文件 git 数不出
+/// 行，行数里算 0，只看行数的话「只加了一张图」会显示成 +0 -0。
+async fn diff_stats_with_binary_from(
+    wt_path: &str,
+    anchor: &str,
+) -> Option<((i32, i32, i32), i32)> {
     let files = task_git::diff_numstat_with_untracked(wt_path, anchor)
         .await
         .ok()?;
     let adds: i32 = files.iter().map(|f| f.additions).sum();
     let dels: i32 = files.iter().map(|f| f.deletions).sum();
-    Some((files.len() as i32, adds, dels))
+    let binary = files.iter().filter(|f| f.binary).count() as i32;
+    Some(((files.len() as i32, adds, dels), binary))
 }
 
 /// The forge thread(s) a task came from: what kind of item, and its source
@@ -15165,6 +15191,31 @@ mod tests {
     /// so a task whose new files are still untracked has done work all the
     /// same. Reading it as "changed nothing" would put "complete" on the card
     /// and let the user close a task whose work never lands.
+    /// 只加了一张图：行数是 0，但要记下有一个二进制文件，推进记录才不会写
+    /// +0 -0（#2356）。
+    #[tokio::test]
+    async fn a_new_image_counts_as_one_binary_file() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        git_run(&f.worktree, &["reset", "-q", "--hard", "HEAD~1"]);
+        std::fs::write(
+            f.worktree.join("shot.png"),
+            [0x89u8, b'P', b'N', b'G', 0, 0, 0, 0x0d, 0, 1, 2, 3],
+        )
+        .expect("write");
+
+        let measured = f
+            .engine
+            .snapshot_diff_stats_with_binary(f.task_id)
+            .await
+            .expect("stats");
+        assert_eq!(measured, ((1, 0, 0), 1), "one file, no lines, one binary");
+        assert_eq!(
+            f.engine.snapshot_diff_stats(f.task_id).await,
+            Some((1, 0, 0)),
+            "the row counters stay as before"
+        );
+    }
+
     #[tokio::test]
     async fn work_the_agent_never_committed_still_counts() {
         let f = delivery_fixture(FakeForge::default()).await;

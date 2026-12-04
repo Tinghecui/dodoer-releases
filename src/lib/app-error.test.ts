@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest"
 
 import {
   REMOTE_TOKEN_REJECTED_REASON,
+  isEndpointNotImplementedError,
   isFetchNetworkError,
   isRemoteTokenRejected,
   toErrorMessage,
@@ -108,5 +109,35 @@ describe("isRemoteTokenRejected", () => {
     ).toBe(false)
     expect(isRemoteTokenRejected(new Error("Unauthorized"))).toBe(false)
     expect(isRemoteTokenRejected(null)).toBe(false)
+  })
+})
+
+describe("isEndpointNotImplementedError", () => {
+  const body = {
+    code: "not_implemented",
+    message: "API endpoint 'x' is not available in web mode",
+  }
+
+  it("recognizes the web-mode error and the desktop proxy's wrapped one", () => {
+    expect(isEndpointNotImplementedError(body)).toBe(true)
+    expect(
+      isEndpointNotImplementedError({
+        code: "network_error",
+        message: "Remote returned HTTP 501 Not Implemented",
+        detail: JSON.stringify(body),
+      })
+    ).toBe(true)
+  })
+
+  it("leaves other failures alone", () => {
+    expect(isEndpointNotImplementedError(new Error("spawn failed"))).toBe(false)
+    expect(
+      isEndpointNotImplementedError({
+        code: "network_error",
+        message: "Remote returned HTTP 502 Bad Gateway",
+        detail: "Bad Gateway",
+      })
+    ).toBe(false)
+    expect(isEndpointNotImplementedError(null)).toBe(false)
   })
 })

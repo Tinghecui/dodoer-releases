@@ -3674,6 +3674,7 @@
       },
       "acpConnections": {
         "restartedElsewhere": "In einem anderen Fenster neu gestartet",
+        "restartServerOutdated": "Der Server ist veraltet und kann den Agenten nicht neu starten, daher wurde auf die alte Weise neu verbunden. Bitte aktualisiere den Server.",
         "actions": {
           "openAgentsSettings": "Agenten-Einstellungen öffnen",
           "retry": "Erneut versuchen"
@@ -7089,6 +7090,8 @@
     "diffImageTask": "Aufgabe",
     "detailFileBinary": "Binär",
     "detailFileImage": "Bild",
+    "detailChangesBinaryOnly": "Bild / Binärdatei",
+    "detailChangesBinaryExtra": "{count, plural, one {# weitere Binärdatei} other {# weitere Binärdateien}}",
     "deleteConfirmTitle": "Aufgabe löschen?",
     "deleteConfirmBody": "„{title}“ wird vom Board entfernt. Ein aktiver Lauf wird zuerst abgebrochen.",
     "deleteWithWorktree": "Auch den Worktree löschen",

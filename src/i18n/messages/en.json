@@ -3674,6 +3674,7 @@
       },
       "acpConnections": {
         "restartedElsewhere": "Restarted in another window",
+        "restartServerOutdated": "The server is out of date and can't restart the agent, so it was reconnected the old way. Please update the server.",
         "actions": {
           "openAgentsSettings": "Open Agents settings",
           "retry": "Retry"
@@ -7089,6 +7090,8 @@
     "diffImageTask": "Task",
     "detailFileBinary": "Binary",
     "detailFileImage": "Image",
+    "detailChangesBinaryOnly": "Image / binary",
+    "detailChangesBinaryExtra": "{count, plural, one {# more binary file} other {# more binary files}}",
     "deleteConfirmTitle": "Delete task?",
     "deleteConfirmBody": "“{title}” will be removed from the board. An active run is canceled first.",
     "deleteWithWorktree": "Also delete its worktree",

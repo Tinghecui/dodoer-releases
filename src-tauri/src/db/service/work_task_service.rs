@@ -2054,6 +2054,19 @@ pub async fn settle_review(
     result_summary: Option<String>,
     stats: Option<(i32, i32, i32)>,
 ) -> Result<bool, DbError> {
+    settle_review_with_binary(conn, id, run_seq, result_summary, stats, None).await
+}
+
+/// [`settle_review`]，另外把 `stats` 里有几个二进制文件写进 diff_stat 事件的
+/// `binary_files`（#2356）。只进事件的 JSON，任务表的三个计数不变。
+pub async fn settle_review_with_binary(
+    conn: &DatabaseConnection,
+    id: i32,
+    run_seq: i32,
+    result_summary: Option<String>,
+    stats: Option<(i32, i32, i32)>,
+    binary_files: Option<i32>,
+) -> Result<bool, DbError> {
     let now = Utc::now();
     let txn = conn.begin().await?;
     let res = work_task::Entity::update_many()
@@ -2098,18 +2111,15 @@ pub async fn settle_review(
     }
     status_changed_event(&txn, id, "engine", None, WorkTaskStatus::Review, None).await?;
     if let Some((files, adds, dels)) = stats {
-        record_event(
-            &txn,
-            id,
-            "diff_stat",
-            "engine",
-            Some(serde_json::json!({
-                "files_changed": files,
-                "additions": adds,
-                "deletions": dels,
-            })),
-        )
-        .await?;
+        let mut payload = serde_json::json!({
+            "files_changed": files,
+            "additions": adds,
+            "deletions": dels,
+        });
+        if let Some(binary) = binary_files {
+            payload["binary_files"] = serde_json::json!(binary);
+        }
+        record_event(&txn, id, "diff_stat", "engine", Some(payload)).await?;
     }
     txn.commit().await?;
     Ok(true)
@@ -4213,6 +4223,34 @@ mod tests {
         let silent = create(&db.conn, draft(folder_id, "silent")).await.unwrap();
         assert!(cancel(&db.conn, silent.id, None).await.unwrap());
         assert_eq!(cancel_reason(&db.conn, silent.id).await, None);
+    }
+
+    /// diff_stat 事件带上二进制文件个数；老的调用不带就不写这个字段（#2356）。
+    #[tokio::test]
+    async fn diff_stat_event_records_binary_files() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-binary-stat").await;
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let seq = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start_running(&db.conn, t.id, seq, 1, "conn-1")
+            .await
+            .unwrap());
+        assert!(
+            settle_review_with_binary(&db.conn, t.id, seq, None, Some((1, 0, 0)), Some(1))
+                .await
+                .unwrap()
+        );
+        let events = list_events(&db.conn, t.id, 100).await.unwrap();
+        let stat = events
+            .iter()
+            .find(|e| e.kind == "diff_stat")
+            .expect("diff_stat event");
+        let payload = stat.payload.as_ref().expect("payload");
+        assert_eq!(payload["files_changed"], 1);
+        assert_eq!(payload["binary_files"], 1);
     }
 
     #[tokio::test]

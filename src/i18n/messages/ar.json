@@ -3674,6 +3674,7 @@
       },
       "acpConnections": {
         "restartedElsewhere": "تمت إعادة التشغيل في نافذة أخرى",
+        "restartServerOutdated": "إصدار الخادم قديم ولا يدعم إعادة تشغيل الوكيل، لذا تمت إعادة الاتصال بالطريقة القديمة. يُرجى تحديث الخادم.",
         "actions": {
           "openAgentsSettings": "فتح إعدادات الوكلاء",
           "retry": "إعادة المحاولة"
@@ -7089,6 +7090,8 @@
     "diffImageTask": "المهمة",
     "detailFileBinary": "ثنائي",
     "detailFileImage": "صورة",
+    "detailChangesBinaryOnly": "صورة / ملف ثنائي",
+    "detailChangesBinaryExtra": "و{count} ملف ثنائي إضافي",
     "deleteConfirmTitle": "حذف المهمة؟",
     "deleteConfirmBody": "ستُزال “{title}” من اللوحة. يُلغى التشغيل النشط أولًا.",
     "deleteWithWorktree": "حذف الـ worktree الخاص بها أيضًا",

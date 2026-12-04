@@ -3674,6 +3674,7 @@
       },
       "acpConnections": {
         "restartedElsewhere": "已在另一个窗口重启",
+        "restartServerOutdated": "服务器版本较旧，不支持重启智能体，已用旧方式重新连接。请更新服务器。",
         "actions": {
           "openAgentsSettings": "打开 Agents 管理",
           "retry": "重试"
@@ -7089,6 +7090,8 @@
     "diffImageTask": "任务改动",
     "detailFileBinary": "二进制",
     "detailFileImage": "图片",
+    "detailChangesBinaryOnly": "图片 / 二进制",
+    "detailChangesBinaryExtra": "另有 {count} 个二进制文件",
     "deleteConfirmTitle": "删除任务？",
     "deleteConfirmBody": "「{title}」将从看板移除。进行中的运行会先被取消。",
     "deleteWithWorktree": "同时删除其 worktree",

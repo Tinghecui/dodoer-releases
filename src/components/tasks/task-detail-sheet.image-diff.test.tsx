@@ -54,7 +54,7 @@ vi.mock("./task-transcript-dialog", () => ({
 
 const PNG_BASE64 = "iVBORw0KGgo="
 
-function task(): WorkTask {
+function task(extra: Partial<WorkTask> = {}): WorkTask {
   return {
     id: 7,
     folder_id: 1,
@@ -72,16 +72,17 @@ function task(): WorkTask {
     base_sha: "abc1234",
     base_branch: "main",
     result_summary: null,
+    ...extra,
   } as unknown as WorkTask
 }
 
-function mount() {
+function mount(extra: Partial<WorkTask> = {}) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <TaskDetailSheet
         open
         onOpenChange={() => {}}
-        task={task()}
+        task={task(extra)}
         folderName="repo"
         onMerge={() => {}}
         onComplete={() => {}}
@@ -158,5 +159,71 @@ describe("task diff of an image", () => {
     expect(await screen.findByTestId("text-diff")).toHaveTextContent(
       "Binary files"
     )
+  })
+})
+
+// #2356：只加了一张图，顶部的变更摘要和推进记录也不写 +0 -0。
+describe("change summary of an image-only task", () => {
+  function summaryRow() {
+    const label = screen.getByText(enMessages.Tasks.detailChanges, {
+      selector: "*",
+    })
+    return label.parentElement as HTMLElement
+  }
+
+  it("names the change as image / binary instead of +0 -0", async () => {
+    mount({ additions: 0, deletions: 0 })
+    await screen.findByRole("button", { name: /shot\.png/ })
+    const row = summaryRow()
+    expect(row).not.toHaveTextContent("+0")
+    expect(row).toHaveTextContent(enMessages.Tasks.detailChangesBinaryOnly)
+  })
+
+  it("adds the binary count after the line counts of a mixed change", async () => {
+    api.workTaskChangedFiles.mockResolvedValue([
+      { file: "shot.png", additions: 0, deletions: 0, binary: true },
+      { file: "a.txt", additions: 3, deletions: 1, binary: false },
+    ])
+    mount({ files_changed: 2, additions: 3, deletions: 1 })
+    await screen.findByRole("button", { name: /shot\.png/ })
+    const row = summaryRow()
+    expect(row).toHaveTextContent("+3")
+    expect(row).toHaveTextContent("-1")
+    expect(row).toHaveTextContent("1 more binary file")
+  })
+
+  it("does not write +0 -0 in the timeline's change snapshot", async () => {
+    api.workTaskEvents.mockResolvedValue([
+      {
+        id: 1,
+        task_id: 7,
+        kind: "diff_stat",
+        actor: "engine",
+        payload: {
+          files_changed: 1,
+          additions: 0,
+          deletions: 0,
+          binary_files: 1,
+        },
+        created_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        id: 2,
+        task_id: 7,
+        kind: "diff_stat",
+        actor: "engine",
+        payload: { files_changed: 3, additions: 0, deletions: 0 },
+        created_at: "2026-12-01T00:01:00Z",
+      },
+    ])
+    mount({ additions: 0, deletions: 0 })
+    expect(
+      await screen.findByText(
+        `1 files · ${enMessages.Tasks.detailChangesBinaryOnly}`
+      )
+    ).toBeInTheDocument()
+    // 旧事件没有 binary_files：+0 -0 时只写文件数。
+    expect(await screen.findByText("3 files")).toBeInTheDocument()
+    expect(screen.queryByText(/files · \+0 -0/)).toBeNull()
   })
 })

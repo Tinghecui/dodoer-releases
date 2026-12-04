@@ -13,6 +13,7 @@ import {
   backgroundMarkOf,
   backgroundPendingOf,
   countsAsRunning,
+  holdsBackUnread,
   isConversationActive,
   publishBackgroundPending,
   replaceServerBackgroundPending,
@@ -739,5 +740,45 @@ describe("schedule watch (upstream #1176)", () => {
       )
     ).toBe(0)
     expect(scheduleWatchKey(state, "sess-x", 99, false, now)).toBe(-1)
+  })
+
+  // #2355：只剩定时任务的守候（日历图标「定时守候中」）不算进行中；
+  // 排序和未读照旧（还排在前面、不冒未读）。
+  it("leaves a watch out of the running counts, still first and holding unread", () => {
+    act(() => {
+      applyServerBackgroundPending({
+        ...entry(9, 1, ["patrol"]),
+        tasks: [scheduled("claude-cron:a1", "2026-11-26T10:00:00+00:00")],
+      })
+      applyServerBackgroundPending({
+        ...entry(10, 2, ["patrol", "Watch CI"]),
+        tasks: [
+          scheduled("claude-cron:b1"),
+          { task_id: "c", name: "Watch CI" },
+        ],
+      })
+      publishBackgroundPending([conn("sess-11", [cron])])
+    })
+    const state = useBackgroundPendingStore.getState()
+    const watch = { id: 9, external_id: null, status: "completed" }
+    expect(countsAsRunning(state, watch)).toBe(false)
+    expect(isConversationActive(state, watch)).toBe(true)
+    expect(holdsBackUnread(state, watch)).toBe(true)
+    // 这一轮在跑：照旧算。
+    expect(countsAsRunning(state, { ...watch, status: "in_progress" })).toBe(
+      true
+    )
+    // 定时任务旁边还有别的后台任务：沙漏，照旧算。
+    expect(
+      countsAsRunning(state, { id: 10, external_id: null, status: "completed" })
+    ).toBe(true)
+    // 本窗口的连接只剩定时任务：一样不算。
+    expect(
+      countsAsRunning(state, {
+        id: 11,
+        external_id: "sess-11",
+        status: "completed",
+      })
+    ).toBe(false)
   })
 })

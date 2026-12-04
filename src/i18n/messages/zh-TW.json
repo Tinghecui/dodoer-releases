@@ -3674,6 +3674,7 @@
       },
       "acpConnections": {
         "restartedElsewhere": "已在另一個視窗重啟",
+        "restartServerOutdated": "伺服器版本較舊，不支援重啟智能體，已用舊方式重新連線。請更新伺服器。",
         "actions": {
           "openAgentsSettings": "打開 Agents 管理",
           "retry": "重試"
@@ -7089,6 +7090,8 @@
     "diffImageTask": "任務改動",
     "detailFileBinary": "二進位",
     "detailFileImage": "圖片",
+    "detailChangesBinaryOnly": "圖片 / 二進位",
+    "detailChangesBinaryExtra": "另有 {count} 個二進位檔案",
     "deleteConfirmTitle": "刪除任務？",
     "deleteConfirmBody": "「{title}」將從看板移除。進行中的執行會先被取消。",
     "deleteWithWorktree": "同時刪除其 worktree",

@@ -3674,6 +3674,7 @@
       },
       "acpConnections": {
         "restartedElsewhere": "다른 창에서 다시 시작되었습니다",
+        "restartServerOutdated": "서버 버전이 오래되어 에이전트를 다시 시작할 수 없어 이전 방식으로 다시 연결했습니다. 서버를 업데이트하세요.",
         "actions": {
           "openAgentsSettings": "에이전트 설정 열기",
           "retry": "다시 시도"
@@ -7089,6 +7090,8 @@
     "diffImageTask": "작업",
     "detailFileBinary": "바이너리",
     "detailFileImage": "이미지",
+    "detailChangesBinaryOnly": "이미지 / 바이너리",
+    "detailChangesBinaryExtra": "바이너리 파일 {count}개 추가",
     "deleteConfirmTitle": "작업을 삭제할까요?",
     "deleteConfirmBody": "“{title}”이(가) 보드에서 제거됩니다. 실행 중이면 먼저 취소됩니다.",
     "deleteWithWorktree": "worktree도 함께 삭제",

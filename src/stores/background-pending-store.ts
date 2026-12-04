@@ -417,15 +417,15 @@ export function isConversationActive(
 
 /** Cowork fork (#435): counts in「N sessions running」(the bell, folder and
  *  group badges) — its turn runs, or it waits on background work. A「?」is
- *  left out: no live process moves it. */
+ *  left out: no live process moves it. #2355：只剩定时任务的守候（「定时守候中」）
+ *  也不算：没有东西在跑，只是等下一次触发；它照旧排在前面、不冒未读。 */
 export function countsAsRunning(
   state: BackgroundPendingState,
   conv: MarkInput
 ): boolean {
-  return (
-    conv.status === "in_progress" ||
-    backgroundMarkFor(state, conv).waiting != null
-  )
+  if (conv.status === "in_progress") return true
+  const waiting = backgroundMarkFor(state, conv).waiting
+  return waiting != null && waiting.schedule == null
 }
 
 /** The live background work of the session behind `externalId` — or, with no

@@ -3674,6 +3674,7 @@
       },
       "acpConnections": {
         "restartedElsewhere": "Redémarré dans une autre fenêtre",
+        "restartServerOutdated": "Le serveur est obsolète et ne peut pas redémarrer l'agent ; la reconnexion s'est faite à l'ancienne. Veuillez mettre à jour le serveur.",
         "actions": {
           "openAgentsSettings": "Ouvrir les paramètres des agents",
           "retry": "Réessayer"
@@ -7089,6 +7090,8 @@
     "diffImageTask": "Tâche",
     "detailFileBinary": "Binaire",
     "detailFileImage": "Image",
+    "detailChangesBinaryOnly": "Image / binaire",
+    "detailChangesBinaryExtra": "{count, plural, one {# fichier binaire de plus} other {# fichiers binaires de plus}}",
     "deleteConfirmTitle": "Supprimer la tâche ?",
     "deleteConfirmBody": "« {title} » sera retirée du tableau. Une exécution active est d’abord annulée.",
     "deleteWithWorktree": "Supprimer aussi son worktree",

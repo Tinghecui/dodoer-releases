@@ -66,6 +66,26 @@ export function extractAppCommandError(error: unknown): AppCommandError | null {
   }
 }
 
+/**
+ * Cowork fork (#2227): 服务器没有这个接口（版本比前端旧，`web/router.rs` 的
+ * 兜底回 501 `not_implemented`）。网页模式下拿到的就是这个 code；桌面远端窗口
+ * 经代理转一道，后端的 `AppErrorCode` 里没有它，解析不了，变成
+ * `network_error`，原文放在 `detail` 里。两种都认。
+ */
+export function isEndpointNotImplementedError(error: unknown): boolean {
+  const appError = extractAppCommandError(error)
+  if (!appError) return false
+  if (appError.code === "not_implemented") return true
+  if (appError.code !== "network_error" || !appError.detail) return false
+  try {
+    return (
+      parseErrorObject(JSON.parse(appError.detail))?.code === "not_implemented"
+    )
+  } catch {
+    return false
+  }
+}
+
 // Must mirror `AppErrorCode::NotAGitRepository` in src-tauri/src/app_error.rs.
 // If the backend enum ever renames, both sides must change together.
 export const NOT_A_GIT_REPO_CODE = "not_a_git_repository"

@@ -3674,6 +3674,7 @@
       },
       "acpConnections": {
         "restartedElsewhere": "Reiniciado en otra ventana",
+        "restartServerOutdated": "El servidor está desactualizado y no puede reiniciar el agente, así que se reconectó a la manera anterior. Actualiza el servidor.",
         "actions": {
           "openAgentsSettings": "Abrir ajustes de agentes",
           "retry": "Reintentar"
@@ -7089,6 +7090,8 @@
     "diffImageTask": "Tarea",
     "detailFileBinary": "Binario",
     "detailFileImage": "Imagen",
+    "detailChangesBinaryOnly": "Imagen / binario",
+    "detailChangesBinaryExtra": "{count, plural, one {# archivo binario más} other {# archivos binarios más}}",
     "deleteConfirmTitle": "¿Eliminar la tarea?",
     "deleteConfirmBody": "“{title}” se quitará del tablero. Una ejecución activa se cancela primero.",
     "deleteWithWorktree": "Eliminar también su worktree",

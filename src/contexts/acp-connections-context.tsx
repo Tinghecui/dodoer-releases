@@ -1,7 +1,11 @@
 "use client"
 
 import { selectorsCache } from "@/lib/selectors-cache"
-import { isRateLimitedError, toErrorMessage } from "@/lib/app-error"
+import {
+  isEndpointNotImplementedError,
+  isRateLimitedError,
+  toErrorMessage,
+} from "@/lib/app-error"
 import {
   readKimiMcpOAuth,
   rebindKimiMcpOAuth,
@@ -8399,15 +8403,42 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         if (restart) {
           // #2101：后端按会话串行地断开旧进程、起新进程；这个界面看到的已经
           // 不是当前连接时（别的窗口刚重启过）不重启，直接给当前连接。
-          const outcome = await acpRestartConnection({
-            agentType,
-            workingDir,
-            sessionId,
-            expectedConnectionId: restart.expectedConnectionId,
-            restartId: restart.restartId,
-            preferredModeId: savedPrefs.modeId,
-            preferredConfigValues: savedPrefs.configValues,
-          })
+          let outcome: AcpRestartOutcome
+          try {
+            outcome = await acpRestartConnection({
+              agentType,
+              workingDir,
+              sessionId,
+              expectedConnectionId: restart.expectedConnectionId,
+              restartId: restart.restartId,
+              preferredModeId: savedPrefs.modeId,
+              preferredConfigValues: savedPrefs.configValues,
+            })
+          } catch (err) {
+            if (!isEndpointNotImplementedError(err)) throw err
+            // #2227：服务器早于重启接口（#2106 之前）。退回旧做法：先断开
+            // 旧进程、再起一个接着同一个会话；不然旧进程留在服务器上，而
+            // 这个界面已经放下了它，关会话时没人去断开。别的窗口收不到
+            // 「已重启」广播，各自的旧连接断了以后照常自己重连。
+            await acpDisconnect(restart.expectedConnectionId).catch(() => {})
+            const legacyId = await acpConnect(
+              agentType,
+              workingDir,
+              sessionId,
+              savedPrefs.modeId,
+              savedPrefs.configValues
+            )
+            outcome = {
+              connectionId: legacyId,
+              previousConnectionId: restart.expectedConnectionId,
+              restarted: true,
+            }
+            notify({
+              level: "warning",
+              key: "acp-restart-server-outdated",
+              title: t("restartServerOutdated"),
+            })
+          }
           restart.outcome = outcome
           connectionId = outcome.connectionId
           spawnedHere = outcome.restarted

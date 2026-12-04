@@ -3674,6 +3674,7 @@
       },
       "acpConnections": {
         "restartedElsewhere": "別のウィンドウで再起動されました",
+        "restartServerOutdated": "サーバーのバージョンが古くエージェントを再起動できないため、従来の方法で再接続しました。サーバーを更新してください。",
         "actions": {
           "openAgentsSettings": "エージェント設定を開く",
           "retry": "再試行"
@@ -7089,6 +7090,8 @@
     "diffImageTask": "タスク",
     "detailFileBinary": "バイナリ",
     "detailFileImage": "画像",
+    "detailChangesBinaryOnly": "画像 / バイナリ",
+    "detailChangesBinaryExtra": "ほかにバイナリファイル {count} 件",
     "deleteConfirmTitle": "タスクを削除しますか？",
     "deleteConfirmBody": "「{title}」をボードから削除します。実行中の場合は先にキャンセルされます。",
     "deleteWithWorktree": "worktree も削除する",

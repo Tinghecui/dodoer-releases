@@ -258,6 +258,7 @@ export function TaskDetailSheet({
   const { shortcuts } = useShortcutSettings()
   const [events, setEvents] = useState<WorkTaskEvent[]>([])
   const [files, setFiles] = useState<WorkTaskChangedFile[]>([])
+  const binaryFileCount = files.filter((f) => f.binary).length
   // The composer under the action row, opened by whichever action wants it: a
   // follow-up on a reviewed task, an optional note on a failed / canceled one.
   // Either way it carries its own send — the button above only unfolds it.
@@ -1385,14 +1386,32 @@ export function TaskDetailSheet({
                     <InfoRow label={t("detailChanges")}>
                       <span className="inline-flex flex-wrap items-center gap-x-1.5">
                         {t("filesChanged", { count: task.files_changed })}
-                        <span className="font-mono text-[0.6875rem]">
-                          <span className="text-emerald-600 dark:text-emerald-400">
-                            +{task.additions ?? 0}
-                          </span>{" "}
-                          <span className="text-destructive">
-                            -{task.deletions ?? 0}
+                        {/* #2356：图片这类二进制文件数不出行，全是二进制时
+                            写 +0 -0 像是没改；行数是 0 就不画 +/-。 */}
+                        {(task.additions ?? 0) > 0 ||
+                        (task.deletions ?? 0) > 0 ? (
+                          <span className="font-mono text-[0.6875rem]">
+                            <span className="text-emerald-600 dark:text-emerald-400">
+                              +{task.additions ?? 0}
+                            </span>{" "}
+                            <span className="text-destructive">
+                              -{task.deletions ?? 0}
+                            </span>
                           </span>
-                        </span>
+                        ) : binaryFileCount > 0 ? (
+                          <span className="text-muted-foreground">
+                            {t("detailChangesBinaryOnly")}
+                          </span>
+                        ) : null}
+                        {binaryFileCount > 0 &&
+                        ((task.additions ?? 0) > 0 ||
+                          (task.deletions ?? 0) > 0) ? (
+                          <span className="text-muted-foreground">
+                            {t("detailChangesBinaryExtra", {
+                              count: binaryFileCount,
+                            })}
+                          </span>
+                        ) : null}
                       </span>
                     </InfoRow>
                   ) : null}
@@ -2150,7 +2169,7 @@ function TimelineRow({ event }: { event: WorkTaskEvent }) {
       ? autoTrigger in AUTO_TRIGGER_KEYS
         ? t(AUTO_TRIGGER_KEYS[autoTrigger as keyof typeof AUTO_TRIGGER_KEYS])
         : autoTrigger
-      : timelineDetail(event)
+      : timelineDetail(event, t)
   return (
     // ml-[3px] puts the rail under the centre of the header's dot above, and
     // 3px + the 1px rail + pl-2.5 lands the text at the same 14px inset as the
@@ -2223,7 +2242,10 @@ function MetaDot() {
 }
 
 /** Human-readable one-liner for an event payload (best-effort, schema-loose). */
-function timelineDetail(event: WorkTaskEvent): string | null {
+function timelineDetail(
+  event: WorkTaskEvent,
+  t: ReturnType<typeof useTranslations<"Tasks">>
+): string | null {
   const p = event.payload
   if (!p) return null
   const str = (k: string) =>
@@ -2288,8 +2310,20 @@ function timelineDetail(event: WorkTaskEvent): string | null {
       const fc = p.files_changed
       const a = p.additions
       const d = p.deletions
-      if (typeof fc === "number") return `${fc} files · +${a ?? 0} -${d ?? 0}`
-      return null
+      if (typeof fc !== "number") return null
+      const files = t("filesChanged", { count: fc })
+      const adds = typeof a === "number" ? a : 0
+      const dels = typeof d === "number" ? d : 0
+      const binary = typeof p.binary_files === "number" ? p.binary_files : 0
+      // #2356：二进制文件数不出行，不写 +0 -0；旧事件没有 binary_files，
+      // 行数是 0 时只写文件数。
+      if (adds === 0 && dels === 0) {
+        return binary > 0 ? `${files} · ${t("detailChangesBinaryOnly")}` : files
+      }
+      const lines = `${files} · +${adds} -${dels}`
+      return binary > 0
+        ? `${lines} · ${t("detailChangesBinaryExtra", { count: binary })}`
+        : lines
     }
     case "forge_writeback":
       return str("url")

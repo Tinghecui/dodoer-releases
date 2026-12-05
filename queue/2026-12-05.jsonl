@@ -93,3 +93,4 @@
 {"t":"2026-12-05T15:00:15Z","running":[],"queued":[]}
 {"t":"2026-12-05T15:10:13Z","running":[{"wf":"release-train","run":47533875511,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T15:02:54Z"}],"queued":[]}
 {"t":"2026-12-05T15:20:14Z","running":[{"wf":"release-train","run":47533875511,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T15:02:54Z"}],"queued":[{"job":"整班在等前一班跑完","run":47535046940,"status":"pending","title":"Merge pull request #2550 from Tinghecui/autopilot/2493-r1-cancel-unsa…","wf":"release-train"}]}
+{"t":"2026-12-05T15:30:13Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47535046940,"status":"pending","title":"Merge pull request #2550 from Tinghecui/autopilot/2493-r1-cancel-unsa…","wf":"release-train"}]}

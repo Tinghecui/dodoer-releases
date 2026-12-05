@@ -145,11 +145,17 @@ export CARGO_ENCODED_RUSTFLAGS
 pnpm tauri build --bundles app ${target_args[@]+"${target_args[@]}"} "${configs[@]}" \
   --config "{\"version\":\"$VERSION\",\"bundle\":{\"macOS\":{\"signingIdentity\":\"$identity\"}}}"
 test -d "$app" || fail "没编出 $app"
-# 编完扫一遍还剩几处构建机家目录：只报个数（不打出路径），不拦发版。C 依赖（cc 编的）里的路径上面那几条管不到，先看实际有多少
+# 编完扫一遍还剩几处构建机家目录，不拦发版。C 依赖（cc 编的）里的路径上面那几条管不到，先看实际有多少、是哪些。
+# 打出来的路径把家目录换成 ~，日志里不带登录名；每个程序最多列 5 条（awk 数，不用 head：head 提前关管道，
+# 前面的 tr 收到 SIGPIPE，pipefail 下一样会让脚本退出）。
+# 没匹配时 grep 返回 1，开着 pipefail 会让整个脚本退出（12-05 release-train 就是这样红的），所以兜一个 || true
 if [[ -n "${HOME:-}" && "$HOME" != / ]]; then
   for bin in "$app"/Contents/MacOS/*; do
-    n=$(LC_ALL=C grep -a -o -F "$HOME/" "$bin" | wc -l | tr -d ' ')
-    (( n == 0 )) || echo "::warning::$(basename "$bin") 里还有 $n 处构建机家目录的路径"
+    n=$({ LC_ALL=C grep -a -o -F "$HOME/" "$bin" || true; } | wc -l | tr -d ' ')
+    (( n == 0 )) && continue
+    echo "::warning::$(basename "$bin") 里还有 $n 处构建机家目录的路径"
+    LC_ALL=C tr -c '[:print:]' '\n' <"$bin" | { LC_ALL=C grep -F "$HOME/" || true; } |
+      awk -v h="$HOME" 'NR <= 5 { while ((i = index($0, h)) > 0) $0 = substr($0, 1, i - 1) "~" substr($0, i + length(h)); print "    " $0 }'
   done
 fi
 # 包里每个程序都得是这个架构（交叉编译时 sidecar 编错架构就在这里拦下）

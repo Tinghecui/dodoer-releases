@@ -118,10 +118,18 @@ export function StatusBarMcp() {
   useEffect(() => {
     aliveRef.current = true
     void refresh()
-    const id = setInterval(() => void refresh(), POLL_MS)
+    // 窗口隐藏时不定时读（网页版每次都要服务器回一趟），回到前台立刻读一次。
+    const id = setInterval(() => {
+      if (document.visibilityState !== "hidden") void refresh()
+    }, POLL_MS)
+    const onVisibility = () => {
+      if (document.visibilityState !== "hidden") void refresh()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
     return () => {
       aliveRef.current = false
       clearInterval(id)
+      document.removeEventListener("visibilitychange", onVisibility)
     }
   }, [refresh])
 

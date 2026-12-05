@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AppWorkspaceProvider } from "@/contexts/app-workspace-context"
+import { getGitHead } from "@/lib/api"
 import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
@@ -535,5 +536,64 @@ describe("AppWorkspaceProvider folder://changed sync", () => {
     unmount()
     expect(h.folderDisposeSpy).toHaveBeenCalledTimes(1)
     expect(h.folderReconnectUnsubSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+// 窗口隐藏时不再定时读当前文件夹的 git HEAD，回到前台立刻读一次。
+describe("AppWorkspaceProvider git HEAD polling", () => {
+  function setVisibility(state: DocumentVisibilityState) {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => state,
+    })
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => state === "hidden",
+    })
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+  }
+
+  afterEach(() => {
+    // 去掉实例上的覆盖，退回 jsdom 原型上的取值。
+    delete (document as { visibilityState?: unknown }).visibilityState
+    delete (document as { hidden?: unknown }).hidden
+    vi.useRealTimers()
+  })
+
+  it("pauses while the window is hidden and reads when it is shown", async () => {
+    vi.useFakeTimers()
+    const head = vi.mocked(getGitHead)
+    head.mockClear()
+    head.mockResolvedValue({
+      is_repo: true,
+      branch: "main",
+      detached: false,
+      short_sha: "abc1234",
+    })
+    // 挂载时会重新拉文件夹列表，要让它拉回来的也有这个文件夹。
+    const folder = makeFolder({ id: 7 })
+    h.listOpenFolders.mockResolvedValue([folder])
+    h.listAllFolders.mockResolvedValue([folder])
+    useAppWorkspaceStore.setState({ activeFolderId: 7, allFolders: [folder] })
+    await mountProvider()
+    expect(head).toHaveBeenCalledTimes(1)
+
+    setVisibility("hidden")
+    // 已经排着的那一次到点也不读，之后三分钟都不读。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000)
+    })
+    expect(head).toHaveBeenCalledTimes(1)
+
+    setVisibility("visible")
+    await act(async () => {})
+    expect(head).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(head).toHaveBeenCalledTimes(3)
   })
 })

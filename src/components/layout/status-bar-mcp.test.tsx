@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { CodegMcpServiceStatus } from "@/lib/api"
@@ -83,6 +83,46 @@ afterEach(() => {
 })
 
 describe("StatusBarMcp", () => {
+  /** 窗口隐藏时不定时读 MCP 状态，回到前台立刻读一次，之后照 60 秒的节奏。 */
+  it("pauses while the window is hidden and reads when it is shown", async () => {
+    vi.useFakeTimers()
+    const setVisibility = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => state,
+      })
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+    }
+    try {
+      render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <StatusBarMcp />
+        </NextIntlClientProvider>
+      )
+      await act(async () => {})
+      expect(getCodegMcpServiceStatus).toHaveBeenCalledTimes(1)
+
+      setVisibility("hidden")
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180_000)
+      })
+      expect(getCodegMcpServiceStatus).toHaveBeenCalledTimes(1)
+
+      setVisibility("visible")
+      await act(async () => {})
+      expect(getCodegMcpServiceStatus).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000)
+      })
+      expect(getCodegMcpServiceStatus).toHaveBeenCalledTimes(3)
+    } finally {
+      delete (document as { visibilityState?: unknown }).visibilityState
+    }
+  })
+
   /** The bar glyph is as plain as its neighbours: the state lives in the
    * tooltip, not in a colour or a badge. */
   it("keeps the trigger plain, with the state only in its tooltip", async () => {

@@ -284,8 +284,20 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
 
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
+    // 窗口隐藏时停下不再排下一次（网页版每次都让服务器起一个 git 进程），
+    // 记一笔，回到前台再接上。
+    let parked = false
+    // 防止回到前台的补读和定时那一次同时跑。
+    let inFlight = false
 
     const poll = async () => {
+      timer = null
+      if (cancelled || inFlight) return
+      if (document.visibilityState === "hidden") {
+        parked = true
+        return
+      }
+      inFlight = true
       try {
         const head = await getGitHead(activeFolderPath)
         if (cancelled) return
@@ -297,14 +309,31 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
         if (!cancelled) {
           timer = setTimeout(poll, 60_000)
         }
+      } finally {
+        inFlight = false
       }
     }
+
+    // 回到前台总是马上读一次：停下了就接上；还有排着的定时器就提前到现在。
+    const onVisibility = () => {
+      if (cancelled || document.visibilityState === "hidden") return
+      if (parked) {
+        parked = false
+        void poll()
+      } else if (timer) {
+        clearTimeout(timer)
+        timer = null
+        void poll()
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibility)
 
     void poll()
 
     return () => {
       cancelled = true
       if (timer) clearTimeout(timer)
+      document.removeEventListener("visibilitychange", onVisibility)
     }
   }, [activeFolderId, activeFolderPath])
 

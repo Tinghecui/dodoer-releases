@@ -8680,6 +8680,13 @@
     }
   },
   "browser": {
+    "bridge": {
+      "errors": {
+        "off": "O servidor não abriu a ponte de portas",
+        "notOwned": "A porta {port} não foi aberta pelos seus programas",
+        "notLoopback": "Só é possível abrir endereços http do próprio servidor"
+      }
+    },
     "agent": {
       "error": {
         "grantRequired": "Esta aba não foi compartilhada com um agente. Compartilhe-a para que o agente possa ler a página."

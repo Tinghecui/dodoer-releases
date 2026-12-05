@@ -8680,6 +8680,13 @@
     }
   },
   "browser": {
+    "bridge": {
+      "errors": {
+        "off": "The server hasn't opened the port bridge",
+        "notOwned": "Port {port} isn't opened by your programs",
+        "notLoopback": "Only http addresses on the server itself can be opened"
+      }
+    },
     "agent": {
       "error": {
         "grantRequired": "This tab has not been shared with an agent. Share it to let the agent read the page."

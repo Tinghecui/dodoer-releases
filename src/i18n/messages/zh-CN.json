@@ -8680,6 +8680,13 @@
     }
   },
   "browser": {
+    "bridge": {
+      "errors": {
+        "off": "服务器没有开放端口桥",
+        "notOwned": "端口 {port} 不是你的程序开的",
+        "notLoopback": "只能打开服务器本机的 http 地址"
+      }
+    },
     "agent": {
       "error": {
         "grantRequired": "这个标签页还没有共享给智能体。共享后智能体才能读取页面。"

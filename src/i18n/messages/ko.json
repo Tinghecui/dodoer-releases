@@ -8680,6 +8680,13 @@
     }
   },
   "browser": {
+    "bridge": {
+      "errors": {
+        "off": "서버가 포트 브리지를 열지 않았습니다",
+        "notOwned": "포트 {port}는 내 프로그램이 연 포트가 아닙니다",
+        "notLoopback": "서버 자체의 http 주소만 열 수 있습니다"
+      }
+    },
     "agent": {
       "error": {
         "grantRequired": "이 탭은 에이전트와 공유되지 않았습니다. 공유하면 에이전트가 페이지를 읽을 수 있습니다."

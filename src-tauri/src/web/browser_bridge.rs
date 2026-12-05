@@ -405,6 +405,116 @@ pub enum BridgeError {
         "a hostname-addressed bridge needs the workbench reached by name, not by address ({0})"
     )]
     NoHostname(String),
+    #[error("port {0} is not served by this user")]
+    NotOwned(u16),
+}
+
+// ─── 端口归属 ──────────────────────────────────────────────────────────
+
+/// 端口桥在 Linux 上只转发「codeg 进程的有效 uid 自己在监听」的本机端口：
+/// 一台服务器上住着很多员工时，同事的服务、控制面、系统服务都不是这个 uid，
+/// 一律拒绝。没人监听、读不到 `/proc` 也算拒绝（宁可拒错，不放错）。申请
+/// 授权时查一次，转发每个请求、建立每条 websocket 前再查一次，端口中途换了
+/// 主人也拦得住。读 `/proc/net/tcp` 很快，不缓存。
+#[cfg(target_os = "linux")]
+fn owned_by_us(port: u16) -> bool {
+    // SAFETY: geteuid 没有前置条件，也不会失败。
+    let euid = unsafe { libc::geteuid() };
+    owner_of(port) == Some(euid)
+}
+
+/// 其他平台是单人桌面（macOS 本地服务、Windows），维持原样不检查。
+#[cfg(not(target_os = "linux"))]
+fn owned_by_us(_port: u16) -> bool {
+    true
+}
+
+/// 监听 `port` 的 uid。测试里换成注入的查询，不读真实的 `/proc`。
+#[cfg(target_os = "linux")]
+fn owner_of(port: u16) -> Option<u32> {
+    #[cfg(test)]
+    if let Some(owner) = test_support::injected_owner(port) {
+        return owner;
+    }
+    listener_owner(port)
+}
+
+/// 读 `/proc/net/tcp` 和 `/proc/net/tcp6`，见 `listener_owner_in`。
+#[cfg(target_os = "linux")]
+pub fn listener_owner(port: u16) -> Option<u32> {
+    let tables: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .collect();
+    let tables: Vec<&str> = tables.iter().map(String::as_str).collect();
+    listener_owner_in(&tables, port)
+}
+
+/// 在 `/proc/net/tcp{,6}` 格式的文本里找本地端口是 `port`、状态是 LISTEN
+/// （`0A`）、本地地址是回环或任意地址的行，读它的 uid 列。几行都对上而 uid
+/// 不一样时（比如 IPv4 和 IPv6 各被一个用户占着）返回 `None`，按没人监听拒绝。
+#[cfg(target_os = "linux")]
+fn listener_owner_in(tables: &[&str], port: u16) -> Option<u32> {
+    let mut owner = None;
+    for line in tables.iter().flat_map(|table| table.lines()) {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        // sl, local_address, rem_address, st, tx:rx, tr:when, retrnsmt, uid …
+        let (Some(local), Some(state), Some(uid)) =
+            (columns.get(1), columns.get(3), columns.get(7))
+        else {
+            continue;
+        };
+        if *state != "0A" {
+            continue;
+        }
+        let Some((address, port_hex)) = local.split_once(':') else {
+            continue;
+        };
+        if u16::from_str_radix(port_hex, 16).ok() != Some(port) || !reaches_loopback(address) {
+            continue;
+        }
+        let Ok(uid) = uid.parse::<u32>() else {
+            continue;
+        };
+        match owner {
+            None => owner = Some(uid),
+            Some(seen) if seen == uid => {}
+            Some(_) => return None,
+        }
+    }
+    owner
+}
+
+/// `/proc/net/tcp{,6}` 里的本地地址（十六进制，按内核字节序写），是不是
+/// 连 `127.0.0.1` 会连到的那种：IPv4 回环、IPv4 任意地址，IPv6 任意地址
+/// （双栈也收 IPv4）、IPv6 回环、映射成 IPv6 的 IPv4 回环。
+#[cfg(target_os = "linux")]
+fn reaches_loopback(address: &str) -> bool {
+    const REACHABLE: [&str; 5] = [
+        "0100007F",
+        "00000000",
+        "00000000000000000000000000000000",
+        "00000000000000000000000001000000",
+        "0000000000000000FFFF00000100007F",
+    ];
+    REACHABLE
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(address))
+}
+
+/// 转发前的复查：端口不是这个用户的就回 403，否则 `None` 接着转发。
+fn refuse_unowned(target: u16) -> Option<Response> {
+    if owned_by_us(target) {
+        return None;
+    }
+    tracing::warn!("[bridge] refused to forward to port {target}: not served by this user");
+    Some(
+        (
+            StatusCode::FORBIDDEN,
+            format!("port {target} is not served by this user"),
+        )
+            .into_response(),
+    )
 }
 
 struct Listener {
@@ -612,6 +722,9 @@ pub async fn open(
     };
     if config.reserved.contains(&target_port) {
         return Err(BridgeError::Reserved(target_port));
+    }
+    if !owned_by_us(target_port) {
+        return Err(BridgeError::NotOwned(target_port));
     }
     if let Some(pattern) = &config.host_pattern {
         return open_by_host(&config, pattern, target_port, tab_id, workbench_host, generation);
@@ -1140,6 +1253,9 @@ fn drop_response_header(name: &str) -> bool {
 
 async fn proxy_http(listener: &Listener, parts: Parts, body: Body) -> Response {
     let target = listener.target_port;
+    if let Some(refused) = refuse_unowned(target) {
+        return refused;
+    }
     let path_and_query = parts
         .uri
         .path_and_query()
@@ -1263,6 +1379,9 @@ fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
 
 async fn proxy_websocket(listener: &Listener, parts: &mut Parts) -> Response {
     let target = listener.target_port;
+    if let Some(refused) = refuse_unowned(target) {
+        return refused;
+    }
     let upgrade = match WebSocketUpgrade::from_request_parts(parts, &()).await {
         Ok(upgrade) => upgrade,
         Err(rejection) => return rejection.into_response(),
@@ -2131,5 +2250,205 @@ mod tests {
         assert!(forwarded_https(&headers));
         headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
         assert!(!forwarded_https(&headers));
+    }
+
+    // ─── 端口归属 ──────────────────────────────────────────────────────
+
+    #[cfg(target_os = "linux")]
+    const TCP_HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tcp_listen_line_owner_is_read() {
+        let table = format!(
+            "{TCP_HEADER}\n   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 41234 1 0000000000000000 100 0 0 10 0\n"
+        );
+        assert_eq!(listener_owner_in(&[&table], 3000), Some(1001));
+        // 任意地址也算：127.0.0.1 连得到它。
+        let any = table.replace("0100007F:0BB8", "00000000:0BB8");
+        assert_eq!(listener_owner_in(&[&any], 3000), Some(1001));
+        // 只绑在别的网卡上的，127.0.0.1 连不到，不算。
+        let lan = table.replace("0100007F:0BB8", "0501A8C0:0BB8");
+        assert_eq!(listener_owner_in(&[&lan], 3000), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_listening_lines_are_ignored() {
+        let table = format!(
+            "{TCP_HEADER}\n   0: 0100007F:0BB8 0100007F:D431 01 00000000:00000000 00:00000000 00000000  1002        0 41235 1 0000000000000000 20 4 30 10 -1\n"
+        );
+        assert_eq!(listener_owner_in(&[&table], 3000), None);
+        // 同端口一条已建立的连接，旁边一条 LISTEN：只认 LISTEN 那条。
+        let both = format!(
+            "{table}   1: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 41234 1 0000000000000000 100 0 0 10 0\n"
+        );
+        assert_eq!(listener_owner_in(&[&both], 3000), Some(1001));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ipv6_any_address_counts() {
+        let v6 = |addr: &str, uid: u32| {
+            format!(
+                "{TCP_HEADER}\n   0: {addr}:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  {uid}        0 41236 1 0000000000000000 100 0 0 10 0\n"
+            )
+        };
+        let any = v6("00000000000000000000000000000000", 1001);
+        assert_eq!(listener_owner_in(&[&any], 3000), Some(1001));
+        let loopback = v6("00000000000000000000000001000000", 1001);
+        assert_eq!(listener_owner_in(&[&loopback], 3000), Some(1001));
+        let mapped = v6("0000000000000000FFFF00000100007F", 1001);
+        assert_eq!(listener_owner_in(&[&mapped], 3000), Some(1001));
+        // IPv4 和 IPv6 两张表都对上、是同一个人：算他的。
+        let v4 = format!(
+            "{TCP_HEADER}\n   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 41234 1 0000000000000000 100 0 0 10 0\n"
+        );
+        assert_eq!(listener_owner_in(&[&v4, &any], 3000), Some(1001));
+        // 两张表里是两个人：说不清连上的是谁，按没人监听拒绝。
+        let other = v6("00000000000000000000000000000000", 1002);
+        assert_eq!(listener_owner_in(&[&v4, &other], 3000), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn other_ports_are_ignored() {
+        let table = format!(
+            "{TCP_HEADER}\n   0: 0100007F:0BB9 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 41234 1 0000000000000000 100 0 0 10 0\n   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1002        0 41237 1 0000000000000000 100 0 0 10 0\n"
+        );
+        assert_eq!(listener_owner_in(&[&table], 3000), None);
+        assert_eq!(listener_owner_in(&[&table], 3001), Some(1001));
+        assert_eq!(listener_owner_in(&[&table], 8080), Some(1002));
+        assert_eq!(listener_owner_in(&[""], 3000), None);
+        assert_eq!(listener_owner_in(&[], 3000), None);
+    }
+
+    /// 按网址区分的端口桥：不用真的绑端口。
+    #[cfg(target_os = "linux")]
+    fn host_mode_config() -> BridgeConfig {
+        BridgeConfig::from_values("127.0.0.1", 3080, None, Some("auto"), None).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn our_uid() -> u32 {
+        // SAFETY: geteuid 没有前置条件。
+        unsafe { libc::geteuid() }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn open_refuses_a_port_owned_by_another_uid() {
+        let _serial = test_support::serial().await;
+        configure(Some(host_mode_config()));
+        let me = our_uid();
+
+        test_support::inject_owner(move |port| (port == 3000).then_some(me));
+        let grant = open(3000, "tab-a", Some("codeg.test")).await;
+        assert!(grant.is_ok(), "{grant:?}");
+
+        test_support::inject_owner(move |_| Some(me + 1));
+        let refused = open(3001, "tab-b", Some("codeg.test")).await;
+        assert!(
+            matches!(refused, Err(BridgeError::NotOwned(3001))),
+            "{refused:?}"
+        );
+
+        test_support::inject_owner(|_| None);
+        let nobody = open(3002, "tab-c", Some("codeg.test")).await;
+        assert!(
+            matches!(nobody, Err(BridgeError::NotOwned(3002))),
+            "{nobody:?}"
+        );
+
+        test_support::clear_owner();
+        configure(None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn forward_is_refused_when_the_port_changes_owner() {
+        let _serial = test_support::serial().await;
+        configure(Some(host_mode_config()));
+        let me = our_uid();
+        test_support::inject_owner(move |_| Some(me));
+        let grant = open(3010, "tab-a", Some("codeg.test")).await.unwrap();
+        let cap = grant
+            .entry_path
+            .strip_prefix(ENTER_PREFIX)
+            .unwrap()
+            .to_string();
+        let listener = lock(&BRIDGE.listeners).get(&3010).cloned().unwrap();
+        let cookie = format!("{}={cap}", listener.cookie_name());
+
+        // 授权以后端口换了主人：普通请求和 websocket 都被拦下。
+        test_support::inject_owner(move |_| Some(me + 1));
+        let request = |websocket: bool| {
+            let mut builder = Request::builder()
+                .uri("/index.html")
+                .header(header::HOST, "3010.codeg.test")
+                .header(header::COOKIE, cookie.clone())
+                .header("sec-fetch-site", "same-origin");
+            if websocket {
+                builder = builder
+                    .header(header::CONNECTION, "Upgrade")
+                    .header(header::UPGRADE, "websocket")
+                    .header(header::SEC_WEBSOCKET_VERSION, "13")
+                    .header(header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==");
+            }
+            builder.body(Body::empty()).unwrap()
+        };
+        for websocket in [false, true] {
+            let response = forward_request(listener.clone(), request(websocket)).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "websocket: {websocket}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], b"port 3010 is not served by this user");
+        }
+
+        test_support::clear_owner();
+        configure(None);
+    }
+}
+
+/// 测试用：把归属查询换成注入的闭包，并让动全局端口桥配置的测试一个一个跑。
+#[cfg(test)]
+pub(crate) mod test_support {
+    /// 改 `configure` 的测试拿着它跑，免得并行的测试互相改掉配置。
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    pub(crate) async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().await
+    }
+
+    #[cfg(target_os = "linux")]
+    type OwnerLookup = Box<dyn Fn(u16) -> Option<u32>>;
+
+    #[cfg(target_os = "linux")]
+    thread_local! {
+        // 按线程放：`#[tokio::test]` 是单线程运行时，`open` 和转发都在测试
+        // 自己的线程上跑，别的测试注入的查询碰不到这里。
+        static OWNER_LOOKUP: std::cell::RefCell<Option<OwnerLookup>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn inject_owner(lookup: impl Fn(u16) -> Option<u32> + 'static) {
+        OWNER_LOOKUP.with(|cell| *cell.borrow_mut() = Some(Box::new(lookup)));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn clear_owner() {
+        OWNER_LOOKUP.with(|cell| *cell.borrow_mut() = None);
+    }
+
+    /// 注入了查询时给出它的结果（外层 `Some`），没注入时 `None`。
+    #[cfg(target_os = "linux")]
+    pub(crate) fn injected_owner(port: u16) -> Option<Option<u32>> {
+        OWNER_LOOKUP.with(|cell| cell.borrow().as_ref().map(|lookup| lookup(port)))
     }
 }

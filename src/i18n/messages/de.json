@@ -8680,6 +8680,13 @@
     }
   },
   "browser": {
+    "bridge": {
+      "errors": {
+        "off": "Der Server hat die Port-Brücke nicht freigegeben",
+        "notOwned": "Port {port} wurde nicht von deinen Programmen geöffnet",
+        "notLoopback": "Nur http-Adressen auf dem Server selbst lassen sich öffnen"
+      }
+    },
     "agent": {
       "error": {
         "grantRequired": "Dieser Tab wurde nicht für einen Agenten freigegeben. Gib ihn frei, damit der Agent die Seite lesen kann."

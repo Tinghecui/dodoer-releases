@@ -1527,56 +1527,6 @@ impl ConnectionManager {
         true
     }
 
-    /// Disconnect connections that have been idle longer than `idle_timeout`.
-    /// "Idle" means: status is `Connected`, no `pending_permission`, no
-    /// launched-but-unresolved background work (async sub-agent / background
-    /// shell — disconnecting kills the agent CLI and the background work with
-    /// it), no Claude Remote Control (it runs in the same CLI), no codeg
-    /// delegation whose child is still running (ending the parent cancels it),
-    /// no schedule it set for itself that will still fire (ending the agent
-    /// ends the schedule), and no activity (no events, no commands) for at least
-    /// `idle_timeout`. `Prompting` connections are always preserved (a turn is
-    /// in flight). Returns the number of connections that were disconnected.
-    pub async fn sweep_idle(&self, idle_timeout: Duration) -> usize {
-        let now = chrono::Utc::now();
-        let timeout = match chrono::Duration::from_std(idle_timeout) {
-            Ok(d) => d,
-            Err(_) => return 0,
-        };
-        let to_disconnect: Vec<String> = {
-            let connections = self.connections.lock().await;
-            let mut victims = Vec::new();
-            for (id, conn) in connections.iter() {
-                let Ok(state) = conn.state.try_read() else {
-                    // Per-state writer holds the lock; a future tick will
-                    // re-evaluate this entry. Don't block the connections
-                    // mutex on it.
-                    continue;
-                };
-                if state.status != ConnectionStatus::Connected {
-                    continue;
-                }
-                if teardown_blocker(&state, now, |child| connections.contains_key(child)).is_some()
-                {
-                    continue;
-                }
-                let elapsed = now.signed_duration_since(state.last_activity_at);
-                if elapsed >= timeout {
-                    victims.push(id.clone());
-                }
-            }
-            victims
-        };
-        let mut disconnected = 0;
-        for id in to_disconnect {
-            tracing::info!("[ACP] idle sweep disconnecting connection={}", id);
-            if self.disconnect(&id).await.is_ok() {
-                disconnected += 1;
-            }
-        }
-        disconnected
-    }
-
     /// Compare each running connection's spawn-time config fingerprint against a
     /// freshly recomputed one (keyed by agent type in `fresh`) and notify those
     /// that drifted. Drives the conversation-side "restart to apply" banner after
@@ -3523,21 +3473,26 @@ impl ConnectionManager {
         };
         if let Some(conn) = removed {
             tracing::info!("[ACP] disconnect connection={}", conn_id);
-            // A dying process may never report its turn's end.
-            crate::agent_turn_files::end_turn(conn_id, false, std::time::SystemTime::now());
-            // First: a connection still in its handshake is not reading
-            // `cmd_tx`. Cancelled, it stops and drops the receiver instead.
-            conn.handshake.cancel();
-            // As in `disconnect_by_owner_window`: never waits on a full queue.
-            // A loop stuck on something else would otherwise hold the close of
-            // this one conversation. The entry, and with it the last sender,
-            // goes when `conn` drops below, so a loop that misses the command
-            // still ends once it has drained its queue.
-            let _ = conn.cmd_tx.try_send(ConnectionCommand::Disconnect);
+            self.finish_disconnect(conn_id, conn);
             Ok(())
         } else {
             Err(AcpError::ConnectionNotFound(conn_id.into()))
         }
+    }
+
+    /// 连接已经移出表、交给 `draining` 以后的收尾。`disconnect` 和空闲回收共用。
+    pub(super) fn finish_disconnect(&self, conn_id: &str, conn: AgentConnection) {
+        // A dying process may never report its turn's end.
+        crate::agent_turn_files::end_turn(conn_id, false, std::time::SystemTime::now());
+        // First: a connection still in its handshake is not reading
+        // `cmd_tx`. Cancelled, it stops and drops the receiver instead.
+        conn.handshake.cancel();
+        // As in `disconnect_by_owner_window`: never waits on a full queue.
+        // A loop stuck on something else would otherwise hold the close of
+        // this one conversation. The entry, and with it the last sender,
+        // goes when `conn` drops below, so a loop that misses the command
+        // still ends once it has drained its queue.
+        let _ = conn.cmd_tx.try_send(ConnectionCommand::Disconnect);
     }
 
     /// Remember a connection's child until it is provably finished. Call while
@@ -6573,6 +6528,9 @@ fn report_agent_chosen_values(
 }
 
 pub mod auto_resume_send;
+mod idle_reap;
+#[cfg(test)]
+mod idle_reap_tests;
 mod send_status;
 
 #[cfg(test)]

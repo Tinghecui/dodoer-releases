@@ -31,6 +31,11 @@ use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
 use crate::web::event_bridge::{emit_with_state, EventEmitter};
 use tokio::sync::RwLock;
 
+mod turn_owner;
+#[cfg(test)]
+#[path = "lifecycle/tests/turn_owner_tests.rs"]
+mod turn_owner_tests;
+
 /// Per-connection worker queue depth. Sized for the **filtered** event set
 /// only (see `is_lifecycle_relevant`) — high-frequency events (ContentDelta,
 /// ToolCall*, PermissionRequest) are dropped at the dispatcher and never
@@ -892,8 +897,12 @@ async fn try_cache_link(
 ///
 /// `terminal_error` 是连接因为出错而结束时（`AcpEvent::Error{terminal}`）的
 /// 原话；单纯的 `Disconnected` 是 `None`。
+///
+/// #2213：同一对话上有别的连接正在跑回合时（这条是被换下来的旧连接），
+/// 那一轮归新连接管：不改库、不存失败说明、不发事件。
 async fn handle_terminal_event(
     db_conn: &DatabaseConnection,
+    manager: &ConnectionManager,
     cache: &mut HashMap<String, CachedConn>,
     connection_id: &str,
     terminal_error: Option<&str>,
@@ -902,6 +911,13 @@ async fn handle_terminal_event(
         return Ok(());
     };
     let cid = entry.conversation_id;
+    if turn_owner::other_connection_running_turn(manager, cid, connection_id).await {
+        tracing::info!(
+            conversation_id = cid,
+            "[lifecycle] {connection_id} ended while another connection runs the turn; status kept"
+        );
+        return Ok(());
+    }
     let changed = conversation_service::update_status_if(
         db_conn,
         cid,
@@ -3536,7 +3552,9 @@ async fn connection_worker_loop(
                 if terminal_dispatched {
                     continue;
                 }
-                if let Err(e) = handle_terminal_event(&db, &mut cache, &connection_id, None).await {
+                if let Err(e) =
+                    handle_terminal_event(&db, &manager, &mut cache, &connection_id, None).await
+                {
                     tracing::error!("[lifecycle][ERROR] terminal event for {connection_id}: {e}");
                 }
                 if let Some(b) = broker.as_ref() {
@@ -3580,7 +3598,8 @@ async fn connection_worker_loop(
                 // `terminal_dispatched`.
                 let detail = format_terminal_error(message, code.as_deref());
                 if let Err(e) =
-                    handle_terminal_event(&db, &mut cache, &connection_id, Some(&detail)).await
+                    handle_terminal_event(&db, &manager, &mut cache, &connection_id, Some(&detail))
+                        .await
                 {
                     tracing::error!("[lifecycle][ERROR] terminal event for {connection_id}: {e}");
                 }
@@ -4794,7 +4813,7 @@ mod tests {
             vec![ConversationStatus::PendingReview]
         );
 
-        handle_terminal_event(&db.conn, &mut cache, "c1", None)
+        handle_terminal_event(&db.conn, &ConnectionManager::new(), &mut cache, "c1", None)
             .await
             .unwrap();
         assert_eq!(
@@ -5074,7 +5093,7 @@ mod tests {
             "ConversationLinked should populate cache"
         );
 
-        handle_terminal_event(&db.conn, &mut cache, "c1", None)
+        handle_terminal_event(&db.conn, &ConnectionManager::new(), &mut cache, "c1", None)
             .await
             .unwrap();
         assert_eq!(
@@ -5146,6 +5165,7 @@ mod tests {
 
         handle_terminal_event(
             &db.conn,
+            &ConnectionManager::new(),
             &mut cache,
             "c1",
             Some("server shut down unexpectedly"),
@@ -5154,6 +5174,7 @@ mod tests {
         .unwrap();
         handle_terminal_event(
             &db.conn,
+            &ConnectionManager::new(),
             &mut cache,
             "c2",
             Some("server shut down unexpectedly"),
@@ -5162,6 +5183,7 @@ mod tests {
         .unwrap();
         handle_terminal_event(
             &db.conn,
+            &ConnectionManager::new(),
             &mut cache,
             "c3",
             Some("server shut down unexpectedly"),
@@ -5210,7 +5232,7 @@ mod tests {
         let mut cache: HashMap<String, CachedConn> = HashMap::new();
         seed_cache(&mut cache, &mgr, "c1", conv.id).await;
 
-        handle_terminal_event(&db.conn, &mut cache, "c1", None)
+        handle_terminal_event(&db.conn, &ConnectionManager::new(), &mut cache, "c1", None)
             .await
             .unwrap();
         assert_eq!(
@@ -5246,7 +5268,7 @@ mod tests {
         let mut cache: HashMap<String, CachedConn> = HashMap::new();
         seed_cache(&mut cache, &mgr, "c1", conv.id).await;
 
-        handle_terminal_event(&db.conn, &mut cache, "c1", None)
+        handle_terminal_event(&db.conn, &ConnectionManager::new(), &mut cache, "c1", None)
             .await
             .unwrap();
         assert_eq!(
@@ -5308,12 +5330,12 @@ mod tests {
         seed_cache(&mut cache, &mgr, "c1", conv.id).await;
 
         // First terminal event: cancels, drains.
-        handle_terminal_event(&db.conn, &mut cache, "c1", None)
+        handle_terminal_event(&db.conn, &ConnectionManager::new(), &mut cache, "c1", None)
             .await
             .unwrap();
         assert!(!cache.contains_key("c1"));
         // Second terminal event: empty cache, returns Ok with no DB writes.
-        handle_terminal_event(&db.conn, &mut cache, "c1", None)
+        handle_terminal_event(&db.conn, &ConnectionManager::new(), &mut cache, "c1", None)
             .await
             .unwrap();
         assert_eq!(
@@ -5335,9 +5357,15 @@ mod tests {
         assert_eq!(sentinel.status, ConversationStatus::InProgress);
 
         let mut cache: HashMap<String, CachedConn> = HashMap::new();
-        handle_terminal_event(&db.conn, &mut cache, "ghost-connection", None)
-            .await
-            .unwrap();
+        handle_terminal_event(
+            &db.conn,
+            &ConnectionManager::new(),
+            &mut cache,
+            "ghost-connection",
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             read_row_status(&db, sentinel.id).await,
             ConversationStatus::InProgress,

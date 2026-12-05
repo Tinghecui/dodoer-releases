@@ -144,6 +144,10 @@ pub struct LarkBackend {
     token_cache: Arc<RwLock<Option<TokenCache>>>,
     status: Arc<Mutex<ChannelConnectionStatus>>,
     shutdown_tx: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
+    /// The bot's own `open_id`, to tell a group message that @-mentions the
+    /// bot from one that only @-mentions people. Read at start and again on
+    /// each reconnect until it is known.
+    bot_open_id: Arc<RwLock<Option<String>>>,
 }
 
 impl LarkBackend {
@@ -161,6 +165,7 @@ impl LarkBackend {
             token_cache: Arc::new(RwLock::new(None)),
             status: Arc::new(Mutex::new(ChannelConnectionStatus::Disconnected)),
             shutdown_tx: Arc::new(Mutex::new(None)),
+            bot_open_id: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -269,6 +274,7 @@ impl LarkBackend {
         let app_id = self.app_id.clone();
         let app_secret = self.app_secret.clone();
         let client = self.client.clone();
+        let bot_open_id = self.bot_open_id.clone();
 
         tokio::spawn(async move {
             let mut retry_count = 0u32;
@@ -291,6 +297,10 @@ impl LarkBackend {
                         }
                     }
                 };
+
+                if bot_open_id.read().await.is_none() {
+                    remember_bot_open_id(&client, &app_id, &app_secret, &bot_open_id).await;
+                }
 
                 let ws_result = tokio_tungstenite::connect_async(&ws_url).await;
                 let ws_stream = match ws_result {
@@ -379,7 +389,8 @@ impl LarkBackend {
                                                     // Process event
                                                     if let Ok(payload_str) = std::str::from_utf8(&payload_bytes) {
                                                         if let Ok(event) = serde_json::from_str::<serde_json::Value>(payload_str) {
-                                                            handle_lark_event(&event, channel_id, &command_tx).await;
+                                                            let bot = bot_open_id.read().await.clone();
+                                                            handle_lark_event(&event, channel_id, bot.as_deref(), &command_tx).await;
                                                         } else {
                                                             tracing::info!("[Lark] event payload is not valid JSON");
                                                         }
@@ -442,6 +453,7 @@ impl LarkBackend {
 async fn handle_lark_event(
     event: &serde_json::Value,
     channel_id: i32,
+    bot_open_id: Option<&str>,
     command_tx: &mpsc::Sender<IncomingCommand>,
 ) {
     let event_type = event
@@ -459,19 +471,16 @@ async fn handle_lark_event(
             return;
         }
 
-        // Group chat filtering: only process if bot is mentioned
+        // Group chat filtering: only a message that @-mentions the bot is a
+        // command. Before, a mention of anyone ran as one, so writing to a
+        // colleague in the group drove the bot too.
         let chat_type = event
             .pointer("/event/message/chat_type")
             .and_then(|v| v.as_str())
             .unwrap_or("p2p");
 
-        if chat_type == "group" {
-            let mentions = event
-                .pointer("/event/message/mentions")
-                .and_then(|v| v.as_array());
-            if mentions.is_none() || mentions.unwrap().is_empty() {
-                return; // No mentions in group chat, ignore
-            }
+        if chat_type == "group" && !lark_group_mentions_bot(event, bot_open_id) {
+            return;
         }
 
         let content_str = event
@@ -518,6 +527,89 @@ async fn handle_lark_event(
             })
             .await;
     }
+}
+
+fn mention_open_ids(event: &serde_json::Value) -> Vec<&str> {
+    event
+        .pointer("/event/message/mentions")
+        .and_then(|v| v.as_array())
+        .map(|mentions| {
+            mentions
+                .iter()
+                .filter_map(|m| m.pointer("/id/open_id").and_then(|v| v.as_str()))
+                .filter(|id| !id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a group message is written to the bot: one of its mentions is the
+/// bot. While the bot's own id is not known yet (it could not be read), any
+/// mention counts, as it did before, so commands keep working.
+fn lark_group_mentions_bot(event: &serde_json::Value, bot_open_id: Option<&str>) -> bool {
+    let any = event
+        .pointer("/event/message/mentions")
+        .and_then(|v| v.as_array())
+        .is_some_and(|m| !m.is_empty());
+    if !any {
+        return false;
+    }
+    let Some(bot) = bot_open_id else {
+        tracing::warn!("[Lark] the bot's open_id is not known yet; a mention runs as a command");
+        return true;
+    };
+    mention_open_ids(event).contains(&bot)
+}
+
+/// Reads the bot's `open_id` (`/open-apis/bot/v3/info`) into `slot`; logs and
+/// leaves it empty when it cannot.
+async fn remember_bot_open_id(
+    client: &reqwest::Client,
+    app_id: &str,
+    app_secret: &str,
+    slot: &RwLock<Option<String>>,
+) {
+    match fetch_bot_open_id(client, app_id, app_secret).await {
+        Ok(id) => *slot.write().await = Some(id),
+        Err(e) => tracing::warn!("[Lark] could not read the bot's open_id: {e}"),
+    }
+}
+
+async fn fetch_bot_open_id(
+    client: &reqwest::Client,
+    app_id: &str,
+    app_secret: &str,
+) -> Result<String, ChatChannelError> {
+    let token: TenantAccessTokenResponse = client
+        .post(format!(
+            "{}/open-apis/auth/v3/tenant_access_token/internal",
+            FEISHU_BASE_URL
+        ))
+        .json(&serde_json::json!({ "app_id": app_id, "app_secret": app_secret }))
+        .send()
+        .await
+        .map_err(|e| ChatChannelError::ConnectionFailed(e.to_string()))?
+        .json()
+        .await
+        .map_err(|e| ChatChannelError::ConnectionFailed(e.to_string()))?;
+    let token = token
+        .tenant_access_token
+        .filter(|_| token.code == 0)
+        .ok_or_else(|| ChatChannelError::AuthenticationFailed(token.msg.clone()))?;
+    let info: serde_json::Value = client
+        .get(format!("{}/open-apis/bot/v3/info", FEISHU_BASE_URL))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|e| ChatChannelError::ConnectionFailed(e.to_string()))?
+        .json()
+        .await
+        .map_err(|e| ChatChannelError::ConnectionFailed(e.to_string()))?;
+    info.pointer("/bot/open_id")
+        .and_then(|v| v.as_str())
+        .filter(|id| !id.is_empty())
+        .map(String::from)
+        .ok_or_else(|| ChatChannelError::ConnectionFailed("no bot open_id in the reply".into()))
 }
 
 /// Strip Lark mention placeholders (e.g. `@_user_1`) from the message text.
@@ -583,6 +675,13 @@ impl ChatChannelBackend for LarkBackend {
         *self.status.lock().await = ChannelConnectionStatus::Connecting;
         self.get_tenant_access_token().await?;
         *self.status.lock().await = ChannelConnectionStatus::Connected;
+        remember_bot_open_id(
+            &self.client,
+            &self.app_id,
+            &self.app_secret,
+            &self.bot_open_id,
+        )
+        .await;
 
         if let Err(e) = self.start_ws_receiver(command_tx).await {
             tracing::error!("[Lark] WebSocket receiver failed to start: {e}");
@@ -766,5 +865,73 @@ mod tests {
                 .all(|e| e["text"]["tag"] != "lark_md" && e["tag"] != "lark_md"),
             "no element may render content as lark_md"
         );
+    }
+
+    const BOT: &str = "ou_bot";
+
+    fn group_event(text: &str, mentions: &[(&str, &str)]) -> serde_json::Value {
+        let mentions: Vec<serde_json::Value> = mentions
+            .iter()
+            .map(|(key, id)| serde_json::json!({ "key": key, "id": { "open_id": id } }))
+            .collect();
+        serde_json::json!({
+            "header": { "event_type": "im.message.receive_v1" },
+            "event": {
+                "sender": { "sender_id": { "open_id": "ou_sender" } },
+                "message": {
+                    "message_type": "text",
+                    "chat_type": "group",
+                    "content": serde_json::json!({ "text": text }).to_string(),
+                    "mentions": mentions,
+                },
+            },
+        })
+    }
+
+    async fn incoming(event: &serde_json::Value, bot: Option<&str>) -> Vec<IncomingCommand> {
+        let (tx, mut rx) = mpsc::channel(16);
+        handle_lark_event(event, 1, bot, &tx).await;
+        drop(tx);
+        let mut out = Vec::new();
+        while let Some(cmd) = rx.recv().await {
+            out.push(cmd);
+        }
+        out
+    }
+
+    /// 群里只有 @ 了机器人的消息才当命令；只 @ 同事的、谁都没 @ 的不处理。
+    #[tokio::test]
+    async fn only_a_mention_of_the_bot_is_a_command() {
+        let to_bot = group_event("@_user_1 /status", &[("@_user_1", BOT)]);
+        let got = incoming(&to_bot, Some(BOT)).await;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].command_text, "/status");
+
+        let both = group_event(
+            "@_user_1 @_user_2 看下",
+            &[("@_user_1", "ou_colleague"), ("@_user_2", BOT)],
+        );
+        assert_eq!(incoming(&both, Some(BOT)).await.len(), 1);
+
+        let to_colleague = group_event("@_user_1 /status", &[("@_user_1", "ou_colleague")]);
+        assert!(incoming(&to_colleague, Some(BOT)).await.is_empty());
+
+        let nobody = group_event("大家好", &[]);
+        assert!(incoming(&nobody, Some(BOT)).await.is_empty());
+    }
+
+    /// 还没读到机器人自己的 id 时，照旧：@ 了谁都当命令。
+    #[tokio::test]
+    async fn without_the_bot_id_any_mention_stays_a_command() {
+        let to_colleague = group_event("@_user_1 hi", &[("@_user_1", "ou_colleague")]);
+        assert_eq!(incoming(&to_colleague, None).await.len(), 1);
+    }
+
+    /// 私聊不看 @。
+    #[tokio::test]
+    async fn private_chat_needs_no_mention() {
+        let mut private = group_event("/status", &[]);
+        private["event"]["message"]["chat_type"] = "p2p".into();
+        assert_eq!(incoming(&private, Some(BOT)).await.len(), 1);
     }
 }

@@ -1708,6 +1708,8 @@ impl ConnectionManager {
                 );
                 return Err(AcpError::TurnInProgress);
             }
+            // 分叉没存上的连接什么都不发（dodoer #2350）。
+            fork_unsynced::admit(conn_id)?;
             // auto-resume (#1192): last checks, then commit
             expect.map(|e| e.admit(&s)).transpose()?;
             s.turn_in_flight = true;
@@ -2010,6 +2012,8 @@ impl ConnectionManager {
         // A send meant to follow one turn (auto-resume, #1192): no newer turn,
         // not past its cap.
         early_check.transpose()?;
+        // 分叉没存上的连接拒发（dodoer #2350）：在改行状态、广播用户消息之前。
+        fork_unsynced::admit(conn_id)?;
 
         // A conversation the user moved to another folder must not run a turn
         // on a connection started in the folder it left — on the already-linked
@@ -3212,13 +3216,24 @@ impl ConnectionManager {
                 let forked_session_id = protocol_result.forked_session_id;
                 let original_session_id = protocol_result.original_session_id;
 
-                let sibling_id = Self::persist_fork_outcome(
+                // 协议已经换到新会话，写库却失败了：连接和行对不上。先打标记再返回错误，
+                // 标记在放开 `prompt_guard` 之前打上，调用方离开了也拒发
+                // （`fork_unsynced`，dodoer #2350）。上面 `Fork` 没发出去、回包失败时
+                // 连接还在旧会话上，不打标记。
+                let sibling_id = match Self::persist_fork_outcome(
                     &db_conn,
                     conversation_id,
                     forked_session_id.clone(),
                     original_session_id.clone(),
                 )
-                .await?;
+                .await
+                {
+                    Ok(id) => id,
+                    Err(e) => {
+                        fork_unsynced::mark(&conn_id_for_task);
+                        return Err(e);
+                    }
+                };
 
                 // Fork mutates the sidebar in two ways the rest of the system
                 // never sees otherwise: the current row's title (`[Fork] …`) and
@@ -3254,7 +3269,11 @@ impl ConnectionManager {
         });
 
         match handle.await {
-            Ok(result) => result,
+            Ok(result) => {
+                // 分叉没存上的连接在这里关掉，前端按行里的旧会话重新连上。
+                fork_unsynced::settle(self, conn_id).await;
+                result
+            }
             Err(join_err) => {
                 tracing::error!(
                     "[ACP][ERROR] fork persistence task did not complete (conn={conn_id}): \
@@ -6568,6 +6587,7 @@ fn report_agent_chosen_values(
 }
 
 pub mod auto_resume_send;
+mod fork_unsynced;
 mod idle_reap;
 #[cfg(test)]
 mod idle_reap_tests;

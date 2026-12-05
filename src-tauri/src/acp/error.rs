@@ -132,6 +132,13 @@ pub enum AcpError {
     /// `settle_cancelled_turn` 会再做一次同样的条件写入，把它补上。
     #[error("the agent was told to stop, but the stopped status could not be saved yet: {0}")]
     CancelStatusUnsaved(String),
+    /// 分叉时智能体已经换到新会话，记录却没写进库：连接和会话行对不上了。
+    /// 这条连接上的发送一律拒绝（什么都不发），连接随后关掉，对话按行里的旧会话重新连上。
+    /// 前端按「the fork was not saved」这几个字认它，改文字要一起改前端。
+    #[error(
+        "the fork was not saved, so this conversation is out of step with its agent; reopen it. Nothing was sent"
+    )]
+    ForkUnsaved,
 }
 
 impl AcpError {
@@ -215,6 +222,7 @@ impl AcpError {
             Self::PromptImagesTooLarge(_) => Some("prompt_images_too_large"),
             Self::SessionLost => Some("session_lost"),
             Self::CancelStatusUnsaved(_) => Some("cancel_status_unsaved"),
+            Self::ForkUnsaved => Some("fork_unsaved"),
             Self::Protocol(_) | Self::InvalidInput(_) => None,
         }
     }
@@ -233,6 +241,8 @@ impl From<AcpError> for AppCommandError {
             | AcpError::InvalidInput(_)
             // 一条消息里的图片太大是调用方发的东西不行，发之前就拒了。
             | AcpError::PromptImagesTooLarge(_)
+            // 分叉没存上的连接拒发：这条连接不能再用，重新打开对话。
+            | AcpError::ForkUnsaved
             | AcpError::ConversationMoved { .. } => AppErrorCode::InvalidInput,
             AcpError::SdkNotInstalled(_)
             | AcpError::PlatformNotSupported(_)

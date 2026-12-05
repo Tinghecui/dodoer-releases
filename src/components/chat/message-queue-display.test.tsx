@@ -384,6 +384,88 @@ describe("MessageQueueDisplay with a failed head", () => {
     expect(headHint?.textContent ?? "").not.toMatch(/failed to send/)
   })
 
+  it("does not call a message that resends by itself a failed send (#2457)", async () => {
+    // 断网时没发出去：联网后会自动发出，不能再写「发送失败」、标红。
+    const reason = "It goes out by itself once the connection is back."
+    const onRetry = vi.fn()
+    const { container } = renderDisplay({
+      queue: [failed("q1", "use pnpm"), item("q2", "run the tests")],
+      onRetry,
+      failedHeadNotice: { reason, autoResend: "connection" },
+    })
+    const hint = container.querySelector("[data-queue-hint]")
+    expect(hint).toHaveTextContent(reason)
+    expect(hint).not.toHaveTextContent(TQ.failedHeadHint)
+    expect(hint).not.toHaveTextContent(TQ.failedSingleHint)
+    expect(hint).not.toHaveClass("text-destructive")
+    expect(hint).toHaveClass("text-muted-foreground")
+    const row = container.querySelector('[data-queue-item="1"]')
+    expect(row).not.toHaveTextContent(TQ.sendFailed)
+    expect(row).toHaveTextContent(TQ.waitingConnection)
+    expect(row?.className ?? "").not.toMatch(/destructive/)
+    // 不显眼的「现在重试」还在，删除也在
+    expect(screen.queryByRole("button", { name: TQ.retry })).toBeNull()
+    const retryNow = screen.getByRole("button", { name: TQ.retryNow })
+    expect(retryNow.className).not.toMatch(/destructive/)
+    await userEvent.click(retryNow)
+    expect(onRetry).toHaveBeenCalledWith("q1")
+  })
+
+  it("marks a head waiting for the agent as waiting, not failed (#2457)", () => {
+    const { container } = renderDisplay({
+      queue: [failed("q1", "use pnpm")],
+      onRetry: vi.fn(),
+      failedHeadNotice: { reason: "Reconnecting.", autoResend: "agent" },
+    })
+    const row = container.querySelector('[data-queue-item="1"]')
+    expect(row).toHaveTextContent(TQ.waitingAgent)
+    expect(row).not.toHaveTextContent(TQ.sendFailed)
+    expect(container.querySelector("[data-queue-hint]")).not.toHaveTextContent(
+      TQ.failedSingleHint
+    )
+  })
+
+  it("keeps a later failed row red while the head resends by itself", () => {
+    const { container } = renderDisplay({
+      queue: [failed("q1", "use pnpm"), failed("q2", "run the tests")],
+      onRetry: vi.fn(),
+      failedHeadNotice: { reason: "Back soon.", autoResend: "connection" },
+    })
+    const second = container.querySelector('[data-queue-item="2"]')
+    expect(second).toHaveTextContent(TQ.sendFailed)
+  })
+
+  it("renders the Chinese waiting copy (#2457)", () => {
+    const { container } = render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <MessageQueueDisplay
+          queue={[failed("q1", "use pnpm")]}
+          onReorder={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          onRetry={vi.fn()}
+          editingItemId={null}
+          failedHeadNotice={{
+            reason: "联网后自动发出。",
+            autoResend: "connection",
+          }}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(container.querySelector("[data-queue-hint]")).toHaveTextContent(
+      "联网后自动发出。"
+    )
+    expect(container.querySelector("[data-queue-hint]")).not.toHaveTextContent(
+      "发送失败"
+    )
+    expect(container.querySelector('[data-queue-item="1"]')).toHaveTextContent(
+      "等待联网"
+    )
+    expect(container.querySelector('[data-queue-item="1"]')).toHaveTextContent(
+      "现在重试"
+    )
+  })
+
   it("still offers retry and remove on the failed row", async () => {
     const onRetry = vi.fn()
     const onDelete = vi.fn()

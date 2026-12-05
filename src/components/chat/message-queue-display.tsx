@@ -23,6 +23,12 @@ export interface QueueFailedHeadNotice {
    * 只说能重试或删除（和 `reason` 那句不打架）。
    */
   sent?: boolean
+  /**
+   * Cowork（#2457）：这条没真的失败，等条件好了会自己再发一次：`connection`
+   * 是等联网，`agent` 是等智能体就绪。提示只说 `reason`、不标红，行上写「等待联网」
+   * 或「等待就绪」，重试换成不显眼的「现在重试」。
+   */
+  autoResend?: "connection" | "agent"
 }
 
 interface MessageQueueDisplayProps {
@@ -62,6 +68,9 @@ interface QueueItemProps {
   onEdit: (id: string) => void
   onDelete: (id: string) => void
   onRetry?: (id: string) => void
+  /** Cowork（#2457）：队首失败但会自己重发时，等的是什么（见
+   *  {@link QueueFailedHeadNotice.autoResend}）。这一行不当失败显示。 */
+  pending?: "connection" | "agent"
   onSteerItem?: (id: string) => Promise<void> | void
   steerChannel: "native" | "pull"
   /** Whether an insert from ANY row is in flight — every row's button is
@@ -76,6 +85,7 @@ function QueueItem({
   onEdit,
   onDelete,
   onRetry,
+  pending,
   onSteerItem,
   steerChannel,
   steering,
@@ -83,6 +93,8 @@ function QueueItem({
 }: QueueItemProps) {
   const t = useTranslations("Folder.chat.messageQueue")
   const dragControls = useDragControls()
+  // 会自己重发的那条不算失败：不标红、不写「发送失败」
+  const failed = item.failed === true && !pending
 
   // Keep the action visible, but disable a row that cannot be sent safely:
   // a draft carrying attachments on a pull-tool session. The pull channel
@@ -115,9 +127,10 @@ function QueueItem({
         // 间距同时告诉重试、引导按钮，触屏上它们的点按区域各伸进空隙的一半
         TOUCH_GAP_1,
         "bg-[var(--g-fill1)] border-transparent",
-        item.failed && "border-destructive/60 bg-destructive/5"
+        failed && "border-destructive/60 bg-destructive/5"
       )}
-      data-queue-failed={item.failed ? "" : undefined}
+      data-queue-failed={failed ? "" : undefined}
+      data-queue-pending={pending ? "" : undefined}
     >
       <button
         type="button"
@@ -132,12 +145,28 @@ function QueueItem({
       <span className="min-w-0 flex-1 truncate text-3xs text-foreground/80">
         {item.draft.displayText}
       </span>
-      {item.failed && (
+      {failed && (
         <span className="shrink-0 text-3xs text-destructive">
           {t("sendFailed")}
         </span>
       )}
-      {item.failed && onRetry && (
+      {pending && (
+        <span className="shrink-0 text-3xs text-muted-foreground">
+          {t(pending === "agent" ? "waitingAgent" : "waitingConnection")}
+        </span>
+      )}
+      {pending && onRetry && (
+        <button
+          type="button"
+          onClick={() => onRetry(item.id)}
+          className={`relative inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-1 text-muted-foreground hover:bg-muted-foreground/15 ${COARSE_HIT_32}`}
+          title={t("retryItem")}
+        >
+          <RotateCcw className="h-2.5 w-2.5" />
+          <span>{t("retryNow")}</span>
+        </button>
+      )}
+      {failed && onRetry && (
         <button
           type="button"
           onClick={() => onRetry(item.id)}
@@ -255,6 +284,10 @@ export function MessageQueueDisplay({
   // untrue. Say what is holding the queue and how to release it. Judged on
   // the whole queue: a failed head under edit still holds the rest.
   const headFailed = queue[0].failed === true
+  // Cowork（#2457）：队首会自己重发（断网、等智能体就绪），不当失败说
+  const headAutoResend = headFailed
+    ? (failedHeadNotice?.autoResend ?? null)
+    : null
   const failedShown = shown.filter((item) => item.failed === true).length
   const retryAllButton =
     onRetryAll && failedShown >= 2 ? (
@@ -272,7 +305,19 @@ export function MessageQueueDisplay({
 
   return (
     <div className="pb-1">
-      {headFailed ? (
+      {headAutoResend ? (
+        <p
+          data-queue-hint
+          data-queue-blocked=""
+          data-queue-auto-resend=""
+          className="mb-1 text-xs leading-relaxed text-muted-foreground"
+        >
+          {retryAllButton}
+          {failedHeadNotice?.reason ? (
+            <span data-queue-blocked-reason="">{failedHeadNotice.reason}</span>
+          ) : null}
+        </p>
+      ) : headFailed ? (
         <p
           data-queue-hint
           data-queue-blocked=""
@@ -328,6 +373,9 @@ export function MessageQueueDisplay({
             onEdit={onEdit}
             onDelete={onDelete}
             onRetry={onRetry}
+            pending={
+              item === queue[0] && headAutoResend ? headAutoResend : undefined
+            }
             onSteerItem={onSteerItem}
             steerChannel={steerChannel}
             steering={steeringId !== null}

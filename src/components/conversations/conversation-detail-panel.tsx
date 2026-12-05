@@ -3848,12 +3848,14 @@ const ConversationTabView = memo(function ConversationTabView({
         reason: coworkT("queueNotReadyReason", {
           agent: getAgentLabel(selectedAgent),
         }),
+        // 会自己再发，不当失败说（#2457）
+        autoResend: "agent",
       }
     }
     // Could not reach the server when it was sent (#1962): it is resent once
-    // by itself when the connection is back.
+    // by itself when the connection is back. 不写「发送失败」（#2457）。
     if (queueHeadFailure === "offline") {
-      return { reason: coworkT("queueOfflineReason") }
+      return { reason: coworkT("queueOfflineReason"), autoResend: "connection" }
     }
     return null
   }, [

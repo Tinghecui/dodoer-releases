@@ -160,8 +160,7 @@ const en = {
   // send-failed notice, and the reason above the failed queue row.
   sendOfflineWillResend:
     "Message not sent: can't reach the server. It goes out by itself once the connection is back.",
-  queueOfflineReason:
-    "Not sent while the connection was down. It goes out by itself once the connection is back.",
+  queueOfflineReason: "It goes out by itself once you are back online.",
   // Lending this computer's shell to a remote workspace
   // (`status-bar-host-ssh.tsx`, `docs/host-ssh.md`).
   hostSshTitle: "Lend this computer to agents",
@@ -498,7 +497,7 @@ const zhCN: Record<CoworkTextKey, string> = {
   queueNotReadyReason:
     "{agent} 迟迟没有就绪，已经重新连接；就绪后会自动再发一次。",
   sendOfflineWillResend: "消息还没发出：连不上服务器。连接恢复后会自动发出。",
-  queueOfflineReason: "连接断开时没发出去，连接恢复后会自动发出。",
+  queueOfflineReason: "联网后自动发出。",
   hostSshTitle: "把这台电脑借给智能体",
   hostSshTooltipOn: "这台电脑已借给这个工作区的智能体",
   hostSshTooltipOff: "这台电脑没有借给这个工作区",
@@ -800,7 +799,7 @@ const zhTW: Record<CoworkTextKey, string> = {
   queueNotReadyReason:
     "{agent} 遲遲沒有就緒，已經重新連線；就緒後會自動再送一次。",
   sendOfflineWillResend: "訊息還沒送出：連不上伺服器。連線恢復後會自動送出。",
-  queueOfflineReason: "連線中斷時沒送出去，連線恢復後會自動送出。",
+  queueOfflineReason: "連線後自動送出。",
   hostSshTitle: "把這台電腦借給智慧體",
   hostSshTooltipOn: "這台電腦已借給這個工作區的智慧體",
   hostSshTooltipOff: "這台電腦沒有借給這個工作區",

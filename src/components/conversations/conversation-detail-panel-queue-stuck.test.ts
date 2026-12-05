@@ -771,6 +771,29 @@ describe("a message that timed out waiting for the agent to be ready", () => {
   })
 })
 
+// #2457：断网没发出去、等智能体就绪的那条会自己再发，排队区不能同时写「发送失败」。
+describe("a queued head that resends by itself", () => {
+  const notice = () =>
+    between(
+      "const queueFailedHeadNotice = useMemo",
+      "// Click-to-insert for a queued row"
+    )
+
+  it("marks the offline head as waiting for the connection", () => {
+    expect(notice()).toMatch(
+      /queueHeadFailure === "offline"\)\s*\{\s*return \{\s*reason: coworkT\("queueOfflineReason"\),\s*autoResend: "connection",?\s*\}/
+    )
+  })
+
+  it("marks the not_ready head as waiting for the agent", () => {
+    const n = notice()
+    const branch = n.slice(n.indexOf('queueHeadFailure === "not_ready"'))
+    expect(branch.slice(0, branch.indexOf("}\n    }"))).toContain(
+      'autoResend: "agent"'
+    )
+  })
+})
+
 // #970：发出去的那条带着 clientMessageId 存下，退出重开后会话里有同一个 id
 // 的用户消息时，读回的「发送失败」拿掉。
 describe("a send that reached the backend before a quit", () => {

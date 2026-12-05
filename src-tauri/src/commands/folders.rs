@@ -5463,6 +5463,13 @@ pub async fn get_file_tree(
     // 遍历是同步的文件系统调用，慢的网络磁盘上要很久：放到阻塞线程池里做，
     // 不占住异步工作线程（否则整个服务都接不了连接）。
     tokio::task::spawn_blocking(move || {
+        // 无权读取的目录要报「权限不足」，不然下面的遍历会把它当成空目录。
+        // 其他读取错误、更深层的不可读子目录仍由遍历静默跳过。
+        if let Err(e) = std::fs::read_dir(&root) {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                return Err(AppCommandError::io(e));
+            }
+        }
         let mut visited = HashSet::new();
         build_file_tree(&root, depth, &mut visited)
     })
@@ -8108,6 +8115,89 @@ mod tests {
             assert_eq!(tree.len(), 40);
             assert!(seen > 0, "the walk held the only async worker");
         });
+    }
+
+    /// 展开一个无权读取的目录时要报「权限不足」，不能看起来和空目录一样；
+    /// 空目录、可读目录照旧，父目录照样列出这几个目录。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn file_tree_of_an_unreadable_folder_is_permission_denied() {
+        use crate::app_error::AppErrorCode;
+        use std::os::unix::fs::PermissionsExt;
+
+        /// 测试结束（包括断言失败）时把权限改回去，tempdir 才删得掉。
+        struct RestorePerms(PathBuf);
+        impl Drop for RestorePerms {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let root = tempfile::tempdir().expect("root");
+        let locked = root.path().join("locked");
+        let empty = root.path().join("empty");
+        let readable = root.path().join("readable");
+        for d in [&locked, &empty, &readable] {
+            std::fs::create_dir(d).expect("mkdir");
+        }
+        std::fs::write(locked.join("hidden.txt"), b"x").expect("write");
+        std::fs::write(readable.join("open.txt"), b"x").expect("write");
+
+        {
+            let _guard = RestorePerms(locked.clone());
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+                .expect("chmod 000");
+            if std::fs::read_dir(&locked).is_ok() {
+                eprintln!("跳过：以 root 身份运行，chmod 000 不起作用");
+                return;
+            }
+
+            let err = get_file_tree(locked.to_string_lossy().into_owned(), Some(1))
+                .await
+                .expect_err("an unreadable folder is an error, not an empty list");
+            assert!(
+                matches!(err.code, AppErrorCode::PermissionDenied),
+                "{err:?}"
+            );
+
+            let nodes = get_file_tree(empty.to_string_lossy().into_owned(), Some(1))
+                .await
+                .expect("empty folder");
+            assert!(nodes.is_empty(), "{nodes:?}");
+
+            let nodes = get_file_tree(readable.to_string_lossy().into_owned(), Some(1))
+                .await
+                .expect("readable folder");
+            assert!(
+                nodes
+                    .iter()
+                    .any(|n| matches!(n, FileTreeNode::File { name, .. } if name == "open.txt")),
+                "{nodes:?}"
+            );
+
+            let nodes = get_file_tree(root.path().to_string_lossy().into_owned(), Some(1))
+                .await
+                .expect("parent folder");
+            for want in ["locked", "empty", "readable"] {
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|n| matches!(n, FileTreeNode::Dir { name, .. } if name == want)),
+                    "parent lists {want}: {nodes:?}"
+                );
+            }
+        }
+
+        // 守卫恢复权限以后，同一个目录能列出文件。
+        let nodes = get_file_tree(locked.to_string_lossy().into_owned(), Some(1))
+            .await
+            .expect("restored folder");
+        assert!(
+            nodes
+                .iter()
+                .any(|n| matches!(n, FileTreeNode::File { name, .. } if name == "hidden.txt")),
+            "{nodes:?}"
+        );
     }
 
     /// #202: pushing from a repository without a remote reads as "no

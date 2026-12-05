@@ -31,8 +31,20 @@ const telemetry = vi.hoisted(() => ({
   isTelemetryOn: () => telemetry.on,
   subscribeTelemetry: () => () => {},
   sendFeedback: vi.fn(() => true),
+  reportError: vi.fn(),
 }))
 vi.mock("@/lib/telemetry", () => telemetry)
+
+// 「账户」一节的身份区（#2461）：`cowork_team` 走假的命令层，服务器地址固定。
+const transport = vi.hoisted(() => ({
+  call: vi.fn(),
+  base: "https://ws-alice.example.test",
+}))
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
+  getTransport: () => ({ call: transport.call }),
+  getServerBaseUrl: () => transport.base,
+}))
 
 vi.mock("@/lib/cowork/upgrade", () => ({
   useCoworkUpgradeHint: () => null,
@@ -46,6 +58,7 @@ vi.mock("next/navigation", () => ({
 }))
 
 import { resetShellRememberForTests } from "@/lib/cowork/shell-credentials"
+import { resetCoworkTeamForTests } from "@/lib/cowork/team"
 import { CoworkAccountSettings } from "./account-settings"
 
 const portalInfo: CoworkInfo = {
@@ -85,6 +98,11 @@ function renderPage(locale: "en" | "zh-CN" = "zh-CN") {
 
 beforeEach(() => {
   resetShellRememberForTests()
+  resetCoworkTeamForTests()
+  transport.call.mockReset()
+  transport.call.mockRejectedValue({
+    error: { code: "not_implemented", message: "501" },
+  })
   localStorage.clear()
   vi.clearAllMocks()
   post.mockReset()
@@ -141,6 +159,85 @@ describe("CoworkAccountSettings — 账户", () => {
     win.__CODEG_SHELL__ = "ios"
     renderPage()
     expect(screen.queryByRole("region", { name: "服务器" })).toBeNull()
+  })
+})
+
+describe("CoworkAccountSettings — 我是谁、在哪台（#2461）", () => {
+  const STATUS = {
+    applicable: true,
+    enabled: true,
+    me: { name: "alice", label: "Alice Chen" },
+    leaderOf: [],
+    portalUrl: null,
+  }
+
+  it("「账户」一节最上面是显示名、用户名、服务器主机名，原来的说明还在", async () => {
+    state.info = portalInfo
+    transport.call.mockResolvedValue(STATUS)
+    renderPage("en")
+    const block = await screen.findByTestId("cowork-account-identity")
+    await waitFor(() => expect(block).toHaveTextContent("Alice Chen"))
+    expect(block).toHaveTextContent("alice")
+    expect(block).toHaveTextContent("ws-alice.example.test")
+    expect(block).not.toHaveTextContent("Admin")
+    expect(
+      screen.getByText("Your CoTeam account on this server.")
+    ).toBeInTheDocument()
+    // 设置页单独打开时只探这一次
+    expect(transport.call).toHaveBeenCalledTimes(1)
+  })
+
+  it("兼管理员有「管理员」标记", async () => {
+    state.info = portalInfo
+    transport.call.mockResolvedValue({ ...STATUS, admin: true })
+    renderPage("zh-CN")
+    expect(await screen.findByText("管理员")).toBeInTheDocument()
+  })
+
+  it("个人模式（applicable 为假）也显示名字", async () => {
+    state.info = portalInfo
+    transport.call.mockResolvedValue({
+      ...STATUS,
+      applicable: false,
+      me: { name: "alice", label: "" },
+    })
+    renderPage("en")
+    const block = await screen.findByTestId("cowork-account-identity")
+    await waitFor(() => expect(block).toHaveTextContent("alice"))
+    expect(within(block).getAllByText("alice")).toHaveLength(1)
+  })
+
+  it.each([
+    [
+      "服务器回 501",
+      () =>
+        transport.call.mockRejectedValue({
+          error: { code: "not_implemented", message: "501" },
+        }),
+    ],
+    [
+      "回 signedOut",
+      () => transport.call.mockResolvedValue({ signedOut: true }),
+    ],
+    [
+      "请求失败",
+      () => transport.call.mockRejectedValue(new Error("network down")),
+    ],
+  ])("%s：只显示服务器主机名，不报错、不留空行", async (_name, setup) => {
+    state.info = portalInfo
+    setup()
+    renderPage("en")
+    await waitFor(() => expect(transport.call).toHaveBeenCalled())
+    const block = screen.getByTestId("cowork-account-identity")
+    expect(block.children).toHaveLength(1)
+    expect(block).toHaveTextContent(/^ws-alice\.example\.test$/)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("不在门户模式时没有身份区，也不探 status", () => {
+    renderPage("en")
+    expect(screen.queryByTestId("cowork-account-identity")).toBeNull()
+    expect(transport.call).not.toHaveBeenCalled()
   })
 })
 

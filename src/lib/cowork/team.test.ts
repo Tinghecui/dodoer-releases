@@ -105,6 +105,66 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe("我是谁（#2461）：探测 status 时记下身份", () => {
+  it("团队功能可用时记下显示名、用户名和管理员标记", async () => {
+    answer({ status: { ...STATUS, admin: true } })
+    expect(await probeCoworkTeam()).toBe(true)
+    expect(useCoworkTeamStore.getState().identity).toEqual({
+      name: "alice",
+      label: "爱丽丝",
+      admin: true,
+    })
+  })
+
+  it("个人模式（applicable 为假）团队功能不可用，身份照样拿得到", async () => {
+    answer({ status: { ...STATUS, applicable: false } })
+    expect(await probeCoworkTeam()).toBe(false)
+    const s = useCoworkTeamStore.getState()
+    expect(s.available).toBe(false)
+    expect(s.status).toBeNull()
+    expect(s.identity).toEqual({ name: "alice", label: "爱丽丝", admin: false })
+  })
+
+  it("服务器回 501、回 signedOut、请求失败时没有身份", async () => {
+    answer({ status: STATUS })
+    await probeCoworkTeam()
+    expect(useCoworkTeamStore.getState().identity).not.toBeNull()
+
+    env.call.mockRejectedValue({
+      error: { code: "not_implemented", message: "501" },
+    })
+    await probeCoworkTeam()
+    expect(useCoworkTeamStore.getState().identity).toBeNull()
+
+    answer({ status: STATUS })
+    await probeCoworkTeam()
+    answer({ status: { signedOut: true } })
+    await probeCoworkTeam()
+    expect(useCoworkTeamStore.getState().identity).toBeNull()
+
+    answer({ status: STATUS })
+    await probeCoworkTeam()
+    env.call.mockRejectedValue(new Error("network down"))
+    await probeCoworkTeam()
+    expect(useCoworkTeamStore.getState().identity).toBeNull()
+  })
+
+  it("别的命令收到 signedOut（门户会话过期）马上清掉上一次的名字", async () => {
+    answer({ status: STATUS, targets: { signedOut: true } })
+    await probeCoworkTeam()
+    expect(useCoworkTeamStore.getState().identity?.name).toBe("alice")
+    await expect(teamTargets()).rejects.toMatchObject({ code: "signed_out" })
+    expect(useCoworkTeamStore.getState().identity).toBeNull()
+  })
+
+  it("同时探两次只发一次 status", async () => {
+    answer({ status: STATUS })
+    const [a, b] = await Promise.all([probeCoworkTeam(), probeCoworkTeam()])
+    expect([a, b]).toEqual([true, true])
+    expect(ops()).toEqual(["status"])
+  })
+})
+
 describe("团队功能可不可用（status）", () => {
   it("命令不存在：服务器回 501", async () => {
     env.call.mockRejectedValue({

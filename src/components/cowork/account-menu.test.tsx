@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -30,6 +30,7 @@ const telemetry = vi.hoisted(() => ({
   isTelemetryOn: () => telemetry.on,
   subscribeTelemetry: () => () => {},
   sendFeedback: vi.fn(() => true),
+  reportError: vi.fn(),
 }))
 vi.mock("@/lib/telemetry", () => telemetry)
 
@@ -59,14 +60,39 @@ vi.mock("@/lib/cowork/upgrade", () => ({
   openCoworkUpgrade: upgrade.openCoworkUpgrade,
 }))
 
+// 身份区（#2461）：`cowork_team` 走假的命令层，服务器地址固定。
+const transport = vi.hoisted(() => ({
+  call: vi.fn(),
+  base: "https://ws-alice.example.test",
+}))
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
+  getTransport: () => ({ call: transport.call }),
+  getServerBaseUrl: () => transport.base,
+}))
+
+import { resetCoworkTeamForTests } from "@/lib/cowork/team"
+import { useCoworkTeamStore } from "@/stores/cowork-team-store"
 import { CoworkAccountMenu } from "./account-menu"
 
-function renderMenu(locale: "en" | "zh-CN" = "en") {
+function renderMenu(
+  locale: "en" | "zh-CN" = "en",
+  props: { showName?: boolean } = {}
+) {
   return render(
     <NextIntlClientProvider locale={locale} messages={{}}>
-      <CoworkAccountMenu />
+      <CoworkAccountMenu {...props} />
     </NextIntlClientProvider>
   )
+}
+
+/** `status` 回这个人；`null` 是服务器回 501（没有控制面）。 */
+function statusAnswers(status: unknown) {
+  transport.call.mockImplementation(async () => {
+    if (status === null)
+      throw { error: { code: "not_implemented", message: "501" } }
+    return status
+  })
 }
 
 const portalInfo: CoworkInfo = {
@@ -78,6 +104,10 @@ const portalInfo: CoworkInfo = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetCoworkTeamForTests()
+  transport.call.mockReset()
+  transport.base = "https://ws-alice.example.test"
+  statusAnswers(null)
   state.info = null
   upgrade.hint = null
   upgrade.enabledWith = []
@@ -339,5 +369,150 @@ describe("CoworkAccountMenu", () => {
     expect(
       await screen.findByRole("menuitem", { name: "切换服务器" })
     ).toBeInTheDocument()
+  })
+})
+
+describe("CoworkAccountMenu — 我是谁、在哪台（#2461）", () => {
+  const STATUS = {
+    applicable: true,
+    enabled: true,
+    me: { name: "alice", label: "Alice Chen" },
+    leaderOf: [],
+    portalUrl: null,
+  }
+
+  async function openMenu() {
+    await userEvent.click(screen.getByRole("button", { name: "Account" }))
+    return screen.findByRole("menu")
+  }
+
+  it("有显示名：最上面是显示名、用户名和服务器主机名，不可点", async () => {
+    state.info = portalInfo
+    statusAnswers(STATUS)
+    renderMenu()
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Account" })).toHaveAttribute(
+        "title",
+        "Alice Chen · ws-alice.example.test"
+      )
+    )
+    const menu = await openMenu()
+    const block = within(menu).getByTestId("cowork-account-identity")
+    expect(block).toHaveTextContent("Alice Chen")
+    expect(block).toHaveTextContent("alice")
+    expect(block).toHaveTextContent("ws-alice.example.test")
+    expect(block).not.toHaveTextContent("https://")
+    expect(block).not.toHaveTextContent("Admin")
+    expect(block.closest("[role=menuitem]")).toBeNull()
+    // 身份区在第一项菜单之前
+    const first = within(menu).getAllByRole("menuitem")[0]
+    expect(
+      block.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+  })
+
+  it("只有用户名：显示用户名一次", async () => {
+    state.info = portalInfo
+    statusAnswers({ ...STATUS, me: { name: "alice", label: "" } })
+    renderMenu()
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Account" })).toHaveAttribute(
+        "title",
+        "alice · ws-alice.example.test"
+      )
+    )
+    const block = within(await openMenu()).getByTestId(
+      "cowork-account-identity"
+    )
+    expect(within(block).getAllByText("alice")).toHaveLength(1)
+  })
+
+  it("兼管理员有「管理员」标记", async () => {
+    state.info = portalInfo
+    statusAnswers({ ...STATUS, admin: true })
+    renderMenu("zh-CN")
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "账户" })).toHaveAttribute(
+        "title",
+        "Alice Chen · ws-alice.example.test"
+      )
+    )
+    await userEvent.click(screen.getByRole("button", { name: "账户" }))
+    const block = within(await screen.findByRole("menu")).getByTestId(
+      "cowork-account-identity"
+    )
+    expect(within(block).getByText("管理员")).toBeInTheDocument()
+  })
+
+  it("拿不到身份（服务器回 501）只显示服务器主机名，不报错、不留空行", async () => {
+    state.info = portalInfo
+    statusAnswers(null)
+    renderMenu()
+    await waitFor(() => expect(transport.call).toHaveBeenCalled())
+    expect(screen.getByRole("button", { name: "Account" })).toHaveAttribute(
+      "title",
+      "ws-alice.example.test"
+    )
+    const block = within(await openMenu()).getByTestId(
+      "cowork-account-identity"
+    )
+    expect(block.children).toHaveLength(1)
+    expect(block).toHaveTextContent(/^ws-alice\.example\.test$/)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("个人模式（applicable 为假）也显示名字", async () => {
+    state.info = portalInfo
+    statusAnswers({ ...STATUS, applicable: false })
+    renderMenu()
+    const block = within(await openMenu()).getByTestId(
+      "cowork-account-identity"
+    )
+    await waitFor(() => expect(block).toHaveTextContent("Alice Chen"))
+  })
+
+  it("侧栏展开时按钮上显示显示名，只有图标时不显示", async () => {
+    state.info = portalInfo
+    statusAnswers(STATUS)
+    const { unmount } = renderMenu("en", { showName: true })
+    expect(await screen.findByTestId("cowork-account-name")).toHaveTextContent(
+      "Alice Chen"
+    )
+    unmount()
+    renderMenu()
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Account" })).toHaveAttribute(
+        "title",
+        "Alice Chen · ws-alice.example.test"
+      )
+    )
+    expect(screen.queryByTestId("cowork-account-name")).toBeNull()
+  })
+
+  it("新版本的小圆点照旧", async () => {
+    state.info = portalInfo
+    statusAnswers(STATUS)
+    upgrade.hint = { current: "0.1.0", latest: "0.2.0", url: "/u" }
+    renderMenu("en", { showName: true })
+    await screen.findByTestId("cowork-account-name")
+    expect(screen.getByTestId("cowork-upgrade-dot")).toBeInTheDocument()
+  })
+
+  it("登录过期（signedOut）后不再显示上一次的名字", async () => {
+    state.info = portalInfo
+    statusAnswers(STATUS)
+    renderMenu("en", { showName: true })
+    await screen.findByTestId("cowork-account-name")
+    act(() => useCoworkTeamStore.getState().setIdentity(null))
+    expect(screen.queryByTestId("cowork-account-name")).toBeNull()
+    expect(screen.getByRole("button", { name: "Account" })).toHaveAttribute(
+      "title",
+      "ws-alice.example.test"
+    )
+  })
+
+  it("不在门户（非 Cowork 构建）时不探 status", () => {
+    renderMenu()
+    expect(transport.call).not.toHaveBeenCalled()
   })
 })

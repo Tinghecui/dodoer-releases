@@ -333,6 +333,9 @@ const en = {
   // Settings → Account (`account-settings.tsx`, #1986): the account menu's
   // entries, and in the iOS app the servers saved on this phone.
   accountDescription: "Your CoTeam account on this server.",
+  // #2461: who is signed in and to which server (account menu, Settings → Account).
+  accountAdmin: "Admin",
+  accountTriggerTitle: "{name} · {host}",
   servers: "Servers",
   serversDescription: "Servers saved in this app. Tap one to switch to it.",
   serversCurrent: "In use",
@@ -632,6 +635,8 @@ const zhCN: Record<CoworkTextKey, string> = {
   modelSwitchNextMark: "下一条起用",
   modelSwitchPendingMark: "正在切换",
   accountDescription: "你在这台服务器上的 CoTeam 账户。",
+  accountAdmin: "管理员",
+  accountTriggerTitle: "{name} · {host}",
   servers: "服务器",
   serversDescription: "这个应用里保存的服务器，点一台就切过去。",
   serversCurrent: "正在用",
@@ -928,6 +933,8 @@ const zhTW: Record<CoworkTextKey, string> = {
   modelSwitchNextMark: "下一則起用",
   modelSwitchPendingMark: "正在切換",
   accountDescription: "你在這台伺服器上的 CoTeam 帳戶。",
+  accountAdmin: "管理員",
+  accountTriggerTitle: "{name} · {host}",
   servers: "伺服器",
   serversDescription: "這個應用程式裡儲存的伺服器，點一台就切過去。",
   serversCurrent: "使用中",

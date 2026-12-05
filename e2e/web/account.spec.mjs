@@ -1,7 +1,8 @@
-// 固定用例：账户（登录失效以后怎么回来）。
+// 固定用例：账户。
+// Q16（#2461）：账户菜单和「设置 → 账户」看得到我是谁、在哪台。只看不改，不造数据。
 // Q17（#2462）：门户会话过期后，「会话已过期」弹框里点一次「前往登录」就到门户登录页，登录完回到原来那一页。
-// 只在现搭的真 Cowork 上走：要删 alice 的门户 cookie，验收机的长期账户不动，裸 codeg-server 没有门户。
 // A7（#2463）：CoTeam 的登录页说团队账户和「我的设备」，不再说上游的「桌面端」「设置 → Web 服务」。
+// 只在现搭的真 Cowork 上走：alice 经门户登录进工作区；Q17 要删 alice 的门户 cookie，验收机的长期账户不动，裸 codeg-server 没有门户。
 // 每条测试一个新的浏览器上下文；用例之间互不依赖。
 import {
   test,
@@ -13,8 +14,58 @@ import {
   shot,
   enterWorkspace,
   portalLogin,
+  api,
   hostOf,
 } from "./lib.mjs"
+
+// 界面上该显示的名字：服务器 `cowork_team` 的 status 里的显示名，没填用用户名
+async function expectedName(page) {
+  const r = await api(page, ME.url, "cowork_team", { op: "status" })
+  let me = {}
+  try {
+    me = JSON.parse(r.body).me || {}
+  } catch {}
+  const label = typeof me.label === "string" ? me.label.trim() : ""
+  return label || (typeof me.name === "string" && me.name) || ME.name
+}
+
+test("Q16 账户里看得到我是谁、在哪台", async ({ page }) => {
+  test.skip(!COWORK, "只在现搭的真 Cowork 上走")
+  await enterWorkspace(page)
+  const host = hostOf(ME.url)
+  const name = await expectedName(page)
+
+  await point(
+    "点开账户菜单，最上面有自己的名字和工作区的主机名",
+    "账户菜单里看不到自己的名字或服务器地址",
+    async () => {
+      await page
+        .getByRole("button", { name: /^(账户|帳戶|Account)$/ })
+        .first()
+        .click()
+      const block = page
+        .getByRole("menu")
+        .getByTestId("cowork-account-identity")
+      await expect(block).toBeVisible({ timeout: 15_000 })
+      await expect(block).toContainText(name, { timeout: 15_000 })
+      await expect(block).toContainText(host)
+      await page.keyboard.press("Escape")
+    }
+  )
+
+  await point(
+    "「设置 → 账户」最上面有同样的名字和主机名",
+    "设置的账户页看不到自己的名字或服务器地址",
+    async () => {
+      await page.goto(`${ME.url}/settings/account`)
+      const block = page.getByTestId("cowork-account-identity")
+      await expect(block).toBeVisible({ timeout: 20_000 })
+      await expect(block).toContainText(name, { timeout: 15_000 })
+      await expect(block).toContainText(host)
+      await shot(page, "Q16", "设置账户页身份")
+    }
+  )
+})
 
 test("Q17 登录过期后一次点击回到原来那一页", async ({ page }) => {
   test.skip(!COWORK, "只在真 Cowork 上走（要删门户的会话 cookie）")

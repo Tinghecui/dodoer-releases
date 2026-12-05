@@ -18,6 +18,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { useOptionalSidebarContext } from "@/contexts/sidebar-context"
 import { useIsIosShell } from "@/hooks/use-ios-shell"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
@@ -133,6 +134,9 @@ export function StatusBar() {
  * computer has connected to this workspace.
  */
 export function StatusBarLeft({ className }: { className?: string }) {
+  // 侧栏展开时这一排在侧栏底部，账户按钮图标右边显示显示名（#2461）；收起时
+  // 是左下角的胶囊，只留图标。
+  const sidebarOpen = useOptionalSidebarContext()?.isOpen === true
   // iOS 应用里（大屏横着的桌面布局）侧栏底部那一排和左下角胶囊都不要（#1986）。
   if (useIsIosShell()) return null
   return (
@@ -153,6 +157,7 @@ export function StatusBarLeft({ className }: { className?: string }) {
         <CoworkAccountMenu
           className="shrink-0 rounded-full hover:bg-[var(--g-hover)]"
           side="top"
+          showName={sidebarOpen}
         />
       </div>
     </div>

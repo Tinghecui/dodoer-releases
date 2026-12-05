@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
+import { CoworkAccountIdentity } from "@/components/cowork/account-identity"
 import {
   CoworkFeedbackDialog,
   useTelemetryOn,
@@ -32,6 +33,7 @@ import {
   switchCoworkServer,
 } from "@/lib/cowork/account"
 import { useCoworkText } from "@/lib/cowork/i18n"
+import { useCoworkIdentity } from "@/lib/cowork/identity"
 import { useCoworkInfo } from "@/lib/cowork/info"
 import { maybeRememberShellLogin } from "@/lib/cowork/shell-credentials"
 import { openCoworkUpgrade, useCoworkUpgradeHint } from "@/lib/cowork/upgrade"
@@ -65,16 +67,23 @@ import { cn } from "@/lib/utils"
  * 菜单在工作区里一直挂着，所以 iOS 壳带凭证接口时（#2064）由它在页面加载后
  * 自动记住这台服务器的登录（条件和「一个页面加载最多一次」见
  * `lib/cowork/shell-credentials.ts`；没有凭证接口时什么都不发）。
+ *
+ * 菜单最上面是不可点的身份区（#2461）：显示名、服务器主机名、兼管理员的标记
+ * （`lib/cowork/identity.ts`）。`showName` 时（侧栏展开、在侧栏底部）按钮图标
+ * 右边也显示显示名；只有图标时按钮的悬停说明是「显示名 · 服务器主机名」。
  */
 export function CoworkAccountMenu({
   className,
   iconClassName,
   side = "top",
+  showName = false,
 }: {
   className?: string
   iconClassName?: string
   /** Which way the menu opens: up from the status bar, down from the top chrome. */
   side?: "top" | "bottom"
+  /** 图标右边显示显示名（侧栏展开时的侧栏底部）。 */
+  showName?: boolean
 } = {}) {
   const info = useCoworkInfo()
   const t = useCoworkText()
@@ -84,10 +93,18 @@ export function CoworkAccountMenu({
   const telemetryOn = useTelemetryOn()
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const canSwitchServer = coworkCanSwitchServer()
+  const shown = portal || canSwitchServer
+  const { identity, host } = useCoworkIdentity(shown)
   useEffect(() => {
     void maybeRememberShellLogin(portal)
   }, [portal])
-  if (!portal && !canSwitchServer) return null
+  if (!shown) return null
+  const triggerTitle = identity
+    ? host
+      ? t("accountTriggerTitle", { name: identity.displayName, host })
+      : identity.displayName
+    : host || t("account")
+  const nameOnTrigger = showName && identity !== null
 
   return (
     <>
@@ -95,15 +112,25 @@ export function CoworkAccountMenu({
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
-            size="icon"
+            size={nameOnTrigger ? "sm" : "icon"}
             className={cn(
-              "relative h-6 w-6 hover:text-foreground/80",
+              "relative h-6 hover:text-foreground/80",
+              nameOnTrigger ? "w-auto max-w-32 min-w-0 gap-1 px-1.5" : "w-6",
               className
             )}
-            title={t("account")}
+            title={triggerTitle}
             aria-label={t("account")}
           >
-            <UserRound className={cn("h-3.5 w-3.5", iconClassName)} />
+            <UserRound className={cn("h-3.5 w-3.5 shrink-0", iconClassName)} />
+            {nameOnTrigger && (
+              <span
+                dir="auto"
+                data-testid="cowork-account-name"
+                className="min-w-0 truncate text-xs font-normal"
+              >
+                {identity.displayName}
+              </span>
+            )}
             {upgrade && (
               <span
                 data-testid="cowork-upgrade-dot"
@@ -112,7 +139,21 @@ export function CoworkAccountMenu({
             )}
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" side={side} className="min-w-52">
+        <DropdownMenuContent
+          align="end"
+          side={side}
+          className="max-w-72 min-w-52"
+        >
+          {(identity || host) && (
+            <>
+              <CoworkAccountIdentity
+                identity={identity}
+                host={host}
+                className="px-2 py-1.5"
+              />
+              <DropdownMenuSeparator />
+            </>
+          )}
           {upgrade && (
             <>
               <DropdownMenuItem

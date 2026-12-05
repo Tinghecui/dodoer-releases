@@ -19,6 +19,8 @@ vi.mock("@/lib/telemetry", () => ({
   isTelemetryOn: () => false,
   subscribeTelemetry: () => () => {},
   sendFeedback: vi.fn(() => true),
+  // 菜单挂载时探一次 `status`（#2461），没有服务器时探测失败会记一笔
+  reportError: vi.fn(),
 }))
 
 import { CoworkAccountMenu } from "./account-menu"

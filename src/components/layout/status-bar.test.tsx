@@ -38,9 +38,25 @@ vi.mock("@/components/layout/status-bar-web-service", () => ({
   StatusBarWebService: () => <span data-testid="web-service" />,
 }))
 vi.mock("@/components/cowork/account-menu", () => ({
-  CoworkAccountMenu: ({ side }: { side?: string }) => (
-    <div data-testid="cowork-account" data-side={side} />
+  CoworkAccountMenu: ({
+    side,
+    showName,
+  }: {
+    side?: string
+    showName?: boolean
+  }) => (
+    <div
+      data-testid="cowork-account"
+      data-side={side}
+      data-show-name={String(showName === true)}
+    />
   ),
+}))
+
+// 侧栏开没开（#2461）：null 是不在 SidebarProvider 里。
+const sidebar = vi.hoisted(() => ({ ctx: null as { isOpen: boolean } | null }))
+vi.mock("@/contexts/sidebar-context", () => ({
+  useOptionalSidebarContext: () => sidebar.ctx,
 }))
 
 vi.mock("@/components/cowork/resource-meter", () => ({
@@ -71,6 +87,7 @@ function renderIntl(node: ReactNode) {
 
 beforeEach(() => {
   viewport.mobile = false
+  sidebar.ctx = null
 })
 
 describe("StatusBarLeft", () => {
@@ -79,6 +96,29 @@ describe("StatusBarLeft", () => {
     const menu = screen.getByTestId("cowork-account")
     expect(menu.parentElement?.lastElementChild).toBe(menu)
     expect(menu).toHaveAttribute("data-side", "top")
+  })
+
+  it("侧栏展开（在侧栏底部）时账户按钮显示名字，收起成胶囊时只留图标", () => {
+    sidebar.ctx = { isOpen: true }
+    const { unmount } = render(<StatusBarLeft />)
+    expect(screen.getByTestId("cowork-account")).toHaveAttribute(
+      "data-show-name",
+      "true"
+    )
+    unmount()
+    sidebar.ctx = { isOpen: false }
+    render(<StatusBarLeft />)
+    expect(screen.getByTestId("cowork-account")).toHaveAttribute(
+      "data-show-name",
+      "false"
+    )
+    cleanup()
+    sidebar.ctx = null
+    render(<StatusBarLeft />)
+    expect(screen.getByTestId("cowork-account")).toHaveAttribute(
+      "data-show-name",
+      "false"
+    )
   })
 
   it("puts the resource meter beside it, at the far end", () => {

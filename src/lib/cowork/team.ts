@@ -17,7 +17,10 @@
 import { useEffect } from "react"
 import { reportError } from "@/lib/telemetry"
 import { getTransport } from "@/lib/transport"
-import { useCoworkTeamStore } from "@/stores/cowork-team-store"
+import {
+  useCoworkTeamStore,
+  type CoworkTeamIdentity,
+} from "@/stores/cowork-team-store"
 
 export const COWORK_TEAM_COMMAND = "cowork_team"
 /** 不可用时多久再探一次 `status`。 */
@@ -734,6 +737,8 @@ export async function callCoworkTeam(
   }
   if (isSignedOut(raw)) {
     useCoworkTeamStore.getState().markUnavailable()
+    // 登录过期了：账户菜单不能接着显示上一次的名字（#2461）。
+    useCoworkTeamStore.getState().setIdentity(null)
     if (!RAW_OPS.has(op)) throw new CoworkTeamError(TEAM_SIGNED_OUT_CODE, "")
   }
   return raw
@@ -945,8 +950,31 @@ function noteProbeOutcome(failure: TeamProbeFailure | null): void {
   })
 }
 
+/**
+ * `status` 的结果里当前是谁（#2461）：signedOut、没回 `me.name` 时是 null；
+ * applicable、enabled 为假（个人模式、开关关着）照样有。
+ */
+export function teamStatusIdentity(raw: unknown): CoworkTeamIdentity | null {
+  if (isSignedOut(raw)) return null
+  const status = normalizeTeamStatus(raw)
+  if (status.me.name === "") return null
+  return { name: status.me.name, label: status.me.label, admin: status.admin }
+}
+
+// 正在路上的那次探测：轮询器和账户菜单、设置页挂载时同时要探，合成一次请求。
+let probeInFlight: Promise<boolean> | null = null
+
 /** 探一次 `status`，结果写进 store。返回现在可不可用。永不 reject。 */
-export async function probeCoworkTeam(): Promise<boolean> {
+export function probeCoworkTeam(): Promise<boolean> {
+  if (!probeInFlight) {
+    probeInFlight = probeCoworkTeamOnce().finally(() => {
+      probeInFlight = null
+    })
+  }
+  return probeInFlight
+}
+
+async function probeCoworkTeamOnce(): Promise<boolean> {
   const store = useCoworkTeamStore.getState()
   let raw: unknown
   try {
@@ -958,10 +986,13 @@ export async function probeCoworkTeam(): Promise<boolean> {
     }
     noteProbeOutcome(failure)
     store.markUnavailable(failure)
+    store.setIdentity(null)
     return false
   }
   const failure = teamStatusFailure(raw)
   noteProbeOutcome(failure)
+  // 团队功能不可用（个人模式等）时也记下是谁，账户菜单要显示。
+  store.setIdentity(teamStatusIdentity(raw))
   if (failure) {
     store.markUnavailable(failure)
     return false
@@ -1144,5 +1175,6 @@ export function resetCoworkTeamForTests(): void {
   stopPoller = null
   pollers = 0
   lastProbeOutcome = null
+  probeInFlight = null
   useCoworkTeamStore.getState().reset()
 }

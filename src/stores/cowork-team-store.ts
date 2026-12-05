@@ -46,9 +46,25 @@ export interface SharedSessionInfo {
   fetchedAt: number
 }
 
+/**
+ * 当前登录的是谁（#2461）：账户菜单和「设置 → 账户」显示用。来自最近一次探测
+ * `status` 的 `me` 和 `admin`，和团队功能可不可用无关：个人模式（applicable
+ * 为假）、开关关着时也有。调用失败（没有控制面、网络断了）、signedOut、没回
+ * 是谁时是 null；任何命令收到 signedOut 都马上清掉，不留上一次的名字。
+ */
+export interface CoworkTeamIdentity {
+  /** 用户名。 */
+  name: string
+  /** 显示名，没填时是空字符串。 */
+  label: string
+  admin: boolean
+}
+
 export interface CoworkTeamState {
   /** 最近一次 `status` 说可用时的结果；不可用时是 null。 */
   status: CoworkTeamStatus | null
+  /** 当前登录的是谁，见 `CoworkTeamIdentity`；不知道时是 null。 */
+  identity: CoworkTeamIdentity | null
   /** 团队功能可用：`status` 调通了，没有 signedOut，applicable、enabled 都为真。 */
   available: boolean
   /** 探测过至少一次（不论结果）。 */
@@ -75,6 +91,8 @@ export interface CoworkTeamState {
    */
   openCount: number
   setStatus: (status: CoworkTeamStatus) => void
+  /** 探测 `status` 后写当前是谁；signedOut 时写 null。 */
+  setIdentity: (identity: CoworkTeamIdentity | null) => void
   setSummary: (summary: CoworkTeamSummary) => void
   /**
    * 探测失败、signedOut、开关关着：收起所有入口，丢掉旧数据。探测时带上
@@ -101,6 +119,7 @@ export interface CoworkTeamState {
 
 const INITIAL = {
   status: null,
+  identity: null,
   available: false,
   probed: false,
   probeFailure: null,
@@ -122,6 +141,7 @@ export const useCoworkTeamStore = create<CoworkTeamState>((set) => ({
       // 从不可用变成可用时，旧的 summary 已经没有了；可用期间的再探测保留它。
       summary: state.available ? state.summary : null,
     })),
+  setIdentity: (identity) => set({ identity }),
   setSummary: (summary) => set((state) => (state.available ? { summary } : {})),
   // 不可用（含 signedOut）时只读视图也一起收起。
   markUnavailable: (failure) =>

@@ -1,6 +1,7 @@
 "use client"
 
-// 「设置 → 账户」（#1986）。上面是账户菜单（`account-menu.tsx`）里的那几项：
+// 「设置 → 账户」（#1986）。最上面是我是谁、连的哪台（#2461，和账户菜单的
+// 身份区同一块）。上面是账户菜单（`account-menu.tsx`）里的那几项：
 // 升级提示、在桌面版打开、反馈、我的账户、退出登录，哪些显示的条件和账户菜单
 // 一样。在带服务器管理接口的 iOS 壳里，下面多一节「服务器」：壳里保存的服务器
 // 列表，添加、改名改地址、删除，点一台不是当前的就切过去（接口见
@@ -44,6 +45,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { CoworkAccountIdentity } from "@/components/cowork/account-identity"
 import {
   CoworkFeedbackDialog,
   useTelemetryOn,
@@ -57,6 +59,7 @@ import {
   switchCoworkServer,
 } from "@/lib/cowork/account"
 import { useCoworkText, type CoworkTextKey } from "@/lib/cowork/i18n"
+import { useCoworkIdentity } from "@/lib/cowork/identity"
 import { useCoworkInfo } from "@/lib/cowork/info"
 import {
   maybeRememberShellLogin,
@@ -93,6 +96,8 @@ export function CoworkAccountSettings() {
   // 壳在页面脚本运行前就注入好了，挂载时看一次就够
   const [shellServers] = useState(() => hasShellServers())
   const [legacyShell] = useState(() => isIosShell() && !hasShellServers())
+  // 「账户」一节最上面的我是谁、连的哪台（#2461）
+  const { identity, host } = useCoworkIdentity(portal)
 
   return (
     <ScrollArea className="h-full">
@@ -107,6 +112,11 @@ export function CoworkAccountSettings() {
                 {t("accountDescription")}
               </p>
             </div>
+            <CoworkAccountIdentity
+              identity={identity}
+              host={host}
+              className="max-w-md"
+            />
             <div className="flex max-w-md flex-col gap-2">
               {upgrade && (
                 <Button

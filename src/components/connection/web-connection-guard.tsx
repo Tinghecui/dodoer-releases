@@ -21,7 +21,28 @@ import {
   reconnectWebNow,
   subscribeWebConnection,
 } from "@/lib/transport/web-connection-store"
-import { redirectToCodegLogin } from "@/lib/transport/web-auth"
+import {
+  redirectToCodegLogin,
+  reloadThroughPortalLogin,
+} from "@/lib/transport/web-auth"
+import { COWORK_BUILD } from "@/lib/cowork/brand"
+import { getCachedCoworkInfo } from "@/lib/cowork/info"
+import { COWORK_SSO_TOKEN } from "@/lib/cowork/sso"
+import { isIosShell } from "@/lib/transport/detect"
+
+/**
+ * #2462：会话过期后的「去登录」。Cowork 构建、服务器在门户后面（已经知道
+ * `cowork_info` 的 portal 为真）时整页重新打开当前地址，经门户登录回到这一页；
+ * 没有门户、还不知道、非 Cowork 构建和 iOS 壳（壳有自己记着的令牌，走登录页
+ * 那条路）照旧去 /login。
+ */
+function goToLoginAfterSessionExpired(): void {
+  if (COWORK_BUILD && !isIosShell() && getCachedCoworkInfo()?.portal === true) {
+    reloadThroughPortalLogin(COWORK_SSO_TOKEN)
+    return
+  }
+  redirectToCodegLogin()
+}
 
 /**
  * Global, single-instance guard mounted once at the root layout. Watches the
@@ -116,7 +137,7 @@ export function WebConnectionGuard() {
               </Button>
             </>
           ) : (
-            <Button onClick={() => redirectToCodegLogin()}>
+            <Button onClick={() => goToLoginAfterSessionExpired()}>
               {t("goToLogin")}
             </Button>
           )}

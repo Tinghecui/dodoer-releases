@@ -101,3 +101,21 @@ export function redirectToCodegLogin(): void {
   localStorage.removeItem(PROXY_AUTH_KEY)
   window.location.href = "/login"
 }
+
+/**
+ * #2462：门户后面的服务器上，会话过期后的「去登录」。整页重新打开当前地址
+ * （路径、参数原样），nginx 把没登录门户的页面导航 302 到门户登录页、带上
+ * 原地址，登录完回到这一页；不再先去 /login 再转门户（那样回来的是首页）。
+ *
+ * 被拒的令牌照旧忘掉；换成门户的占位符（`placeholderToken`，即
+ * `COWORK_SSO_TOKEN`）：回来时 nginx 用门户会话替它填上真令牌。不留占位符的
+ * 话，回来的页面没有令牌，会被当成「前置代理放行」，下次过期弹的就是代理那
+ * 种对话框了。
+ */
+export function reloadThroughPortalLogin(placeholderToken: string): void {
+  localStorage.removeItem(PROXY_AUTH_KEY)
+  localStorage.setItem(TOKEN_KEY, placeholderToken)
+  // 地址里带 #… 时 assign 同一个地址只会滚动、不发请求，改用整页重载
+  if (window.location.hash) window.location.reload()
+  else window.location.assign(window.location.href)
+}

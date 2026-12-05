@@ -9,6 +9,10 @@
         {
           "file": "e2e/web/p0-1-portal.spec.mjs",
           "stories": ["A1", "A2", "Q1", "Q3", "Q5"]
+        },
+        {
+          "file": "e2e/web/account.spec.mjs",
+          "stories": ["Q17"]
         }
       ],
       "stories": "Q4（进别人的工作区）、A3、N4、Q13 只有故事，A3、Q13 常报问题"

@@ -37,7 +37,12 @@ const store = vi.hoisted(() => {
       for (const l of listeners) l()
     }),
     redirectToCodegLogin: vi.fn(),
+    reloadThroughPortalLogin: vi.fn(),
     pathname: "/workspace",
+    // #2462：门户模式的三个条件（Cowork 构建、服务器有门户、不是 iOS 壳）
+    coworkBuild: true,
+    iosShell: false,
+    coworkInfo: null as { portal: boolean } | null,
   }
 })
 
@@ -54,7 +59,23 @@ vi.mock("@/lib/transport/web-connection-store", () => ({
 
 vi.mock("@/lib/transport/web-auth", () => ({
   redirectToCodegLogin: store.redirectToCodegLogin,
+  reloadThroughPortalLogin: store.reloadThroughPortalLogin,
   getCodegToken: () => "tok",
+  PROBE_TIMEOUT_MS: 8_000,
+}))
+
+vi.mock("@/lib/cowork/brand", () => ({
+  get COWORK_BUILD() {
+    return store.coworkBuild
+  },
+}))
+
+vi.mock("@/lib/transport/detect", () => ({
+  isIosShell: () => store.iosShell,
+}))
+
+vi.mock("@/lib/cowork/info", () => ({
+  getCachedCoworkInfo: () => store.coworkInfo,
 }))
 
 import { WebConnectionGuard } from "./web-connection-guard"
@@ -77,7 +98,11 @@ beforeEach(() => {
   store.reconnectWebNow.mockClear()
   store.noteWebNetworkLost.mockClear()
   store.redirectToCodegLogin.mockClear()
+  store.reloadThroughPortalLogin.mockClear()
   store.pathname = "/workspace"
+  store.coworkBuild = true
+  store.iosShell = false
+  store.coworkInfo = null
 })
 
 afterEach(() => {
@@ -216,5 +241,65 @@ describe("WebConnectionGuard", () => {
     expect(dialog).toHaveTextContent("Sign-in expired")
     expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "Go to login" })).toBeTruthy()
+  })
+
+  // #2462：有门户的服务器上，「去登录」直接整页重新打开当前地址，nginx 把没
+  // 登录的导航送到门户登录页并带上原地址，登录完回到这一页。
+  describe("go to login behind the portal (#2462)", () => {
+    it("reloads the current address through the portal login", () => {
+      store.coworkInfo = { portal: true }
+      renderGuard()
+      act(() => store.setState("unauthorized"))
+      fireEvent.click(screen.getByRole("button", { name: "Go to login" }))
+      expect(store.reloadThroughPortalLogin).toHaveBeenCalledTimes(1)
+      expect(store.redirectToCodegLogin).not.toHaveBeenCalled()
+    })
+
+    it("keeps the /login route on a server without the portal", () => {
+      store.coworkInfo = { portal: false }
+      renderGuard()
+      act(() => store.setState("unauthorized"))
+      fireEvent.click(screen.getByRole("button", { name: "Go to login" }))
+      expect(store.redirectToCodegLogin).toHaveBeenCalledTimes(1)
+      expect(store.reloadThroughPortalLogin).not.toHaveBeenCalled()
+    })
+
+    it("keeps the /login route while the server's info is unknown", () => {
+      store.coworkInfo = null
+      renderGuard()
+      act(() => store.setState("unauthorized"))
+      fireEvent.click(screen.getByRole("button", { name: "Go to login" }))
+      expect(store.redirectToCodegLogin).toHaveBeenCalledTimes(1)
+      expect(store.reloadThroughPortalLogin).not.toHaveBeenCalled()
+    })
+
+    it("keeps the /login route outside a Cowork build", () => {
+      store.coworkBuild = false
+      store.coworkInfo = { portal: true }
+      renderGuard()
+      act(() => store.setState("unauthorized"))
+      fireEvent.click(screen.getByRole("button", { name: "Go to login" }))
+      expect(store.redirectToCodegLogin).toHaveBeenCalledTimes(1)
+      expect(store.reloadThroughPortalLogin).not.toHaveBeenCalled()
+    })
+
+    it("keeps the /login route in the iOS shell", () => {
+      store.iosShell = true
+      store.coworkInfo = { portal: true }
+      renderGuard()
+      act(() => store.setState("unauthorized"))
+      fireEvent.click(screen.getByRole("button", { name: "Go to login" }))
+      expect(store.redirectToCodegLogin).toHaveBeenCalledTimes(1)
+      expect(store.reloadThroughPortalLogin).not.toHaveBeenCalled()
+    })
+
+    it("leaves the proxy sign-in dialog's go to login as it was", () => {
+      store.coworkInfo = { portal: true }
+      renderGuard()
+      act(() => store.setState("proxyUnauthorized"))
+      fireEvent.click(screen.getByRole("button", { name: "Go to login" }))
+      expect(store.redirectToCodegLogin).toHaveBeenCalledTimes(1)
+      expect(store.reloadThroughPortalLogin).not.toHaveBeenCalled()
+    })
   })
 })

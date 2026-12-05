@@ -4,6 +4,7 @@ import {
   hasCodegCredentials,
   isProxyAuthenticated,
   probeProxyAuthentication,
+  reloadThroughPortalLogin,
   unauthorizedSource,
 } from "./web-auth"
 
@@ -128,5 +129,52 @@ describe("proxy authentication (CODEG_AUTH=proxy-jwt)", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed")))
     await expect(probeProxyAuthentication()).resolves.toBe("unreachable")
     expect(isProxyAuthenticated()).toBe(true)
+  })
+})
+
+// #2462：门户模式下会话过期的「去登录」
+describe("reloadThroughPortalLogin", () => {
+  function stubLocation(href: string) {
+    const url = new URL(href)
+    const assign = vi.fn()
+    const reload = vi.fn()
+    vi.stubGlobal("location", {
+      href,
+      pathname: url.pathname,
+      search: url.search,
+      hash: url.hash,
+      assign,
+      reload,
+    })
+    return { assign, reload }
+  }
+
+  it("navigates to the current address as is, path and query included", () => {
+    const { assign, reload } = stubLocation(
+      "https://alice.example.test/settings/account?tab=me&x=1"
+    )
+    reloadThroughPortalLogin("cowork-sso")
+    expect(assign).toHaveBeenCalledWith(
+      "https://alice.example.test/settings/account?tab=me&x=1"
+    )
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it("forgets the rejected token and the proxy mark, keeping only the placeholder", () => {
+    stubLocation("https://alice.example.test/workspace")
+    localStorage.setItem("codeg_token", "real-token")
+    localStorage.setItem("codeg_proxy_auth", "1")
+    reloadThroughPortalLogin("cowork-sso")
+    expect(localStorage.getItem("codeg_token")).toBe("cowork-sso")
+    expect(isProxyAuthenticated()).toBe(false)
+  })
+
+  it("reloads instead when the address has a fragment (assign would only scroll)", () => {
+    const { assign, reload } = stubLocation(
+      "https://alice.example.test/workspace#top"
+    )
+    reloadThroughPortalLogin("cowork-sso")
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(assign).not.toHaveBeenCalled()
   })
 })

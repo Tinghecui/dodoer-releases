@@ -67,10 +67,10 @@ export_tree() {
     # shellcheck disable=SC2086
     (cd "$out" && rm -rf -- $line)
   done < "$cfg/exclude.txt"
-  # 兜底：exclude.txt 是一张「删掉哪些」的清单，漏一行就整个目录公开了。control/ 和 .cowork/ 不靠那张清单一处把关，
+  # 兜底：exclude.txt 是一张「删掉哪些」的清单，漏一行就整个目录公开了。control/、.cowork/ 和 push-relay/ 不靠那张清单一处把关，
   # 删完还在就不同步（清单里的那行被改掉、删掉时走到这里）
   local private
-  for private in control .cowork; do
+  for private in control .cowork push-relay; do
     [[ ! -e "$out/$private" ]] || fail "导出的内容里还有 $private/（.github/public/exclude.txt 里那一行没了？），不同步"
   done
   if [[ -d "$out/.github/public/workflows" ]]; then
@@ -118,15 +118,15 @@ denied() {
 
 # <上一次同步的提交> <这次的提交>：这段里合进 product 的 PR，一行一个「- 标题（#号）」。标题命中 denylist 的写成「一项内部改动」；
 # 上一次同步的提交不知道、不在本地（checkout 不够深）或不是祖先时什么都不列（说明里少几行，不影响同步）。
-# 只改了 control/ 的 PR 不列：那个目录不同步，公开的更新说明里不该出现它的标题
+# 只改了 control/、push-relay/ 的 PR 不列：这两个目录不同步，公开的更新说明里不该出现它的标题
 pr_list() {
   local from="$1" to="$2" c n title files
   [[ -n "$from" ]] && git cat-file -e "$from^{commit}" 2>/dev/null && git merge-base --is-ancestor "$from" "$to" || return 0
   while read -r c; do
     [[ "$(git log -1 --format=%s "$c")" =~ ^Merge\ pull\ request\ \#([0-9]+)\  ]] || continue
     n="${BASH_REMATCH[1]}"
-    # 合并提交相对第一父提交改的文件全在 control/ 下就跳过；比不出来（第一父提交不在本地）或一个文件都没改的照旧列
-    if files=$(git diff --name-only "$c^1" "$c" 2>/dev/null) && [[ -n "$files" ]] && ! grep -qv '^control/' <<< "$files"; then continue; fi
+    # 合并提交相对第一父提交改的文件全在 control/、push-relay/ 下就跳过；比不出来（第一父提交不在本地）或一个文件都没改的照旧列
+    if files=$(git diff --name-only "$c^1" "$c" 2>/dev/null) && [[ -n "$files" ]] && ! grep -Eqv '^(control|push-relay)/' <<< "$files"; then continue; fi
     # PR 标题是合并提交说明的第一行正文；去掉 feat(cowork): 这种前缀
     title=$(git log -1 --format=%b "$c" | sed '/^[[:space:]]*$/d' | head -1 | sed -E 's/^[a-z]+(\([^)]*\))?!?: *//')
     [[ -n "$title" ]] || continue

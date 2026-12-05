@@ -268,7 +268,7 @@ import {
   adoptLegacyNewConversationDraft,
   buildConversationDraftStorageKey,
   buildNewConversationDraftStorageKey,
-  clearMessageInputDraft,
+  handOverNewConversationDraft,
 } from "@/lib/message-input-draft"
 import {
   ContextMenu,
@@ -392,6 +392,15 @@ const DRAFT_CREATE_DEPS: DraftCreateDeps = {
     await updateConversationStatus(id, "pending_review")
     markConversationSeen(id)
   },
+}
+
+/** #2450：首屏的输入框（`el` 包着它）这会儿拿着焦点没有。 */
+function holdsFocus(el: HTMLElement | null): boolean {
+  return (
+    el != null &&
+    typeof document !== "undefined" &&
+    el.contains(document.activeElement)
+  )
 }
 
 function buildVirtualConversationId(seed: string): number {
@@ -525,6 +534,10 @@ const ConversationTabView = memo(function ConversationTabView({
     null
   )
   const [hasSentMessage, setHasSentMessage] = useState(false)
+  // #2450：首屏的输入框拿着焦点时离开首屏（发出第一条、会话建好），会话里
+  // 的输入框挂上时接过焦点——用户回车后还在接着打字。
+  const welcomeComposerRef = useRef<HTMLDivElement | null>(null)
+  const [composerFocusHandoff, setComposerFocusHandoff] = useState(false)
   // One inbox for everything pushed into this tab's composer from outside it:
   // welcome-page quick actions (replace) and quoted transcript selections
   // (append). Exactly one composer is mounted at a time — the welcome one or the
@@ -2012,9 +2025,13 @@ const ConversationTabView = memo(function ConversationTabView({
             )
           }
           clearDraftCreateTicket(tabId)
+          // #2450：首屏的输入框马上换成会话里的输入框：焦点和回车后接着打的
+          // 字（草稿）交过去。
+          if (holdsFocus(welcomeComposerRef.current))
+            setComposerFocusHandoff(true)
           // 主区离开欢迎页，消息列表不显示空状态：这条消息在路上了。
           setHasSentMessage(true)
-          clearMessageInputDraft(buildNewConversationDraftStorageKey(tabId))
+          handOverNewConversationDraft(tabId, newConversationId)
           refreshConversations()
         },
         (e) => {
@@ -2247,6 +2264,8 @@ const ConversationTabView = memo(function ConversationTabView({
       )
       setSendSignal((prev) => prev + 1)
       setSyncState(effectiveConversationId, "awaiting_persist")
+      // #2450：从首屏发的，首屏的输入框马上换掉，焦点交给会话里的输入框。
+      if (holdsFocus(welcomeComposerRef.current)) setComposerFocusHandoff(true)
       setHasSentMessage(true)
       // #970：排队区出队的这条记下这次发送的 clientMessageId，退出重开后
       // 在会话里认得出它已经送到了（见下面按 id 拿掉读回条目的 effect）。
@@ -2494,7 +2513,8 @@ const ConversationTabView = memo(function ConversationTabView({
             )
           }
           clearDraftCreateTicket(tabId)
-          clearMessageInputDraft(buildNewConversationDraftStorageKey(tabId))
+          // #2450：会话建好之前在输入框里接着打的字交给会话的草稿。
+          handOverNewConversationDraft(tabId, newConversationId)
           refreshConversations()
           if (movesConnection) {
             onTurnInProgress()
@@ -2530,6 +2550,7 @@ const ConversationTabView = memo(function ConversationTabView({
           removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
           setSyncState(effectiveConversationId, "idle")
           setHasSentMessage(false)
+          setComposerFocusHandoff(false)
           mqRequeueFailed(draft, selectedModeIdArg ?? null)
           settleQueued()
           if (mountedRef.current) {
@@ -2650,8 +2671,10 @@ const ConversationTabView = memo(function ConversationTabView({
           )
         }
         clearDraftCreateTicket(tabId)
+        if (holdsFocus(welcomeComposerRef.current))
+          setComposerFocusHandoff(true)
         setHasSentMessage(true)
-        clearMessageInputDraft(buildNewConversationDraftStorageKey(tabId))
+        handOverNewConversationDraft(tabId, res.conversationId)
         refreshConversations()
       } catch (e) {
         console.error("[ConversationTabView] recover draft conversation:", e)
@@ -3939,6 +3962,7 @@ const ConversationTabView = memo(function ConversationTabView({
         />
       }
       hasMessages={hasMessages || hasSentMessage}
+      takeOverComposerFocus={composerFocusHandoff}
       getSentHistory={getSentHistory}
       topBanner={
         <>
@@ -4117,58 +4141,61 @@ const ConversationTabView = memo(function ConversationTabView({
                   ) : null}
                 </div>
               ) : null}
-              <ChatInput
-                // composerConnStatus (not connStatus): a chat draft mid-reconnect
-                // reads "connecting" until the connection's cwd matches, so the
-                // send affordance stays disabled until handleSend would accept it.
-                status={composerConnStatus}
-                promptCapabilities={conn.promptCapabilities}
-                defaultPath={workingDirForConnection}
-                agentName={getAgentLabel(selectedAgent)}
-                onFocus={handleFocus}
-                onSend={handleSend}
-                onCancel={handleCancel}
-                modes={connectionModes}
-                configOptions={connectionConfigOptions}
-                modeLoading={modeLoading}
-                configOptionsLoading={configOptionsLoading}
-                selectorsLoading={selectorsLoading}
-                selectedModeId={selectedModeId}
-                onModeChange={handleModeChange}
-                onConfigOptionChange={handleSetConfigOption}
-                agentType={selectedAgent}
-                availableCommands={connectionCommands}
-                attachmentTabId={tabId}
-                draftStorageKey={draftStorageKey}
-                isActive={isActive}
-                showActiveFlow={showActiveFlow}
-                onAddFeedback={
-                  feedback.featureEnabled ? feedback.openDialog : undefined
-                }
-                feedbackAddDisabled={!feedback.canSubmit}
-                injectContent={composerInject}
-                onInjectConsumed={handleComposerInjectConsumed}
-                // jenny fork: a message sent before the agent is ready waits
-                // here, visible and editable, and leaves once it is ready.
-                queue={msgQueue}
-                onEnqueue={mqEnqueue}
-                onQueueReorder={mqReorder}
-                onQueueEdit={handleQueueEdit}
-                onQueueDelete={handleQueueDelete}
-                onQueueRetry={handleQueueRetry}
-                onQueueRetryAll={handleQueueRetryAll}
-                queueFailedHeadNotice={queueFailedHeadNotice}
-                queueSlowWaitSeconds={queueSlowWaitSeconds}
-                onQueueReconnect={onQueueReconnect}
-                editingItemId={mqEditingItemId}
-                editingDraftText={editingQueueDraftText}
-                editingDraftBlocks={editingQueueDraftBlocks}
-                isEditingQueueItem={mqEditingItemId != null}
-                onSaveQueueEdit={handleSaveQueueEdit}
-                onCancelQueueEdit={handleQueueCancelEdit}
-                flush
-                tall
-              />
+              {/* #2450：包一层只为认出焦点在不在首屏的输入框里，不占布局。 */}
+              <div ref={welcomeComposerRef} className="contents">
+                <ChatInput
+                  // composerConnStatus (not connStatus): a chat draft mid-reconnect
+                  // reads "connecting" until the connection's cwd matches, so the
+                  // send affordance stays disabled until handleSend would accept it.
+                  status={composerConnStatus}
+                  promptCapabilities={conn.promptCapabilities}
+                  defaultPath={workingDirForConnection}
+                  agentName={getAgentLabel(selectedAgent)}
+                  onFocus={handleFocus}
+                  onSend={handleSend}
+                  onCancel={handleCancel}
+                  modes={connectionModes}
+                  configOptions={connectionConfigOptions}
+                  modeLoading={modeLoading}
+                  configOptionsLoading={configOptionsLoading}
+                  selectorsLoading={selectorsLoading}
+                  selectedModeId={selectedModeId}
+                  onModeChange={handleModeChange}
+                  onConfigOptionChange={handleSetConfigOption}
+                  agentType={selectedAgent}
+                  availableCommands={connectionCommands}
+                  attachmentTabId={tabId}
+                  draftStorageKey={draftStorageKey}
+                  isActive={isActive}
+                  showActiveFlow={showActiveFlow}
+                  onAddFeedback={
+                    feedback.featureEnabled ? feedback.openDialog : undefined
+                  }
+                  feedbackAddDisabled={!feedback.canSubmit}
+                  injectContent={composerInject}
+                  onInjectConsumed={handleComposerInjectConsumed}
+                  // jenny fork: a message sent before the agent is ready waits
+                  // here, visible and editable, and leaves once it is ready.
+                  queue={msgQueue}
+                  onEnqueue={mqEnqueue}
+                  onQueueReorder={mqReorder}
+                  onQueueEdit={handleQueueEdit}
+                  onQueueDelete={handleQueueDelete}
+                  onQueueRetry={handleQueueRetry}
+                  onQueueRetryAll={handleQueueRetryAll}
+                  queueFailedHeadNotice={queueFailedHeadNotice}
+                  queueSlowWaitSeconds={queueSlowWaitSeconds}
+                  onQueueReconnect={onQueueReconnect}
+                  editingItemId={mqEditingItemId}
+                  editingDraftText={editingQueueDraftText}
+                  editingDraftBlocks={editingQueueDraftBlocks}
+                  isEditingQueueItem={mqEditingItemId != null}
+                  onSaveQueueEdit={handleSaveQueueEdit}
+                  onCancelQueueEdit={handleQueueCancelEdit}
+                  flush
+                  tall
+                />
+              </div>
             </div>
             <div className="flex-1" />
             <div className="mx-auto w-full chat-content-w shrink-0 px-4 pb-6">

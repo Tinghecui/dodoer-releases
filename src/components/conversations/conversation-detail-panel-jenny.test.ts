@@ -67,7 +67,8 @@ describe("jenny fork: send before the agent is ready", () => {
   })
 
   it("wires the queue into the welcome composer", () => {
-    const welcome = source.indexOf("flush\n                tall")
+    // #2450：首屏输入框外面包了一层，缩进不固定，按「flush 下一行 tall」找。
+    const welcome = source.search(/flush\n\s+tall/)
     const block = source.slice(welcome - 1200, welcome)
     expect(block).toContain("onEnqueue={mqEnqueue}")
     expect(block).toContain("queue={msgQueue}")

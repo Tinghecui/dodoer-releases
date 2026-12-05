@@ -210,6 +210,11 @@ export type ComposerInjectContent =
 interface MessageInputProps {
   onDraftChange?: (hasDraft: boolean) => void
   suppressAutoFocus?: boolean
+  /**
+   * #2450：挂上时接过焦点一次，不管 `suppressAutoFocus`、这一轮在不在跑。
+   * 新建会话首屏的输入框拿着焦点、换成会话里的输入框时用：用户正在打字。
+   */
+  takeOverFocus?: boolean
   onSend: (draft: PromptDraft, modeId?: string | null) => void
   placeholder?: string
   /**
@@ -431,6 +436,7 @@ const COMPOSER_FOCUS_RETRY_FRAMES = 60
 export function MessageInput({
   onDraftChange,
   suppressAutoFocus = false,
+  takeOverFocus = false,
   onSend,
   placeholder,
   ariaLabel,
@@ -1002,6 +1008,22 @@ export function MessageInput({
     suppressAutoFocus,
     focusAndClaimTypeahead,
   ])
+  // #2450：首屏的输入框换成这个输入框时接过焦点（只在挂上后第一次准备好时
+  // 做一次，之后照上面的规则）。光标落在草稿恢复之后，即末尾。
+  const focusTakenOverRef = useRef(false)
+  useEffect(() => {
+    if (!takeOverFocus || focusTakenOverRef.current) return
+    if (!isActive || !composerReady) return
+    let cancelTake: (() => void) | null = null
+    const raf = requestAnimationFrame(() => {
+      focusTakenOverRef.current = true
+      cancelTake = focusAndClaimTypeahead()
+    })
+    return () => {
+      cancelAnimationFrame(raf)
+      cancelTake?.()
+    }
+  }, [takeOverFocus, isActive, composerReady, focusAndClaimTypeahead])
   // 「新建会话」复用了已经开着、已经准备好的这个草稿时，上面的聚焦不会再跑：
   // 接键框一打开就把焦点和字收回来。
   useEffect(() => {

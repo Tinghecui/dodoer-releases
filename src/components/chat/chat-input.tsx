@@ -61,6 +61,8 @@ const COMPOSER_LEAVE_DELAY_MS = 220
 
 interface ChatInputProps {
   hasMessages?: boolean
+  /** #2450：输入框挂上时接过焦点一次（见 MessageInput 的同名参数）。 */
+  takeOverFocus?: boolean
   status: ConnectionStatus | null
   promptCapabilities: PromptCapabilitiesInfo
   defaultPath?: string
@@ -214,6 +216,7 @@ function hasOwnText(element: Element): boolean {
 
 export const ChatInput = memo(function ChatInput({
   hasMessages = false,
+  takeOverFocus = false,
   status,
   promptCapabilities,
   defaultPath,
@@ -724,6 +727,7 @@ export const ChatInput = memo(function ChatInput({
             <MessageInput
               onDraftChange={onDraftChange}
               suppressAutoFocus={hasMessages}
+              takeOverFocus={takeOverFocus}
               onSend={onSend}
               promptCapabilities={promptCapabilities}
               onFocus={onFocus}

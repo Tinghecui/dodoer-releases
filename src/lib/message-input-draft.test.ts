@@ -5,8 +5,10 @@ import {
   adoptLegacyNewConversationDraft,
   buildNewConversationDraftStorageKey,
   clearMessageInputDraftV2,
+  handOverNewConversationDraft,
   loadMessageInputDraftV2,
   moveMessageInputDraft,
+  registerPendingDraftSave,
   resetLegacyDraftAdoptionForTests,
   saveMessageInputDraft,
   saveMessageInputDraftV2,
@@ -315,5 +317,39 @@ describe("page hide flushes debounced composer saves", () => {
     window.dispatchEvent(new Event("pagehide"))
 
     expect(localStorage.getItem(V2("k-good"))).not.toBeNull()
+  })
+})
+
+// #2450：新建会话回车后、会话建好之前接着打的字（还在防抖里没存），建好后要
+// 交给会话的草稿，会话输入框挂上时读得回来。
+describe("handOverNewConversationDraft", () => {
+  const DEF: JSONContent = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "def" }] }],
+  }
+
+  it("lands the pending save of the draft tab and moves it to the conversation", () => {
+    const fromKey = buildNewConversationDraftStorageKey("tab-2450")
+    registerPendingDraftSave(fromKey, "composer-welcome", () =>
+      saveMessageInputDraftV2(fromKey, DEF)
+    )
+
+    handOverNewConversationDraft("tab-2450", 2450)
+
+    expect(loadMessageInputDraftV2("conv:2450")).toEqual({
+      kind: "doc",
+      doc: DEF,
+    })
+    expect(loadMessageInputDraftV2(fromKey)).toBeNull()
+  })
+
+  it("clears the draft tab's key when nothing was typed after sending", () => {
+    const fromKey = buildNewConversationDraftStorageKey("tab-empty")
+    saveMessageInputDraft(fromKey, "")
+
+    handOverNewConversationDraft("tab-empty", 77)
+
+    expect(loadMessageInputDraftV2(fromKey)).toBeNull()
+    expect(loadMessageInputDraftV2("conv:77")).toBeNull()
   })
 })

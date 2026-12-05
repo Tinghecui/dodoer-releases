@@ -217,6 +217,25 @@ export function moveMessageInputDraft(fromKey: string, toKey: string): void {
   clearMessageInputDraftV2(fromKey)
 }
 
+/**
+ * #2450：新建会话建好、标签绑上会话时，把草稿标签那份草稿交给会话的 key。
+ * 回车发出第一条到会话建好之间，用户还在首屏的输入框里接着打字，这些字可能
+ * 还在防抖里没存：先把它落下来，再搬过去。首屏的输入框随后换成会话里的输入
+ * 框，新输入框按会话的 key 读草稿，刚打的字就跟过去了。
+ */
+export function handOverNewConversationDraft(
+  tabId: string,
+  conversationId: number
+): void {
+  const fromKey = buildNewConversationDraftStorageKey(tabId)
+  flushPendingDraftSave(fromKey)
+  moveMessageInputDraft(
+    fromKey,
+    buildConversationDraftStorageKey(conversationId)
+  )
+  clearMessageInputDraftV2(fromKey)
+}
+
 let legacyDraftAdopted = false
 
 /** One-shot migration: hand the pre-per-tab shared draft to the first draft tab

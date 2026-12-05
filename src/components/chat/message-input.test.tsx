@@ -478,6 +478,33 @@ describe("MessageInput (RichComposer integration)", () => {
       return view
     }
 
+    // #2450：新建会话首屏的输入框拿着焦点时换成会话的输入框，新输入框接过
+    // 焦点，即使它平时不自动聚焦（会话里已经有消息、这一轮还在跑）。
+    it("takes over the focus once on mount even when auto-focus is suppressed", async () => {
+      setPointer(false)
+      const { container } = render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <MessageInput
+            onSend={vi.fn()}
+            promptCapabilities={CAPS}
+            draftStorageKey={draftKey}
+            isActive
+            suppressAutoFocus
+            isPrompting
+            takeOverFocus
+          />
+        </NextIntlClientProvider>
+      )
+      const editor = await waitFor(() => {
+        const el = container.querySelector('[role="textbox"]')
+        expect(el).not.toBeNull()
+        return el
+      })
+      await nextFrame()
+      await nextFrame()
+      await waitFor(() => expect(document.activeElement).toBe(editor))
+    })
+
     it("does not focus a collapsible historical composer on activation or turn end", async () => {
       const { rerender } = await mountReady(false, false)
       rerender(composer(true, true, true))

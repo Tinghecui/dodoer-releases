@@ -44,6 +44,8 @@ import {
 
 interface ConversationShellProps {
   hasMessages?: boolean
+  /** #2450：新建会话首屏的输入框拿着焦点时换过来，输入框挂上时接过焦点。 */
+  takeOverComposerFocus?: boolean
   status: ConnectionStatus | null
   promptCapabilities: PromptCapabilitiesInfo
   defaultPath?: string
@@ -192,6 +194,7 @@ interface ConversationShellProps {
 
 export function ConversationShell({
   hasMessages = false,
+  takeOverComposerFocus = false,
   status,
   promptCapabilities,
   defaultPath,
@@ -402,6 +405,7 @@ export function ConversationShell({
           <div className="mx-auto w-full chat-content-w">
             <ChatInput
               hasMessages={hasMessages}
+              takeOverFocus={takeOverComposerFocus}
               status={status}
               promptCapabilities={promptCapabilities}
               defaultPath={defaultPath}

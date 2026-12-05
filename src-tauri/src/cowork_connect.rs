@@ -26,6 +26,84 @@
 
 use serde::Deserialize;
 
+use crate::brand::DISPLAY_NAME;
+use crate::models::system::AppLocale;
+
+/// 一键连接的原生对话框和报错用哪种语言写。先做中、英两份：
+/// 简体、繁体中文都用中文那份，其他语言用英文。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    Zh,
+    En,
+}
+
+impl Lang {
+    /// 取法和 `commands::windows::window_titles_for` 一致：看存着的应用语言。
+    pub fn from_locale(locale: AppLocale) -> Self {
+        match locale {
+            AppLocale::ZhCn | AppLocale::ZhTw => Lang::Zh,
+            _ => Lang::En,
+        }
+    }
+}
+
+/// 新建连接的默认名：「CoTeam · 员工名或主机名」。
+pub fn default_connection_name(label: &str) -> String {
+    format!("{DISPLAY_NAME} · {label}")
+}
+
+/// 确认框的正文。
+pub fn confirm_message(lang: Lang, host: &str) -> String {
+    match lang {
+        Lang::Zh => format!(
+            "要把 {host} 添加为远端工作区并打开吗？\n\n这是 {DISPLAY_NAME} 的账户页「在桌面 app 里打开」生成的链接。如果不是你刚刚在账户页里点的，请选「取消」。"
+        ),
+        Lang::En => format!(
+            "Add {host} as a remote workspace and open it?\n\nThis link comes from \"Open in the desktop app\" on your {DISPLAY_NAME} account page. If you didn't just click it there, choose \"Cancel\"."
+        ),
+    }
+}
+
+/// 确认框的「连接」按钮。
+pub fn confirm_ok_label(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "连接",
+        Lang::En => "Connect",
+    }
+}
+
+/// 确认框的「取消」按钮。
+pub fn confirm_cancel_label(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "取消",
+        Lang::En => "Cancel",
+    }
+}
+
+/// 数据库还没好，没法保存连接时的话。
+pub fn app_not_ready_message(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "应用还没准备好，稍后再点一次链接",
+        Lang::En => "The app isn't ready yet. Click the link again in a moment.",
+    }
+}
+
+/// 连不上工作区时的话；`detail` 是请求的报错，原样带上。
+pub fn unreachable_message(lang: Lang, host: &str, detail: &str) -> String {
+    match lang {
+        Lang::Zh => format!("连不上 {host}：{detail}"),
+        Lang::En => format!("Can't reach {host}: {detail}"),
+    }
+}
+
+/// 换令牌的回答是别的 HTTP 状态时的话。
+pub fn http_status_message(lang: Lang, host: &str, status: &str) -> String {
+    match lang {
+        Lang::Zh => format!("{host} 回答 HTTP {status}"),
+        Lang::En => format!("{host} answered HTTP {status}"),
+    }
+}
+
 /// Path the token exchange is posted to, on the workspace's own origin.
 pub const TOKEN_PATH: &str = "/_cowork/desktop-token";
 
@@ -145,12 +223,17 @@ pub struct Exchanged {
 
 /// Parse cowork-web's answer. A blank token is an error, not a connection
 /// that fails later with a confusing 401.
-pub fn parse_token_response(body: &[u8]) -> Result<Exchanged, String> {
-    let parsed: TokenResponse =
-        serde_json::from_slice(body).map_err(|e| format!("服务器的回答看不懂：{e}"))?;
+pub fn parse_token_response(body: &[u8], lang: Lang) -> Result<Exchanged, String> {
+    let parsed: TokenResponse = serde_json::from_slice(body).map_err(|e| match lang {
+        Lang::Zh => format!("服务器的回答看不懂：{e}"),
+        Lang::En => format!("Couldn't understand the server's answer: {e}"),
+    })?;
     let token = parsed.token.trim().to_string();
     if token.is_empty() {
-        return Err("服务器没有给出令牌".into());
+        return Err(match lang {
+            Lang::Zh => "服务器没有给出令牌".into(),
+            Lang::En => "The server didn't hand out a token".into(),
+        });
     }
     let name = parsed
         .name
@@ -160,8 +243,16 @@ pub fn parse_token_response(body: &[u8]) -> Result<Exchanged, String> {
 }
 
 /// 一次性码不对、过期、用过了，或者是不认这个接口的老 cowork（404）时给的话
-pub const EXPIRED: &str =
-    "这个链接已经失效（几分钟内有效，只能用一次）。回到 Cowork 门户「我的账户」再点一次「在桌面 app 里打开」。";
+pub fn expired_message(lang: Lang) -> String {
+    match lang {
+        Lang::Zh => format!(
+            "这个链接已经失效（几分钟内有效，只能用一次）。回到 {DISPLAY_NAME} 的账户页再点一次「在桌面 app 里打开」。"
+        ),
+        Lang::En => format!(
+            "This link has expired (it works for a few minutes, once). Go back to your {DISPLAY_NAME} account page and click \"Open in the desktop app\" again."
+        ),
+    }
+}
 
 #[derive(Deserialize)]
 struct ErrorResponse {
@@ -179,7 +270,7 @@ struct ErrorDetail {
 /// 码已经被用掉了，所以要用户处理完再点一次。401、404、410 和看不懂的回答仍按链接失效说。
 /// 429（失败次数太多）照搬服务器的原话。
 /// 返回 None 表示不是「被拒」这一类，调用方自己报 HTTP 状态（不带服务器原话）。
-pub fn rejection_message(status: u16, body: &[u8], host: &str) -> Option<String> {
+pub fn rejection_message(status: u16, body: &[u8], host: &str, lang: Lang) -> Option<String> {
     let message = || {
         serde_json::from_slice::<ErrorResponse>(body)
             .ok()
@@ -188,14 +279,17 @@ pub fn rejection_message(status: u16, body: &[u8], host: &str) -> Option<String>
     };
     match status {
         400 | 403 => {
-            Some(match message() {
-                Some(m) => format!(
-                    "{host} 拒绝了：{m}\n\n去 Cowork 门户「我的账户 → 我的设备」吊销不用的设备后，再点一次「在桌面 app 里打开」。"
+            Some(match (message(), lang) {
+                (Some(m), Lang::Zh) => format!(
+                    "{host} 拒绝了：{m}\n\n去 {DISPLAY_NAME} 的账户页「我的设备」吊销不用的设备后，再点一次「在桌面 app 里打开」。"
                 ),
-                None => EXPIRED.into(),
+                (Some(m), Lang::En) => format!(
+                    "{host} refused: {m}\n\nRevoke devices you no longer use under \"My devices\" on your {DISPLAY_NAME} account page, then click \"Open in the desktop app\" again."
+                ),
+                (None, _) => expired_message(lang),
             })
         }
-        401 | 404 | 410 => Some(EXPIRED.into()),
+        401 | 404 | 410 => Some(expired_message(lang)),
         429 => message(),
         _ => None,
     }
@@ -232,10 +326,12 @@ mod desktop {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
     use super::{
-        display_host, exchange_body, parse_token_response, previous_device_token,
-        rejection_message, same_workspace, this_device_name, Exchanged, TOKEN_PATH,
-        TOKEN_UPDATED_EVENT,
+        app_not_ready_message, confirm_cancel_label, confirm_message, confirm_ok_label,
+        default_connection_name, display_host, exchange_body, http_status_message,
+        parse_token_response, previous_device_token, rejection_message, same_workspace,
+        this_device_name, unreachable_message, Exchanged, Lang, TOKEN_PATH, TOKEN_UPDATED_EVENT,
     };
+    use crate::brand::DISPLAY_NAME;
     use crate::commands::remote_workspace::{
         build_remote_workspace_window, validate_remote_health,
     };
@@ -249,25 +345,39 @@ mod desktop {
     pub fn start(app: &AppHandle, url: String, code: String) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(message) = run(&app, &url, &code).await {
+            // 弹框之前先取语言；在后台任务里读，不卡主线程
+            let lang = app_lang(&app).await;
+            if let Err(message) = run(&app, &url, &code, lang).await {
                 tracing::warn!("[cowork-connect] {url}: {message}");
                 app.dialog()
                     .message(message)
-                    .title("Cowork")
+                    .title(DISPLAY_NAME)
                     .kind(MessageDialogKind::Error)
                     .show(|_| {});
             }
         });
     }
 
-    async fn run(app: &AppHandle, url: &str, code: &str) -> Result<(), String> {
+    /// 应用的界面语言，取法同 `window_titles_for`；数据库没好、读不到设置时用英文。
+    async fn app_lang(app: &AppHandle) -> Lang {
+        let Some(db) = app.try_state::<AppDatabase>() else {
+            return Lang::En;
+        };
+        let locale = crate::commands::system_settings::load_system_language_settings(&db.conn)
+            .await
+            .map(|settings| settings.language)
+            .unwrap_or_default();
+        Lang::from_locale(locale)
+    }
+
+    async fn run(app: &AppHandle, url: &str, code: &str, lang: Lang) -> Result<(), String> {
         let host = display_host(url);
-        if !confirm(app, &host).await {
+        if !confirm(app, &host, lang).await {
             return Ok(());
         }
         let db = app
             .try_state::<AppDatabase>()
-            .ok_or_else(|| "应用还没准备好，稍后再点一次链接".to_string())?;
+            .ok_or_else(|| app_not_ready_message(lang).to_string())?;
         let saved = connections::list(&db.conn)
             .await
             .map_err(|e| e.to_string())?
@@ -278,7 +388,8 @@ mod desktop {
             .await
             .ok()
             .flatten();
-        let Exchanged { token, name } = exchange(url, code, device.as_deref(), previous).await?;
+        let Exchanged { token, name } =
+            exchange(url, code, device.as_deref(), previous, lang).await?;
         let connection = match saved {
             Some(c) => {
                 let updated =
@@ -294,7 +405,7 @@ mod desktop {
             }
             None => {
                 let label = name.unwrap_or_else(|| host.clone());
-                connections::create(&db.conn, &format!("Cowork · {label}"), url, &token, &[])
+                connections::create(&db.conn, &default_connection_name(&label), url, &token, &[])
                     .await
                     .map_err(|e| e.to_string())?
             }
@@ -320,17 +431,15 @@ mod desktop {
         Ok(())
     }
 
-    async fn confirm(app: &AppHandle, host: &str) -> bool {
+    async fn confirm(app: &AppHandle, host: &str, lang: Lang) -> bool {
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.dialog()
-            .message(format!(
-                "要把 {host} 添加为远端工作区并打开吗？\n\n这是 Cowork 门户「在桌面 app 里打开」生成的链接。如果不是你刚刚在门户里点的，请选「取消」。"
-            ))
-            .title("Cowork")
+            .message(confirm_message(lang, host))
+            .title(DISPLAY_NAME)
             .kind(MessageDialogKind::Info)
             .buttons(MessageDialogButtons::OkCancelCustom(
-                "连接".into(),
-                "取消".into(),
+                confirm_ok_label(lang).into(),
+                confirm_cancel_label(lang).into(),
             ))
             .show(move |ok| {
                 let _ = tx.send(ok);
@@ -343,6 +452,7 @@ mod desktop {
         code: &str,
         device: Option<&str>,
         previous: Option<&str>,
+        lang: Lang,
     ) -> Result<Exchanged, String> {
         let client = reqwest::Client::builder()
             .timeout(EXCHANGE_TIMEOUT)
@@ -356,25 +466,29 @@ mod desktop {
             .send()
             .await
             .map_err(|e| {
-                format!(
-                    "连不上 {}：{}",
-                    display_host(url),
-                    crate::commands::remote_proxy::request_error_detail(&e)
+                unreachable_message(
+                    lang,
+                    &display_host(url),
+                    &crate::commands::remote_proxy::request_error_detail(&e),
                 )
             })?;
         let status = response.status();
         if status.is_success() {
             let body = response.bytes().await.map_err(|e| e.to_string())?;
-            return parse_token_response(&body);
+            return parse_token_response(&body, lang);
         }
         // 404 from an older cowork (no such location) reads the same as an
         // unknown code: the user's next step is the portal either way.
         // 400、403 带着服务器给的原因（比如设备满了），照实显示
         let body = response.bytes().await.unwrap_or_default();
-        if let Some(message) = rejection_message(status.as_u16(), &body, &display_host(url)) {
+        if let Some(message) = rejection_message(status.as_u16(), &body, &display_host(url), lang) {
             return Err(message);
         }
-        Err(format!("{} 回答 HTTP {status}", display_host(url)))
+        Err(http_status_message(
+            lang,
+            &display_host(url),
+            &status.to_string(),
+        ))
     }
 }
 
@@ -392,45 +506,46 @@ mod tests {
     #[test]
     fn parses_token_and_optional_name() {
         assert_eq!(
-            parse_token_response(br#"{"token":" s3cret ","name":"James"}"#),
+            parse_token_response(br#"{"token":" s3cret ","name":"James"}"#, Lang::Zh),
             Ok(Exchanged {
                 token: "s3cret".into(),
                 name: Some("James".into())
             })
         );
         assert_eq!(
-            parse_token_response(br#"{"token":"s3cret","name":"  "}"#),
+            parse_token_response(br#"{"token":"s3cret","name":"  "}"#, Lang::Zh),
             Ok(Exchanged {
                 token: "s3cret".into(),
                 name: None
             })
         );
         assert_eq!(
-            parse_token_response(br#"{"token":"s3cret"}"#).map(|e| e.name),
+            parse_token_response(br#"{"token":"s3cret"}"#, Lang::Zh).map(|e| e.name),
             Ok(None)
         );
     }
 
     #[test]
     fn rejects_blank_or_malformed_answers() {
-        assert!(parse_token_response(br#"{"token":"  "}"#).is_err());
-        assert!(parse_token_response(br#"{"name":"x"}"#).is_err());
-        assert!(parse_token_response(b"<html>").is_err());
+        assert!(parse_token_response(br#"{"token":"  "}"#, Lang::Zh).is_err());
+        assert!(parse_token_response(br#"{"name":"x"}"#, Lang::Zh).is_err());
+        assert!(parse_token_response(b"<html>", Lang::Zh).is_err());
     }
 
     #[test]
     fn rejection_shows_the_servers_reason_for_full_devices() {
         let body = r#"{"error":{"code":"invalid","message":"最多 20 台设备，先吊销不用的"}}"#;
-        let msg = rejection_message(400, body.as_bytes(), "qa.example.com").unwrap();
+        let msg = rejection_message(400, body.as_bytes(), "qa.example.com", Lang::Zh).unwrap();
         assert!(msg.contains("最多 20 台设备，先吊销不用的"), "{msg}");
         assert!(msg.contains("qa.example.com"), "{msg}");
         assert!(msg.contains("我的设备"), "{msg}");
         assert!(msg.contains("再点一次"), "{msg}");
-        assert_ne!(msg, EXPIRED);
+        assert_ne!(msg, expired_message(Lang::Zh));
         let forbidden = rejection_message(
             403,
             r#"{"error":{"code":"forbidden","message":"账号已停用"}}"#.as_bytes(),
             "qa.example.com",
+            Lang::Zh,
         )
         .unwrap();
         assert!(forbidden.contains("账号已停用"), "{forbidden}");
@@ -440,39 +555,46 @@ mod tests {
     fn rejection_falls_back_to_expired() {
         // 看不懂的 400、没有 message 的 400：还是按链接失效说
         assert_eq!(
-            rejection_message(400, b"<html>", "h").as_deref(),
-            Some(EXPIRED)
+            rejection_message(400, b"<html>", "h", Lang::Zh).as_deref(),
+            Some(expired_message(Lang::Zh).as_str())
         );
         assert_eq!(
-            rejection_message(400, br#"{"error":{"code":"x","message":" "}}"#, "h").as_deref(),
-            Some(EXPIRED)
+            rejection_message(
+                400,
+                br#"{"error":{"code":"x","message":" "}}"#,
+                "h",
+                Lang::Zh
+            )
+            .as_deref(),
+            Some(expired_message(Lang::Zh).as_str())
         );
         // 码不对、老 cowork 没这个接口、过期：链接失效
         for status in [401, 404, 410] {
             let body = r#"{"error":{"code":"unauthorized","message":"链接无效或已过期"}}"#;
             assert_eq!(
-                rejection_message(status, body.as_bytes(), "h").as_deref(),
-                Some(EXPIRED)
+                rejection_message(status, body.as_bytes(), "h", Lang::Zh).as_deref(),
+                Some(expired_message(Lang::Zh).as_str())
             );
         }
         // 其他状态交给调用方报 HTTP 状态，服务器原话不展示
-        assert_eq!(rejection_message(500, b"", "h"), None);
+        assert_eq!(rejection_message(500, b"", "h", Lang::Zh), None);
         assert_eq!(
             rejection_message(
                 500,
                 br#"{"error":{"code":"internal","message":"db locked"}}"#,
-                "h"
+                "h",
+                Lang::Zh
             ),
             None
         );
-        assert_eq!(rejection_message(429, b"", "h"), None);
+        assert_eq!(rejection_message(429, b"", "h", Lang::Zh), None);
     }
 
     #[test]
     fn rate_limit_uses_the_server_message() {
         let body = r#"{"error":{"code":"rate_limited","message":"失败次数太多，稍后再试"}}"#;
         assert_eq!(
-            rejection_message(429, body.as_bytes(), "qa.example.com").as_deref(),
+            rejection_message(429, body.as_bytes(), "qa.example.com", Lang::Zh).as_deref(),
             Some("失败次数太多，稍后再试")
         );
     }
@@ -548,5 +670,75 @@ mod tests {
             display_host("https://james.example.com:8443"),
             "james.example.com:8443"
         );
+    }
+
+    #[test]
+    fn locale_picks_chinese_or_english() {
+        assert_eq!(Lang::from_locale(AppLocale::ZhCn), Lang::Zh);
+        assert_eq!(Lang::from_locale(AppLocale::ZhTw), Lang::Zh);
+        assert_eq!(Lang::from_locale(AppLocale::En), Lang::En);
+        assert_eq!(Lang::from_locale(AppLocale::Ja), Lang::En);
+        assert_eq!(Lang::from_locale(AppLocale::default()), Lang::En);
+    }
+
+    #[test]
+    fn default_connection_name_says_coteam() {
+        assert_eq!(default_connection_name("James"), "CoTeam · James");
+        assert!(default_connection_name("qa.example.com").starts_with("CoTeam · "));
+    }
+
+    #[test]
+    fn user_facing_text_says_coteam_in_both_languages() {
+        let body = br#"{"error":{"code":"invalid","message":"too many devices"}}"#;
+        for lang in [Lang::Zh, Lang::En] {
+            // 带产品名的几条：确认框正文、链接失效、服务器拒绝
+            let named = [
+                confirm_message(lang, "qa.example.com"),
+                expired_message(lang),
+                rejection_message(400, body, "qa.example.com", lang).unwrap(),
+            ];
+            for text in &named {
+                assert!(text.contains("CoTeam"), "{lang:?}: {text}");
+                assert!(!text.contains("Cowork"), "{lang:?}: {text}");
+            }
+            assert!(named[0].contains("qa.example.com"));
+            assert!(named[2].contains("too many devices"), "{}", named[2]);
+            // 其余报错和按钮：不再出现旧名字
+            let others = [
+                confirm_ok_label(lang).to_string(),
+                confirm_cancel_label(lang).to_string(),
+                app_not_ready_message(lang).to_string(),
+                unreachable_message(lang, "qa.example.com", "timed out"),
+                http_status_message(lang, "qa.example.com", "502 Bad Gateway"),
+                parse_token_response(b"<html>", lang).unwrap_err(),
+                parse_token_response(br#"{"token":" "}"#, lang).unwrap_err(),
+            ];
+            for text in &others {
+                assert!(!text.contains("Cowork"), "{lang:?}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn english_text_is_english() {
+        assert_eq!(confirm_ok_label(Lang::En), "Connect");
+        assert_eq!(confirm_cancel_label(Lang::En), "Cancel");
+        assert_eq!(confirm_ok_label(Lang::Zh), "连接");
+        assert_eq!(confirm_cancel_label(Lang::Zh), "取消");
+        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+        let body = br#"{"error":{"code":"invalid","message":"full"}}"#;
+        for text in [
+            confirm_message(Lang::En, "qa.example.com"),
+            expired_message(Lang::En),
+            rejection_message(400, body, "qa.example.com", Lang::En).unwrap(),
+            app_not_ready_message(Lang::En).to_string(),
+            unreachable_message(Lang::En, "qa.example.com", "timed out"),
+            http_status_message(Lang::En, "qa.example.com", "502"),
+            parse_token_response(br#"{"token":" "}"#, Lang::En).unwrap_err(),
+        ] {
+            assert!(!has_cjk(&text), "{text}");
+        }
+        assert!(has_cjk(&confirm_message(Lang::Zh, "qa.example.com")));
+        assert!(has_cjk(&expired_message(Lang::Zh)));
     }
 }

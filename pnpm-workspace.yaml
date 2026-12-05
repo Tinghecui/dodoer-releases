@@ -12,7 +12,7 @@ overrides:
   # whose only parent (@modelcontextprotocol/sdk, under the shadcn CLI) already
   # declares ^1.19.9 || ^2.0.5. monaco-editor pins dompurify exactly, so only an
   # override can lift it. Drop each line once upstream's lockfile has the fix.
-  dompurify@<3.4.17: ^3.4.17
+  dompurify@<3.5.0: ^3.5.0
   zod@>=4 <4.6.6: ^4.6.6
   undici@>=6 <6.29.1: ^6.29.1
   body-parser@>=2 <2.4.0: ^2.4.0

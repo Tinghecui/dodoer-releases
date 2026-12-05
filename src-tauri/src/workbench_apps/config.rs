@@ -76,22 +76,9 @@ struct StoredApps {
 
 const STORED_VERSION: u32 = 1;
 
-/// The list a machine starts with, before anyone has saved one.
-/// Jenny and ActivityWatch run independently; codeg only shows their local
-/// pages and watches whether they answer.
+/// 机器一开始的列表是空的：要钉哪些本机页面是每个人自己的选择。
 pub fn default_apps() -> Vec<WorkbenchApp> {
-    let app = |id: &str, name: &str, url: &str| WorkbenchApp {
-        id: id.to_string(),
-        name: name.to_string(),
-        url: url.to_string(),
-        start_command: None,
-        working_dir: None,
-        launch: AppLaunch::Auto,
-    };
-    vec![
-        app("jenny-loop", "Jenny 任务看板", "http://127.0.0.1:7500/"),
-        app("activitywatch", "ActivityWatch", "http://127.0.0.1:5600/"),
-    ]
+    Vec::new()
 }
 
 /// `dir` with a leading `~` meaning the home directory, as a shell reads it.
@@ -106,10 +93,10 @@ pub fn expand_home(dir: &str) -> std::path::PathBuf {
     }
 }
 
-/// The saved list, or [`default_apps`] when nothing was saved. A stored value
-/// that no longer parses reads as the defaults too (and is logged) rather than
-/// failing: an unreadable list must not take the page down with it, and the
-/// next save replaces it.
+/// The saved list, or [`default_apps`] (an empty list) when nothing was saved.
+/// A stored value that no longer parses or validates reads as that empty list
+/// too (and is logged) rather than failing: an unreadable list must not take
+/// the page down with it, and the next save replaces it.
 pub async fn load_apps(db: &AppDatabase) -> Result<Vec<WorkbenchApp>, AppCommandError> {
     let stored = app_metadata_service::get_value(&db.conn, APPS_KEY)
         .await
@@ -119,11 +106,11 @@ pub async fn load_apps(db: &AppDatabase) -> Result<Vec<WorkbenchApp>, AppCommand
     };
     match serde_json::from_str::<StoredApps>(&raw) {
         Ok(doc) => Ok(normalize_apps(doc.apps).unwrap_or_else(|err| {
-            tracing::warn!("[apps] stored app list is invalid, using defaults: {err}");
+            tracing::warn!("[apps] stored app list is invalid, using an empty list: {err}");
             default_apps()
         })),
         Err(err) => {
-            tracing::warn!("[apps] stored app list does not parse, using defaults: {err}");
+            tracing::warn!("[apps] stored app list does not parse, using an empty list: {err}");
             Ok(default_apps())
         }
     }
@@ -332,28 +319,47 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_a_valid_list() {
-        let defaults = default_apps();
-        assert_eq!(normalize_apps(defaults.clone()).unwrap(), defaults);
-        assert_eq!(
-            defaults
-                .iter()
-                .map(|a| (a.id.as_str(), a.url.as_str()))
-                .collect::<Vec<_>>(),
-            vec![
-                ("jenny-loop", "http://127.0.0.1:7500/"),
-                ("activitywatch", "http://127.0.0.1:5600/"),
-            ]
-        );
-        assert!(defaults.iter().all(|a| {
-            a.start_command.is_none() && a.working_dir.is_none() && a.launch == AppLaunch::Auto
-        }));
+    fn defaults_are_empty() {
+        assert!(default_apps().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_invalid_list_reads_as_empty() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        app_metadata_service::upsert_value(
+            &db.conn,
+            APPS_KEY,
+            r#"{"version":1,"apps":[{"id":"mine","name":"Mine","url":"file:///etc/hosts"}]}"#,
+        )
+        .await
+        .unwrap();
+        assert!(load_apps(&db).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_list_reads_as_empty() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        app_metadata_service::upsert_value(&db.conn, APPS_KEY, "not json at all")
+            .await
+            .unwrap();
+        assert!(load_apps(&db).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_saved_list_of_two_reads_back_as_saved() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let saved = vec![
+            app("first", "http://127.0.0.1:8080/"),
+            app("second", "http://127.0.0.1:8081/"),
+        ];
+        assert_eq!(save_apps(&db, saved.clone()).await.unwrap(), saved);
+        assert_eq!(load_apps(&db).await.unwrap(), saved);
     }
 
     #[tokio::test]
     async fn saved_lists_are_not_replaced_or_extended_by_defaults() {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        assert_eq!(load_apps(&db).await.unwrap(), default_apps());
+        assert!(load_apps(&db).await.unwrap().is_empty());
 
         let mut custom = app("custom-dashboard", "http://127.0.0.1:8080/");
         custom.start_command = Some("npm run start".to_string());

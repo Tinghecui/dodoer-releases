@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 use tokio::time::MissedTickBehavior;
 
 use crate::acp::manager::ConnectionManager;
-use crate::acp::types::{AcpEvent, EventEnvelope, PromptInputBlock};
+use crate::acp::types::{AcpEvent, EventEnvelope};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
 use crate::commands::conversations::{create_conversation_core, emit_conversation_upsert};
@@ -58,6 +58,7 @@ const PRUNE_INTERVAL_SECS: u64 = 6 * 60 * 60;
 const RUN_RETENTION_DAYS: i64 = 30;
 
 mod resume_hold;
+mod run_prompt;
 
 static ENGINE: OnceLock<Arc<AutomationEngine>> = OnceLock::new();
 
@@ -398,7 +399,8 @@ impl AutomationEngine {
             .root_folder_id
             .ok_or_else(|| "automation has no target folder".to_string())?;
         let task_cfg = crate::models::WorkTaskConfig {
-            prompt_blocks: cfg.prompt_blocks.clone(),
+            // 只有显示文字时也给待办一个文本块，否则待办启动报 `prompt is empty`。
+            prompt_blocks: run_prompt::task_prompt_blocks(cfg),
             display_text: cfg.display_text.clone(),
             agent_type: Some(auto.agent_type.clone()),
             mode_id: cfg.mode_id.clone(),
@@ -451,12 +453,8 @@ impl AutomationEngine {
             return self.enqueue_task(auto, &cfg, run_id).await;
         }
         let agent_type = parse_agent_type(&auto.agent_type)?;
-        let blocks = cfg
-            .prompt_blocks
-            .iter()
-            .map(|v| serde_json::from_value::<PromptInputBlock>(v.clone()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("bad prompt blocks: {e}"))?;
+        // 只有显示文字的计划补成一个文本块（见 run_prompt）。
+        let blocks = run_prompt::run_prompt_blocks(&cfg)?;
         if blocks.is_empty() {
             return Err("prompt is empty".to_string());
         }

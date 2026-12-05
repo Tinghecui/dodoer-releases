@@ -71,15 +71,18 @@ fn run_to_info(m: automation_run::Model) -> AutomationRunInfo {
 /// this every weekly automation would fire a day early and Sunday would be
 /// unschedulable. Numeric tokens are expanded to an explicit set, shifted by
 /// `(n % 7) + 1`, then re-emitted as a sorted list — this also sidesteps
-/// wrap-around ranges (`6-7` → would be `7-1`). Symbolic day names (`mon`, …)
-/// are passed through untouched: the crate's own name table is self-consistent.
+/// wrap-around ranges (`6-7` → would be `7-1`). A field of day names only
+/// (`mon`, …) is passed through untouched: the crate's own name table is
+/// self-consistent. 数字和英文名混写（`1,wed`）时不能整栏交给库（库会把 `1`
+/// 读成周日），名字先经 [`dow_value`] 换成 UI 的 0-6，再和数字一起换算。
 fn remap_dow_field(field: &str) -> Result<String, DbError> {
     let field = field.trim();
     if field == "*" {
         return Ok("*".to_string());
     }
-    // Day names are already crate-native; don't touch them.
-    if field.chars().any(|c| c.is_ascii_alphabetic()) {
+    // Day names alone are already crate-native; don't touch them.
+    if field.chars().any(|c| c.is_ascii_alphabetic()) && !field.chars().any(|c| c.is_ascii_digit())
+    {
         return Ok(field.to_string());
     }
     let invalid = || {
@@ -108,15 +111,15 @@ fn remap_dow_field(field: &str) -> Result<String, DbError> {
         let (lo, hi) = if base == "*" {
             (0u32, 6u32)
         } else if let Some((a, b)) = base.split_once('-') {
-            let a: u32 = a.trim().parse().map_err(|_| invalid())?;
-            let b: u32 = b.trim().parse().map_err(|_| invalid())?;
+            let a = dow_value(a).ok_or_else(invalid)?;
+            let b = dow_value(b).ok_or_else(invalid)?;
             if a > b {
                 // Wrap-around ranges (e.g. `5-1`) are unsupported; use a list.
                 return Err(invalid());
             }
             (a, b)
         } else {
-            let n: u32 = base.parse().map_err(|_| invalid())?;
+            let n = dow_value(base).ok_or_else(invalid)?;
             (n, n)
         };
         if hi > 7 {
@@ -136,6 +139,25 @@ fn remap_dow_field(field: &str) -> Result<String, DbError> {
         .map(|d| d.to_string())
         .collect::<Vec<_>>()
         .join(","))
+}
+
+/// 星期栏里的一项按 UI 约定取值：数字原样（0-7，范围检查在调用处）；
+/// 英文名不分大小写换成 0-6（周日 = 0）。认不出的返回 `None`。
+fn dow_value(token: &str) -> Option<u32> {
+    let token = token.trim();
+    if let Ok(n) = token.parse::<u32>() {
+        return Some(n);
+    }
+    match token.to_ascii_lowercase().as_str() {
+        "sun" | "sunday" => Some(0),
+        "mon" | "monday" => Some(1),
+        "tue" | "tues" | "tuesday" => Some(2),
+        "wed" | "wednesday" => Some(3),
+        "thu" | "thurs" | "thursday" => Some(4),
+        "fri" | "friday" => Some(5),
+        "sat" | "saturday" => Some(6),
+        _ => None,
+    }
 }
 
 /// The 5-field form of the nicknames most cron dialects accept. Expanded before
@@ -676,39 +698,44 @@ pub async fn claim_due(
     automation_id: i32,
     now: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, DbError> {
-    use sea_orm::TransactionTrait;
-    let txn = conn.begin().await?;
-
-    let Some(row) = automation::Entity::find_by_id(automation_id).one(&txn).await? else {
-        txn.rollback().await?;
+    // 不开事务：读事务升级成写事务时碰上别的连接正在写，SQLite 直接回
+    // 「database is locked」，不走 busy_timeout 的忙等待，同一时刻到点的计划
+    // 就会漏领。改成先读、再用一条比较交换的写语句：单条写语句会等写锁。
+    let Some(row) = automation::Entity::find_by_id(automation_id)
+        .one(conn)
+        .await?
+    else {
         return Ok(None);
     };
     if !row.enabled || row.deleted_at.is_some() || row.trigger_kind != TriggerKind::Schedule {
-        txn.rollback().await?;
         return Ok(None);
     }
     let Some(slot) = row.next_run_at else {
-        txn.rollback().await?;
         return Ok(None);
     };
     if slot > now {
-        txn.rollback().await?;
         return Ok(None);
     }
 
     let next = compute_next_run(row.cron.as_deref().unwrap_or(""), &row.timezone, now)?;
+    // 比较交换带上读时依据的全部条件：读完到写之间被停用、删除、改了计划的，
+    // 这一条写不进去，当作没领到。
+    let cron_matches = match row.cron.as_deref() {
+        Some(cron) => automation::Column::Cron.eq(cron),
+        None => automation::Column::Cron.is_null(),
+    };
     let res = automation::Entity::update_many()
         .col_expr(automation::Column::NextRunAt, Expr::value(next))
         .filter(automation::Column::Id.eq(automation_id))
         .filter(automation::Column::NextRunAt.eq(slot))
-        .exec(&txn)
+        .filter(automation::Column::Enabled.eq(true))
+        .filter(automation::Column::DeletedAt.is_null())
+        .filter(automation::Column::TriggerKind.eq(TriggerKind::Schedule))
+        .filter(cron_matches)
+        .filter(automation::Column::Timezone.eq(row.timezone.as_str()))
+        .exec(conn)
         .await?;
-    if res.rows_affected != 1 {
-        txn.rollback().await?;
-        return Ok(None);
-    }
-    txn.commit().await?;
-    Ok(Some(slot))
+    Ok((res.rows_affected == 1).then_some(slot))
 }
 
 /// Best-effort retention: delete run rows older than `keep_days`. Spawned
@@ -1189,6 +1216,182 @@ mod tests {
         assert!(get(&db.conn, a.id).await.unwrap().next_run_at.unwrap() > Utc::now());
         // No longer due.
         assert!(list_due(&db.conn, Utc::now()).await.unwrap().is_empty());
+    }
+
+    /// 同一个到点时刻的一批计划：另一个连接正拿着写锁时逐个领取，
+    /// 不能因为「数据库被锁」漏领，等写锁放开后全部领到、每个只领一次。
+    #[tokio::test]
+    async fn claim_due_survives_a_held_write_lock() {
+        use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbBackend, Statement};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_helpers::fresh_disk_db(dir.path()).await;
+        let slot = Utc::now() - chrono::Duration::minutes(5);
+        let mut ids = Vec::new();
+        for i in 0..24 {
+            let a = create(
+                &db.conn,
+                draft(&format!("same slot {i}"), Some("* * * * *")),
+            )
+            .await
+            .unwrap();
+            force_next_run_at(&db, a.id, slot).await;
+            ids.push(a.id);
+        }
+
+        // 独立的单连接池：BEGIN IMMEDIATE 和 COMMIT 必须落在同一个连接上。
+        let mut opts = ConnectOptions::new(format!(
+            "sqlite:{}?mode=rwc",
+            dir.path().join("source.db").to_string_lossy()
+        ));
+        opts.max_connections(1)
+            .min_connections(1)
+            .sqlx_logging(false);
+        let locker = Database::connect(opts).await.unwrap();
+        locker
+            .execute(Statement::from_string(
+                DbBackend::Sqlite,
+                "BEGIN IMMEDIATE;".to_owned(),
+            ))
+            .await
+            .unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            locker
+                .execute(Statement::from_string(
+                    DbBackend::Sqlite,
+                    "COMMIT;".to_owned(),
+                ))
+                .await
+                .unwrap();
+        });
+
+        let mut claimed = Vec::new();
+        let mut errors = Vec::new();
+        for id in &ids {
+            match claim_due(&db.conn, *id, Utc::now()).await {
+                Ok(Some(got)) => {
+                    assert_eq!(got, slot);
+                    claimed.push(*id);
+                }
+                Ok(None) => {}
+                Err(e) => errors.push(e.to_string()),
+            }
+        }
+        release.await.unwrap();
+        assert_eq!(
+            claimed.len(),
+            24,
+            "every due automation is claimed in the same round; errors: {errors:?}"
+        );
+        claimed.sort_unstable();
+        claimed.dedup();
+        assert_eq!(claimed.len(), 24, "each claimed once");
+        for id in &ids {
+            assert_eq!(claim_due(&db.conn, *id, Utc::now()).await.unwrap(), None);
+        }
+    }
+
+    /// 两个独立连接池同时领同一批计划：每个计划恰好一方领到。
+    #[tokio::test]
+    async fn two_pools_claim_each_slot_exactly_once() {
+        use sea_orm::Database;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::test_helpers::fresh_disk_db(dir.path()).await;
+        let slot = Utc::now() - chrono::Duration::minutes(5);
+        let mut ids = Vec::new();
+        for i in 0..12 {
+            let a = create(&db.conn, draft(&format!("shared {i}"), Some("* * * * *")))
+                .await
+                .unwrap();
+            force_next_run_at(&db, a.id, slot).await;
+            ids.push(a.id);
+        }
+        let other = Database::connect(format!(
+            "sqlite:{}?mode=rwc",
+            dir.path().join("source.db").to_string_lossy()
+        ))
+        .await
+        .unwrap();
+
+        async fn claim_all(conn: &DatabaseConnection, ids: &[i32]) -> Vec<i32> {
+            let mut won = Vec::new();
+            for id in ids {
+                if let Ok(Some(_)) = claim_due(conn, *id, Utc::now()).await {
+                    won.push(*id);
+                }
+            }
+            won
+        }
+        let (a, b) = tokio::join!(claim_all(&db.conn, &ids), claim_all(&other, &ids));
+        for id in &ids {
+            let wins = a.iter().chain(b.iter()).filter(|w| *w == id).count();
+            assert_eq!(wins, 1, "automation {id} claimed {wins} times");
+        }
+    }
+
+    #[test]
+    fn mixed_day_of_week_lands_on_the_right_days() {
+        let tz = "Asia/Singapore";
+        // 2026-12-03 是周四，新加坡 09:00 = UTC 01:00。
+        let thu = DateTime::parse_from_rfc3339("2026-12-03T09:00:00+08:00")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mon = DateTime::parse_from_rfc3339("2026-12-07T09:00:00+08:00")
+            .unwrap()
+            .with_timezone(&Utc);
+        let wed = DateTime::parse_from_rfc3339("2026-12-09T09:00:00+08:00")
+            .unwrap()
+            .with_timezone(&Utc);
+        for cron in ["0 9 * * 1,wed", "0 9 * * mon,wed", "0 9 * * 1,3"] {
+            assert_eq!(
+                compute_next_run(cron, tz, thu).unwrap(),
+                Some(mon),
+                "`{cron}` from Thursday"
+            );
+            assert_eq!(
+                compute_next_run(cron, tz, mon).unwrap(),
+                Some(wed),
+                "`{cron}` from Monday"
+            );
+        }
+
+        let pairs = [
+            ("0,mon", "sun,mon"),
+            ("7,fri", "sun,fri"),
+            ("1-3,sat", "mon,tue,wed,sat"),
+            ("SUN,5-6", "sun,fri,sat"),
+            ("mon-wed,0", "mon,tue,wed,sun"),
+            ("tues,4,saturday", "tue,thu,sat"),
+            ("1-5/2,sun", "mon,wed,fri,sun"),
+        ];
+        for (mixed, english) in pairs {
+            let mixed_cron = format!("0 9 * * {mixed}");
+            let english_cron = format!("0 9 * * {english}");
+            let mut cursor = thu;
+            for i in 0..12 {
+                let got = compute_next_run(&mixed_cron, tz, cursor).unwrap();
+                let want = compute_next_run(&english_cron, tz, cursor).unwrap();
+                assert_eq!(got, want, "`{mixed}` vs `{english}` run #{i}");
+                cursor = want.expect("has next");
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_day_of_week_field_rules() {
+        // 纯英文名原样交给库。
+        assert_eq!(remap_dow_field("mon,wed").unwrap(), "mon,wed");
+        assert_eq!(remap_dow_field("mon-fri").unwrap(), "mon-fri");
+        // 混写按 UI 约定换算成库的 1-7。
+        assert_eq!(remap_dow_field("1,wed").unwrap(), "2,4");
+        assert_eq!(remap_dow_field("0,MONDAY").unwrap(), "1,2");
+        assert_eq!(remap_dow_field("thurs,7").unwrap(), "1,5");
+        // 未知名称、回绕范围报错。
+        assert!(remap_dow_field("1,funday").is_err());
+        assert!(remap_dow_field("fri-1").is_err());
+        assert!(remap_dow_field("5-mon").is_err());
     }
 
     #[tokio::test]

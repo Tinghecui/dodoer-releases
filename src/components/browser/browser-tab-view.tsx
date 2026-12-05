@@ -52,8 +52,17 @@ import { BrowserToolbar } from "./browser-toolbar"
  * in its place). In a browser there is no native surface; the tab shows a
  * dev server on the codeg host through the port bridge instead.
  */
-export function BrowserTabView({ tab }: { tab: BrowserWorkspaceTab }) {
-  if (!isDesktop()) return <BrowserBridgeView tab={tab} />
+export function BrowserTabView({
+  tab,
+  onBridgeError,
+}: {
+  tab: BrowserWorkspaceTab
+  /** 网页模式下端口桥拒绝打开时告诉外面（「应用」页用）。 */
+  onBridgeError?: (error: unknown) => void
+}) {
+  if (!isDesktop()) {
+    return <BrowserBridgeView tab={tab} onOpenError={onBridgeError} />
+  }
   // An address of the remote codeg host: loaded through that host, or not
   // at all — never from this computer. A record in a connection's profile is
   // one whatever its flag says: its page was the remote host's.

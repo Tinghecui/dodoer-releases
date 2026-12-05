@@ -8256,7 +8256,14 @@
       "disconnected": "{address} との接続が切れました。サービスが復旧するとページが再読み込みされます。",
       "openInBrowser": "ブラウザで開く",
       "browserUnavailableTitle": "内蔵ブラウザを利用できません",
-      "browserUnavailableHint": "このデバイスの dodoer では内蔵ブラウザを表示できません。代わりにシステムブラウザでアプリを開いてください。"
+      "browserUnavailableHint": "このデバイスの dodoer では内蔵ブラウザを表示できません。代わりにシステムブラウザでアプリを開いてください。",
+      "webBridgeOffTitle": "このサーバーはまだスマートフォンやブラウザからアプリを開けるようになっていません",
+      "webBridgeOffHint": "{name} はサーバー上で動いています。デスクトップ版で開けます。サーバーで許可されるとここでも直接開けます。",
+      "webNotOwnedTitle": "ここでは {name} を開けません",
+      "webNotOwnedHint": "{address} のポートはあなたのプログラムが開いたものではないため、安全のためサーバー経由では開けません。",
+      "webPublicTitle": "{name} はサーバーを経由しません",
+      "webPublicHint": "{address} はサーバー本体にはありません。ブラウザで開いてください。",
+      "webOpenInBrowser": "ブラウザで開く"
     },
     "log": {
       "title": "{name} のログ",
@@ -8472,7 +8479,8 @@
       "unreachableTitle": "ブリッジポートに到達できません",
       "unreachableHint": "dodoer サーバーはこのページを {origin} で公開していますが、お使いのブラウザから到達できません。そのポートを公開する（CODEG_BRIDGE_PORTS を参照）か CODEG_BRIDGE_PUBLIC_HOST を設定してください。dodoer を HTTPS で提供している場合は、ブリッジポートにも HTTPS が必要です。",
       "unreachableHostHint": "dodoer のサーバーはこのページを {origin} に置きましたが、ブラウザから到達できません。そのホスト名が dodoer サーバーに解決され、前段のプロキシを通り抜ける必要があります。ワイルドカードの DNS レコードとワイルドカードの vhost を用意してください（CODEG_BRIDGE_HOST_PATTERN を参照）。",
-      "errorTitle": "このページはここに表示できません"
+      "errorTitle": "このページはここに表示できません",
+      "errorHint": "サーバーはこのアドレスを開けませんでした。理由は下にあります。"
     },
     "remote": {
       "title": "このアドレスは {host} 上にあります",

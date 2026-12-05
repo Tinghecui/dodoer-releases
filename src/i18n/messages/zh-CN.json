@@ -8256,7 +8256,14 @@
       "disconnected": "与 {address} 的连接已断开。服务恢复后页面会自动重新加载。",
       "openInBrowser": "在浏览器中打开",
       "browserUnavailableTitle": "内置浏览器不可用",
-      "browserUnavailableHint": "这台设备上的 dodoer 无法显示内置浏览器。请在系统浏览器中打开该应用。"
+      "browserUnavailableHint": "这台设备上的 dodoer 无法显示内置浏览器。请在系统浏览器中打开该应用。",
+      "webBridgeOffTitle": "这台服务器还没开放从手机和网页打开应用",
+      "webBridgeOffHint": "{name} 在服务器上运行。可以在电脑版里打开它；服务器开放后这里也能直接打开。",
+      "webNotOwnedTitle": "不能在这里打开 {name}",
+      "webNotOwnedHint": "{address} 这个端口不是你的程序开的，为了安全不能经服务器打开。",
+      "webPublicTitle": "{name} 不经过服务器",
+      "webPublicHint": "{address} 不在服务器本机上，请在浏览器里打开。",
+      "webOpenInBrowser": "在浏览器打开"
     },
     "log": {
       "title": "{name} 的日志",
@@ -8472,7 +8479,8 @@
       "unreachableTitle": "无法访问端口桥",
       "unreachableHint": "dodoer 服务器把这个页面放在 {origin}，但你的浏览器访问不到它。请开放该端口（见 CODEG_BRIDGE_PORTS）或设置 CODEG_BRIDGE_PUBLIC_HOST；如果 dodoer 通过 HTTPS 提供服务，端口桥也需要 HTTPS。",
       "unreachableHostHint": "dodoer 服务端把这个页面放在了 {origin}，但你的浏览器访问不到。这个主机名需要解析到 dodoer 服务端，并且能穿过前面的反向代理——也就是一条泛域名 DNS 记录加一个泛域名虚拟主机（见 CODEG_BRIDGE_HOST_PATTERN）。",
-      "errorTitle": "无法在这里显示此页面"
+      "errorTitle": "无法在这里显示此页面",
+      "errorHint": "服务器没能打开这个地址，下面是服务器给的原因。"
     },
     "remote": {
       "title": "该地址在 {host} 上",

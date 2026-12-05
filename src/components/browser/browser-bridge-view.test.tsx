@@ -39,6 +39,7 @@ vi.mock("./browser-surface-host", () => ({
 }))
 
 import enMessages from "@/i18n/messages/en.json"
+import zhMessages from "@/i18n/messages/zh-CN.json"
 import { bridgeEntryUrl } from "@/lib/browser/browser-bridge"
 import { buildFileTabId } from "@/lib/file-tab-id"
 
@@ -265,6 +266,24 @@ describe("BrowserBridgeView", () => {
     expect(
       screen.getByRole("button", { name: "Open in a new tab" })
     ).toBeDisabled()
+  })
+
+  it("shows a refusal that carries an i18n key in the user's language, the server's words below", async () => {
+    api.bridgeOpen.mockRejectedValue({
+      code: "configuration_missing",
+      message: "the port bridge is off",
+      detail: null,
+      i18n_key: "browser.bridge.errors.off",
+      i18n_params: null,
+    })
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <BrowserBridgeView tab={tab()} />
+      </NextIntlClientProvider>
+    )
+    await screen.findByText("无法在这里显示此页面")
+    expect(screen.getByText("服务器没有开放端口桥")).toBeTruthy()
+    expect(screen.getByText("the port bridge is off")).toBeTruthy()
   })
 
   it("keeps the address's fragment for the frame", async () => {

@@ -1,11 +1,16 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Copy, ExternalLink, Loader2, RotateCw } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import type { BrowserWorkspaceTab } from "@/contexts/workspace-context"
+import {
+  toErrorMessage,
+  toLocalizedErrorMessage,
+  type AppErrorTranslator,
+} from "@/lib/app-error"
 import {
   bridgeClose,
   bridgeEntryUrl,
@@ -36,15 +41,7 @@ type Phase =
   | { kind: "opening" }
   | { kind: "ready"; grant: BridgeGrant; src: string }
   | { kind: "unreachable"; grant: BridgeGrant; origin: string; src: string }
-  | { kind: "error"; message: string }
-
-function messageOf(error: unknown): string {
-  if (error && typeof error === "object" && "message" in error) {
-    const message = (error as { message?: unknown }).message
-    if (typeof message === "string" && message) return message
-  }
-  return String(error)
-}
+  | { kind: "error"; error: unknown }
 
 /**
  * The web-mode body of a browser tab: a dev server on the codeg host shown
@@ -57,8 +54,21 @@ function messageOf(error: unknown): string {
  * "Open in a new tab" stays available throughout: whatever the frame cannot
  * show, a top-level tab on the same bridge origin can.
  */
-export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
+export function BrowserBridgeView({
+  tab,
+  onOpenError,
+}: {
+  tab: BrowserWorkspaceTab
+  /** 拿授权被服务器拒绝时告诉外面（「应用」页据此换成自己的说明卡片）。 */
+  onOpenError?: (error: unknown) => void
+}) {
   const t = useTranslations("Browser.bridge")
+  const tRoot = useTranslations()
+  // 回调放进 ref：换了新函数不该让 effect 重跑、重新拿授权。
+  const onOpenErrorRef = useRef(onOpenError)
+  useEffect(() => {
+    onOpenErrorRef.current = onOpenError
+  })
   const url = tab.browser.initialUrl
   const tabId = browserTabBackendId(tab.id) ?? tab.id
   const setCustomSize = useBrowserTabCustomSize(tab.id)
@@ -90,7 +100,8 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
       try {
         grant = await opening
       } catch (error) {
-        settle({ kind: "error", message: messageOf(error) })
+        if (!cancelled) onOpenErrorRef.current?.(error)
+        settle({ kind: "error", error })
         return
       }
       const page = window.location
@@ -234,9 +245,47 @@ export function BrowserBridgeView({ tab }: { tab: BrowserWorkspaceTab }) {
           />
         ) : null}
         {phase.kind === "error" ? (
-          <Notice title={t("errorTitle")} body={phase.message} />
+          <ErrorNotice
+            title={t("errorTitle")}
+            error={phase.error}
+            fallbackBody={t("errorHint")}
+            translate={tRoot as unknown as AppErrorTranslator}
+          />
         ) : null}
       </div>
+    </div>
+  )
+}
+
+/** 服务器的拒绝：带本地化键的用用户的语言说，没有的给一句通用说明；
+ *  服务器的原话放在下面一行。 */
+function ErrorNotice({
+  title,
+  error,
+  fallbackBody,
+  translate,
+}: {
+  title: string
+  error: unknown
+  fallbackBody: string
+  translate: AppErrorTranslator
+}) {
+  const raw = toErrorMessage(error)
+  const localized = toLocalizedErrorMessage(error, translate)
+  const body = localized !== raw ? localized : fallbackBody
+  return (
+    <div
+      role="status"
+      className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center"
+    >
+      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className="max-w-md text-xs text-muted-foreground">{body}</p>
+      <p
+        className="max-w-md font-mono text-[0.6875rem] break-all text-muted-foreground/80"
+        data-bridge-error-raw=""
+      >
+        {raw}
+      </p>
     </div>
   )
 }

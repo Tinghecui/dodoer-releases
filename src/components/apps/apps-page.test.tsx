@@ -111,6 +111,16 @@ vi.mock("sonner", () => ({
 vi.mock("@/lib/browser/use-browser-capabilities", () => ({
   useBrowserCapabilities: () => ({ available: true }),
 }))
+// jsdom 里 isDesktop() 为假，这些测试走的是网页那条路：端口桥当作开着，
+// 页面照常打开（打不开时的卡片见 app-pane.web.test.tsx）。
+vi.mock("@/lib/browser/browser-bridge", async (importOriginal) => {
+  const on = { enabled: true, ports: [0], publicHost: null, hostPattern: null }
+  return {
+    ...(await importOriginal<typeof import("@/lib/browser/browser-bridge")>()),
+    bridgeStatus: () => Promise.resolve(on),
+    bridgeStatusSnapshot: () => on,
+  }
+})
 // The built-in browser itself is not what these tests are about: a marker
 // naming the page it was given is enough.
 vi.mock("@/components/browser/browser-tab-view", () => ({

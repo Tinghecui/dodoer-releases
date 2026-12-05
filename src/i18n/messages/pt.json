@@ -8256,7 +8256,14 @@
       "disconnected": "Conexão com {address} perdida. A página recarrega quando o serviço voltar.",
       "openInBrowser": "Abrir no navegador",
       "browserUnavailableTitle": "Navegador integrado indisponível",
-      "browserUnavailableHint": "O dodoer não consegue exibir o navegador integrado neste dispositivo. Abra o app no navegador do sistema."
+      "browserUnavailableHint": "O dodoer não consegue exibir o navegador integrado neste dispositivo. Abra o app no navegador do sistema.",
+      "webBridgeOffTitle": "Este servidor ainda não permite abrir apps no celular e na web",
+      "webBridgeOffHint": "{name} roda no servidor. Você pode abri-lo no app para desktop; quando o servidor permitir, ele também abrirá aqui.",
+      "webNotOwnedTitle": "Não é possível abrir {name} aqui",
+      "webNotOwnedHint": "A porta de {address} não foi aberta pelos seus programas, então por segurança não pode ser aberta pelo servidor.",
+      "webPublicTitle": "{name} não passa pelo servidor",
+      "webPublicHint": "{address} não está no próprio servidor. Abra no seu navegador.",
+      "webOpenInBrowser": "Abrir no navegador"
     },
     "log": {
       "title": "Registro de {name}",
@@ -8472,7 +8479,8 @@
       "unreachableTitle": "A porta da ponte não está acessível",
       "unreachableHint": "O servidor do dodoer colocou esta página em {origin}, mas seu navegador não consegue alcançá-la. Publique essa porta (veja CODEG_BRIDGE_PORTS) ou defina CODEG_BRIDGE_PUBLIC_HOST; se o dodoer é servido por HTTPS, as portas da ponte também precisam de HTTPS.",
       "unreachableHostHint": "O servidor do dodoer colocou esta página em {origin}, mas o seu navegador não consegue acessá-la. Esse nome de host precisa resolver para o servidor do dodoer e atravessar o proxy que estiver à frente: um registro DNS curinga e um vhost curinga (veja CODEG_BRIDGE_HOST_PATTERN).",
-      "errorTitle": "Esta página não pode ser exibida aqui"
+      "errorTitle": "Esta página não pode ser exibida aqui",
+      "errorHint": "O servidor não conseguiu abrir este endereço. O motivo dele está abaixo."
     },
     "remote": {
       "title": "Este endereço está em {host}",

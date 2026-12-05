@@ -16,8 +16,13 @@ import { toast } from "sonner"
 import { BrowserTabView } from "@/components/browser/browser-tab-view"
 import { WorkbenchStripScope } from "@/components/workbench/workbench-strip-slot"
 import { Button } from "@/components/ui/button"
-import { toErrorMessage } from "@/lib/app-error"
+import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import { browserReload } from "@/lib/browser/browser-api"
+import {
+  bridgeStatus,
+  bridgeStatusSnapshot,
+  isBridgeableUrl,
+} from "@/lib/browser/browser-bridge"
 import { useBrowserCapabilities } from "@/lib/browser/use-browser-capabilities"
 import { openUrl } from "@/lib/platform"
 import { isDesktop } from "@/lib/transport"
@@ -38,6 +43,7 @@ import {
 } from "@/stores/workbench-apps-store"
 
 import { runAppAction } from "./app-actions"
+import { AppStatusDot } from "./app-status"
 
 /**
  * One app's side of the page: its own page once it answers, and until then
@@ -68,15 +74,34 @@ export function AppPane({
   // The kept page stays mounted under other routes: only the one on screen
   // may put its address bar in the strip.
   const { routeId } = useWorkbenchRoute()
+  const webBlock = useWebBlock(app.url, display)
+  // 网页上端口桥开没开还没问到时先不打开页面，免得白拿一次授权。
+  const blocked = webBlock.kind !== null || webBlock.pending
 
   // The page is shown the first time the address answers while the app is on
   // screen; from then on it is kept.
   useEffect(() => {
-    if (active && display === "running" && !nativeUnavailable) {
+    if (active && display === "running" && !nativeUnavailable && !blocked) {
       markAppOpened(app.id)
     }
-  }, [active, display, app.id, nativeUnavailable])
+  }, [active, display, app.id, nativeUnavailable, blocked])
 
+  if (webBlock.kind !== null) {
+    return (
+      <div
+        data-app-pane={app.id}
+        data-app-display={display}
+        className={cn("h-full", !active && "hidden")}
+      >
+        <AppWebBlockedPanel
+          app={app}
+          display={display}
+          kind={webBlock.kind}
+          onShowLog={onShowLog}
+        />
+      </div>
+    )
+  }
   if (nativeUnavailable) {
     return (
       <div className={cn("h-full", !active && "hidden")}>
@@ -98,7 +123,12 @@ export function AppPane({
     >
       {opened ? (
         <WorkbenchStripScope active={active && routeId === "apps"}>
-          <AppPageView app={app} display={display} onShowLog={onShowLog} />
+          <AppPageView
+            app={app}
+            display={display}
+            onShowLog={onShowLog}
+            onBridgeError={webBlock.reportOpenError}
+          />
         </WorkbenchStripScope>
       ) : (
         <AppStatusPanel
@@ -118,10 +148,12 @@ function AppPageView({
   app,
   display,
   onShowLog,
+  onBridgeError,
 }: {
   app: WorkbenchApp
   display: AppDisplayState
   onShowLog: () => void
+  onBridgeError: (error: unknown) => void
 }) {
   const t = useTranslations("Apps.pane")
   const tab = useMemo(() => appBrowserTab(app), [app])
@@ -179,9 +211,148 @@ function AppPageView({
         </div>
       ) : null}
       <div className="min-h-0 flex-1">
-        <BrowserTabView key={mountKey} tab={tab} />
+        <BrowserTabView
+          key={mountKey}
+          tab={tab}
+          onBridgeError={onBridgeError}
+        />
       </div>
     </>
+  )
+}
+
+/** 网页和手机上这个应用的页面为什么打不开：不是服务器本机的 http 地址、
+ *  服务器没开放端口桥、端口不是本人的程序开的。 */
+type WebBlockKind = "public" | "off" | "notOwned"
+
+const NOT_OWNED_KEY = "browser.bridge.errors.notOwned"
+const OFF_KEY = "browser.bridge.errors.off"
+
+/**
+ * 网页和手机上，打开页面之前先看能不能打开：地址不经服务器的直接算打不开；
+ * 端口桥开没开问一次服务器（`bridgeStatus` 整个会话缓存，不会每张卡片都
+ * 请求）；打开时服务器说端口不是本人的，也记下来。桌面版一律不拦。
+ */
+function useWebBlock(
+  url: string,
+  display: AppDisplayState
+): {
+  kind: WebBlockKind | null
+  /** 网页上还没问到端口桥开没开。 */
+  pending: boolean
+  reportOpenError: (error: unknown) => void
+} {
+  const web = !isDesktop()
+  // 问过一次的直接用缓存，不闪一下「正在检查」。
+  const [bridgeEnabled, setBridgeEnabled] = useState<boolean | null>(
+    () => bridgeStatusSnapshot()?.enabled ?? null
+  )
+  // 记的是哪个地址被拒：地址改了就重新试。
+  const [refused, setRefused] = useState<{
+    url: string
+    kind: "off" | "notOwned"
+  } | null>(null)
+  // 被拒的记录在两种时候忘掉、重新去拿授权：地址改了（改回原来的也算），
+  // 服务停过又跑起来了（用户点了卡片上的启动或重启，端口可能已经是自己的）。
+  const [seen, setSeen] = useState({ url, display })
+  if (seen.url !== url || seen.display !== display) {
+    const backUp = display === "running" && seen.display !== "running"
+    if (refused && (seen.url !== url || backUp)) setRefused(null)
+    setSeen({ url, display })
+  }
+  const bridgeable = isBridgeableUrl(url)
+
+  useEffect(() => {
+    if (!web || !bridgeable) return
+    let cancelled = false
+    void bridgeStatus().then((status) => {
+      if (!cancelled) setBridgeEnabled(status.enabled)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [web, bridgeable])
+
+  const reportOpenError = (error: unknown) => {
+    const key = extractAppCommandError(error)?.i18n_key
+    if (key === NOT_OWNED_KEY) setRefused({ url, kind: "notOwned" })
+    else if (key === OFF_KEY) setRefused({ url, kind: "off" })
+  }
+
+  let kind: WebBlockKind | null = null
+  if (web) {
+    if (!bridgeable) kind = "public"
+    else if (bridgeEnabled === false) kind = "off"
+    else if (refused && refused.url === url) kind = refused.kind
+  }
+  const pending = web && bridgeable && bridgeEnabled === null
+  return { kind, pending, reportOpenError }
+}
+
+/** 网页和手机上页面打不开时的卡片：为什么打不开，加上照常的服务按钮；
+ *  地址不经服务器的，多一个用系统浏览器打开原地址的按钮。 */
+function AppWebBlockedPanel({
+  app,
+  display,
+  kind,
+  onShowLog,
+}: {
+  app: WorkbenchApp
+  display: AppDisplayState
+  kind: WebBlockKind
+  onShowLog: () => void
+}) {
+  const t = useTranslations("Apps.pane")
+  const tState = useTranslations("Apps.state")
+  const name = app.name
+  const address = appAddressLabel(app.url)
+  const { title, hint } =
+    kind === "public"
+      ? {
+          title: t("webPublicTitle", { name }),
+          hint: t("webPublicHint", { address }),
+        }
+      : kind === "off"
+        ? {
+            title: t("webBridgeOffTitle"),
+            hint: t("webBridgeOffHint", { name }),
+          }
+        : {
+            title: t("webNotOwnedTitle", { name }),
+            hint: t("webNotOwnedHint", { address }),
+          }
+  return (
+    <div
+      data-app-web-blocked={kind}
+      className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center"
+    >
+      <AlertTriangle className="size-10 text-muted-foreground/40" />
+      <div className="text-sm font-medium" data-app-status-title="">
+        {title}
+      </div>
+      <p className="max-w-md text-xs text-muted-foreground">{hint}</p>
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <AppStatusDot state={display} />
+        {tState(display)}
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <AppServiceButtons app={app} display={display} onShowLog={onShowLog} />
+        {kind === "public" ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void openUrl(app.url)}
+          >
+            <ExternalLink className="size-3.5" />
+            {t("webOpenInBrowser")}
+          </Button>
+        ) : null}
+      </div>
+      <code className="text-[0.6875rem] text-muted-foreground/80">
+        {app.url}
+      </code>
+    </div>
   )
 }
 

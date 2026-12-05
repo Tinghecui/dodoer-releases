@@ -8256,7 +8256,14 @@
       "disconnected": "{address} 연결이 끊어졌습니다. 서비스가 복구되면 페이지가 다시 로드됩니다.",
       "openInBrowser": "브라우저에서 열기",
       "browserUnavailableTitle": "내장 브라우저를 사용할 수 없습니다",
-      "browserUnavailableHint": "이 기기의 dodoer에서는 내장 브라우저를 표시할 수 없습니다. 대신 시스템 브라우저에서 앱을 여세요."
+      "browserUnavailableHint": "이 기기의 dodoer에서는 내장 브라우저를 표시할 수 없습니다. 대신 시스템 브라우저에서 앱을 여세요.",
+      "webBridgeOffTitle": "이 서버는 아직 휴대폰과 웹에서 앱을 열 수 있게 열려 있지 않습니다",
+      "webBridgeOffHint": "{name}은(는) 서버에서 실행 중입니다. 데스크톱 앱에서 열 수 있으며, 서버가 허용하면 여기서도 바로 열 수 있습니다.",
+      "webNotOwnedTitle": "여기서 {name}을(를) 열 수 없습니다",
+      "webNotOwnedHint": "{address} 포트는 내 프로그램이 연 것이 아니어서 보안상 서버를 거쳐 열 수 없습니다.",
+      "webPublicTitle": "{name}은(는) 서버를 거치지 않습니다",
+      "webPublicHint": "{address}은(는) 서버 자체에 있지 않습니다. 브라우저에서 여세요.",
+      "webOpenInBrowser": "브라우저에서 열기"
     },
     "log": {
       "title": "{name} 로그",
@@ -8472,7 +8479,8 @@
       "unreachableTitle": "브리지 포트에 연결할 수 없습니다",
       "unreachableHint": "dodoer 서버가 이 페이지를 {origin}에 올렸지만 브라우저에서 접근할 수 없습니다. 해당 포트를 공개하거나(CODEG_BRIDGE_PORTS 참고) CODEG_BRIDGE_PUBLIC_HOST를 설정하세요. dodoer를 HTTPS로 제공한다면 브리지 포트에도 HTTPS가 필요합니다.",
       "unreachableHostHint": "dodoer 서버가 이 페이지를 {origin}에 두었지만 브라우저에서 접근할 수 없습니다. 해당 호스트 이름이 dodoer 서버로 확인되고 앞단 프록시를 통과해야 합니다. 와일드카드 DNS 레코드와 와일드카드 vhost가 필요합니다(CODEG_BRIDGE_HOST_PATTERN 참조).",
-      "errorTitle": "이 페이지는 여기에 표시할 수 없습니다"
+      "errorTitle": "이 페이지는 여기에 표시할 수 없습니다",
+      "errorHint": "서버가 이 주소를 열지 못했습니다. 서버가 알려준 이유는 아래와 같습니다."
     },
     "remote": {
       "title": "이 주소는 {host}에 있습니다",

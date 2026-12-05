@@ -8256,7 +8256,14 @@
       "disconnected": "與 {address} 的連線已中斷。服務恢復後，頁面會自動重新載入。",
       "openInBrowser": "在瀏覽器中開啟",
       "browserUnavailableTitle": "內建瀏覽器無法使用",
-      "browserUnavailableHint": "這部裝置上的 dodoer 無法顯示內建瀏覽器。請改用系統瀏覽器開啟這個應用程式。"
+      "browserUnavailableHint": "這部裝置上的 dodoer 無法顯示內建瀏覽器。請改用系統瀏覽器開啟這個應用程式。",
+      "webBridgeOffTitle": "這台伺服器還沒開放從手機和網頁開啟應用",
+      "webBridgeOffHint": "{name} 在伺服器上執行。可以在電腦版裡開啟它；伺服器開放後這裡也能直接開啟。",
+      "webNotOwnedTitle": "無法在這裡開啟 {name}",
+      "webNotOwnedHint": "{address} 這個連接埠不是你的程式開的，為了安全不能經伺服器開啟。",
+      "webPublicTitle": "{name} 不經過伺服器",
+      "webPublicHint": "{address} 不在伺服器本機上，請在瀏覽器裡開啟。",
+      "webOpenInBrowser": "在瀏覽器開啟"
     },
     "log": {
       "title": "{name} 的日誌",
@@ -8472,7 +8479,8 @@
       "unreachableTitle": "無法連上連接埠橋接",
       "unreachableHint": "dodoer 伺服器把這個頁面放在 {origin}，但你的瀏覽器連不上它。請開放該連接埠（見 CODEG_BRIDGE_PORTS）或設定 CODEG_BRIDGE_PUBLIC_HOST；若 dodoer 以 HTTPS 提供服務，橋接連接埠也需要 HTTPS。",
       "unreachableHostHint": "dodoer 伺服器把這個頁面放在了 {origin}，但你的瀏覽器連不到。這個主機名稱必須解析到 dodoer 伺服器，並且能穿過前方的反向代理——也就是一筆萬用字元 DNS 記錄加一個萬用字元虛擬主機（見 CODEG_BRIDGE_HOST_PATTERN）。",
-      "errorTitle": "無法在這裡顯示此頁面"
+      "errorTitle": "無法在這裡顯示此頁面",
+      "errorHint": "伺服器沒能開啟這個位址，下面是伺服器給的原因。"
     },
     "remote": {
       "title": "此網址在 {host} 上",

@@ -8256,7 +8256,14 @@
       "disconnected": "Lost connection to {address}. The page reloads when the service is back.",
       "openInBrowser": "Open in browser",
       "browserUnavailableTitle": "Built-in browser unavailable",
-      "browserUnavailableHint": "dodoer can't show the built-in browser on this device. Open the app in your system browser instead."
+      "browserUnavailableHint": "dodoer can't show the built-in browser on this device. Open the app in your system browser instead.",
+      "webBridgeOffTitle": "This server doesn't open apps on phones and browsers yet",
+      "webBridgeOffHint": "{name} runs on the server. You can open it in the desktop app; once the server allows it, it opens here too.",
+      "webNotOwnedTitle": "Can't open {name} here",
+      "webNotOwnedHint": "The port at {address} wasn't opened by your programs, so for safety it can't be opened through the server.",
+      "webPublicTitle": "{name} doesn't go through the server",
+      "webPublicHint": "{address} isn't on the server itself. Open it in your browser.",
+      "webOpenInBrowser": "Open in browser"
     },
     "log": {
       "title": "Log of {name}",
@@ -8472,7 +8479,8 @@
       "unreachableTitle": "The bridge port can't be reached",
       "unreachableHint": "dodoer's server put this page on {origin}, but your browser can't reach it. Publish that port (see CODEG_BRIDGE_PORTS) or set CODEG_BRIDGE_PUBLIC_HOST; if dodoer is served over HTTPS, the bridge ports need HTTPS too.",
       "unreachableHostHint": "dodoer's server put this page on {origin}, but your browser can't reach it. That hostname has to resolve to the dodoer server and reach it through whatever proxy is in front — a wildcard DNS record and a wildcard vhost (see CODEG_BRIDGE_HOST_PATTERN).",
-      "errorTitle": "This page can't be shown here"
+      "errorTitle": "This page can't be shown here",
+      "errorHint": "The server couldn't open this address. Its reason is below."
     },
     "remote": {
       "title": "This address is on {host}",

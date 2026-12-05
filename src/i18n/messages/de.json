@@ -8256,7 +8256,14 @@
       "disconnected": "Die Verbindung zu {address} wurde unterbrochen. Die Seite lädt neu, sobald der Dienst wieder erreichbar ist.",
       "openInBrowser": "Im Browser öffnen",
       "browserUnavailableTitle": "Integrierter Browser nicht verfügbar",
-      "browserUnavailableHint": "dodoer kann den integrierten Browser auf diesem Gerät nicht anzeigen. Öffne die App stattdessen in deinem Systembrowser."
+      "browserUnavailableHint": "dodoer kann den integrierten Browser auf diesem Gerät nicht anzeigen. Öffne die App stattdessen in deinem Systembrowser.",
+      "webBridgeOffTitle": "Dieser Server erlaubt noch nicht, Apps auf dem Handy und im Web zu öffnen",
+      "webBridgeOffHint": "{name} läuft auf dem Server. Du kannst sie in der Desktop-App öffnen; sobald der Server es erlaubt, öffnet sie sich auch hier.",
+      "webNotOwnedTitle": "{name} kann hier nicht geöffnet werden",
+      "webNotOwnedHint": "Der Port von {address} wurde nicht von deinen Programmen geöffnet und kann aus Sicherheitsgründen nicht über den Server geöffnet werden.",
+      "webPublicTitle": "{name} läuft nicht über den Server",
+      "webPublicHint": "{address} liegt nicht auf dem Server selbst. Öffne es im Browser.",
+      "webOpenInBrowser": "Im Browser öffnen"
     },
     "log": {
       "title": "Protokoll von {name}",
@@ -8472,7 +8479,8 @@
       "unreachableTitle": "Der Bridge-Port ist nicht erreichbar",
       "unreachableHint": "Der dodoer-Server stellt diese Seite unter {origin} bereit, aber dein Browser erreicht sie nicht. Gib diesen Port frei (siehe CODEG_BRIDGE_PORTS) oder setze CODEG_BRIDGE_PUBLIC_HOST; wird dodoer über HTTPS ausgeliefert, brauchen auch die Bridge-Ports HTTPS.",
       "unreachableHostHint": "Der dodoer-Server hat diese Seite unter {origin} bereitgestellt, aber dein Browser erreicht sie nicht. Dieser Hostname muss auf den dodoer-Server auflösen und den davorliegenden Proxy passieren – ein Wildcard-DNS-Eintrag und ein Wildcard-vhost (siehe CODEG_BRIDGE_HOST_PATTERN).",
-      "errorTitle": "Diese Seite kann hier nicht angezeigt werden"
+      "errorTitle": "Diese Seite kann hier nicht angezeigt werden",
+      "errorHint": "Der Server konnte diese Adresse nicht öffnen. Seine Begründung steht darunter."
     },
     "remote": {
       "title": "Diese Adresse liegt auf {host}",

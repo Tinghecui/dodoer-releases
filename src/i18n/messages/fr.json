@@ -8256,7 +8256,14 @@
       "disconnected": "Connexion perdue avec {address}. La page se recharge dès que le service est de retour.",
       "openInBrowser": "Ouvrir dans le navigateur",
       "browserUnavailableTitle": "Navigateur intégré indisponible",
-      "browserUnavailableHint": "dodoer ne peut pas afficher le navigateur intégré sur cet appareil. Ouvrez plutôt l'application dans votre navigateur système."
+      "browserUnavailableHint": "dodoer ne peut pas afficher le navigateur intégré sur cet appareil. Ouvrez plutôt l'application dans votre navigateur système.",
+      "webBridgeOffTitle": "Ce serveur ne permet pas encore d'ouvrir les apps sur mobile et sur le web",
+      "webBridgeOffHint": "{name} tourne sur le serveur. Vous pouvez l'ouvrir dans l'app de bureau ; une fois autorisé par le serveur, elle s'ouvrira aussi ici.",
+      "webNotOwnedTitle": "Impossible d'ouvrir {name} ici",
+      "webNotOwnedHint": "Le port de {address} n'a pas été ouvert par vos programmes : par sécurité, il ne peut pas être ouvert via le serveur.",
+      "webPublicTitle": "{name} ne passe pas par le serveur",
+      "webPublicHint": "{address} n'est pas sur le serveur lui-même. Ouvrez-la dans votre navigateur.",
+      "webOpenInBrowser": "Ouvrir dans le navigateur"
     },
     "log": {
       "title": "Journal de {name}",
@@ -8472,7 +8479,8 @@
       "unreachableTitle": "Le port passerelle est inaccessible",
       "unreachableHint": "Le serveur dodoer expose cette page sur {origin}, mais votre navigateur ne l'atteint pas. Publiez ce port (voir CODEG_BRIDGE_PORTS) ou définissez CODEG_BRIDGE_PUBLIC_HOST ; si dodoer est servi en HTTPS, les ports passerelle doivent l'être aussi.",
       "unreachableHostHint": "Le serveur dodoer a placé cette page sur {origin}, mais votre navigateur ne peut pas l'atteindre. Ce nom d'hôte doit pointer vers le serveur dodoer et traverser le proxy placé devant : un enregistrement DNS générique et un vhost générique (voir CODEG_BRIDGE_HOST_PATTERN).",
-      "errorTitle": "Cette page ne peut pas être affichée ici"
+      "errorTitle": "Cette page ne peut pas être affichée ici",
+      "errorHint": "Le serveur n'a pas pu ouvrir cette adresse. Sa raison figure ci-dessous."
     },
     "remote": {
       "title": "Cette adresse se trouve sur {host}",

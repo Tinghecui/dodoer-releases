@@ -79,6 +79,11 @@ use crate::web::event_bridge::{
 #[path = "connection_message_boundaries_tests.rs"]
 mod message_boundary_tests;
 
+// 终端释放后卡片读完剩下的输出（ACanvasHERE/dodoer#2304）：要 /bin/sh。
+#[cfg(all(test, unix))]
+#[path = "connection_released_terminal_tests.rs"]
+mod released_terminal_tests;
+
 // 交出一条连接（#1982）：真的假 agent 子进程走空闲循环。
 #[cfg(all(test, target_os = "linux"))]
 #[path = "connection_handoff_tests.rs"]
@@ -13734,12 +13739,15 @@ async fn poll_terminal_tool_call_output(
     if !chunks.is_empty() {
         tracked.has_emitted_output = true;
     }
+    // 每段末尾的换行在上面 `chunk.pop()` 去掉了，前端追加又是直接拼接：
+    // 追加的这段开头补回一个换行，不然会接在上一段的末尾（第一次不补）。
+    let sep = if append { "\n" } else { "" };
 
     Ok(TerminalPollResult {
         output: if chunks.is_empty() {
             None
         } else {
-            Some(chunks.join("\n\n"))
+            Some(format!("{sep}{}", chunks.join("\n\n")))
         },
         append,
         any_found,

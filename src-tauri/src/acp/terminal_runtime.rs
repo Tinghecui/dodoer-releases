@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -16,6 +16,8 @@ use tokio::task::JoinHandle;
 use crate::browser::service_url::ServiceScanner;
 use crate::browser::services::ServiceWatch;
 use crate::terminal::shell_flavor::{classify_shell_family, ShellFamily};
+
+mod released;
 
 type TerminalMap = HashMap<String, Arc<TerminalInstance>>;
 const DEFAULT_OUTPUT_BYTE_LIMIT: u64 = 1_000_000;
@@ -454,6 +456,8 @@ impl TerminalShellRuntimeConfig {
 
 pub struct TerminalRuntime {
     terminals: Mutex<TerminalMap>,
+    /// 已释放、卡片可能还没读完的终端，最旧的在前（见 `released.rs`）。
+    released: Mutex<VecDeque<(String, Arc<TerminalInstance>)>>,
     /// Base environment merged into every spawned terminal command before
     /// the agent's per-request `env` is applied. This is where the codeg
     /// git credential helper (`GIT_CONFIG_*`) lives so an agent that runs
@@ -495,6 +499,7 @@ impl TerminalRuntime {
     pub fn with_base_env(base_env: BTreeMap<String, String>) -> Self {
         Self {
             terminals: Mutex::new(HashMap::new()),
+            released: Mutex::new(VecDeque::new()),
             base_env,
             default_cwd: None,
             default_shell: TerminalShellRuntimeConfig::new(),
@@ -753,35 +758,6 @@ impl TerminalRuntime {
         )
     }
 
-    pub async fn terminal_output_delta(
-        &self,
-        session_id: &str,
-        terminal_id: &str,
-        from_offset: Option<u64>,
-    ) -> Result<TerminalOutputDelta, TerminalRuntimeError> {
-        let terminal = self.find_terminal(terminal_id, session_id).await?;
-        let snapshot = terminal.snapshot().await;
-
-        let output_len = u64::try_from(snapshot.output.len()).unwrap_or(u64::MAX);
-        let base_offset = snapshot.output_base_offset;
-        let end_offset = base_offset.saturating_add(output_len);
-        let requested_offset = from_offset.unwrap_or(base_offset);
-        let had_gap = from_offset
-            .map(|offset| offset < base_offset)
-            .unwrap_or(false);
-        let start_offset = requested_offset.clamp(base_offset, end_offset);
-        let start_index = usize::try_from(start_offset.saturating_sub(base_offset)).unwrap_or(0);
-        let output = snapshot.output[start_index..].to_string();
-
-        Ok(TerminalOutputDelta {
-            output,
-            next_offset: end_offset,
-            had_gap,
-            truncated: snapshot.truncated,
-            exit_status: snapshot.exit_status,
-        })
-    }
-
     pub async fn wait_for_terminal_exit(
         &self,
         request: WaitForTerminalExitRequest,
@@ -830,6 +806,8 @@ impl TerminalRuntime {
             }
             terminals.remove(&terminal_id).expect("terminal exists")
         };
+        // 卡片可能还没读到最后几行和退出码：先留给它读（只给卡片用）。
+        self.remember_released(&terminal_id, &terminal).await;
 
         terminal.kill_command().await?;
         Ok(ReleaseTerminalResponse::new())
@@ -852,6 +830,7 @@ impl TerminalRuntime {
             }
             removed
         };
+        self.forget_released_for_session(session_id).await;
 
         kill_released(removed).await;
     }
@@ -868,6 +847,7 @@ impl TerminalRuntime {
             .drain()
             .map(|(_, terminal)| terminal)
             .collect();
+        self.forget_all_released().await;
         kill_released(removed).await;
     }
 

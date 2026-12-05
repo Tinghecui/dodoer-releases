@@ -27,6 +27,8 @@ use crate::acp::types::{
 use crate::models::agent::AgentType;
 use crate::models::message::MessageRole;
 
+mod tool_output_append;
+
 /// 当前 streaming 中的 turn 的累积内容。turn 完成后清空。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveMessage {
@@ -1528,8 +1530,14 @@ impl SessionState {
                 locations,
                 meta,
                 images,
-                ..
+                raw_output_append,
             } => {
+                // 分段追加的输出接在原文后面（见 `tool_output_append.rs`）。
+                let appended_to = self.take_text_output_for_append(
+                    tool_call_id,
+                    *raw_output_append,
+                    raw_output.as_deref(),
+                );
                 self.upsert_tool_call(
                     tool_call_id,
                     None,
@@ -1542,6 +1550,7 @@ impl SessionState {
                     meta.as_ref(),
                     images.as_deref(),
                 );
+                self.append_text_output(tool_call_id, appended_to, raw_output.as_deref());
                 // Defensive: if a ToolCallUpdate arrives before its initial
                 // ToolCall (unusual ordering / replay), ensure the ref block
                 // still gets anchored. Idempotent so the normal-flow case is

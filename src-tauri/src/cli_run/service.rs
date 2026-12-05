@@ -44,6 +44,7 @@ use crate::models::agent::AgentType;
 use crate::models::assistant::AssistantInfo;
 use crate::web::event_bridge::EventEmitter;
 
+use super::agent_exit;
 use super::events;
 use super::output_schema::{OutputSchema, MAX_REFUSED};
 use super::policy::{decide_permission, CliRunTag, PermissionDecision, PermissionPolicy, RootSeed};
@@ -733,9 +734,18 @@ impl CliRunService {
         req: StartRequest,
         launch_guard: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<StartResponse, CliError> {
-        let outcome = self.launch_steps(run, req).await;
+        let mut outcome = self.launch_steps(run, req).await;
         if let Err(err) = &outcome {
             self.fail_launch(run, err).await;
+        }
+        if let Err(err) = outcome {
+            // 运行可能已经被事件读取一侧先结束了（比如智能体要求先登录）：
+            // 启动的回答和结果要一致，主动停止的除外。
+            let (stopped, result) = {
+                let inner = run.inner.lock().await;
+                (inner.stop.is_some(), inner.result.clone())
+            };
+            outcome = Err(agent_exit::launch_error(err, stopped, result.as_ref()));
         }
         drop(launch_guard);
         outcome
@@ -1123,7 +1133,11 @@ impl CliRunService {
         }
         let (subtype, error) = match inner.stop.clone() {
             Some(cause) => stop_outcome(&cause),
-            None => (err.body.subtype, Some(err.body.error.clone())),
+            None => match agent_exit::auth_error(inner.root_state.as_ref()).await {
+                // 智能体要求先登录：比「进程退出了」更有用。
+                Some(auth) => (Subtype::ErrorDuringExecution, Some(auth)),
+                None => (err.body.subtype, Some(err.body.error.clone())),
+            },
         };
         self.settle_locked(run, &mut inner, subtype, None, None, error, None)
             .await;
@@ -1708,13 +1722,7 @@ impl CliRunService {
             Some(cause) => stop_outcome(&cause),
             None => (
                 Subtype::ErrorDuringExecution,
-                Some(ErrorInfo {
-                    code: "agent_exited".into(),
-                    message: inner.last_error.clone().unwrap_or_else(|| {
-                        "the agent process ended before the turn completed".into()
-                    }),
-                    next_steps: Vec::new(),
-                }),
+                Some(agent_exit::error(inner.root_state.as_ref(), inner.last_error.clone()).await),
             ),
         };
         let text = self.final_text(&inner).await;
@@ -3191,6 +3199,23 @@ mod tests {
         /// Whether the agent "was given" `submit_result` when its run has an
         /// `--output-schema` — as codeg-mcp's injection decides.
         result_tool: bool,
+        /// 启动途中智能体报一个致命错误（比如要求先登录）就退出。
+        early_error: Option<EarlyError>,
+    }
+
+    /// 启动途中送出的致命错误，和它在什么时候到。
+    #[derive(Clone)]
+    struct EarlyError {
+        code: Option<String>,
+        timing: EarlyTiming,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum EarlyTiming {
+        /// 在事件读取开始前就到，连接随即没了：启动一侧先发现。
+        BeforeEvents,
+        /// 启动等会话起来时才到，会话一直没起来：事件读取一侧先结束运行。
+        WhileWaiting,
     }
 
     fn describe(cmd: &ConnectionCommand) -> String {
@@ -3251,6 +3276,7 @@ mod tests {
                 let _ = gate.acquire().await.expect("gate").forget();
             }
             let id = format!("conn-{}", self.spawned.lock().unwrap().len() + 1);
+            let early_emitter = emitter.clone();
             let mut rx = self
                 .manager
                 .insert_test_connection_live(&id, agent, Some(PathBuf::from(working_dir)), emitter)
@@ -3263,11 +3289,34 @@ mod tests {
                 s.result_tool_available = self.result_tool && seed.output_schema.is_some();
                 s.cli_run = Some(seed.tag);
                 s.cli_output_schema = seed.output_schema;
+                // 启动途中就退出的智能体，会话一直没起来。
                 if self.dead_on_arrival {
                     s.status = ConnectionStatus::Error;
-                } else {
+                } else if self.early_error.is_none() {
                     s.config_options = self.options.clone();
                     s.selectors_ready = true;
+                }
+            }
+            if let Some(early) = self.early_error.clone() {
+                let state = self.manager.get_state(&id).await.expect("state");
+                let event = AcpEvent::Error {
+                    message: "the agent wants something before it runs".into(),
+                    agent_type: agent.as_wire().into_owned(),
+                    code: early.code,
+                    details: None,
+                    terminal: true,
+                };
+                match early.timing {
+                    EarlyTiming::BeforeEvents => {
+                        emit_with_state(&state, &early_emitter, event).await;
+                        state.write().await.status = ConnectionStatus::Error;
+                    }
+                    EarlyTiming::WhileWaiting => {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            emit_with_state(&state, &early_emitter, event).await;
+                        });
+                    }
                 }
             }
             self.spawned.lock().unwrap().push(id.clone());
@@ -3322,6 +3371,8 @@ mod tests {
         dead_on_arrival: bool,
         /// See [`ScriptedLauncher::result_tool`].
         result_tool: bool,
+        /// See [`ScriptedLauncher::early_error`].
+        early_error: Option<EarlyError>,
     }
 
     impl Harness {
@@ -3346,6 +3397,7 @@ mod tests {
                 gate: script.gate,
                 dead_on_arrival: script.dead_on_arrival,
                 result_tool: script.result_tool,
+                early_error: script.early_error,
             });
             let svc = CliRunService::with_launcher(
                 &db,
@@ -4747,6 +4799,86 @@ mod tests {
         use sea_orm::EntityTrait;
         let rows = conversation::Entity::find().all(&h.db.conn).await.unwrap();
         assert!(rows.is_empty(), "no conversation row: {rows:?}");
+    }
+
+    /// 启动途中智能体送出 `code` 的致命错误就退出：返回启动的回答、整个运行的事件。
+    async fn start_with_early_error(
+        code: Option<&str>,
+        timing: EarlyTiming,
+    ) -> (Harness, CliError, Vec<RunEvent>) {
+        let h = Harness::with(Script {
+            early_error: Some(EarlyError {
+                code: code.map(str::to_string),
+                timing,
+            }),
+            ..Script::default()
+        })
+        .await;
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let err = h
+            .svc
+            .start(h.request(&run_id, PermissionPolicy::Deny))
+            .await
+            .expect_err("the launch fails");
+        let events = h.drain(&run_id).await;
+        (h, err, events)
+    }
+
+    /// 只有一个结果，失败，错误和启动的回答完全一样；智能体没收到提示词。
+    fn assert_one_failed_result_like(
+        h: &Harness,
+        err: &CliError,
+        events: &[RunEvent],
+        label: &str,
+    ) {
+        let results: Vec<&RunResult> = events.iter().filter_map(RunEvent::result).collect();
+        assert_eq!(results.len(), 1, "{label}: {events:#?}");
+        let result = results[0];
+        assert!(result.is_error, "{label}");
+        assert_eq!(result.subtype, err.body.subtype, "{label}");
+        assert_eq!(result.error.as_ref(), Some(&err.body.error), "{label}");
+        let conn = h.launcher.spawned.lock().unwrap()[0].clone();
+        assert!(
+            !h.commands(&conn).iter().any(|c| c.starts_with("prompt:")),
+            "{label}: {:?}",
+            h.commands(&conn)
+        );
+    }
+
+    /// 智能体要求先登录：不管错误先被哪一侧看到，启动的回答和结果都是
+    /// `agent_auth_required`，并告诉人先登录。
+    #[tokio::test]
+    async fn cli_start_preserves_agent_auth_required() {
+        for timing in [EarlyTiming::BeforeEvents, EarlyTiming::WhileWaiting] {
+            let label = format!("{timing:?}");
+            let (h, err, events) =
+                start_with_early_error(Some("agent_auth_required"), timing).await;
+            assert_eq!(
+                err.body.error.code, "agent_auth_required",
+                "{label}: {err:?}"
+            );
+            assert!(
+                err.body.error.message.contains("log in"),
+                "{label}: {err:?}"
+            );
+            assert!(
+                err.body.error.message.contains("Claude Code"),
+                "{label}: {err:?}"
+            );
+            assert!(!err.body.error.next_steps.is_empty(), "{label}: {err:?}");
+            assert_one_failed_result_like(&h, &err, &events, &label);
+        }
+    }
+
+    /// 对照：错误不带登录代码时，启动的回答和结果都是 `agent_exited`（不是 `run_stopped`）。
+    #[tokio::test]
+    async fn an_early_exit_without_a_login_code_is_agent_exited() {
+        for timing in [EarlyTiming::BeforeEvents, EarlyTiming::WhileWaiting] {
+            let label = format!("{timing:?}");
+            let (h, err, events) = start_with_early_error(None, timing).await;
+            assert_eq!(err.body.error.code, "agent_exited", "{label}: {err:?}");
+            assert_one_failed_result_like(&h, &err, &events, &label);
+        }
     }
 
     #[tokio::test]

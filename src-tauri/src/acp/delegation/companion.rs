@@ -667,11 +667,9 @@ pub async fn dispatch_line(
     inflight: Arc<InflightCalls>,
     line: &str,
 ) -> LineAction {
-    let req: JsonRpcRequest = match serde_json::from_str(line) {
+    let req = match parse_request(line) {
         Ok(r) => r,
-        Err(e) => {
-            return LineAction::Respond(err(Value::Null, -32700, format!("parse error: {e}")));
-        }
+        Err(response) => return LineAction::Respond(*response),
     };
 
     // Notifications carry no id — no response goes out. Cancellation is
@@ -743,8 +741,24 @@ pub async fn dispatch_line(
             LineAction::Respond(ok(id, json!({ "tools": tools })))
         }
         "tools/call" => build_tools_call_spawn(ctx.clone(), inflight, id, req.params).await,
+        // 智能体探测协作工具还在不在：回空结果。
+        "ping" => LineAction::Respond(ok(id, json!({}))),
         _ => LineAction::Respond(err(id, -32601, format!("method not found: {}", req.method))),
     }
+}
+
+/// 一行请求分两步解析：不是 JSON 回 -32700（id 为 null）；是 JSON 但不是
+/// 合法请求（比如 method 是数字）回 -32600，原始对象里的 id 是字符串或数字时
+/// 原样带回。结构错又没有 id 时也回，不当通知静默。
+fn parse_request(line: &str) -> Result<JsonRpcRequest, Box<JsonRpcResponse>> {
+    let value: Value = serde_json::from_str(line)
+        .map_err(|e| Box::new(err(Value::Null, -32700, format!("parse error: {e}"))))?;
+    let id = match value.get("id") {
+        Some(id @ (Value::String(_) | Value::Number(_))) => id.clone(),
+        _ => Value::Null,
+    };
+    serde_json::from_value(value)
+        .map_err(|e| Box::new(err(id, -32600, format!("invalid request: {e}"))))
 }
 
 /// Remove the parent-declared disabled agents from `delegate_to_agent`'s
@@ -5526,6 +5540,57 @@ mod tests {
         let resp = unwrap_respond(dispatch_for_test(line).await);
         let e = resp.error.unwrap();
         assert_eq!(e.code, -32601);
+    }
+
+    /// 智能体探测协作工具还在不在时发 `ping`，要回空结果，不能回「没有这个方法」。
+    #[tokio::test]
+    async fn ping_answers_an_empty_result() {
+        let init = unwrap_respond(
+            dispatch_for_test(r#"{"jsonrpc":"2.0","id":0,"method":"initialize"}"#).await,
+        );
+        assert!(init.error.is_none());
+        let notified =
+            dispatch_for_test(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await;
+        assert!(matches!(notified, LineAction::Silent));
+
+        let resp =
+            unwrap_respond(dispatch_for_test(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).await);
+        assert!(resp.error.is_none(), "ping 不应回错误：{:?}", resp.error);
+        assert_eq!(resp.id, json!(1));
+        assert_eq!(resp.result, Some(json!({})));
+    }
+
+    /// 结构错（-32600）、语法错（-32700）、未知方法（-32601）三种错误码分开。
+    #[tokio::test]
+    async fn request_shape_syntax_and_unknown_method_errors_differ() {
+        let shape =
+            unwrap_respond(dispatch_for_test(r#"{"jsonrpc":"2.0","id":7,"method":42}"#).await);
+        assert_eq!(shape.error.as_ref().map(|e| e.code), Some(-32600));
+        assert_eq!(shape.id, json!(7));
+
+        let syntax = unwrap_respond(dispatch_for_test("{").await);
+        assert_eq!(syntax.error.as_ref().map(|e| e.code), Some(-32700));
+        assert_eq!(syntax.id, Value::Null);
+
+        let unknown = unwrap_respond(
+            dispatch_for_test(r#"{"jsonrpc":"2.0","id":8,"method":"no/such/method"}"#).await,
+        );
+        assert_eq!(unknown.error.as_ref().map(|e| e.code), Some(-32601));
+        assert_eq!(unknown.id, json!(8));
+
+        // 结构错又没有 id：也要回（id 为 null），不按通知静默。
+        let shape_no_id =
+            unwrap_respond(dispatch_for_test(r#"{"jsonrpc":"2.0","method":5}"#).await);
+        assert_eq!(shape_no_id.error.as_ref().map(|e| e.code), Some(-32600));
+        assert_eq!(shape_no_id.id, Value::Null);
+
+        // 合法通知仍然不回应。
+        for line in [
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}"#,
+        ] {
+            assert!(matches!(dispatch_for_test(line).await, LineAction::Silent));
+        }
     }
 
     #[tokio::test]

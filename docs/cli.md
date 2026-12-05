@@ -613,6 +613,7 @@ change. `next_steps` are commands or actions to try, when there are any.
 | `agent_unavailable` | `error_during_execution` | The agent is disabled in Codeg's settings, or its settings cannot be read |
 | `agent_spawn_failed` | `error_during_execution` | The agent could not be started |
 | `agent_exited` | `error_during_execution` | The agent ended before its turn did |
+| `agent_auth_required` | `error_during_execution` | The agent needs you to log in before it can run; nothing was sent. Log in to it on the computer Codeg runs on, then run again |
 | `selectors_timeout` | `error_during_execution` | The agent did not list its options within 30 seconds, so `--model` and the like could not be checked |
 | `workspace_unavailable`, `conversation_create_failed`, `prompt_failed` | `error_during_execution` | Codeg could not read the workspace, create the conversation, or send the prompt |
 | `worktree_failed` | `error_during_execution` | git could not add the worktree |

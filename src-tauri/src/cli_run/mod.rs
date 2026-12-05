@@ -5,6 +5,7 @@
 //! waiting for the conversation row to reach its final status before the
 //! connection is let go — happens here, in the runtime that runs the agent.
 
+pub mod agent_exit;
 pub mod agent_install;
 pub mod automations;
 pub mod command_tool;

@@ -13,6 +13,9 @@ use crate::models::*;
 use crate::parsers::opencode_context_window::{database_catalog, ModelLimitSources, ModelRef};
 use crate::parsers::{folder_name_from_path, truncate_str, AgentEnv, AgentParser, ParseError};
 
+#[path = "opencode_legacy_part.rs"]
+mod legacy_part;
+
 pub struct OpenCodeParser {
     /// The database OpenCode keeps its sessions in; `None` when it keeps none
     /// on disk (see [`resolve_opencode_db_path_for_env`]).
@@ -498,11 +501,8 @@ impl OpenCodeParser {
         let mut usage_from_step_finish: Option<TurnUsage> = None;
 
         for row in rows {
-            let part_id: String = row.try_get("", "id")?;
-            let data_raw: String = row.try_get("", "data")?;
-            let value: serde_json::Value = match serde_json::from_str(&data_raw) {
-                Ok(v) => v,
-                Err(_) => continue,
+            let Some((part_id, value)) = legacy_part::read_part_row(&row, message_id)? else {
+                continue;
             };
 
             let part_type = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -6894,5 +6894,94 @@ mod tests {
         // does not have.
         parser.model_limits.models_url = None;
         assert_eq!(window(&parser), None);
+    }
+
+    /// 旧格式里给第 2 条消息加一个额外片段，`data` 按 `extra` 存进去；
+    /// `None` 表示不加（对照组）。四条消息各带一个标记。
+    fn legacy_with_extra_part(
+        extra: Option<Vec<u8>>,
+    ) -> (tempfile::TempDir, super::OpenCodeParser) {
+        let t0: i64 = 1_790_612_421_000;
+        let mut fx = DbFixture::new(&LEGACY_TABLES);
+        fx.legacy_session("ses_bad", "Broken part", t0, t0 + 9_000);
+        fx.legacy_text("ses_bad", "msg_1", "user", t0 + 10, "marker-1");
+        fx.legacy_text("ses_bad", "msg_2", "assistant", t0 + 20, "marker-2");
+        fx.legacy_text("ses_bad", "msg_3", "user", t0 + 30, "marker-3");
+        fx.legacy_text("ses_bad", "msg_4", "assistant", t0 + 40, "marker-4");
+        if let Some(bytes) = extra {
+            fx.exec(
+                "INSERT INTO part (id, message_id, time_created, data) \
+                 VALUES ('prt_extra', 'msg_2', ?, CAST(? AS TEXT))",
+                [(t0 + 21).into(), bytes.into()],
+            );
+        }
+        fx.build()
+    }
+
+    fn all_text(detail: &crate::models::ConversationDetail) -> Vec<String> {
+        detail
+            .turns
+            .iter()
+            .flat_map(|turn| text_blocks(&turn.blocks))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// 一个片段的 `data` 坏了（编码坏、JSON 畸形、半截），只跳过这个片段，
+    /// 整段会话照常能列出、能打开。
+    #[test]
+    fn a_broken_legacy_part_is_skipped_not_fatal() {
+        use crate::parsers::AgentParser;
+
+        let cases: [(&str, Option<Vec<u8>>); 4] = [
+            ("没有额外片段", None),
+            (
+                "无效 UTF-8",
+                Some(b"{\"type\":\"text\",\"text\":\"bad \xff\xfe bytes\"}".to_vec()),
+            ),
+            ("畸形 JSON", Some(b"{not json at all".to_vec())),
+            (
+                "半截 JSON",
+                Some(b"{\"type\":\"text\",\"text\":\"cut".to_vec()),
+            ),
+        ];
+        for (label, extra) in cases {
+            let (_dir, parser) = legacy_with_extra_part(extra);
+            let list = parser
+                .list_conversations()
+                .unwrap_or_else(|e| panic!("{label}：列表出错 {e}"));
+            assert!(
+                list.iter().any(|summary| summary.id == "ses_bad"),
+                "{label}：列表里没有这段会话"
+            );
+            let detail = parser
+                .get_conversation("ses_bad")
+                .unwrap_or_else(|e| panic!("{label}：打开出错 {e}"));
+            assert_eq!(
+                all_text(&detail),
+                ["marker-1", "marker-2", "marker-3", "marker-4"],
+                "{label}"
+            );
+        }
+    }
+
+    /// 查询本身失败（这里把 `data` 列改名）照旧报数据库错误，不被当成坏片段吞掉。
+    #[test]
+    fn a_failing_legacy_part_query_is_still_an_error() {
+        use crate::parsers::AgentParser;
+
+        let t0: i64 = 1_790_612_421_000;
+        let mut fx = DbFixture::new(&LEGACY_TABLES);
+        fx.legacy_session("ses_q", "Query fails", t0, t0 + 9_000);
+        fx.legacy_text("ses_q", "msg_1", "user", t0 + 10, "marker-1");
+        fx.exec("ALTER TABLE part RENAME COLUMN data TO body", []);
+        let (_dir, parser) = fx.build();
+        match parser.get_conversation("ses_q") {
+            Err(crate::parsers::ParseError::Db(_)) => {}
+            other => panic!(
+                "应返回 ParseError::Db，实际 {:?}",
+                other.map(|d| d.turns.len())
+            ),
+        }
     }
 }

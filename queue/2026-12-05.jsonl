@@ -47,3 +47,4 @@
 {"t":"2026-12-05T07:30:20Z","running":[{"wf":"release-train","run":47492657542,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T07:20:51Z"}],"queued":[]}
 {"t":"2026-12-05T07:40:15Z","running":[{"wf":"release-train","run":47492657542,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T07:20:51Z"}],"queued":[]}
 {"t":"2026-12-05T07:50:15Z","running":[],"queued":[]}
+{"t":"2026-12-05T08:00:19Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47496753268,"status":"pending","title":"Merge pull request #2486 from Tinghecui/cowork/claude-relay-guard","wf":"release-train"}]}

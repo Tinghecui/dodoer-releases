@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { GitRemote, GitStatusEntry } from "@/lib/types"
 
@@ -39,7 +39,22 @@ vi.mock("@/contexts/git-credential-context", () => ({
     withCredentialRetry: (fn: (creds: null) => Promise<unknown>) => fn(null),
   }),
 }))
-vi.mock("@/components/diff/diff-viewer", () => ({ DiffViewer: () => null }))
+// 画出两侧内容，好断言文本差异区在不在、读到的是什么。
+vi.mock("@/components/diff/diff-viewer", () => ({
+  DiffViewer: ({
+    original,
+    modified,
+  }: {
+    original: string
+    modified: string
+  }) => (
+    <div
+      data-testid="text-diff"
+      data-original={original}
+      data-modified={modified}
+    />
+  ),
+}))
 // 图片预览走 image-diff，单独 mock 掉，好断言它收到的新旧两个名字（#527）。
 const imageDiff = vi.hoisted(() => ({
   loadImageDiffSides: vi.fn(async () => ({
@@ -662,5 +677,178 @@ describe("CommitWorkspace with a renamed file", () => {
       ["/repo", "src/a.md"],
       ["/repo", "dst"],
     ])
+  })
+})
+
+// 提交页对没法以文本预览的文件说明原因，不再画成整段删行（ACanvasHERE/dodoer#2165）。
+describe("CommitWorkspace preview notices", () => {
+  const TOO_LARGE = {
+    code: "invalid_input",
+    message: "File is too large to open in editor",
+    detail: "size=99999999, limit=10485760",
+  }
+  const HEAD_BINARY = {
+    code: "invalid_input",
+    message: "Binary files are not supported",
+    detail: "HEAD:blob.bin",
+  }
+  const PREVIEW_BINARY = {
+    code: "invalid_input",
+    message: "Binary files are not supported in preview",
+  }
+  const NOT_FOUND = { code: "not_found", message: "File does not exist" }
+  const OTHER = {
+    code: "permission_denied",
+    message: "Permission denied",
+    detail: "Permission denied (os error 13)",
+  }
+
+  afterEach(() => {
+    api.gitShowFile.mockImplementation(async () => "")
+    api.readFilePreview.mockImplementation(async () => ({ content: "" }))
+  })
+
+  function renderWith(status: GitStatusEntry[]) {
+    api.gitStatus.mockResolvedValue(status)
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <CommitWorkspace folderPath="/repo" folderId={1} />
+      </NextIntlClientProvider>
+    )
+  }
+
+  const tooLargeText = enMessages.Folder.commitDialog.diffTooLarge
+  const binaryText = enMessages.Folder.commitDialog.diffBinary
+
+  it("says a too-large file can't be previewed, and still offers to commit it", async () => {
+    api.gitShowFile.mockImplementation(async () => "old\n")
+    api.readFilePreview.mockImplementation(async () => {
+      throw TOO_LARGE
+    })
+    renderWith([{ status: "M", file: "big.log" }])
+
+    expect(await screen.findByText(tooLargeText)).toBeInTheDocument()
+    expect(screen.getByRole("status")).toHaveTextContent(tooLargeText)
+    expect(screen.queryByTestId("text-diff")).not.toBeInTheDocument()
+    expect(screen.getByText("big.log")).toBeInTheDocument()
+    expect(screen.getByText("M")).toBeInTheDocument()
+    // 仍算进提交数：填了提交说明就能提交。
+    fireEvent.change(screen.getByPlaceholderText("Enter commit message..."), {
+      target: { value: "logs" },
+    })
+    expect(screen.getByRole("button", { name: "Commit (1)" })).toBeEnabled()
+  })
+
+  it.each([
+    ["the HEAD side", HEAD_BINARY, null],
+    ["the working tree side", null, PREVIEW_BINARY],
+    ["both sides", HEAD_BINARY, PREVIEW_BINARY],
+  ])(
+    "says a binary file can't be previewed when it is binary on %s, then recovers on a text file",
+    async (_label, headError, worktreeError) => {
+      api.gitShowFile.mockImplementation(async (_root, file) => {
+        if (file === "blob.bin" && headError) throw headError
+        return file === "blob.bin" ? "x" : "a\n"
+      })
+      api.readFilePreview.mockImplementation(async (_root, file) => {
+        if (file === "blob.bin" && worktreeError) throw worktreeError
+        return { content: file === "blob.bin" ? "y" : "b\n" }
+      })
+      renderWith([
+        { status: "M", file: "blob.bin" },
+        { status: "M", file: "plain.txt" },
+      ])
+
+      expect(await screen.findByText(binaryText)).toBeInTheDocument()
+      expect(screen.queryByTestId("text-diff")).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByText("plain.txt"))
+      const diff = await screen.findByTestId("text-diff")
+      expect(diff).toHaveAttribute("data-original", "a\n")
+      expect(diff).toHaveAttribute("data-modified", "b\n")
+      expect(screen.queryByText(binaryText)).not.toBeInTheDocument()
+      expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    }
+  )
+
+  it("says any other read failure, with the error's own words", async () => {
+    api.gitShowFile.mockImplementation(async () => "old\n")
+    api.readFilePreview.mockImplementation(async () => {
+      throw OTHER
+    })
+    renderWith([{ status: "M", file: "locked.txt" }])
+
+    expect(
+      await screen.findByText(
+        "Couldn't load this file's preview: Permission denied (os error 13)"
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId("text-diff")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["an added file", "A", "", { content: "new\n" }, "", "new\n"],
+    ["an edited line", "M", "a\n", { content: "b\n" }, "a\n", "b\n"],
+    ["an emptied file", "M", "a\n", { content: "" }, "a\n", ""],
+    ["a deleted file", "D", "a\n", NOT_FOUND, "a\n", ""],
+  ] as const)(
+    "shows the real diff for %s",
+    async (_label, status, head, worktree, original, modified) => {
+      api.gitShowFile.mockImplementation(async () => head)
+      api.readFilePreview.mockImplementation(async () => {
+        if ("code" in worktree) throw worktree
+        return worktree
+      })
+      renderWith([{ status, file: "f.txt" }])
+
+      const diff = await screen.findByTestId("text-diff")
+      expect(diff).toHaveAttribute("data-original", original)
+      expect(diff).toHaveAttribute("data-modified", modified)
+      expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    }
+  )
+
+  it("shows the real diff for a rename, reading HEAD under the old name", async () => {
+    api.gitShowFile.mockImplementation(async (_root, file) => {
+      if (file !== "old.txt") throw NOT_FOUND
+      return "a\n"
+    })
+    api.readFilePreview.mockImplementation(async () => ({ content: "a\nb\n" }))
+    renderWith([{ status: "R", file: "old.txt -> new.txt" }])
+
+    const diff = await screen.findByTestId("text-diff")
+    expect(diff).toHaveAttribute("data-original", "a\n")
+    expect(diff).toHaveAttribute("data-modified", "a\nb\n")
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+  })
+
+  it("never leaves a notice on another file when switching quickly", async () => {
+    // big.log 的工作区读取卡住，先切到它、再切到 plain.txt，然后才放出过大的错误。
+    let releaseBig: (() => void) | null = null
+    api.gitShowFile.mockImplementation(async () => "a\n")
+    api.readFilePreview.mockImplementation((_root, file) => {
+      if (file === "big.log") {
+        return new Promise((_resolve, reject) => {
+          releaseBig = () => reject(TOO_LARGE)
+        })
+      }
+      return Promise.resolve({ content: "b\n" })
+    })
+    renderWith([
+      { status: "M", file: "big.log" },
+      { status: "M", file: "plain.txt" },
+    ])
+
+    await waitFor(() => expect(releaseBig).not.toBeNull())
+    fireEvent.click(screen.getByText("plain.txt"))
+    const diff = await screen.findByTestId("text-diff")
+    expect(diff).toHaveAttribute("data-modified", "b\n")
+    releaseBig!()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByText(tooLargeText)).not.toBeInTheDocument()
+    expect(screen.getByTestId("text-diff")).toHaveAttribute(
+      "data-modified",
+      "b\n"
+    )
   })
 })

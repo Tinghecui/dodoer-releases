@@ -3244,6 +3244,9 @@
       "workingTree": "工作区",
       "clickFileToDiff": "点击文件名查看差异",
       "loadingDiff": "加载差异...",
+      "diffTooLarge": "文件过大，无法以文本预览。它仍标记为已修改，提交时会一并提交。",
+      "diffBinary": "这是二进制文件，无法以文本预览内容。",
+      "diffLoadFailed": "无法加载此文件的预览：{message}",
       "errors": {
         "gitIdentityMissing": "还没设置 Git 姓名和邮箱，提交不了。请到 设置 → 版本控制 填写后再提交。",
         "openSettings": "去设置"

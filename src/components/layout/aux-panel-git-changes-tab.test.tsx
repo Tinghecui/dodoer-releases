@@ -227,6 +227,7 @@ vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceActions: () => ({
     openFilePreview: vi.fn(),
     openWorkingTreeDiff: vi.fn(),
+    refreshWorkingTreeDiffs: vi.fn(),
   }),
 }))
 

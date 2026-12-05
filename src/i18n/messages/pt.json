@@ -3244,6 +3244,9 @@
       "workingTree": "Árvore de trabalho",
       "clickFileToDiff": "Clique no nome do arquivo para ver o diff",
       "loadingDiff": "Carregando diff...",
+      "diffTooLarge": "Este arquivo é grande demais para ser visualizado como texto. Ele continua marcado como alterado e será incluído no commit.",
+      "diffBinary": "Este é um arquivo binário. O conteúdo não pode ser visualizado como texto.",
+      "diffLoadFailed": "Não foi possível carregar a prévia deste arquivo: {message}",
       "errors": {
         "gitIdentityMissing": "O nome e o e-mail do Git ainda não foram definidos, por isso não foi possível fazer o commit. Preencha-os em Configurações → Controle de versão e faça o commit novamente.",
         "openSettings": "Abrir configurações"

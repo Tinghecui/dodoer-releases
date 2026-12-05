@@ -3244,6 +3244,9 @@
       "workingTree": "Working Tree",
       "clickFileToDiff": "Click a file name to view diff",
       "loadingDiff": "Loading diff...",
+      "diffTooLarge": "This file is too large to preview as text. It is still marked as changed and will be committed.",
+      "diffBinary": "This is a binary file. Its contents can't be previewed as text.",
+      "diffLoadFailed": "Couldn't load this file's preview: {message}",
       "errors": {
         "gitIdentityMissing": "Git name and email are not set yet, so the commit could not be made. Fill them in under Settings → Version Control, then commit again.",
         "openSettings": "Open settings"

@@ -3244,6 +3244,9 @@
       "workingTree": "Árbol de trabajo",
       "clickFileToDiff": "Haz clic en un nombre de archivo para ver diff",
       "loadingDiff": "Cargando diff...",
+      "diffTooLarge": "Este archivo es demasiado grande para previsualizarlo como texto. Sigue marcado como modificado y se incluirá en el commit.",
+      "diffBinary": "Es un archivo binario. Su contenido no se puede previsualizar como texto.",
+      "diffLoadFailed": "No se pudo cargar la vista previa de este archivo: {message}",
       "errors": {
         "gitIdentityMissing": "Aún no hay nombre ni correo de Git, así que no se pudo hacer el commit. Complétalos en Ajustes → Control de versiones y vuelve a hacer commit.",
         "openSettings": "Abrir ajustes"

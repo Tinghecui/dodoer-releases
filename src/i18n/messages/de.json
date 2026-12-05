@@ -3244,6 +3244,9 @@
       "workingTree": "Arbeitsverzeichnis",
       "clickFileToDiff": "Dateinamen anklicken, um Diff zu sehen",
       "loadingDiff": "Diff wird geladen...",
+      "diffTooLarge": "Diese Datei ist zu groß für eine Textvorschau. Sie bleibt als geändert markiert und wird mit committet.",
+      "diffBinary": "Dies ist eine Binärdatei. Ihr Inhalt kann nicht als Text angezeigt werden.",
+      "diffLoadFailed": "Die Vorschau dieser Datei konnte nicht geladen werden: {message}",
       "errors": {
         "gitIdentityMissing": "Git-Name und -E-Mail sind noch nicht festgelegt, daher konnte nicht committet werden. Trage sie unter Einstellungen → Versionsverwaltung ein und committe erneut.",
         "openSettings": "Einstellungen öffnen"

@@ -45,11 +45,9 @@ import {
   gitListRemotes,
   gitPush,
   gitRollbackFile,
-  gitShowFile,
   gitStatus,
   deleteFileTreeEntry,
   openSettingsWindow,
-  readFilePreview,
 } from "@/lib/api"
 import {
   DropdownMenu,
@@ -85,6 +83,11 @@ import {
 } from "@/hooks/use-commit-message-generation"
 import { CommitMessageGenerateButton } from "@/components/layout/commit-message-generate-button"
 import { CommitMessageSettingsDialog } from "@/components/layout/commit-message-settings-dialog"
+import {
+  CommitDiffNoticeView,
+  loadTextDiffSides,
+  type CommitDiffNotice,
+} from "@/components/layout/commit-diff-preview"
 
 interface CommitWorkspaceProps {
   folderPath: string
@@ -310,6 +313,11 @@ export function CommitWorkspace({
     file: string
     sides: ImageDiffSides
   } | null>(null)
+  // 文本没法预览（过大、二进制、读取失败）时的原因，和 diffImage 一样带着文件名。
+  const [diffNotice, setDiffNotice] = useState<{
+    file: string
+    notice: CommitDiffNotice
+  } | null>(null)
   const messageRef = useRef("")
   // The box is uncontrolled (typing must not re-render the file tree); a
   // generated message is written into it through this.
@@ -393,6 +401,7 @@ export function CommitWorkspace({
       setDiffOriginal("")
       setDiffModified("")
       setDiffImage(null)
+      setDiffNotice(null)
 
       try {
         const statusSource = allEntries ?? entriesRef.current
@@ -416,18 +425,20 @@ export function CommitWorkspace({
           return
         }
 
-        const [originalContent, modifiedContent] = await Promise.all([
+        const result = await loadTextDiffSides(
+          folderPath,
+          file,
+          originalFile,
           isUntracked
-            ? Promise.resolve("")
-            : gitShowFile(folderPath, originalFile).catch(() => ""),
-          readFilePreview(folderPath, file)
-            .then((r) => r.content)
-            .catch(() => ""),
-        ])
+        )
 
         if (diffRequestRef.current !== requestId) return
-        setDiffOriginal(originalContent)
-        setDiffModified(modifiedContent)
+        if (result.kind === "text") {
+          setDiffOriginal(result.original)
+          setDiffModified(result.modified)
+        } else {
+          setDiffNotice({ file, notice: result })
+        }
       } catch {
         if (diffRequestRef.current !== requestId) return
         setDiffOriginal("")
@@ -527,6 +538,7 @@ export function CommitWorkspace({
     setDiffOriginal("")
     setDiffModified("")
     setDiffImage(null)
+    setDiffNotice(null)
     setDiffLanguage("plaintext")
     setDiffFile(null)
     messageRef.current = ""
@@ -1578,6 +1590,8 @@ export function CommitWorkspace({
                 modifiedLabel={t("workingTree")}
                 className="h-full [&>div:first-child]:h-9 [&>div:first-child]:py-0"
               />
+            ) : diffNotice && diffNotice.file === diffFile ? (
+              <CommitDiffNoticeView notice={diffNotice.notice} />
             ) : (
               <DiffViewer
                 key={diffFile}

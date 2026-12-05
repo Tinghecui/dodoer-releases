@@ -3244,6 +3244,9 @@
       "workingTree": "Arbre de travail",
       "clickFileToDiff": "Cliquez sur un nom de fichier pour voir le diff",
       "loadingDiff": "Chargement du diff...",
+      "diffTooLarge": "Ce fichier est trop volumineux pour être prévisualisé en texte. Il reste marqué comme modifié et sera inclus dans le commit.",
+      "diffBinary": "C'est un fichier binaire. Son contenu ne peut pas être prévisualisé en texte.",
+      "diffLoadFailed": "Impossible de charger l'aperçu de ce fichier : {message}",
       "errors": {
         "gitIdentityMissing": "Le nom et l’e-mail Git ne sont pas encore définis, le commit n’a donc pas pu être fait. Renseignez-les dans Paramètres → Contrôle de version, puis recommencez.",
         "openSettings": "Ouvrir les paramètres"

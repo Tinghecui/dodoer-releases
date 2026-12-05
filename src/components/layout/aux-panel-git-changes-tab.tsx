@@ -487,7 +487,7 @@ export function GitChangesTab() {
   const folderStale = activeFolder?.id !== folder?.id
   const tabs = useTabStore((s) => s.tabs)
   const activeTabId = useTabStore((s) => s.activeTabId)
-  const { openWorkingTreeDiff } = useWorkspaceActions()
+  const { openWorkingTreeDiff, refreshWorkingTreeDiffs } = useWorkspaceActions()
   // 手机布局下进文件抽屉（#1335），电脑上照旧开文件标签。
   const openFilePreview = useOpenFilePreviewTarget()
   const workspaceState = useWorkspaceStateStore(folder?.path ?? null)
@@ -917,6 +917,8 @@ export function GitChangesTab() {
             count: result.committed_files,
           }),
         })
+        // 开着的工作区差异直接重读到新的 HEAD，不等文件监视（可能晚到、被合并或降级）。
+        refreshWorkingTreeDiffs(folder.id)
         await workspaceState.requestResync("git_action:commit")
       } catch (error) {
         toast.error(t("toasts.commitFailed"), {
@@ -926,7 +928,7 @@ export function GitChangesTab() {
         setCommitting(false)
       }
     },
-    [folder, t, tBranch, workspaceState]
+    [folder, refreshWorkingTreeDiffs, t, tBranch, workspaceState]
   )
   const handleQuickCommit = useCallback(async () => {
     if (committing) return

@@ -36,6 +36,7 @@ import {
   fileTabsServerKey,
   recordFileTabInFolder,
 } from "@/lib/files/file-tab-persistence"
+import { workingDiffTabIdsForFolder } from "@/contexts/working-diff-refresh"
 import {
   gitDiff,
   gitDiffWithBranch,
@@ -354,6 +355,9 @@ export interface WorkspaceActionsValue {
     path?: string,
     options?: { mode?: "default" | "overview"; folderId?: number }
   ) => Promise<void>
+  // 提交成功后用（ACanvasHERE/dodoer#2258）：这个项目里开着的工作区差异标签
+  // 原地重读，以新的 HEAD 为基准。不激活、不重开已经关掉的标签；分支比较不动。
+  refreshWorkingTreeDiffs: (folderId: number) => void
   openCommitDiff: (
     commit: string,
     path?: string,
@@ -3055,6 +3059,17 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     [openWorkingTreeDiff, openBranchDiff]
   )
 
+  const refreshWorkingTreeDiffs = useCallback(
+    (folderId: number) => {
+      const ids = workingDiffTabIdsForFolder(
+        fileTabsRef.current.map((tab) => tab.id),
+        folderId
+      )
+      for (const id of ids) refreshWorkingTreeDiffTab(id)
+    },
+    [refreshWorkingTreeDiffTab]
+  )
+
   const openCommitDiff = useCallback(
     async (
       commit: string,
@@ -4279,6 +4294,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       consumePendingFileReveal,
       openWorkingTreeDiff,
       openBranchDiff,
+      refreshWorkingTreeDiffs,
       openCommitDiff,
       openSessionFileDiff,
       openExternalConflictDiff,
@@ -4316,6 +4332,7 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       consumePendingFileReveal,
       openWorkingTreeDiff,
       openBranchDiff,
+      refreshWorkingTreeDiffs,
       openCommitDiff,
       openSessionFileDiff,
       openExternalConflictDiff,

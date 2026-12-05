@@ -195,6 +195,31 @@ describe("StatusBarDevices", () => {
     ).toBeInTheDocument()
   })
 
+  // 设备多、屏幕矮时往上弹的面板会顶出屏幕：面板限高，只滚设备列表，这台电脑排最前
+  it("caps its height, scrolls the list, and puts this computer first", async () => {
+    const many = Array.from({ length: 12 }, (_, i) =>
+      device({ id: `pc${i}-0123456789`, name: `pc${i}`, online: false })
+    )
+    server({ devices: [...many, ...BOTH], unnamedHosts: 0 })
+    await mount()
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Devices" })
+    )
+    const popover = document.querySelector<HTMLElement>(
+      "[data-slot=popover-content]"
+    )!
+    expect(popover.className).toContain(
+      "max-h-[min(var(--radix-popover-content-available-height),var(--app-vvh,100dvh))]"
+    )
+    expect(popover.className).toContain("overflow-hidden")
+    const list = document.querySelector<HTMLElement>("[data-device-list]")!
+    expect(list.className).toContain("overflow-y-auto")
+    expect(list.className).toContain("min-h-0")
+    const rows = list.querySelectorAll<HTMLElement>("[data-device]")
+    expect(rows).toHaveLength(14)
+    expect(rows[0].dataset.device).toBe(IMAC)
+  })
+
   it("renames a device, saying first what the server would refuse", async () => {
     server({ devices: BOTH, unnamedHosts: 0 })
     await mount()

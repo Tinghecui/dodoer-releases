@@ -92,6 +92,10 @@ export function StatusBarDevices({ className }: { className?: string }) {
     <DeviceNamePrompt list={list} thisDeviceId={thisDeviceId} adopt={adopt} />
   )
   if (list.devices.length === 0 && list.unnamedHosts === 0) return prompt
+  // 这台电脑排最前：面板再挤，先看到的也是自己
+  const devices = [...list.devices].sort(
+    (a, b) => Number(b.id === thisDeviceId) - Number(a.id === thisDeviceId)
+  )
 
   return (
     <>
@@ -115,19 +119,30 @@ export function StatusBarDevices({ className }: { className?: string }) {
             <MonitorSmartphone className="size-3.5" />
           </button>
         </PopoverTrigger>
-        <PopoverContent side="top" align="start" className="w-80 gap-2 p-2.5">
-          <span className="truncate text-xs font-medium">
+        {/* 设备多、窗口矮时往上弹会顶出屏幕：面板限在可用高度里，只滚设备列表 */}
+        <PopoverContent
+          side="top"
+          align="start"
+          collisionPadding={8}
+          className="w-80 max-w-[calc(100vw-1rem)] gap-2 p-2.5 max-h-[min(var(--radix-popover-content-available-height),var(--app-vvh,100dvh))] overflow-hidden"
+        >
+          <span className="shrink-0 truncate text-xs font-medium">
             {t("devicesTitle")}
           </span>
-          <p className="text-2xs text-muted-foreground">{t("devicesIntro")}</p>
+          <p className="shrink-0 text-2xs text-muted-foreground">
+            {t("devicesIntro")}
+          </p>
 
-          <ul className="flex flex-col divide-y rounded-md border">
+          <ul
+            data-device-list
+            className="flex min-h-0 flex-col divide-y overflow-y-auto overscroll-contain rounded-md border"
+          >
             {list.devices.length === 0 && (
               <li className="px-2 py-1.5 text-2xs text-muted-foreground">
                 {t("devicesEmpty")}
               </li>
             )}
-            {list.devices.map((device) => (
+            {devices.map((device) => (
               <DeviceRow
                 key={device.id}
                 device={device}
@@ -144,7 +159,7 @@ export function StatusBarDevices({ className }: { className?: string }) {
           </ul>
 
           {list.unnamedHosts > 0 && (
-            <p className="text-3xs text-muted-foreground">
+            <p className="shrink-0 text-3xs text-muted-foreground">
               {t("devicesUnnamedHosts", {
                 count: String(list.unnamedHosts),
               })}
@@ -154,7 +169,7 @@ export function StatusBarDevices({ className }: { className?: string }) {
           {error && (
             <div
               role="alert"
-              className="rounded-md border border-red-500/30 bg-red-500/5 px-2 py-1.5 text-2xs break-words text-red-400"
+              className="shrink-0 rounded-md border border-red-500/30 bg-red-500/5 px-2 py-1.5 text-2xs break-words text-red-400"
             >
               {error}
             </div>

@@ -1050,6 +1050,23 @@ fn obj_as_string_map(value: Option<&Value>) -> Option<Map<String, Value>> {
     }
 }
 
+/// stdio 服务的环境变量：只留字符串值，不 trim、不丢空值（值里的空格、空串
+/// 都可能是有意的），整个为空时返回 None（#2219）。HTTP 请求头仍走
+/// [`obj_as_string_map`]。
+fn obj_as_raw_string_map(value: Option<&Value>) -> Option<Map<String, Value>> {
+    let obj = value.and_then(Value::as_object)?;
+    let output: Map<String, Value> = obj
+        .iter()
+        .filter(|(_, item)| item.is_string())
+        .map(|(key, item)| (key.clone(), item.clone()))
+        .collect();
+    if output.is_empty() {
+        None
+    } else {
+        Some(output)
+    }
+}
+
 fn contains_unresolved_placeholder(value: &str) -> bool {
     value.contains('{') && value.contains('}')
 }
@@ -1194,20 +1211,19 @@ fn canonicalize_spec(spec: &Value, source: &str) -> Result<Value, AppCommandErro
             normalized.insert("type".to_string(), Value::String("stdio".to_string()));
             normalized.insert("command".to_string(), Value::String(command.to_string()));
 
+            // 参数、环境变量原样保留：空格和空串可能是有意的（#2219）
             if let Some(args) = obj.get("args").and_then(Value::as_array) {
                 let values = args
                     .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(|value| Value::String(value.to_string()))
+                    .filter(|v| v.is_string())
+                    .cloned()
                     .collect::<Vec<_>>();
                 if !values.is_empty() {
                     normalized.insert("args".to_string(), Value::Array(values));
                 }
             }
 
-            if let Some(env) = obj_as_string_map(obj.get("env")) {
+            if let Some(env) = obj_as_raw_string_map(obj.get("env")) {
                 normalized.insert("env".to_string(), Value::Object(env));
             }
 
@@ -1301,10 +1317,8 @@ fn canonicalize_opencode_spec(spec: &Value, source: &str) -> Result<Value, AppCo
                     if arr.len() > 1 {
                         let args = arr[1..]
                             .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::trim)
-                            .filter(|item| !item.is_empty())
-                            .map(|item| Value::String(item.to_string()))
+                            .filter(|v| v.is_string())
+                            .cloned()
                             .collect::<Vec<_>>();
                         if !args.is_empty() {
                             converted.insert("args".to_string(), Value::Array(args));
@@ -1321,7 +1335,7 @@ fn canonicalize_opencode_spec(spec: &Value, source: &str) -> Result<Value, AppCo
                 }
             }
 
-            if let Some(env) = obj_as_string_map(obj.get("environment")) {
+            if let Some(env) = obj_as_raw_string_map(obj.get("environment")) {
                 converted.insert("env".to_string(), Value::Object(env));
             }
 
@@ -1392,18 +1406,11 @@ fn canonical_to_opencode_spec(spec: &Value) -> Result<Map<String, Value>, AppCom
 
             let mut command = vec![Value::String(cmd.to_string())];
             if let Some(args) = obj.get("args").and_then(Value::as_array) {
-                for arg in args {
-                    if let Some(raw) = arg.as_str() {
-                        let trimmed = raw.trim();
-                        if !trimmed.is_empty() {
-                            command.push(Value::String(trimmed.to_string()));
-                        }
-                    }
-                }
+                command.extend(args.iter().filter(|v| v.is_string()).cloned());
             }
             out.insert("command".to_string(), Value::Array(command));
 
-            if let Some(env) = obj_as_string_map(obj.get("env")) {
+            if let Some(env) = obj_as_raw_string_map(obj.get("env")) {
                 out.insert("environment".to_string(), Value::Object(env));
             }
 
@@ -1561,8 +1568,6 @@ fn codex_entry_to_canonical(id: &str, value: &toml::Value) -> Result<Value, AppC
                 let values = args
                     .iter()
                     .filter_map(toml::Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
                     .map(|value| Value::String(value.to_string()))
                     .collect::<Vec<_>>();
                 if !values.is_empty() {
@@ -1576,11 +1581,7 @@ fn codex_entry_to_canonical(id: &str, value: &toml::Value) -> Result<Value, AppC
                     let Some(text) = value.as_str() else {
                         continue;
                     };
-                    let trimmed = text.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    env_map.insert(key.to_string(), Value::String(trimmed.to_string()));
+                    env_map.insert(key.to_string(), Value::String(text.to_string()));
                 }
                 if !env_map.is_empty() {
                     spec.insert("env".to_string(), Value::Object(env_map));
@@ -1691,8 +1692,6 @@ fn canonical_to_codex_entry(spec: &Value) -> Result<toml::Value, AppCommandError
                 let values = args
                     .iter()
                     .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
                     .map(|value| toml::Value::String(value.to_string()))
                     .collect::<Vec<_>>();
                 if !values.is_empty() {
@@ -1715,11 +1714,7 @@ fn canonical_to_codex_entry(spec: &Value) -> Result<toml::Value, AppCommandError
                     let Some(text) = value.as_str() else {
                         continue;
                     };
-                    let trimmed = text.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    env_table.insert(key.to_string(), toml::Value::String(trimmed.to_string()));
+                    env_table.insert(key.to_string(), toml::Value::String(text.to_string()));
                 }
                 if !env_table.is_empty() {
                     table.insert("env".to_string(), toml::Value::Table(env_table));
@@ -4227,8 +4222,6 @@ fn canonical_to_grok_entry(spec: &Value) -> Result<toml::Value, AppCommandError>
                 let values = args
                     .iter()
                     .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
                     .map(|value| toml::Value::String(value.to_string()))
                     .collect::<Vec<_>>();
                 if !values.is_empty() {
@@ -4238,7 +4231,7 @@ fn canonical_to_grok_entry(spec: &Value) -> Result<toml::Value, AppCommandError>
             if let Some(env) = obj.get("env").and_then(Value::as_object) {
                 let mut env_table = toml::map::Map::new();
                 for (key, value) in env {
-                    if let Some(text) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(text) = value.as_str() {
                         env_table.insert(key.to_string(), toml::Value::String(text.to_string()));
                     }
                 }
@@ -4361,8 +4354,6 @@ fn grok_entry_to_canonical(id: &str, value: &toml::Value) -> Result<Value, AppCo
             let values = args
                 .iter()
                 .filter_map(toml::Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
                 .map(|value| Value::String(value.to_string()))
                 .collect::<Vec<_>>();
             if !values.is_empty() {
@@ -4372,7 +4363,7 @@ fn grok_entry_to_canonical(id: &str, value: &toml::Value) -> Result<Value, AppCo
         if let Some(env) = table.get("env").and_then(toml::Value::as_table) {
             let mut env_map = Map::new();
             for (key, value) in env {
-                if let Some(text) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(text) = value.as_str() {
                     env_map.insert(key.to_string(), Value::String(text.to_string()));
                 }
             }
@@ -10886,6 +10877,142 @@ mod zcode_transport_tests {
         assert!(shared.apps.contains(&McpAppType::ZCode) && shared.apps.contains(&McpAppType::Pi));
         assert_eq!(shared.spec["command"], "zcode-tool");
         assert!(app_can_host_spec(McpAppType::ZCode, &shared.spec));
+    }
+}
+
+/// stdio 的参数和环境变量原样读写（#2219）
+#[cfg(test)]
+mod raw_stdio_tests {
+    use super::*;
+
+    const RAW_ARGS: [&str; 5] = ["%s", " a ", "", "   ", "b "];
+
+    fn raw_env() -> Value {
+        json!({ "SPACE": " a ", "EMPTY": "", "BLANK": "   " })
+    }
+
+    const RAW_TOML_ENTRY: &str = r#"[mcp_servers.fs]
+command = "fs-mcp"
+args = ["%s", " a ", "", "   ", "b "]
+enabled = false
+startup_timeout_sec = 42
+
+[mcp_servers.fs.env]
+SPACE = " a "
+EMPTY = ""
+BLANK = "   "
+"#;
+
+    fn toml_entry(path: &Path) -> toml::Value {
+        let root: toml::Value = fs::read_to_string(path).unwrap().parse().unwrap();
+        root["mcp_servers"]["fs"].clone()
+    }
+
+    fn assert_raw_toml_entry(entry: &toml::Value) {
+        let args: Vec<&str> = entry["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(args, RAW_ARGS);
+        let env = entry["env"].as_table().unwrap();
+        assert_eq!(env.len(), 3, "{env:?}");
+        assert_eq!(env["SPACE"].as_str(), Some(" a "));
+        assert_eq!(env["EMPTY"].as_str(), Some(""));
+        assert_eq!(env["BLANK"].as_str(), Some("   "));
+    }
+
+    #[test]
+    fn raw_stdio_values_survive_the_generic_json_format() {
+        let spec = canonicalize_spec(
+            &json!({ "type": "stdio", "command": "  tool  ", "args": RAW_ARGS, "env": raw_env() }),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(spec["command"], "tool");
+        assert_eq!(spec["args"], json!(RAW_ARGS));
+        assert_eq!(spec["env"], raw_env());
+
+        // 空命令照旧报错
+        assert!(canonicalize_spec(&json!({ "type": "stdio", "command": "   " }), "test").is_err());
+        // HTTP 请求头照旧 trim、照旧丢空值
+        let remote = canonicalize_spec(
+            &json!({
+                "type": "http",
+                "url": "https://mcp.example.com/mcp",
+                "headers": { "A": " x ", "B": "", "C": "   " }
+            }),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(remote["headers"], json!({ "A": "x" }));
+    }
+
+    #[test]
+    fn raw_stdio_values_survive_codex_and_an_edit_keeps_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, RAW_TOML_ENTRY).unwrap();
+        temp_env::with_var("CODEX_HOME", Some(dir.path()), || {
+            let read = read_codex_servers().unwrap();
+            assert_eq!(read["fs"]["args"], json!(RAW_ARGS));
+            assert_eq!(read["fs"]["env"], raw_env());
+
+            upsert_codex_server("fs", &read["fs"]).unwrap();
+            let entry = toml_entry(&path);
+            assert_raw_toml_entry(&entry);
+            assert_eq!(entry["enabled"].as_bool(), Some(false));
+            // startup_timeout_sec 按 #325 的白名单不写回 Codex（防 --strict-config），
+            // 这里不查；Grok 那条测试查它
+            assert_eq!(read_codex_servers().unwrap()["fs"]["args"], json!(RAW_ARGS));
+            assert_eq!(read_codex_servers().unwrap()["fs"]["env"], raw_env());
+        });
+    }
+
+    #[test]
+    fn raw_stdio_values_survive_grok_and_an_edit_keeps_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, RAW_TOML_ENTRY).unwrap();
+        let read = read_grok_servers_at(&path).unwrap();
+        assert_eq!(read["fs"]["args"], json!(RAW_ARGS));
+        assert_eq!(read["fs"]["env"], raw_env());
+
+        upsert_grok_server_at(&path, "fs", &read["fs"]).unwrap();
+        let entry = toml_entry(&path);
+        assert_raw_toml_entry(&entry);
+        assert_eq!(entry["enabled"].as_bool(), Some(false));
+        assert_eq!(entry["startup_timeout_sec"].as_integer(), Some(42));
+        assert_eq!(read_grok_servers_at(&path).unwrap()["fs"], read["fs"]);
+    }
+
+    #[test]
+    fn raw_stdio_values_survive_opencode_and_an_edit_keeps_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opencode.json");
+        fs::write(
+            &path,
+            r#"{"mcp":{"servers":{"fs":{"type":"local","command":["old"],"timeout":{"execution":42000}}}}}"#,
+        )
+        .unwrap();
+        upsert_opencode_server_at(
+            &path,
+            "fs",
+            &json!({ "type": "stdio", "command": "fs-mcp", "args": RAW_ARGS, "env": raw_env() }),
+        )
+        .unwrap();
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let entry = &saved["mcp"]["servers"]["fs"];
+        let mut command = vec![json!("fs-mcp")];
+        command.extend(RAW_ARGS.iter().map(|a| json!(a)));
+        assert_eq!(entry["command"], Value::Array(command));
+        assert_eq!(entry["environment"], raw_env());
+        assert_eq!(entry["timeout"], json!({ "execution": 42000 }));
+
+        let read = read_opencode_servers_at(&path).unwrap();
+        assert_eq!(read["fs"]["args"], json!(RAW_ARGS));
+        assert_eq!(read["fs"]["env"], raw_env());
     }
 }
 

@@ -24,6 +24,16 @@ pub async fn list_chat_channels_core(
     Ok(rows.into_iter().map(ChatChannelInfo::from).collect())
 }
 
+/// 配置只查是不是合法的 JSON，不查字段：语法坏了的存进库里，连接时才报错，
+/// 用户已经看不出是哪次保存弄坏的（#2173）
+fn config_reads(s: &str) -> Result<(), AppCommandError> {
+    serde_json::from_str::<serde_json::Value>(s)
+        .map(|_| ())
+        .map_err(|e| {
+            AppCommandError::invalid_input("Invalid config JSON").with_detail(e.to_string())
+        })
+}
+
 pub async fn create_chat_channel_core(
     db: &AppDatabase,
     name: String,
@@ -38,6 +48,7 @@ pub async fn create_chat_channel_core(
         .map_err(|_| {
             AppCommandError::invalid_input(format!("Invalid channel type: {channel_type}"))
         })?;
+    config_reads(&config_json)?;
 
     let model = chat_channel_service::create(
         &db.conn,
@@ -69,6 +80,9 @@ pub async fn update_chat_channel_core(
     daily_report_enabled: Option<bool>,
     daily_report_time: Option<Option<String>>,
 ) -> Result<ChatChannelInfo, AppCommandError> {
+    if let Some(config) = config_json.as_deref() {
+        config_reads(config)?;
+    }
     let model = chat_channel_service::update(
         &db.conn,
         id,
@@ -862,6 +876,97 @@ mod tests {
         )
         .await;
         assert!(result.is_err());
+    }
+
+    // 语法错误的配置不进库（#2173）
+    #[tokio::test]
+    async fn chat_channel_config_must_be_json() {
+        let db = fresh_in_memory_db().await;
+        for bad in ["{", "{\"a\": 1", ""] {
+            let err = create_chat_channel_core(
+                &db,
+                "x".to_string(),
+                "telegram".to_string(),
+                bad.to_string(),
+                true,
+                false,
+                None,
+            )
+            .await
+            .expect_err("bad config");
+            assert!(matches!(
+                err.code,
+                crate::app_error::AppErrorCode::InvalidInput
+            ));
+        }
+        assert!(list_chat_channels_core(&db).await.unwrap().is_empty());
+
+        let created = create_chat_channel_core(
+            &db,
+            "ok".to_string(),
+            "telegram".to_string(),
+            r#"{"chat_id":"1"}"#.to_string(),
+            true,
+            false,
+            None,
+        )
+        .await
+        .expect("valid config saves");
+        let stored = || async {
+            chat_channel_service::get_by_id(&db.conn, created.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .config_json
+        };
+
+        for bad in ["{", "{\"a\": 1", ""] {
+            let err = update_chat_channel_core(
+                &db,
+                created.id,
+                None,
+                None,
+                Some(bad.to_string()),
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect_err("bad config");
+            assert!(matches!(
+                err.code,
+                crate::app_error::AppErrorCode::InvalidInput
+            ));
+            assert_eq!(stored().await, r#"{"chat_id":"1"}"#);
+        }
+
+        update_chat_channel_core(
+            &db,
+            created.id,
+            Some("renamed".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("rename only");
+        assert_eq!(stored().await, r#"{"chat_id":"1"}"#);
+
+        update_chat_channel_core(
+            &db,
+            created.id,
+            None,
+            None,
+            Some(r#"{"chat_id":"2"}"#.to_string()),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("valid config updates");
+        assert_eq!(stored().await, r#"{"chat_id":"2"}"#);
     }
 
     #[tokio::test]

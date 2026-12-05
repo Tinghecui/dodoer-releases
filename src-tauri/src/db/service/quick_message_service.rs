@@ -1,8 +1,8 @@
 use chrono::Utc;
 use sea_orm::DatabaseConnection;
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::NotSet, ConnectionTrait, DbBackend, EntityTrait,
-    IntoActiveModel, QueryOrder, Set, Statement,
+    ActiveModelTrait, ConnectionTrait, DbBackend, EntityTrait, IntoActiveModel, QueryOrder, Set,
+    Statement,
 };
 
 use crate::db::entities::quick_message;
@@ -31,6 +31,7 @@ fn require_text(field: &str, value: &str) -> Result<(), DbError> {
 pub async fn list(conn: &DatabaseConnection) -> Result<Vec<QuickMessageInfo>, DbError> {
     let rows = quick_message::Entity::find()
         .order_by_asc(quick_message::Column::SortOrder)
+        .order_by_asc(quick_message::Column::Id)
         .all(conn)
         .await?;
 
@@ -46,23 +47,20 @@ pub async fn create(
     require_text("content", content)?;
     let now = Utc::now();
 
-    let max_order = quick_message::Entity::find()
-        .order_by_desc(quick_message::Column::SortOrder)
+    // 取最大位置和插入放在同一条语句里：分两步时，并发新建的几条会
+    // 拿到同一个位置（#2175）
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Sqlite,
+        "INSERT INTO quick_message (title, content, sort_order, created_at, updated_at) \
+         SELECT ?, ?, COALESCE(MAX(sort_order), -1) + 1, ?, ? FROM quick_message \
+         RETURNING *",
+        [title.into(), content.into(), now.into(), now.into()],
+    );
+    let model = quick_message::Entity::find()
+        .from_raw_sql(stmt)
         .one(conn)
         .await?
-        .map(|m| m.sort_order)
-        .unwrap_or(-1);
-
-    let active = quick_message::ActiveModel {
-        id: NotSet,
-        title: Set(title.to_string()),
-        content: Set(content.to_string()),
-        sort_order: Set(max_order + 1),
-        created_at: Set(now),
-        updated_at: Set(now),
-    };
-
-    let model = active.insert(conn).await?;
+        .ok_or_else(|| DbError::NotFound("QuickMessage insert returned no row".to_string()))?;
     Ok(to_info(model))
 }
 
@@ -169,5 +167,59 @@ mod tests {
             .unwrap();
         assert_eq!(renamed.title, "新的");
         assert_eq!(renamed.content, "你好");
+    }
+
+    // 8 路并发、每路建 3 条：位置各不相同，都排在先建的那条之后（#2175）
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_creates_get_distinct_positions() {
+        let db = fresh_in_memory_db().await;
+        let first = create(&db.conn, "先建的", "内容").await.unwrap();
+
+        let mut tasks = Vec::new();
+        for lane in 0..8 {
+            let conn = db.conn.clone();
+            tasks.push(tokio::spawn(async move {
+                for n in 0..3 {
+                    create(&conn, &format!("路{lane}-{n}"), "内容")
+                        .await
+                        .unwrap();
+                }
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+
+        let listed = list(&db.conn).await.unwrap();
+        assert_eq!(listed.len(), 25);
+        let orders: std::collections::BTreeSet<i32> = listed
+            .iter()
+            .filter(|m| m.id != first.id)
+            .map(|m| m.sort_order)
+            .collect();
+        assert_eq!(orders.len(), 24, "位置有重复：{listed:?}");
+        assert!(orders.iter().all(|o| *o > first.sort_order));
+    }
+
+    // 位置相同的两条旧消息，list 按 id 排（#2175）
+    #[tokio::test]
+    async fn equal_positions_list_by_id() {
+        let db = fresh_in_memory_db().await;
+        let now = Utc::now();
+        for id in [7, 3] {
+            quick_message::ActiveModel {
+                id: Set(id),
+                title: Set(format!("t{id}")),
+                content: Set("c".into()),
+                sort_order: Set(0),
+                created_at: Set(now),
+                updated_at: Set(now),
+            }
+            .insert(&db.conn)
+            .await
+            .unwrap();
+        }
+        let ids: Vec<i32> = list(&db.conn).await.unwrap().iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec![3, 7]);
     }
 }

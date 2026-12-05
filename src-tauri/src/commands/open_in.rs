@@ -32,22 +32,23 @@ pub async fn open_in_code(path: String) -> Result<(), AppCommandError> {
     open_in_code_core(path).await
 }
 
+/// 只在判断「是不是全空白」时 trim：文件名首尾的空格是名字的一部分，
+/// 吞掉了就会打开另一个文件，或者报找不到（#2167）
 fn validate_open_in_code_path(path: &str) -> Result<PathBuf, AppCommandError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
+    if path.trim().is_empty() {
         return Err(AppCommandError::invalid_input(
             "path is required to open in Code",
         ));
     }
-    if trimmed.contains(['\n', '\r', '\0']) {
+    if path.contains(['\n', '\r', '\0']) {
         return Err(AppCommandError::invalid_input(
             "path must not contain control characters",
         ));
     }
-    let target = PathBuf::from(trimmed);
+    let target = PathBuf::from(path);
     if !target.exists() {
         return Err(AppCommandError::not_found(format!(
-            "path does not exist: {trimmed}"
+            "path does not exist: {path}"
         )));
     }
     Ok(target)
@@ -284,6 +285,40 @@ mod tests {
     fn validate_rejects_control_characters() {
         let err = validate_open_in_code_path("/tmp/foo\nbar").expect_err("newline");
         assert!(err.message.contains("control"), "{err:?}");
+    }
+
+    // 末尾的空格是文件名的一部分，不能吞掉（#2167）
+    #[cfg(not(windows))]
+    #[test]
+    fn validate_keeps_a_trailing_space_in_the_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plain = dir.path().join("report.txt");
+        let spaced = dir.path().join("report.txt ");
+        fs::write(&spaced, "spaced").unwrap();
+        let raw = spaced.to_str().expect("utf8");
+        assert_eq!(validate_open_in_code_path(raw).expect("spaced"), spaced);
+
+        fs::write(&plain, "plain").unwrap();
+        assert_eq!(validate_open_in_code_path(raw).expect("both"), spaced);
+        assert_eq!(
+            validate_open_in_code_path(plain.to_str().unwrap()).expect("plain"),
+            plain
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn validate_rejects_blank_and_control_characters_anywhere() {
+        for blank in ["", " ", " \t "] {
+            let err = validate_open_in_code_path(blank).expect_err("blank");
+            assert!(err.message.contains("required"), "{err:?}");
+        }
+        for bad in [
+            "\n/tmp/x", "/tmp/x\n", "/tmp/\rx", "/tmp/x\r", "\0/tmp", "/tmp/x\0",
+        ] {
+            let err = validate_open_in_code_path(bad).expect_err("control");
+            assert!(err.message.contains("control"), "{bad:?} {err:?}");
+        }
     }
 
     #[test]

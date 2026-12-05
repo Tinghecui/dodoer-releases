@@ -83,9 +83,24 @@ pub async fn fetch_latest_manifest() -> Result<LatestManifest, AppCommandError> 
         )));
     }
 
-    response.json::<LatestManifest>().await.map_err(|e| {
+    let body = response.text().await.map_err(|e| {
+        AppCommandError::network("Failed to fetch update manifest").with_detail(e.to_string())
+    })?;
+    parse_manifest(&body)
+}
+
+/// 解析更新清单。版本号为空（或全是空白）的清单当成坏清单报错，
+/// 不能交给 `is_newer`：它会退到字符串比较，把空版本当成新版（#2197）
+pub fn parse_manifest(body: &str) -> Result<LatestManifest, AppCommandError> {
+    let manifest = serde_json::from_str::<LatestManifest>(body).map_err(|e| {
         AppCommandError::network("Failed to parse update manifest").with_detail(e.to_string())
-    })
+    })?;
+    if manifest.version.trim().is_empty() {
+        return Err(AppCommandError::network(
+            "Update manifest is invalid: its version is empty",
+        ));
+    }
+    Ok(manifest)
 }
 
 pub fn trim_v_prefix(v: &str) -> &str {
@@ -136,5 +151,19 @@ mod tests {
     fn non_semver_falls_back_to_inequality() {
         assert!(is_newer("nightly-2", "nightly-1"));
         assert!(!is_newer("same", "same"));
+    }
+
+    #[test]
+    fn a_manifest_without_a_version_is_an_error() {
+        for body in [
+            r#"{"version":""}"#,
+            r#"{"version":"   "}"#,
+            r#"{"notes":"x"}"#,
+        ] {
+            assert!(parse_manifest(body).is_err(), "{body}");
+        }
+        let ok = parse_manifest(r#"{"version":"v1.2.3","notes":"n"}"#).unwrap();
+        assert_eq!(ok.version, "v1.2.3");
+        assert_eq!(ok.notes.as_deref(), Some("n"));
     }
 }

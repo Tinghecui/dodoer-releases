@@ -298,7 +298,9 @@ pub struct ApplyReport {
 /// `project`. The tree is replaced whole; placements the plan does not name
 /// stay as they are while their category lives. Manual decisions win over
 /// the plan: a placement while its category lives, a removal always. Prompts
-/// and placements of conversations gone from the project are dropped.
+/// of conversations gone from the project are dropped, and so are their
+/// placements, except a manual one whose category lives: it waits for the
+/// conversation to be moved back (views leave it out meanwhile).
 pub fn apply_plan(
     current: &Taxonomy,
     categories: Vec<Category>,
@@ -338,11 +340,16 @@ pub fn apply_plan(
 
     let mut assignments: BTreeMap<i32, Assignment> = BTreeMap::new();
     for (id, a) in &current.assignments {
+        // A removal by hand names no category, so no tree change ends it.
+        let lives = a.category_id.as_deref().is_none_or(|c| new_ids.contains(c));
         if !project.contains(id) {
+            // 移到别的项目的对话：手动的决定留着，移回来时还在（#2227）
+            if lives && a.source == Source::Manual {
+                assignments.insert(*id, a.clone());
+            }
             continue;
         }
-        // A removal by hand names no category, so no tree change ends it.
-        if a.category_id.as_deref().is_none_or(|c| new_ids.contains(c)) {
+        if lives {
             assignments.insert(*id, a.clone());
         } else if !plan.assignments.contains_key(id) {
             report.orphaned += 1;
@@ -664,6 +671,30 @@ mod tests {
         assert_eq!(next.assignments[&1].category_id.as_deref(), Some("new"));
         assert_eq!(next.assignments[&1].source, Source::Nightly);
         assert!(report.kept_manual.is_empty());
+    }
+
+    // 移出项目的对话：手动分类、分类还在的留着，分类删了的丢掉，
+    // 其他来源的照旧丢掉（#2227）
+    #[test]
+    fn a_manual_placement_outside_the_project_waits_for_its_return() {
+        let current = Taxonomy {
+            categories: vec![cat("ui", None, "UI"), cat("old", None, "Old")],
+            assignments: BTreeMap::from([
+                (1, at("ui", Source::Manual)),
+                (2, at("old", Source::Manual)),
+                (3, at("ui", Source::Nightly)),
+                (4, at("ui", Source::Jev)),
+            ]),
+            ..Default::default()
+        };
+        let p = plan(vec![cat("ui", None, "UI")], &[]);
+        let categories = validate_plan(&p).unwrap();
+        let (next, _) = apply_plan(&current, categories, &p, &BTreeSet::new(), now());
+        assert_eq!(
+            next.assignments.keys().copied().collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert_eq!(next.assignments[&1], at("ui", Source::Manual));
     }
 
     #[test]

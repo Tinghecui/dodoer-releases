@@ -89,6 +89,19 @@ pub async fn project_conversation_rows(
         .await?)
 }
 
+/// The ids of the project's conversations right now. A taxonomy may keep a
+/// manual placement of one moved elsewhere; views show members only.
+pub async fn project_member_ids(
+    conn: &DatabaseConnection,
+    root_id: i32,
+) -> Result<BTreeSet<i32>, DbError> {
+    Ok(project_conversation_rows(conn, root_id)
+        .await?
+        .into_iter()
+        .map(|c| c.id)
+        .collect())
+}
+
 /// The project's conversations, oldest first.
 pub async fn project_conversations(
     conn: &DatabaseConnection,
@@ -174,12 +187,16 @@ pub struct TaxonomyView {
 }
 
 impl TaxonomyView {
-    fn of(root_id: i32, t: Taxonomy) -> Self {
+    /// Only `members`' placements: one kept for a conversation moved to
+    /// another project stays out of sight until it comes back.
+    fn of(root_id: i32, t: Taxonomy, members: &BTreeSet<i32>) -> Self {
+        let mut assignments = t.assignments;
+        assignments.retain(|id, _| members.contains(id));
         TaxonomyView {
             folder_id: root_id,
             revision: t.revision,
             categories: t.categories,
-            assignments: t.assignments,
+            assignments,
             reorganized_at: t.reorganized_at,
             reorganize_summary: t.reorganize_summary,
         }
@@ -189,8 +206,9 @@ impl TaxonomyView {
 /// The mind map of the project `folder_id` belongs to.
 pub async fn view(conn: &DatabaseConnection, folder_id: i32) -> Result<TaxonomyView, TaxonomyError> {
     let root = root_of_folder(conn, folder_id).await?;
+    let members = project_member_ids(conn, root.id).await?;
     let t = store::load(conn, root.id).await?;
-    Ok(TaxonomyView::of(root.id, t))
+    Ok(TaxonomyView::of(root.id, t, &members))
 }
 
 /// Put one conversation into `category_id` (or take it out of every
@@ -212,6 +230,7 @@ pub async fn assign_manual(
     }
     let root = root_of_folder(conn, row.folder_id).await?;
     let _guard = store::lock(root.id).await;
+    let members = project_member_ids(conn, root.id).await?;
     let mut t = store::load(conn, root.id).await?;
     let category_id = category_id.as_deref().map(str::trim);
     if let Some(id) = category_id.filter(|id| t.category(id).is_none()) {
@@ -230,7 +249,7 @@ pub async fn assign_manual(
     t.revision += 1;
     store::save(conn, root.id, &t).await?;
     store::emit_changed(emitter, root.id, t.revision);
-    Ok(TaxonomyView::of(root.id, t))
+    Ok(TaxonomyView::of(root.id, t, &members))
 }
 
 /// One row of `codeg-cli taxonomy projects`.
@@ -493,11 +512,7 @@ pub async fn apply(
     let _guard = store::lock(root.id).await;
     // Under the lock: a conversation started before it is in the set, so its
     // first prompt, kept by Jev's hook, is not pruned as a stranger's.
-    let project: BTreeSet<i32> = project_conversations(conn, root.id)
-        .await?
-        .into_iter()
-        .map(|c| c.id)
-        .collect();
+    let project = project_member_ids(conn, root.id).await?;
     let current = store::load(conn, root.id).await?;
     let (next, report) = model::apply_plan(&current, categories, &plan, &project, Utc::now());
     if dry_run {

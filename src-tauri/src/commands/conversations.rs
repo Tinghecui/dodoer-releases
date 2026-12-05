@@ -9458,6 +9458,72 @@ mod tests {
         );
     }
 
+    /// 手动分类的对话移到别的项目再移回，分类还是原来那个；移走期间原项目
+    /// 把这个分类删了的，移回后没有分类（#2227）。
+    #[tokio::test]
+    async fn a_manual_category_survives_a_move_out_and_back() {
+        use crate::taxonomy::{model::Source, service as taxonomy};
+        use serde_json::json;
+
+        for category_deleted_meanwhile in [false, true] {
+            let db = fresh_in_memory_db().await;
+            let mgr = ConnectionManager::new();
+            let emitter = EventEmitter::Noop;
+            let home = seed_folder(&db, "/tmp/codeg-tax-home").await;
+            let away = seed_folder(&db, "/tmp/codeg-tax-away").await;
+            let id = create_conversation_core(&db.conn, home, AgentType::ClaudeCode, None)
+                .await
+                .unwrap();
+            let ui = json!({"id": "ui", "name": "界面", "rule": "UI"});
+            let ops = json!({"id": "ops", "name": "运维", "rule": "Deploys"});
+            let plan = |cats: serde_json::Value| json!({"categories": cats, "assignments": {}});
+
+            taxonomy::apply(
+                &db.conn,
+                &emitter,
+                &home.to_string(),
+                plan(json!([ui, ops])),
+                false,
+            )
+            .await
+            .unwrap();
+            taxonomy::assign_manual(&db.conn, &emitter, id, Some("ui".into()))
+                .await
+                .unwrap();
+
+            let moved = move_conversations_core(&emitter, &db.conn, &mgr, vec![id], away)
+                .await
+                .unwrap();
+            assert_eq!(moved.moved, vec![id]);
+            for folder in [home, away] {
+                let v = taxonomy::view(&db.conn, folder).await.unwrap();
+                assert!(!v.assignments.contains_key(&id), "{folder}: {v:?}");
+            }
+
+            // 移走期间原项目又整理了一次（删不删这个分类）
+            let cats = if category_deleted_meanwhile {
+                json!([ops])
+            } else {
+                json!([ui, ops])
+            };
+            taxonomy::apply(&db.conn, &emitter, &home.to_string(), plan(cats), false)
+                .await
+                .unwrap();
+
+            move_conversations_core(&emitter, &db.conn, &mgr, vec![id], home)
+                .await
+                .unwrap();
+            let v = taxonomy::view(&db.conn, home).await.unwrap();
+            if category_deleted_meanwhile {
+                assert!(!v.assignments.contains_key(&id), "{v:?}");
+            } else {
+                let a = &v.assignments[&id];
+                assert_eq!(a.category_id.as_deref(), Some("ui"));
+                assert_eq!(a.source, Source::Manual);
+            }
+        }
+    }
+
     /// Cowork fork: a worktree is not a destination either — nothing moved
     /// into one could be moved out again.
     #[tokio::test]

@@ -10988,14 +10988,12 @@ async fn qoder_probe_env(db: &AppDatabase, personal_access_token: Option<&str>) 
 
 /// Run a `qoder` subcommand with a timeout, capturing stdout.
 async fn run_qoder_probe(
+    bin: &Path,
     args: &[&str],
-    timeout_secs: u64,
+    timeout: std::time::Duration,
     extra_env: &BTreeMap<String, String>,
 ) -> Result<String, String> {
-    let bin = resolve_qoder_binary()
-        .await
-        .ok_or_else(|| "qoder is not installed".to_string())?;
-    let mut cmd = crate::process::tokio_command(&bin);
+    let mut cmd = crate::process::tokio_command(bin);
     cmd.args(args);
     for (key, value) in extra_env {
         if value.trim().is_empty() {
@@ -11006,13 +11004,71 @@ async fn run_qoder_probe(
             cmd.env(key, value);
         }
     }
-    let output = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output())
+    // 卡住的检查到时间要连同它带起的子进程一起结束并回收：单独一个进程组，
+    // 超时后按组杀；丢掉 future 时也不留着领头进程。
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = crate::process::spawn_retrying_exec_busy(|| cmd.spawn())
         .await
-        .map_err(|_| format!("qoder {} timed out", args.join(" ")))?
         .map_err(|e| format!("failed to run qoder: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    if !output.status.success() && stdout.trim().is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let pid = child.id();
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let finished = tokio::time::timeout(timeout, async {
+        use tokio::io::AsyncReadExt;
+        let read_stdout = async {
+            let mut buf = Vec::new();
+            if let Some(pipe) = stdout_pipe.as_mut() {
+                let _ = pipe.read_to_end(&mut buf).await;
+            }
+            buf
+        };
+        let read_stderr = async {
+            let mut buf = Vec::new();
+            if let Some(pipe) = stderr_pipe.as_mut() {
+                let _ = pipe.read_to_end(&mut buf).await;
+            }
+            buf
+        };
+        tokio::join!(read_stdout, read_stderr, child.wait())
+    })
+    .await;
+    let (stdout, stderr, status) = match finished {
+        Ok((stdout, stderr, status)) => (
+            stdout,
+            stderr,
+            status.map_err(|e| format!("failed to run qoder: {e}"))?,
+        ),
+        Err(_) => {
+            if let Some(pid) = pid {
+                #[cfg(unix)]
+                {
+                    // 进程组号就是领头进程的 PID（上面 process_group(0)）。
+                    unsafe {
+                        libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = crate::process_tree::tokio::kill_tree(pid).await;
+                }
+            }
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(format!(
+                "qoder {} timed out after {}s",
+                args.join(" "),
+                timeout.as_secs()
+            ));
+        }
+    };
+    let stdout = String::from_utf8_lossy(&stdout).to_string();
+    if !status.success() && stdout.trim().is_empty() {
+        let stderr = String::from_utf8_lossy(&stderr);
         return Err(format!("qoder {} failed: {}", args.join(" "), stderr.trim()));
     }
     Ok(stdout)
@@ -11029,10 +11085,7 @@ pub(crate) async fn acp_qoder_auth_status_core(
     db: &AppDatabase,
     personal_access_token: Option<String>,
 ) -> crate::acp::types::QoderAuthStatus {
-    let binary_path = resolve_qoder_binary()
-        .await
-        .map(|p| p.to_string_lossy().to_string());
-    if binary_path.is_none() {
+    let Some(bin) = resolve_qoder_binary().await else {
         return crate::acp::types::QoderAuthStatus {
             installed: false,
             logged_in: false,
@@ -11044,8 +11097,18 @@ pub(crate) async fn acp_qoder_auth_status_core(
             error: None,
             binary_path: None,
         };
-    }
+    };
     let extra_env = qoder_probe_env(db, personal_access_token.as_deref()).await;
+    qoder_auth_status_from_probe(&bin, std::time::Duration::from_secs(30), &extra_env).await
+}
+
+/// `qoder status -o json` 跑在给定的程序上、按给定超时：拆出来是为了让测试换成替身脚本。
+async fn qoder_auth_status_from_probe(
+    bin: &Path,
+    timeout: std::time::Duration,
+    extra_env: &BTreeMap<String, String>,
+) -> crate::acp::types::QoderAuthStatus {
+    let binary_path = Some(bin.to_string_lossy().to_string());
     let failed = |error: Option<String>| crate::acp::types::QoderAuthStatus {
         installed: true,
         logged_in: false,
@@ -11057,7 +11120,7 @@ pub(crate) async fn acp_qoder_auth_status_core(
         error,
         binary_path: binary_path.clone(),
     };
-    match run_qoder_probe(&["status", "-o", "json"], 30, &extra_env).await {
+    match run_qoder_probe(bin, &["status", "-o", "json"], timeout, extra_env).await {
         Ok(stdout) => {
             // Scan to the first `{` so a leading log/update-notice line can't
             // break parsing.
@@ -20716,6 +20779,97 @@ wire_api = "chat"
             unset.get("QODER_PERSONAL_ACCESS_TOKEN").map(String::as_str),
             Some("")
         );
+    }
+
+    /// 写一个替身 qoder 脚本到临时目录并 chmod 755。
+    #[cfg(unix)]
+    fn write_fake_qoder(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("qoder");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake qoder");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake qoder");
+        path
+    }
+
+    #[cfg(unix)]
+    fn read_pid_file(path: &Path) -> libc::pid_t {
+        std::fs::read_to_string(path)
+            .expect("probe wrote its pid")
+            .trim()
+            .parse()
+            .expect("pid is a number")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hung_qoder_status_probe_is_killed_and_reaped_on_timeout() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pid_file = dir.path().join("probe.pid");
+        let bin = write_fake_qoder(
+            dir.path(),
+            &format!("echo $$ > '{}'\nexec sleep 90", pid_file.display()),
+        );
+        let status =
+            qoder_auth_status_from_probe(&bin, std::time::Duration::from_secs(2), &BTreeMap::new())
+                .await;
+        let error = status.error.expect("a hung probe reports an error");
+        assert!(error.contains("timed out"), "error was: {error}");
+        assert!(!status.logged_in);
+        let pid = read_pid_file(&pid_file);
+        // 已结束且已回收：连僵尸都不剩，kill(pid, 0) 必须失败。
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        assert!(
+            !alive,
+            "the hung probe {pid} is still around after the timeout"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_qoder_status_timeout_also_kills_what_the_probe_forked() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pid_file = dir.path().join("child.pid");
+        let bin = write_fake_qoder(
+            dir.path(),
+            &format!("sleep 90 &\necho $! > '{}'\nwait", pid_file.display()),
+        );
+        let status =
+            qoder_auth_status_from_probe(&bin, std::time::Duration::from_secs(2), &BTreeMap::new())
+                .await;
+        assert!(status.error.is_some_and(|e| e.contains("timed out")));
+        let pid = read_pid_file(&pid_file);
+        // 孙进程由 init 回收，可能晚一点：轮询 5 秒。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "what the probe forked ({pid}) outlived the timeout"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_valid_qoder_status_still_reports_signed_in() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bin = write_fake_qoder(
+            dir.path(),
+            "echo 'a newer version is available'\necho '{\"logged_in\":true,\"username\":\"tester\"}'",
+        );
+        let status = qoder_auth_status_from_probe(
+            &bin,
+            std::time::Duration::from_secs(10),
+            &BTreeMap::new(),
+        )
+        .await;
+        assert_eq!(status.error, None);
+        assert!(status.logged_in);
+        assert_eq!(status.username.as_deref(), Some("tester"));
     }
 
     #[tokio::test]

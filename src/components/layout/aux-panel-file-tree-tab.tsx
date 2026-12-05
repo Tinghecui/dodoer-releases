@@ -59,6 +59,11 @@ import {
 } from "@/lib/api"
 import { isDesktop, isRemoteDesktopMode } from "@/lib/transport"
 import { FileTreeCopySubContent } from "@/components/layout/file-tree-copy-menu"
+import {
+  recordDirExpand,
+  UnreadableDirNote,
+  useDirUnreadable,
+} from "@/components/layout/file-tree-unreadable-dir"
 import { emitAttachFileToSession } from "@/lib/session-attachment-events"
 import {
   resolveFileTreeDropZone,
@@ -649,6 +654,16 @@ function RenderNode({
   // links the user made with `ln -s` at any depth — not just the top-level ones
   // registered through the "link folder" dialog.
   const isLinkedDir = node.kind === "dir" && node.symlink === true
+  // 展开时被拒绝读取的目录，行旁显示「权限不足」（文件行恒为 false）。
+  // 快照里已经带出子项（权限恢复后工作区刷新了），说明能读了：不再显示，
+  // 并清掉记录。
+  const nodeAbsolutePath = joinFsPath(workspacePath, node.path)
+  const deniedOnExpand = useDirUnreadable(nodeAbsolutePath)
+  const hasListedChildren = node.kind === "dir" && node.children.length > 0
+  const unreadable = deniedOnExpand && !hasListedChildren
+  useEffect(() => {
+    if (deniedOnExpand && hasListedChildren) recordDirExpand(nodeAbsolutePath)
+  }, [deniedOnExpand, hasListedChildren, nodeAbsolutePath])
   const isGitignoreIgnored =
     ancestorGitignoreIgnored || gitignoreIgnoredPaths.has(node.path)
 
@@ -899,12 +914,22 @@ function RenderNode({
           path={node.path}
           name={node.name}
           actions={<RowMoreButton />}
+          // 链接图标和「权限不足」可能同时出现：外层要横排，否则 svg（block）
+          // 和文字会上下折成两行。
+          suffixClassName={
+            isLinkedDir && unreadable ? "inline-flex items-center" : undefined
+          }
           suffix={
-            isLinkedDir ? (
-              <Link2
-                className="h-3 w-3 shrink-0 text-muted-foreground"
-                aria-label={t("linkedFolder")}
-              />
+            isLinkedDir || unreadable ? (
+              <>
+                {isLinkedDir && (
+                  <Link2
+                    className="h-3 w-3 shrink-0 text-muted-foreground"
+                    aria-label={t("linkedFolder")}
+                  />
+                )}
+                {unreadable && <UnreadableDirNote />}
+              </>
             ) : undefined
           }
           nameClassName={
@@ -1436,23 +1461,26 @@ export function FileTreeTab() {
         workspaceTreeRef.current,
         normalizedDirPath
       )
+      const absoluteDirPath = joinFsPath(rootPath, normalizedDirPath)
       if (existingChildren && existingChildren.length > 0) {
+        // 快照里能列出子项，说明这个目录现在能读：清掉之前的「权限不足」。
+        recordDirExpand(absoluteDirPath)
         return
       }
 
       lazyLoadingDirPathsRef.current.add(normalizedDirPath)
       try {
-        const subtree = await getFileTree(
-          joinFsPath(rootPath, normalizedDirPath),
-          1
-        )
+        const subtree = await getFileTree(absoluteDirPath, 1)
+        recordDirExpand(absoluteDirPath)
         const prefixed = prefixFileTreeNodePaths(subtree, normalizedDirPath)
         lazyLoadedChildrenByPathRef.current.set(normalizedDirPath, prefixed)
         setNodes((prev) =>
           applyLazyTreeOverrides(prev, lazyLoadedChildrenByPathRef.current)
         )
-      } catch {
-        // Ignore lazy load failures and keep current collapsed/empty state.
+      } catch (error) {
+        // Ignore lazy load failures and keep current collapsed/empty state;
+        // 权限不足的目录记下来，行旁显示提示。
+        recordDirExpand(absoluteDirPath, error)
       } finally {
         lazyLoadingDirPathsRef.current.delete(normalizedDirPath)
       }

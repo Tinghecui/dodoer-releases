@@ -272,14 +272,23 @@ impl CodexParser {
     /// this parser isn't pointed at. What was reached renders on its own rather
     /// than the conversation being refused. One that is there but fails to
     /// open is an error, as this rollout's own file would be: the summary cache
-    /// keys on this rollout alone, so rendering what was reached would keep
-    /// serving the truncated history after the failure cleared.
+    /// keys on the files' tokens, which a cleared open failure doesn't change,
+    /// so rendering what was reached would keep serving the truncated history.
     ///
     /// The assembled order reproduces codex's own inline shape exactly — the
     /// child's header, then the inherited stream, then the child's body —
     /// because the parser latches `parent_id` from the FIRST header it sees and
     /// the child's is the one that declares the lineage.
-    fn rollout_lines(&self, path: &Path) -> Result<Vec<String>, ParseError> {
+    ///
+    /// Alongside the lines: the inherited rollout files this read reached, for
+    /// the summary cache to key on — `None` when one the history points at has
+    /// no file here, so a summary missing it is not cached and the next list
+    /// picks the file up once it appears. A cycle still leaves `Some`: nothing
+    /// is missing, the history just ends there.
+    fn rollout_lines(
+        &self,
+        path: &Path,
+    ) -> Result<(Vec<String>, Option<Vec<PathBuf>>), ParseError> {
         let read = |path: &Path| -> Result<Vec<String>, ParseError> {
             let file = fs::File::open(path)?;
             // jenny fork: Codex compresses a rollout after about a week.
@@ -295,6 +304,7 @@ impl CodexParser {
         };
 
         let mut lines = read(path)?;
+        let mut dependencies = Some(Vec::new());
         // Newest first: every rollout that continues another, with its header's
         // index and the cut into the one it continues.
         let mut continuations = Vec::new();
@@ -315,13 +325,17 @@ impl CodexParser {
                     rollout_id = %base_id,
                     "[codex] rollout inherits from a rollout with no file here"
                 );
+                dependencies = None;
                 break;
             };
             let base = read(&base_path)?;
+            if let Some(dependencies) = dependencies.as_mut() {
+                dependencies.push(base_path);
+            }
             continuations.push((std::mem::replace(&mut lines, base), header_idx, cut));
         }
         if continuations.is_empty() {
-            return Ok(lines);
+            return Ok((lines, dependencies));
         }
 
         // Oldest first from here, each record's ordinal read once however many
@@ -349,7 +363,10 @@ impl CodexParser {
             );
             assembled = spliced;
         }
-        Ok(assembled.into_iter().map(|(_, line)| line).collect())
+        Ok((
+            assembled.into_iter().map(|(_, line)| line).collect(),
+            dependencies,
+        ))
     }
 
     /// Every rollout file under the sessions root, in traversal order.
@@ -462,11 +479,31 @@ impl CodexParser {
         titles
     }
 
+    /// 只要摘要的写法：列表走带依赖的那个，这里给测试用。
+    #[cfg(test)]
     fn parse_jsonl_summary(
         &self,
         path: &Path,
     ) -> Result<Option<ConversationSummary>, ParseError> {
-        let lines = self.rollout_lines(path)?;
+        self.parse_jsonl_summary_with_dependencies(path)
+            .map(|(summary, _)| summary)
+    }
+
+    /// [`Self::parse_jsonl_summary`] plus the inherited rollout files it read
+    /// (see [`Self::rollout_lines`]), for the list's summary cache.
+    fn parse_jsonl_summary_with_dependencies(
+        &self,
+        path: &Path,
+    ) -> Result<(Option<ConversationSummary>, Option<Vec<PathBuf>>), ParseError> {
+        let (lines, dependencies) = self.rollout_lines(path)?;
+        Ok((self.summary_from_lines(path, lines)?, dependencies))
+    }
+
+    fn summary_from_lines(
+        &self,
+        path: &Path,
+        lines: Vec<String>,
+    ) -> Result<Option<ConversationSummary>, ParseError> {
 
         let mut conversation_id: Option<String> = None;
         let mut cwd: Option<String> = None;
@@ -982,9 +1019,11 @@ impl AgentParser for CodexParser {
                 continue;
             }
 
-            match super::summary_cache::get_or_parse(AgentType::Codex, path, || {
-                self.parse_jsonl_summary(path)
-            }) {
+            match super::summary_cache::get_or_parse_with_dependencies(
+                AgentType::Codex,
+                path,
+                || self.parse_jsonl_summary_with_dependencies(path),
+            ) {
                 Ok(Some(mut summary)) => {
                     if let Some(title) = indexed_titles.get(&summary.id) {
                         summary.title = Some(title.clone());
@@ -3336,7 +3375,7 @@ impl CodexParser {
         path: &Path,
         conversation_id: &str,
     ) -> Result<ConversationDetail, ParseError> {
-        let lines = self.rollout_lines(path)?;
+        let (lines, _) = self.rollout_lines(path)?;
 
         let mut messages = Vec::new();
         let mut cwd: Option<String> = None;
@@ -7623,6 +7662,121 @@ mod tests {
             ],
             "inherited history stops at the cut and the child's own turn follows"
         );
+    }
+
+    /// 列表摘要有缓存：分叉子记录先到、父记录后补回时，子文件没变，
+    /// 摘要也得按读到的父记录重算，不能一直给缺了父记录的旧消息数。
+    #[test]
+    fn a_fork_summary_refreshes_when_its_parent_rollout_appears() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let sessions_dir = temp_dir.path().join("sessions");
+        let rollout_dir = sessions_dir.join("2026").join("09").join("03");
+        fs::create_dir_all(&rollout_dir).expect("create rollout dir");
+
+        let parent_id = "00000000-0000-7000-8000-000000000024";
+        let child_id = "00000000-0000-7000-8000-000000000025";
+
+        let user = |ord: u64, text: &str| {
+            serde_json::json!({
+                "timestamp": "2026-09-03T12:40:22Z",
+                "ordinal": ord,
+                "type": "event_msg",
+                "payload": {"type": "user_message", "message": text}
+            })
+            .to_string()
+        };
+
+        let child_path = rollout_dir.join(format!("rollout-2026-09-03T20-46-07-{child_id}.jsonl"));
+        fs::write(
+            &child_path,
+            format!(
+                "{}\n",
+                [
+                    serde_json::json!({
+                        "timestamp": "2026-09-03T12:46:07Z",
+                        "ordinal": 2,
+                        "type": "session_meta",
+                        "payload": {
+                            "id": child_id,
+                            "cwd": "/tmp/work",
+                            "forked_from_id": parent_id,
+                            "forked_from_ordinal_exclusive": 2
+                        }
+                    })
+                    .to_string(),
+                    user(3, "the child's own turn"),
+                ]
+                .join("\n")
+            ),
+        )
+        .expect("write child");
+
+        let parser = CodexParser::with_base_dir(sessions_dir);
+        let child_count = |parser: &CodexParser| {
+            parser
+                .list_conversations()
+                .expect("list conversations")
+                .into_iter()
+                .find(|s| s.id == child_id)
+                .expect("the fork is listed")
+                .message_count
+        };
+        assert_eq!(child_count(&parser), 1, "only the child's own turn so far");
+
+        let child_meta_before = fs::metadata(&child_path).expect("stat child");
+        fs::write(
+            rollout_dir.join(format!("rollout-2026-09-03T20-40-22-{parent_id}.jsonl")),
+            format!(
+                "{}\n",
+                [
+                    serde_json::json!({
+                        "timestamp": "2026-09-03T12:40:22Z",
+                        "ordinal": 0,
+                        "type": "session_meta",
+                        "payload": {"id": parent_id, "cwd": "/tmp/work"}
+                    })
+                    .to_string(),
+                    user(1, "kept: before the cut"),
+                    user(2, "dropped: after the cut"),
+                ]
+                .join("\n")
+            ),
+        )
+        .expect("write parent");
+        let child_meta_after = fs::metadata(&child_path).expect("stat child");
+        assert_eq!(child_meta_before.len(), child_meta_after.len());
+        assert_eq!(
+            child_meta_before.modified().ok(),
+            child_meta_after.modified().ok(),
+            "the child rollout itself is untouched"
+        );
+
+        assert_eq!(
+            child_count(&parser),
+            2,
+            "the parent's turn before the cut is counted once it appears"
+        );
+        let detail = parser
+            .get_conversation(child_id)
+            .expect("forked conversation parses");
+        assert_eq!(detail.summary.message_count, 2);
+        let texts: Vec<String> = detail
+            .turns
+            .iter()
+            .flat_map(|t| t.blocks.iter())
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "kept: before the cut".to_string(),
+                "the child's own turn".to_string(),
+            ]
+        );
+        assert_eq!(child_count(&parser), 2, "and stays refreshed");
     }
 
     /// The OLD fork shape replays the parent inline and carries no

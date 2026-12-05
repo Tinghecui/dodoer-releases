@@ -28,6 +28,12 @@
 //! into the fingerprint: Kiro's `<id>.jsonl` event log plus its `<id>.json`
 //! metadata, which are written at different moments of a turn.
 //!
+//! A summary whose other source files are only known after reading the keyed
+//! file routes through [`get_or_parse_with_dependencies`]: the parse reports
+//! the files it drew on and their tokens join the fingerprint. Codex's
+//! by-reference fork reads the rollouts it inherits from this way, so a parent
+//! rollout that turns up (or changes) after the fork was cached re-parses it.
+//!
 //! The key is namespaced by `AgentType`, not path alone: the cache is shared by
 //! every parser, and a value depends on WHICH parser produced it. If two agents'
 //! roots are configured to overlap (distinct env overrides normally keep them
@@ -81,8 +87,31 @@ struct Fingerprint {
 
 struct CacheEntry {
     fingerprint: Fingerprint,
+    /// The companion paths `fingerprint.companions` was taken from, in order:
+    /// fixed by the caller for [`get_or_parse_with_companions`], reported by
+    /// the parse for [`get_or_parse_with_dependencies`].
+    companions: Vec<PathBuf>,
     /// Only positive summaries are stored — see `get_or_parse`.
     summary: ConversationSummary,
+}
+
+fn store(
+    agent_type: AgentType,
+    path: &Path,
+    fingerprint: Fingerprint,
+    companions: Vec<PathBuf>,
+    summary: &ConversationSummary,
+) {
+    if let Ok(mut map) = cache().lock() {
+        map.entry(agent_type).or_default().insert(
+            path.to_path_buf(),
+            CacheEntry {
+                fingerprint,
+                companions,
+                summary: summary.clone(),
+            },
+        );
+    }
 }
 
 /// Nested `AgentType → (path → entry)` so a lookup borrows `&Path` (no
@@ -172,7 +201,13 @@ where
     // reading or parsing the file.
     if let Ok(map) = cache().lock() {
         if let Some(entry) = map.get(&agent_type).and_then(|m| m.get(path)) {
-            if entry.fingerprint == fp_before {
+            if entry.fingerprint == fp_before
+                && entry
+                    .companions
+                    .iter()
+                    .map(PathBuf::as_path)
+                    .eq(companions.iter().copied())
+            {
                 return Ok(Some(entry.summary.clone()));
             }
         }
@@ -187,13 +222,79 @@ where
     // uncached so the next list re-parses the settled content.
     if let Some(summary) = &parsed {
         if fingerprint(path, companions).as_ref() == Some(&fp_before) {
-            if let Ok(mut map) = cache().lock() {
-                map.entry(agent_type).or_default().insert(
-                    path.to_path_buf(),
-                    CacheEntry {
-                        fingerprint: fp_before,
-                        summary: summary.clone(),
+            store(
+                agent_type,
+                path,
+                fp_before,
+                companions.iter().map(|c| c.to_path_buf()).collect(),
+                summary,
+            );
+        }
+    }
+    Ok(parsed)
+}
+
+/// [`get_or_parse`] for a summary whose other source files are only known
+/// once the file has been read: the parse reports them along with the summary
+/// (Codex's by-reference fork reads the rollouts it inherits from).
+///
+/// `parse` returns `(summary, dependencies)`. `dependencies` is `Some(paths)`
+/// when every file the summary drew on was found (an empty list = the file
+/// alone decides it), `None` when one it pointed at could not be found — the
+/// summary is then returned but not cached, so the next list looks again and
+/// picks the file up once it appears.
+///
+/// A hit needs the keyed file's token to match AND every recorded dependency's
+/// token, re-taken now, to match what was recorded: a dependency that changed,
+/// appeared or went away re-parses. A miss is cached only when the summary is
+/// `Some`, the dependencies are `Some` and all exist right now, and the keyed
+/// file did not change across the parse.
+pub(crate) fn get_or_parse_with_dependencies<F>(
+    agent_type: AgentType,
+    path: &Path,
+    parse: F,
+) -> Result<Option<ConversationSummary>, ParseError>
+where
+    F: FnOnce() -> Result<(Option<ConversationSummary>, Option<Vec<PathBuf>>), ParseError>,
+{
+    let Some(primary_before) = file_token(path) else {
+        return parse().map(|(summary, _)| summary);
+    };
+
+    // 命中：主文件指纹相同，并且按记下的依赖路径重新取的指纹也完全相同。
+    // 在锁外 stat 依赖，锁里只拷出要比的东西。
+    let recorded = cache().lock().ok().and_then(|map| {
+        map.get(&agent_type)
+            .and_then(|m| m.get(path))
+            .filter(|entry| entry.fingerprint.primary == primary_before)
+            .map(|entry| {
+                (
+                    entry.fingerprint.companions.clone(),
+                    entry.companions.clone(),
+                    entry.summary.clone(),
+                )
+            })
+    });
+    if let Some((tokens, dependencies, summary)) = recorded {
+        if dependencies.iter().map(|d| file_token(d)).eq(tokens) {
+            return Ok(Some(summary));
+        }
+    }
+
+    let (parsed, dependencies) = parse()?;
+    if let (Some(summary), Some(dependencies)) = (&parsed, dependencies) {
+        let tokens: Option<Vec<FileToken>> = dependencies.iter().map(|d| file_token(d)).collect();
+        if let Some(tokens) = tokens {
+            if file_token(path) == Some(primary_before) {
+                store(
+                    agent_type,
+                    path,
+                    Fingerprint {
+                        primary: primary_before,
+                        companions: tokens.into_iter().map(Some).collect(),
                     },
+                    dependencies,
+                    summary,
                 );
             }
         }
@@ -463,5 +564,86 @@ mod tests {
         std::fs::remove_file(&meta).unwrap();
         assert!(run().is_some());
         assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn no_dependencies_caches_like_a_single_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        write(&path, b"one\n");
+
+        let calls = Cell::new(0);
+        let run = || {
+            get_or_parse_with_dependencies(AgentType::Codex, &path, || {
+                calls.set(calls.get() + 1);
+                Ok((Some(dummy_agent(AgentType::Codex, "c")), Some(Vec::new())))
+            })
+            .unwrap()
+        };
+
+        assert_eq!(run().unwrap().id, "c");
+        assert_eq!(calls.get(), 1);
+        assert_eq!(run().unwrap().id, "c");
+        assert_eq!(
+            calls.get(),
+            1,
+            "no dependencies and an unchanged file is a hit"
+        );
+
+        append(&path, b"two\n");
+        assert!(run().is_some());
+        assert_eq!(calls.get(), 2, "the file itself changing re-parses");
+        assert!(run().is_some());
+        assert_eq!(calls.get(), 2);
+    }
+
+    // 依赖由解析自己报：缺了（None）就不缓存；出现后缓存；变了或被移走就重新解析。
+    #[test]
+    fn dependencies_found_by_the_parse_key_the_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("child.jsonl");
+        let parent = dir.path().join("parent.jsonl");
+        write(&path, b"child\n");
+
+        let calls = Cell::new(0);
+        let run = || {
+            get_or_parse_with_dependencies(AgentType::Codex, &path, || {
+                calls.set(calls.get() + 1);
+                let deps = parent.exists().then(|| vec![parent.clone()]);
+                Ok((Some(dummy_agent(AgentType::Codex, "child")), deps))
+            })
+            .unwrap()
+        };
+
+        // 父记录缺失：照样返回结果，但不缓存。
+        assert_eq!(run().unwrap().id, "child");
+        assert_eq!(calls.get(), 1);
+        assert!(run().is_some());
+        assert_eq!(calls.get(), 2, "a missing dependency is not cached");
+
+        // 父记录出现：解析一次后缓存。
+        write(&parent, b"p\n");
+        assert!(run().is_some());
+        assert_eq!(calls.get(), 3);
+        assert!(run().is_some());
+        assert_eq!(
+            calls.get(),
+            3,
+            "dependencies all present and unchanged is a hit"
+        );
+
+        // 父记录变了：重新解析。
+        append(&parent, b"more\n");
+        assert!(run().is_some());
+        assert_eq!(calls.get(), 4);
+        assert!(run().is_some());
+        assert_eq!(calls.get(), 4);
+
+        // 父记录被移走：重新解析（这次报缺失，不缓存）。
+        std::fs::rename(&parent, dir.path().join("moved.jsonl")).unwrap();
+        assert!(run().is_some());
+        assert_eq!(calls.get(), 5);
+        assert!(run().is_some());
+        assert_eq!(calls.get(), 6);
     }
 }

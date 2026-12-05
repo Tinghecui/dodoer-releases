@@ -21,6 +21,9 @@ overrides:
   # hono 4.13.13 (under the shadcn CLI's MCP SDK) is inside five advisories
   # fixed in 4.13.16 (pnpm audit 2026-11-18); same major, no new dependencies.
   hono@<4.13.16: ^4.13.16
+  # GHSA-ghv9-86vm-4v8m: on Windows, spawning batch files allows command
+  # injection; fixed in 7.1.0, API unchanged within 7.x.
+  "cross-spawn@<7.1.0": ^7.1.0
   # Same line as upstream codeg: shadcn (latest 4.23.0) still declares ts-morph
   # ^26, whose @ts-morph/common 0.27 asks for minimatch ^10; every 10.x is
   # inside GHSA-g3hv-75wg-m249 (fixed in 11.0.1). @ts-morph/common only calls

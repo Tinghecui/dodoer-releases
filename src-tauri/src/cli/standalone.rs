@@ -101,6 +101,8 @@ impl Standalone {
             // Its own, not the one of a codeg this command may run inside.
             .env_remove(discovery::ENDPOINT_FILE_ENV)
             .env_remove("CODEG_SUPERVISED")
+            // 不要网页：免得继承一个外面配错的网页目录、启动校验不过起不来。
+            .env_remove("CODEG_STATIC_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

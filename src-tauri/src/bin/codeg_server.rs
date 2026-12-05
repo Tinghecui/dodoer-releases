@@ -197,6 +197,16 @@ fn main() -> ExitCode {
         }
     };
 
+    // 端口和网页目录配错了不再悄悄换成默认端口或别的目录：在打开数据库、
+    // 监听之前报出变量名、值和改法，退出码 2（`web::server_config`）。
+    let startup_config = match codeg_lib::web::server_config::StartupConfig::from_env() {
+        Ok(config) => config,
+        Err(err) => {
+            tracing::error!("[SERVER][FATAL] {err}; aborting startup.");
+            return ExitCode::from(2);
+        }
+    };
+
     // Before anything opens the database (see `runtime_lock`): every server
     // shares the data directory, and waits while a `codeg-cli --standalone`
     // server has it — which itself takes it alone, or leaves untouched.
@@ -283,6 +293,7 @@ fn main() -> ExitCode {
         .expect("Failed to build tokio runtime")
         .block_on(async_main(
             proxy_auth_config,
+            startup_config,
             stdin_closed,
             scan_stranded_turns,
             boot,
@@ -332,21 +343,22 @@ const STDIN_EOF_EXIT_AFTER: std::time::Duration = std::time::Duration::from_secs
 
 async fn async_main(
     proxy_auth_config: Option<codeg_lib::web::proxy_auth::ProxyAuthConfig>,
+    startup_config: codeg_lib::web::server_config::StartupConfig,
     stdin_closed: Option<tokio::sync::oneshot::Receiver<()>>,
     scan_stranded_turns: bool,
     boot: Boot,
 ) -> ExitCode {
-    let port: u16 = std::env::var("CODEG_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(3080);
+    // 已在 `main` 里校验过；没设置仍用 3080。
+    let port: u16 = startup_config.port.unwrap_or(3080);
     let host = std::env::var("CODEG_HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
     // CODEG_DATA_DIR was already resolved and absolutized in `main()` so
     // all path resolvers across the process see the same root. Read it
     // back rather than re-deriving the default.
     let data_dir =
         PathBuf::from(std::env::var("CODEG_DATA_DIR").expect("CODEG_DATA_DIR set by main()"));
-    let static_dir_env = std::env::var("CODEG_STATIC_DIR").ok();
+    let static_dir_env = startup_config
+        .static_dir
+        .map(|dir| dir.to_string_lossy().into_owned());
 
     // Cowork fork: pinned to its real path for the life of the process, until
     // `cowork_reload_web` swaps it (`web::static_assets`).

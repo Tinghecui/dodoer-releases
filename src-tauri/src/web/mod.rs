@@ -13,6 +13,7 @@ pub mod port_probe;
 pub mod portal_device;
 pub mod proxy_auth;
 pub mod router;
+pub mod server_config;
 pub mod session_usage;
 pub mod shutdown;
 pub mod socket_inherit;
@@ -465,16 +466,17 @@ pub(crate) fn find_static_dir_fallback() -> PathBuf {
     cwd_out
 }
 
+/// `explicit` 是启动时由 `server_config::static_dir` 校验过的 `CODEG_STATIC_DIR`：
+/// 给了就直接用，不再回退到 `./web`、`out/`（配错了在启动时就报错退出）。
+/// `None` 时按原来的规则找。
 pub fn find_static_dir_standalone(explicit: Option<&str>) -> PathBuf {
     if let Some(dir) = explicit {
         let p = PathBuf::from(dir);
-        if p.join("index.html").exists() {
-            tracing::info!(
-                "[WEB] Serving static files from CODEG_STATIC_DIR: {}",
-                p.display()
-            );
-            return p;
-        }
+        tracing::info!(
+            "[WEB] Serving static files from CODEG_STATIC_DIR: {}",
+            p.display()
+        );
+        return p;
     }
 
     // Try ./web/
@@ -1427,5 +1429,29 @@ mod web_service_host_tests {
         let saved = load_web_service_config(&db.conn).await.unwrap();
         assert_eq!(saved.host.as_deref(), Some("127.0.0.1"));
         assert_eq!(saved.port, Some(3081));
+    }
+}
+
+#[cfg(test)]
+mod static_dir_standalone_tests {
+    use super::{find_static_dir_fallback, find_static_dir_standalone};
+    use std::path::PathBuf;
+
+    #[test]
+    fn find_static_dir_standalone_uses_the_checked_dir() {
+        // 给了显式目录（启动时已经由 `server_config` 校验过）就原样用，
+        // 不再看它有没有 index.html、也不往 ./web、out/ 回退。
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("checked-web");
+        let raw = dir.to_string_lossy().into_owned();
+        assert_eq!(find_static_dir_standalone(Some(&raw)), dir);
+
+        // `None` 仍按原来的规则：./web 有 index.html 就用它，否则走兜底。
+        let expected = if PathBuf::from("web").join("index.html").exists() {
+            PathBuf::from("web")
+        } else {
+            find_static_dir_fallback()
+        };
+        assert_eq!(find_static_dir_standalone(None), expected);
     }
 }

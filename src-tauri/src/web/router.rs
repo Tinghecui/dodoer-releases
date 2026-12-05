@@ -2528,12 +2528,15 @@ pub fn build_router_with_proxy_auth(
 }
 
 /// Only `/_next/static/` is fingerprinted: a new build puts its scripts and
-/// styles there under new names. Everything else keeps its name from one
-/// release to the next, the HTML documents above all, and ServeDir sends no
-/// freshness of its own, so a browser would apply heuristic freshness (a tenth
-/// of the file's age) and could open the previous release for hours after the
-/// server was upgraded. `no-cache` still lets it keep its copy, revalidated on
-/// every use.
+/// styles there under new names, so a successful non-HTML answer there gets
+/// `public, max-age=31536000, immutable` — kept for a year and never
+/// revalidated, which lets a cached page (the iOS shell's offline fallback)
+/// load its scripts without reaching the server. Everything else keeps its
+/// name from one release to the next, the HTML documents above all, and
+/// ServeDir sends no freshness of its own, so a browser would apply heuristic
+/// freshness (a tenth of the file's age) and could open the previous release
+/// for hours after the server was upgraded. Those get `no-cache`, which still
+/// lets it keep its copy, revalidated on every use.
 async fn static_cache_control(
     req: axum::extract::Request,
     next: Next,
@@ -2548,11 +2551,14 @@ async fn static_cache_control(
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("text/html"));
-    if !fingerprinted || html || !response.status().is_success() {
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    }
+    let value = if fingerprinted && !html && response.status().is_success() {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
     response
 }
 

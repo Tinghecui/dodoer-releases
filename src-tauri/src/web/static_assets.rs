@@ -397,6 +397,35 @@ mod tests {
         assert_eq!(server.get("/missing-page").await.text(), "index b");
     }
 
+    /// #2510：带指纹的 `/_next/static/` 成功回应可以长期缓存（离线时 iPhone
+    /// 应用能直接用存下的脚本）；页面、回 index.html 的路径和 404 仍是
+    /// `no-cache`。
+    #[tokio::test]
+    async fn fingerprinted_files_are_cached_for_a_year_and_the_rest_revalidate() {
+        let (_root, _link, assets) = setup(Some("rev-1"));
+        let (server, _data) = test_server(assets).await;
+        let found = server.get("/_next/static/a.js").await;
+        assert_eq!(found.status_code(), StatusCode::OK);
+        assert_eq!(
+            found.header("cache-control").to_str().unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+
+        for (path, status) in [
+            ("/", StatusCode::OK),
+            ("/missing-page", StatusCode::OK),
+            ("/_next/static/chunks/missing.js", StatusCode::NOT_FOUND),
+        ] {
+            let response = server.get(path).await;
+            assert_eq!(response.status_code(), status, "{path}");
+            assert_eq!(
+                response.header("cache-control").to_str().unwrap(),
+                "no-cache",
+                "{path}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn the_route_answers_with_the_outcome() {
         let (root, link, assets) = setup(Some("rev-1"));

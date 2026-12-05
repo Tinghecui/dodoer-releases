@@ -78,3 +78,4 @@
 {"t":"2026-12-05T12:30:15Z","running":[],"queued":[]}
 {"t":"2026-12-05T12:40:11Z","running":[],"queued":[]}
 {"t":"2026-12-05T12:50:13Z","running":[{"wf":"release-train","run":47521502226,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T12:47:45Z"}],"queued":[]}
+{"t":"2026-12-05T13:00:18Z","running":[{"wf":"release-train","run":47521502226,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T12:47:45Z"}],"queued":[{"job":"整班在等前一班跑完","run":47522365981,"status":"pending","title":"Merge pull request #2541 from Tinghecui/autopilot/2490-r4-automation-…","wf":"release-train"}]}

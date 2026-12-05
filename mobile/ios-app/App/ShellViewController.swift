@@ -23,6 +23,8 @@ final class ShellViewController: UIViewController {
     private var probeTimer: Timer?
     private var probing = false
     private let pathMonitor = NWPathMonitor()
+    /// 正在下载的文件存到哪（ShellCore/Downloads.swift）
+    private var downloadFiles: [ObjectIdentifier: URL] = [:]
     private lazy var probeSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 5
@@ -255,6 +257,15 @@ extension ShellViewController: WKNavigationDelegate {
             decisionHandler(.cancel)
             return
         }
+        // 带 download 属性的链接（多半是 blob 地址）：存下来，不在页面里打开。
+        // 以前这里按普通导航放行，整个窗口跳到那张图片上，什么也没存（2026-12-05 用户录屏）
+        if action.shouldPerformDownload {
+            #if DEBUG
+            NSLog("[Download] action %@", url.absoluteString)
+            #endif
+            decisionHandler(.download)
+            return
+        }
         // 网页里的 iframe 不改当前服务器，只拦掉不认识的协议
         if let frame = action.targetFrame, !frame.isMainFrame {
             let allowed: Set<String> = ["http", "https", "about", "blob", "data", launcherURL.scheme!]
@@ -272,6 +283,29 @@ extension ShellViewController: WKNavigationDelegate {
             break
         }
         decisionHandler(decision.proceeds ? .allow : .cancel)
+    }
+
+    // 服务器回「附件」（工作区文件、备份的下载票）或者显示不了的类型：存下来
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        let disposition = (navigationResponse.response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Disposition")
+        let download = responseIsDownload(contentDisposition: disposition, canShowMIMEType: navigationResponse.canShowMIMEType)
+        #if DEBUG
+        if download { NSLog("[Download] response %@", navigationResponse.response.url?.absoluteString ?? "") }
+        #endif
+        decisionHandler(download ? .download : .allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
@@ -300,6 +334,64 @@ extension ShellViewController: WKNavigationDelegate {
         } else {
             webView.reload()
         }
+    }
+}
+
+// 下载：存进临时目录，存完弹系统的分享面板（存到「文件」、隔空投送、用别的应用打开），面板关掉就删临时文件
+extension ShellViewController: WKDownloadDelegate {
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("downloads", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            completionHandler(nil)
+            return
+        }
+        let file = dir.appendingPathComponent(safeDownloadName(suggestedFilename))
+        downloadFiles[ObjectIdentifier(download)] = file
+        completionHandler(file)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let file = downloadFiles.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        #if DEBUG
+        NSLog("[Download] finished %@", file.path)
+        #endif
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { _, _, _, _ in
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        }
+        // iPad 上分享面板是浮层，要有个位置
+        sheet.popoverPresentationController?.sourceView = view
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+        sheet.popoverPresentationController?.permittedArrowDirections = []
+        topPresenter.present(sheet, animated: true)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        #if DEBUG
+        NSLog("[Download] failed %@", "\(error)")
+        #endif
+        if let file = downloadFiles.removeValue(forKey: ObjectIdentifier(download)) {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        }
+        let alert = UIAlertController(title: "下载失败", message: error.localizedDescription, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        topPresenter.present(alert, animated: true)
+    }
+
+    /// 最上面的那个界面（网页弹着对话框时也能接着弹）
+    private var topPresenter: UIViewController {
+        var top: UIViewController = self
+        while let presented = top.presentedViewController { top = presented }
+        return top
     }
 }
 

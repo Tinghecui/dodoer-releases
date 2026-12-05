@@ -1,0 +1,75 @@
+# 依赖安全公告扫描（这个文件在私有仓库 cowork-codeg 的 .github/public/workflows/ 里维护）。参照 dodoer #1979 #1983 #2347：
+# 只在改了依赖的提交上跑，另外每天定时扫一次，新公告不用等有人改依赖才发现。
+# - Rust：cargo-audit 查 src-tauri/Cargo.lock（RustSec 公告库）。只有漏洞算失败；没人维护、被撤回的只出警告。
+# - 前端：pnpm audit --prod 查 pnpm-lock.yaml 里会进发布包的依赖（output: export，开发依赖不进包），high 及以上算失败。
+# 结果经 report-status.yml 报回私有仓库「公开 CI / 依赖公告」，不在 ruleset 的必需检查里，不挡合并；
+# 每天那次在 main 上挂了，product-ci-alert.yml 会在私有仓库开 ci-red issue。
+# 放行（下面 RUST_IGNORE）的每一条都写明为什么现在不修；修掉了就删。
+# 源仓库设计日志：.cowork/journal/2026-12-05-upstream-port-batch1-2.md。
+name: 依赖公告
+
+on:
+  push:
+    branches:
+      - main
+      - "pr/**"
+    paths:
+      - src-tauri/Cargo.lock
+      - src-tauri/Cargo.toml
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - package.json
+      - .github/workflows/deps-audit.yml
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deps-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust 依赖公告
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      # RUSTSEC-2023-0071 rsa（Marvin 计时攻击）：经 sqlx-mysql 进来，我们只用 SQLite，上游也还没有修好的版本。
+      # RUSTSEC-2026-0459 libsqlite3-sys 0.30 里的 SQLite：要连 sqlx / rusqlite 一起大升级，另排。
+      # RUSTSEC-2026-0235 rkyv 0.7（读坏归档会越界）：经 sea-orm / sqlx 的 rust_decimal 进来，我们不读 rkyv 归档；修好的 0.8 要等 rust_decimal 换。
+      RUST_IGNORE: >-
+        RUSTSEC-2023-0071
+        RUSTSEC-2026-0459
+        RUSTSEC-2026-0235
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: cargo audit
+        run: |
+          args=()
+          for id in $RUST_IGNORE; do args+=(--ignore "$id"); done
+          cargo audit --file src-tauri/Cargo.lock "${args[@]}"
+
+  node:
+    name: 前端依赖公告
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: pnpm audit --prod
+        run: pnpm audit --prod --audit-level high

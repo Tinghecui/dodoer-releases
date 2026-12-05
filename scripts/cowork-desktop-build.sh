@@ -127,9 +127,31 @@ if [[ "$identity" != - ]] && command -v lockf >/dev/null; then
   chmod +x "$signlock/codesign"
   export PATH="$signlock:$PATH"
 fi
+# 发版的程序里不带构建机的路径（参照 dodoer #2207）：家目录、cargo 目录、检出目录在 panic 位置和 file!() 里换成固定前缀
+# （后写的优先，所以最具体的检出目录放最后）。用 CARGO_ENCODED_RUSTFLAGS（\x1f 分隔），路径里有空格也不会拆错；
+# 原来就有的 RUSTFLAGS 一起带上。路径每次都一样，黑苹果上的增量编译只在第一次换参数时全量重编
+rustflags=()
+if [[ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]]; then
+  IFS=$'\x1f' read -r -a rustflags <<<"$CARGO_ENCODED_RUSTFLAGS"
+elif [[ -n "${RUSTFLAGS:-}" ]]; then
+  read -r -a rustflags <<<"$RUSTFLAGS"
+fi
+if [[ -n "${HOME:-}" && "$HOME" != / ]]; then
+  rustflags+=("--remap-path-prefix=$HOME=~" "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo")
+fi
+rustflags+=("--remap-path-prefix=$root=/dodoer")
+CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${rustflags[*]}")"
+export CARGO_ENCODED_RUSTFLAGS
 pnpm tauri build --bundles app ${target_args[@]+"${target_args[@]}"} "${configs[@]}" \
   --config "{\"version\":\"$VERSION\",\"bundle\":{\"macOS\":{\"signingIdentity\":\"$identity\"}}}"
 test -d "$app" || fail "没编出 $app"
+# 编完扫一遍还剩几处构建机家目录：只报个数（不打出路径），不拦发版。C 依赖（cc 编的）里的路径上面那几条管不到，先看实际有多少
+if [[ -n "${HOME:-}" && "$HOME" != / ]]; then
+  for bin in "$app"/Contents/MacOS/*; do
+    n=$(LC_ALL=C grep -a -o -F "$HOME/" "$bin" | wc -l | tr -d ' ')
+    (( n == 0 )) || echo "::warning::$(basename "$bin") 里还有 $n 处构建机家目录的路径"
+  done
+fi
 # 包里每个程序都得是这个架构（交叉编译时 sidecar 编错架构就在这里拦下）
 for bin in "$app"/Contents/MacOS/*; do
   archs=$(lipo -archs "$bin")

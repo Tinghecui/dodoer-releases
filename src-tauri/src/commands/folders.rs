@@ -2403,23 +2403,32 @@ pub async fn git_reset(path: String, commit: String, mode: String) -> Result<(),
 pub async fn git_list_branches(path: String) -> Result<Vec<String>, AppCommandError> {
     ensure_git_repo(&path)?;
 
+    // 只列 `refs/heads` 下真有的分支：`git branch` 在 HEAD 分离时会多出一行
+    // 「(HEAD detached at …)」。
     let output = crate::process::git_query_command()
-        .args(["branch", "--format=%(refname:short)"])
+        .args(["for-each-ref", "--format=%(refname)", "refs/heads"])
         .current_dir(&path)
         .output()
         .await
         .map_err(AppCommandError::io)?;
 
     if !output.status.success() {
-        return Err(git_command_error("branch", &output.stderr));
+        return Err(git_command_error("for-each-ref", &output.stderr));
     }
 
-    let branches = String::from_utf8_lossy(&output.stdout)
+    Ok(parse_local_branch_refs(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+/// `for-each-ref --format=%(refname) refs/heads` 的输出去掉 `refs/heads/` 前缀。
+fn parse_local_branch_refs(stdout: &str) -> Vec<String> {
+    stdout
         .lines()
-        .map(|l| l.trim().to_string())
+        .filter_map(|l| l.trim().strip_prefix("refs/heads/"))
         .filter(|l| !l.is_empty())
-        .collect();
-    Ok(branches)
+        .map(str::to_string)
+        .collect()
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -2627,10 +2636,11 @@ pub async fn git_status(
     };
     // `--no-optional-locks` keeps this read-only query from contending with
     // concurrent agent writes on `.git/index.lock`. See PR #215 follow-up.
+    // `-z`：路径原样输出（不加引号、不转义），首尾空格、换行、反斜线都不走样。
     let output = crate::process::git_query_command()
         .arg("--no-optional-locks")
         .args(["-c", "core.quotePath=false"])
-        .args(["status", "--porcelain=v1", untracked_mode])
+        .args(["status", "--porcelain=v1", "-z", untracked_mode])
         .current_dir(&path)
         .output()
         .await
@@ -2640,16 +2650,34 @@ pub async fn git_status(
         return Err(git_command_error("status", &output.stderr));
     }
 
-    let entries = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(|line| {
-            let status = line[..2].trim().to_string();
-            let file = unquote_status_path(&line[3..]);
-            GitStatusEntry { status, file }
-        })
-        .collect();
-    Ok(entries)
+    Ok(parse_status_z(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// 解析 `git status --porcelain=v1 -z` 的输出：按 `\0` 切成记录，每条前两个
+/// 字符是状态，从第 4 个字符起是路径，路径原样保留、不 trim。状态里有 R 或 C
+/// （改名、复制）时，下一条记录是旧路径，拼成 `<旧> -> <新>`。长度不够的记录跳过。
+fn parse_status_z(stdout: &str) -> Vec<GitStatusEntry> {
+    let mut entries = Vec::new();
+    let mut records = stdout.split('\0');
+    while let Some(record) = records.next() {
+        let (Some(status), Some(path)) = (record.get(..2), record.get(3..)) else {
+            continue;
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let status = status.trim().to_string();
+        let file = if status.contains(['R', 'C']) {
+            match records.next() {
+                Some(from) => format!("{from} -> {path}"),
+                None => path.to_string(),
+            }
+        } else {
+            path.to_string()
+        };
+        entries.push(GitStatusEntry { status, file });
+    }
+    entries
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -2670,8 +2698,9 @@ pub async fn git_is_tracked(path: String, file: String) -> Result<bool, AppComma
 pub async fn git_diff(path: String, file: Option<String>) -> Result<String, AppCommandError> {
     ensure_git_repo(&path)?;
 
+    let base = working_diff_base(&path).await?;
     let literal_file = file.as_deref().map(to_git_literal_pathspec);
-    let mut args = vec!["diff".to_string(), "HEAD".to_string()];
+    let mut args = vec!["diff".to_string(), base];
     if let Some(ref f) = literal_file {
         args.push("--".to_string());
         args.push(f.clone());
@@ -2689,23 +2718,65 @@ pub async fn git_diff(path: String, file: Option<String>) -> Result<String, AppC
         .map_err(AppCommandError::io)?;
 
     if !output.status.success() {
-        // For new repos with no HEAD, fall back to diff --cached
-        let mut fallback_args = vec!["diff".to_string(), "--cached".to_string()];
-        if let Some(ref f) = literal_file {
-            fallback_args.push("--".to_string());
-            fallback_args.push(f.clone());
-        }
-        let fallback = crate::process::git_query_command()
-            .args(["-c", "core.quotePath=false"])
-            .args(&fallback_args)
-            .current_dir(&path)
-            .output()
-            .await
-            .map_err(AppCommandError::io)?;
-        return Ok(String::from_utf8_lossy(&fallback.stdout).to_string());
+        return Err(git_command_error("diff", &output.stderr));
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// 工作区差异的基线：有提交时是 `HEAD`；当前分支还没有第一次提交时是空树
+/// （工作区对空树，暂存后又改的内容也看得到，没跟踪的文件不出现）。
+/// 其他情况（HEAD 分离到不存在的提交、分支引用坏了）都是错误，不当成没有提交。
+async fn working_diff_base(path: &str) -> Result<String, AppCommandError> {
+    let query = |args: &[&str]| {
+        let mut command = crate::process::git_query_command();
+        command.args(args).current_dir(path);
+        command
+    };
+
+    let head = query(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .output()
+        .await
+        .map_err(AppCommandError::io)?;
+    if head.status.success() {
+        return Ok("HEAD".to_string());
+    }
+
+    let symbolic = query(&["symbolic-ref", "--quiet", "HEAD"])
+        .output()
+        .await
+        .map_err(AppCommandError::io)?;
+    let refname = String::from_utf8_lossy(&symbolic.stdout).trim().to_string();
+    if symbolic.status.success() && !refname.is_empty() {
+        // 退出码 1 是引用不存在（分支还没有提交）；引用在但指向坏提交时
+        // 是 128，那是坏仓库，不能当成还没有提交。
+        let shown = query(&["show-ref", "--verify", "--quiet", &refname])
+            .output()
+            .await
+            .map_err(AppCommandError::io)?;
+        if shown.status.code() == Some(1) {
+            // 不带 `-w`：只算空树的编号，不往对象库里写。
+            let empty_tree = query(&["hash-object", "-t", "tree", "--stdin"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .await
+                .map_err(AppCommandError::io)?;
+            if !empty_tree.status.success() {
+                return Err(git_command_error("hash-object", &empty_tree.stderr));
+            }
+            let id = String::from_utf8_lossy(&empty_tree.stdout)
+                .trim()
+                .to_string();
+            if !id.is_empty() {
+                return Ok(id);
+            }
+        }
+    }
+
+    Err(AppCommandError::external_command(
+        "git diff failed",
+        "HEAD does not resolve to a commit",
+    ))
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -3589,7 +3660,7 @@ pub async fn git_list_all_branches(path: String) -> Result<GitBranchList, AppCom
     ensure_git_repo(&path)?;
 
     let local_fut = crate::process::git_query_command()
-        .args(["branch", "--format=%(refname:short)"])
+        .args(["for-each-ref", "--format=%(refname)", "refs/heads"])
         .current_dir(&path)
         .output();
 
@@ -3607,14 +3678,10 @@ pub async fn git_list_all_branches(path: String) -> Result<GitBranchList, AppCom
 
     let local_output = local_output.map_err(AppCommandError::io)?;
     if !local_output.status.success() {
-        return Err(git_command_error("branch", &local_output.stderr));
+        return Err(git_command_error("for-each-ref", &local_output.stderr));
     }
 
-    let local: Vec<String> = String::from_utf8_lossy(&local_output.stdout)
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect();
+    let local = parse_local_branch_refs(&String::from_utf8_lossy(&local_output.stdout));
 
     let remote: Vec<String> = match remote_output {
         Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
@@ -3675,7 +3742,8 @@ fn parse_worktrees(stdout: &str) -> Vec<(String, Option<String>)> {
             if let Some(path) = current_path.take() {
                 entries.push((path, current_branch.take()));
             }
-            current_path = Some(p.trim().to_string());
+            // 路径不 trim：工作树目录名可以以空格结尾。
+            current_path = Some(p.to_string());
             current_branch = None;
         } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
             current_branch = Some(b.trim().to_string());
@@ -3775,6 +3843,10 @@ pub async fn resolve_worktree_folder(
 /// Order is load-bearing and each step is tolerant of already having been done,
 /// because a partially applied removal is retried by re-calling this with
 /// `force`:
+/// 0. When `delete_branch` without `force`, the branch is checked first the way
+///    `branch -d` would check it ([`ensure_branch_merged`]): an unmerged branch
+///    is refused while the worktree is still intact, so a cancelled force
+///    prompt leaves everything as it was.
 /// 1. `worktree remove` (`--force` also discards uncommitted/untracked files).
 ///    A branch with no worktree left is not an error — it is what a retry sees.
 /// 2. When `delete_branch`, the folder convergence runs *before* the branch is
@@ -3864,6 +3936,12 @@ pub async fn git_remove_worktree_core(
             }
         }
 
+        // 分支删不掉（没合并）时先报错，别等工作树已经删了 `branch -d` 才拒绝：
+        // 用户在强删确认里点取消，工作树要原样还在。
+        if delete_branch && !force {
+            ensure_branch_merged(&repo_path, &branch_name).await?;
+        }
+
         let mut args = vec!["worktree", "remove"];
         if force {
             args.push("--force");
@@ -3876,20 +3954,7 @@ pub async fn git_remove_worktree_core(
             .await
             .map_err(AppCommandError::io)?;
         if !removed.status.success() {
-            if Path::new(&worktree_path).exists() {
-                return Err(git_command_error("worktree remove", &removed.stderr));
-            }
-            // The directory was deleted behind git's back — drop the stale
-            // registration so it can't block the branch delete below.
-            let pruned = crate::process::git_command()
-                .args(["worktree", "prune"])
-                .current_dir(&repo_path)
-                .output()
-                .await
-                .map_err(AppCommandError::io)?;
-            if !pruned.status.success() {
-                return Err(git_command_error("worktree prune", &pruned.stderr));
-            }
+            prune_missing_worktree(&repo_path, &worktree_path, &removed.stderr).await?;
         }
         removal.worktree_path = Some(worktree_path.clone());
 
@@ -3945,6 +4010,88 @@ pub async fn git_remove_worktree_core(
     }
 
     Ok(removal)
+}
+
+/// `git branch -d` 会不会拒绝删 `name`：和 git 一样，有上游时和上游比，
+/// 没有上游时和 `HEAD` 比。分支不存在时不算拒绝（重试时它可能已经删掉了）。
+/// 拒绝时的措辞和 git 一样带 `not fully merged`，前端靠它弹强删确认。
+async fn ensure_branch_merged(repo: &str, name: &str) -> Result<(), AppCommandError> {
+    let refname = format!("refs/heads/{name}");
+    let exists = crate::process::git_query_command()
+        .args(["show-ref", "--verify", "--quiet", &refname])
+        .current_dir(repo)
+        .output()
+        .await
+        .map_err(AppCommandError::io)?;
+    if !exists.status.success() {
+        return Ok(());
+    }
+
+    let upstream = format!("{refname}@{{upstream}}");
+    let has_upstream = crate::process::git_query_command()
+        .args(["rev-parse", "--verify", "--quiet", &upstream])
+        .current_dir(repo)
+        .output()
+        .await
+        .map_err(AppCommandError::io)?;
+    let target = if has_upstream.status.success() {
+        upstream.as_str()
+    } else {
+        "HEAD"
+    };
+
+    let merged = crate::process::git_query_command()
+        .args(["merge-base", "--is-ancestor", &refname, target])
+        .current_dir(repo)
+        .output()
+        .await
+        .map_err(AppCommandError::io)?;
+    match merged.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err(AppCommandError::external_command(
+            "git branch -d failed",
+            format!("error: the branch '{name}' is not fully merged"),
+        )),
+        _ => Err(git_command_error("merge-base", &merged.stderr)),
+    }
+}
+
+/// `worktree remove` 失败以后：目录还在就照原样报错；目录已被手动删掉时
+/// prune 掉过期的登记，再确认登记真的没了才算删掉——被锁定的工作树 prune
+/// 不会清，不能误报成功。
+async fn prune_missing_worktree(
+    repo: &str,
+    worktree_path: &str,
+    remove_stderr: &[u8],
+) -> Result<(), AppCommandError> {
+    if Path::new(worktree_path).exists() {
+        return Err(git_command_error("worktree remove", remove_stderr));
+    }
+    let pruned = crate::process::git_command()
+        .args(["worktree", "prune"])
+        .current_dir(repo)
+        .output()
+        .await
+        .map_err(AppCommandError::io)?;
+    if !pruned.status.success() {
+        return Err(git_command_error("worktree prune", &pruned.stderr));
+    }
+    let listed = crate::process::git_query_command()
+        .args(["worktree", "list", "--porcelain"])
+        .current_dir(repo)
+        .output()
+        .await
+        .map_err(AppCommandError::io)?;
+    if !listed.status.success() {
+        return Err(git_command_error("worktree list", &listed.stderr));
+    }
+    let still_registered = parse_worktrees(&String::from_utf8_lossy(&listed.stdout))
+        .iter()
+        .any(|(p, _)| p == worktree_path);
+    if still_registered || Path::new(worktree_path).exists() {
+        return Err(git_command_error("worktree remove", remove_stderr));
+    }
+    Ok(())
 }
 
 /// Where a removed worktree folder's conversations belong: the root repo folder
@@ -4524,48 +4671,6 @@ fn unquote_git_path(path: &str) -> String {
         trimmed[1..trimmed.len() - 1].to_string()
     } else {
         trimmed.to_string()
-    }
-}
-
-/// [`unquote_git_path`] for the path field of a `git status --porcelain=v1`
-/// line, which for a rename or copy is `<from> -> <to>` with EACH side quoted
-/// on its own. Status quotes a path that has a space in it, so moving
-/// `my notes.md` reads `"my notes.md" -> "notes/my notes.md"`, and unquoting
-/// the field as one string would keep the inner quotes
-/// (`my notes.md" -> "notes/my notes.md`).
-fn unquote_status_path(field: &str) -> String {
-    let field = field.trim();
-    let sides = match field.strip_prefix('"') {
-        // The closing quote of a quoted `<from>`: inside the quotes git
-        // escapes `"` and `\` with a backslash, so skip whatever follows one.
-        Some(quoted) => {
-            let mut close = None;
-            let mut chars = quoted.char_indices();
-            while let Some((i, c)) = chars.next() {
-                match c {
-                    '\\' => {
-                        chars.next();
-                    }
-                    '"' => {
-                        close = Some(i + 2);
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            close.and_then(|end| {
-                field[end..]
-                    .strip_prefix(" -> ")
-                    .map(|to| (&field[..end], to))
-            })
-        }
-        // An unquoted `<from>` has no space in it (status would have quoted
-        // it), so the first ` -> ` is the separator.
-        None => field.split_once(" -> "),
-    };
-    match sides {
-        Some((from, to)) => format!("{} -> {}", unquote_git_path(from), unquote_git_path(to)),
-        None => unquote_git_path(field),
     }
 }
 
@@ -10024,6 +10129,163 @@ mod tests {
         assert!(branches.local.contains(&"main".to_string()));
     }
 
+    /// 测试用：`git rev-parse --verify --quiet <rev>` 的结果，不存在时为 None。
+    #[cfg(unix)]
+    fn rev_of(dir: &std::path::Path, rev: &str) -> Option<String> {
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", rev])
+            .current_dir(dir)
+            .output()
+            .expect("spawn git");
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// 测试用：`git worktree list --porcelain` 里登记的路径。
+    #[cfg(unix)]
+    fn registered_worktrees(dir: &std::path::Path) -> Vec<String> {
+        let out = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(dir)
+            .output()
+            .expect("spawn git");
+        parse_worktrees(&String::from_utf8_lossy(&out.stdout))
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    /// 名字以空格结尾的工作树：路径不能被 trim 掉空格，不然找错目录、
+    /// 目录还在却报成功。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remove_worktree_keeps_the_trailing_space_of_its_path() {
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        git_run(dir.path(), &["init", "-q", "-b", "main"]);
+        git_run(dir.path(), &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let wt_path = dir.path().join("wt ");
+        let wt_str = wt_path.to_str().expect("utf-8 path").to_string();
+        git_run(dir.path(), &["worktree", "add", "-q", "-b", "sp", &wt_str]);
+        let repo = dir.path().to_str().expect("utf-8 path").to_string();
+        // 目录还在时先按 git 的方式解析好（macOS 上 /var 是软链），删了就解析不了。
+        let canonical_wt = comparable_path(&wt_str);
+
+        let removal = git_remove_worktree_core(
+            &test_emitter(),
+            &db,
+            repo.clone(),
+            "sp".into(),
+            0,
+            false,
+            false,
+        )
+        .await
+        .expect("worktree removal");
+
+        assert_eq!(
+            removal.worktree_path.as_deref().map(comparable_path),
+            Some(canonical_wt)
+        );
+        assert!(
+            !wt_path.exists(),
+            "the directory with the trailing space is gone"
+        );
+        assert!(
+            rev_of(dir.path(), "refs/heads/sp").is_some(),
+            "branch survives"
+        );
+    }
+
+    /// 非强制删除带未合并分支的工作树：先确认分支能删，再删工作树。
+    /// 分支删不掉时工作树目录、登记、分支都不变；强制删除才全部删掉。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unforced_removal_of_an_unmerged_branch_keeps_the_worktree() {
+        let db = fresh_in_memory_db().await;
+        let (dir, repo, wt_path) = repo_with_worktree();
+        git_run(
+            Path::new(&wt_path),
+            &["commit", "-q", "--allow-empty", "-m", "wip"],
+        );
+        let tip = rev_of(dir.path(), "refs/heads/wt").expect("branch tip");
+        let registered = registered_worktrees(dir.path());
+
+        let err = git_remove_worktree_core(
+            &test_emitter(),
+            &db,
+            repo.clone(),
+            "wt".into(),
+            0,
+            true,
+            false,
+        )
+        .await
+        .expect_err("an unmerged branch needs force");
+        assert!(
+            format!("{err:?}").contains("not fully merged"),
+            "expected git's unmerged refusal, got: {err:?}"
+        );
+        assert!(Path::new(&wt_path).exists(), "the working tree survives");
+        assert_eq!(registered_worktrees(dir.path()), registered);
+        assert_eq!(rev_of(dir.path(), "refs/heads/wt"), Some(tip));
+
+        let removal = git_remove_worktree_core(
+            &test_emitter(),
+            &db,
+            repo.clone(),
+            "wt".into(),
+            0,
+            true,
+            true,
+        )
+        .await
+        .expect("forced removal");
+        assert!(removal.branch_deleted);
+        assert!(!Path::new(&wt_path).exists());
+        assert_eq!(registered_worktrees(dir.path()).len(), 1);
+        assert_eq!(rev_of(dir.path(), "refs/heads/wt"), None);
+    }
+
+    /// 非强制删除不该报成功的几种：主工作树、当前工作树、有改动的、
+    /// 被锁定而目录已被手动删掉的。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unforced_removal_protects_main_current_dirty_and_locked_trees() {
+        let db = fresh_in_memory_db().await;
+        let remove = |repo: String, branch: &str| {
+            let db = &db;
+            let branch = branch.to_string();
+            async move {
+                git_remove_worktree_core(&test_emitter(), db, repo, branch, 0, false, false).await
+            }
+        };
+
+        // 主工作树
+        let (_d1, repo, wt_path) = repo_with_worktree();
+        assert!(remove(repo.clone(), "main").await.is_err());
+        // 当前工作树（从工作树自己里面删它）
+        assert!(remove(wt_path.clone(), "wt").await.is_err());
+        assert!(Path::new(&wt_path).exists());
+
+        // 有改动的
+        std::fs::write(Path::new(&wt_path).join("dirty.txt"), "x\n").expect("write");
+        assert!(remove(repo.clone(), "wt").await.is_err());
+        assert!(Path::new(&wt_path).join("dirty.txt").exists());
+
+        // 被锁定、目录已被手动删掉的：prune 不清锁定的登记，不能当成删掉了
+        let (d2, repo2, wt2) = repo_with_worktree();
+        git_run(d2.path(), &["worktree", "lock", &wt2]);
+        std::fs::remove_dir_all(&wt2).expect("rm worktree dir");
+        let res = remove(repo2.clone(), "wt").await;
+        assert!(
+            res.is_err(),
+            "a locked registration survives prune: {res:?}"
+        );
+        assert_eq!(registered_worktrees(d2.path()).len(), 2);
+    }
+
     #[test]
     fn parse_worktrees_extracts_path_branch_pairs() {
         // Main tree + a linked worktree + a detached worktree, trailing blank line.
@@ -10274,31 +10536,218 @@ branch refs/heads/main";
         assert!(res.is_err(), "dest containing '..' must be rejected");
     }
 
+    /// `-z` 的输出按 `\0` 分记录：路径原样不 trim、不转义，改名的下一条记录是旧路径。
     #[test]
-    fn unquote_status_path_unquotes_each_side_of_a_rename() {
-        assert_eq!(unquote_status_path("src/main.rs"), "src/main.rs");
-        assert_eq!(unquote_status_path("\"with space.txt\""), "with space.txt");
+    fn parse_status_z_keeps_paths_verbatim_and_pairs_a_rename() {
+        let stdout = " M  lead.txt\0?? trail \0R  new name.txt\0old name.txt\0 M a\nb\\c.txt\0\
+                      C  copy.txt\0orig.txt\0RM x -> y.txt\0from.txt\0X\0";
+        let entries: Vec<(String, String)> = parse_status_z(stdout)
+            .into_iter()
+            .map(|e| (e.status, e.file))
+            .collect();
+        let pair = |s: &str, f: &str| (s.to_string(), f.to_string());
         assert_eq!(
-            unquote_status_path("d/旧.txt -> d/新.txt"),
-            "d/旧.txt -> d/新.txt"
+            entries,
+            vec![
+                pair("M", " lead.txt"),
+                pair("??", "trail "),
+                pair("R", "old name.txt -> new name.txt"),
+                pair("M", "a\nb\\c.txt"),
+                pair("C", "orig.txt -> copy.txt"),
+                pair("RM", "from.txt -> x -> y.txt"),
+            ]
+        );
+    }
+
+    /// 状态列表里的名字拿去查差异，查到的就是那个文件：首尾空格、`->`、引号、
+    /// 中文，unix 上还有换行和反斜线，都要逐字一样。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn git_status_paths_read_the_same_file_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let path = root.to_str().expect("utf-8 path").to_string();
+        init_quoting_fixture(root);
+        // 带 `"`、`>`、末尾空格的名字 Windows 上建不出来，整条只在 unix 跑。
+        let names: Vec<String> = [
+            " lead.txt",
+            "trail.txt ",
+            "x -> y.txt",
+            "has \"quote\".txt",
+            "中文.txt",
+            "new\nline.txt",
+            "back\\slash.txt",
+        ]
+        .map(String::from)
+        .to_vec();
+        for name in &names {
+            std::fs::write(root.join(name), "base\n").expect("write");
+        }
+        git_run(root, &["add", "-A"]);
+        git_run(root, &["commit", "-q", "-m", "base"]);
+        for name in &names {
+            std::fs::write(root.join(name), "edited\n").expect("write");
+        }
+
+        let entries = git_status(path.clone(), Some(true)).await.expect("status");
+        let mut got: Vec<String> = entries.iter().map(|e| e.file.clone()).collect();
+        got.sort();
+        let mut want = names.clone();
+        want.sort();
+        assert_eq!(got, want);
+
+        for name in &names {
+            let diff = git_diff(path.clone(), Some(name.clone()))
+                .await
+                .expect("file diff");
+            assert!(
+                diff.contains("-base") && diff.contains("+edited"),
+                "diff of {name:?}: {diff}"
+            );
+        }
+    }
+
+    /// 测试用：`.git/objects` 下的文件数，用来确认查差异不往对象库里写东西。
+    fn count_object_files(root: &std::path::Path) -> usize {
+        fn walk(p: &std::path::Path) -> usize {
+            std::fs::read_dir(p)
+                .map(|it| {
+                    it.flatten()
+                        .map(|e| {
+                            let p = e.path();
+                            if p.is_dir() {
+                                walk(&p)
+                            } else {
+                                1
+                            }
+                        })
+                        .sum()
+                })
+                .unwrap_or(0)
+        }
+        walk(&root.join(".git").join("objects"))
+    }
+
+    /// 还没有第一次提交：差异是工作区对空树，暂存后又改的内容看得到，
+    /// 没跟踪的文件不出现，查一次不往对象库里写东西。
+    #[tokio::test]
+    async fn an_edit_after_staging_shows_before_the_first_commit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let path = root.to_str().expect("utf-8 path").to_string();
+        init_quoting_fixture(root);
+        std::fs::write(root.join("a.txt"), "staged\n").expect("write");
+        git_run(root, &["add", "a.txt"]);
+        std::fs::write(root.join("a.txt"), "staged\nedited\n").expect("write");
+        std::fs::write(root.join("loose.txt"), "untracked\n").expect("write");
+        let objects_before = count_object_files(root);
+
+        let diff = git_diff(path.clone(), None).await.expect("unborn diff");
+        assert!(diff.contains("+staged"), "{diff}");
+        assert!(diff.contains("+edited"), "{diff}");
+        assert!(!diff.contains("loose.txt"), "{diff}");
+        let one = git_diff(path, Some("a.txt".to_string()))
+            .await
+            .expect("file diff");
+        assert!(one.contains("+edited"), "{one}");
+        assert_eq!(count_object_files(root), objects_before);
+    }
+
+    #[tokio::test]
+    async fn an_empty_repository_has_an_empty_diff() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        init_quoting_fixture(root);
+        std::fs::write(root.join("loose.txt"), "untracked\n").expect("write");
+        let diff = git_diff(root.to_str().expect("utf-8 path").to_string(), None)
+            .await
+            .expect("empty diff");
+        assert_eq!(diff, "");
+    }
+
+    #[tokio::test]
+    async fn a_staged_file_shows_as_new_before_the_first_commit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        init_quoting_fixture(root);
+        std::fs::write(root.join("a.txt"), "hello\n").expect("write");
+        git_run(root, &["add", "a.txt"]);
+        let diff = git_diff(root.to_str().expect("utf-8 path").to_string(), None)
+            .await
+            .expect("unborn diff");
+        assert!(diff.contains("new file mode"), "{diff}");
+        assert!(diff.contains("+hello"), "{diff}");
+    }
+
+    #[tokio::test]
+    async fn with_a_commit_the_diff_is_the_working_tree_against_head() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        init_quoting_fixture(root);
+        std::fs::write(root.join("a.txt"), "base\n").expect("write");
+        git_run(root, &["add", "a.txt"]);
+        git_run(root, &["commit", "-q", "-m", "base"]);
+        std::fs::write(root.join("a.txt"), "base\nstaged\n").expect("write");
+        git_run(root, &["add", "a.txt"]);
+        std::fs::write(root.join("a.txt"), "base\nstaged\nedited\n").expect("write");
+        let diff = git_diff(root.to_str().expect("utf-8 path").to_string(), None)
+            .await
+            .expect("diff");
+        assert!(diff.contains("+staged"), "{diff}");
+        assert!(diff.contains("+edited"), "{diff}");
+        assert!(!diff.contains("new file mode"), "{diff}");
+    }
+
+    /// HEAD 指向不存在的提交（分离的坏提交号，或分支引用里是坏提交号）时报错，
+    /// 不退回 `--cached`、也不当成还没有提交。
+    #[tokio::test]
+    async fn a_head_that_does_not_resolve_is_an_error() {
+        let bogus = "1111111111111111111111111111111111111111\n";
+        for head_file in ["HEAD", "refs/heads/main"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path();
+            init_quoting_fixture(root);
+            std::fs::write(root.join("a.txt"), "base\n").expect("write");
+            git_run(root, &["add", "a.txt"]);
+            git_run(root, &["commit", "-q", "-m", "base"]);
+            std::fs::write(root.join(".git").join(head_file), bogus).expect("break head");
+            let res = git_diff(root.to_str().expect("utf-8 path").to_string(), None).await;
+            assert!(res.is_err(), "{head_file}: expected an error, got {res:?}");
+        }
+    }
+
+    /// 本地分支列表只有 `refs/heads` 下真有的分支：HEAD 分离时没有
+    /// 「(HEAD detached at …)」，空仓库是空列表。
+    #[tokio::test]
+    async fn local_branch_list_holds_only_real_branches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let path = root.to_str().expect("utf-8 path").to_string();
+        git_run(root, &["init", "-q", "-b", "main"]);
+        assert!(git_list_branches(path.clone())
+            .await
+            .expect("branches")
+            .is_empty());
+        assert!(git_list_all_branches(path.clone())
+            .await
+            .expect("all branches")
+            .local
+            .is_empty());
+
+        git_run(root, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git_run(root, &["branch", "feat/x"]);
+        git_run(root, &["checkout", "-q", "--detach"]);
+        let want = vec!["feat/x".to_string(), "main".to_string()];
+        assert_eq!(
+            git_list_branches(path.clone()).await.expect("branches"),
+            want
         );
         assert_eq!(
-            unquote_status_path("\"d/old name.txt\" -> \"d/new name.txt\""),
-            "d/old name.txt -> d/new name.txt"
-        );
-        assert_eq!(
-            unquote_status_path("plain.txt -> \"with space.txt\""),
-            "plain.txt -> with space.txt"
-        );
-        assert_eq!(
-            unquote_status_path("\"with space.txt\" -> plain.txt"),
-            "with space.txt -> plain.txt"
-        );
-        // An escaped quote inside the first side does not end it. (The sides
-        // keep git's escapes, as `unquote_git_path` always has.)
-        assert_eq!(
-            unquote_status_path(r#""q\" -> x.txt" -> "y z.txt""#),
-            r#"q\" -> x.txt -> y z.txt"#
+            git_list_all_branches(path)
+                .await
+                .expect("all branches")
+                .local,
+            want
         );
     }
 
@@ -10722,7 +11171,7 @@ branch refs/heads/main";
         // `diff.noprefix` changes the prefix, and the name is the point here.
         let names_itself = |patch: &str| patch.contains("docs/需求.md") && !patch.contains("\\351");
 
-        // No commit yet: `diff HEAD` fails and the `--cached` fallback answers.
+        // No commit yet: the working tree is diffed against the empty tree.
         let unborn = git_diff(path.clone(), None).await.expect("unborn diff");
         assert!(names_itself(&unborn), "{unborn}");
 

@@ -5,6 +5,7 @@ pub mod claude;
 pub mod cline;
 pub mod codebuddy;
 pub mod codex;
+mod codex_activity;
 mod codex_async_questions;
 pub mod codex_code_mode;
 mod codex_desktop_attachments;

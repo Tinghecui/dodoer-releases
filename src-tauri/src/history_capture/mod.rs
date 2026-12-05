@@ -18,17 +18,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
-use sea_orm::DatabaseConnection;
+use sea_orm::sea_query::Expr;
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::AcpEvent;
-use crate::db::entities::conversation::ConversationKind;
+use crate::db::entities::conversation::{self, ConversationKind};
 use crate::db::service::{agent_setting_service, conversation_service};
 use crate::history_store::{self, TimestampSource};
 use crate::models::{AgentType, DbConversationSummary};
-use crate::parsers::{build_agent_parser, AgentParser, ParseError};
+use crate::parsers::{build_agent_parser, message_turn_count, AgentEnv, AgentParser, ParseError};
 
 /// Agents write the end of a turn to their transcript around the time they
 /// report it; the second pass picks up what landed late. Both passes finish
@@ -82,7 +83,9 @@ impl From<&DbConversationSummary> for Target {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)] // `Saved::Saved` reads as upstream wrote it.
 pub(crate) enum Saved {
-    Saved,
+    /// Saved; carries the conversation's message count, counted the way an
+    /// opened conversation counts it.
+    Saved(u32),
     /// The row names no session to read.
     NoSession,
     /// The agent's transcript is gone.
@@ -117,7 +120,16 @@ pub(crate) fn save_with(
         Vec::new()
     };
     history_store::save_with_timestamp_source(root, &detail, &raw, timestamps)?;
-    Ok(Saved::Saved)
+    // Counted the way an opened conversation is shown: the saved history when
+    // the transcript lost turns, the transcript otherwise.
+    let shown = fallback::stored_instead(
+        root,
+        detail.summary.agent_type,
+        &detail.summary.id,
+        &detail.turns,
+    );
+    let turns = shown.as_ref().map_or(&detail.turns, |shown| &shown.turns);
+    Ok(Saved::Saved(message_turn_count(turns)))
 }
 
 /// Saves one conversation from the agent's transcript, read with the
@@ -128,18 +140,66 @@ pub(crate) async fn save_target(
     target: Target,
     copy_raw: bool,
 ) -> io::Result<Saved> {
+    let agent = target.agent;
+    save_target_with(conn, root, target, copy_raw, move |env| {
+        build_agent_parser(agent, env)
+    })
+    .await
+}
+
+/// [`save_target`] with the parser built by `build` from the agent's launch
+/// environment (tests hand in their own parser).
+pub(crate) async fn save_target_with<B>(
+    conn: &DatabaseConnection,
+    root: &Path,
+    target: Target,
+    copy_raw: bool,
+    build: B,
+) -> io::Result<Saved>
+where
+    B: FnOnce(&AgentEnv) -> Box<dyn AgentParser> + Send + 'static,
+{
     let Some(id) = target.session else {
         return Ok(Saved::NoSession);
     };
     let env = agent_setting_service::load_agent_env(conn, target.agent).await;
     let root = root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
+    let session = id.clone();
+    let saved = tokio::task::spawn_blocking(move || {
         let copy_raw = copy_raw && room_for_raw(&root);
-        let parser = build_agent_parser(target.agent, &env);
+        let parser = build(&env);
         save_with(parser.as_ref(), &root, &id, copy_raw)
     })
     .await
-    .map_err(io::Error::other)?
+    .map_err(io::Error::other)??;
+    if let Saved::Saved(count) = saved {
+        set_message_count(conn, target.conversation_id, &session, count)
+            .await
+            .map_err(io::Error::other)?;
+    }
+    Ok(saved)
+}
+
+/// Writes the row's message count after a save (upstream #2297). The row is
+/// created at 0 and nothing else keeps it current for turns run in dodoer.
+/// Only while the row still names `session` (a row re-bound meanwhile is
+/// left alone), only when the count changed, and never `updated_at`: a count
+/// catching up is no new activity.
+async fn set_message_count(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    session: &str,
+    count: u32,
+) -> Result<(), sea_orm::DbErr> {
+    let count = i32::try_from(count).unwrap_or(i32::MAX);
+    conversation::Entity::update_many()
+        .col_expr(conversation::Column::MessageCount, Expr::value(count))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::ExternalId.eq(session))
+        .filter(conversation::Column::MessageCount.ne(count))
+        .exec(conn)
+        .await?;
+    Ok(())
 }
 
 fn room_for_raw(root: &Path) -> bool {
@@ -212,7 +272,7 @@ async fn save_after_turn(
             Err(_) => break, // deleted meanwhile
         };
         match save_target(&conn, &root, target, true).await {
-            Ok(Saved::Saved) => {
+            Ok(Saved::Saved(_)) => {
                 tracing::debug!(conversation_id, pass, "[history] saved after turn")
             }
             Ok(outcome) => {

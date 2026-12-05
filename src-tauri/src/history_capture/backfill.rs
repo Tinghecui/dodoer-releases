@@ -107,7 +107,7 @@ where
         let conversation_id = target.conversation_id;
         let started = Instant::now();
         match save(target).await {
-            Ok(Saved::Saved) => tally.saved += 1,
+            Ok(Saved::Saved(_)) => tally.saved += 1,
             Ok(Saved::NoSession) => tally.no_session += 1,
             Ok(Saved::Unreadable) => {
                 tally.unreadable += 1;

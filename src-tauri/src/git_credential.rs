@@ -284,7 +284,7 @@ pub(crate) async fn lookup_credential(
     };
 
     match crate::keyring_store::get_token(&account.id) {
-        Some(token) => Ok(Some((account.username.clone(), token))),
+        Some(token) => Ok(Some((git_username_for(account).to_string(), token))),
         None => Ok(None),
     }
 }
@@ -1578,16 +1578,29 @@ mod tests {
                     .expect("init db");
 
                 let settings = GitHubAccountsSettings {
-                    accounts: vec![GitHubAccount {
-                        id: account_id.into(),
-                        server_url: "https://github.com".into(),
-                        username: username.into(),
-                        scopes: vec![],
-                        avatar_url: None,
-                        is_default: true,
-                        created_at: String::new(),
-                        provider: None,
-                    }],
+                    accounts: vec![
+                        GitHubAccount {
+                            id: account_id.into(),
+                            server_url: "https://github.com".into(),
+                            username: username.into(),
+                            scopes: vec![],
+                            avatar_url: None,
+                            is_default: true,
+                            created_at: String::new(),
+                            provider: None,
+                        },
+                        // CNB 的账号：git 那边只认固定用户名 `cnb`，不是登录名。
+                        GitHubAccount {
+                            id: "acct-cnb".into(),
+                            server_url: "https://cnb.cool".into(),
+                            username: "sample-cnb-login".into(),
+                            scopes: vec![],
+                            avatar_url: None,
+                            is_default: false,
+                            created_at: String::new(),
+                            provider: Some("cnb".into()),
+                        },
+                    ],
                 };
                 let json = serde_json::to_string(&settings).expect("serialize settings");
                 crate::db::service::app_metadata_service::upsert_value(
@@ -1605,6 +1618,8 @@ mod tests {
                 // Seed the file token store. Uses CODEG_DATA_DIR via
                 // `tokens_file_path`, which is exactly what we're validating.
                 crate::keyring_store::set_token(account_id, token).expect("set token");
+                crate::keyring_store::set_token("acct-cnb", "cnb_test_token_value")
+                    .expect("set cnb token");
 
                 // Lookup must round-trip the seeded credentials. Pass an absolute
                 // data_dir to mirror the production helper invocation.
@@ -1615,6 +1630,19 @@ mod tests {
                     result,
                     Some((username.to_string(), token.to_string())),
                     "lookup_credential should resolve seeded github.com account"
+                );
+
+                // CNB 账号返回 `git_username_for` 的结果，不是登录名。
+                let cnb = lookup_credential(&data_dir, "https://cnb.cool")
+                    .await
+                    .expect("cnb lookup should not error");
+                assert_eq!(
+                    cnb,
+                    Some((
+                        CNB_GIT_USERNAME.to_string(),
+                        "cnb_test_token_value".to_string()
+                    )),
+                    "a CNB account authenticates as `cnb`"
                 );
 
                 // Negative case: an unseeded host must return Ok(None), never

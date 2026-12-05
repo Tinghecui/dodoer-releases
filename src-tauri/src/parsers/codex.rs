@@ -523,7 +523,10 @@ impl CodexParser {
                     if first_timestamp.is_none() {
                         first_timestamp = Some(ts);
                     }
-                    last_timestamp = Some(ts);
+                    // 恢复会话追加的设置记录不算活动（上游 #2043）。
+                    if super::codex_activity::counts_as_activity(&value) {
+                        last_timestamp = Some(ts);
+                    }
                 }
             }
 
@@ -3565,7 +3568,10 @@ impl CodexParser {
                     if first_timestamp.is_none() {
                         first_timestamp = Some(ts);
                     }
-                    last_timestamp = Some(ts);
+                    // 恢复会话追加的设置记录不算活动（上游 #2043）。
+                    if super::codex_activity::counts_as_activity(&value) {
+                        last_timestamp = Some(ts);
+                    }
                 }
             }
 
@@ -18212,5 +18218,114 @@ mod tests {
             assert_eq!(results.len(), 1, "{tag}: {results:?}");
             assert_eq!(results[0].2, want_error, "{tag}: {output}");
         }
+    }
+
+    // ── 打开旧对话追加的设置记录不算活动（上游 #2043） ──────────────────────
+
+    const REOPENED_THREAD: &str = "00000000-0000-7000-8000-0000000002b7";
+
+    /// 一段已经结束的对话：会话头、一问一答，最后一条在 09:00:02。
+    fn finished_thread_lines() -> Vec<String> {
+        vec![
+            rollout_line(
+                "2026-12-01T09:00:00Z",
+                "session_meta",
+                serde_json::json!({"id": REOPENED_THREAD, "cwd": "/tmp/demo"}),
+            ),
+            rollout_line(
+                "2026-12-01T09:00:01Z",
+                "event_msg",
+                serde_json::json!({"type": "user_message", "message": "marker-1"}),
+            ),
+            rollout_line(
+                "2026-12-01T09:00:02Z",
+                "event_msg",
+                serde_json::json!({"type": "agent_message", "message": "marker-2"}),
+            ),
+        ]
+    }
+
+    /// 几天后打开这段对话，Codex 恢复会话时追加的两条设置记录。
+    fn reopen_lines() -> Vec<String> {
+        ["2026-12-04T18:30:00Z", "2026-12-04T18:30:01Z"]
+            .into_iter()
+            .map(|ts| {
+                rollout_line(
+                    ts,
+                    "event_msg",
+                    serde_json::json!({"type": "thread_settings_applied", "model": "demo-model"}),
+                )
+            })
+            .collect()
+    }
+
+    /// 把记录写成一个会话目录里的 rollout，返回（临时目录，解析器）。
+    fn rollout_parser(lines: &[String]) -> (tempfile::TempDir, CodexParser) {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let sessions_dir = temp_dir.path().join("sessions");
+        let day = sessions_dir.join("2026").join("12").join("01");
+        fs::create_dir_all(&day).expect("create rollout dir");
+        let mut raw = lines.join("\n");
+        raw.push('\n');
+        fs::write(
+            day.join(format!(
+                "rollout-2026-12-01T09-00-00-{REOPENED_THREAD}.jsonl"
+            )),
+            raw,
+        )
+        .expect("write rollout");
+        let parser = CodexParser::with_base_dir(sessions_dir);
+        (temp_dir, parser)
+    }
+
+    fn listed_and_opened(
+        parser: &CodexParser,
+    ) -> (
+        crate::models::ConversationSummary,
+        crate::models::ConversationDetail,
+    ) {
+        let listed = parser
+            .list_conversations()
+            .expect("list ok")
+            .into_iter()
+            .find(|s| s.id == REOPENED_THREAD)
+            .expect("listed");
+        let detail = parser.get_conversation(REOPENED_THREAD).expect("opens");
+        (listed, detail)
+    }
+
+    fn at(ts: &str) -> chrono::DateTime<chrono::Utc> {
+        ts.parse().expect("timestamp")
+    }
+
+    #[test]
+    fn opening_an_old_thread_keeps_its_last_activity() {
+        let mut lines = finished_thread_lines();
+        lines.extend(reopen_lines());
+        let (_dir, parser) = rollout_parser(&lines);
+        let (listed, detail) = listed_and_opened(&parser);
+
+        let last = Some(at("2026-12-01T09:00:02Z"));
+        assert_eq!(listed.ended_at, last, "列表：打开不算新活动");
+        assert_eq!(detail.summary.ended_at, last, "详情：打开不算新活动");
+        assert_eq!(listed.started_at, at("2026-12-01T09:00:00Z"));
+        assert_eq!(detail.summary.started_at, at("2026-12-01T09:00:00Z"));
+    }
+
+    #[test]
+    fn a_new_message_after_opening_still_moves_last_activity() {
+        let mut lines = finished_thread_lines();
+        lines.extend(reopen_lines());
+        lines.push(rollout_line(
+            "2026-12-04T18:31:00Z",
+            "event_msg",
+            serde_json::json!({"type": "user_message", "message": "marker-3"}),
+        ));
+        let (_dir, parser) = rollout_parser(&lines);
+        let (listed, detail) = listed_and_opened(&parser);
+
+        let last = Some(at("2026-12-04T18:31:00Z"));
+        assert_eq!(listed.ended_at, last, "列表：恢复后真有新消息");
+        assert_eq!(detail.summary.ended_at, last, "详情：恢复后真有新消息");
     }
 }

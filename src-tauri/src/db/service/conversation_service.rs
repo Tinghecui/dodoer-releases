@@ -955,9 +955,17 @@ pub async fn bind_external_id(
                     }
                 }
 
-                // A row that already holds this id, or holds none yet, is an
-                // ordinary bind: first bind, resume, or a duplicate
-                // SessionStarted. A row whose id the INCOMING session carries
+                // Already bound to this very id: opening an old conversation
+                // resumes its session, which is no new activity. Writing
+                // `updated_at = now` here floated every conversation merely
+                // opened to the top of "recent" (upstream #1959), so nothing
+                // is written; the claim above changed no value.
+                if previous.as_deref() == Some(external_id.as_str()) {
+                    return Ok(BindTxOutcome::Bound(None));
+                }
+
+                // A row that holds no id yet is an ordinary first bind. A row
+                // whose id the INCOMING session carries
                 // forward is one too — same conversation, new agent session,
                 // with the earlier turns still readable through the new id (see
                 // `continues`). Splitting that would clone the conversation in
@@ -4894,3 +4902,7 @@ mod tests {
         assert!(json.get("task_deleted").is_none(), "false 时不上线");
     }
 }
+
+#[cfg(test)]
+#[path = "conversation_bind_tests.rs"]
+mod bind_tests;

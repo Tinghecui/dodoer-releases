@@ -19,6 +19,7 @@ import {
 } from "@/lib/api"
 import { resolveDefaultAgent } from "@/lib/resolve-default-agent"
 import { formatConversationTitle } from "@/lib/conversation-title"
+import { isMobileLayout } from "@/lib/in-page-navigation"
 import {
   firstLeafId,
   isLayoutNode,
@@ -270,6 +271,7 @@ export interface TabStoreState {
     folderId: number,
     conversationId: number,
     agentType: AgentType,
+    /** Ignored (always pinned) on a mobile layout — see the action. */
     pin?: boolean,
     title?: string,
     opts?: {
@@ -2316,10 +2318,15 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     requestedFolderId,
     conversationId,
     agentType,
-    pin = false,
+    pinRequested = false,
     title,
     opts
   ) => {
+    // A preview (unpinned) tab is made permanent by a second click; a phone
+    // has no such gesture — a tap on a sidebar row opens it and closes the
+    // drawer — so there every opened conversation is a pinned tab rather than
+    // one the next open silently replaces.
+    const pin = pinRequested || isMobileLayout()
     const folderId = canonicalConversationFolder(
       requestedFolderId,
       conversationId,

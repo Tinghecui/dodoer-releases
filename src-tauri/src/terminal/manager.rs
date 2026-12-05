@@ -1092,7 +1092,7 @@ fn signal_tree(pid: u32, signal: &str, include_target: bool) -> Vec<u32> {
         signal: signal.to_string(),
         include_target,
     };
-    match kill_tree::blocking::kill_tree_with_config(pid, &config) {
+    match crate::process_tree::blocking::kill_tree_with_config(pid, &config) {
         Ok(outputs) => outputs
             .into_iter()
             .filter_map(|output| match output {

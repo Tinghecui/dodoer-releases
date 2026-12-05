@@ -8,9 +8,9 @@
 //! child in its own process group and kills the group on drop — but it has no
 //! room for the rest of what codeg depends on:
 //!
-//! * the whole process TREE is killed on drop (`kill_tree`), on every platform
-//!   and including descendants that left the child's process group, so an
-//!   `npx`/`node` launcher cannot leave the real agent behind;
+//! * the whole process TREE is killed on drop (`crate::process_tree`), on
+//!   every platform and including descendants that left the child's process
+//!   group, so an `npx`/`node` launcher cannot leave the real agent behind;
 //! * [`AcpAgent::with_current_dir`] sets the child's cwd (Hermes derives its
 //!   working directory from the process cwd, not from `session/new`);
 //! * an EMPTY env value means "remove the inherited variable" rather than "set
@@ -661,7 +661,7 @@ impl Drop for ChildGuard {
             .run_marker
             .take()
             .map(|marker| marker.with_descendants_of(pid));
-        let _ = kill_tree::blocking::kill_tree(pid);
+        let _ = crate::process_tree::blocking::kill_tree(pid);
         // 子进程还没收尸，组号不会被别人占去：现在就给整组发 SIGTERM，
         // 进程树里够不着的（已经被过继走的）也一起收到。
         let process_group = self.process_group.take();

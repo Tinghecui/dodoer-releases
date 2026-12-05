@@ -2216,6 +2216,11 @@ impl TaskEngine {
             .spawn()
             .map_err(|e| e.to_string())?;
         let pid = child.id();
+        // `wait_with_output` lets go of the shell as soon as it exits, while
+        // a worker it left behind can keep the output pipes, and so this
+        // wait, open. Held, the exited shell still leads a cancel to that
+        // worker on Windows (see `process_tree::hold`).
+        let _shell = crate::process_tree::hold(pid);
 
         let wait = child.wait_with_output();
         tokio::pin!(wait);
@@ -8452,7 +8457,7 @@ async fn kill_process_tree(pid: Option<u32>) {
     unsafe {
         libc::killpg(pid as libc::pid_t, libc::SIGTERM);
     }
-    if let Err(e) = kill_tree::tokio::kill_tree(pid).await {
+    if let Err(e) = crate::process_tree::tokio::kill_tree(pid).await {
         tracing::warn!("[work_task] kill_tree failed for setup pid {pid}: {e}");
     }
 }

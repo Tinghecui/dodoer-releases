@@ -271,7 +271,7 @@ impl Drop for AdoptedChild {
             .run_marker
             .take()
             .map(|marker| marker.with_descendants_of(pid));
-        let _ = kill_tree::blocking::kill_tree(pid);
+        let _ = crate::process_tree::blocking::kill_tree(pid);
         let process_group = self.process_group.take();
         if let Some(pgid) = process_group {
             signal_process_group(pgid, ProcessGroupSignal::Terminate);

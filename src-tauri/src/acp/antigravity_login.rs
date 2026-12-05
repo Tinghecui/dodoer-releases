@@ -395,7 +395,7 @@ async fn kill_tree_signal(pid: u32, signal: &str) {
         signal: signal.to_string(),
         ..Default::default()
     };
-    if let Err(e) = kill_tree::tokio::kill_tree_with_config(pid, &config).await {
+    if let Err(e) = crate::process_tree::tokio::kill_tree_with_config(pid, &config).await {
         tracing::debug!("[ACP][Antigravity] kill_tree({signal}) for pid {pid}: {e}");
     }
 }

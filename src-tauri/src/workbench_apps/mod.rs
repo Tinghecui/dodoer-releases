@@ -812,7 +812,7 @@ async fn terminate_group(pid: Option<u32>, child: &mut Child) {
     #[cfg(not(unix))]
     {
         if let Some(pid) = pid {
-            let _ = kill_tree::tokio::kill_tree(pid).await;
+            let _ = crate::process_tree::tokio::kill_tree(pid).await;
         }
         let _ = child.kill().await;
     }
@@ -836,7 +836,7 @@ fn terminate_group_now(pid: Option<u32>) {
     }
     #[cfg(not(unix))]
     if let Some(pid) = pid {
-        let _ = kill_tree::blocking::kill_tree(pid);
+        let _ = crate::process_tree::blocking::kill_tree(pid);
     }
 }
 
@@ -1028,7 +1028,7 @@ pub fn stop_all() {
     }
     #[cfg(not(unix))]
     for &pid in &pids {
-        let _ = kill_tree::blocking::kill_tree(pid);
+        let _ = crate::process_tree::blocking::kill_tree(pid);
     }
 }
 

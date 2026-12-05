@@ -116,7 +116,7 @@ fn kill_tree_pass(pid: u32, signal: &str) -> KillPass {
         signal: signal.to_string(),
         ..Default::default()
     };
-    match kill_tree::blocking::kill_tree_with_config(pid, &config) {
+    match crate::process_tree::blocking::kill_tree_with_config(pid, &config) {
         Ok(outputs) => outputs
             .iter()
             .find_map(|o| match o {
@@ -7386,7 +7386,7 @@ mod tests {
         }
         // Bail-out path still reaps the tree, so a failing test can't leave a
         // `sleep` behind for 30s.
-        let _ = kill_tree::blocking::kill_tree(child.id());
+        let _ = crate::process_tree::blocking::kill_tree(child.id());
         let _ = child.wait();
         panic!("grandchild never recorded its pid");
     }
@@ -7511,7 +7511,7 @@ mod tests {
             "backstop killed a tree whose pid the driver had already cleared"
         );
 
-        let _ = kill_tree::blocking::kill_tree(child.id());
+        let _ = crate::process_tree::blocking::kill_tree(child.id());
         let _ = child.wait();
     }
 
@@ -7635,7 +7635,7 @@ mod tests {
                     signal: "SIGKILL".to_string(),
                     ..Default::default()
                 };
-                let _ = kill_tree::blocking::kill_tree_with_config(child.id(), &config);
+                let _ = crate::process_tree::blocking::kill_tree_with_config(child.id(), &config);
                 let _ = child.wait();
                 panic!("target was still running when disconnect_all returned");
             }
@@ -7676,7 +7676,7 @@ mod tests {
         assert_eq!(mgr.disconnect_all().await, 0);
         let dead = wait_until_dead(gpid).await;
         if !dead {
-            let _ = kill_tree::blocking::kill_tree(child.id());
+            let _ = crate::process_tree::blocking::kill_tree(child.id());
         }
         let _ = child.wait();
         assert!(
@@ -7846,7 +7846,7 @@ mod tests {
             signal: "SIGKILL".to_string(),
             ..Default::default()
         };
-        let _ = kill_tree::blocking::kill_tree_with_config(child.id(), &config);
+        let _ = crate::process_tree::blocking::kill_tree_with_config(child.id(), &config);
         let _ = child.wait();
         panic!("grandchild never recorded its pid");
     }

@@ -10,9 +10,56 @@ const mocks = vi.hoisted(() => ({
   browserAgentGrant: vi.fn(() => Promise.resolve({}) as Promise<unknown>),
   success: vi.fn(),
   error: vi.fn(),
+  /** 这个窗口是不是远端窗口。 */
+  remote: false,
+  /** 远端窗口里服务器上的智能体够不够得着这台电脑的浏览器（#2579）。 */
+  reach: null as { browserTools: boolean; devices: number } | null,
+  lendBrowserSwitch: vi.fn<(key: string) => Promise<void>>(async () => {}),
+  /** 当前对话选的设备，`null` 是服务器还没回答。 */
+  deviceState: null as {
+    answer: {
+      device: { id: string } | null
+      browserDevice?: { id: string } | null
+    }
+    canPick: boolean
+    canSplit: boolean
+  } | null,
+  devicePick: vi.fn<(id: string | null, part?: string) => Promise<void>>(
+    async () => {}
+  ),
 }))
 vi.mock("@/lib/browser/browser-api", () => ({
   browserAgentGrant: mocks.browserAgentGrant,
+}))
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
+  isRemoteDesktopMode: () => mocks.remote,
+}))
+vi.mock("@/lib/cowork/remote-browser", () => ({
+  useCanShareWithAgents: () => true,
+  lendBrowserSwitch: mocks.lendBrowserSwitch,
+  remoteBrowserReach: async () => (mocks.remote ? mocks.reach : null),
+}))
+vi.mock("@/lib/cowork/host-devices", () => ({
+  getThisDevice: async () => ({ id: "dev-here", name: "here" }),
+}))
+vi.mock("@/contexts/tab-context", () => ({
+  useTabStore: <T,>(
+    selector: (s: {
+      tabs: { id: string; kind: string; conversationId: number | null }[]
+      activeTabId: string | null
+    }) => T
+  ) =>
+    selector({
+      tabs: [{ id: "conv-1", kind: "conversation", conversationId: 7 }],
+      activeTabId: "conv-1",
+    }),
+}))
+vi.mock("@/lib/cowork/conversation-device", () => ({
+  useConversationDeviceState: (conversationId: number | null) => {
+    if (conversationId == null || !mocks.deviceState) return null
+    return { ...mocks.deviceState, pick: mocks.devicePick }
+  },
 }))
 vi.mock("sonner", () => ({
   toast: { success: mocks.success, error: mocks.error },
@@ -374,6 +421,136 @@ describe("the share control", () => {
         description: expect.stringContaining("no origin"),
       })
     )
+  })
+})
+
+// 远端窗口里标签显示已分享，可服务器上的智能体还够不着（#2579）：药丸变成
+// 琥珀色，菜单里写明还差哪一步，并给「打开」「选这台」按钮，不替用户自动开。
+describe("the share control in a remote window", () => {
+  const shared = () =>
+    state({
+      agentGrant: {
+        level: "control",
+        origin: "https://example.com",
+        grantedAt: 1,
+      },
+    })
+
+  beforeEach(() => {
+    resetBrowserTabStoreForTests()
+    resetBrowserPrefsForTests()
+    mocks.remote = true
+    mocks.reach = { browserTools: false, devices: 1 }
+    mocks.deviceState = null
+    mocks.lendBrowserSwitch.mockClear()
+    mocks.devicePick.mockClear()
+  })
+  afterEach(() => {
+    mocks.remote = false
+    mocks.reach = null
+    mocks.deviceState = null
+  })
+
+  async function settle() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+
+  it("warns on the chip and offers to turn this computer's browser tools on", async () => {
+    wrap(<BrowserAgentShareControl tab={tab} state={shared()} />)
+    await settle()
+    const chip = screen.getByRole("button", {
+      name: /Agents can read and act on example\.com/,
+    })
+    expect(chip).toHaveTextContent("Shared · can act")
+    expect(chip).toHaveAttribute("data-server-unreachable", "")
+    expect(chip.getAttribute("title")).toContain(
+      "the server's agents can't see it yet"
+    )
+    await openMenu(chip)
+    expect(
+      screen.getByText("Before the server's agents can see your tabs")
+    ).toBeVisible()
+    expect(
+      screen.getByText(
+        "This computer's browser tools are off, so it lends the server none of its tabs."
+      )
+    ).toBeVisible()
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("menuitem", {
+          name: "Turn on this computer's browser tools",
+        })
+      )
+      await Promise.resolve()
+    })
+    expect(mocks.lendBrowserSwitch).toHaveBeenCalledWith("browser")
+    // 没有替用户选设备
+    expect(mocks.devicePick).not.toHaveBeenCalled()
+  })
+
+  it("asks to pick this computer when the conversation's browser is elsewhere", async () => {
+    mocks.reach = { browserTools: true, devices: 2 }
+    mocks.deviceState = {
+      answer: { device: { id: "dev-other" }, browserDevice: null },
+      canPick: true,
+      canSplit: true,
+    }
+    wrap(<BrowserAgentShareControl tab={tab} state={shared()} />)
+    await settle()
+    const chip = screen.getByRole("button", {
+      name: /Agents can read and act on example\.com/,
+    })
+    expect(chip).toHaveAttribute("data-server-unreachable", "")
+    await openMenu(chip)
+    expect(
+      screen.queryByRole("menuitem", {
+        name: "Turn on this computer's browser tools",
+      })
+    ).toBeNull()
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("menuitem", {
+          name: "Pick this computer for this conversation's browser",
+        })
+      )
+      await Promise.resolve()
+    })
+    expect(mocks.devicePick).toHaveBeenCalledWith("dev-here", "browser")
+  })
+
+  it("says nothing once the tools are on and this computer is picked", async () => {
+    mocks.reach = { browserTools: true, devices: 2 }
+    mocks.deviceState = {
+      answer: {
+        device: { id: "dev-other" },
+        browserDevice: { id: "dev-here" },
+      },
+      canPick: true,
+      canSplit: true,
+    }
+    wrap(<BrowserAgentShareControl tab={tab} state={shared()} />)
+    await settle()
+    const chip = screen.getByRole("button", {
+      name: "Agents can read and act on example.com",
+    })
+    expect(chip).not.toHaveAttribute("data-server-unreachable")
+    await openMenu(chip)
+    expect(
+      screen.queryByText("Before the server's agents can see your tabs")
+    ).toBeNull()
+  })
+
+  it("says nothing in a local window", async () => {
+    mocks.remote = false
+    wrap(<BrowserAgentShareControl tab={tab} state={shared()} />)
+    await settle()
+    const chip = screen.getByRole("button", {
+      name: "Agents can read and act on example.com",
+    })
+    expect(chip).not.toHaveAttribute("data-server-unreachable")
+    expect(mocks.lendBrowserSwitch).not.toHaveBeenCalled()
   })
 })
 

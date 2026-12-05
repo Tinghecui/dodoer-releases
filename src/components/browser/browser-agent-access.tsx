@@ -6,7 +6,9 @@ import {
   Bot,
   Eye,
   History,
+  Monitor,
   MousePointerClick,
+  Power,
   ShieldOff,
   TriangleAlert,
 } from "lucide-react"
@@ -42,6 +44,7 @@ import { useCanShareWithAgents } from "@/lib/cowork/remote-browser"
 import { cn } from "@/lib/utils"
 
 import { FIELD_BTN, FIELD_PILL } from "./browser-toolbar-buttons"
+import { reachGaps, useRemoteBrowserReach } from "./use-remote-browser-reach"
 
 /**
  * The one place a person hands a page to an agent, and the running account of
@@ -94,6 +97,7 @@ export function BrowserAgentShareControl({
   state: BrowserTabState | null
 }) {
   const t = useTranslations("Browser.agent")
+  const tReach = useTranslations("ChromeSettings")
   const backendId = browserTabBackendId(tab.id)
   const grant = state?.agentGrant ?? null
   const origin = shareableOrigin(state)
@@ -101,6 +105,9 @@ export function BrowserAgentShareControl({
   // Cowork fork: a remote window's tabs reach its server's agents only when
   // that server takes them (`docs/remote-browser.md`).
   const canShare = useCanShareWithAgents()
+  // 远端窗口里分享出去了，服务器上的智能体还要这台电脑的浏览器工具开着、
+  // 当前对话的浏览器选了这台才看得到（#2579）。只在已分享时问；本地窗口不问。
+  const reachState = useRemoteBrowserReach(grant !== null)
 
   const share = (level: GrantLevel) => {
     if (!backendId) return
@@ -182,18 +189,30 @@ export function BrowserAgentShareControl({
   const sharedWith = t(acting ? "sharedWithControl" : "sharedWith", {
     origin: displayOrigin(grant.origin),
   })
+  const gaps = reachGaps(reachState.reach, reachState.pickedHere)
+  const unreachable = gaps !== null && (gaps.tools || gaps.pick)
+  const chipLabel = unreachable
+    ? `${sharedWith} · ${t("sharedNotReachable")}`
+    : sharedWith
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        // 设置窗口里也能改：打开菜单时再问一次
+        if (open) reachState.recheck()
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           className={cn(
             FIELD_PILL,
-            "bg-violet-500/12 hover:bg-violet-500/20",
-            AGENT_MARK
+            unreachable
+              ? "bg-amber-500/12 text-amber-600 hover:bg-amber-500/20 dark:text-amber-400"
+              : ["bg-violet-500/12 hover:bg-violet-500/20", AGENT_MARK]
           )}
-          title={sharedWith}
-          aria-label={sharedWith}
+          title={chipLabel}
+          aria-label={chipLabel}
+          data-server-unreachable={unreachable ? "" : undefined}
         >
           <Bot className="h-3.5 w-3.5 shrink-0" />
           {/* Capped like the profile chip's name: this pill is inside the
@@ -205,7 +224,48 @@ export function BrowserAgentShareControl({
           </span>
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-56">
+      <DropdownMenuContent align="start" className="min-w-56 max-w-80">
+        {unreachable && gaps ? (
+          <>
+            {/* 已分享但服务器上的智能体还看不到：先说还差哪一步，每一步都由
+                用户自己点，和状态栏 Chrome 面板的提示一样（#2579）。 */}
+            <DropdownMenuLabel className="text-xs font-medium">
+              {tReach("reachTitle")}
+            </DropdownMenuLabel>
+            {gaps.tools ? (
+              <>
+                <DropdownMenuLabel className="pt-0 text-xs font-normal text-amber-600 dark:text-amber-400">
+                  {tReach("reachToolsOff")}
+                </DropdownMenuLabel>
+                <DropdownMenuItem
+                  onSelect={() => void reachState.turnOnBrowserTools()}
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  <span>{tReach("reachToolsTurnOn")}</span>
+                </DropdownMenuItem>
+              </>
+            ) : null}
+            {gaps.pick && reachState.canPickHere ? (
+              <>
+                <DropdownMenuLabel className="pt-0 text-xs font-normal text-amber-600 dark:text-amber-400">
+                  {tReach("reachPickOther")}
+                </DropdownMenuLabel>
+                <DropdownMenuItem
+                  onSelect={() => void reachState.pickThisComputer()}
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                  <span>{tReach("reachPickThisLabel")}</span>
+                </DropdownMenuItem>
+              </>
+            ) : gaps.pick ? (
+              // 没有打开的对话、服务器不收选择或不知道这台是哪台：只能文字提醒
+              <DropdownMenuLabel className="pt-0 text-xs font-normal text-amber-600 dark:text-amber-400">
+                {tReach("reachPickDevice")}
+              </DropdownMenuLabel>
+            ) : null}
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
           {sharedWith}
         </DropdownMenuLabel>

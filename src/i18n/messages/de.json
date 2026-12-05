@@ -8554,6 +8554,7 @@
       "remoteWindow": "Agenten eines entfernten Arbeitsbereichs laufen auf dessen Host und können den Browser dieses Rechners nicht verwenden",
       "shared": "Freigegeben",
       "sharedControl": "Geteilt · darf bedienen",
+      "sharedNotReachable": "Geteilt, aber die Agenten des Servers sehen sie noch nicht",
       "sharedWith": "Agenten können {origin} lesen",
       "sharedWithControl": "Agenten können {origin} lesen und bedienen",
       "sharedScope": "Die Freigabe endet, sobald die Seite diese Website verlässt.",

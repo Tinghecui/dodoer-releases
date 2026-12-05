@@ -8554,6 +8554,7 @@
       "remoteWindow": "遠端工作區的智慧代理在它的主機上執行，無法使用這台電腦的瀏覽器",
       "shared": "已分享",
       "sharedControl": "已共享 · 可操作",
+      "sharedNotReachable": "已共享，但伺服器上的智慧代理還看不到",
       "sharedWith": "智慧代理可讀取 {origin}",
       "sharedWithControl": "智慧代理可以讀取並操作 {origin}",
       "sharedScope": "頁面一旦離開該網站，分享即結束。",

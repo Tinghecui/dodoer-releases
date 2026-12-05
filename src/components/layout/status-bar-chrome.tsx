@@ -94,8 +94,11 @@ import {
   PROBLEM_KEYS,
 } from "@/components/settings/chrome-connect-settings"
 import { ChromeEvalPanelSwitch } from "@/components/settings/chrome-eval-switch"
+import {
+  reachGaps,
+  useRemoteBrowserReach,
+} from "@/components/browser/use-remote-browser-reach"
 import { useMinuteNow } from "@/hooks/use-minute-now"
-import { useTabStore } from "@/contexts/tab-context"
 import { openSettingsWindow, setCodegMcpToolGroup } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import {
@@ -129,13 +132,7 @@ import {
   subscribeChromeSites,
   type ChromeSites,
 } from "@/lib/browser/chrome-sites"
-import { useConversationDeviceState } from "@/lib/cowork/conversation-device"
-import { getThisDevice } from "@/lib/cowork/host-devices"
-import {
-  lendBrowserSwitch,
-  remoteBrowserReach,
-  type RemoteBrowserReach,
-} from "@/lib/cowork/remote-browser"
+import { lendBrowserSwitch } from "@/lib/cowork/remote-browser"
 import { isDesktop } from "@/lib/platform"
 import { isRemoteDesktopMode } from "@/lib/transport"
 import { formatTimeAgo } from "@/lib/relative-time"
@@ -192,23 +189,19 @@ function ChromeItem({ className }: { className?: string }) {
     Record<string, ChromeActivityEntry[]>
   >({})
   const scope = chromeAgentsScope(getCurrentWindowLabel())
-  // 远端窗口：服务器上的智能体还缺哪几样才看得到这台电脑的标签（#1060）
-  const [reach, setReach] = useState<RemoteBrowserReach | null>(null)
-  const [reachAsked, setReachAsked] = useState(0)
+  // 远端窗口：服务器上的智能体还缺哪几样才看得到这台电脑的标签（#1060）。
+  // 面板打开时、点了「打开」以后再问一次（设置窗口里也能改）；面板关着时
+  // 不问，免得多一路定时轮询。和内置浏览器的分享按钮共用（#2579）。
+  const {
+    reach,
+    pickedHere,
+    canPickHere,
+    recheck: recheckReach,
+    turnOnBrowserTools,
+    pickThisComputer,
+  } = useRemoteBrowserReach(open)
   /** 交给智能体的标签（读或操作）。 */
   const [shared, setShared] = useState<ReadonlySet<string>>(() => new Set())
-  /** 这台电脑在服务器设备簿里的 id；老版本的 app 没有。 */
-  const [thisDeviceId, setThisDeviceId] = useState<string | null>(null)
-  // 当前对话在数据库里的编号（新对话还没存进去时没有），和输入框下面的
-  // 「选电脑」按钮问的是同一个；面板关着时不问，免得多一路定时轮询
-  const activeConversationId = useTabStore((s) => {
-    const tab = s.tabs.find((x) => x.id === s.activeTabId)
-    if (!tab || tab.kind !== "conversation") return null
-    return tab.conversationId ?? null
-  })
-  const deviceState = useConversationDeviceState(
-    open && isRemoteDesktopMode() ? activeConversationId : null
-  )
   const lendFailed = (error: unknown) =>
     toast.error(t("lendFailed", { message: toErrorMessage(error) }))
 
@@ -248,25 +241,6 @@ function ChromeItem({ className }: { className?: string }) {
       cancelled = true
     }
   }, [open])
-
-  // 面板打开时、点了「打开」以后再问一次：设置窗口里也能改
-  useEffect(() => {
-    if (!open || !isRemoteDesktopMode()) return
-    let cancelled = false
-    remoteBrowserReach()
-      .then((next) => {
-        if (!cancelled) setReach(next)
-      })
-      .catch(() => {})
-    getThisDevice()
-      .then((device) => {
-        if (!cancelled) setThisDeviceId(device?.id ?? null)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [open, reachAsked])
 
   useEffect(() => {
     let cancelled = false
@@ -391,25 +365,7 @@ function ChromeItem({ className }: { className?: string }) {
         )
       }
     }
-    if (on) setReachAsked((n) => n + 1)
-  }
-
-  const turnOnBrowserTools = async () => {
-    await lendBrowser(lendFailed)
-    setReachAsked((n) => n + 1)
-  }
-
-  /** 给当前对话选这台电脑：能分开选时只改浏览器那一样，命令行那台不动。 */
-  const pickThisComputer = async () => {
-    if (!deviceState || !thisDeviceId) return
-    try {
-      await deviceState.pick(
-        thisDeviceId,
-        deviceState.canSplit ? "browser" : undefined
-      )
-    } catch (error) {
-      toast.error(t("reachPickFailed", { message: toErrorMessage(error) }))
-    }
+    if (on) recheckReach()
   }
 
   const noteLevel = (tabId: string, level: GrantLevel) => {
@@ -466,26 +422,11 @@ function ChromeItem({ className }: { className?: string }) {
   const sitesPaused = sites?.paused === true
   // 只算还在列表里的标签：关掉的标签不再算交出
   const anyShared = tabs.some((tab) => shared.has(tab.id))
-  // 当前对话浏览器用的那台：能分开选的服务器看浏览器那一样，否则只有一台
-  const conversationBrowser = deviceState
-    ? deviceState.canSplit
-      ? (deviceState.answer.browserDevice ?? null)
-      : deviceState.answer.device
-    : null
-  /** 当前对话已经选了这台：不用再提选电脑。 */
-  const pickedHere =
-    thisDeviceId !== null && conversationBrowser?.id === thisDeviceId
-  /** 能在这里替当前对话选这台。 */
-  const canPickHere =
-    deviceState !== null && deviceState.canPick && thisDeviceId !== null
   // 没交出标签、也没开开关时，用户还没想让服务器上的智能体用，不提示
+  const gaps = reachGaps(reach, pickedHere)
   const reachItems =
-    reach && isRemoteDesktopMode() && (agents || anyShared)
-      ? {
-          tools: !reach.browserTools,
-          agents: !agents && anyShared,
-          pick: reach.devices > 1 && !pickedHere,
-        }
+    gaps && isRemoteDesktopMode() && (agents || anyShared)
+      ? { ...gaps, agents: !agents && anyShared }
       : null
   const showReach =
     reachItems !== null &&

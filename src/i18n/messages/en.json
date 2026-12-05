@@ -8554,6 +8554,7 @@
       "remoteWindow": "Agents of a remote workspace run on its host and can't use this computer's browser",
       "shared": "Shared",
       "sharedControl": "Shared · can act",
+      "sharedNotReachable": "Shared, but the server's agents can't see it yet",
       "sharedWith": "Agents can read {origin}",
       "sharedWithControl": "Agents can read and act on {origin}",
       "sharedScope": "Sharing ends as soon as the page leaves this site.",

@@ -8554,6 +8554,7 @@
       "remoteWindow": "Los agentes de un espacio de trabajo remoto se ejecutan en su host y no pueden usar el navegador de este equipo",
       "shared": "Compartida",
       "sharedControl": "Compartida · puede actuar",
+      "sharedNotReachable": "Compartida, pero los agentes del servidor aún no pueden verla",
       "sharedWith": "Los agentes pueden leer {origin}",
       "sharedWithControl": "Los agentes pueden leer y actuar en {origin}",
       "sharedScope": "El acceso termina en cuanto la página sale de este sitio.",

@@ -8554,6 +8554,7 @@
       "remoteWindow": "リモートワークスペースのエージェントはそのホスト上で動いており、このコンピューターのブラウザーは使えません",
       "shared": "共有中",
       "sharedControl": "共有中 · 操作可",
+      "sharedNotReachable": "共有中ですが、サーバー上のエージェントにはまだ見えません",
       "sharedWith": "エージェントは {origin} を読み取れます",
       "sharedWithControl": "エージェントは {origin} を読み取り、操作できます",
       "sharedScope": "ページがこのサイトを離れた時点で共有は終了します。",

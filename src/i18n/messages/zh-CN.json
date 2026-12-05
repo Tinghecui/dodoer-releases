@@ -8554,6 +8554,7 @@
       "remoteWindow": "远程工作区的智能体运行在它的主机上，无法使用这台电脑的浏览器",
       "shared": "已共享",
       "sharedControl": "已共享 · 可操作",
+      "sharedNotReachable": "已共享，但服务器上的智能体还看不到",
       "sharedWith": "智能体可读取 {origin}",
       "sharedWithControl": "智能体可以读取并操作 {origin}",
       "sharedScope": "页面一旦离开该站点，共享即结束。",

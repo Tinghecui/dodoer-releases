@@ -443,15 +443,20 @@ pub(crate) fn find_static_dir_tauri(app: &tauri::AppHandle) -> PathBuf {
 
 pub(crate) fn find_static_dir_fallback() -> PathBuf {
     // Dev mode: "out/" is at the project root, which is one level above src-tauri/.
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let project_out = manifest_dir.parent().map(|p| p.join("out"));
-    if let Some(ref out) = project_out {
-        if out.join("index.html").exists() {
-            tracing::info!(
-                "[WEB] Serving static files from project out/: {}",
-                out.display()
-            );
-            return out.clone();
+    // 只在开发版里编进去：`env!("CARGO_MANIFEST_DIR")` 会把构建机的源码目录写进程序，
+    // `--remap-path-prefix` 管不到；正式版有明确的网页目录，用不上这段兜底。
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let project_out = manifest_dir.parent().map(|p| p.join("out"));
+        if let Some(ref out) = project_out {
+            if out.join("index.html").exists() {
+                tracing::info!(
+                    "[WEB] Serving static files from project out/: {}",
+                    out.display()
+                );
+                return out.clone();
+            }
         }
     }
 
@@ -1453,5 +1458,12 @@ mod static_dir_standalone_tests {
             find_static_dir_fallback()
         };
         assert_eq!(find_static_dir_standalone(None), expected);
+    }
+
+    #[test]
+    fn fallback_without_project_out_uses_cwd_out() {
+        // 开发版可能先命中项目根目录的 out/，正式版直接用当前目录下的 out；
+        // 两条路的结果都以 out 结尾，这里只断言结尾，不看项目根目录下有没有 out/。
+        assert!(find_static_dir_fallback().ends_with("out"));
     }
 }

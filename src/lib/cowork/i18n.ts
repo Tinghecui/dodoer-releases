@@ -365,6 +365,14 @@ const en = {
   serversForgetLabel: "Forget sign-in for {name}",
   serversToken: "Access token",
   serversTokenPlaceholder: "Optional, for a server without the portal",
+  // #2462：桌面远程窗口令牌失效、令牌读不到时的死路页（`remote-connection-context.tsx`）：
+  // 「重新登录」在浏览器里打开团队登录页，登录后点「在桌面 app 里打开」，窗口自己恢复。
+  remoteRelogin: "Sign in again",
+  remoteReloginExpired:
+    'This device\'s sign-in to "{name}" is no longer valid on the server. "Sign in again" opens your team\'s sign-in page in the browser; after signing in, click "Open in desktop app" there and this window recovers by itself.',
+  remoteReloginTokenUnreadable:
+    'Couldn\'t read this device\'s sign-in to "{name}" from the system keychain (the keychain prompt may have been denied). "Sign in again" opens your team\'s sign-in page in the browser; after signing in, click "Open in desktop app" there and this window recovers by itself.',
+  remoteReloginFailed: "Couldn't open the browser: {message}",
 }
 
 export type CoworkTextKey = keyof typeof en
@@ -655,6 +663,12 @@ const zhCN: Record<CoworkTextKey, string> = {
   serversForgetLabel: "忘记 {name} 的登录",
   serversToken: "访问令牌",
   serversTokenPlaceholder: "可不填，没有门户的服务器用",
+  remoteRelogin: "重新登录",
+  remoteReloginExpired:
+    "这台设备在服务器「{name}」上的登录已失效。点「重新登录」会在浏览器里打开团队的登录页，登录后点「在桌面 app 里打开」，这个窗口会自己恢复。",
+  remoteReloginTokenUnreadable:
+    "读不到这台设备保存在系统钥匙串里的「{name}」登录信息（钥匙串弹框可能被拒绝了）。点「重新登录」会在浏览器里打开团队的登录页，登录后点「在桌面 app 里打开」，这个窗口会自己恢复。",
+  remoteReloginFailed: "没能打开浏览器：{message}",
 }
 
 const zhTW: Record<CoworkTextKey, string> = {
@@ -945,6 +959,12 @@ const zhTW: Record<CoworkTextKey, string> = {
   serversForgetLabel: "忘記 {name} 的登入",
   serversToken: "存取權杖",
   serversTokenPlaceholder: "可不填，沒有入口網站的伺服器用",
+  remoteRelogin: "重新登入",
+  remoteReloginExpired:
+    "這台裝置在伺服器「{name}」上的登入已失效。點「重新登入」會在瀏覽器裡開啟團隊的登入頁，登入後點「在桌面 app 中開啟」，這個視窗會自己恢復。",
+  remoteReloginTokenUnreadable:
+    "讀不到這台裝置儲存在系統鑰匙圈裡的「{name}」登入資訊（鑰匙圈提示可能被拒絕了）。點「重新登入」會在瀏覽器裡開啟團隊的登入頁，登入後點「在桌面 app 中開啟」，這個視窗會自己恢復。",
+  remoteReloginFailed: "無法開啟瀏覽器：{message}",
 }
 
 const CATALOGS: Record<string, Record<CoworkTextKey, string>> = {

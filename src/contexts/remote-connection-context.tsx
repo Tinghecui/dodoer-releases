@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react"
-import { Loader2, Monitor } from "lucide-react"
+import { Loader2, LogIn, Monitor } from "lucide-react"
 import { useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
@@ -27,8 +27,11 @@ import {
   openLocalWorkspace,
 } from "@/lib/remote-workspace"
 import { toErrorMessage } from "@/lib/app-error"
-import { isDesktop } from "@/lib/platform"
+import { isDesktop, openUrl } from "@/lib/platform"
 import type { RemoteWorkspaceConnection } from "@/lib/types"
+import { COWORK_ACCOUNT_URL } from "@/lib/cowork/account"
+import { getCachedCoworkInfo, isCoworkInfoLoaded } from "@/lib/cowork/info"
+import { useCoworkText } from "@/lib/cowork/i18n"
 
 interface RemoteConnectionContextValue {
   connection: RemoteWorkspaceConnection | null
@@ -85,18 +88,73 @@ export function useResetBackendScopedStoresOnIdentityChange(
  * A remote window the gate cannot let through: the connection could not be
  * loaded, or its credentials expired. Nothing of the workspace is rendered —
  * no status bar, so no Quick actions — and Windows has no application menu,
- * so this screen carries the way back to the local workspace itself. The
- * expired notice also asks for the token to be updated, which is done from
- * another window.
+ * so this screen carries the way back to the local workspace itself.
+ *
+ * #2462：令牌失效、令牌读不到的两页还带「重新登录」（`relogin` 给了连接的地址时）：
+ * 在系统浏览器里打开团队的登录页，登录后点「在桌面 app 里打开」，换好的令牌经
+ * `remote-connection://token-updated` 回到这个窗口，gate 重读连接、自己恢复。
  *
  * Desktop only: a web client has no local workspace window to bring up.
  */
-function RemoteConnectionDeadEnd({ message }: { message: string }) {
+function RemoteConnectionDeadEnd({
+  message,
+  relogin,
+}: {
+  message: string
+  relogin?: { baseUrl: string }
+}) {
   return (
     <div className="flex h-dvh flex-col items-center justify-center gap-3 bg-background p-6 text-center text-sm">
       <p className="text-destructive">{message}</p>
+      {relogin && <ReloginButton baseUrl={relogin.baseUrl} />}
       {isDesktop() && <OpenLocalWorkspaceButton />}
     </div>
+  )
+}
+
+/**
+ * 死路页上该不该给「重新登录」：只在桌面窗口里，而且服务器没有明说自己没有门户
+ * （读到过 `cowork_info`、`portal` 不是真的，就是没有门户的服务器，`/_cowork/account`
+ * 在那边打不开，文案和按钮照旧）。令牌读不到时根本连不上服务器、读不到
+ * `cowork_info`，这种「不知道」按有门户算：这种连接几乎都是从门户一键连上的。
+ *
+ * 不看 `COWORK_BUILD`：桌面安装包按 `NEXT_PUBLIC_PRODUCT_NAME=dodoer` 编，
+ * `COWORK_BUILD` 在桌面上总是 false，按它判断按钮就永远不出来。
+ */
+function reloginOffered(): boolean {
+  if (!isDesktop()) return false
+  if (!isCoworkInfoLoaded()) return true
+  return getCachedCoworkInfo()?.portal === true
+}
+
+/** `<连接地址>/_cowork/account`：nginx 把它带到门户的账户页，没登录先到登录页。 */
+function coworkAccountUrlOf(baseUrl: string): string {
+  return `${baseUrl.replace(/\/+$/, "")}${COWORK_ACCOUNT_URL}`
+}
+
+function ReloginButton({ baseUrl }: { baseUrl: string }) {
+  const ct = useCoworkText()
+  const [failure, setFailure] = useState<string | null>(null)
+
+  const handleClick = () => {
+    setFailure(null)
+    openUrl(coworkAccountUrlOf(baseUrl)).catch((err) =>
+      setFailure(toErrorMessage(err))
+    )
+  }
+
+  return (
+    <>
+      <Button size="sm" onClick={handleClick}>
+        <LogIn />
+        {ct("remoteRelogin")}
+      </Button>
+      {failure !== null && (
+        <p role="alert" className="text-xs text-destructive">
+          {ct("remoteReloginFailed", { message: failure })}
+        </p>
+      )}
+    </>
   )
 }
 
@@ -129,6 +187,7 @@ function OpenLocalWorkspaceButton() {
 
 export function RemoteConnectionGate({ children }: { children: ReactNode }) {
   const t = useTranslations("RemoteWorkspace")
+  const ct = useCoworkText()
   const searchParams = useSearchParams()
   const rawId = searchParams.get("remoteConnectionId")
   const remoteConnectionId = rawId ? Number(rawId) : null
@@ -312,20 +371,36 @@ export function RemoteConnectionGate({ children }: { children: ReactNode }) {
     )
   }
 
+  // 「重新登录」要的地址和名字从 state 里拿：死路页不挂 context
+  const relogin =
+    (tokenUnreadable || expired) && connection && reloginOffered()
+      ? { baseUrl: connection.base_url }
+      : undefined
+
   if (tokenUnreadable) {
+    const name = connection?.name ?? ""
     return (
       <RemoteConnectionDeadEnd
-        message={t("connectionTokenUnreadable", {
-          name: connection?.name ?? "",
-        })}
+        message={
+          relogin
+            ? ct("remoteReloginTokenUnreadable", { name })
+            : t("connectionTokenUnreadable", { name })
+        }
+        relogin={relogin}
       />
     )
   }
 
   if (expired) {
+    const name = connection?.name ?? ""
     return (
       <RemoteConnectionDeadEnd
-        message={t("connectionExpired", { name: connection?.name ?? "" })}
+        message={
+          relogin
+            ? ct("remoteReloginExpired", { name })
+            : t("connectionExpired", { name })
+        }
+        relogin={relogin}
       />
     )
   }

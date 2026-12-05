@@ -88,7 +88,8 @@ describe("RemoteConnectionGate failure recovery", () => {
 
     expect(screen.queryByText("Workspace stays open")).not.toBeInTheDocument()
     expect(screen.queryByText("Remote status")).not.toBeInTheDocument()
-    expect(screen.getByText(/expired/i)).toBeInTheDocument()
+    // #2462：桌面窗口里说的是登录失效、点「重新登录」，不再是「已过期、更新 Token」
+    expect(screen.getByText(/no longer valid/i)).toBeInTheDocument()
   })
 
   it("binds recovery to the existing transport instead of reloading the window", async () => {
@@ -182,7 +183,7 @@ describe("RemoteConnectionGate token updated from the portal", () => {
       .mockResolvedValueOnce(fresh)
     await renderPlainGate()
     act(() => mocks.configure.mock.calls[0][0].onUnauthorized?.())
-    expect(screen.getByText(/expired/i)).toBeInTheDocument()
+    expect(screen.getByText(/no longer valid/i)).toBeInTheDocument()
 
     await announce(17)
 

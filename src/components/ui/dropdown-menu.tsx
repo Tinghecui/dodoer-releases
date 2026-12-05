@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils"
 import { CheckIcon, ChevronRightIcon } from "lucide-react"
 import { acquireNativeSurfaceOcclusionFor } from "@/lib/browser/native-surface-occlusion"
 import { attachRef } from "@/lib/attach-ref"
+import { useSubmenuViewportClamp } from "./submenu-viewport-clamp"
 
 function DropdownMenu({
   ...props
@@ -257,11 +258,14 @@ function DropdownMenuSubTrigger({
 
 function DropdownMenuSubContent({
   className,
+  ref,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
+  const clampRef = useSubmenuViewportClamp(ref)
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.SubContent
+        ref={clampRef}
         data-slot="dropdown-menu-sub-content"
         className={cn(
           "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 lg lg-pane lg-menu text-popover-foreground min-w-36 rounded-[0.8125rem] p-[5px] duration-100 z-50 origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden",

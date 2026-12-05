@@ -635,3 +635,19 @@ describe("QuickMessagesSettings 空白校验", () => {
     ).toBe("First")
   })
 })
+
+// 窄栏：左栏太窄时「新建」换到下一行，搜索框不被挤没。
+describe("QuickMessagesSettings 窄栏换行", () => {
+  it("搜索框和「新建」那一行能换行，搜索框留有最小宽度", async () => {
+    api.quickMessagesList.mockResolvedValue([])
+    renderPage()
+
+    const search = await screen.findByPlaceholderText(qm.searchPlaceholder)
+    expect(search.className).toContain("flex-[1_1_8rem]")
+    const row = search.parentElement as HTMLElement
+    expect(row.className).toContain("flex-wrap")
+    expect(
+      row.contains(screen.getByRole("button", { name: qm.actions.new }))
+    ).toBe(true)
+  })
+})

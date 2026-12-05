@@ -680,6 +680,36 @@ describe("CommitWorkspace with a renamed file", () => {
   })
 })
 
+// 窄栏：「取消」和提交按钮组那一行放不下时换行，提交按钮的文字截断而不是把「取消」挤出去。
+describe("CommitWorkspace in a narrow column", () => {
+  it("wraps the cancel and commit row and lets the commit label truncate", async () => {
+    api.gitStatus.mockResolvedValue([{ status: "M", file: "notes.md" }])
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <CommitWorkspace folderPath="/repo" folderId={1} onCancel={() => {}} />
+      </NextIntlClientProvider>
+    )
+
+    const commit = await screen.findByRole("button", { name: "Commit (1)" })
+    const cancel = screen.getByRole("button", { name: "Cancel" })
+    const group = commit.parentElement as HTMLElement
+    const row = group.parentElement as HTMLElement
+    expect(row.contains(cancel)).toBe(true)
+    expect(row.className.split(/\s+/)).toContain("flex-wrap")
+    expect(group.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["min-w-0", "max-w-full"])
+    )
+    expect(commit.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["min-w-0", "shrink"])
+    )
+    const label = Array.from(commit.querySelectorAll("span")).find(
+      (span) => span.textContent === "Commit (1)"
+    )
+    expect(label).toBeTruthy()
+    expect(label?.className).toContain("truncate")
+  })
+})
+
 // 提交页对没法以文本预览的文件说明原因，不再画成整段删行（ACanvasHERE/dodoer#2165）。
 describe("CommitWorkspace preview notices", () => {
   const TOO_LARGE = {

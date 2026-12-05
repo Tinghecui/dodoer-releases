@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils"
 import { ChevronRightIcon } from "lucide-react"
 import { acquireNativeSurfaceOcclusionFor } from "@/lib/browser/native-surface-occlusion"
 import { attachRef } from "@/lib/attach-ref"
+import { useSubmenuViewportClamp } from "./submenu-viewport-clamp"
 
 function ContextMenu({
   ...props
@@ -27,18 +28,20 @@ function ContextMenuContent({
   ref,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
+  // 离窗口边太近时整块挪回窗口里（和子菜单同一套，见 submenu-viewport-clamp）。
+  const clampRef = useSubmenuViewportClamp(ref)
   // Occlusion lease for the built-in browser, held while the menu's DOM
   // exists (see dialog.tsx).
   const contentRef = React.useCallback(
     (node: HTMLDivElement | null) => {
-      const detach = attachRef(ref, node)
+      const detach = attachRef(clampRef, node)
       const release = acquireNativeSurfaceOcclusionFor("context-menu", true)
       return () => {
         release()
         detach()
       }
     },
-    [ref]
+    [clampRef]
   )
   return (
     <ContextMenuPrimitive.Portal>
@@ -46,7 +49,7 @@ function ContextMenuContent({
         ref={contentRef}
         data-slot="context-menu-content"
         className={cn(
-          "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 lg lg-pane lg-menu text-popover-foreground min-w-36 rounded-[0.8125rem] p-[5px] duration-100 z-50 overflow-hidden",
+          "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 lg lg-pane lg-menu text-popover-foreground min-w-36 max-w-[calc(100vw-1rem)] rounded-[0.8125rem] p-[5px] duration-100 z-50 overflow-hidden",
           className
         )}
         {...props}
@@ -110,11 +113,14 @@ function ContextMenuSubTrigger({
 
 function ContextMenuSubContent({
   className,
+  ref,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
+  const clampRef = useSubmenuViewportClamp(ref)
   return (
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.SubContent
+        ref={clampRef}
         data-slot="context-menu-sub-content"
         className={cn(
           "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 lg lg-pane lg-menu text-popover-foreground min-w-36 rounded-[0.8125rem] p-[5px] duration-100 z-50 overflow-hidden",

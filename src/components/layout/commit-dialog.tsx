@@ -1502,11 +1502,11 @@ export function CommitWorkspace({
                 onOpenChange={generation.setSettingsOpen}
                 folderId={projectFolderId ?? folderId ?? null}
               />
-              <div className="mt-3 flex items-center justify-end gap-2">
+              <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
                 <Button variant="outline" onClick={onCancel}>
                   {tCommon("cancel")}
                 </Button>
-                <div className="flex">
+                <div className="flex min-w-0 max-w-full">
                   <Button
                     disabled={
                       committing ||
@@ -1515,12 +1515,14 @@ export function CommitWorkspace({
                       selected.size === 0
                     }
                     onClick={() => handleCommit()}
-                    className="rounded-r-none"
+                    className="min-w-0 shrink rounded-r-none"
                   >
                     {committing && (
                       <Loader2 className="mr-1 h-4 w-4 animate-spin" />
                     )}
-                    {t("commitButton", { count: selected.size })}
+                    <span className="truncate">
+                      {t("commitButton", { count: selected.size })}
+                    </span>
                   </Button>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>

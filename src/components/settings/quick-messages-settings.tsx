@@ -477,11 +477,12 @@ export function QuickMessagesSettings() {
           >
             <div className="min-h-0 h-full min-w-0 rounded-lg border bg-card flex flex-col overflow-hidden lg:rounded-r-none">
               <div className="border-b p-3 space-y-2.5">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Input
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
                     placeholder={t("searchPlaceholder")}
+                    className="flex-[1_1_8rem]"
                   />
                   <Button size="sm" onClick={handleCreate} disabled={saving}>
                     <Plus className="h-3.5 w-3.5" />

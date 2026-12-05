@@ -810,26 +810,24 @@ fn should_emit_watch_event(kind: &EventKind) -> bool {
 
 /// `git status --porcelain=v1` 只在改名（R）、复制（C）的行里用「旧 -> 新」
 /// 写两个路径；别的状态（比如未跟踪的 `docs/x -> y.md`）「 -> 」是文件名的一部分，
-/// 不能拆。
+/// 不能拆。文件名首尾的空格也是名字的一部分，不能 trim（#2590）。
 fn normalize_git_status_path(status: &str, path: &str) -> String {
-    let normalized = path.trim().replace('\\', "/");
+    let normalized = path.replace('\\', "/");
     let is_rename_or_copy = status.contains(['R', 'C']);
     if let Some(index) = normalized.rfind(" -> ").filter(|_| is_rename_or_copy) {
-        return normalized[index + 4..]
-            .trim()
-            .trim_end_matches('/')
-            .to_string();
+        return normalized[index + 4..].trim_end_matches('/').to_string();
     }
     normalized.trim_end_matches('/').to_string()
 }
 
 /// The path `git status` gives the file numstat counted: for a rename, its new
-/// side (see [`folders::numstat_rename_sides`]).
+/// side (see [`folders::numstat_rename_sides`]). 不 trim：首尾的空格是文件名
+/// 的一部分，要和 `git status` 给的路径一字不差（#2590）。
 fn normalize_numstat_path(path: &str) -> String {
-    let trimmed = path.trim().replace('\\', "/");
-    match folders::numstat_rename_sides(&trimmed) {
+    let normalized = path.replace('\\', "/");
+    match folders::numstat_rename_sides(&normalized) {
         Some((_, new)) => new,
-        None => trimmed,
+        None => normalized,
     }
 }
 
@@ -2568,6 +2566,60 @@ mod tests {
         assert_eq!(normalize_git_status_path("RM", "a.rs -> d/b.rs"), "d/b.rs");
         assert_eq!(normalize_git_status_path("C", "a.rs -> b.rs"), "b.rs");
         assert_eq!(normalize_git_status_path("??", "docs/sub/"), "docs/sub");
+        // 文件名首尾的空格是名字的一部分，不能去掉（#2590）
+        assert_eq!(
+            normalize_git_status_path("??", "qa trailing "),
+            "qa trailing "
+        );
+        assert_eq!(normalize_git_status_path("M", " lead.txt"), " lead.txt");
+        assert_eq!(
+            normalize_git_status_path("R", "old.txt -> new trailing "),
+            "new trailing "
+        );
+    }
+
+    #[test]
+    fn normalize_numstat_path_keeps_edge_spaces() {
+        assert_eq!(normalize_numstat_path("qa trailing "), "qa trailing ");
+        assert_eq!(normalize_numstat_path(" lead.txt"), " lead.txt");
+        assert_eq!(
+            normalize_numstat_path("old.txt => new trailing "),
+            "new trailing "
+        );
+    }
+
+    /// 末尾带空格的文件：快照要原样列出路径，行数也要对得上（#2590）。
+    #[tokio::test]
+    async fn collect_git_snapshot_keeps_trailing_space_in_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let path = root.to_str().expect("utf-8 path");
+        git_run(root, &["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("qa trailing "), "one\n").expect("write");
+        git_run(root, &["add", "-A"]);
+        git_run(root, &["commit", "-q", "-m", "base"]);
+
+        std::fs::write(root.join("qa trailing "), "one\ntwo\n").expect("write");
+        std::fs::write(root.join("new trailing "), "x\n").expect("write");
+
+        let entries = collect_git_snapshot(path).await.expect("git snapshot");
+        assert_eq!(
+            entries,
+            vec![
+                WorkspaceGitEntry {
+                    path: "new trailing ".to_string(),
+                    status: "??".to_string(),
+                    additions: 0,
+                    deletions: 0,
+                },
+                WorkspaceGitEntry {
+                    path: "qa trailing ".to_string(),
+                    status: "M".to_string(),
+                    additions: 1,
+                    deletions: 0,
+                },
+            ]
+        );
     }
 
     /// A staged rename is counted under its new path, which `git status` and

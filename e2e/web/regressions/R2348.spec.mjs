@@ -2,6 +2,8 @@
 // 用例在 demo 根目录放一个指向外部临时目录的软链，外部目录里放 note.txt；结束时关掉开过的文件标签，删掉软链和外部目录。
 // 用 .txt 不用 .md：Markdown 点开是渲染视图，要先切到源码才能改。
 // 不改 alice 的设置。只在现搭的真 Cowork 上走（要往 demo 里放软链）。
+// 外部目录放在 alice 家目录下、demo 以外，不放 /tmp：员工的 codeg 服务开着 PrivateTmp，
+// 它看到的 /tmp 是自己那一份，runner 在 /tmp 建的目录它看不到，软链就成了失效的链接，文件树里展开不了。
 import { execFileSync } from "node:child_process"
 import {
   test,
@@ -65,8 +67,12 @@ test("R2348 编辑器保存不经软链写到工作区外", async ({ page }) => 
   const link = `r2348-${id}`
   const note = "note.txt"
   const original = "hello\n"
-  // 工作区外的目录：alice 自己的临时目录
-  const outside = asAlice(["mktemp", "-d"]).trim()
+  // 工作区外的目录：alice 家目录下、demo 以外（不用 /tmp，原因见文件开头）
+  const outside = asAlice([
+    "mktemp",
+    "-d",
+    "/home/cw-alice/r2348-out-XXXXXX",
+  ]).trim()
   writeAsAlice(`${outside}/${note}`, original)
   asAlice(["ln", "-s", outside, `${DEMO}/${link}`])
   try {
@@ -128,8 +134,8 @@ test("R2348 编辑器保存不经软链写到工作区外", async ({ page }) => 
     try {
       asAlice(["rm", "-f", `${DEMO}/${link}`])
     } catch {}
-    // 只删 mktemp 给的那个临时目录
-    if (/^\/tmp\/tmp\.\w+$/.test(outside)) {
+    // 只删 mktemp 给的那个目录
+    if (/^\/home\/cw-alice\/r2348-out-\w+$/.test(outside)) {
       try {
         asAlice(["rm", "-rf", outside])
       } catch {}

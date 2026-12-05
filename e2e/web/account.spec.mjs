@@ -1,6 +1,8 @@
 // 固定用例：账户（登录失效以后怎么回来）。
 // Q17（#2462）：门户会话过期后，「会话已过期」弹框里点一次「前往登录」就到门户登录页，登录完回到原来那一页。
 // 只在现搭的真 Cowork 上走：要删 alice 的门户 cookie，验收机的长期账户不动，裸 codeg-server 没有门户。
+// A7（#2463）：CoTeam 的登录页说团队账户和「我的设备」，不再说上游的「桌面端」「设置 → Web 服务」。
+// 每条测试一个新的浏览器上下文；用例之间互不依赖。
 import {
   test,
   expect,
@@ -78,4 +80,50 @@ test("Q17 登录过期后一次点击回到原来那一页", async ({ page }) =>
     }
   )
   await shot(page, "Q17", "back-to-account")
+})
+
+test("A7 CoTeam 的登录页不再说上游的话", async ({ page }) => {
+  test.skip(!COWORK, "只在真 Cowork 上走")
+  // 真 Cowork 上 nginx 先把没登录的请求送去门户（A1），工作区自带的登录页
+  // 露不出来；这一页只在服务器连不上这类情况下才亮出表单。所以先从门户登录，
+  // 再让这个页面的健康检查连不上，打开 /login?token=wrong：表单带着
+  // 「无法连接到服务器」出来，错误的令牌也不会真的发到服务器（不记令牌错误）。
+  await portalLogin(page, ME.name, ME.password, {
+    expectHost: hostOf(ME.url),
+  })
+  await page.route("**/api/health", (route) => route.abort())
+  await point(
+    "打开工作区的 /login?token=wrong，令牌表单和「无法连接到服务器」出来",
+    "CoTeam 的登录页没有亮出令牌表单",
+    async () => {
+      await page.goto(`${ME.url}/login?token=wrong`)
+      await expect(page.locator('input[type="password"]')).toBeVisible({
+        timeout: 30_000,
+      })
+      await expect(
+        page.getByText(/无法连接到服务器|Unable to connect to the server/)
+      ).toBeVisible()
+    }
+  )
+  await point(
+    "登录页上有「我的设备」和「通过 CoTeam 门户登录」按钮",
+    "CoTeam 的登录页没说去「我的设备」建令牌，或没有门户登录按钮",
+    async () => {
+      await expect(page.getByText(/我的设备|My devices/)).toBeVisible()
+      await expect(
+        page.getByRole("link", {
+          name: /通过 CoTeam 门户登录|Sign in through the CoTeam portal/,
+        })
+      ).toBeVisible()
+    }
+  )
+  await point(
+    "登录页上没有「Web 服务」和「桌面端」字样",
+    "CoTeam 的登录页还在说「桌面端」「设置 → Web 服务」",
+    async () => {
+      const text = await page.evaluate(() => document.body.innerText)
+      expect(text).not.toMatch(/Web 服务|Web Service|桌面端|desktop app/)
+    }
+  )
+  await shot(page, "A7", "登录页说明")
 })

@@ -12,7 +12,7 @@
         },
         {
           "file": "e2e/web/account.spec.mjs",
-          "stories": ["Q17"]
+          "stories": ["Q17", "A7"]
         }
       ],
       "stories": "Q4（进别人的工作区）、A3、N4、Q13 只有故事，A3、Q13 常报问题"

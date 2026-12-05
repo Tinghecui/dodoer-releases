@@ -9,9 +9,22 @@ const store = vi.hoisted(() => ({ resumeWebAfterLogin: vi.fn() }))
 vi.mock("@/lib/transport/web-connection-store", () => ({
   resumeWebAfterLogin: store.resumeWebAfterLogin,
 }))
+// 测试默认按上游名字构建（vitest.config.ts）；CoTeam 的用例把开关临时打开。
+const build = vi.hoisted(() => ({ cowork: false }))
+vi.mock("@/lib/cowork/brand", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/cowork/brand")>()
+  return {
+    ...actual,
+    get COWORK_BUILD() {
+      return build.cowork
+    },
+  }
+})
 
 import LoginPage from "./page"
 import enMessages from "@/i18n/messages/en.json"
+import zhCNMessages from "@/i18n/messages/zh-CN.json"
+import { coworkText } from "@/lib/cowork/i18n"
 
 const reply = (status: number, challenge?: string) => ({
   ok: status >= 200 && status < 300,
@@ -29,6 +42,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  build.cowork = false
   vi.unstubAllGlobals()
   localStorage.clear()
   window.history.replaceState(null, "", "/")
@@ -225,5 +239,90 @@ describe("login page opened from a sign-in link", () => {
     expect(window.location.search).toBe("?token")
     expect(screen.getByPlaceholderText("Access Token")).toHaveValue("")
     expect(router.replace).not.toHaveBeenCalled()
+  })
+})
+
+// #2463：登录页的说明。上游构建照旧；CoTeam 构建不再说「连接到桌面端」
+// 「设置 → Web 服务」，改说团队账户和「我的设备」，门户登录放在表单上方。
+describe("login page wording", () => {
+  function openLink(locale: "en" | "zh-CN", url = "/login?token=wrong") {
+    window.history.replaceState(null, "", url)
+    render(
+      <NextIntlClientProvider
+        locale={locale}
+        messages={locale === "en" ? enMessages : zhCNMessages}
+      >
+        <LoginPage />
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("keeps the upstream subtitle and help text in an upstream build", async () => {
+    fetchMock.mockResolvedValue(reply(401, 'Bearer realm="codeg"'))
+    openLink("en")
+    expect(
+      await screen.findByText("Invalid token. Please check and try again.")
+    ).toBeInTheDocument()
+    expect(screen.getByText(enMessages.LoginPage.subtitle)).toBeInTheDocument()
+    expect(screen.getByText(enMessages.LoginPage.helpText)).toBeInTheDocument()
+    expect(
+      screen.queryByText(coworkText("en", "portalSignIn"))
+    ).not.toBeInTheDocument()
+  })
+
+  it("speaks of the team account and My devices in a CoTeam build", async () => {
+    build.cowork = true
+    fetchMock.mockResolvedValue(reply(401, 'Bearer realm="codeg"'))
+    openLink("zh-CN")
+    expect(
+      await screen.findByText(zhCNMessages.LoginPage.invalidToken)
+    ).toBeInTheDocument()
+    expect(screen.getByText(coworkText("zh-CN", "loginSubtitle"))).toBeVisible()
+    expect(screen.getByText(coworkText("zh-CN", "loginHelpText"))).toBeVisible()
+    expect(screen.getByText(/我的设备/)).toBeInTheDocument()
+    expect(
+      screen.queryByText(zhCNMessages.LoginPage.subtitle)
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(zhCNMessages.LoginPage.helpText)
+    ).not.toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/桌面端|Web 服务/)
+  })
+
+  it("puts the portal sign-in above the token form in a CoTeam build", async () => {
+    build.cowork = true
+    fetchMock.mockResolvedValue(reply(401, 'Bearer realm="codeg"'))
+    openLink("en")
+    await screen.findByText("Invalid token. Please check and try again.")
+    const portal = screen.getByRole("link", {
+      name: coworkText("en", "portalSignIn"),
+    })
+    const input = screen.getByPlaceholderText("Access Token")
+    const submit = screen.getByRole("button", { name: "Connect" })
+    // 门户在前，令牌输入框和提交按钮排在它下面
+    expect(
+      portal.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(
+      portal.compareDocumentPosition(submit) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(input.closest("form")?.contains(portal)).toBe(false)
+  })
+
+  it("shows both the portal sign-in and the form when the server is unreachable", async () => {
+    build.cowork = true
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"))
+    openLink("en", "/login?token=good")
+    expect(
+      await screen.findByText("Unable to connect to the server")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("link", { name: coworkText("en", "portalSignIn") })
+    ).toBeInTheDocument()
+    expect(screen.getByPlaceholderText("Access Token")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Connect" })).toBeInTheDocument()
+    expect(
+      screen.getByText(coworkText("en", "loginHelpText"))
+    ).toBeInTheDocument()
   })
 })

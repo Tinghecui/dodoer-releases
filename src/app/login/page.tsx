@@ -263,8 +263,21 @@ export default function LoginPage() {
       <div className="w-full max-w-sm space-y-6 px-4">
         <div className="space-y-2 text-center">
           <h1 className="text-2xl font-bold tracking-tight">{t("brand")}</h1>
-          <p className="text-sm text-muted-foreground">{t("subtitle")}</p>
+          <p className="text-sm text-muted-foreground">
+            {/* #2463：CoTeam 连的是团队的服务器，不说上游「连接到桌面端」 */}
+            {COWORK_BUILD ? ct("loginSubtitle") : t("subtitle")}
+          </p>
         </div>
+
+        {/* CoTeam 的主入口是门户登录：放在表单上方当主按钮，令牌表单排在下面 */}
+        {COWORK_BUILD && (
+          <a
+            href={COWORK_ACCOUNT_URL}
+            className="inline-flex h-10 w-full items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {ct("portalSignIn")}
+          </a>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
@@ -283,26 +296,21 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={!token || loading}
-            className="inline-flex h-10 w-full items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+            className={
+              // CoTeam 构建里主按钮是上面的门户登录，令牌的提交按钮退成次要样式
+              COWORK_BUILD
+                ? "inline-flex h-10 w-full items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium ring-offset-background transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                : "inline-flex h-10 w-full items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground ring-offset-background transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+            }
           >
             {loading ? t("connecting") : t("connect")}
           </button>
         </form>
 
         <p className="text-center text-xs text-muted-foreground">
-          {t("helpText")}
+          {/* #2463：设备令牌在团队账户页「我的设备」里建，不在「设置 → Web 服务」 */}
+          {COWORK_BUILD ? ct("loginHelpText") : t("helpText")}
         </p>
-
-        {COWORK_BUILD && (
-          <p className="text-center text-sm">
-            <a
-              href={COWORK_ACCOUNT_URL}
-              className="text-primary underline-offset-4 hover:underline"
-            >
-              {ct("portalSignIn")}
-            </a>
-          </p>
-        )}
       </div>
     </div>
   )

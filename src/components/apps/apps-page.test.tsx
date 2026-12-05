@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import type { ReactNode } from "react"
 import { toast } from "sonner"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import {
@@ -19,6 +19,7 @@ import {
   startWorkbenchApp,
 } from "@/lib/api"
 import { subscribe } from "@/lib/platform"
+import { MOBILE_LAYOUT_QUERY } from "@/lib/in-page-navigation"
 import type {
   WorkbenchApp,
   WorkbenchAppStatus,
@@ -183,25 +184,32 @@ const order = () =>
 const openButton = (id: string) => within(item(id)!).getAllByRole("button")[0]
 
 // jsdom 没有 PointerEvent：用带坐标的 MouseEvent 以 pointer* 的名字派发。
+// pointerType 不在 MouseEvent 的参数里，给了就直接挂到事件上。
 const pointer = (
   target: EventTarget,
   type: string,
   x: number,
   y: number,
-  init: MouseEventInit = {}
+  init: MouseEventInit & { pointerType?: string } = {}
 ) =>
   act(() => {
-    target.dispatchEvent(
-      new MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        clientX: x,
-        clientY: y,
-        button: 0,
-        ...init,
-      })
-    )
+    const { pointerType, ...mouseInit } = init
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: y,
+      button: 0,
+      ...mouseInit,
+    })
+    if (pointerType)
+      Object.defineProperty(event, "pointerType", { value: pointerType })
+    target.dispatchEvent(event)
   })
+
+// 等长按的计时器走完（钩子里是 500 毫秒）
+const waitLongPress = () =>
+  act(() => new Promise<void>((resolve) => setTimeout(resolve, 550)))
 
 const reorder = (ids: string[]) =>
   act(() => (motionFake.group.get("onReorder") as (ids: string[]) => void)(ids))
@@ -555,6 +563,37 @@ describe("AppsRouteLayer", () => {
     expect(screen.getAllByRole("button", { name: "Add app" }).length).toBe(2)
   })
 
+  it("adds the first app from the empty state of a fresh install", async () => {
+    savesEcho()
+    mockList.mockResolvedValue(snapshot([], []))
+    renderLayer()
+    expect(await screen.findByText("No apps yet")).toBeTruthy()
+    expect(order()).toEqual([])
+    const page = document.querySelector<HTMLElement>(
+      "[data-apps-page] section"
+    )!
+    await userEvent.click(within(page).getByRole("button", { name: "Add app" }))
+    const dialog = await screen.findByRole("dialog")
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Signals")
+    await userEvent.type(
+      within(dialog).getByLabelText("Address"),
+      "127.0.0.1:8787"
+    )
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }))
+
+    await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1))
+    const saved = mockSave.mock.calls[0][0]
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({
+      name: "Signals",
+      url: "http://127.0.0.1:8787",
+    })
+    await waitFor(() => expect(order()).toEqual([saved[0].id]))
+    expect(within(item(saved[0].id)!).getByText("Signals")).toBeTruthy()
+    expect(useWorkbenchAppsStore.getState().selectedId).toBe(saved[0].id)
+    expect(screen.queryByText("No apps yet")).toBeNull()
+  })
+
   it("draws the list as a card on the page's right that the corner button folds", async () => {
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
@@ -809,5 +848,217 @@ describe("dragging the list", () => {
     await act(async () => {})
     expect(mockSave).not.toHaveBeenCalled()
     expect(order()).toEqual(["alpha", "beta", "gamma"])
+  })
+})
+
+describe("moving a row with the keyboard", () => {
+  const altKey = (
+    target: HTMLElement,
+    key: string,
+    init: KeyboardEventInit = {}
+  ) => fireEvent.keyDown(target, { key, altKey: true, ...init })
+
+  it("moves the focused row one place with Option+Arrow, and keeps it focused", async () => {
+    savesEcho()
+    await renderThree()
+    const beta = openButton(BETA.id)
+    act(() => beta.focus())
+    // 浏览器里重排时被挪动的行会丢掉焦点；jsdom 不会，这里照浏览器的样子丢一次
+    const list = item(BETA.id)!.parentElement!
+    const dropFocus = new MutationObserver((records) => {
+      const moved = records.some((r) =>
+        [...r.addedNodes].some((node) => node.contains(document.activeElement))
+      )
+      if (moved) (document.activeElement as HTMLElement).blur()
+    })
+    dropFocus.observe(list, { childList: true })
+    altKey(beta, "ArrowDown")
+    await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1))
+    expect(mockSave).toHaveBeenCalledWith([ALPHA, GAMMA, BETA])
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "Moved to position 3",
+        expect.objectContaining({
+          action: expect.objectContaining({ label: "Undo" }),
+        })
+      )
+    )
+    await waitFor(() => expect(order()).toEqual(["alpha", "gamma", "beta"]))
+    await waitFor(() =>
+      expect(document.activeElement).toBe(openButton(BETA.id))
+    )
+    dropFocus.disconnect()
+
+    // 首行 Alt+↑、末行 Alt+↓ 不保存
+    altKey(openButton(ALPHA.id), "ArrowUp")
+    altKey(openButton(BETA.id), "ArrowDown")
+    // 同时按着别的修饰键不处理
+    altKey(openButton(GAMMA.id), "ArrowUp", { metaKey: true })
+    altKey(openButton(GAMMA.id), "ArrowUp", { ctrlKey: true })
+    altKey(openButton(GAMMA.id), "ArrowUp", { shiftKey: true })
+    // 不按 Alt 不处理
+    fireEvent.keyDown(openButton(GAMMA.id), { key: "ArrowUp" })
+    await act(async () => {})
+    expect(mockSave).toHaveBeenCalledTimes(1)
+  })
+
+  it("ignores Option+Arrow while a drag or a save is going on", async () => {
+    let finish: (() => void) | undefined
+    mockSave.mockImplementation(
+      (apps) =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve(
+              snapshot(
+                apps,
+                apps.map((app) => status(app.id))
+              )
+            )
+        })
+    )
+    await renderThree()
+    // 拖动中
+    reorder(["alpha", "gamma", "beta"])
+    altKey(openButton(ALPHA.id), "ArrowDown")
+    await act(async () => {})
+    expect(mockSave).not.toHaveBeenCalled()
+    // 松手后保存中
+    release(GAMMA.id)
+    await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1))
+    altKey(openButton(ALPHA.id), "ArrowDown")
+    await act(async () => {})
+    expect(mockSave).toHaveBeenCalledTimes(1)
+    await act(async () => finish?.())
+    await waitFor(() => expect(order()).toEqual(["alpha", "gamma", "beta"]))
+  })
+
+  it("puts a keyboard move back when it cannot be saved", async () => {
+    mockSave.mockRejectedValue(new Error("disk full"))
+    await renderThree()
+    altKey(openButton(ALPHA.id), "ArrowDown")
+    await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1))
+    expect(mockSave).toHaveBeenCalledWith([BETA, ALPHA, GAMMA])
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't save the apps",
+        expect.objectContaining({ description: "disk full" })
+      )
+    )
+    await waitFor(() => expect(order()).toEqual(["alpha", "beta", "gamma"]))
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+})
+
+describe("on a phone", () => {
+  beforeEach(() => {
+    // 手机布局、主指针是手指
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          matches:
+            query === MOBILE_LAYOUT_QUERY || query === "(pointer: coarse)",
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        }) as unknown as MediaQueryList
+    )
+  })
+  afterEach(() => {
+    vi.mocked(window.matchMedia).mockRestore()
+  })
+
+  it("drags a row across after a long press and saves once", async () => {
+    savesEcho()
+    await renderThree()
+    expect(motionFake.group.get("axis")).toBe("x")
+    // 手机上不显示拖动把手
+    expect(document.querySelector("[data-app-drag-handle]")).toBeNull()
+    const before = useWorkbenchAppsStore.getState().selectedId
+    expect(before).not.toBe(BETA.id)
+
+    const beta = openButton(BETA.id)
+    pointer(beta, "pointerdown", 10, 10, { pointerType: "touch" })
+    await waitLongPress()
+    expect(motionFake.controls.start).toHaveBeenCalledTimes(1)
+    expect(item(BETA.id)!.hasAttribute("data-dragging")).toBe(true)
+
+    liftOff(BETA.id)
+    reorder(["beta", "alpha", "gamma"])
+    expect(order()).toEqual(["beta", "alpha", "gamma"])
+    expect(mockSave).not.toHaveBeenCalled()
+    pointer(beta, "pointerup", 10, 10, { pointerType: "touch" })
+    release(BETA.id)
+    await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1))
+    expect(mockSave).toHaveBeenCalledWith([BETA, ALPHA, GAMMA])
+
+    // 长按松手后的那次点击不打开应用
+    fireEvent.click(openButton(BETA.id), { detail: 1 })
+    expect(useWorkbenchAppsStore.getState().selectedId).toBe(before)
+    expect(mockSave).toHaveBeenCalledTimes(1)
+  })
+
+  it("scrolls on a plain swipe and opens an app on a tap", async () => {
+    await renderThree()
+    const beta = openButton(BETA.id)
+    // 按下后 500 毫秒内横移超过 10 像素：是滚动，不开始拖
+    pointer(beta, "pointerdown", 10, 10, { pointerType: "touch" })
+    pointer(beta, "pointermove", 30, 10, { pointerType: "touch" })
+    await waitLongPress()
+    pointer(beta, "pointerup", 30, 10, { pointerType: "touch" })
+    expect(motionFake.controls.start).not.toHaveBeenCalled()
+
+    // 轻点打开应用
+    pointer(beta, "pointerdown", 10, 10, { pointerType: "touch" })
+    pointer(beta, "pointerup", 10, 10, { pointerType: "touch" })
+    fireEvent.click(beta, { detail: 1 })
+    expect(useWorkbenchAppsStore.getState().selectedId).toBe(BETA.id)
+    expect(motionFake.controls.start).not.toHaveBeenCalled()
+  })
+
+  it("does not lift a row on a long press on its menu button", async () => {
+    await renderThree()
+    const menu = document.querySelector<HTMLElement>(
+      `[data-app-menu="${BETA.id}"]`
+    )!
+    pointer(menu, "pointerdown", 10, 10, { pointerType: "touch" })
+    await waitLongPress()
+    pointer(menu, "pointerup", 10, 10, { pointerType: "touch" })
+    expect(motionFake.controls.start).not.toHaveBeenCalled()
+  })
+
+  it("still drags with a mouse on a touch-first device", async () => {
+    await renderThree()
+    const gamma = openButton(GAMMA.id)
+    pointer(gamma, "pointerdown", 10, 10, { pointerType: "mouse" })
+    pointer(window, "pointermove", 13, 10, { pointerType: "mouse" })
+    expect(motionFake.controls.start).not.toHaveBeenCalled()
+    // 过了 4 像素马上开始拖，不等长按
+    pointer(window, "pointermove", 20, 10, { pointerType: "mouse" })
+    expect(motionFake.controls.start).toHaveBeenCalledTimes(1)
+    expect(motionFake.controls.start.mock.calls[0][1]).toEqual({
+      distanceThreshold: 0,
+    })
+  })
+
+  it("opens an app on a mouse click after a long press that made no click", async () => {
+    await renderThree()
+    const beta = openButton(BETA.id)
+    // 触屏长按，但没有产生点击（iOS Safari 长按后不发 click）
+    pointer(beta, "pointerdown", 10, 10, { pointerType: "touch" })
+    await waitLongPress()
+    expect(motionFake.controls.start).toHaveBeenCalledTimes(1)
+    pointer(beta, "pointerup", 10, 10, { pointerType: "touch" })
+    release(BETA.id)
+    await act(async () => {})
+
+    // 再用鼠标点这一行：照常打开
+    pointer(beta, "pointerdown", 10, 10, { pointerType: "mouse" })
+    pointer(window, "pointerup", 10, 10, { pointerType: "mouse" })
+    fireEvent.click(beta, { detail: 1 })
+    expect(useWorkbenchAppsStore.getState().selectedId).toBe(BETA.id)
   })
 })

@@ -286,6 +286,56 @@ describe("brand overlay", () => {
     })
   }
 
+  // 「应用」页的说明：语言包里写的是 dodoer（不改上游文件），加载后一律是
+  // CoTeam。有人把产品名写成覆盖层认不出的样子时这里会红。
+  it("shows the product name, not dodoer, in the Apps page's texts in every locale", () => {
+    const named = [
+      ["emptyHint"],
+      ["launchAuto"],
+      ["form", "launchAuto"],
+      ["form", "launchAutoHint"],
+      ["delete", "description"],
+    ]
+    for (const [locale, catalog] of [
+      ["en", en],
+      ["zh-CN", zhCN],
+      ["zh-TW", zhTW],
+      ["ja", ja],
+      ["ko", ko],
+      ["es", es],
+      ["de", de],
+      ["fr", fr],
+      ["pt", pt],
+      ["ar", ar],
+    ] as const) {
+      const apps = (
+        brandMessages(catalog as AbstractIntlMessages) as Record<
+          string,
+          unknown
+        >
+      ).Apps
+      const strings: string[] = []
+      const walk = (node: unknown) => {
+        if (typeof node === "string") strings.push(node)
+        else if (node && typeof node === "object")
+          Object.values(node).forEach(walk)
+      }
+      walk(apps)
+      expect(strings.length, locale).toBeGreaterThan(0)
+      expect(
+        strings.filter((s) => /dodoer/i.test(s)),
+        locale
+      ).toEqual([])
+      for (const path of named) {
+        const text = path.reduce<unknown>(
+          (node, key) => (node as Record<string, unknown>)[key],
+          apps
+        )
+        expect(text, `${locale} Apps.${path.join(".")}`).toContain("CoTeam")
+      }
+    }
+  })
+
   // 桌面包在 macOS 系统设置、应用程序文件夹里还叫 dodoer：教用户去那里找的句子
   // 要带上系统里的名字，不然用户找不到。
   it("keeps the system's app name where it sends people to System Settings", () => {

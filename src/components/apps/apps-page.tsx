@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react"
@@ -26,7 +27,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react"
-import { Reorder, useDragControls } from "motion/react"
+import { Reorder } from "motion/react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -54,6 +55,8 @@ import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import type { WorkbenchChromeActionsProps } from "@/components/workbench/workbench-content"
 import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { useIsCoarsePointer } from "@/hooks/use-is-coarse-pointer"
+import { useLongPressDrag } from "@/hooks/use-long-press-drag"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { toErrorMessage } from "@/lib/app-error"
 import { onTransportReconnect, openUrl, subscribe } from "@/lib/platform"
@@ -248,6 +251,7 @@ function AppsPage({ active }: { active: boolean }) {
   const select = useWorkbenchAppsStore((s) => s.select)
   const listOpen = useWorkbenchAppsStore((s) => s.listOpen)
   const isMobile = useIsMobile()
+  const isCoarsePointer = useIsCoarsePointer()
   // `undefined` = closed, `null` = adding a new app.
   const [editing, setEditing] = useState<WorkbenchApp | null | undefined>(
     undefined
@@ -259,6 +263,24 @@ function AppsPage({ active }: { active: boolean }) {
   if (!active && drag && !drag.saving) setDrag(null)
   const shown = drag ? appsInOrder(apps, drag.ids) : apps
   const shownIds = shown.map((app) => app.id)
+  const navRef = useRef<HTMLElement>(null)
+  // 用 Option+↑/↓ 挪动的那一行：列表重排后焦点丢了，把焦点放回它的打开按钮。
+  const keyMovedRef = useRef<string | null>(null)
+
+  useLayoutEffect(() => {
+    const movedId = keyMovedRef.current
+    if (!movedId) return
+    const focused = document.activeElement
+    if (!focused || focused === document.body) {
+      const row = [
+        ...(navRef.current?.querySelectorAll<HTMLElement>("[data-app-item]") ??
+          []),
+      ].find((el) => el.dataset.appItem === movedId)
+      row?.querySelector<HTMLElement>("[data-app-open]")?.focus()
+    }
+    // 保存结束（drag 清掉）后就不再管焦点
+    if (!drag) keyMovedRef.current = null
+  })
 
   const save = async (next: readonly WorkbenchApp[]): Promise<boolean> => {
     try {
@@ -308,7 +330,7 @@ function AppsPage({ active }: { active: boolean }) {
 
   // Motion 报的换位：只改界面上的顺序，松手时才保存。
   const handleReorder = (ids: string[]) => {
-    if (!active || isMobile || drag?.saving) return
+    if (!active || drag?.saving) return
     setDrag((current) =>
       current?.saving ? current : { start: current?.start ?? shownIds, ids }
     )
@@ -321,6 +343,22 @@ function AppsPage({ active }: { active: boolean }) {
       return
     }
     void commitOrder(drag, movedId)
+  }
+
+  // Option+↑/↓：挪一格，和拖动一样先改界面、保存一次、可撤销、失败退回。
+  const moveByKey = (app: WorkbenchApp, delta: -1 | 1) => {
+    if (!active || drag) return
+    const from = shownIds.indexOf(app.id)
+    const to = from + delta
+    if (from === -1 || to < 0 || to >= shown.length) return
+    keyMovedRef.current = app.id
+    void commitOrder(
+      {
+        start: shownIds,
+        ids: movedAppTo(shown, app.id, to).map((existing) => existing.id),
+      },
+      app.id
+    )
   }
 
   const moveToEdge = (app: WorkbenchApp, edge: "top" | "bottom") =>
@@ -379,6 +417,7 @@ function AppsPage({ active }: { active: boolean }) {
         data-apps-list=""
       >
         <nav
+          ref={navRef}
           aria-label={t("listLabel")}
           className={cn(
             "flex",
@@ -414,11 +453,13 @@ function AppsPage({ active }: { active: boolean }) {
                 first={index === 0}
                 last={index === shown.length - 1}
                 axis={isMobile ? "x" : "y"}
-                draggable={active && !isMobile}
+                longPress={isCoarsePointer}
+                draggable={active}
                 onSelect={() => select(app.id)}
                 onEdit={() => setEditing(app)}
                 onDelete={() => setDeleting(app)}
                 onMoveToEdge={(edge) => moveToEdge(app, edge)}
+                onMoveByKey={(delta) => moveByKey(app, delta)}
                 onDragEnd={() => handleDragEnd(app.id)}
                 onDragCancel={() => setDrag(null)}
                 onShowLog={() => setLogApp(app)}
@@ -548,11 +589,13 @@ function AppListItem({
   first,
   last,
   axis,
+  longPress,
   draggable,
   onSelect,
   onEdit,
   onDelete,
   onMoveToEdge,
+  onMoveByKey,
   onDragEnd,
   onDragCancel,
   onShowLog,
@@ -563,17 +606,35 @@ function AppListItem({
   first: boolean
   last: boolean
   axis: "x" | "y"
+  /** 主指针是手指：触屏按下要长按才拖（鼠标照旧按 4 像素算）。 */
+  longPress: boolean
   draggable: boolean
   onSelect: () => void
   onEdit: () => void
   onDelete: () => void
   onMoveToEdge: (edge: "top" | "bottom") => void
+  onMoveByKey: (delta: -1 | 1) => void
   onDragEnd: () => void
   onDragCancel: () => void
   onShowLog: () => void
 }) {
   const t = useTranslations("Apps")
-  const dragControls = useDragControls()
+  const touchSort = draggable && longPress
+  // 长按抬起了（还没等 Motion 报开始拖动）
+  const [lifted, setLifted] = useState(false)
+  const { dragControls, gestureHandlers } = useLongPressDrag({
+    enabled: touchSort,
+    onStart: () => setLifted(true),
+    onEnd: () => setLifted(false),
+  })
+  // 钩子自带的 onDragStart / onDragEnd（长按收尾、吞掉拖完那次点击）要和下面的
+  // 合在一起调，不能被展开顺序盖掉
+  const {
+    onPointerDown: longPressPointerDown,
+    onDragStart: longPressDragStart,
+    onDragEnd: longPressDragEnd,
+    ...touchHandlers
+  } = gestureHandlers
   // 这次按下已经拖起来了：松手那次点击是放下，不是打开。
   const draggedRef = useRef(false)
   const mountedRef = useRef(false)
@@ -589,8 +650,9 @@ function AppListItem({
       dragControls.cancel()
       // 中途不能拖了（比如窗口缩到手机宽度）：取消的手势不报 onDragEnd，样式在这里摘掉
       setDragging(false)
+      setLifted(false)
     }
-  }, [dragControls, draggable])
+  }, [dragControls, draggable, touchSort])
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     stopWatchRef.current?.()
@@ -600,6 +662,13 @@ function AppListItem({
     // 菜单（含它挂到别处的弹出层）里的按下不算拖动
     if (!event.currentTarget.contains(target)) return
     if (target.closest("[data-app-menu]")) return
+    if (touchSort) {
+      // 不论手指还是鼠标都先交给长按钩子：它对鼠标不开计时器，但会开一个新的交互编号，上一次
+      // 长按留下的「吞掉点击」标记就不会吞掉这次鼠标点击。
+      longPressPointerDown(event)
+      // 手指走长按；鼠标继续按 4 像素算拖动
+      if (event.pointerType !== "mouse") return
+    }
     const startX = event.clientX
     const startY = event.clientY
     const stop = () => {
@@ -629,6 +698,16 @@ function AppListItem({
     onSelect()
   }
 
+  const handleOpenKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey)
+      return
+    const delta =
+      event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0
+    if (delta === 0) return
+    event.preventDefault()
+    onMoveByKey(delta)
+  }
+
   const display = appDisplayState(status)
   const startable = appStartable(app)
   const managed = status?.managed ?? false
@@ -653,11 +732,14 @@ function AppListItem({
       dragControls={dragControls}
       dragMomentum={false}
       layout="position"
+      {...(touchSort ? touchHandlers : {})}
       onPointerDown={handlePointerDown}
       onDragStart={() => {
+        if (touchSort) longPressDragStart()
         if (mountedRef.current) setDragging(true)
       }}
       onDragEnd={(event) => {
+        if (touchSort) longPressDragEnd()
         // 页面隐藏、列表重建以后才到的迟到放下：不算
         if (!mountedRef.current) return
         setDragging(false)
@@ -667,16 +749,16 @@ function AppListItem({
       role="listitem"
       data-app-item={app.id}
       data-selected={selected || undefined}
-      data-dragging={dragging || undefined}
+      data-dragging={dragging || lifted || undefined}
       className={cn(
         "group relative flex min-w-44 shrink-0 select-none items-center rounded-lg md:min-w-0",
         selected && "bg-accent",
-        dragging
+        dragging || lifted
           ? "z-10 cursor-grabbing bg-popover shadow-lg ring-1 ring-border"
           : "transition-colors duration-150 hover:bg-accent/60"
       )}
     >
-      {draggable ? (
+      {draggable && !touchSort && axis === "y" ? (
         <span
           aria-hidden
           data-app-drag-handle=""
@@ -688,10 +770,12 @@ function AppListItem({
       <button
         type="button"
         onClick={handleOpenClick}
+        onKeyDown={handleOpenKeyDown}
+        data-app-open=""
         aria-current={selected ? "page" : undefined}
         className={cn(
           "flex min-w-0 flex-1 items-start gap-2 rounded-lg py-1.5 pr-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-          draggable ? "pl-4" : "pl-2"
+          draggable && !touchSort && axis === "y" ? "pl-4" : "pl-2"
         )}
       >
         <AppStatusDot state={display} className="mt-1.5" />

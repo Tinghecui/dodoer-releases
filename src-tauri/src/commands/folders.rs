@@ -5355,8 +5355,14 @@ pub async fn get_file_tree(
 ) -> Result<Vec<FileTreeNode>, AppCommandError> {
     let root = PathBuf::from(&path);
     let depth = max_depth.unwrap_or(usize::MAX);
-    let mut visited = HashSet::new();
-    build_file_tree(&root, depth, &mut visited)
+    // 遍历是同步的文件系统调用，慢的网络磁盘上要很久：放到阻塞线程池里做，
+    // 不占住异步工作线程（否则整个服务都接不了连接）。
+    tokio::task::spawn_blocking(move || {
+        let mut visited = HashSet::new();
+        build_file_tree(&root, depth, &mut visited)
+    })
+    .await
+    .map_err(|_| AppCommandError::task_execution_failed("Failed to build file tree"))?
 }
 
 /// Build the tree under `root`, grafting in the subtree of every directory the
@@ -7958,6 +7964,46 @@ mod tests {
 
     use crate::db::test_helpers::fresh_in_memory_db;
     use crate::models::agent::AgentType;
+
+    /// 慢的网络磁盘上遍历目录要几分钟：遍历要放到阻塞线程池里做，不能占住异步
+    /// 工作线程。单线程运行时里，如果遍历在工作线程上同步做，另一个任务在遍历
+    /// 期间一次也跑不到，计数就还是 0。
+    #[test]
+    fn get_file_tree_does_not_walk_on_the_async_worker() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        for i in 0..40 {
+            let sub = dir.path().join(format!("d{i}"));
+            std::fs::create_dir(&sub).expect("mkdir");
+            for j in 0..50 {
+                std::fs::write(sub.join(format!("f{j}.txt")), "x").expect("write");
+            }
+        }
+        let root = dir.path().to_string_lossy().to_string();
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async move {
+            let ticks = Arc::new(AtomicUsize::new(0));
+            let ticker = {
+                let ticks = Arc::clone(&ticks);
+                tokio::spawn(async move {
+                    loop {
+                        ticks.fetch_add(1, Ordering::SeqCst);
+                        tokio::task::yield_now().await;
+                    }
+                })
+            };
+            let tree = get_file_tree(root, None).await.expect("tree");
+            let seen = ticks.load(Ordering::SeqCst);
+            ticker.abort();
+            assert_eq!(tree.len(), 40);
+            assert!(seen > 0, "the walk held the only async worker");
+        });
+    }
 
     /// #202: pushing from a repository without a remote reads as "no
     /// remote, add one", not as git's bare "'origin' does not appear to be a

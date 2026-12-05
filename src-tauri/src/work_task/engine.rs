@@ -2205,7 +2205,12 @@ impl TaskEngine {
             slot.run_seq = run_seq;
             slot.wake.clone()
         };
-        let child = shell_command(line, cwd)
+        let mut command = shell_command(line, cwd);
+        // 自成一个进程组（组 id = sh 的 pid）：取消时整组一起停，sh 还没来得及
+        // fork、或后代已经脱离进程树的，也都在组里，不会漏掉。
+        #[cfg(unix)]
+        command.process_group(0);
+        let child = command
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -8438,6 +8443,15 @@ async fn write_setup_marker(wt_path: &str) {
 /// `commands::office_tools::stream_install_or_kill_tree`.
 async fn kill_process_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
+    // 初始化命令在 `run_setup_shell` 里自成进程组：先给整组发 SIGTERM，
+    // 已经脱离进程树但还在组里的后代也收得到；再照旧按进程树杀。
+    #[cfg(unix)]
+    // SAFETY: `killpg` 只收两个整数，不碰我们的内存。组是 `process_group(0)`
+    // 为这次 spawn 建的，组 id 就是 sh 的 pid；调用方还没回收的 `Child`
+    // 保证这个 pid 不会被复用。
+    unsafe {
+        libc::killpg(pid as libc::pid_t, libc::SIGTERM);
+    }
     if let Err(e) = kill_tree::tokio::kill_tree(pid).await {
         tracing::warn!("[work_task] kill_tree failed for setup pid {pid}: {e}");
     }
@@ -17863,5 +17877,45 @@ mod tests {
 
         f.engine.release_compact_slot(f.task_id, f.run_seq).await;
         assert!(f.engine.compacting.lock().await.is_empty());
+    }
+
+    /// #2489：初始化命令取消时，已经脱离进程树（父进程退出、被 init 收养）但还在
+    /// 同一进程组里的后代也要停掉。只按进程树杀会漏掉它：它继续拿着输出管道，
+    /// `run_setup_shell` 要等它自己跑完才返回，过后还会写出 `late`。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_setup_cancel_reaches_a_descendant_outside_the_tree() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let engine = test_engine(db);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path().to_string_lossy().to_string();
+        let (task_id, run_seq) = (7, 1);
+
+        let runner = {
+            let engine = Arc::clone(&engine);
+            let cwd = cwd.clone();
+            tokio::spawn(async move {
+                engine
+                    .run_setup_shell(
+                        task_id,
+                        run_seq,
+                        "( (sleep 30; touch late) & ); sleep 30",
+                        &cwd,
+                    )
+                    .await
+            })
+        };
+        // 等 sh 把那个脱离进程树的后代 fork 出来。
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        engine.kill_setup_child(task_id, run_seq).await;
+
+        let out = tokio::time::timeout(Duration::from_secs(10), runner).await;
+        assert!(
+            out.is_ok(),
+            "run_setup_shell did not return within 10s of the cancel"
+        );
+        // 后代如果还活着，会在 30 秒后写出 late；这里只等一会儿，确认它确实没了。
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!dir.path().join("late").exists());
     }
 }

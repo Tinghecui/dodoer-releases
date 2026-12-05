@@ -1406,10 +1406,53 @@ pub async fn start_workspace_state_stream_core(
         })?,
     );
 
-    let watch_result = watcher
-        .as_mut()
-        .ok_or_else(|| AppCommandError::task_execution_failed("Failed to create watcher"))?
-        .watch(&root_canonical, RecursiveMode::Recursive);
+    // notify 在 Linux 上登记递归监听时会遍历整棵树，慢的网络磁盘上要几分钟：
+    // 把 watcher 移进阻塞线程池里登记，不占住异步工作线程。
+    let watcher_for_registration = watcher
+        .take()
+        .ok_or_else(|| AppCommandError::task_execution_failed("Failed to create watcher"))?;
+    let root_for_registration = root_canonical.clone();
+    let root_path_for_registration = root_path.clone();
+    let git_watch_dirs_for_registration = git_watch_dirs.clone();
+    let registration = tokio::task::spawn_blocking(move || {
+        let mut active_watcher = watcher_for_registration;
+        let watch_result = active_watcher.watch(&root_for_registration, RecursiveMode::Recursive);
+        if watch_result.is_ok() {
+            // Root watch is live; also watch the linked worktree's external git
+            // metadata dirs (private index/HEAD + shared refs) so commit / stage /
+            // checkout / ref-move refresh git status. Best-effort per dir: a failure
+            // only loses that refresh path (working-tree edits still update), so we
+            // log and keep the stream healthy rather than degrading it. Cleanup
+            // rides on the watcher's Drop, which unwatches every registered path —
+            // no separate bookkeeping needed.
+            for dir in &git_watch_dirs_for_registration {
+                if let Err(err) = active_watcher.watch(&dir.path, RecursiveMode::Recursive) {
+                    tracing::info!(
+                        "[workspace-state-watch] worktree git-dir watch failed for {} ({}): {}",
+                        root_path_for_registration,
+                        dir.path.display(),
+                        err
+                    );
+                }
+            }
+        }
+        (active_watcher, watch_result)
+    })
+    .await;
+    let watch_result = match registration {
+        Ok((active_watcher, watch_result)) => {
+            watcher = Some(active_watcher);
+            watch_result
+        }
+        Err(_) => {
+            if let Some(created_task) = task.take() {
+                created_task.abort();
+            }
+            return Err(AppCommandError::task_execution_failed(
+                "Failed to register workspace state watcher",
+            ));
+        }
+    };
 
     if let Err(err) = watch_result {
         tracing::info!(
@@ -1424,24 +1467,6 @@ pub async fn start_workspace_state_stream_core(
         }
         if let Ok(mut guard) = state.lock() {
             guard.degraded = true;
-        }
-    } else if let Some(active_watcher) = watcher.as_mut() {
-        // Root watch is live; also watch the linked worktree's external git
-        // metadata dirs (private index/HEAD + shared refs) so commit / stage /
-        // checkout / ref-move refresh git status. Best-effort per dir: a failure
-        // only loses that refresh path (working-tree edits still update), so we
-        // log and keep the stream healthy rather than degrading it. Cleanup
-        // rides on the watcher's Drop, which unwatches every registered path —
-        // no separate bookkeeping needed.
-        for dir in &git_watch_dirs {
-            if let Err(err) = active_watcher.watch(&dir.path, RecursiveMode::Recursive) {
-                tracing::info!(
-                    "[workspace-state-watch] worktree git-dir watch failed for {} ({}): {}",
-                    root_path,
-                    dir.path.display(),
-                    err
-                );
-            }
         }
     }
 

@@ -298,6 +298,9 @@ fn attachment_header(name: &str) -> Option<HeaderValue> {
 ///     used for folder uploads to preserve directory structure. When
 ///     present, the browser's filename is ignored.
 ///   * `file` — the file payload.
+///
+/// 每个请求只收一个 `file`；整个请求解析完之前，不会有文件落到最终名字下。
+/// 请求中途被拒时，暂存文件和这次新建的空目录都会删掉。
 pub async fn upload_workspace_file(
     Extension(state): Extension<Arc<AppState>>,
     mut multipart: Multipart,
@@ -314,7 +317,7 @@ pub async fn upload_workspace_file(
     let mut root_path: Option<String> = None;
     let mut target_path: Option<String> = None;
     let mut relative_path: Option<String> = None;
-    let mut result: Option<UploadWorkspaceFileResult> = None;
+    let mut staged: Option<StagedUpload> = None;
 
     while let Some(mut field) = multipart.next_field().await.map_err(|e| {
         AppCommandError::invalid_input("Invalid multipart upload").with_detail(e.to_string())
@@ -340,7 +343,7 @@ pub async fn upload_workspace_file(
                 })?);
             }
             "file" => {
-                if result.is_some() {
+                if staged.is_some() {
                     return Err(AppCommandError::invalid_input(
                         "Multiple `file` fields are not supported per request",
                     ));
@@ -368,9 +371,18 @@ pub async fn upload_workspace_file(
                     relative_path.as_deref().unwrap_or(""),
                     &file_name_hint,
                 )?;
-                let mut final_abs = resolve_relative_path(&root, &final_rel)?;
+                let final_abs = resolve_relative_path(&root, &final_rel)?;
+                // 从这里起，提前返回会丢弃 stage，由它清理暂存文件和新建的目录。
+                let mut stage = StagedUpload {
+                    root: root.clone(),
+                    final_rel,
+                    final_abs,
+                    staging_path: None,
+                    created_dirs: Vec::new(),
+                    written: 0,
+                };
 
-                if let Some(parent) = final_abs.parent() {
+                if let Some(parent) = stage.final_abs.parent() {
                     // Reject *before* touching the filesystem if any existing
                     // component along the path is a symlink the user did not
                     // authorize — otherwise `create_dir_all` would follow the
@@ -380,6 +392,8 @@ pub async fn upload_workspace_file(
                     // on real directories, so a link swapped in afterwards can't
                     // redirect the write.
                     let resolved_parent = resolve_upload_chain(&root, parent)?;
+                    // 按解析后的真实路径记下将要新建的目录，失败时只删这些。
+                    stage.created_dirs = missing_dirs(&resolved_parent);
                     tokio::fs::create_dir_all(&resolved_parent)
                         .await
                         .map_err(|e| upload_io_error("Failed to create upload directory", e))?;
@@ -393,10 +407,11 @@ pub async fn upload_workspace_file(
                             "Resolved path escapes workspace root",
                         ));
                     }
-                    if let Some(file_name) = final_abs.file_name() {
-                        final_abs = canonical_parent.join(file_name);
+                    if let Some(file_name) = stage.final_abs.file_name() {
+                        stage.final_abs = canonical_parent.join(file_name);
                     }
                 }
+                let final_abs = stage.final_abs.clone();
 
                 if final_abs.is_dir() {
                     return Err(AppCommandError::invalid_input(
@@ -423,6 +438,7 @@ pub async fn upload_workspace_file(
                     .open(&staging_path)
                     .await
                     .map_err(|e| upload_io_error("Failed to create staging file", e))?;
+                stage.staging_path = Some(staging_path);
 
                 let mut written: u64 = 0;
                 let stream_result: Result<(), AppCommandError> = async {
@@ -445,95 +461,17 @@ pub async fn upload_workspace_file(
                 }
                 .await;
                 drop(out);
-
-                if let Err(err) = stream_result {
-                    let _ = tokio::fs::remove_file(&staging_path).await;
-                    return Err(err);
-                }
+                // 写入失败时直接返回，stage 被丢弃时会清理。
+                stream_result?;
+                stage.written = written;
 
                 // Empty files are valid in a workspace (`.gitkeep`,
                 // `__init__.py`, placeholder configs) — only chat
                 // attachments need the "must contain bytes" guard, since
                 // those feed an LLM. Don't reject here.
 
-                // Commit the staging file onto the final name atomically.
-                // `hard_link` errors with `AlreadyExists` instead of
-                // silently overwriting, which closes the TOCTOU window
-                // that a bare `rename` leaves open on Unix (rename(2)
-                // replaces an existing destination). On filesystems that
-                // don't support hard links (Windows FAT32, cross-device,
-                // some FUSE mounts) we fall back to `rename` — that path
-                // still has the narrow race but it's the best we can do
-                // there, and the user is uploading into their own
-                // workspace so the race window has no security impact.
-                let commit_method: &str;
-                match tokio::fs::hard_link(&staging_path, &final_abs).await {
-                    Ok(()) => {
-                        commit_method = "hard_link";
-                        let _ = tokio::fs::remove_file(&staging_path).await;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let _ = tokio::fs::remove_file(&staging_path).await;
-                        return Err(AppCommandError::already_exists(
-                            "A file with this name already exists",
-                        ));
-                    }
-                    Err(hard_link_err) => {
-                        if let Err(e) = tokio::fs::rename(&staging_path, &final_abs).await {
-                            let _ = tokio::fs::remove_file(&staging_path).await;
-                            return Err(upload_commit_error(&hard_link_err, e));
-                        }
-                        commit_method = "rename";
-                    }
-                }
-
-                // Defense in depth: re-check that the committed path is
-                // inside the root. If a symlink got swapped under us, undo.
-                if let Err(err) = ensure_inside_root(&root, &final_abs) {
-                    let _ = tokio::fs::remove_file(&final_abs).await;
-                    return Err(err);
-                }
-
-                // Sanity verification: the API has been observed to
-                // return success while leaving nothing on disk. Stat the
-                // final path BEFORE responding so a regression surfaces
-                // as an error here instead of as a phantom file in the
-                // tree that delete/edit can't touch. Use symlink_metadata
-                // (NOT exists()) so a dangling link is detected too.
-                match tokio::fs::symlink_metadata(&final_abs).await {
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::error!(
-                            "[workspace_files] upload commit verification FAILED: \
-                             final_abs={} commit_method={} written={} err={}",
-                            final_abs.display(),
-                            commit_method,
-                            written,
-                            err
-                        );
-                        return Err(AppCommandError::io_error(
-                            "Upload appeared to succeed but the file is missing",
-                        )
-                        .with_detail(format!(
-                            "final_abs={} commit_method={} err={}",
-                            final_abs.display(),
-                            commit_method,
-                            err
-                        )));
-                    }
-                }
-
-                let name = final_abs
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("file")
-                    .to_string();
-
-                result = Some(UploadWorkspaceFileResult {
-                    path: final_rel,
-                    name,
-                    size: written,
-                });
+                // 先不提交：整个请求解析完、确认合法以后才放到最终名字下。
+                staged = Some(stage);
             }
             _ => {
                 // Drain unknown fields to keep the parser moving.
@@ -542,9 +480,137 @@ pub async fn upload_workspace_file(
         }
     }
 
-    result
-        .ok_or_else(|| AppCommandError::invalid_input("Missing `file` field"))
-        .map(Json)
+    let Some(stage) = staged else {
+        return Err(AppCommandError::invalid_input("Missing `file` field"));
+    };
+    commit_staged_upload(stage).await.map(Json)
+}
+
+/// 一次上传读完以后、提交之前的状态。被丢弃（请求中途失败）时把暂存文件
+/// 和这次新建的空目录删掉，工作区回到请求之前的样子。
+struct StagedUpload {
+    root: PathBuf,
+    final_rel: String,
+    final_abs: PathBuf,
+    staging_path: Option<PathBuf>,
+    /// 这次请求新建的目录，最深的在前。
+    created_dirs: Vec<PathBuf>,
+    written: u64,
+}
+
+impl Drop for StagedUpload {
+    fn drop(&mut self) {
+        if let Some(staging) = self.staging_path.take() {
+            let _ = std::fs::remove_file(&staging);
+        }
+        // 只删空目录（remove_dir），绝不用 remove_dir_all：别的请求恰好往里放了
+        // 东西，或者目录已经不在了，就停下。
+        for dir in &self.created_dirs {
+            if std::fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+/// `create_dir_all(dir)` 将要新建的那几层目录，最深的在前。
+/// 必须传 `resolve_upload_chain` 解析后的路径，才不会顺着链接去删。
+fn missing_dirs(dir: &Path) -> Vec<PathBuf> {
+    dir.ancestors()
+        .take_while(|p| !p.as_os_str().is_empty() && std::fs::symlink_metadata(p).is_err())
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// 把暂存文件提交到最终名字下。
+async fn commit_staged_upload(
+    mut stage: StagedUpload,
+) -> Result<UploadWorkspaceFileResult, AppCommandError> {
+    let staging_path = stage
+        .staging_path
+        .clone()
+        .ok_or_else(|| AppCommandError::io_error("Upload staging file is missing"))?;
+    let final_abs = stage.final_abs.clone();
+
+    // Commit the staging file onto the final name atomically.
+    // `hard_link` errors with `AlreadyExists` instead of
+    // silently overwriting, which closes the TOCTOU window
+    // that a bare `rename` leaves open on Unix (rename(2)
+    // replaces an existing destination). On filesystems that
+    // don't support hard links (Windows FAT32, cross-device,
+    // some FUSE mounts) we fall back to `rename` — that path
+    // still has the narrow race but it's the best we can do
+    // there, and the user is uploading into their own
+    // workspace so the race window has no security impact.
+    // 提交失败时直接返回，stage 被丢弃时会清理暂存文件和新建的目录。
+    let commit_method: &str = match tokio::fs::hard_link(&staging_path, &final_abs).await {
+        Ok(()) => "hard_link",
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(AppCommandError::already_exists(
+                "A file with this name already exists",
+            ));
+        }
+        Err(hard_link_err) => {
+            if let Err(e) = tokio::fs::rename(&staging_path, &final_abs).await {
+                return Err(upload_commit_error(&hard_link_err, e));
+            }
+            // 暂存名已经改成最终名，不用再删。
+            stage.staging_path = None;
+            "rename"
+        }
+    };
+    // 文件已经放进这些目录，它们不再是空的，也不该删。
+    stage.created_dirs.clear();
+    let root = stage.root.clone();
+    let final_rel = stage.final_rel.clone();
+    let written = stage.written;
+    // 只删剩下的暂存名（hard_link 那条路）。
+    drop(stage);
+
+    // Defense in depth: re-check that the committed path is
+    // inside the root. If a symlink got swapped under us, undo.
+    if let Err(err) = ensure_inside_root(&root, &final_abs) {
+        let _ = tokio::fs::remove_file(&final_abs).await;
+        return Err(err);
+    }
+
+    // Sanity verification: the API has been observed to
+    // return success while leaving nothing on disk. Stat the
+    // final path BEFORE responding so a regression surfaces
+    // as an error here instead of as a phantom file in the
+    // tree that delete/edit can't touch. Use symlink_metadata
+    // (NOT exists()) so a dangling link is detected too.
+    if let Err(err) = tokio::fs::symlink_metadata(&final_abs).await {
+        tracing::error!(
+            "[workspace_files] upload commit verification FAILED: \
+             final_abs={} commit_method={} written={} err={}",
+            final_abs.display(),
+            commit_method,
+            written,
+            err
+        );
+        return Err(AppCommandError::io_error(
+            "Upload appeared to succeed but the file is missing",
+        )
+        .with_detail(format!(
+            "final_abs={} commit_method={} err={}",
+            final_abs.display(),
+            commit_method,
+            err
+        )));
+    }
+
+    let name = final_abs
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file")
+        .to_string();
+
+    Ok(UploadWorkspaceFileResult {
+        path: final_rel,
+        name,
+        size: written,
+    })
 }
 
 fn compute_final_rel(
@@ -610,6 +676,8 @@ async fn create_download_ticket_core(
         DownloadKind::Dir => {
             let root = PathBuf::from(&params.root_path);
             let (target, dir_name) = resolve_download_dir_target(&params.root_path, &params.path)?;
+            // 领票据时就把名字有问题的情况报出来，网页能直接显示「下载失败」。
+            plan_zip_entries(target.clone()).await?;
             (root, target, format!("{dir_name}.zip"))
         }
     };
@@ -802,7 +870,9 @@ async fn stream_zip_response(
     dir_path: PathBuf,
     zip_name: String,
 ) -> Result<Response, AppCommandError> {
-    let body = Body::from_stream(zip_body_stream(manager, dir_path));
+    // 先列好清单：名字有问题时在 200 之前返回 400，不会发出半截的包。
+    let entries = plan_zip_entries(dir_path.clone()).await?;
+    let body = Body::from_stream(zip_body_stream(manager, dir_path, entries));
 
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -815,13 +885,122 @@ async fn stream_zip_response(
     Ok((StatusCode::OK, headers, body).into_response())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZipEntryKind {
+    Dir,
+    File,
+}
+
+/// ZIP 清单里的一项：源路径、条目名（用 `/` 拼接）、类型、权限位。
+#[derive(Debug, Clone)]
+struct ZipPlanEntry {
+    path: PathBuf,
+    name: String,
+    kind: ZipEntryKind,
+    mode: u16,
+}
+
+/// 相对路径转成 ZIP 条目名。不是 UTF-8、或某一段含反斜杠的名字在 ZIP 里没法
+/// 正确表示（解压时反斜杠会被当成分隔符，和别的条目撞名），直接报错；不做转义，
+/// 任何转义都可能和字面就叫那个名字的文件撞上。
+fn zip_entry_name(rel: &Path) -> Result<String, AppCommandError> {
+    let refuse = || {
+        AppCommandError::invalid_input(
+            "Folder contains a name that cannot be stored in a ZIP download",
+        )
+        .with_detail(rel.to_string_lossy().to_string())
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for component in rel.components() {
+        let segment = component.as_os_str().to_str().ok_or_else(refuse)?;
+        if segment.contains('\\') {
+            return Err(refuse());
+        }
+        parts.push(segment);
+    }
+    Ok(parts.join("/"))
+}
+
+/// 条目的权限位：Unix 上照抄源文件的普通权限位（不带 setuid、setgid、sticky）。
+#[cfg(unix)]
+fn zip_entry_mode(metadata: &std::fs::Metadata, _kind: ZipEntryKind) -> u16 {
+    use std::os::unix::fs::PermissionsExt;
+    (metadata.permissions().mode() & 0o777) as u16
+}
+
+#[cfg(not(unix))]
+fn zip_entry_mode(_metadata: &std::fs::Metadata, kind: ZipEntryKind) -> u16 {
+    match kind {
+        ZipEntryKind::Dir => 0o755,
+        ZipEntryKind::File => 0o644,
+    }
+}
+
+/// 打包前把要写进 ZIP 的条目全部列好。跳过根目录本身、符号链接和其他
+/// 非文件非目录的条目；名字有问题直接报错。
+async fn plan_zip_entries(dir: PathBuf) -> Result<Vec<ZipPlanEntry>, AppCommandError> {
+    tokio::task::spawn_blocking(move || {
+        let mut entries = Vec::new();
+        let mut symlinks_skipped: u64 = 0;
+        for entry in walkdir::WalkDir::new(&dir).follow_links(false) {
+            let entry = entry.map_err(|e| {
+                AppCommandError::io_error("Failed to walk directory").with_detail(e.to_string())
+            })?;
+            let path = entry.path();
+            let rel = match path.strip_prefix(&dir) {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            let file_type = entry.file_type();
+            if file_type.is_symlink() {
+                symlinks_skipped = symlinks_skipped.saturating_add(1);
+                continue;
+            }
+            let kind = if file_type.is_dir() {
+                ZipEntryKind::Dir
+            } else if file_type.is_file() {
+                ZipEntryKind::File
+            } else {
+                continue;
+            };
+            let name = zip_entry_name(rel)?;
+            let metadata = entry.metadata().map_err(|e| {
+                AppCommandError::io_error("Failed to walk directory").with_detail(e.to_string())
+            })?;
+            entries.push(ZipPlanEntry {
+                path: path.to_path_buf(),
+                name,
+                kind,
+                mode: zip_entry_mode(&metadata, kind),
+            });
+        }
+        if symlinks_skipped > 0 {
+            tracing::warn!(
+                "[workspace_files] download_workspace_dir: skipped {} symlink entries under {}",
+                symlinks_skipped,
+                dir.display()
+            );
+        }
+        Ok(entries)
+    })
+    .await
+    .map_err(|e| {
+        AppCommandError::task_execution_failed("Failed to plan ZIP download")
+            .with_detail(e.to_string())
+    })?
+}
+
 fn zip_body_stream(
     manager: Arc<crate::workspace_transfer::WorkspaceTransferManager>,
     dir_path: PathBuf,
+    entries: Vec<ZipPlanEntry>,
 ) -> ReaderStream<tokio::io::DuplexStream> {
     let (reader, writer) = tokio::io::duplex(8 * 64 * 1024);
     tokio::spawn(async move {
-        let result = write_zip_archive_to_stream(manager, dir_path.clone(), writer).await;
+        let result = write_zip_archive_to_stream(manager, entries, writer).await;
         if let Err(err) = result {
             tracing::error!(
                 "[workspace_files] streaming zip failed for {}: {}{}",
@@ -839,7 +1018,7 @@ fn zip_body_stream(
 
 async fn write_zip_archive_to_stream(
     manager: Arc<crate::workspace_transfer::WorkspaceTransferManager>,
-    dir: PathBuf,
+    entries: Vec<ZipPlanEntry>,
     sink: tokio::io::DuplexStream,
 ) -> Result<(), AppCommandError> {
     use futures_lite::io::AsyncWriteExt as _;
@@ -850,63 +1029,44 @@ async fn write_zip_archive_to_stream(
         })?;
 
     let mut writer = ZipFileWriter::with_tokio(sink);
-    let mut symlinks_skipped: u64 = 0;
 
-    for entry in walkdir::WalkDir::new(&dir).follow_links(false) {
-        let entry = entry.map_err(|e| {
-            AppCommandError::io_error("Failed to walk directory").with_detail(e.to_string())
-        })?;
-        let path = entry.path();
-        let rel = match path.strip_prefix(&dir) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        let file_type = entry.file_type();
-        if file_type.is_symlink() {
-            symlinks_skipped = symlinks_skipped.saturating_add(1);
-            continue;
-        }
-        if file_type.is_dir() {
-            let entry = ZipEntryBuilder::new(format!("{rel_str}/").into(), Compression::Deflate)
-                .unix_permissions(0o755);
-            writer.write_entry_whole(entry, &[]).await.map_err(|e| {
-                AppCommandError::io_error("Failed to add dir to zip").with_detail(e.to_string())
-            })?;
-        } else if file_type.is_file() {
-            let entry =
-                ZipEntryBuilder::new(rel_str.into(), Compression::Deflate).unix_permissions(0o644);
-            let mut entry_writer = writer.write_entry_stream(entry).await.map_err(|e| {
-                AppCommandError::io_error("Failed to start zip entry").with_detail(e.to_string())
-            })?;
-            let mut f = tokio::fs::File::open(path)
-                .await
-                .map_err(AppCommandError::io)?;
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                let n = f.read(&mut buf).await.map_err(AppCommandError::io)?;
-                if n == 0 {
-                    break;
+    for entry in entries {
+        match entry.kind {
+            ZipEntryKind::Dir => {
+                let builder =
+                    ZipEntryBuilder::new(format!("{}/", entry.name).into(), Compression::Deflate)
+                        .unix_permissions(entry.mode);
+                writer.write_entry_whole(builder, &[]).await.map_err(|e| {
+                    AppCommandError::io_error("Failed to add dir to zip").with_detail(e.to_string())
+                })?;
+            }
+            ZipEntryKind::File => {
+                let builder = ZipEntryBuilder::new(entry.name.into(), Compression::Deflate)
+                    .unix_permissions(entry.mode);
+                let mut entry_writer = writer.write_entry_stream(builder).await.map_err(|e| {
+                    AppCommandError::io_error("Failed to start zip entry")
+                        .with_detail(e.to_string())
+                })?;
+                let mut f = tokio::fs::File::open(&entry.path)
+                    .await
+                    .map_err(AppCommandError::io)?;
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    let n = f.read(&mut buf).await.map_err(AppCommandError::io)?;
+                    if n == 0 {
+                        break;
+                    }
+                    entry_writer.write_all(&buf[..n]).await.map_err(|e| {
+                        AppCommandError::io_error("Failed to write zip entry")
+                            .with_detail(e.to_string())
+                    })?;
                 }
-                entry_writer.write_all(&buf[..n]).await.map_err(|e| {
-                    AppCommandError::io_error("Failed to write zip entry")
+                entry_writer.close().await.map_err(|e| {
+                    AppCommandError::io_error("Failed to close zip entry")
                         .with_detail(e.to_string())
                 })?;
             }
-            entry_writer.close().await.map_err(|e| {
-                AppCommandError::io_error("Failed to close zip entry").with_detail(e.to_string())
-            })?;
         }
-    }
-    if symlinks_skipped > 0 {
-        tracing::warn!(
-            "[workspace_files] download_workspace_dir: skipped {} symlink entries under {}",
-            symlinks_skipped,
-            dir.display()
-        );
     }
     writer.close().await.map_err(|e| {
         AppCommandError::io_error("Failed to finalize zip").with_detail(e.to_string())
@@ -1043,7 +1203,8 @@ mod tests {
                 std::time::Duration::from_secs(60),
             ),
         );
-        let mut stream = zip_body_stream(manager, dir);
+        let entries = plan_zip_entries(dir.clone()).await?;
+        let mut stream = zip_body_stream(manager, dir, entries);
         let mut bytes = Vec::new();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(AppCommandError::io)?;
@@ -1086,7 +1247,8 @@ mod tests {
                 std::time::Duration::from_secs(60),
             ),
         );
-        let stream = zip_body_stream(manager, root.path().to_path_buf());
+        let entries = plan_zip_entries(root.path().to_path_buf()).await.unwrap();
+        let stream = zip_body_stream(manager, root.path().to_path_buf(), entries);
         drop(stream);
     }
 
@@ -1421,5 +1583,256 @@ mod tests {
         assert_eq!(err.code, AppErrorCode::PermissionDenied, "{err:?}");
         let err = mkdir.expect_err("mkdir denied");
         assert_eq!(err.code, AppErrorCode::PermissionDenied, "{err:?}");
+    }
+
+    /// 目录下所有条目的名字（排序后），用来比较请求前后是否一模一样。
+    fn dir_listing(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = walkdir::WalkDir::new(dir)
+            .min_depth(1)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .map(|e| {
+                e.path()
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn a_second_file_field_is_400_and_leaves_nothing() {
+        use crate::app_error::AppErrorCode;
+        let (state, _data) = upload_state().await;
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("before.txt"), b"x").expect("seed");
+        let before = dir_listing(root.path());
+        let root_str = root.path().to_string_lossy().into_owned();
+        let body = format!(
+            "{}{}ONE\r\n{}TWO\r\n--{BOUNDARY}--\r\n",
+            text_part("root_path", &root_str),
+            file_head("one.txt"),
+            file_head("two.txt"),
+        );
+        let err = upload(&state, body)
+            .await
+            .map(|_| ())
+            .expect_err("two file fields");
+        assert_eq!(err.code, AppErrorCode::InvalidInput, "{err:?}");
+        assert!(!root.path().join("one.txt").exists(), "one.txt 不该落盘");
+        assert!(leftover_staging(root.path()).is_empty());
+        assert_eq!(dir_listing(root.path()), before);
+
+        // 被拒以后直接重传，不会报重名。
+        let body = format!(
+            "{}{}ONE\r\n--{BOUNDARY}--\r\n",
+            text_part("root_path", &root_str),
+            file_head("one.txt"),
+        );
+        upload(&state, body).await.expect("retry succeeds");
+        assert_eq!(
+            std::fs::read(root.path().join("one.txt")).expect("landed"),
+            b"ONE"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_broken_upload_removes_only_the_folders_it_created() {
+        use crate::app_error::AppErrorCode;
+        let (state, _data) = upload_state().await;
+        let root = tempfile::tempdir().expect("root");
+        let root_str = root.path().to_string_lossy().into_owned();
+
+        // 要新建 new/deeper 两层目录，文件段没有结尾 boundary。
+        let body = format!(
+            "{}{}{}partial bytes",
+            text_part("root_path", &root_str),
+            text_part("relative_path", "new/deeper/one.txt"),
+            file_head("one.txt"),
+        );
+        let err = upload(&state, body)
+            .await
+            .map(|_| ())
+            .expect_err("truncated");
+        assert_eq!(err.code, AppErrorCode::InvalidInput, "{err:?}");
+        assert!(!root.path().join("new").exists(), "这次新建的目录要删掉");
+        assert!(dir_listing(root.path()).is_empty());
+
+        // 上传前就有的目录不能删。
+        std::fs::create_dir(root.path().join("keep")).expect("keep");
+        let body = format!(
+            "{}{}{}partial bytes",
+            text_part("root_path", &root_str),
+            text_part("relative_path", "keep/one.txt"),
+            file_head("one.txt"),
+        );
+        let err = upload(&state, body)
+            .await
+            .map(|_| ())
+            .expect_err("truncated");
+        assert_eq!(err.code, AppErrorCode::InvalidInput, "{err:?}");
+        assert!(root.path().join("keep").is_dir(), "原有目录要留着");
+        assert!(leftover_staging(&root.path().join("keep")).is_empty());
+        assert_eq!(dir_listing(root.path()), vec!["keep".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn an_existing_file_is_not_overwritten() {
+        use crate::app_error::AppErrorCode;
+        let (state, _data) = upload_state().await;
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("one.txt"), b"OLD").expect("seed");
+        let root_str = root.path().to_string_lossy().into_owned();
+        let body = format!(
+            "{}{}NEW\r\n--{BOUNDARY}--\r\n",
+            text_part("root_path", &root_str),
+            file_head("one.txt"),
+        );
+        let err = upload(&state, body)
+            .await
+            .map(|_| ())
+            .expect_err("already exists");
+        assert_eq!(err.code, AppErrorCode::AlreadyExists, "{err:?}");
+        assert_eq!(std::fs::read(root.path().join("one.txt")).unwrap(), b"OLD");
+        assert!(leftover_staging(root.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_one_of_several_same_name_uploads_succeeds() {
+        use crate::app_error::AppErrorCode;
+        let (state, _data) = upload_state().await;
+        let root = tempfile::tempdir().expect("root");
+        let root_str = root.path().to_string_lossy().into_owned();
+        let mut tasks = Vec::new();
+        for i in 0..6 {
+            let state = state.clone();
+            let body = format!(
+                "{}{}content-{i}\r\n--{BOUNDARY}--\r\n",
+                text_part("root_path", &root_str),
+                file_head("one.txt"),
+            );
+            tasks.push(tokio::spawn(async move { upload(&state, body).await }));
+        }
+        let mut ok = 0;
+        let mut conflicts = 0;
+        for t in tasks {
+            match t.await.expect("join") {
+                Ok(_) => ok += 1,
+                Err(e) if e.code == AppErrorCode::AlreadyExists => conflicts += 1,
+                Err(e) => panic!("unexpected error: {e:?}"),
+            }
+        }
+        assert_eq!((ok, conflicts), (1, 5));
+        assert_eq!(dir_listing(root.path()), vec!["one.txt".to_string()]);
+    }
+
+    fn test_manager() -> Arc<crate::workspace_transfer::WorkspaceTransferManager> {
+        Arc::new(
+            crate::workspace_transfer::WorkspaceTransferManager::new_for_tests(
+                std::time::Duration::from_secs(60),
+            ),
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn zip_download_refuses_backslash_name_that_would_clash_before_responding() {
+        use crate::app_error::AppErrorCode;
+        use std::io::Read as _;
+        let root = tempfile::tempdir().expect("root");
+        let dir = root.path().join("dir");
+        std::fs::create_dir_all(dir.join("a")).expect("a/");
+        std::fs::write(dir.join("a").join("b"), b"slash").expect("a/b");
+        std::fs::write(dir.join("a\\b"), b"backslash").expect("a\\b");
+
+        let err = stream_zip_response(test_manager(), dir.clone(), "dir.zip".to_string())
+            .await
+            .map(|_| ())
+            .expect_err("backslash name must be refused before 200");
+        assert_eq!(err.code, AppErrorCode::InvalidInput, "{err:?}");
+        assert!(
+            err.detail.as_deref().unwrap_or("").contains("a\\b"),
+            "{err:?}"
+        );
+
+        let err = create_download_ticket_core(
+            test_manager(),
+            DownloadTicketRequest {
+                root_path: root.path().to_string_lossy().to_string(),
+                path: "dir".to_string(),
+                kind: crate::workspace_transfer::DownloadKind::Dir,
+            },
+            "/api/workspace_download".to_string(),
+        )
+        .await
+        .map(|_| ())
+        .expect_err("ticket must be refused too");
+        assert_eq!(err.code, AppErrorCode::InvalidInput, "{err:?}");
+        assert!(
+            err.detail.as_deref().unwrap_or("").contains("a\\b"),
+            "{err:?}"
+        );
+
+        // 改个名就能下载，两个文件各自读得出原来的内容。
+        std::fs::rename(dir.join("a\\b"), dir.join("a_b")).expect("rename");
+        stream_zip_response(test_manager(), dir.clone(), "dir.zip".to_string())
+            .await
+            .expect("download ok");
+        let bytes = build_zip_bytes_for_test(dir).await.expect("zip");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut s = String::new();
+        archive
+            .by_name("a_b")
+            .unwrap()
+            .read_to_string(&mut s)
+            .unwrap();
+        assert_eq!(s, "backslash");
+        s.clear();
+        archive
+            .by_name("a/b")
+            .unwrap()
+            .read_to_string(&mut s)
+            .unwrap();
+        assert_eq!(s, "slash");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn zip_download_keeps_ordinary_unix_permission_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let dir = root.path().join("dir");
+        std::fs::create_dir(&dir).expect("dir");
+        let set = |p: &Path, mode: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).expect("chmod")
+        };
+        std::fs::write(dir.join("secret.txt"), b"s").unwrap();
+        set(&dir.join("secret.txt"), 0o600);
+        std::fs::write(dir.join("run.sh"), b"#!/bin/sh\n").unwrap();
+        set(&dir.join("run.sh"), 0o755);
+        std::fs::create_dir(dir.join("private")).unwrap();
+        std::fs::write(dir.join("private").join("note.txt"), b"n").unwrap();
+        set(&dir.join("private").join("note.txt"), 0o644);
+        set(&dir.join("private"), 0o700);
+
+        let bytes = build_zip_bytes_for_test(dir).await.expect("zip");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        for (name, expected) in [
+            ("secret.txt", 0o600),
+            ("run.sh", 0o755),
+            ("private/", 0o700),
+            ("private/note.txt", 0o644),
+        ] {
+            let mode = archive
+                .by_name(name)
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+                .unix_mode()
+                .unwrap_or_else(|| panic!("{name}: no unix mode"));
+            assert_eq!(mode & 0o777, expected, "{name}: mode {mode:o}");
+            assert_eq!(mode & 0o7000, 0, "{name}: mode {mode:o}");
+        }
     }
 }

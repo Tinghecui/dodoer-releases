@@ -8180,15 +8180,17 @@
       "viewLog": "Afficher le journal",
       "openInBrowser": "Ouvrir dans le navigateur",
       "edit": "Modifier",
-      "moveUp": "Monter",
-      "moveDown": "Descendre",
+      "moveToTop": "Placer en haut",
+      "moveToBottom": "Placer en bas",
       "delete": "Supprimer"
     },
     "toast": {
       "saveFailed": "Impossible d'enregistrer les applications",
       "startFailed": "Impossible de démarrer {name}",
       "stopFailed": "Impossible d'arrêter {name}",
-      "restartFailed": "Impossible de redémarrer {name}"
+      "restartFailed": "Impossible de redémarrer {name}",
+      "moved": "Déplacé en position {position}",
+      "undo": "Annuler"
     },
     "delete": {
       "title": "Supprimer {name} ?",

@@ -8180,15 +8180,17 @@
       "viewLog": "查看日志",
       "openInBrowser": "在浏览器中打开",
       "edit": "编辑",
-      "moveUp": "上移",
-      "moveDown": "下移",
+      "moveToTop": "移到最上",
+      "moveToBottom": "移到最下",
       "delete": "删除"
     },
     "toast": {
       "saveFailed": "无法保存应用列表",
       "startFailed": "无法启动 {name}",
       "stopFailed": "无法停止 {name}",
-      "restartFailed": "无法重启 {name}"
+      "restartFailed": "无法重启 {name}",
+      "moved": "已移到第 {position} 位",
+      "undo": "撤销"
     },
     "delete": {
       "title": "删除 {name}？",

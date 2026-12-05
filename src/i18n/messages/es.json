@@ -8180,15 +8180,17 @@
       "viewLog": "Ver registro",
       "openInBrowser": "Abrir en el navegador",
       "edit": "Editar",
-      "moveUp": "Subir",
-      "moveDown": "Bajar",
+      "moveToTop": "Mover al principio",
+      "moveToBottom": "Mover al final",
       "delete": "Eliminar"
     },
     "toast": {
       "saveFailed": "No se pudieron guardar las apps",
       "startFailed": "No se pudo iniciar {name}",
       "stopFailed": "No se pudo detener {name}",
-      "restartFailed": "No se pudo reiniciar {name}"
+      "restartFailed": "No se pudo reiniciar {name}",
+      "moved": "Movida a la posición {position}",
+      "undo": "Deshacer"
     },
     "delete": {
       "title": "¿Eliminar {name}?",

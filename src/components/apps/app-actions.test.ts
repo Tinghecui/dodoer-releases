@@ -7,7 +7,9 @@ import { useWorkbenchAppsStore } from "@/stores/workbench-apps-store"
 
 import {
   applyAppsSnapshot,
+  appsInOrder,
   movedApp,
+  movedAppTo,
   refreshApps,
   withApp,
   withoutApp,
@@ -65,6 +67,36 @@ describe("list edits", () => {
     expect(movedApp(list, "a", -1)).toBe(list)
     expect(movedApp(list, "c", 1)).toBe(list)
     expect(movedApp(list, "nope", 1)).toBe(list)
+  })
+
+  it("moves an app to a place, and leaves the list alone when it is there", () => {
+    expect(movedAppTo(list, "c", 0).map((x) => x.id)).toEqual(["c", "a", "b"])
+    expect(movedAppTo(list, "a", 2).map((x) => x.id)).toEqual(["b", "c", "a"])
+    expect(movedAppTo(list, "b", 2).map((x) => x.id)).toEqual(["a", "c", "b"])
+    expect(movedAppTo(list, "b", 1)).toBe(list)
+    expect(movedAppTo(list, "a", -1)).toBe(list)
+    expect(movedAppTo(list, "a", 3)).toBe(list)
+    expect(movedAppTo(list, "nope", 0)).toBe(list)
+  })
+
+  it("puts the apps in a given order, keeping ones it does not name", () => {
+    expect(appsInOrder(list, ["c", "a", "b"]).map((x) => x.id)).toEqual([
+      "c",
+      "a",
+      "b",
+    ])
+    // 没点名的排在后面，保持原来的相对顺序
+    const longer = [app("a"), app("b"), app("c"), app("d")]
+    expect(appsInOrder(longer, ["c", "a"]).map((x) => x.id)).toEqual([
+      "c",
+      "a",
+      "b",
+      "d",
+    ])
+    // 点了名、列表里已经没有的丢掉
+    expect(appsInOrder(list, ["gone", "b", "a", "c"]).map((x) => x.id)).toEqual(
+      ["b", "a", "c"]
+    )
   })
 })
 

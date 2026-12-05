@@ -1,13 +1,21 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react"
 import {
   AppWindow,
-  ArrowDown,
-  ArrowUp,
+  ArrowDownToLine,
+  ArrowUpToLine,
   ChevronRight,
   ExternalLink,
   FileText,
+  GripVertical,
   Loader2,
   MoreHorizontal,
   PanelRight,
@@ -18,6 +26,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react"
+import { Reorder, useDragControls } from "motion/react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -69,7 +78,8 @@ import { useWorkbenchAppsStore } from "@/stores/workbench-apps-store"
 
 import {
   applyAppsSnapshot,
-  movedApp,
+  appsInOrder,
+  movedAppTo,
   refreshApps,
   runAppAction,
   saveApps,
@@ -179,7 +189,7 @@ export function AppsRouteLayer() {
         inert={!active || undefined}
       >
         <NativeSurfaceBesideRoute.Provider value={true}>
-          <AppsPage />
+          <AppsPage active={active} />
         </NativeSurfaceBesideRoute.Provider>
       </div>
     </OverlayHostHiddenProvider>
@@ -215,7 +225,19 @@ function useAppsSync() {
   }, [])
 }
 
-function AppsPage() {
+/** 按下后移动超过这么多像素才算拖动；以内松手仍是一次点击。 */
+const DRAG_THRESHOLD = 4
+
+/**
+ * 拖动中的列表：`start` 是拖动前的顺序，`ids` 是界面上现在的顺序，`saving`
+ * 是松手后正在保存。为 null 时界面显示 store 里的顺序。
+ */
+type DragOrder = { start: string[]; ids: string[]; saving?: boolean }
+
+const sameIds = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, index) => id === b[index])
+
+function AppsPage({ active }: { active: boolean }) {
   const t = useTranslations("Apps")
   const apps = useWorkbenchAppsStore((s) => s.apps)
   const statuses = useWorkbenchAppsStore((s) => s.statuses)
@@ -232,6 +254,11 @@ function AppsPage() {
   )
   const [deleting, setDeleting] = useState<WorkbenchApp | null>(null)
   const [logApp, setLogApp] = useState<WorkbenchApp | null>(null)
+  const [drag, setDrag] = useState<DragOrder | null>(null)
+  // 拖到一半页面被切走：这次拖动作废，不保存。
+  if (!active && drag && !drag.saving) setDrag(null)
+  const shown = drag ? appsInOrder(apps, drag.ids) : apps
+  const shownIds = shown.map((app) => app.id)
 
   const save = async (next: readonly WorkbenchApp[]): Promise<boolean> => {
     try {
@@ -242,6 +269,66 @@ function AppsPage() {
       return false
     }
   }
+
+  // 保存一个新顺序；成功了提示挪到了第几位，带「撤销」。撤销把拖动前的顺序
+  // 套在那时 store 里的最新列表上（中间别的窗口加的应用不丢），本身不再弹撤销。
+  const reorder = async (
+    next: readonly WorkbenchApp[],
+    beforeIds: readonly string[],
+    movedId: string
+  ): Promise<void> => {
+    if (!(await save(next))) return
+    const position = next.findIndex((app) => app.id === movedId) + 1
+    toast.success(t("toast.moved", { position }), {
+      action: {
+        label: t("toast.undo"),
+        onClick: () =>
+          void save(
+            appsInOrder(useWorkbenchAppsStore.getState().apps, beforeIds)
+          ),
+      },
+    })
+  }
+
+  // 先改界面，再保存一次；保存失败时 store 没变，drag 清掉后列表自然退回。
+  const commitOrder = async (order: DragOrder, movedId: string) => {
+    const pending: DragOrder = { ...order, saving: true }
+    setDrag(pending)
+    try {
+      // 用松手这一刻 store 里的最新列表：别的窗口可能刚改过。
+      await reorder(
+        appsInOrder(useWorkbenchAppsStore.getState().apps, order.ids),
+        order.start,
+        movedId
+      )
+    } finally {
+      setDrag((current) => (current === pending ? null : current))
+    }
+  }
+
+  // Motion 报的换位：只改界面上的顺序，松手时才保存。
+  const handleReorder = (ids: string[]) => {
+    if (!active || isMobile || drag?.saving) return
+    setDrag((current) =>
+      current?.saving ? current : { start: current?.start ?? shownIds, ids }
+    )
+  }
+
+  const handleDragEnd = (movedId: string) => {
+    if (!drag || drag.saving) return
+    if (sameIds(drag.ids, drag.start)) {
+      setDrag(null)
+      return
+    }
+    void commitOrder(drag, movedId)
+  }
+
+  const moveToEdge = (app: WorkbenchApp, edge: "top" | "bottom") =>
+    void reorder(
+      movedAppTo(apps, app.id, edge === "top" ? 0 : apps.length - 1),
+      apps.map((existing) => existing.id),
+      app.id
+    )
 
   const submitForm = async (values: AppFormValues): Promise<boolean> => {
     const id = editing?.id ?? newAppId()
@@ -304,29 +391,40 @@ function AppsPage() {
                 )
           )}
         >
-          <div
+          <Reorder.Group
+            as="div"
+            // 页面隐藏时重建：清掉还在进行的手势和位移。只放在列表上，不能放
+            // 到包着应用页面的容器上（内置浏览器会重新加载）。
+            key={active ? "active" : "hidden"}
+            axis={isMobile ? "x" : "y"}
+            values={shownIds}
+            onReorder={handleReorder}
             className={cn(
               "flex min-h-0 min-w-0 flex-1 gap-1 p-1.5",
               isMobile ? "overflow-x-auto" : "flex-col overflow-y-auto"
             )}
             role="list"
           >
-            {apps.map((app, index) => (
+            {shown.map((app, index) => (
               <AppListItem
                 key={app.id}
                 app={app}
                 status={statuses[app.id]}
                 selected={app.id === selectedId}
                 first={index === 0}
-                last={index === apps.length - 1}
+                last={index === shown.length - 1}
+                axis={isMobile ? "x" : "y"}
+                draggable={active && !isMobile}
                 onSelect={() => select(app.id)}
                 onEdit={() => setEditing(app)}
                 onDelete={() => setDeleting(app)}
-                onMove={(delta) => void save(movedApp(apps, app.id, delta))}
+                onMoveToEdge={(edge) => moveToEdge(app, edge)}
+                onDragEnd={() => handleDragEnd(app.id)}
+                onDragCancel={() => setDrag(null)}
                 onShowLog={() => setLogApp(app)}
               />
             ))}
-          </div>
+          </Reorder.Group>
           <div
             className={cn(
               "flex shrink-0 items-center border-border/50 p-1.5",
@@ -449,10 +547,14 @@ function AppListItem({
   selected,
   first,
   last,
+  axis,
+  draggable,
   onSelect,
   onEdit,
   onDelete,
-  onMove,
+  onMoveToEdge,
+  onDragEnd,
+  onDragCancel,
   onShowLog,
 }: {
   app: WorkbenchApp
@@ -460,13 +562,73 @@ function AppListItem({
   selected: boolean
   first: boolean
   last: boolean
+  axis: "x" | "y"
+  draggable: boolean
   onSelect: () => void
   onEdit: () => void
   onDelete: () => void
-  onMove: (delta: number) => void
+  onMoveToEdge: (edge: "top" | "bottom") => void
+  onDragEnd: () => void
+  onDragCancel: () => void
   onShowLog: () => void
 }) {
   const t = useTranslations("Apps")
+  const dragControls = useDragControls()
+  // 这次按下已经拖起来了：松手那次点击是放下，不是打开。
+  const draggedRef = useRef(false)
+  const mountedRef = useRef(false)
+  // 按下后还没过门槛时挂在 window 上的监听，调它摘掉。
+  const stopWatchRef = useRef<(() => void) | null>(null)
+  const [dragging, setDragging] = useState(false)
+
+  useLayoutEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      stopWatchRef.current?.()
+      dragControls.cancel()
+      // 中途不能拖了（比如窗口缩到手机宽度）：取消的手势不报 onDragEnd，样式在这里摘掉
+      setDragging(false)
+    }
+  }, [dragControls, draggable])
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    stopWatchRef.current?.()
+    draggedRef.current = false
+    if (!draggable || event.button !== 0) return
+    const target = event.target as Element
+    // 菜单（含它挂到别处的弹出层）里的按下不算拖动
+    if (!event.currentTarget.contains(target)) return
+    if (target.closest("[data-app-menu]")) return
+    const startX = event.clientX
+    const startY = event.clientY
+    const stop = () => {
+      window.removeEventListener("pointermove", onMove)
+      window.removeEventListener("pointerup", stop)
+      window.removeEventListener("pointercancel", stop)
+      if (stopWatchRef.current === stop) stopWatchRef.current = null
+    }
+    const onMove = (move: PointerEvent) => {
+      const distance = Math.hypot(move.clientX - startX, move.clientY - startY)
+      if (distance <= DRAG_THRESHOLD) return
+      stop()
+      draggedRef.current = true
+      // 拖动样式等 Motion 真的拖起来（onDragStart）再打开：过了门槛马上松手时
+      // Motion 不进入拖动，也不会报 onDragEnd，在这里打开就关不掉了
+      dragControls.start(move, { distanceThreshold: 0 })
+    }
+    window.addEventListener("pointermove", onMove)
+    window.addEventListener("pointerup", stop)
+    window.addEventListener("pointercancel", stop)
+    stopWatchRef.current = stop
+  }
+
+  const handleOpenClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    // 键盘触发的点击 detail 为 0，照常打开
+    if (draggedRef.current && event.detail !== 0) return
+    onSelect()
+  }
+
   const display = appDisplayState(status)
   const startable = appStartable(app)
   const managed = status?.managed ?? false
@@ -483,21 +645,54 @@ function AppListItem({
       ? t("launchAuto")
       : t("launchManual")
   return (
-    <div
+    <Reorder.Item
+      as="div"
+      value={app.id}
+      drag={draggable ? axis : false}
+      dragListener={false}
+      dragControls={dragControls}
+      dragMomentum={false}
+      layout="position"
+      onPointerDown={handlePointerDown}
+      onDragStart={() => {
+        if (mountedRef.current) setDragging(true)
+      }}
+      onDragEnd={(event) => {
+        // 页面隐藏、列表重建以后才到的迟到放下：不算
+        if (!mountedRef.current) return
+        setDragging(false)
+        if (event.type === "pointercancel") onDragCancel()
+        else onDragEnd()
+      }}
       role="listitem"
       data-app-item={app.id}
       data-selected={selected || undefined}
+      data-dragging={dragging || undefined}
       className={cn(
-        "group relative flex min-w-44 shrink-0 items-center rounded-lg md:min-w-0",
-        "transition-colors duration-150 hover:bg-accent/60",
-        selected && "bg-accent"
+        "group relative flex min-w-44 shrink-0 select-none items-center rounded-lg md:min-w-0",
+        selected && "bg-accent",
+        dragging
+          ? "z-10 cursor-grabbing bg-popover shadow-lg ring-1 ring-border"
+          : "transition-colors duration-150 hover:bg-accent/60"
       )}
     >
+      {draggable ? (
+        <span
+          aria-hidden
+          data-app-drag-handle=""
+          className="pointer-events-none absolute top-1/2 left-0.5 -translate-y-1/2 text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100 group-data-[dragging]:opacity-100"
+        >
+          <GripVertical className="size-3" />
+        </span>
+      ) : null}
       <button
         type="button"
-        onClick={onSelect}
+        onClick={handleOpenClick}
         aria-current={selected ? "page" : undefined}
-        className="flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className={cn(
+          "flex min-w-0 flex-1 items-start gap-2 rounded-lg py-1.5 pr-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          draggable ? "pl-4" : "pl-2"
+        )}
       >
         <AppStatusDot state={display} className="mt-1.5" />
         <span className="min-w-0 flex-1">
@@ -557,13 +752,19 @@ function AppListItem({
             <Pencil />
             {t("actions.edit")}
           </DropdownMenuItem>
-          <DropdownMenuItem disabled={first} onSelect={() => onMove(-1)}>
-            <ArrowUp />
-            {t("actions.moveUp")}
+          <DropdownMenuItem
+            disabled={first}
+            onSelect={() => onMoveToEdge("top")}
+          >
+            <ArrowUpToLine />
+            {t("actions.moveToTop")}
           </DropdownMenuItem>
-          <DropdownMenuItem disabled={last} onSelect={() => onMove(1)}>
-            <ArrowDown />
-            {t("actions.moveDown")}
+          <DropdownMenuItem
+            disabled={last}
+            onSelect={() => onMoveToEdge("bottom")}
+          >
+            <ArrowDownToLine />
+            {t("actions.moveToBottom")}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={onDelete}>
@@ -572,6 +773,6 @@ function AppListItem({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
+    </Reorder.Item>
   )
 }

@@ -8180,15 +8180,17 @@
       "viewLog": "View log",
       "openInBrowser": "Open in browser",
       "edit": "Edit",
-      "moveUp": "Move up",
-      "moveDown": "Move down",
+      "moveToTop": "Move to top",
+      "moveToBottom": "Move to bottom",
       "delete": "Delete"
     },
     "toast": {
       "saveFailed": "Couldn't save the apps",
       "startFailed": "Couldn't start {name}",
       "stopFailed": "Couldn't stop {name}",
-      "restartFailed": "Couldn't restart {name}"
+      "restartFailed": "Couldn't restart {name}",
+      "moved": "Moved to position {position}",
+      "undo": "Undo"
     },
     "delete": {
       "title": "Delete {name}?",

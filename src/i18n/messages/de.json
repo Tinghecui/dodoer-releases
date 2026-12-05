@@ -8180,15 +8180,17 @@
       "viewLog": "Protokoll anzeigen",
       "openInBrowser": "Im Browser öffnen",
       "edit": "Bearbeiten",
-      "moveUp": "Nach oben",
-      "moveDown": "Nach unten",
+      "moveToTop": "Ganz nach oben",
+      "moveToBottom": "Ganz nach unten",
       "delete": "Löschen"
     },
     "toast": {
       "saveFailed": "Apps konnten nicht gespeichert werden",
       "startFailed": "{name} konnte nicht gestartet werden",
       "stopFailed": "{name} konnte nicht gestoppt werden",
-      "restartFailed": "{name} konnte nicht neu gestartet werden"
+      "restartFailed": "{name} konnte nicht neu gestartet werden",
+      "moved": "An Position {position} verschoben",
+      "undo": "Rückgängig"
     },
     "delete": {
       "title": "{name} löschen?",

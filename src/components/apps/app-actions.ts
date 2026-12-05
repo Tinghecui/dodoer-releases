@@ -75,12 +75,35 @@ export function movedApp(
   delta: number
 ): readonly WorkbenchApp[] {
   const from = apps.findIndex((app) => app.id === id)
-  const to = from + delta
-  if (from === -1 || to < 0 || to >= apps.length) return apps
+  return movedAppTo(apps, id, from + delta)
+}
+
+/** The list with app `id` moved to index `to`; the same list (the same
+ *  array) when it is already there, `to` is off the list, or there is no
+ *  such app. */
+export function movedAppTo(
+  apps: readonly WorkbenchApp[],
+  id: string,
+  to: number
+): readonly WorkbenchApp[] {
+  const from = apps.findIndex((app) => app.id === id)
+  if (from === -1 || from === to || to < 0 || to >= apps.length) return apps
   const next = [...apps]
   const [moved] = next.splice(from, 1)
   next.splice(to, 0, moved)
   return next
+}
+
+/** The apps in the order of `ids`: ones `ids` does not name follow, in their
+ *  own order; ids no longer in the list are dropped. */
+export function appsInOrder(
+  apps: readonly WorkbenchApp[],
+  ids: readonly string[]
+): WorkbenchApp[] {
+  const rank = new Map(ids.map((id, index) => [id, index]))
+  const at = (app: WorkbenchApp) => rank.get(app.id) ?? ids.length
+  // Array.prototype.sort 是稳定的：同为 ids.length 的保持原相对顺序
+  return [...apps].sort((a, b) => at(a) - at(b))
 }
 
 /** Start / stop / restart an app's service. The answer is the app's status

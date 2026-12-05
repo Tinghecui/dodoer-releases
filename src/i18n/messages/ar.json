@@ -8180,15 +8180,17 @@
       "viewLog": "عرض السجل",
       "openInBrowser": "فتح في المتصفح",
       "edit": "تعديل",
-      "moveUp": "تحريك لأعلى",
-      "moveDown": "تحريك لأسفل",
+      "moveToTop": "نقل إلى الأعلى",
+      "moveToBottom": "نقل إلى الأسفل",
       "delete": "حذف"
     },
     "toast": {
       "saveFailed": "تعذّر حفظ التطبيقات",
       "startFailed": "تعذّر تشغيل {name}",
       "stopFailed": "تعذّر إيقاف {name}",
-      "restartFailed": "تعذّرت إعادة تشغيل {name}"
+      "restartFailed": "تعذّرت إعادة تشغيل {name}",
+      "moved": "نُقل إلى الموضع {position}",
+      "undo": "تراجع"
     },
     "delete": {
       "title": "هل تريد حذف {name}؟",

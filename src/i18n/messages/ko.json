@@ -8180,15 +8180,17 @@
       "viewLog": "로그 보기",
       "openInBrowser": "브라우저에서 열기",
       "edit": "편집",
-      "moveUp": "위로 이동",
-      "moveDown": "아래로 이동",
+      "moveToTop": "맨 위로 이동",
+      "moveToBottom": "맨 아래로 이동",
       "delete": "삭제"
     },
     "toast": {
       "saveFailed": "앱을 저장하지 못했습니다",
       "startFailed": "{name}을(를) 시작하지 못했습니다",
       "stopFailed": "{name}을(를) 중지하지 못했습니다",
-      "restartFailed": "{name}을(를) 다시 시작하지 못했습니다"
+      "restartFailed": "{name}을(를) 다시 시작하지 못했습니다",
+      "moved": "{position}번째로 이동했습니다",
+      "undo": "실행 취소"
     },
     "delete": {
       "title": "{name}을(를) 삭제할까요?",

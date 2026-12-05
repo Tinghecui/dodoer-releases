@@ -406,9 +406,11 @@ pub async fn get_crash_report_settings() -> Result<CrashReportSettings, AppComma
 pub async fn update_crash_report_settings(
     settings: CrashReportSettings,
 ) -> Result<CrashReportSettings, AppCommandError> {
-    let mut prefs = crate::preferences::load();
-    prefs.diagnostics = Some(settings.enabled);
-    crate::preferences::save(&prefs).map_err(|err| {
+    crate::preferences::update(|prefs| {
+        prefs.diagnostics = Some(settings.enabled);
+        true
+    })
+    .map_err(|err| {
         AppCommandError::io_error("Failed to save the crash report setting")
             .with_detail(err.to_string())
     })?;

@@ -30,6 +30,9 @@ use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::web::event_bridge::EventEmitter;
 
+mod skill_head;
+pub(crate) use skill_head::read_skill_head;
+
 const ACP_AGENTS_UPDATED_EVENT: &str = "app://acp-agents-updated";
 const NPM_PREFIX_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -9504,7 +9507,10 @@ fn reconcile_hermes_runtime_env_in(home: &Path) -> Result<(), AcpError> {
 fn agent_local_config_path(agent_type: AgentType) -> Option<PathBuf> {
     match agent_type {
         AgentType::ClaudeCode => Some(home_dir_or_default().join(".claude").join("settings.json")),
-        AgentType::Gemini => Some(home_dir_or_default().join(".gemini").join("settings.json")),
+        // 跟着 `GEMINI_CLI_HOME` 走，和 Gemini CLI 自己读的是同一份。
+        AgentType::Gemini => {
+            Some(crate::parsers::gemini::resolve_gemini_base_dir().join("settings.json"))
+        }
         // Antigravity's ACP server keeps its own `settings.json` under
         // `<GEMINI_HOME>/antigravity-acp/` — a DIFFERENT file from Gemini
         // CLI's above, even though both trees default to `~/.gemini`. Exposing
@@ -9989,7 +9995,7 @@ pub(crate) fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSp
         AgentType::Gemini => Some(SkillStorageSpec {
             kind: SkillStorageKind::SkillDirectoryOnly,
             global_dirs: vec![
-                home_dir_or_default().join(".gemini").join("skills"),
+                crate::parsers::gemini::resolve_gemini_base_dir().join("skills"),
                 home_dir_or_default().join(".agents").join("skills"),
             ],
             project_rel_dirs: vec![".gemini/skills", ".agents/skills"],
@@ -10018,10 +10024,13 @@ pub(crate) fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSp
             project_rel_dirs: vec![],
         }),
         // CodeBuddy is a Claude Code derivative: same `skills` directory
-        // layout, under `~/.codebuddy` instead of `~/.claude`.
+        // layout, under `~/.codebuddy` (or `CODEBUDDY_CONFIG_DIR`) instead of
+        // `~/.claude`.
         AgentType::CodeBuddy => Some(SkillStorageSpec {
             kind: SkillStorageKind::SkillDirectoryOnly,
-            global_dirs: vec![home_dir_or_default().join(".codebuddy").join("skills")],
+            global_dirs: vec![
+                crate::parsers::codebuddy::resolve_codebuddy_config_dir().join("skills")
+            ],
             project_rel_dirs: vec![".codebuddy/skills"],
         }),
         // Kimi Code scans four roots, not two (`features/skill/catalog/
@@ -10466,11 +10475,7 @@ fn skill_name_from_id(id: &str) -> String {
 /// a `metadata:` block) and falls back to a top-level `description`. Only the
 /// first 4 KiB is read; frontmatter always fits, and skill bodies can be large.
 pub(crate) fn read_skill_description(content_path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut file = fs::File::open(content_path).ok()?;
-    let mut buf = [0u8; 4096];
-    let n = file.read(&mut buf).ok()?;
-    let head = std::str::from_utf8(&buf[..n]).ok()?;
+    let head = read_skill_head(content_path)?;
 
     let mut lines = head.lines();
     if lines.next()?.trim() != "---" {
@@ -24755,5 +24760,67 @@ model = "gpt"
         );
         fs::write(dir.path().join("CLAUDE.md"), "x").unwrap();
         assert_eq!(first_existing_file(dir.path(), &names), dir.path().join("CLAUDE.md"));
+    }
+}
+
+/// 改过配置目录（`GEMINI_CLI_HOME`、`CODEBUDDY_CONFIG_DIR`）的 Gemini 和 CodeBuddy：
+/// 设置页读写的设置文件、全局技能目录跟着自定义目录走；变量没设或为空串时回到默认目录。
+#[cfg(test)]
+mod relocated_agent_config_tests {
+    use super::*;
+
+    #[test]
+    fn relocated_agent_config_gemini_settings_file_follows_gemini_cli_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        temp_env::with_var("GEMINI_CLI_HOME", Some(tmp.path()), || {
+            assert_eq!(
+                agent_local_config_path(AgentType::Gemini),
+                Some(tmp.path().join(".gemini").join("settings.json"))
+            );
+        });
+    }
+
+    #[test]
+    fn relocated_agent_config_skill_dirs_follow_the_relocated_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (gemini_home, codebuddy) = (tmp.path().join("g"), tmp.path().join("cb"));
+        temp_env::with_vars(
+            [
+                ("GEMINI_CLI_HOME", Some(gemini_home.as_path())),
+                ("CODEBUDDY_CONFIG_DIR", Some(codebuddy.as_path())),
+            ],
+            || {
+                // 在 temp_env 的锁里读家目录，别的测试改 HOME 时不会读串。
+                let shared = home_dir_or_default().join(".agents").join("skills");
+                let gemini = skill_storage_spec(AgentType::Gemini).expect("Gemini has a store");
+                assert_eq!(
+                    gemini.global_dirs,
+                    vec![gemini_home.join(".gemini").join("skills"), shared]
+                );
+                let cb = skill_storage_spec(AgentType::CodeBuddy).expect("CodeBuddy has a store");
+                assert_eq!(cb.global_dirs, vec![codebuddy.join("skills")]);
+            },
+        );
+    }
+
+    #[test]
+    fn relocated_agent_config_falls_back_to_the_default_dirs_when_unset_or_empty() {
+        for value in [None, Some("")] {
+            temp_env::with_vars(
+                [("GEMINI_CLI_HOME", value), ("CODEBUDDY_CONFIG_DIR", value)],
+                || {
+                    let home = home_dir_or_default();
+                    assert_eq!(
+                        agent_local_config_path(AgentType::Gemini),
+                        Some(home.join(".gemini").join("settings.json")),
+                        "{value:?}"
+                    );
+                    let gemini = skill_storage_spec(AgentType::Gemini).unwrap();
+                    assert_eq!(gemini.global_dirs[0], home.join(".gemini").join("skills"));
+                    let cb = skill_storage_spec(AgentType::CodeBuddy).unwrap();
+                    assert_eq!(cb.global_dirs, vec![home.join(".codebuddy").join("skills")]);
+                },
+            );
+        }
     }
 }

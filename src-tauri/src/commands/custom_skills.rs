@@ -34,7 +34,8 @@ use crate::acp::types::{AgentSkillLayout, AgentSkillScope};
 use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::commands::acp::{
     locate_existing_skill_across_dirs, preferred_scope_skill_dir, read_skill_description,
-    remove_skill_entry, scoped_skill_dirs, skill_storage_spec, validate_skill_id, SkillStorageSpec,
+    read_skill_head, remove_skill_entry, scoped_skill_dirs, skill_storage_spec, validate_skill_id,
+    SkillStorageSpec,
 };
 // Reuse the generic filesystem link primitives, link-state DTOs and the shared
 // central store from experts (the same boundary science/office use).
@@ -228,11 +229,7 @@ fn derive_id_from_name(name: &str) -> String {
 /// Best-effort top-level `name:` scalar from a SKILL.md frontmatter block.
 /// (Description reuses acp's tested `read_skill_description`.)
 fn read_frontmatter_name(skill_md: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut file = fs::File::open(skill_md).ok()?;
-    let mut buf = [0u8; 4096];
-    let n = file.read(&mut buf).ok()?;
-    let head = std::str::from_utf8(&buf[..n]).ok()?;
+    let head = read_skill_head(skill_md)?;
 
     let mut lines = head.lines();
     if lines.next()?.trim() != "---" {
@@ -560,7 +557,7 @@ pub async fn custom_duplicate_skill(
     if dst.exists() || path_is_symlink(&dst) {
         return Err(CustomSkillsError::AlreadyExists(new_id));
     }
-    copy_dir_recursive(&source, &dst)?;
+    copy_dir_recursive(&source, &dst).inspect_err(|_| remove_partial_target(&dst))?;
     Ok(build_item(new_id))
 }
 
@@ -604,9 +601,9 @@ pub async fn custom_import_skill(
                 "folder has no SKILL.md".into(),
             ));
         }
-        copy_dir_recursive(&src, &dst)?;
+        copy_dir_recursive(&src, &dst).inspect_err(|_| remove_partial_target(&dst))?;
     } else if is_markdown(&src) {
-        copy_markdown_as_skill(&src, &dst)?;
+        copy_markdown_as_skill(&src, &dst).inspect_err(|_| remove_partial_target(&dst))?;
     } else {
         return Err(CustomSkillsError::InvalidSource(
             "source must be a folder containing SKILL.md, or a .md file".into(),
@@ -698,11 +695,7 @@ fn import_one_from_agent_locked(spec: &SkillStorageSpec, raw_id: &str) -> Custom
             error: None,
         },
         Err(err) => {
-            // Roll back a partial copy so a retry sees a clean slate (guarded:
-            // under the store and not a link).
-            if dst.exists() && !path_is_symlink(&dst) && dst.starts_with(central_experts_dir()) {
-                let _ = fs::remove_dir_all(&dst);
-            }
+            remove_partial_target(&dst);
             CustomImportResult {
                 id,
                 name,
@@ -711,6 +704,15 @@ fn import_one_from_agent_locked(spec: &SkillStorageSpec, raw_id: &str) -> Custom
                 error: Some(err.to_string()),
             }
         }
+    }
+}
+
+/// Roll back a partial copy so a retry with the same id sees a clean slate
+/// (guarded: under the store and not a link). Only call it for a `dst` this
+/// call created — every caller checks `dst` was absent before copying.
+fn remove_partial_target(dst: &Path) {
+    if dst.exists() && !path_is_symlink(dst) && dst.starts_with(central_experts_dir()) {
+        let _ = fs::remove_dir_all(dst);
     }
 }
 
@@ -1449,5 +1451,141 @@ mod tests {
             let label = format!("{err:?}");
             assert_eq!(web_status_of(err), (code, status), "{label}");
         }
+    }
+
+    /// 「繁」从第 4093～4096 字节起：读到的 4096 字节末尾可能截在它中间，
+    /// 名字和描述照样读得出来。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fs_a_char_cut_at_the_head_limit_keeps_name_and_description() {
+        with_temp_home(|| async {
+            let front = "---\nname: 中文技能\ndescription: 一段描述\n---\n";
+            for start in 4092..=4095usize {
+                let id = format!("cut-head-{start}");
+                let mut body = front.to_string();
+                body.push_str(&"x".repeat(start - front.len()));
+                body.push_str("繁体正文\n");
+                assert_eq!(body.find('繁'), Some(start));
+                custom_create_skill(id.clone(), body).await.expect("create");
+
+                let md = skill_md_path(&id);
+                assert_eq!(
+                    read_skill_description(&md).as_deref(),
+                    Some("一段描述"),
+                    "start {start}"
+                );
+                let listed = custom_list().await.expect("list");
+                let item = listed.iter().find(|s| s.id == id).expect("listed");
+                assert_eq!(item.name, "中文技能", "start {start}");
+                assert_eq!(
+                    item.description.as_deref(),
+                    Some("一段描述"),
+                    "start {start}"
+                );
+            }
+        })
+        .await;
+    }
+
+    /// 导入时附件是失效的软链接：失败后不留下复制了一半的目标目录，
+    /// 修好源以后用同一个 ID 重试能成功。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fs_a_failed_import_leaves_no_partial_target_and_can_be_retried() {
+        with_temp_home(|| async {
+            let src_root = tempfile::tempdir().unwrap();
+            let src = src_root.path().join("broken-import");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("SKILL.md"), "---\nname: B\n---\nx\n").unwrap();
+            let attachment = src.join("attachment.txt");
+            std::os::unix::fs::symlink(src_root.path().join("missing"), &attachment).unwrap();
+
+            let id = "retry-import";
+            let first = custom_import_skill(src.display().to_string(), Some(id.into())).await;
+            assert!(first.is_err(), "{first:?}");
+            let dst = central_experts_dir().join(id);
+            assert!(
+                !dst.exists() && !path_is_symlink(&dst),
+                "partial target left"
+            );
+
+            fs::remove_file(&attachment).unwrap();
+            fs::write(&attachment, "fixed").unwrap();
+            custom_import_skill(src.display().to_string(), Some(id.into()))
+                .await
+                .expect("retry with the same id");
+            assert_eq!(
+                fs::read_to_string(dst.join("attachment.txt")).unwrap(),
+                "fixed"
+            );
+        })
+        .await;
+    }
+
+    /// 复制同样：失败后不留目标目录，修好以后同一个 ID 能重试。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fs_a_failed_duplicate_leaves_no_partial_target_and_can_be_retried() {
+        with_temp_home(|| async {
+            let source = "dup-source";
+            custom_create_skill(source.into(), "---\nname: S\n---\nx\n".into())
+                .await
+                .expect("create");
+            let attachment = central_experts_dir().join(source).join("attachment.txt");
+            std::os::unix::fs::symlink(central_experts_dir().join("missing"), &attachment).unwrap();
+
+            let id = "dup-target";
+            let first = custom_duplicate_skill(source.into(), id.into()).await;
+            assert!(first.is_err(), "{first:?}");
+            let dst = central_experts_dir().join(id);
+            assert!(
+                !dst.exists() && !path_is_symlink(&dst),
+                "partial target left"
+            );
+
+            fs::remove_file(&attachment).unwrap();
+            fs::write(&attachment, "fixed").unwrap();
+            custom_duplicate_skill(source.into(), id.into())
+                .await
+                .expect("retry with the same id");
+            assert_eq!(
+                fs::read_to_string(dst.join("attachment.txt")).unwrap(),
+                "fixed"
+            );
+        })
+        .await;
+    }
+
+    /// 目标 ID 已被占用：照旧报 AlreadyExists，原有内容不动。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fs_an_occupied_target_is_already_exists_and_kept() {
+        with_temp_home(|| async {
+            let taken = "taken-id";
+            let original = "---\nname: Taken\n---\nmine\n";
+            custom_create_skill(taken.into(), original.into())
+                .await
+                .expect("create");
+            let other = "other-id";
+            custom_create_skill(other.into(), "---\nname: O\n---\nx\n".into())
+                .await
+                .expect("create");
+
+            let src_root = tempfile::tempdir().unwrap();
+            let src = src_root.path().join("incoming");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("SKILL.md"), "---\nname: I\n---\ny\n").unwrap();
+
+            assert!(matches!(
+                custom_import_skill(src.display().to_string(), Some(taken.into())).await,
+                Err(CustomSkillsError::AlreadyExists(_))
+            ));
+            assert!(matches!(
+                custom_duplicate_skill(other.into(), taken.into()).await,
+                Err(CustomSkillsError::AlreadyExists(_))
+            ));
+            assert_eq!(fs::read_to_string(skill_md_path(taken)).unwrap(), original);
+        })
+        .await;
     }
 }

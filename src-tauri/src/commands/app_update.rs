@@ -1498,18 +1498,20 @@ pub async fn update_update_preferences(
     app: tauri::AppHandle,
     settings: UpdatePreferences,
 ) -> Result<UpdatePreferences, AppCommandError> {
-    let mut prefs = crate::preferences::load();
-    if let Some(mode) = settings.mode.as_deref() {
-        let mode = UpdateMode::parse(Some(mode));
-        prefs.update_mode = Some(mode.as_str().to_string());
-        tracing::info!("[update] automatic updates: {}", mode.as_str());
-    }
-    if let Some(update_channel) = settings.update_channel.as_deref() {
-        let update_channel = UpdateChannel::parse(Some(update_channel));
-        prefs.update_channel = Some(update_channel.as_str().to_string());
-        tracing::info!("[update] update channel: {}", update_channel.as_str());
-    }
-    crate::preferences::save(&prefs).map_err(|err| {
+    let prefs = crate::preferences::update(|prefs| {
+        if let Some(mode) = settings.mode.as_deref() {
+            let mode = UpdateMode::parse(Some(mode));
+            prefs.update_mode = Some(mode.as_str().to_string());
+            tracing::info!("[update] automatic updates: {}", mode.as_str());
+        }
+        if let Some(update_channel) = settings.update_channel.as_deref() {
+            let update_channel = UpdateChannel::parse(Some(update_channel));
+            prefs.update_channel = Some(update_channel.as_str().to_string());
+            tracing::info!("[update] update channel: {}", update_channel.as_str());
+        }
+        true
+    })
+    .map_err(|err| {
         AppCommandError::io_error("Failed to save the update setting").with_detail(err.to_string())
     })?;
     Ok(update_preferences_of(

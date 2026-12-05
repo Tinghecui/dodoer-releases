@@ -170,7 +170,7 @@ fn resolve_shell_path(value: &str) -> Option<String> {
         || path.components().count() > 1;
 
     if looks_like_path {
-        if path.is_file() {
+        if path.is_file() && is_executable_by_current_user(path) {
             // Reported as typed rather than canonicalized: `canonicalize` hands
             // back a `\\?\C:\…` UNC path on Windows, which is neither what the
             // user wrote nor what they want to read back.
@@ -199,6 +199,24 @@ fn resolve_shell_path(value: &str) -> Option<String> {
 }
 
 /// Whether `value` resolves to an executable on the current host.
+/// 当前用户能不能执行 `path`（`access(X_OK)`）。不看权限位 `mode & 0o111`：
+/// 它分不出文件属主和当前用户。
+#[cfg(unix)]
+fn is_executable_by_current_user(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: 以 NUL 结尾的路径，`access` 只读它。
+    unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+}
+
+/// Windows 没有执行权限位，能找到文件就算能执行。
+#[cfg(not(unix))]
+fn is_executable_by_current_user(_path: &std::path::Path) -> bool {
+    true
+}
+
 fn shell_exists(value: &str) -> bool {
     resolve_shell_path(value).is_some()
 }
@@ -825,9 +843,11 @@ pub async fn get_system_rendering_settings() -> Result<SystemRenderingSettings, 
 pub async fn update_system_rendering_settings(
     settings: SystemRenderingSettings,
 ) -> Result<SystemRenderingSettings, AppCommandError> {
-    let mut prefs = preferences::load();
-    prefs.disable_hardware_acceleration = settings.disable_hardware_acceleration;
-    preferences::save(&prefs).map_err(|err| {
+    preferences::update(|prefs| {
+        prefs.disable_hardware_acceleration = settings.disable_hardware_acceleration;
+        true
+    })
+    .map_err(|err| {
         AppCommandError::io_error("Failed to persist rendering settings")
             .with_detail(err.to_string())
     })?;
@@ -1727,6 +1747,29 @@ mod tests {
 
         assert_eq!(loaded.default_shell.as_deref(), Some("pwsh.exe"));
         assert!(!loaded.colorize_command_output);
+    }
+
+    /// 自定义终端要当前用户能执行才算可用：0644 的脚本不算，改成 0755 才算；
+    /// 目录和不存在的路径都不算。
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_path_counts_only_when_the_user_can_execute_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("my-shell");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        let script_str = script.to_str().unwrap();
+
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!probe_terminal_shell_path_core(script_str));
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(probe_terminal_shell_path_core(script_str));
+
+        assert!(!probe_terminal_shell_path_core(
+            tmp.path().to_str().unwrap()
+        ));
+        let missing = tmp.path().join("missing-shell");
+        assert!(!probe_terminal_shell_path_core(missing.to_str().unwrap()));
     }
 }
 

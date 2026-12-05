@@ -239,3 +239,81 @@ describe("per-draft-tab composer drafts", () => {
     expect(loadMessageInputDraftV2(dead)).toBeNull()
   })
 })
+
+describe("page hide flushes debounced composer saves", () => {
+  // 监听绑没绑是模块级状态，每条用例换一份新模块，互不影响
+  async function freshModule() {
+    vi.resetModules()
+    return import("./message-input-draft")
+  }
+
+  function setVisibility(state: DocumentVisibilityState) {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => state,
+    })
+  }
+
+  it("lands a save still in its 300ms debounce on pagehide", async () => {
+    const mod = await freshModule()
+    // 先有过一次落盘，监听已经绑上
+    mod.saveMessageInputDraftV2("k-other", DOC)
+    mod.registerPendingDraftSave("k-pagehide", "composer-1", () =>
+      mod.saveMessageInputDraftV2("k-pagehide", DOC)
+    )
+    expect(localStorage.getItem(V2("k-pagehide"))).toBeNull()
+
+    window.dispatchEvent(new Event("pagehide"))
+
+    expect(
+      JSON.parse(localStorage.getItem(V2("k-pagehide")) as string)
+    ).toEqual({ doc: DOC })
+  })
+
+  it("lands a debounced save when the page becomes hidden", async () => {
+    const mod = await freshModule()
+    mod.saveMessageInputDraftV2("k-other", DOC)
+    mod.registerPendingDraftSave("k-hidden", "composer-1", () =>
+      mod.saveMessageInputDraftV2("k-hidden", DOC)
+    )
+
+    setVisibility("hidden")
+    try {
+      document.dispatchEvent(new Event("visibilitychange"))
+    } finally {
+      setVisibility("visible")
+    }
+
+    expect(JSON.parse(localStorage.getItem(V2("k-hidden")) as string)).toEqual({
+      doc: DOC,
+    })
+  })
+
+  it("binds the listeners on the first debounced save of the page", async () => {
+    const mod = await freshModule()
+    // 页面打开后什么都还没存过，第一次登记防抖保存
+    mod.registerPendingDraftSave("k-first", "composer-1", () =>
+      mod.saveMessageInputDraftV2("k-first", DOC)
+    )
+
+    window.dispatchEvent(new Event("pagehide"))
+
+    expect(JSON.parse(localStorage.getItem(V2("k-first")) as string)).toEqual({
+      doc: DOC,
+    })
+  })
+
+  it("keeps flushing the other composers when one flush throws", async () => {
+    const mod = await freshModule()
+    mod.registerPendingDraftSave("k-bad", "composer-1", () => {
+      throw new Error("boom")
+    })
+    mod.registerPendingDraftSave("k-good", "composer-2", () =>
+      mod.saveMessageInputDraftV2("k-good", DOC)
+    )
+
+    window.dispatchEvent(new Event("pagehide"))
+
+    expect(localStorage.getItem(V2("k-good"))).not.toBeNull()
+  })
+})

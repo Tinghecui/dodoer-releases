@@ -3990,14 +3990,6 @@ export function SidebarConversationList({
 
   const content = (
     <div className="relative flex flex-col flex-1 min-h-0">
-      {(loading || refreshing) && (
-        // z-20 keeps the refresh spinner above the sticky header overlay (z-10),
-        // which lives in a later sibling and would otherwise paint over it.
-        <div className="absolute top-0 left-0 right-0 flex items-center justify-center py-1 z-20 pointer-events-none">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-        </div>
-      )}
-
       {staleListError && (
         // #2161：拉列表失败（多半是断网）但手上有上次的列表：列表照常显示、
         // 能点开，上面只加一行小字和「重试」。失败那一刻仍只给按钮、不定时
@@ -4027,7 +4019,9 @@ export function SidebarConversationList({
         </div>
       )}
 
-      {loading && !refreshing ? (
+      {/* ACanvasHERE/dodoer#2438：后台刷新不再弹悬浮转圈挡住按钮；占位条只在
+          第一次加载、手上一个项目和对话都没有时出。有项目时照常显示项目（#538）。 */}
+      {initialLoading && folders.length === 0 && conversations.length === 0 ? (
         <div className="px-3 space-y-1.5 overflow-hidden">
           {Array.from({ length: 6 }).map((_, i) => (
             <Skeleton key={i} className="h-14 w-full rounded-md" />

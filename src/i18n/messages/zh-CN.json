@@ -2967,6 +2967,7 @@
       "loading": "加载中...",
       "compareWithBranch": "{path} · 与 {branch} 比较",
       "hunkCount": "{count} 个区块",
+      "changeCount": "{count} 处变更",
       "prev": "上一个",
       "next": "下一个",
       "jumpToLine": "跳转到第 {line} 行",

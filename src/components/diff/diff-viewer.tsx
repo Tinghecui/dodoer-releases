@@ -129,6 +129,7 @@ export function DiffViewer({
   className,
 }: DiffViewerProps) {
   const t = useTranslations("DiffViewer")
+  const tPanel = useTranslations("Folder.fileWorkspacePanel")
   // Conditionally mounted (only when a diff is shown), so useMonaco() here is
   // already lazy — Monaco is loading for this editor anyway.
   const monaco = useMonaco()
@@ -450,9 +451,7 @@ export function DiffViewer({
               +{additions}
             </span>
             <span className="font-mono text-tone-danger">-{deletions}</span>
-            <span>
-              {changeCount} {changeCount === 1 ? "change" : "changes"}
-            </span>
+            <span>{tPanel("changeCount", { count: changeCount })}</span>
             {eofDiffers && (
               <span className="rounded border border-border px-1 text-3xs">
                 {t("eofNewlineChanged")}
@@ -466,7 +465,7 @@ export function DiffViewer({
                 className="rounded border border-border bg-background px-2 py-0.5 text-3xs disabled:opacity-40 hover:bg-muted transition-colors inline-flex items-center gap-1"
               >
                 <ChevronLeft className="h-3 w-3" />
-                Prev
+                {tPanel("prev")}
               </button>
               <span className="tabular-nums text-3xs">
                 {singleChange ? 1 : currentChangeIndex + 1} / {changeCount}
@@ -479,7 +478,7 @@ export function DiffViewer({
                 }
                 className="rounded border border-border bg-background px-2 py-0.5 text-3xs disabled:opacity-40 hover:bg-muted transition-colors inline-flex items-center gap-1"
               >
-                Next
+                {tPanel("next")}
                 <ChevronRight className="h-3 w-3" />
               </button>
             </div>

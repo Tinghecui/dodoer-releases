@@ -598,6 +598,33 @@ describe("SidebarConversationList — first conversations load", () => {
     expect(getAllByText("conv-11").length).toBeGreaterThan(0)
     expect(queryByText(loadingText)).toBeNull()
   })
+
+  // ACanvasHERE/dodoer#2438：后台刷新不再在顶上弹一个悬浮转圈挡住按钮。
+  it("shows no floating spinner over the list during a background refresh", () => {
+    const folders = [folder(1, "demo")]
+    useAppWorkspaceStore.setState({
+      folders,
+      allFolders: folders,
+      conversations: [conv(11, 1)],
+      conversationsLoading: true,
+      conversationsLoaded: true,
+    })
+    const { container, getAllByText } = render(tree())
+    expect(getAllByText("conv-11").length).toBeGreaterThan(0)
+    expect(container.querySelectorAll(".animate-spin")).toHaveLength(0)
+  })
+
+  it("shows six placeholder bars on the first load with no projects yet", () => {
+    useAppWorkspaceStore.setState({
+      folders: [],
+      allFolders: [],
+      conversations: [],
+      conversationsLoading: true,
+      conversationsLoaded: false,
+    })
+    const { container } = render(tree())
+    expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(6)
+  })
 })
 
 // #1639：「让我的智能体接着做」在已有草稿有字时另开第二份草稿，界面上没有

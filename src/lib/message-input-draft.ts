@@ -140,6 +140,17 @@ function ensurePersistenceListeners(): void {
   persistenceListenersBound = true
 
   const flushNow = () => {
+    // 先把输入框还在 300ms 防抖里的保存做掉，刷新、关页前刚打的字才不会丢。
+    // 两层都先拷一份再遍历（flush 里会注销自己）；一个出错不影响别的。
+    for (const flushers of Array.from(pendingDraftSaveFlushers.values())) {
+      for (const flush of Array.from(flushers.values())) {
+        try {
+          flush()
+        } catch {
+          // 单个输入框落盘失败不挡别的输入框
+        }
+      }
+    }
     cancelScheduledDraftPersistence()
     flushPendingDraftPersistence()
   }
@@ -510,8 +521,11 @@ export function registerPendingDraftSave(
 ): void {
   const flushers =
     pendingDraftSaveFlushers.get(draftKey) ?? new Map<string, () => void>()
-  if (flush) flushers.set(composerId, flush)
-  else flushers.delete(composerId)
+  if (flush) {
+    flushers.set(composerId, flush)
+    // 第一次打字后 300ms 内就刷新时，监听也得已经绑上
+    ensurePersistenceListeners()
+  } else flushers.delete(composerId)
   if (flushers.size > 0) pendingDraftSaveFlushers.set(draftKey, flushers)
   else pendingDraftSaveFlushers.delete(draftKey)
 }

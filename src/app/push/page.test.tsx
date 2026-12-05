@@ -14,10 +14,11 @@ const mocks = vi.hoisted(() => ({
   isDesktop: vi.fn(() => false),
   tauriClose: vi.fn(async () => {}),
   toastSuccess: vi.fn(),
+  search: "folderId=1",
 }))
 
 vi.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams("folderId=1"),
+  useSearchParams: () => new URLSearchParams(mocks.search),
 }))
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({}),
@@ -53,6 +54,7 @@ vi.mock("@/components/layout/push-workspace", () => ({
 import PushPage from "./page"
 import { navigateInPage, setInPageRouter } from "@/lib/in-page-navigation"
 import enMessages from "@/i18n/messages/en.json"
+import zhTWMessages from "@/i18n/messages/zh-TW.json"
 
 let close: MockInstance<() => void>
 
@@ -60,6 +62,7 @@ beforeEach(() => {
   mocks.isDesktop.mockReturnValue(false)
   mocks.tauriClose.mockClear()
   mocks.toastSuccess.mockClear()
+  mocks.search = "folderId=1"
 })
 afterEach(() => {
   close.mockRestore()
@@ -119,5 +122,20 @@ describe("push page", () => {
       window.sessionStorage.clear()
       window.history.replaceState({}, "", "/")
     }
+  })
+
+  // ACanvasHERE/dodoer#2275：「无效文件夹」提示跟着界面语言走，不再写死英文。
+  it("shows the invalid folder notice in the interface language", () => {
+    close = vi.spyOn(window, "close").mockImplementation(() => {})
+    mocks.search = "folderId=abc"
+    render(
+      <NextIntlClientProvider locale="zh-TW" messages={zhTWMessages}>
+        <PushPage />
+      </NextIntlClientProvider>
+    )
+    expect(
+      screen.getByText(zhTWMessages.CommitPage.invalidFolderId)
+    ).toBeTruthy()
+    expect(screen.queryByText("Invalid folder ID")).toBeNull()
   })
 })

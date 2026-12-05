@@ -36,8 +36,7 @@ export interface NewPetInput {
 
 export interface PetMetaPatch {
   displayName?: string
-  // Two-level optional matches the Rust `Option<Option<String>>`. Sending
-  // `null` clears the description; omitting the key leaves it untouched.
+  // 对应 Rust 的 `Option<Option<String>>`：省略或 null 不改，传空字符串清空。
   description?: string | null
 }
 

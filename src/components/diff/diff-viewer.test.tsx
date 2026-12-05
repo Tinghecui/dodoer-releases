@@ -194,13 +194,22 @@ vi.mock("@/hooks/use-appearance", () => ({
   }),
 }))
 
-// The header's labels come from the English messages, so assertions read the
-// same text a user sees.
+// The header's labels come from the real messages (English unless a test
+// switches `intlLocale`), so assertions read the same text a user sees.
+const intlLocale = vi.hoisted(() => ({ current: "en" as "en" | "zh-TW" }))
 vi.mock("next-intl", async () => {
-  const en = (await import("@/i18n/messages/en.json"))
-    .default as unknown as Record<string, Record<string, string>>
+  const actual = await vi.importActual<typeof import("next-intl")>("next-intl")
+  const messages = {
+    en: (await import("@/i18n/messages/en.json")).default,
+    "zh-TW": (await import("@/i18n/messages/zh-TW.json")).default,
+  }
   return {
-    useTranslations: (ns: string) => (key: string) => en[ns]?.[key] ?? key,
+    useTranslations: (namespace: string) =>
+      actual.createTranslator({
+        locale: intlLocale.current,
+        messages: messages[intlLocale.current] as never,
+        namespace: namespace as never,
+      }),
   }
 })
 
@@ -638,4 +647,36 @@ describe("DiffViewer one-sided styling against the shipped Monaco CSS", () => {
       expect(editorJs).toContain(`"${iconName}"`)
     }
   )
+})
+
+// ACanvasHERE/dodoer#2275：差异页的变更数和上一处、下一处跟着界面语言走。
+describe("DiffViewer header language", () => {
+  beforeEach(() => {
+    harness.events.length = 0
+    harness.state.attached = null
+    harness.lineChanges.current = [
+      {
+        originalStartLineNumber: 1,
+        originalEndLineNumber: 1,
+        modifiedStartLineNumber: 1,
+        modifiedEndLineNumber: 1,
+      },
+    ]
+  })
+
+  it("shows the change count and Prev / Next in Traditional Chinese", async () => {
+    intlLocale.current = "zh-TW"
+    try {
+      render(<DiffViewer original={"a\n"} modified={"b\n"} />)
+      await waitFor(
+        () => expect(screen.getByText("1 處變更")).toBeInTheDocument(),
+        { timeout: 2000 }
+      )
+      expect(screen.getByRole("button", { name: "上一個" })).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: "下一個" })).toBeInTheDocument()
+      expect(screen.queryByText(/Prev|Next|change/)).toBeNull()
+    } finally {
+      intlLocale.current = "en"
+    }
+  })
 })

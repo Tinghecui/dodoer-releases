@@ -23,6 +23,7 @@ interface FolderLoadState {
 
 function StashPageInner() {
   const t = useTranslations("Folder.branchDropdown.unstashDialog")
+  const tCommit = useTranslations("CommitPage")
   const searchParams = useSearchParams()
   const [state, setState] = useState<FolderLoadState>({
     loadedId: null,
@@ -88,7 +89,7 @@ function StashPageInner() {
       <main className="min-h-0 flex-1">
         {!hasValidFolderId ? (
           <div className="rounded-lg border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            Invalid folder ID
+            {tCommit("invalidFolderId")}
           </div>
         ) : loading ? (
           <div className="flex h-full items-center justify-center text-sm text-muted-foreground">

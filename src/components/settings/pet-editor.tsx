@@ -111,7 +111,8 @@ export function PetEditor({ open, target, onClose, onSaved }: PetEditorProps) {
       try {
         await updatePetMeta(target.id, {
           displayName: displayName.trim(),
-          description: description.trim() ? description.trim() : null,
+          // 后端把 null 读成「不改」，清空简介要发空字符串
+          description: description.trim(),
         })
         if (spritesheet) {
           await replacePetSprite(target.id, spritesheet.base64)

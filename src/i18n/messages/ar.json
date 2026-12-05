@@ -2967,6 +2967,7 @@
       "loading": "جارٍ التحميل...",
       "compareWithBranch": "{path} · مقارنة مع {branch}",
       "hunkCount": "{count, plural, one {# مقطع} other {# مقاطع}}",
+      "changeCount": "{count, plural, one {# تغيير} other {# تغييرات}}",
       "prev": "السابق",
       "next": "التالي",
       "jumpToLine": "الانتقال إلى السطر {line}",

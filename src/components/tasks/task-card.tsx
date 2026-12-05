@@ -422,14 +422,23 @@ export function TaskCard({
   const archived = task.archived_at != null
   const note = liveNote(task, t)
 
+  // 改了文件但增删行数都是 0（只改了图片这类二进制文件），和详情页一样写
+  // 「图片 / 二进制」，不画 +0 -0。
+  const hasLines = (task.additions ?? 0) > 0 || (task.deletions ?? 0) > 0
   const stat =
     task.files_changed != null && task.files_changed > 0 ? (
-      <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[0.625rem]">
-        <span className="text-emerald-600 dark:text-emerald-400">
-          +{task.additions ?? 0}
+      hasLines ? (
+        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[0.625rem]">
+          <span className="text-emerald-600 dark:text-emerald-400">
+            +{task.additions ?? 0}
+          </span>
+          <span className="text-destructive">-{task.deletions ?? 0}</span>
         </span>
-        <span className="text-destructive">-{task.deletions ?? 0}</span>
-      </span>
+      ) : (
+        <span className="shrink-0 text-[0.625rem] text-muted-foreground">
+          {t("detailChangesBinaryOnly")}
+        </span>
+      )
     ) : null
   const when = formatRelative(
     task.finished_at ?? task.settled_at ?? task.started_at ?? task.created_at,

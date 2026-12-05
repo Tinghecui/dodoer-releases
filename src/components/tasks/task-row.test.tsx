@@ -290,3 +290,19 @@ describe("TaskRow", () => {
     expect(screen.queryByRole("button", { name: "Merge" })).toBeNull()
   })
 })
+
+describe("TaskRow change column", () => {
+  it("says image / binary instead of +0 -0 when only binary files changed", () => {
+    renderRow(task({ files_changed: 1, additions: 0, deletions: 0 }))
+    expect(screen.queryByText("+0")).toBeNull()
+    expect(screen.queryByText("-0")).toBeNull()
+    expect(screen.getByText("Image / binary")).toBeTruthy()
+  })
+
+  it("keeps the line counts once any line changed", () => {
+    renderRow(task({ files_changed: 2, additions: 3, deletions: 0 }))
+    expect(screen.getByText("+3")).toBeTruthy()
+    expect(screen.getByText("-0")).toBeTruthy()
+    expect(screen.queryByText("Image / binary")).toBeNull()
+  })
+})

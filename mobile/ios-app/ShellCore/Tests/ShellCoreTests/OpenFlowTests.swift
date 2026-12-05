@@ -156,6 +156,52 @@ final class OpenFlowTests: XCTestCase {
         XCTAssertFalse(flow.overlay)
     }
 
+    // 从后台回来时网页进程没了，重开的是带参数的工作区地址：缓存里没有就试首页的缓存
+    func testSubpageFallsBackToRootCache() {
+        var flow = OpenFlow()
+        XCTAssertEqual(flow.handle(.startAt(root: false)), [.loadNetwork, .startTimer])
+        XCTAssertEqual(flow.handle(.timedOut), [.loadCache])
+        XCTAssertEqual(flow.handle(.failed(.cancelled)), [.loadCacheRoot])
+        XCTAssertEqual(flow.phase, .cache(afterTimeout: true))
+        XCTAssertEqual(flow.handle(.committed), [.cancelTimer, .checkBoot(after: OpenFlow.bootCheckDelay)])
+        XCTAssertFalse(flow.overlay)
+    }
+
+    func testSubpageRootCacheMissStillShowsOverlay() {
+        var flow = OpenFlow()
+        _ = flow.handle(.startAt(root: false))
+        _ = flow.handle(.timedOut)
+        _ = flow.handle(.failed(.cancelled))
+        XCTAssertEqual(flow.handle(.failed(.cancelled)), [.loadNetwork, .showOverlay])
+        // 探测到能连上：重开的还是那个页面，缓存不行时照样会先试首页
+        XCTAssertEqual(flow.handle(.failed(.noNetwork)), [])
+        XCTAssertEqual(flow.handle(.reachable), [.loadNetwork, .startTimer])
+        _ = flow.handle(.timedOut)
+        XCTAssertEqual(flow.handle(.failed(.cancelled)), [.loadCacheRoot])
+    }
+
+    func testSubpageNoNetworkTriesRootBeforeLauncher() {
+        var flow = OpenFlow()
+        _ = flow.handle(.startAt(root: false))
+        XCTAssertEqual(flow.handle(.failed(.noNetwork)), [.cancelTimer, .loadCache])
+        XCTAssertEqual(flow.handle(.failed(.cancelled)), [.loadCacheRoot])
+        XCTAssertEqual(flow.handle(.failed(.cancelled)), [.cancelTimer, .goToLauncher])
+    }
+
+    func testRootOpenDoesNotRetryRootCache() {
+        var flow = OpenFlow()
+        _ = flow.handle(.start)
+        _ = flow.handle(.timedOut)
+        XCTAssertEqual(flow.handle(.failed(.cancelled)), [.loadNetwork, .showOverlay])
+    }
+
+    func testPageCheck() {
+        XCTAssertEqual(OpenFlow.pageCheck(reply: false, processGone: false), .fine)
+        XCTAssertEqual(OpenFlow.pageCheck(reply: true, processGone: false), .stuck)
+        XCTAssertEqual(OpenFlow.pageCheck(reply: nil, processGone: false), .dead)
+        XCTAssertEqual(OpenFlow.pageCheck(reply: false, processGone: true), .dead)
+    }
+
     func testBootStuckScriptLooksForMarker() {
         XCTAssertTrue(OpenFlow.bootStuckScript.contains(#"[data-codeg-boot="loading"]"#))
     }

@@ -111,6 +111,10 @@ final class ShellViewController: UIViewController {
             self, selector: #selector(willEnterForeground),
             name: UIApplication.willEnterForegroundNotification, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(didBecomeActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil
+        )
         if let last = servers.last, let url = URL(string: last) {
             openServer(url)
         } else {
@@ -121,7 +125,41 @@ final class ShellViewController: UIViewController {
     private func openServer(_ url: URL) {
         navigator.switchTo(url)
         opening = url
-        run(flow.handle(.start))
+        run(flow.handle(.startAt(root: rootURL(of: url) == url)))
+    }
+
+    /// 已保存的服务器里 `page` 所在那台的首页地址（用缓存兜底时，首页一般在缓存里）
+    private func rootURL(of page: URL) -> URL? {
+        servers.server(matching: page).flatMap { URL(string: $0) }
+    }
+
+    /// 网页进程没了（或卡死）以后重开：服务器上的页面按打开服务器的步骤重开（没网时用缓存、连不上盖提示），
+    /// 启动页直接重新加载
+    private func reopenCurrentPage() {
+        if let page = webView.url ?? opening, servers.server(matching: page) != nil {
+            openServer(page)
+        } else {
+            goToLauncher()
+        }
+    }
+
+    /// 问网页一句「还停在加载画面上吗」，3 秒没回话或者报网页进程已终止就算没了
+    private func checkPage(_ done: @escaping (OpenFlow.PageCheck) -> Void) {
+        var answered = false
+        let timeout = DispatchWorkItem {
+            guard !answered else { return }
+            answered = true
+            done(.dead)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + OpenFlow.pageReplyTimeout, execute: timeout)
+        webView.evaluateJavaScript(OpenFlow.bootStuckScript) { result, error in
+            guard !answered else { return }
+            answered = true
+            timeout.cancel()
+            let gone = (error as? WKError)?.code == .webContentProcessTerminated
+            // 别的错（页面脚本报错之类）不算卡住，和以前一样
+            done(OpenFlow.pageCheck(reply: error == nil ? result as? Bool == true : false, processGone: gone))
+        }
     }
 
     private func run(_ actions: [OpenFlow.Action]) {
@@ -137,6 +175,9 @@ final class ShellViewController: UIViewController {
                 // 只用网页视图自己存的副本、不联网；地址不变，网页按 #2161 进离线模式
                 guard let opening else { continue }
                 serverOpening = webView.load(URLRequest(url: opening, cachePolicy: .returnCacheDataDontLoad))
+            case .loadCacheRoot:
+                guard let root = opening.flatMap(rootURL(of:)) else { continue }
+                serverOpening = webView.load(URLRequest(url: root, cachePolicy: .returnCacheDataDontLoad))
             case .startTimer:
                 openTimer?.cancel()
                 let item = DispatchWorkItem { [weak self] in
@@ -151,9 +192,13 @@ final class ShellViewController: UIViewController {
             case .checkBoot(let delay):
                 bootCheck?.cancel()
                 let item = DispatchWorkItem { [weak self] in
-                    self?.webView.evaluateJavaScript(OpenFlow.bootStuckScript) { result, _ in
+                    self?.checkPage { check in
                         guard let self else { return }
-                        self.run(self.flow.handle(.bootChecked(stuck: result as? Bool == true)))
+                        if check == .dead {
+                            self.reopenCurrentPage()
+                        } else {
+                            self.run(self.flow.handle(.bootChecked(stuck: check == .stuck)))
+                        }
                     }
                 }
                 bootCheck = item
@@ -219,6 +264,25 @@ final class ShellViewController: UIViewController {
 
     @objc private func willEnterForeground() {
         probe()
+    }
+
+    // 从别的应用切回来（2026-12-05 用户：Tailscale 关着时从别的 App 切回来就黑屏，打开 Tailscale 也不好，
+    // 只能划掉重开）：在后台时系统可能把网页进程收回或冻住，又不一定通知 webViewWebContentProcessDidTerminate，
+    // 回来时网页那层是空的。所以每次回到前台都问网页一句：没了就重开，停在加载画面上就盖提示、开始探测。
+    // 正在打开服务器时不管（那一串步骤自己有计时）。
+    @objc private func didBecomeActive() {
+        switch flow.phase {
+        case .network, .cache: return
+        case .idle, .shown: break
+        }
+        checkPage { [weak self] check in
+            guard let self else { return }
+            switch check {
+            case .fine: break
+            case .dead: self.reopenCurrentPage()
+            case .stuck: self.run(self.flow.handle(.bootChecked(stuck: true)))
+            }
+        }
     }
 
     private func goToLauncher(unreachable: String) {
@@ -329,11 +393,7 @@ extension ShellViewController: WKNavigationDelegate {
     // 网页内容进程被系统杀掉（内存紧张、长时间在后台）时页面会变白：在服务器上的按打开服务器的步骤重开
     // （没网时用缓存），在启动页上直接重新加载
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        if let page = webView.url, servers.server(matching: page) != nil {
-            openServer(page)
-        } else {
-            webView.reload()
-        }
+        reopenCurrentPage()
     }
 }
 

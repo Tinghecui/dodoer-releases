@@ -45,3 +45,4 @@
 {"t":"2026-12-05T07:10:13Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47492316707,"status":"pending","title":"Merge pull request #2478 from Tinghecui/autopilot/2462-r2-desktop-rel…","wf":"release-train"}]}
 {"t":"2026-12-05T07:20:15Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47492657542,"status":"pending","title":"Merge pull request #2475 from Tinghecui/autopilot/2461-r1-account-ide…","wf":"release-train"}]}
 {"t":"2026-12-05T07:30:20Z","running":[{"wf":"release-train","run":47492657542,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T07:20:51Z"}],"queued":[]}
+{"t":"2026-12-05T07:40:15Z","running":[{"wf":"release-train","run":47492657542,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T07:20:51Z"}],"queued":[]}

@@ -11,6 +11,7 @@ import {
   toErrorMessage,
 } from "@/lib/app-error"
 import { notify } from "@/lib/notify"
+import { onTransportReady } from "@/lib/platform"
 import {
   isConnectionBusy,
   systemTeardownDetachesOnly,
@@ -171,6 +172,13 @@ export function shouldDisconnectOnUnmount(
   if (args.isViewer) return true
   return !isConnectionBusy(args)
 }
+
+/**
+ * #2580：服务重新就绪以后，等这么久之内当前标签变成断开 / 出错的，替它重连一次。
+ * 服务刚回来时前端常常还不知道旧连接没了（还显示已连接），要等保活探测或
+ * attach 流把它标成断开；超过这个时间才断开的，和服务重启无关，交给原来的入口。
+ */
+export const SERVER_READY_RECONNECT_WINDOW_MS = 60_000
 
 function isExpectedConnectError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
@@ -567,6 +575,73 @@ export function useConnectionLifecycle({
     contextKey,
     touchActivity,
   ])
+
+  // #2580：本机服务重启（或网页断线重连）以后，传输层重新就绪，可开着的对话
+  // 还停在「已断开」：上面的自动连接故意不随状态重跑，provider 去找新连接也
+  // 找不到（服务刚起来，没人替这个对话开连接），只有点输入框、切标签才会再连。
+  // 这里在服务就绪时「上膛」一次：当前标签已经断开 / 出错就马上连；还显示连着
+  // 的（前端还没发现旧连接没了），等它在 SERVER_READY_RECONNECT_WINDOW_MS 内
+  // 被标成断开时再连。连一次就退膛，连接再失败也不会反复重连。
+  const isActiveRef = useRef(isActive)
+  const workingDirRef = useRef(workingDir)
+  const agentTypeRef = useRef(agentType)
+  useEffect(() => {
+    isActiveRef.current = isActive
+    workingDirRef.current = workingDir
+    agentTypeRef.current = agentType
+  }, [isActive, workingDir, agentType])
+  const readyArmedUntilRef = useRef(0)
+  const touchActivityRef = useRef(touchActivity)
+  useEffect(() => {
+    touchActivityRef.current = touchActivity
+  }, [touchActivity])
+  const reconnectAfterReady = useCallback(() => {
+    if (readyArmedUntilRef.current === 0) return
+    if (Date.now() > readyArmedUntilRef.current) {
+      readyArmedUntilRef.current = 0
+      return
+    }
+    // 后台标签不连（切回来时自动连接会连）；没有目录的还连不了。
+    if (!isActiveRef.current || !workingDirRef.current) return
+    const current = statusRef.current
+    if (current && current !== "disconnected" && current !== "error") return
+    readyArmedUntilRef.current = 0
+    touchActivityRef.current(contextKeyRef.current)
+    // 上一次自动连接的失败不在这里清：状态一变成 connecting，渲染时就会清掉
+    // （见上面 prevStatus 那段），这里在 effect 里 setState 会多渲染一轮。
+    connConnectRef
+      .current(
+        agentTypeRef.current,
+        workingDirRef.current,
+        sessionIdRef.current,
+        conversationIdRef.current
+      )
+      .catch((e: unknown) => {
+        if (!isExpectedConnectError(e)) {
+          console.error("[ConnLifecycle] reconnect after server ready:", e)
+        }
+      })
+  }, [])
+  useEffect(() => {
+    let off: (() => void) | null = null
+    try {
+      off = onTransportReady(() => {
+        readyArmedUntilRef.current =
+          Date.now() + SERVER_READY_RECONNECT_WINDOW_MS
+        reconnectAfterReady()
+      })
+    } catch (e) {
+      // 拿不到传输层（只渲染这个 hook 的测试里没有）时只是少了这条补救，
+      // 不能因此让对话页挂不上。
+      console.warn("[ConnLifecycle] subscribe to server ready failed:", e)
+    }
+    return () => {
+      off?.()
+    }
+  }, [reconnectAfterReady])
+  useEffect(() => {
+    reconnectAfterReady()
+  }, [status, reconnectAfterReady])
 
   const reconnectInBackground = useCallback(() => {
     if (!workingDir) return

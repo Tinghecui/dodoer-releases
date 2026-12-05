@@ -267,13 +267,13 @@ impl CodexParser {
         let read = |path: &Path| -> Result<Vec<String>, ParseError> {
             let file = fs::File::open(path)?;
             // jenny fork: Codex compresses a rollout after about a week.
+            // 坏行只跳过那一行；读取或解压出错往上返回，不当作读完了。
             let own = if path.extension().and_then(|e| e.to_str()) == Some("zst") {
-                BufReader::new(zstd::stream::read::Decoder::new(file)?)
-                    .lines()
-                    .map_while(Result::ok)
-                    .collect()
+                super::codex_lines::lines(BufReader::new(zstd::stream::read::Decoder::new(file)?))
+                    .collect::<std::io::Result<Vec<_>>>()?
             } else {
-                BufReader::new(file).lines().map_while(Result::ok).collect()
+                super::codex_lines::lines(BufReader::new(file))
+                    .collect::<std::io::Result<Vec<_>>>()?
             };
             Ok(trim_subagent_replay_prefix(own))
         };
@@ -2474,6 +2474,11 @@ fn infer_output_text_is_error(text: &str) -> bool {
         return false;
     }
 
+    // Codex 拒绝补丁时的原话。只认开头：正文中间提到这句话的普通输出不算。
+    if trimmed.starts_with("apply_patch verification failed") {
+        return true;
+    }
+
     if (trimmed.starts_with('{') || trimmed.starts_with('['))
         && serde_json::from_str::<serde_json::Value>(trimmed)
             .ok()
@@ -2533,7 +2538,12 @@ fn infer_output_value_is_error(value: &serde_json::Value, depth: usize) -> bool 
                 }
             }
 
-            if let Some(exit_code) = map.get("exit_code").and_then(|v| v.as_i64()) {
+            // 补丁的结果把退出码放在 `metadata` 里。
+            if let Some(exit_code) = map
+                .get("exit_code")
+                .or_else(|| map.get("metadata")?.get("exit_code"))
+                .and_then(|v| v.as_i64())
+            {
                 if exit_code != 0 {
                     return true;
                 }
@@ -3104,7 +3114,8 @@ fn parse_codex_subagent_stats(
     let mut last_ts: Option<DateTime<Utc>> = None;
     let mut checked_header = false;
 
-    for line in reader.lines().map_while(Result::ok) {
+    // 坏行跳过；读取出错时停下、返回已有的统计。
+    for line in super::codex_lines::lines(reader).map_while(Result::ok) {
         if line.trim().is_empty() {
             continue;
         }
@@ -17959,5 +17970,247 @@ mod tests {
             super::CodexParser::for_env(&env).base_dir,
             std::path::PathBuf::from("/relocated/codex").join("sessions")
         );
+    }
+
+    // ── 记录里的坏行（上游 #2236）、被拒绝的补丁（上游 #2315） ──────────────
+
+    const BAD_LINE_THREAD: &str = "00000000-0000-7000-8000-0000000002a1";
+
+    /// 坏行插在第几条记录后面、坏行的字节。
+    type BadLine<'a> = Option<(usize, &'a [u8])>;
+
+    /// 一个会话头加 4 条带标记的消息，`bad` 插在第 `after` 条记录后面
+    /// （0 = 会话头之后）。
+    fn rollout_with_bad_line(bad: BadLine) -> Vec<u8> {
+        let mut records = vec![rollout_line(
+            "2026-12-01T09:00:00Z",
+            "session_meta",
+            serde_json::json!({"id": BAD_LINE_THREAD, "cwd": "/tmp/demo"}),
+        )];
+        for n in 1..=4 {
+            let kind = if n % 2 == 1 {
+                "user_message"
+            } else {
+                "agent_message"
+            };
+            records.push(rollout_line(
+                &format!("2026-12-01T09:00:0{n}Z"),
+                "event_msg",
+                serde_json::json!({"type": kind, "message": format!("marker-{n}")}),
+            ));
+        }
+        let mut out = Vec::new();
+        for (index, record) in records.iter().enumerate() {
+            out.extend_from_slice(record.as_bytes());
+            out.push(b'\n');
+            if let Some((after, bytes)) = bad {
+                if after == index {
+                    out.extend_from_slice(bytes);
+                    out.push(b'\n');
+                }
+            }
+        }
+        out
+    }
+
+    fn marker_texts(detail: &crate::models::ConversationDetail) -> Vec<String> {
+        detail
+            .turns
+            .iter()
+            .flat_map(|t| t.blocks.iter())
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } if text.starts_with("marker-") => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_undecodable_line_keeps_the_messages_around_it() {
+        let cases: [(&str, BadLine); 4] = [
+            ("clean", None),
+            ("bad-bytes-after-second", Some((2, b"\xff"))),
+            ("bad-bytes-after-header", Some((0, b"\xff"))),
+            ("bad-json-after-second", Some((2, b"{not json"))),
+        ];
+        let want: Vec<String> = (1..=4).map(|n| format!("marker-{n}")).collect();
+        for (tag, bad) in cases {
+            for compressed in [false, true] {
+                let label = format!("{tag} compressed={compressed}");
+                let temp_dir = tempfile::tempdir().expect("create temp dir");
+                let sessions_dir = temp_dir.path().join("sessions");
+                let day = sessions_dir.join("2026").join("12").join("01");
+                fs::create_dir_all(&day).expect("create rollout dir");
+                let raw = rollout_with_bad_line(bad);
+                let name = format!("rollout-2026-12-01T09-00-00-{BAD_LINE_THREAD}.jsonl");
+                let parser = CodexParser::with_base_dir(sessions_dir.clone());
+
+                let count = if compressed {
+                    let path = day.join(format!("{name}.zst"));
+                    fs::write(
+                        &path,
+                        zstd::stream::encode_all(&raw[..], 0).expect("encode"),
+                    )
+                    .expect("write rollout");
+                    // 列表扫描只看 `.jsonl`；压缩的走同一个摘要解析。
+                    parser
+                        .parse_jsonl_summary(&path)
+                        .expect("summary parses")
+                        .expect("a summary")
+                        .message_count
+                } else {
+                    fs::write(day.join(&name), &raw).expect("write rollout");
+                    parser
+                        .list_conversations()
+                        .expect("list ok")
+                        .into_iter()
+                        .find(|s| s.id == BAD_LINE_THREAD)
+                        .unwrap_or_else(|| panic!("{label}: listed"))
+                        .message_count
+                };
+                assert_eq!(count, 4, "{label}: message count");
+
+                let detail = parser
+                    .get_conversation(BAD_LINE_THREAD)
+                    .unwrap_or_else(|e| panic!("{label}: opens: {e}"));
+                assert_eq!(marker_texts(&detail), want, "{label}: messages in order");
+            }
+        }
+    }
+
+    #[test]
+    fn a_broken_compressed_rollout_fails_to_open() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let sessions_dir = temp_dir.path().join("sessions");
+        let day = sessions_dir.join("2026").join("12").join("01");
+        fs::create_dir_all(&day).expect("create rollout dir");
+        let mut bytes =
+            zstd::stream::encode_all(&rollout_with_bad_line(None)[..], 0).expect("encode");
+        bytes.truncate(bytes.len() - 8);
+        fs::write(
+            day.join(format!(
+                "rollout-2026-12-01T09-00-00-{BAD_LINE_THREAD}.jsonl.zst"
+            )),
+            bytes,
+        )
+        .expect("write rollout");
+
+        let parser = CodexParser::with_base_dir(sessions_dir);
+        assert!(
+            parser.get_conversation(BAD_LINE_THREAD).is_err(),
+            "a torn compressed rollout must not open as a silent half"
+        );
+    }
+
+    #[test]
+    fn subagent_stats_skip_an_undecodable_line() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let dir = temp_dir.path();
+        let call = |id: &str, cmd: &str| {
+            rollout_line(
+                "2026-12-01T09:00:02Z",
+                "response_item",
+                serde_json::json!({
+                    "type":"function_call","call_id":id,"name":"exec_command",
+                    "arguments": serde_json::json!({"cmd":cmd}).to_string(),
+                }),
+            )
+        };
+        let mut raw = Vec::new();
+        for line in [
+            rollout_line(
+                "2026-12-01T09:00:01Z",
+                "session_meta",
+                serde_json::json!({"id":"solo","cwd":"/tmp/demo"}),
+            ),
+            call("c1", "ls"),
+        ] {
+            raw.extend_from_slice(line.as_bytes());
+            raw.push(b'\n');
+        }
+        raw.extend_from_slice(b"\xff\xfe\n");
+        raw.extend_from_slice(call("c2", "pwd").as_bytes());
+        raw.push(b'\n');
+        fs::write(dir.join("agent-solo.jsonl"), raw).expect("write sub-agent rollout");
+
+        let stats = parse_codex_subagent_stats(dir, "solo").expect("stats");
+        assert_eq!(
+            stats.tool_calls.len(),
+            2,
+            "the call after the bad line is counted too"
+        );
+    }
+
+    #[test]
+    fn refused_apply_patch_results_are_errors() {
+        let cases = [
+            (
+                serde_json::json!("apply_patch verification failed: no such hunk in a.rs"),
+                true,
+            ),
+            (
+                serde_json::json!(serde_json::json!({
+                    "output": "apply_patch verification failed: no such hunk in a.rs",
+                    "metadata": {"exit_code": 1},
+                })
+                .to_string()),
+                true,
+            ),
+            (
+                serde_json::json!(serde_json::json!({
+                    "output": "patch rejected",
+                    "metadata": {"exit_code": 1},
+                })
+                .to_string()),
+                true,
+            ),
+            (
+                serde_json::json!(serde_json::json!({
+                    "output": "Success. Updated the following files:\nM a.rs",
+                    "metadata": {"exit_code": 0},
+                })
+                .to_string()),
+                false,
+            ),
+            (
+                serde_json::json!(
+                    "3 tests passed, 0 failed; apply_patch verification failed is a log line"
+                ),
+                false,
+            ),
+        ];
+        for (index, (output, want_error)) in cases.into_iter().enumerate() {
+            let tag = format!("refused-patch-{index}");
+            let lines = [
+                rollout_line(
+                    "2026-12-01T09:00:00Z",
+                    "session_meta",
+                    serde_json::json!({"id": tag, "cwd": "/tmp/demo"}),
+                ),
+                rollout_line(
+                    "2026-12-01T09:00:01Z",
+                    "response_item",
+                    serde_json::json!({
+                        "type": "custom_tool_call",
+                        "name": "apply_patch",
+                        "call_id": "patch-1",
+                        "input": "*** Begin Patch\n*** Update File: a.rs\n@@\n-old\n+new\n*** End Patch",
+                    }),
+                ),
+                rollout_line(
+                    "2026-12-01T09:00:02Z",
+                    "response_item",
+                    serde_json::json!({
+                        "type": "custom_tool_call_output",
+                        "call_id": "patch-1",
+                        "output": output.clone(),
+                    }),
+                ),
+            ];
+            let detail = parse_lines(&lines, &tag);
+            let results = tool_results(&detail);
+            assert_eq!(results.len(), 1, "{tag}: {results:?}");
+            assert_eq!(results[0].2, want_error, "{tag}: {output}");
+        }
     }
 }

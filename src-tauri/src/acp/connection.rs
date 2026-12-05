@@ -2269,6 +2269,9 @@ async fn build_agent(
     let agent = match meta.distribution {
         AgentDistribution::Npx { cmd, args, env, .. } => {
             let mut merged_env = merge_agent_env(env, runtime_env, scratch);
+            // Before anything is spawned: no Claude CLI but the relay
+            // launcher may run on the relay sign-in directory.
+            crate::acp::claude_relay_guard::check_launch(agent_type, &merged_env)?;
             let mut zcode_runtime = None;
             if agent_type == AgentType::ZCode {
                 let runtime = crate::acp::zcode::resolve_runtime(runtime_env, cwd)

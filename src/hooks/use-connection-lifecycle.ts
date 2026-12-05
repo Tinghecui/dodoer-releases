@@ -19,6 +19,7 @@ import {
 import { TurnBusyError } from "@/lib/turn-busy"
 import { isUncertainSendError } from "@/lib/cowork/uncertain-send"
 import { coworkText } from "@/lib/cowork/i18n"
+import { isForkUnsavedError } from "@/lib/fork-failure"
 import { ConversationMovedError } from "@/lib/conversation-moved"
 import { asPromptImagesTooLarge } from "@/lib/prompt-images-too-large"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -711,6 +712,22 @@ export function useConnectionLifecycle({
           return
         }
         console.error("[ConnLifecycle] sendPrompt:", e)
+        // #2493：分叉没存上，后端拒了这条连接上的发送并在关连接，对话会按原来的
+        // 会话重新连上。说清楚这条没发出，消息交回调用方放回排队区。
+        if (isForkUnsavedError(e)) {
+          notify({
+            level: "error",
+            key: `send-failed:${contextKey}`,
+            title: coworkText(
+              typeof document === "undefined"
+                ? "en"
+                : document.documentElement.lang,
+              "sendForkUnsaved"
+            ),
+          })
+          onSendFailed?.(e)
+          return
+        }
         // Images too big for one message to the agent (its adapter would have
         // dropped the connection): say so in the user's language, with the
         // sizes, instead of the backend's English sentence.

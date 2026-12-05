@@ -376,6 +376,13 @@ const en = {
   remoteReloginTokenUnreadable:
     'Couldn\'t read this device\'s sign-in to "{name}" from the system keychain (the keychain prompt may have been denied). "Sign in again" opens your team\'s sign-in page in the browser; after signing in, click "Open in desktop app" there and this window recovers by itself.',
   remoteReloginFailed: "Couldn't open the browser: {message}",
+  // #2493：分叉失败而错误只有后端内部原文（数据库报错这类）时的提示，原文只进控制台
+  // （`conversation-detail-panel.tsx`，`fork-failure.ts`）。
+  forkFailedUnexplained:
+    "The fork didn't go through; the original conversation is unchanged. Try again later, or fork from another reply.",
+  // #2493：分叉没存上的连接拒绝发送，消息回到排队区（`use-connection-lifecycle.ts`）。
+  sendForkUnsaved:
+    "The fork wasn't saved, so this message was not sent; the conversation is reconnecting. The message is back in the queue.",
 }
 
 export type CoworkTextKey = keyof typeof en
@@ -674,6 +681,10 @@ const zhCN: Record<CoworkTextKey, string> = {
   remoteReloginTokenUnreadable:
     "读不到这台设备保存在系统钥匙串里的「{name}」登录信息（钥匙串弹框可能被拒绝了）。点「重新登录」会在浏览器里打开团队的登录页，登录后点「在桌面 app 里打开」，这个窗口会自己恢复。",
   remoteReloginFailed: "没能打开浏览器：{message}",
+  forkFailedUnexplained:
+    "分叉没有成功，原对话没有改动。可以稍后重试，或从别的回复分叉。",
+  sendForkUnsaved:
+    "分叉没有保存，这条消息没有发出，对话正在重新连接。消息已放回排队区。",
 }
 
 const zhTW: Record<CoworkTextKey, string> = {
@@ -972,6 +983,10 @@ const zhTW: Record<CoworkTextKey, string> = {
   remoteReloginTokenUnreadable:
     "讀不到這台裝置儲存在系統鑰匙圈裡的「{name}」登入資訊（鑰匙圈提示可能被拒絕了）。點「重新登入」會在瀏覽器裡開啟團隊的登入頁，登入後點「在桌面 app 中開啟」，這個視窗會自己恢復。",
   remoteReloginFailed: "無法開啟瀏覽器：{message}",
+  forkFailedUnexplained:
+    "分叉沒有成功，原對話沒有改動。可以稍後重試，或從別的回覆分叉。",
+  sendForkUnsaved:
+    "分叉沒有儲存，這則訊息沒有送出，對話正在重新連線。訊息已放回排隊區。",
 }
 
 const CATALOGS: Record<string, Record<CoworkTextKey, string>> = {

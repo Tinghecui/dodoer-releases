@@ -325,6 +325,50 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
     consoleError.mockRestore()
   })
 
+  // #2493：分叉没存上的连接拒发（后端 `AcpError::ForkUnsaved`）。说清楚这条没发出、
+  // 对话在重新连接，并把消息交回调用方放回排队区。
+  it.each([
+    [
+      "Tauri string",
+      "the fork was not saved, so this conversation is out of step with its agent; reopen it. Nothing was sent",
+    ],
+    [
+      "web error body",
+      {
+        code: "invalid_input",
+        message:
+          "the fork was not saved, so this conversation is out of step with its agent; reopen it. Nothing was sent",
+      },
+    ],
+  ])(
+    "says a send refused after an unsaved fork was not sent (%s)",
+    async (_name, error) => {
+      sendPrompt.mockRejectedValue(error)
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {})
+      document.documentElement.lang = "zh-CN"
+      const onSendFailed = vi.fn()
+
+      const { result } = renderLifecycle()
+      await act(async () => {
+        result.current.handleSend(draft(), null, { onSendFailed })
+        await flush()
+      })
+
+      expect(toastError).toHaveBeenCalledTimes(1)
+      const title = String(toastError.mock.calls[0][0])
+      expect(title).toBe(
+        "分叉没有保存，这条消息没有发出，对话正在重新连接。消息已放回排队区。"
+      )
+      expect(title).not.toContain("sendPromptFailed")
+      expect(onSendFailed).toHaveBeenCalledTimes(1)
+      expect(onSendFailed).toHaveBeenCalledWith(error)
+      document.documentElement.lang = ""
+      consoleError.mockRestore()
+    }
+  )
+
   it("does not toast on a successful send", async () => {
     sendPrompt.mockResolvedValue(undefined)
 

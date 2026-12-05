@@ -159,6 +159,7 @@ import {
   shouldRejectDuplicateCreate,
 } from "@/lib/queue-flush"
 import { TurnBusyError } from "@/lib/turn-busy"
+import { forkFailureReason, forkFailureTitle } from "@/lib/fork-failure"
 import { deliverQueuedSteer } from "@/lib/queued-steer"
 import { isFetchNetworkError, toErrorMessage } from "@/lib/app-error"
 import {
@@ -2735,25 +2736,29 @@ const ConversationTabView = memo(function ConversationTabView({
       } catch (err) {
         // A turn in flight is transient here, not a failure to report as one —
         // there is no draft to re-queue, so say so and let the user retry.
+        // #2493：只有后端内部原文（数据库报错这类）的失败换成固定文案，原文只进控制台。
+        if (
+          !(err instanceof TurnBusyError) &&
+          forkFailureReason(err).kind === "unexplained"
+        ) {
+          console.error("[ConversationDetail] fork failed:", err)
+        }
         notify({
           level: "error",
           key: `fork-failed:${connectionId}`,
           title:
             err instanceof TurnBusyError
               ? t("forkSessionBusy")
-              : t("forkSessionFailed", {
-                  error:
-                    err instanceof Error
-                      ? err.message
-                      : typeof err === "object" && err !== null
-                        ? JSON.stringify(err)
-                        : String(err),
+              : forkFailureTitle(err, {
+                  unexplained: coworkT("forkFailedUnexplained"),
+                  said: (error) => t("forkSessionFailed", { error }),
                 }),
         })
       }
     },
     [
       conn.connectionId,
+      coworkT,
       effectiveConversationId,
       folderId,
       refetchDetail,

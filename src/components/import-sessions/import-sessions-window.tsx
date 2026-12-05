@@ -516,14 +516,46 @@ export function ImportSessionsWindow({
     ]
     const hasFailures =
       importResult.failed > 0 || importResult.errors.length > 0
+    // 扫描以后被移走、删掉的会话算「找不到」：一个都没导成时不能写「导入完成」
+    const notFound = importResult.not_found
+    const completed =
+      importResult.imported +
+      (importResult.restored ?? 0) +
+      importResult.updated +
+      importResult.skipped
+    const doneTitle =
+      notFound > 0
+        ? completed === 0
+          ? t("doneNotFoundTitle")
+          : t("donePartialTitle")
+        : t("doneTitle")
+    const doneHint =
+      notFound > 0
+        ? completed === 0
+          ? t("doneNotFoundHint")
+          : t("donePartialHint", { count: notFound })
+        : null
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4 p-8">
         {hasFailures ? (
           <TriangleAlert className="h-7 w-7 text-destructive" />
+        ) : notFound > 0 ? (
+          <TriangleAlert
+            className="h-7 w-7 text-amber-500"
+            data-testid="import-done-warning"
+          />
         ) : (
-          <CheckCircle2 className="h-7 w-7 text-green-500" />
+          <CheckCircle2
+            className="h-7 w-7 text-green-500"
+            data-testid="import-done-success"
+          />
         )}
-        <p className="text-sm font-semibold">{t("doneTitle")}</p>
+        <p className="text-sm font-semibold">{doneTitle}</p>
+        {doneHint && (
+          <p className="max-w-md text-center text-xs text-muted-foreground">
+            {doneHint}
+          </p>
+        )}
         <div className="grid grid-cols-4 gap-x-8 gap-y-2">
           {stats.map((stat) => (
             <div key={stat.label} className="text-center">

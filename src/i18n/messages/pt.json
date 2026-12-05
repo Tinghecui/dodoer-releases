@@ -2257,6 +2257,10 @@
     "doneSkipped": "Ignoradas",
     "doneCreatedFolders": "Pastas criadas",
     "doneNotFound": "Não encontradas",
+    "doneNotFoundTitle": "Sessões selecionadas não importadas",
+    "doneNotFoundHint": "Nenhuma das sessões selecionadas foi encontrada. Elas podem ter sido movidas ou excluídas desde a verificação.",
+    "donePartialTitle": "Importação parcialmente concluída",
+    "donePartialHint": "{count} das sessões selecionadas não foram encontradas e não foram importadas.",
     "doneFailed": "Falharam",
     "continueImport": "Continuar importando",
     "toasts": {

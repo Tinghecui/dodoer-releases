@@ -2257,6 +2257,10 @@
     "doneSkipped": "Übersprungen",
     "doneCreatedFolders": "Ordner erstellt",
     "doneNotFound": "Nicht gefunden",
+    "doneNotFoundTitle": "Ausgewählte Sitzungen nicht importiert",
+    "doneNotFoundHint": "Keine der ausgewählten Sitzungen wurde gefunden. Sie wurden seit dem Scan möglicherweise verschoben oder gelöscht.",
+    "donePartialTitle": "Import teilweise abgeschlossen",
+    "donePartialHint": "{count} der ausgewählten Sitzungen wurden nicht gefunden und nicht importiert.",
     "doneFailed": "Fehlgeschlagen",
     "continueImport": "Weiter importieren",
     "toasts": {

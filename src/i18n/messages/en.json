@@ -2257,6 +2257,10 @@
     "doneSkipped": "Skipped",
     "doneCreatedFolders": "Folders created",
     "doneNotFound": "Not found",
+    "doneNotFoundTitle": "Selected sessions not imported",
+    "doneNotFoundHint": "None of the selected sessions could be found. They may have been moved or deleted since the scan.",
+    "donePartialTitle": "Import partially finished",
+    "donePartialHint": "{count} of the selected sessions could not be found and were not imported.",
     "doneFailed": "Failed",
     "continueImport": "Continue importing",
     "toasts": {

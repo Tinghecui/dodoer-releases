@@ -2257,6 +2257,10 @@
     "doneSkipped": "Ignorées",
     "doneCreatedFolders": "Dossiers créés",
     "doneNotFound": "Introuvables",
+    "doneNotFoundTitle": "Sessions sélectionnées non importées",
+    "doneNotFoundHint": "Aucune des sessions sélectionnées n’a été trouvée. Elles ont peut-être été déplacées ou supprimées depuis l’analyse.",
+    "donePartialTitle": "Importation partiellement terminée",
+    "donePartialHint": "{count} des sessions sélectionnées sont introuvables et n’ont pas été importées.",
     "doneFailed": "Échouées",
     "continueImport": "Continuer l'import",
     "toasts": {

@@ -2257,6 +2257,10 @@
     "doneSkipped": "Omitidas",
     "doneCreatedFolders": "Carpetas creadas",
     "doneNotFound": "No encontradas",
+    "doneNotFoundTitle": "No se importaron las sesiones seleccionadas",
+    "doneNotFoundHint": "No se encontró ninguna de las sesiones seleccionadas. Puede que se hayan movido o eliminado después del escaneo.",
+    "donePartialTitle": "Importación completada parcialmente",
+    "donePartialHint": "{count} de las sesiones seleccionadas no se encontraron y no se importaron.",
     "doneFailed": "Fallidas",
     "continueImport": "Seguir importando",
     "toasts": {

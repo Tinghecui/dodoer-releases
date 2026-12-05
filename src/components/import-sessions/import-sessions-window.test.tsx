@@ -422,3 +422,114 @@ describe("ImportSessionsWindow", () => {
     expect(scanMock).toHaveBeenCalledTimes(2)
   })
 })
+
+describe("done summary follows the import tallies", () => {
+  type Tallies = {
+    imported?: number
+    updated?: number
+    skipped?: number
+    restored?: number
+    not_found?: number
+    failed?: number
+    created_folders?: number
+    errors?: string[]
+  }
+
+  async function importWith(tallies: Tallies) {
+    importMock.mockResolvedValue({
+      imported: 0,
+      updated: 0,
+      skipped: 0,
+      restored: 0,
+      not_found: 0,
+      failed: 0,
+      created_folders: 0,
+      folders: [],
+      errors: [],
+      ...tallies,
+    })
+    renderWindow()
+    await screen.findByText("alpha")
+    fireEvent.click(sessionCheckbox("Alpha one"))
+    fireEvent.click(screen.getByRole("button", { name: "Import selected" }))
+    await screen.findByRole("button", { name: "Continue importing" })
+  }
+
+  /** 计数格子：标签上面那一格的数字。 */
+  function tileValue(label: string): string | null {
+    const labelEl = screen.getByText(label, { selector: "div" })
+    return labelEl.parentElement?.firstElementChild?.textContent ?? null
+  }
+
+  it("all selected sessions missing shows the not-imported warning", async () => {
+    await importWith({ not_found: 1 })
+
+    expect(screen.getByText("Selected sessions not imported")).toBeVisible()
+    expect(
+      screen.getByText(
+        "None of the selected sessions could be found. They may have been moved or deleted since the scan."
+      )
+    ).toBeVisible()
+    expect(screen.queryByText("Import finished")).toBeNull()
+    expect(screen.queryByTestId("import-done-success")).toBeNull()
+    expect(screen.getByTestId("import-done-warning")).toBeInTheDocument()
+
+    expect(tileValue("Imported")).toBe("0")
+    expect(tileValue("Restored")).toBe("0")
+    expect(tileValue("Refreshed")).toBe("0")
+    expect(tileValue("Skipped")).toBe("0")
+    expect(tileValue("Folders created")).toBe("0")
+    expect(tileValue("Not found")).toBe("1")
+    expect(tileValue("Failed")).toBe("0")
+  })
+
+  it("some selected sessions missing shows the partial summary", async () => {
+    await importWith({ imported: 2, not_found: 1 })
+
+    expect(screen.getByText("Import partially finished")).toBeVisible()
+    expect(
+      screen.getByText(
+        "1 of the selected sessions could not be found and were not imported."
+      )
+    ).toBeVisible()
+    expect(screen.queryByText("Import finished")).toBeNull()
+    expect(screen.getByTestId("import-done-warning")).toBeInTheDocument()
+    expect(screen.queryByTestId("import-done-success")).toBeNull()
+    expect(tileValue("Imported")).toBe("2")
+    expect(tileValue("Not found")).toBe("1")
+  })
+
+  it("a clean import keeps the green check and the finished title", async () => {
+    await importWith({ imported: 2 })
+
+    expect(screen.getByText("Import finished")).toBeVisible()
+    expect(screen.getByTestId("import-done-success")).toBeInTheDocument()
+    expect(screen.queryByTestId("import-done-warning")).toBeNull()
+  })
+
+  it.each([
+    ["restored", { restored: 1 }],
+    ["refreshed", { updated: 1 }],
+    ["skipped", { skipped: 1 }],
+  ] as const)("only %s still counts as finished", async (_name, tallies) => {
+    await importWith(tallies)
+
+    expect(screen.getByText("Import finished")).toBeVisible()
+    expect(screen.getByTestId("import-done-success")).toBeInTheDocument()
+    expect(screen.queryByTestId("import-done-warning")).toBeNull()
+  })
+
+  it("failures keep the red warning and list the errors", async () => {
+    await importWith({
+      imported: 1,
+      not_found: 1,
+      failed: 1,
+      errors: ["could not read session file"],
+    })
+
+    expect(screen.getByText("could not read session file")).toBeVisible()
+    expect(screen.queryByTestId("import-done-success")).toBeNull()
+    expect(screen.queryByTestId("import-done-warning")).toBeNull()
+    expect(document.querySelector("svg.text-destructive")).not.toBeNull()
+  })
+})

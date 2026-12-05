@@ -2257,6 +2257,10 @@
     "doneSkipped": "スキップ",
     "doneCreatedFolders": "作成フォルダー",
     "doneNotFound": "見つからず",
+    "doneNotFoundTitle": "選択したセッションはインポートされませんでした",
+    "doneNotFoundHint": "選択したセッションが見つかりません。スキャン後に移動または削除された可能性があります。",
+    "donePartialTitle": "インポートは一部完了しました",
+    "donePartialHint": "選択したセッションのうち {count} 件が見つからず、インポートされませんでした。",
     "doneFailed": "失敗",
     "continueImport": "続けてインポート",
     "toasts": {

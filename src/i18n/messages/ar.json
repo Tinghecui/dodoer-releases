@@ -2257,6 +2257,10 @@
     "doneSkipped": "متخطاة",
     "doneCreatedFolders": "مجلدات منشأة",
     "doneNotFound": "غير موجودة",
+    "doneNotFoundTitle": "لم يتم استيراد الجلسات المحددة",
+    "doneNotFoundHint": "تعذّر العثور على أي من الجلسات المحددة. ربما نُقلت أو حُذفت بعد الفحص.",
+    "donePartialTitle": "اكتمل الاستيراد جزئيًا",
+    "donePartialHint": "تعذّر العثور على {count} من الجلسات المحددة ولم يتم استيرادها.",
     "doneFailed": "فاشلة",
     "continueImport": "متابعة الاستيراد",
     "toasts": {

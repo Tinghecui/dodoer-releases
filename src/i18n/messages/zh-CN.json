@@ -2257,6 +2257,10 @@
     "doneSkipped": "已跳过",
     "doneCreatedFolders": "新建文件夹",
     "doneNotFound": "未找到",
+    "doneNotFoundTitle": "未导入所选会话",
+    "doneNotFoundHint": "找不到所选的会话，可能在扫描后被移走或删除了。",
+    "donePartialTitle": "导入部分完成",
+    "donePartialHint": "有 {count} 个所选会话找不到，未导入。",
     "doneFailed": "失败",
     "continueImport": "继续导入",
     "toasts": {

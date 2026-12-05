@@ -2257,6 +2257,10 @@
     "doneSkipped": "已略過",
     "doneCreatedFolders": "新建資料夾",
     "doneNotFound": "未找到",
+    "doneNotFoundTitle": "未匯入所選會話",
+    "doneNotFoundHint": "找不到所選的會話，可能在掃描後被移走或刪除了。",
+    "donePartialTitle": "匯入部分完成",
+    "donePartialHint": "有 {count} 個所選會話找不到，未匯入。",
     "doneFailed": "失敗",
     "continueImport": "繼續匯入",
     "toasts": {

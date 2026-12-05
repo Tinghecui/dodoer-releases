@@ -71,12 +71,15 @@ function rateLimitedError(serverMessage: string | null): {
   message: string
 } {
   if (serverMessage) return { code: RATE_LIMITED_CODE, message: serverMessage }
-  const locale =
-    typeof document === "undefined" ? "en" : document.documentElement.lang
   return {
     code: RATE_LIMITED_CODE,
-    message: coworkText(locale, "rateLimited"),
+    message: coworkText(pageLocale(), "rateLimited"),
   }
+}
+
+/** 页面显示的语言（i18n provider 写在 <html lang> 上），兜底文案用。 */
+function pageLocale(): string {
+  return typeof document === "undefined" ? "en" : document.documentElement.lang
 }
 
 /** 从 429 的响应体里取服务端写的原因；不是 JSON 或没写就是 null。 */
@@ -340,9 +343,15 @@ export class WebTransport implements Transport {
       }
     }
     if (!res.ok) {
+      // 有 JSON 体的原样抛出（门户 nginx 的 `{ error: { code, message } }` 由
+      // `toErrorMessage` 取出 message）。403 没写原因（HTML 页、空的）时给一句
+      // 看得懂的兜底：403 也用在请求来源不对上，文案只说「可能」被暂时封禁。
       const error = await res.json().catch(() => ({
         code: "network_error",
-        message: `HTTP ${res.status}`,
+        message:
+          res.status === 403
+            ? coworkText(pageLocale(), "accessForbidden")
+            : `HTTP ${res.status}`,
       }))
       throw error
     }

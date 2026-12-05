@@ -88,10 +88,15 @@ const en = {
   resourcesCriticalTitle: "Memory is almost full",
   resourcesCriticalDetail: "{where}: {available} left of {total}.",
   // A request that got no response at all (`toErrorMessage`, #71).
+  // #2466：也可能是这个网络地址请求太频繁、被暂时封禁了，只能等或找管理员。
   networkUnreachable:
-    "Can't reach the server. Check your network connection; it reconnects on its own once the network is back.",
+    "Can't reach the server. Check your network connection; it reconnects on its own once the network is back. This network address may also be temporarily blocked for sending too many requests; that lifts on its own after a while. If it stays unreachable, contact your team admin.",
   // The portal throttled us: too many requests in a short time (#336).
   rateLimited: "Too many requests. Retrying automatically in a moment.",
+  // #2466：服务器回 403 又没写原因（nginx 的 HTML 页、空的）时的兜底。403 也用在
+  // 请求来源不对上，所以只说「可能」。
+  accessForbidden:
+    "The server refused this request. This network address may be temporarily blocked for sending too many requests; that lifts on its own after a while. If it keeps happening, contact your team admin.",
   // The agent list has not come back yet (or failed once and is retrying), so
   // "no enabled agents" would be a guess (`agent-selector.tsx`, #336).
   agentListLoading: "Loading agents…",
@@ -432,8 +437,11 @@ const zhCN: Record<CoworkTextKey, string> = {
     "内存快用完了，系统可能开始杀进程。先停掉不用的任务，再起大任务。",
   resourcesCriticalTitle: "内存快用完了",
   resourcesCriticalDetail: "{where}只剩 {available}（共 {total}）。",
-  networkUnreachable: "连不上服务器，请检查网络。网络恢复后会自动重连。",
+  networkUnreachable:
+    "连不上服务器，请检查网络。网络恢复后会自动重连。也可能是这个网络地址因为请求太频繁被暂时封禁，到时间会自动解除；一直连不上请联系团队管理员。",
   rateLimited: "请求太频繁，稍后自动重试。",
+  accessForbidden:
+    "服务器拒绝了这个请求。可能是这个网络地址因为请求太频繁被暂时封禁，到时间会自动解除；一直这样请联系团队管理员。",
   agentListLoading: "正在加载 Agent 列表…",
   agentListLoadFailed: "读取智能体列表失败。",
   agentListRetry: "重试",
@@ -717,8 +725,11 @@ const zhTW: Record<CoworkTextKey, string> = {
     "記憶體快用完了，系統可能開始終止行程。先停掉不用的工作，再啟動大型工作。",
   resourcesCriticalTitle: "記憶體快用完了",
   resourcesCriticalDetail: "{where}只剩 {available}（共 {total}）。",
-  networkUnreachable: "連不上伺服器，請檢查網路。網路恢復後會自動重新連線。",
+  networkUnreachable:
+    "連不上伺服器，請檢查網路。網路恢復後會自動重新連線。也可能是這個網路位址因為請求太頻繁被暫時封鎖，時間到了會自動解除；一直連不上請聯絡團隊管理員。",
   rateLimited: "請求太頻繁，稍後自動重試。",
+  accessForbidden:
+    "伺服器拒絕了這個請求。可能是這個網路位址因為請求太頻繁被暫時封鎖，時間到了會自動解除；一直這樣請聯絡團隊管理員。",
   agentListLoading: "正在載入 Agent 列表…",
   agentListLoadFailed: "讀取智慧體列表失敗。",
   agentListRetry: "重試",

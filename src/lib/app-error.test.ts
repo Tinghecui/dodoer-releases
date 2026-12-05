@@ -31,7 +31,7 @@ describe("toErrorMessage for a request that got no response", () => {
   it("uses the page's language", () => {
     document.documentElement.lang = "zh-CN"
     expect(toErrorMessage(new TypeError("Failed to fetch"))).toBe(
-      "连不上服务器，请检查网络。网络恢复后会自动重连。"
+      "连不上服务器，请检查网络。网络恢复后会自动重连。也可能是这个网络地址因为请求太频繁被暂时封禁，到时间会自动解除；一直连不上请联系团队管理员。"
     )
   })
 
@@ -53,6 +53,29 @@ describe("toErrorMessage for a request that got no response", () => {
 describe("toErrorMessage for a plain error body", () => {
   it("takes the error field of { error } bodies instead of printing JSON", () => {
     expect(toErrorMessage({ error: "qa injected 500" })).toBe("qa injected 500")
+  })
+
+  // #2466：nginx 的 403 / 429 回 `{ error: { code, message } }`。
+  it("takes the nested error.message of a 403 body instead of printing JSON", () => {
+    expect(
+      toErrorMessage({
+        error: { code: "forbidden", message: "测试用的说明：地址被暂时封禁" },
+      })
+    ).toBe("测试用的说明：地址被暂时封禁")
+  })
+
+  it("takes the nested error.message of a 429 body instead of printing JSON", () => {
+    expect(
+      toErrorMessage({
+        error: { code: "rate_limited", message: "测试用的说明：请求太频繁" },
+      })
+    ).toBe("测试用的说明：请求太频繁")
+  })
+
+  it("still prints JSON when the nested error has no message text", () => {
+    expect(toErrorMessage({ error: { code: "forbidden" } })).toBe(
+      '{"error":{"code":"forbidden"}}'
+    )
   })
 
   it("takes the message field when there is no code", () => {

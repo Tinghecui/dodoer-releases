@@ -68,3 +68,26 @@ describe("product name in the Cowork-only strings", () => {
     expect(coworkText("zh-CN", "serverTooOldHint")).toContain("CoTeam")
   })
 })
+
+// #2466：被限速、被暂时封禁的人要看得懂发生了什么、找谁。
+describe("blocked / unreachable hints", () => {
+  it("mentions a possible temporary block and the team admin when the server can't be reached", () => {
+    expect(coworkText("en", "networkUnreachable")).toMatch(
+      /temporarily blocked/
+    )
+    expect(coworkText("en", "networkUnreachable")).toMatch(/team admin/)
+    expect(coworkText("zh-CN", "networkUnreachable")).toContain("暂时封禁")
+    expect(coworkText("zh-CN", "networkUnreachable")).toContain("团队管理员")
+    expect(coworkText("zh-TW", "networkUnreachable")).toContain("暫時封鎖")
+    expect(coworkText("zh-TW", "networkUnreachable")).toContain("團隊管理員")
+  })
+
+  it("has a 403 fallback that says 'may be' blocked and whom to ask, in all three", () => {
+    expect(coworkText("en", "accessForbidden")).toMatch(/may/)
+    expect(coworkText("en", "accessForbidden")).toMatch(/team admin/)
+    expect(coworkText("zh-CN", "accessForbidden")).toContain("可能")
+    expect(coworkText("zh-CN", "accessForbidden")).toContain("团队管理员")
+    expect(coworkText("zh-TW", "accessForbidden")).toContain("可能")
+    expect(coworkText("zh-TW", "accessForbidden")).toContain("團隊管理員")
+  })
+})

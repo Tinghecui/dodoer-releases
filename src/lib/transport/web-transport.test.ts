@@ -8,6 +8,7 @@ import {
   type Mock,
 } from "vitest"
 import { WebTransport } from "./web-transport"
+import { toErrorMessage } from "../app-error"
 
 // Minimal controllable WebSocket stand-in: records instances and lets the test
 // drive the lifecycle (open / __ready__ frame / drop) deterministically. The
@@ -741,6 +742,99 @@ describe("WebTransport.call when the server rate-limits (429)", () => {
     const result = t.call("create_folder_group").catch((e: unknown) => e)
     await vi.runAllTimersAsync()
     expect(await result).toEqual({ code: "rate_limited", message: "慢一点" })
+  })
+})
+
+// #2466：门户前面的 nginx 回 403 / 429 时带 `{ error: { code, message } }`，
+// message 是给人看的说明，错误提示要显示它，不显示 JSON 原文；没带说明
+// （HTML 页、空的）时用看得懂的兜底文案。
+describe("WebTransport.call when the server refuses with 403", () => {
+  const resp403 = (json: () => Promise<unknown>) => ({
+    status: 403,
+    ok: false,
+    headers: new Headers(),
+    json,
+  })
+
+  afterEach(() => {
+    document.documentElement.lang = ""
+  })
+
+  it("shows the server's message from a nested JSON 403 body", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue(
+      resp403(async () => ({
+        error: { code: "forbidden", message: "测试用的说明：地址被暂时封禁" },
+      }))
+    )
+    const err = await t.call("list_all_folder_details").catch((e) => e)
+    expect(toErrorMessage(err)).toBe("测试用的说明：地址被暂时封禁")
+    expect(toErrorMessage(err)).not.toContain("{")
+    // 403 不重试
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("says it may be blocked, and whom to ask, when a 403 has no explanation", async () => {
+    document.documentElement.lang = "zh-CN"
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue(
+      resp403(async () => {
+        throw new SyntaxError("not json")
+      })
+    )
+    const err = await t.call("list_all_folder_details").catch((e) => e)
+    const text = toErrorMessage(err)
+    expect(text).not.toContain("HTTP 403")
+    expect(text).toContain("可能")
+    expect(text).toContain("管理员")
+  })
+
+  it("leaves other statuses without a body as HTTP <status>", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue({
+      status: 502,
+      ok: false,
+      headers: new Headers(),
+      json: async () => {
+        throw new SyntaxError("not json")
+      },
+    })
+    const err = await t.call("list_all_folder_details").catch((e) => e)
+    expect(err).toEqual({ code: "network_error", message: "HTTP 502" })
+  })
+})
+
+describe("WebTransport.call 429 message shown to the user", () => {
+  it("shows the server's message from a nested JSON 429 body once retries run out", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue({
+      status: 429,
+      ok: false,
+      headers: new Headers({ "Retry-After": "0" }),
+      json: async () => ({
+        error: { code: "rate_limited", message: "测试用的说明：请求太频繁" },
+      }),
+    })
+    const settled = t.call("list_all_folder_details").catch((e) => e)
+    await vi.runAllTimersAsync()
+    expect(toErrorMessage(await settled)).toBe("测试用的说明：请求太频繁")
+  })
+
+  it("falls back to 'too many requests' when a 429 has no explanation", async () => {
+    document.documentElement.lang = "zh-CN"
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue({
+      status: 429,
+      ok: false,
+      headers: new Headers({ "Retry-After": "0" }),
+      json: async () => {
+        throw new SyntaxError("not json")
+      },
+    })
+    const settled = t.call("create_folder_group").catch((e) => e)
+    await vi.runAllTimersAsync()
+    expect(toErrorMessage(await settled)).toBe("请求太频繁，稍后自动重试。")
+    document.documentElement.lang = ""
   })
 })
 

@@ -176,9 +176,13 @@ export function toErrorMessage(error: unknown): string {
   // Cowork fork: 网页模式下非 2xx 时 throw 的是解析出来的错误体。门户、代理
   // 回的常是 `{ error: "..." }`，没有 code 的也可能只有 message；取其中的文字，
   // 不把整段 JSON 给用户看。
+  // #2466：门户前面的 nginx 回 403 / 429 时是 `{ error: { code, message } }`，
+  // message 是给人看的说明，原文照抄。只认 error 是带 message 文字的对象。
   const body = asObject(error)
   const bodyText =
-    normalizeString(body?.error) ?? normalizeString(body?.message)
+    normalizeString(body?.error) ??
+    normalizeString(asObject(body?.error)?.message) ??
+    normalizeString(body?.message)
   if (bodyText) return bodyText
 
   try {

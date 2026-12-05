@@ -131,9 +131,14 @@
     {
       "id": 13,
       "feature": "离线与断线重连",
-      "status": "stories-only",
-      "web": [],
-      "stories": "O2（P0，连过 15）、W1–W11 每晚轮 2 条；W7–W10 从没走过"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/network-hint.spec.mjs",
+          "stories": ["W12"]
+        }
+      ],
+      "stories": "O2（P0，连过 15）、W1–W11 每晚轮 2 条；W7–W10 从没走过；W12 的固定用例只盖接口被封（403 带说明）时页面显示服务器的说明"
     },
     {
       "id": 14,

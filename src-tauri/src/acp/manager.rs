@@ -524,7 +524,10 @@ pub struct ConnectionManager {
     /// both miss dedup during the handshake window. Entries persist for
     /// process lifetime — bounded by the number of distinct sessions ever
     /// connected.
-    spawn_locks: Arc<Mutex<HashMap<SpawnDedupKey, Arc<Mutex<()>>>>>,
+    /// 锁里记着最近一次在这把锁下启动的连接 ID（dodoer #2463）：握手等待超时后
+    /// 连接还在加载、`external_id` 还空着，下一个同样的请求靠它认出来复用，
+    /// 见 `resume_dedup.rs`。
+    spawn_locks: Arc<Mutex<HashMap<SpawnDedupKey, SpawnDedupLock>>>,
     /// Bound on how long `spawn_agent` waits for the agent's handshake
     /// before releasing the dedup lock. Configurable per-instance for
     /// tests; in production initialized from env via
@@ -850,6 +853,9 @@ fn restart_lock_key(target: &RestartTarget) -> String {
         ),
     }
 }
+
+/// 一个会话的启动去重锁，里面记着最近一次在它下面启动的连接 ID。
+type SpawnDedupLock = Arc<Mutex<Option<String>>>;
 
 /// What [`ConnectionManager::spawn_agent_with_outcome`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1180,7 +1186,7 @@ impl ConnectionManager {
         // is None (fresh sessions can't dedup — by design — since the
         // agent assigns the id).
         let session_id_for_log = session_id.clone();
-        let dedup_lock = if let Some(sid) = session_id.as_deref() {
+        let mut dedup_lock = if let Some(sid) = session_id.as_deref() {
             let key = SpawnDedupKey {
                 agent_type,
                 working_dir: working_dir_path.clone(),
@@ -1190,7 +1196,7 @@ impl ConnectionManager {
                 let mut locks = self.spawn_locks.lock().await;
                 locks
                     .entry(key)
-                    .or_insert_with(|| Arc::new(Mutex::new(())))
+                    .or_insert_with(|| Arc::new(Mutex::new(None)))
                     .clone()
             };
             Some(mu.lock_owned().await)
@@ -1198,8 +1204,15 @@ impl ConnectionManager {
             None
         };
 
+        // 先按 `external_id` 找；找不到时，锁里记着的那个连接如果还在恢复这个
+        // 会话（握手等待超时了、还在加载），也复用它（dodoer #2463）。
         if let Some(existing) = self
-            .find_connection_for_reuse(agent_type, working_dir_path.as_ref(), session_id.as_deref())
+            .reusable_connection(
+                dedup_lock.as_deref(),
+                agent_type,
+                working_dir_path.as_ref(),
+                session_id.as_deref(),
+            )
             .await
         {
             tracing::info!(
@@ -1247,6 +1260,10 @@ impl ConnectionManager {
             cli_root,
         )
         .await?;
+        // 记下这次启动的连接：等待超时后它还在加载，下一个请求靠它去重。
+        if let Some(started) = dedup_lock.as_mut() {
+            **started = Some(connection_id.clone());
+        }
 
         // When dedup is active, hold the lock until the agent's
         // SessionStarted has applied (so external_id is populated for the
@@ -2643,7 +2660,18 @@ impl ConnectionManager {
                     "[ACP] goal clear on a running claude turn; stopping the turn first connection={}",
                     conn_id
                 );
-                self.cancel(db, conn_id).await?;
+                match self.cancel(db, conn_id).await {
+                    Ok(()) => {}
+                    // 停止已经发出去了，只是「已取消」没存上（回合结束时会补存）：
+                    // 照旧等这一轮停下、发清除。
+                    Err(AcpError::CancelStatusUnsaved(e)) => {
+                        tracing::warn!(
+                            "[ACP] goal clear: stop sent but its status is unsaved \
+                             connection={conn_id}: {e}"
+                        );
+                    }
+                    Err(e) => return Err(e),
+                }
                 if !wait_until_not_prompting(&state_arc, GOAL_CLEAR_TURN_STOP_WAIT).await {
                     // 停不下来也照旧发清除（插话也许还能生效），但告诉用户。
                     emit_with_state(
@@ -2902,10 +2930,14 @@ impl ConnectionManager {
                 }
                 Ok(false) => {}
                 Err(e) => {
+                    // 停止已经发出去了，只是状态没存上：如实报给调用方。这一轮的
+                    // `TurnComplete{cancelled}` 到达时，lifecycle 的
+                    // `settle_cancelled_turn` 会再写一次（dodoer #2480）。
                     tracing::error!(
                         "[ACP][ERROR] failed to mark conversation {cid} cancelled \
-                         on user cancel (conn={conn_id}): {e}"
+                         on user cancel (conn={conn_id}), will write again at turn end: {e}"
                     );
+                    return Err(AcpError::CancelStatusUnsaved(e.to_string()));
                 }
             }
         }
@@ -6539,6 +6571,7 @@ pub mod auto_resume_send;
 mod idle_reap;
 #[cfg(test)]
 mod idle_reap_tests;
+mod resume_dedup;
 mod send_status;
 
 #[cfg(test)]
@@ -12380,7 +12413,7 @@ mod tests {
             let mut locks = mgr.spawn_locks.lock().await;
             locks
                 .entry(key.clone())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())));
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None)));
         }
         let cloned_locks = cloned.spawn_locks.lock().await;
         assert!(

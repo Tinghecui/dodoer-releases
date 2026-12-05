@@ -127,6 +127,11 @@ pub enum AcpError {
     /// 再失败才显示本地化的说明。不带智能体的原文（里面是 sessionId 的 JSON）。
     #[error("the agent's session has ended; this message was not run")]
     SessionLost,
+    /// 用户按了停止：`Cancel` 已经发给智能体，但会话行改成「已取消」没写进库。
+    /// 如实报给调用方；回合结束（`TurnComplete{cancelled}`）时 lifecycle 的
+    /// `settle_cancelled_turn` 会再做一次同样的条件写入，把它补上。
+    #[error("the agent was told to stop, but the stopped status could not be saved yet: {0}")]
+    CancelStatusUnsaved(String),
 }
 
 impl AcpError {
@@ -209,6 +214,7 @@ impl AcpError {
             Self::ConversationMoved { .. } => Some("conversation_moved"),
             Self::PromptImagesTooLarge(_) => Some("prompt_images_too_large"),
             Self::SessionLost => Some("session_lost"),
+            Self::CancelStatusUnsaved(_) => Some("cancel_status_unsaved"),
             Self::Protocol(_) | Self::InvalidInput(_) => None,
         }
     }
@@ -243,7 +249,9 @@ impl From<AcpError> for AppCommandError {
             | AcpError::InitializeTimeout
             | AcpError::ProbeTimedOut
             | AcpError::McpRejectedByAgent(_)
-            | AcpError::AgentAuthRequired(_) => AppErrorCode::TaskExecutionFailed,
+            | AcpError::AgentAuthRequired(_)
+            // 停止已经发给智能体，只是状态没存上：服务端自己的事，留 500。
+            | AcpError::CancelStatusUnsaved(_) => AppErrorCode::TaskExecutionFailed,
         };
         AppCommandError::new(code, err.to_string())
     }

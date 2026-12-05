@@ -255,7 +255,9 @@ async fn live_or_cached(
 /// by `manager.cancel()` (eager CAS InProgress → Cancelled at the user-cancel
 /// entry point), and a turn the agent cancelled itself is settled by the
 /// conditional [`settle_cancelled_turn`] instead, never by this unconditional
-/// write.
+/// write. When the user's stop could not save its write (`manager.cancel()`
+/// returns `CancelStatusUnsaved`, dodoer #2480), that same
+/// [`settle_cancelled_turn`] fills it in at turn end.
 pub(crate) fn turn_complete_status(stop_reason: &str) -> Option<ConversationStatus> {
     match stop_reason {
         "end_turn" => Some(ConversationStatus::PendingReview),
@@ -319,6 +321,11 @@ pub(crate) async fn write_turn_status(
 /// the `InProgress` on the row is that prompt's, not this turn's — a stop
 /// followed straight by a new message, with this worker behind on the old
 /// turn's event. Left alone too.
+///
+/// 也负责补存用户停止时没写进库的「已取消」（dodoer #2480）：`manager.cancel()`
+/// 写库失败时返回 `CancelStatusUnsaved`，不另记状态，这一轮的
+/// `TurnComplete{cancelled}` 到这里做同一次条件写入；写失败由
+/// `handle_event_with_retry` 重试，下一轮已经开始时照旧跳过。
 async fn settle_cancelled_turn(
     db_conn: &DatabaseConnection,
     state: &Arc<RwLock<SessionState>>,
@@ -4769,6 +4776,148 @@ mod tests {
         assert_eq!(
             read_row_status(&db, conv.id).await,
             ConversationStatus::InProgress
+        );
+    }
+
+    /// 用户停止时写库失败（dodoer#2480）的测试夹具：一个命令通道还活着的连接
+    /// （`cancel()` 能把 `Cancel` 发出去），加一个拒绝把这一行改成 `cancelled`
+    /// 的触发器。返回命令通道的接收端和状态流的订阅。
+    async fn unsaved_cancel_fixture(
+        dir: &str,
+    ) -> (
+        crate::db::AppDatabase,
+        i32,
+        ConnectionManager,
+        mpsc::Receiver<crate::acp::connection::ConnectionCommand>,
+        tokio::sync::broadcast::Receiver<Arc<EventEnvelope>>,
+        Arc<RwLock<SessionState>>,
+    ) {
+        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, dir).await;
+        let conv =
+            conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+                .await
+                .unwrap();
+        let mut conn = fake_connection_with_state("c1", Some(conv.id));
+        let (tx, cmd_rx) = mpsc::channel(4);
+        conn.cmd_tx = tx;
+        let rx = conn.state.read().await.event_stream().subscribe();
+        let state = conn.state.clone();
+        let mgr = ConnectionManager::new();
+        mgr.connections.lock().await.insert("c1".to_string(), conn);
+        db.conn
+            .execute(Statement::from_string(
+                DbBackend::Sqlite,
+                format!(
+                    r#"CREATE TRIGGER refuse_cancelled_status
+                       BEFORE UPDATE OF status ON conversation
+                       WHEN OLD.id = {} AND NEW.status = 'cancelled'
+                       BEGIN
+                         SELECT RAISE(FAIL, 'injected cancelled-status write failure');
+                       END"#,
+                    conv.id
+                ),
+            ))
+            .await
+            .expect("install cancelled-status failure trigger");
+        (db, conv.id, mgr, cmd_rx, rx, state)
+    }
+
+    async fn drop_cancel_trigger(db: &crate::db::AppDatabase) {
+        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+        db.conn
+            .execute(Statement::from_string(
+                DbBackend::Sqlite,
+                "DROP TRIGGER refuse_cancelled_status".to_string(),
+            ))
+            .await
+            .expect("drop cancelled-status failure trigger");
+    }
+
+    /// dodoer#2480：停止已经发给智能体，但「已取消」没写进库。调用方要知道，
+    /// 不能报成功；行还是 in_progress，智能体照样收到 `Cancel`。
+    #[tokio::test]
+    async fn cancel_reports_an_unsaved_status() {
+        let (db, conv_id, mgr, mut cmd_rx, mut rx, _state) =
+            unsaved_cancel_fixture("/tmp/cancel-unsaved").await;
+
+        let err = mgr
+            .cancel(&db.conn, "c1")
+            .await
+            .expect_err("an unsaved stop is reported");
+        assert!(
+            matches!(err, crate::acp::error::AcpError::CancelStatusUnsaved(_)),
+            "got {err:?}"
+        );
+        assert_eq!(err.code(), Some("cancel_status_unsaved"));
+        assert!(
+            matches!(
+                cmd_rx.try_recv(),
+                Ok(crate::acp::connection::ConnectionCommand::Cancel)
+            ),
+            "the agent is still told to stop"
+        );
+        assert_eq!(
+            read_row_status(&db, conv_id).await,
+            ConversationStatus::InProgress
+        );
+        assert!(drain_status_changes(&mut rx).is_empty());
+    }
+
+    /// 停止时没存上的「已取消」，在这一轮的 `TurnComplete{cancelled}` 到达时由
+    /// `settle_cancelled_turn` 补上，并广播一次。
+    #[tokio::test]
+    async fn unsaved_cancel_is_settled_at_turn_end() {
+        let (db, conv_id, mgr, _cmd_rx, mut rx, _state) =
+            unsaved_cancel_fixture("/tmp/cancel-unsaved-settled").await;
+
+        let err = mgr.cancel(&db.conn, "c1").await.expect_err("unsaved");
+        assert!(matches!(
+            err,
+            crate::acp::error::AcpError::CancelStatusUnsaved(_)
+        ));
+
+        drop_cancel_trigger(&db).await;
+        handle_event(&db.conn, &mgr, &turn_complete(1, "cancelled"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_row_status(&db, conv_id).await,
+            ConversationStatus::Cancelled
+        );
+        assert_eq!(
+            drain_status_changes(&mut rx),
+            vec![ConversationStatus::Cancelled]
+        );
+    }
+
+    /// 补存不能落到下一轮：写库一直失败，下一条 prompt 已经被接受，这时旧回合的
+    /// `TurnComplete{cancelled}` 才到（故障也已经解除），行仍是新一轮的 in_progress。
+    #[tokio::test]
+    async fn unsaved_cancel_never_lands_on_the_next_turn() {
+        let (db, conv_id, mgr, _cmd_rx, mut rx, state) =
+            unsaved_cancel_fixture("/tmp/cancel-unsaved-next").await;
+
+        let err = mgr.cancel(&db.conn, "c1").await.expect_err("unsaved");
+        assert!(matches!(
+            err,
+            crate::acp::error::AcpError::CancelStatusUnsaved(_)
+        ));
+
+        // 下一轮 prompt 被接受。
+        state.write().await.turn_in_flight = true;
+        drop_cancel_trigger(&db).await;
+        handle_event(&db.conn, &mgr, &turn_complete(1, "cancelled"), None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_row_status(&db, conv_id).await,
+            ConversationStatus::InProgress
+        );
+        assert!(
+            drain_status_changes(&mut rx).is_empty(),
+            "nothing announces the next turn as cancelled"
         );
     }
 

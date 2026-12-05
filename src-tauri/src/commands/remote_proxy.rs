@@ -650,21 +650,7 @@ pub(crate) async fn call_api(
 
     if !status.is_success() {
         let raw_body = response.text().await.unwrap_or_default();
-        // The remote codeg-server always returns `Json(AppCommandError)`
-        // on errors (see `web/handlers/error.rs::IntoResponse`). Try to
-        // deserialize so the caller sees the original code + i18n hint.
-        if let Ok(structured) = serde_json::from_str::<AppCommandError>(&raw_body) {
-            return Err(structured);
-        }
-        return Err(
-            AppCommandError::network(format!("Remote returned HTTP {status}")).with_detail(
-                if raw_body.is_empty() {
-                    status.canonical_reason().unwrap_or("error").to_string()
-                } else {
-                    raw_body
-                },
-            ),
-        );
+        return Err(remote_http_error(status, raw_body));
     }
 
     // The whole chain: a body cut off by a timeout or a dropped connection
@@ -943,18 +929,7 @@ pub async fn remote_upload_attachment(
 
     if !status.is_success() {
         let raw_body = response.text().await.unwrap_or_default();
-        if let Ok(structured) = serde_json::from_str::<AppCommandError>(&raw_body) {
-            return Err(structured);
-        }
-        return Err(
-            AppCommandError::network(format!("Remote returned HTTP {status}")).with_detail(
-                if raw_body.is_empty() {
-                    status.canonical_reason().unwrap_or("error").to_string()
-                } else {
-                    raw_body
-                },
-            ),
-        );
+        return Err(remote_http_error(status, raw_body));
     }
 
     response.json::<Value>().await.map_err(|e| {
@@ -1307,18 +1282,7 @@ async fn upload_one_workspace_path(
     }
     if !status.is_success() {
         let raw_body = response.text().await.unwrap_or_default();
-        if let Ok(structured) = serde_json::from_str::<AppCommandError>(&raw_body) {
-            return Err(structured);
-        }
-        return Err(
-            AppCommandError::network(format!("Remote returned HTTP {status}")).with_detail(
-                if raw_body.is_empty() {
-                    status.canonical_reason().unwrap_or("error").to_string()
-                } else {
-                    raw_body
-                },
-            ),
-        );
+        return Err(remote_http_error(status, raw_body));
     }
 
     let uploaded = response
@@ -1636,17 +1600,52 @@ async fn remote_error_from_response(
     response: reqwest::Response,
 ) -> Result<RemoteWorkspaceDownloadResult, AppCommandError> {
     let raw_body = response.text().await.unwrap_or_default();
+    Err(remote_http_error(status, raw_body))
+}
+
+/// 远端回了非 2xx（401 由调用方先单独处理）时，把响应体转成错误。
+/// 嵌套格式里远端自己的错误码（`forbidden`、`not_found`、`sharing_disabled`…）
+/// 放在 `i18n_params` 的这个键里：`detail` 换成了说明，码不能跟着丢，前端
+/// `src/lib/cowork/team.ts` 的 `toCoworkTeamError` 靠它分辨情况。两边要一起改。
+const REMOTE_ERROR_CODE_PARAM: &str = "remote_code";
+
+fn remote_http_error(status: reqwest::StatusCode, raw_body: String) -> AppCommandError {
+    // The remote codeg-server always returns `Json(AppCommandError)`
+    // on errors (see `web/handlers/error.rs::IntoResponse`). Try to
+    // deserialize so the caller sees the original code + i18n hint.
     if let Ok(structured) = serde_json::from_str::<AppCommandError>(&raw_body) {
-        return Err(structured);
+        return structured;
     }
-    Err(
-        AppCommandError::network(format!("Remote returned HTTP {status}")).with_detail(
-            if raw_body.is_empty() {
-                status.canonical_reason().unwrap_or("error").to_string()
-            } else {
-                raw_body
-            },
-        ),
+    // 门户前面的 nginx 回 429、403 时带的说明：
+    // `{"error":{"code":…,"message":"给人看的话"}}`。message 原样当说明。
+    // CoTeam 的接口也回这种格式，code 另外带着（见 REMOTE_ERROR_CODE_PARAM）。
+    let nested = serde_json::from_str::<Value>(&raw_body)
+        .ok()
+        .and_then(|v| v.get("error").cloned());
+    if let Some(message) = nested
+        .as_ref()
+        .and_then(|e| e.get("message")?.as_str().map(str::to_owned))
+    {
+        let mut error =
+            AppCommandError::network(format!("Remote returned HTTP {status}")).with_detail(message);
+        if let Some(code) = nested
+            .as_ref()
+            .and_then(|e| e.get("code")?.as_str())
+            .filter(|code| !code.is_empty())
+        {
+            error.i18n_params = Some(BTreeMap::from([(
+                REMOTE_ERROR_CODE_PARAM.to_string(),
+                code.to_string(),
+            )]));
+        }
+        return error;
+    }
+    AppCommandError::network(format!("Remote returned HTTP {status}")).with_detail(
+        if raw_body.is_empty() {
+            status.canonical_reason().unwrap_or("error").to_string()
+        } else {
+            raw_body
+        },
     )
 }
 
@@ -2925,6 +2924,85 @@ mod tests {
             lends_host: Default::default(),
             connection_seq: Default::default(),
         })
+    }
+
+    // ─── 远端回非 2xx ───────────────────────────────────────────────────
+
+    #[test]
+    fn a_blocked_remote_shows_the_server_message_as_detail() {
+        let body =
+            r#"{"error":{"code":"forbidden","message":"测试用的说明：这个网络地址被暂时封禁"}}"#;
+        let err = remote_http_error(reqwest::StatusCode::FORBIDDEN, body.to_string());
+        assert!(matches!(err.code, AppErrorCode::NetworkError));
+        assert_eq!(err.message, "Remote returned HTTP 403 Forbidden");
+        assert_eq!(
+            err.detail.as_deref(),
+            Some("测试用的说明：这个网络地址被暂时封禁")
+        );
+        assert_eq!(remote_error_code(&err), Some("forbidden"));
+    }
+
+    #[test]
+    fn a_rate_limited_remote_shows_the_server_message_as_detail() {
+        let body =
+            r#"{"error":{"code":"rate_limited","message":"测试用的说明：请求太频繁，稍后再试"}}"#;
+        let err = remote_http_error(reqwest::StatusCode::TOO_MANY_REQUESTS, body.to_string());
+        assert_eq!(err.message, "Remote returned HTTP 429 Too Many Requests");
+        assert_eq!(
+            err.detail.as_deref(),
+            Some("测试用的说明：请求太频繁，稍后再试")
+        );
+        assert_eq!(remote_error_code(&err), Some("rate_limited"));
+    }
+
+    /// CoTeam（`cowork_team` / `cowork_admin`）回的也是嵌套格式：前端要靠
+    /// 错误码区分 not_found、forbidden、sharing_disabled，换成说明后码不能丢。
+    #[test]
+    fn a_nested_remote_error_keeps_its_code() {
+        let body = r#"{"error":{"code":"sharing_disabled","message":"团队功能已关闭"}}"#;
+        let err = remote_http_error(reqwest::StatusCode::FORBIDDEN, body.to_string());
+        assert_eq!(err.detail.as_deref(), Some("团队功能已关闭"));
+        assert_eq!(remote_error_code(&err), Some("sharing_disabled"));
+        // 只有说明、没有码的：不带这个参数。
+        let err = remote_http_error(
+            reqwest::StatusCode::FORBIDDEN,
+            r#"{"error":{"message":"只有说明"}}"#.to_string(),
+        );
+        assert_eq!(err.detail.as_deref(), Some("只有说明"));
+        assert_eq!(remote_error_code(&err), None);
+    }
+
+    fn remote_error_code(error: &AppCommandError) -> Option<&str> {
+        error
+            .i18n_params
+            .as_ref()
+            .and_then(|params| params.get(REMOTE_ERROR_CODE_PARAM))
+            .map(String::as_str)
+    }
+
+    #[test]
+    fn a_structured_remote_error_passes_through() {
+        let original = AppCommandError::not_found("no such thing").with_detail("gone");
+        let body = serde_json::to_string(&original).unwrap();
+        let err = remote_http_error(reqwest::StatusCode::NOT_FOUND, body);
+        assert!(matches!(err.code, AppErrorCode::NotFound));
+        assert_eq!(err.message, "no such thing");
+        assert_eq!(err.detail.as_deref(), Some("gone"));
+    }
+
+    #[test]
+    fn other_remote_bodies_keep_the_raw_text_as_detail() {
+        // 嵌套格式里的 message 不是字符串、HTML、空响应体：照旧。
+        let odd = r#"{"error":{"code":"forbidden","message":42}}"#;
+        let err = remote_http_error(reqwest::StatusCode::FORBIDDEN, odd.to_string());
+        assert_eq!(err.detail.as_deref(), Some(odd));
+
+        let html = "<html><body>403 Forbidden</body></html>";
+        let err = remote_http_error(reqwest::StatusCode::FORBIDDEN, html.to_string());
+        assert_eq!(err.detail.as_deref(), Some(html));
+
+        let err = remote_http_error(reqwest::StatusCode::TOO_MANY_REQUESTS, String::new());
+        assert_eq!(err.detail.as_deref(), Some("Too Many Requests"));
     }
 
     // ─── A proxy that is not there ──────────────────────────────────────

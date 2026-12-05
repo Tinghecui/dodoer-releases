@@ -669,13 +669,17 @@ function errorFields(raw: unknown): { code: string; message: string } | null {
  * 各条通道报错的样子不一样，统一成 `CoworkTeamError`：
  * - 浏览器：非 2xx 的响应体原样抛出，CoTeam 是 `{ error: { code, message } }`，
  *   codeg-server 是 `{ code, message }`；
- * - 桌面版远程窗口：Rust 读不懂 CoTeam 的响应体时，把它原文放进 `detail`；
+ * - 桌面版远程窗口：Rust 把 CoTeam 的 message 放进 `detail`、code 放进
+ *   `i18n_params.remote_code`（`remote_proxy.rs` 的 `REMOTE_ERROR_CODE_PARAM`，
+ *   两边要一起改）；旧版本把整段响应体原文放进 `detail`，也认；
  * - 其余（网络断了、超时、本机没有这条命令）：一个 Error 或一段字符串。
  */
 export function toCoworkTeamError(err: unknown): CoworkTeamError {
   if (err instanceof CoworkTeamError) return err
   const r = obj(err)
   const detail = typeof r.detail === "string" ? r.detail : ""
+  const remoteCode = str(obj(r.i18n_params).remote_code)
+  if (remoteCode) return new CoworkTeamError(remoteCode, detail || remoteCode)
   if (detail) {
     try {
       const fromDetail = errorFields(JSON.parse(detail))

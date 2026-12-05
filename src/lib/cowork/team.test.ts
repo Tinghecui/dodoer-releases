@@ -875,6 +875,19 @@ describe("命令和错误", () => {
     expect(err).toMatchObject({ code: "forbidden", message: "你已不是组长" })
   })
 
+  it("桌面远程窗口：Rust 把说明放进 detail、错误码放进 i18n_params", () => {
+    const err = toCoworkTeamError({
+      code: "network_error",
+      message: "Remote returned HTTP 403 Forbidden",
+      detail: "团队功能已关闭",
+      i18n_params: { remote_code: "sharing_disabled" },
+    })
+    expect(err).toMatchObject({
+      code: "sharing_disabled",
+      message: "团队功能已关闭",
+    })
+  })
+
   it("别的失败：code 为 unknown，留着原文", () => {
     expect(toCoworkTeamError(new Error("Request timed out"))).toMatchObject({
       code: "unknown",

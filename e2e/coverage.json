@@ -420,9 +420,14 @@
     {
       "id": 43,
       "feature": "其他入口：Forge 面板、工作台应用、思维导图、桌宠",
-      "status": "none",
-      "web": [],
-      "stories": "没有故事"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/apps.spec.mjs",
+          "stories": ["B14"]
+        }
+      ],
+      "stories": "固定用例只盖工作台应用列表的拖动排序、撤销、键盘挪动；Forge 面板、思维导图、桌宠没有故事"
     },
     {
       "id": 44,

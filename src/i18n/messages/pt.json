@@ -3035,6 +3035,7 @@
       "officeFileNotFound": "O arquivo não existe ou foi excluído",
       "officeWatchRetry": "Tentar novamente",
       "officeServerInstallHint": "O OfficeCLI precisa estar instalado no host do servidor. Execute este comando lá e tente novamente:",
+      "officeAdminInstallHint": "A pré-visualização do Office ainda não está instalada neste servidor. Peça ao seu administrador para instalá-la. Você também pode baixar o arquivo e abri-lo no seu computador.",
       "officeRemoteDesktopUnsupported": "A pré-visualização ao vivo não está disponível em uma janela de área de trabalho remota. Abra este espaço de trabalho na interface web do servidor para visualizar arquivos do Office."
     },
     "fileViewer": {

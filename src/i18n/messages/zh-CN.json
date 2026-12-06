@@ -3035,6 +3035,7 @@
       "officeFileNotFound": "文件不存在或已被删除",
       "officeWatchRetry": "重试",
       "officeServerInstallHint": "OfficeCLI 需安装在服务器主机上。请在服务器上运行以下命令后重试：",
+      "officeAdminInstallHint": "这台服务器还没装 Office 预览组件，请联系管理员安装。也可以下载文件在本机打开。",
       "officeRemoteDesktopUnsupported": "远程桌面窗口暂不支持实时预览。请在服务器的 Web 界面中打开此工作区来预览 Office 文件。"
     },
     "fileViewer": {

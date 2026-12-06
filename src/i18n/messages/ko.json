@@ -3035,6 +3035,7 @@
       "officeFileNotFound": "파일이 없거나 삭제되었습니다",
       "officeWatchRetry": "다시 시도",
       "officeServerInstallHint": "OfficeCLI는 서버 호스트에 설치해야 합니다. 서버에서 다음 명령을 실행한 후 다시 시도하세요:",
+      "officeAdminInstallHint": "이 서버에는 아직 Office 미리보기 구성 요소가 설치되어 있지 않습니다. 관리자에게 설치를 요청하세요. 파일을 다운로드해 내 컴퓨터에서 열 수도 있습니다.",
       "officeRemoteDesktopUnsupported": "원격 데스크톱 창에서는 실시간 미리보기를 사용할 수 없습니다. Office 파일을 미리 보려면 서버의 웹 UI에서 이 작업 공간을 여세요."
     },
     "fileViewer": {

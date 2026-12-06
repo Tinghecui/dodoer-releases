@@ -3035,6 +3035,7 @@
       "officeFileNotFound": "ファイルが存在しないか、削除されています",
       "officeWatchRetry": "再試行",
       "officeServerInstallHint": "OfficeCLI はサーバーホストにインストールする必要があります。サーバーで次のコマンドを実行してから再試行してください：",
+      "officeAdminInstallHint": "このサーバーには Office プレビューコンポーネントがまだインストールされていません。管理者にインストールを依頼してください。ファイルをダウンロードしてお使いのパソコンで開くこともできます。",
       "officeRemoteDesktopUnsupported": "リモートデスクトップウィンドウではライブプレビューを利用できません。Office ファイルをプレビューするには、サーバーの Web UI でこのワークスペースを開いてください。"
     },
     "fileViewer": {

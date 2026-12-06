@@ -32,6 +32,7 @@ import {
   isRemoteDesktopMode,
   getServerBaseUrl,
 } from "@/lib/transport"
+import { resetCoworkInfoForTests } from "@/lib/cowork/info"
 import { OfficePreview, WATCH_RENEW_INTERVAL_MS } from "./office-preview"
 
 const mockStart = vi.mocked(startOfficeWatch)
@@ -50,7 +51,10 @@ beforeEach(() => {
   mockIsRemote.mockReturnValue(false)
   mockBaseUrl.mockReturnValue("https://srv.example")
 })
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  resetCoworkInfoForTests()
+})
 
 describe("OfficePreview", () => {
   it("web mode: proxies through the server with the cap, opaque-origin sandbox", async () => {
@@ -238,6 +242,46 @@ describe("OfficePreview", () => {
 
     expect(await screen.findByText("officeServerInstallHint")).toBeTruthy()
     expect(screen.queryByText("officeOpenSettings")).toBeNull()
+  })
+
+  it("web NOT_INSTALLED outside the portal: still shows the install command", async () => {
+    mockIsDesktop.mockReturnValue(false)
+    resetCoworkInfoForTests(null)
+    mockStart.mockRejectedValue({
+      code: "dependency_missing",
+      message: "officecli is not installed",
+      i18n_params: { watchCode: "NOT_INSTALLED" },
+    })
+
+    render(<OfficePreview rootPath="/root/reports" relPath="a.docx" />)
+
+    expect(await screen.findByText(/curl -fsSL/)).toBeTruthy()
+    expect(screen.queryByText("officeAdminInstallHint")).toBeNull()
+  })
+
+  // AI QA #2661：门户后面的员工没有服务器权限，不能叫他去服务器跑命令。
+  it("portal NOT_INSTALLED: asks to contact the admin, no command, keeps retry", async () => {
+    mockIsDesktop.mockReturnValue(false)
+    resetCoworkInfoForTests({
+      product: "Cowork",
+      projectsRoot: null,
+      portal: true,
+      updateDisabled: false,
+    })
+    mockStart.mockRejectedValue({
+      code: "dependency_missing",
+      message: "officecli is not installed",
+      i18n_params: { watchCode: "NOT_INSTALLED" },
+    })
+
+    render(<OfficePreview rootPath="/root/reports" relPath="a.xlsx" />)
+
+    expect(await screen.findByText("officeAdminInstallHint")).toBeTruthy()
+    expect(screen.queryByText(/curl/)).toBeNull()
+    expect(screen.queryByText("officeServerInstallHint")).toBeNull()
+    expect(screen.queryByText("officeOpenSettings")).toBeNull()
+    fireEvent.click(screen.getByText("officeWatchRetry"))
+    await waitFor(() => expect(mockStart).toHaveBeenCalledTimes(2))
   })
 
   it("retries a failed start when shown again after being kept out of sight", async () => {

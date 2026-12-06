@@ -3035,6 +3035,7 @@
       "officeFileNotFound": "Die Datei existiert nicht oder wurde gelöscht",
       "officeWatchRetry": "Erneut versuchen",
       "officeServerInstallHint": "OfficeCLI muss auf dem Server-Host installiert sein. Führe diesen Befehl dort aus und versuche es erneut:",
+      "officeAdminInstallHint": "Auf diesem Server ist die Office-Vorschau noch nicht installiert. Bitte deinen Administrator, sie zu installieren. Du kannst die Datei auch herunterladen und auf deinem Computer öffnen.",
       "officeRemoteDesktopUnsupported": "Die Live-Vorschau ist in einem Remote-Desktop-Fenster nicht verfügbar. Öffne diesen Arbeitsbereich in der Web-Oberfläche des Servers, um Office-Dateien anzusehen."
     },
     "fileViewer": {

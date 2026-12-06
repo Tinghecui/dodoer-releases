@@ -3035,6 +3035,7 @@
       "officeFileNotFound": "檔案不存在或已被刪除",
       "officeWatchRetry": "重試",
       "officeServerInstallHint": "OfficeCLI 需安裝在伺服器主機上。請在伺服器上執行以下指令後重試：",
+      "officeAdminInstallHint": "這台伺服器還沒安裝 Office 預覽元件，請聯絡管理員安裝。也可以下載檔案在本機開啟。",
       "officeRemoteDesktopUnsupported": "遠端桌面視窗暫不支援即時預覽。請在伺服器的 Web 介面中開啟此工作區以預覽 Office 檔案。"
     },
     "fileViewer": {

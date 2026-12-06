@@ -16,6 +16,7 @@ import {
   getServerBaseUrl,
 } from "@/lib/transport"
 import { extractAppCommandError } from "@/lib/app-error"
+import { useCachedCoworkInfo } from "@/lib/cowork/info"
 
 // Machine code the backend stamps into `i18n_params.watchCode` for a missing
 // officecli (mirrors `WatchError::NotInstalled.code()` in office_watch/mod.rs).
@@ -155,6 +156,8 @@ export function OfficePreview({
   // Rust. Rather than spawn a remote watch nobody can see, we show a hint to
   // open the preview in the server's web UI instead.
   const remoteDesktop = isDesktop() && isRemoteDesktopMode()
+  // Cowork 门户后面（员工子域名）：缺组件时叫员工找管理员，不贴服务器命令。
+  const portal = useCachedCoworkInfo()?.portal === true
 
   // Start the watch server on mount (and on retry); stop it on unmount. The
   // component is keyed by tab id upstream, so a different file remounts fresh.
@@ -320,6 +323,21 @@ export function OfficePreview({
               className="mt-1 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-primary/8"
             >
               {t("officeOpenSettings")}
+            </button>
+          </>
+        ) : portal ? (
+          <>
+            {/* Cowork 门户后面的员工没有服务器权限：不贴安装命令，请他找管理员；
+                保留重试，管理员装好后点一下就能预览。 */}
+            <div className="max-w-sm text-xs text-muted-foreground">
+              {t("officeAdminInstallHint")}
+            </div>
+            <button
+              type="button"
+              onClick={retry}
+              className="mt-1 rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-primary/8"
+            >
+              {t("officeWatchRetry")}
             </button>
           </>
         ) : (

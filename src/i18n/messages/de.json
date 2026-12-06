@@ -5682,6 +5682,7 @@
     "deleted": "Remote-Verbindung gelöscht.",
     "loadFailed": "Remote-Verbindungen konnten nicht geladen werden",
     "saveFailed": "Remote-Verbindung konnte nicht gespeichert werden",
+    "duplicateBaseUrl": "Für diese Adresse gibt es bereits die Verbindung \"{name}\". Bearbeite stattdessen diese.",
     "deleteFailed": "Remote-Verbindung konnte nicht gelöscht werden",
     "openFailed": "Remote-Arbeitsbereich konnte nicht geöffnet werden",
     "restoreFailed": "Remote-Arbeitsbereich „{name}“ konnte nicht erneut geöffnet werden",

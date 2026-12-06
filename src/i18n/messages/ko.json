@@ -5682,6 +5682,7 @@
     "deleted": "원격 연결을 삭제했습니다.",
     "loadFailed": "원격 연결을 불러오지 못했습니다",
     "saveFailed": "원격 연결을 저장하지 못했습니다",
+    "duplicateBaseUrl": "이 주소에는 이미 연결 \"{name}\"이(가) 있습니다. 해당 연결을 편집하세요.",
     "deleteFailed": "원격 연결을 삭제하지 못했습니다",
     "openFailed": "원격 워크스페이스를 열지 못했습니다",
     "restoreFailed": "원격 워크스페이스 \"{name}\"을(를) 다시 열 수 없습니다",

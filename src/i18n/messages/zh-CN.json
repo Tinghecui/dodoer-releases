@@ -5702,6 +5702,7 @@
     "deleted": "远端连接已删除。",
     "loadFailed": "加载远端连接失败",
     "saveFailed": "保存远端连接失败",
+    "duplicateBaseUrl": "这个地址已经有连接「{name}」了，请直接编辑那一条。",
     "deleteFailed": "删除远端连接失败",
     "openFailed": "打开远端工作区失败",
     "restoreFailed": "无法重新打开远端工作区“{name}”",

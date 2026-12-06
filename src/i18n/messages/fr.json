@@ -5682,6 +5682,7 @@
     "deleted": "Connexion distante supprimée.",
     "loadFailed": "Échec du chargement des connexions distantes",
     "saveFailed": "Échec de l’enregistrement de la connexion distante",
+    "duplicateBaseUrl": "Cette adresse a déjà la connexion « {name} ». Modifiez plutôt celle-ci.",
     "deleteFailed": "Échec de la suppression de la connexion distante",
     "openFailed": "Échec de l’ouverture de l’espace de travail distant",
     "restoreFailed": "Impossible de rouvrir l’espace de travail distant « {name} »",

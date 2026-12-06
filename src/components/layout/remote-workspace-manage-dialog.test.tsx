@@ -310,6 +310,40 @@ describe("RemoteWorkspaceManageDialog closing after save", () => {
     expect(screen.getByLabelText("Name")).toHaveValue("typed-name")
   })
 
+  it("says the address already has a connection instead of the database error", async () => {
+    const onOpenChange = vi.fn()
+    mocks.createRemoteWorkspaceConnection.mockRejectedValue({
+      code: "already_exists",
+      message: "A remote connection for this address already exists",
+      detail: null,
+      i18n_key: "RemoteWorkspace.duplicateBaseUrl",
+      i18n_params: { name: "prod-box" },
+    })
+    await mount([connection()], { onOpenChange })
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "New connection" })
+    )
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "again" },
+    })
+    fireEvent.change(screen.getByLabelText("Service URL"), {
+      target: { value: "https://prod.example" },
+    })
+    await userEvent.click(screen.getByRole("button", { name: "Save" }))
+
+    expect(
+      await screen.findByText(
+        'This address already has the connection "prod-box". Edit that one instead.'
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/UNIQUE/)).not.toBeInTheDocument()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByLabelText("Service URL")).toHaveValue(
+      "https://prod.example"
+    )
+  })
+
   it("stays open with Save disabled until the save returns", async () => {
     const onOpenChange = vi.fn()
     let resolveSave: (value: RemoteWorkspaceConnection) => void = () => {}

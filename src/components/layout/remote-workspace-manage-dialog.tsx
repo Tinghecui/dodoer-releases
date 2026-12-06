@@ -27,7 +27,7 @@ import {
   reorderRemoteWorkspaceConnections,
   updateRemoteWorkspaceConnection,
 } from "@/lib/remote-workspace"
-import { toErrorMessage } from "@/lib/app-error"
+import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import type {
   RemoteWorkspaceConnection,
   RemoteWorkspaceHeader,
@@ -390,6 +390,14 @@ export function RemoteWorkspaceManageDialog({
       toast.success(t("saved"))
       onOpenChange(false)
     } catch (err) {
+      // 地址已经有一条连接了：说清楚是哪一条，不把数据库原话给用户看
+      const appError = extractAppCommandError(err)
+      if (appError?.code === "already_exists") {
+        setFormError(
+          t("duplicateBaseUrl", { name: appError.i18n_params?.name ?? "" })
+        )
+        return
+      }
       setFormError(`${t("saveFailed")}: ${toErrorMessage(err)}`)
     } finally {
       setSaving(false)

@@ -5682,6 +5682,7 @@
     "deleted": "遠端連線已刪除。",
     "loadFailed": "無法載入遠端連線",
     "saveFailed": "無法儲存遠端連線",
+    "duplicateBaseUrl": "這個位址已經有連線「{name}」了，請直接編輯那一條。",
     "deleteFailed": "無法刪除遠端連線",
     "openFailed": "無法開啟遠端工作區",
     "restoreFailed": "無法重新開啟遠端工作區「{name}」",

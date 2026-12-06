@@ -5702,6 +5702,7 @@
     "deleted": "Remote connection deleted.",
     "loadFailed": "Failed to load remote connections",
     "saveFailed": "Failed to save remote connection",
+    "duplicateBaseUrl": "This address already has the connection \"{name}\". Edit that one instead.",
     "deleteFailed": "Failed to delete remote connection",
     "openFailed": "Failed to open remote workspace",
     "restoreFailed": "Couldn't reopen remote workspace \"{name}\"",

@@ -5682,6 +5682,7 @@
     "deleted": "Conexão remota excluída.",
     "loadFailed": "Não foi possível carregar as conexões remotas",
     "saveFailed": "Não foi possível salvar a conexão remota",
+    "duplicateBaseUrl": "Este endereço já tem a conexão \"{name}\". Edite essa conexão.",
     "deleteFailed": "Não foi possível excluir a conexão remota",
     "openFailed": "Não foi possível abrir o espaço de trabalho remoto",
     "restoreFailed": "Não foi possível reabrir o espaço de trabalho remoto \"{name}\"",

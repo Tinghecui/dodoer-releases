@@ -1,5 +1,5 @@
 use chrono::Utc;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sea_orm::sea_query::Expr;
 use sea_orm::DatabaseConnection;
@@ -392,6 +392,58 @@ pub fn normalize_base_url(raw: &str) -> Result<String, AppCommandError> {
     }
 }
 
+/// 前端 `RemoteWorkspace.duplicateBaseUrl` 的文案键，参数 `name` 是已有那条连接的名字。
+pub(crate) const DUPLICATE_BASE_URL_I18N_KEY: &str = "RemoteWorkspace.duplicateBaseUrl";
+
+fn duplicate_base_url(existing_name: &str) -> AppCommandError {
+    let mut params = BTreeMap::new();
+    params.insert("name".to_string(), existing_name.to_string());
+    AppCommandError::already_exists("A remote connection for this address already exists")
+        .with_i18n(DUPLICATE_BASE_URL_I18N_KEY, params)
+}
+
+/// 同一个服务地址只能有一条连接（表上有唯一约束）。保存前先查，
+/// 撞上了给一句看得懂的提示，不把数据库原话丢给用户。`except_id` 是正在编辑的那条。
+async fn ensure_base_url_free(
+    conn: &DatabaseConnection,
+    base_url: &str,
+    except_id: Option<i32>,
+) -> Result<(), AppCommandError> {
+    let mut query = remote_workspace_connection::Entity::find()
+        .filter(remote_workspace_connection::Column::BaseUrl.eq(base_url));
+    if let Some(id) = except_id {
+        query = query.filter(remote_workspace_connection::Column::Id.ne(id));
+    }
+    let existing = query
+        .one(conn)
+        .await
+        .map_err(DbError::from)
+        .map_err(AppCommandError::db)?;
+    match existing {
+        Some(row) => Err(duplicate_base_url(&row.name)),
+        None => Ok(()),
+    }
+}
+
+/// 写库失败时的兜底：查完到写入之间被别处抢先存了同一个地址，
+/// 数据库报唯一约束冲突，同样转成「地址已有连接」。
+async fn map_write_error(
+    conn: &DatabaseConnection,
+    err: sea_orm::DbErr,
+    base_url: &str,
+    except_id: Option<i32>,
+) -> AppCommandError {
+    let text = err.to_string();
+    if text.contains("UNIQUE") && text.contains("base_url") {
+        if let Err(dup) = ensure_base_url_free(conn, base_url, except_id).await {
+            if dup.code == crate::app_error::AppErrorCode::AlreadyExists {
+                return dup;
+            }
+        }
+    }
+    AppCommandError::db(DbError::from(err))
+}
+
 fn validate_name(name: &str) -> Result<String, AppCommandError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -508,11 +560,12 @@ pub(crate) async fn create_with(
     let name = validate_name(name)?;
     let base_url = normalize_base_url(base_url)?;
     let token = validate_token(token)?;
+    ensure_base_url_free(conn, &base_url, None).await?;
     let stored = store_token(vault, "", &token);
     let active = remote_workspace_connection::ActiveModel {
         id: NotSet,
         name: Set(name),
-        base_url: Set(base_url),
+        base_url: Set(base_url.clone()),
         token: Set(stored.clone()),
         headers: Set(headers),
         sort_order: Set(max_order + 1),
@@ -523,7 +576,7 @@ pub(crate) async fn create_with(
         Ok(model) => model,
         Err(err) => {
             forget_token(vault, &stored);
-            return Err(AppCommandError::db(DbError::from(err)));
+            return Err(map_write_error(conn, err, &base_url, None).await);
         }
     };
     Ok(to_info(model, vault))
@@ -560,18 +613,18 @@ pub(crate) async fn update_with(
     let name = validate_name(name)?;
     let base_url = normalize_base_url(base_url)?;
     let token = validate_token(token)?;
+    ensure_base_url_free(conn, &base_url, Some(id)).await?;
     let stored = store_token(vault, &row.token, &token);
     let mut active = row.into_active_model();
     active.name = Set(name);
-    active.base_url = Set(base_url);
+    active.base_url = Set(base_url.clone());
     active.token = Set(stored);
     active.headers = Set(headers);
     active.updated_at = Set(Utc::now());
-    let model = active
-        .update(conn)
-        .await
-        .map_err(DbError::from)
-        .map_err(AppCommandError::db)?;
+    let model = match active.update(conn).await {
+        Ok(model) => model,
+        Err(err) => return Err(map_write_error(conn, err, &base_url, Some(id)).await),
+    };
     Ok(to_info(model, vault))
 }
 
@@ -746,6 +799,73 @@ mod tests {
         assert!(validate_headers(&[header("bad header", "x")]).is_err());
         assert!(validate_headers(&[header("X-Bad", "line\nbreak")]).is_err());
         assert!(validate_headers(&[header("", "orphan-value")]).is_err());
+    }
+
+    fn assert_duplicate(err: &AppCommandError, name: &str) {
+        assert_eq!(
+            err.code,
+            crate::app_error::AppErrorCode::AlreadyExists,
+            "{err:?}"
+        );
+        assert_eq!(err.i18n_key.as_deref(), Some(DUPLICATE_BASE_URL_I18N_KEY));
+        assert_eq!(
+            err.i18n_params
+                .as_ref()
+                .and_then(|p| p.get("name"))
+                .map(String::as_str),
+            Some(name)
+        );
+        assert!(!err.message.contains("UNIQUE"), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn create_rejects_an_address_that_already_has_a_connection() {
+        let db = fresh_in_memory_db().await;
+        create_with(&db.conn, "box-a", "https://box.example", "t1", &[], None)
+            .await
+            .unwrap();
+        // 规范化以后相同（末尾斜杠、前后空格）也算重复
+        for url in ["https://box.example", " https://box.example/ "] {
+            let err = create_with(&db.conn, "box-b", url, "t2", &[], None)
+                .await
+                .unwrap_err();
+            assert_duplicate(&err, "box-a");
+        }
+    }
+
+    #[tokio::test]
+    async fn update_rejects_another_connections_address_but_keeps_its_own() {
+        let db = fresh_in_memory_db().await;
+        create_with(&db.conn, "box-a", "https://a.example", "t1", &[], None)
+            .await
+            .unwrap();
+        let b = create_with(&db.conn, "box-b", "https://b.example", "t2", &[], None)
+            .await
+            .unwrap();
+        let err = update_with(
+            &db.conn,
+            b.id,
+            "box-b",
+            "https://a.example/",
+            "t2",
+            &[],
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_duplicate(&err, "box-a");
+        let kept = update_with(
+            &db.conn,
+            b.id,
+            "box-b2",
+            "https://b.example",
+            "t2",
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(kept.name, "box-b2");
     }
 
     #[tokio::test]

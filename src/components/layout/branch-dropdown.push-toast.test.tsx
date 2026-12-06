@@ -58,7 +58,13 @@ vi.mock("@/lib/api", () => ({
   gitDeleteRemoteBranch: vi.fn(),
   gitRemoveWorktree: vi.fn(),
   getFolder: vi.fn(),
-  getGitHead: vi.fn(),
+  // 推送、提交成功后分支按钮会马上重读分支（#2651），要给个真的答案。
+  getGitHead: vi.fn(async () => ({
+    is_repo: true,
+    branch: "main",
+    detached: false,
+    short_sha: "abc1234",
+  })),
   listAllConversations: vi.fn(async () => []),
   listAllFolderDetails: vi.fn(async () => []),
   listFolderGroups: vi.fn(async () => []),

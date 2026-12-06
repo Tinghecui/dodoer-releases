@@ -168,6 +168,7 @@ export function BranchDropdown({
   const tCommon = useTranslations("Folder.common")
   const activeFolder = folder
   const refreshFolder = useAppWorkspaceStore((s) => s.refreshFolder)
+  const refreshGitHead = useAppWorkspaceStore((s) => s.refreshGitHead)
   const { setDraftWorktree } = useTabActions()
   // The draft's pending "start in a worktree" choice — the object reference is
   // stable until the choice itself changes, so this never re-renders the chip
@@ -329,8 +330,11 @@ export function BranchDropdown({
   )
 
   const refresh = useCallback(() => {
-    if (folderId) void refreshFolder(folderId)
-  }, [folderId, refreshFolder])
+    if (!folderId) return
+    void refreshFolder(folderId)
+    // 和 useGitQuickActions 的 refresh 一样，分支也马上重读（#2651）。
+    if (folderPath) refreshGitHead(folderId, folderPath)
+  }, [folderId, folderPath, refreshFolder, refreshGitHead])
 
   useEffect(() => {
     if (!folderId) return

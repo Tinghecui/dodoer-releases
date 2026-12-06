@@ -100,6 +100,7 @@ export function useGitQuickActions({
   const { pushAlert } = useAlertContext()
   const { withCredentialRetry } = useGitCredential()
   const refreshFolder = useAppWorkspaceStore((s) => s.refreshFolder)
+  const refreshGitHead = useAppWorkspaceStore((s) => s.refreshGitHead)
 
   const [running, setRunning] = useState(false)
   // Both dialogs carry the repo they belong to rather than reading the hook's
@@ -131,19 +132,25 @@ export function useGitQuickActions({
     [folderId, folderPath]
   )
 
+  // 分支也要马上重读：文件夹那一行不带分支，gitHeads 里的旧答案（比如初始化
+  // 之前的「不是仓库」）不会自己过期，非仓库的轮询要 60 秒才再来（#2651）。
   const refresh = useCallback(() => {
-    if (folderId) void refreshFolder(folderId)
+    if (folderId) {
+      void refreshFolder(folderId)
+      if (folderPath) refreshGitHead(folderId, folderPath)
+    }
     onCompletedRef.current?.()
-  }, [folderId, refreshFolder])
+  }, [folderId, folderPath, refreshFolder, refreshGitHead])
 
   // Refresh a specific repo — used by dialog callbacks, which resolve against
   // the folder the dialog was opened for, not whichever one is active now.
   const refreshTarget = useCallback(
     (dialogTarget: GitDialogTarget) => {
       void refreshFolder(dialogTarget.id)
+      refreshGitHead(dialogTarget.id, dialogTarget.path)
       onCompletedRef.current?.()
     },
-    [refreshFolder]
+    [refreshFolder, refreshGitHead]
   )
 
   const runGitTask = useCallback(

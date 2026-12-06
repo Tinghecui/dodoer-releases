@@ -1104,3 +1104,77 @@ describe("rate limited lists retry on their own (#336)", () => {
     )
   })
 })
+
+// #2651：在普通文件夹里点「初始化 Git 仓库」，成功以后分支按钮还写着 No branch。
+// gitHeads 里记着的是「不是仓库」，ensureGitHead 见到有记录就不再读，
+// 非仓库的轮询要 60 秒才再来一次。git 操作做完要能不看缓存、马上重读一次。
+describe("refreshGitHead — 做完 git 操作马上重读分支 (#2651)", () => {
+  beforeEach(() => {
+    mockGetGitHead.mockReset()
+  })
+
+  it("已经记成「不是仓库」的文件夹，初始化以后重读成 master", async () => {
+    useAppWorkspaceStore.getState().applyGitHead(9, {
+      is_repo: false,
+      branch: null,
+      detached: false,
+      short_sha: null,
+    })
+    mockGetGitHead.mockResolvedValue({
+      is_repo: true,
+      branch: "master",
+      detached: false,
+      short_sha: null,
+    })
+
+    useAppWorkspaceStore.getState().refreshGitHead(9, "/tmp/fresh")
+
+    await vi.waitFor(() => {
+      expect(useAppWorkspaceStore.getState().gitHeads.get(9)?.is_repo).toBe(
+        true
+      )
+    })
+    expect(useAppWorkspaceStore.getState().branches.get(9)).toBe("master")
+    expect(mockGetGitHead).toHaveBeenCalledWith("/tmp/fresh")
+  })
+
+  it("先发的旧读取后到，不会盖掉重读的结果", async () => {
+    const settle: Array<
+      (value: {
+        is_repo: boolean
+        branch: string | null
+        detached: boolean
+        short_sha: string | null
+      }) => void
+    > = []
+    mockGetGitHead.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          settle.push(resolve)
+        })
+    )
+
+    useAppWorkspaceStore.getState().ensureGitHead(9, "/tmp/fresh")
+    useAppWorkspaceStore.getState().refreshGitHead(9, "/tmp/fresh")
+    expect(mockGetGitHead).toHaveBeenCalledTimes(2)
+
+    settle[1]({
+      is_repo: true,
+      branch: "master",
+      detached: false,
+      short_sha: null,
+    })
+    settle[0]({
+      is_repo: false,
+      branch: null,
+      detached: false,
+      short_sha: null,
+    })
+
+    await vi.waitFor(() => {
+      expect(useAppWorkspaceStore.getState().branches.get(9)).toBe("master")
+    })
+    await Promise.resolve()
+    expect(useAppWorkspaceStore.getState().gitHeads.get(9)?.is_repo).toBe(true)
+  })
+})

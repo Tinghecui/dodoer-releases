@@ -129,6 +129,13 @@ export interface AppWorkspaceStoreState {
    */
   ensureGitHead: (folderId: number, path: string) => void
   /**
+   * Re-read one folder's HEAD right now, ignoring what `gitHeads` already holds.
+   * For after a git operation that may have changed it (init, switch, new
+   * branch): the cached answer is stale, and the non-repo poll backs off to 60s.
+   * Supersedes any read already in flight for the folder.
+   */
+  refreshGitHead: (folderId: number, path: string) => void
+  /**
    * Insert/replace a folder in local state, mirroring the backend's list
    * split: a `kind === "chat"` folder goes into `allFolders` only (matching
    * `list_open_folder_details`, which excludes chat folders from the
@@ -377,6 +384,39 @@ function clearRateLimitRetries() {
   if (conversationsRetryTimer !== null) clearTimeout(conversationsRetryTimer)
   foldersRetryTimer = null
   conversationsRetryTimer = null
+}
+
+/**
+ * One HEAD read that owns the folder's `gitHeadInFlight` slot until it settles.
+ * Shared by `ensureGitHead` (only when nothing is known yet) and
+ * `refreshGitHead` (always; a newer read takes the slot over).
+ */
+function readGitHeadInto(folderId: number, path: string) {
+  const token = Symbol(folderId)
+  gitHeadInFlight.set(folderId, token)
+  void getGitHead(path)
+    .then((head) => {
+      // Only if this read still owns the slot. A folder removed (and maybe
+      // revived under the same id) while we were waiting has had the slot
+      // dropped by `applyFolderRemove`, and the answer we are holding is
+      // about the directory that used to be there. A `refreshGitHead` started
+      // after us has taken the slot too: its answer is newer.
+      if (gitHeadInFlight.get(folderId) !== token) return
+      useAppWorkspaceStore.getState().applyGitHead(folderId, head)
+    })
+    .catch((err) => {
+      console.error("[AppWorkspace] git head read failed:", err)
+    })
+    .finally(() => {
+      // Released on failure too, so a folder that was mid-clone (or briefly
+      // unreachable) can be asked again on the next mount instead of being
+      // stuck reading "no branch" for the rest of the session. Only ever OUR
+      // slot: a newer read for a revived id owns it now and must not have it
+      // cleared out from under it.
+      if (gitHeadInFlight.get(folderId) === token) {
+        gitHeadInFlight.delete(folderId)
+      }
+    })
 }
 
 export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
@@ -633,30 +673,15 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       // can never answer "do we know this folder's HEAD?".
       if (get().gitHeads.has(folderId)) return
       if (gitHeadInFlight.has(folderId)) return
-      const token = Symbol(folderId)
-      gitHeadInFlight.set(folderId, token)
-      void getGitHead(path)
-        .then((head) => {
-          // Only if this read still owns the slot. A folder removed (and maybe
-          // revived under the same id) while we were waiting has had the slot
-          // dropped by `applyFolderRemove`, and the answer we are holding is
-          // about the directory that used to be there.
-          if (gitHeadInFlight.get(folderId) !== token) return
-          get().applyGitHead(folderId, head)
-        })
-        .catch((err) => {
-          console.error("[AppWorkspace] ensureGitHead failed:", err)
-        })
-        .finally(() => {
-          // Released on failure too, so a folder that was mid-clone (or briefly
-          // unreachable) can be asked again on the next mount instead of being
-          // stuck reading "no branch" for the rest of the session. Only ever OUR
-          // slot: a newer read for a revived id owns it now and must not have it
-          // cleared out from under it.
-          if (gitHeadInFlight.get(folderId) === token) {
-            gitHeadInFlight.delete(folderId)
-          }
-        })
+      readGitHeadInto(folderId, path)
+    },
+
+    refreshGitHead: (folderId, path) => {
+      if (!path) return
+      // 不看 gitHeads 缓存，也不和已经在路上的读取去重：那次读取可能是 git
+      // 操作之前发的，答案已经过时。新读取接管 slot，旧的回来时发现不归它了，
+      // 就丢掉答案（见 readGitHeadInto）。
+      readGitHeadInto(folderId, path)
     },
 
     upsertFolder: (detail) => {

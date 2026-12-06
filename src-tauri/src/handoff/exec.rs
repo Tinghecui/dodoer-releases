@@ -243,9 +243,14 @@ mod tests {
 
     #[test]
     fn the_target_is_argv0_as_given() {
+        // Windows 上没有盘符的 `/opt/...` 不算绝对路径，换一个带盘符的。
+        #[cfg(windows)]
+        let absolute = r"C:\codeg\current\codeg-server.exe";
+        #[cfg(not(windows))]
+        let absolute = "/opt/codeg/current/codeg-server";
         assert_eq!(
-            exec_target_from(Some(OsStr::new("/opt/codeg/current/codeg-server"))).unwrap(),
-            PathBuf::from("/opt/codeg/current/codeg-server")
+            exec_target_from(Some(OsStr::new(absolute))).unwrap(),
+            PathBuf::from(absolute)
         );
         // 相对路径、没有 argv[0]：不猜，拒绝。
         assert!(exec_target_from(Some(OsStr::new("codeg-server"))).is_err());

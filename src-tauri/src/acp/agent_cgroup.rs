@@ -103,7 +103,8 @@ impl AgentCgroup {
         self.path_of(pid).is_some_and(|path| path == self.dir)
     }
 
-    /// `pid` 在这个目录或它的子目录里。
+    /// `pid` 在这个目录或它的子目录里。只有 Unix 上收尾时用。
+    #[cfg(unix)]
     pub(crate) fn contains(&self, pid: u32) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -154,7 +155,8 @@ impl AgentCgroup {
 
     /// 一次把目录和子目录里的进程全部 SIGKILL（`cgroup.kill`，5.14 起才有）。
     /// 内核逐个发，不按号找进程，号被复用也打不到别人。返回写成功了没有；
-    /// 写不了时调用方逐个按 pidfd 收。
+    /// 写不了时调用方逐个按 pidfd 收。只有 Unix 上收尾时用。
+    #[cfg(unix)]
     pub(crate) fn kill_all(&self) -> bool {
         #[cfg(target_os = "linux")]
         {

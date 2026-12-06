@@ -1194,6 +1194,9 @@ mod tests {
     /// A repository with two committed files and its HEAD.
     fn repo(dir: &Path) -> String {
         run(dir, &["init", "-q", "-b", "main"]);
+        // Windows 上的 git 默认 `core.autocrlf=true`，工作区检出的文件变成 CRLF，
+        // 和下面写进去、拿来比的 `\n` 对不上。测试按原样存取，和别的系统一样。
+        run(dir, &["config", "core.autocrlf", "false"]);
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/b.txt"), "b\n").unwrap();

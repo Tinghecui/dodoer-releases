@@ -50,14 +50,15 @@ pub struct RuntimeLock {
 /// without a lock manager, say). A runtime goes on without the lock there,
 /// as it always did; any other error stops it rather than run unlocked.
 pub fn locking_unsupported(error: &io::Error) -> bool {
-    if error.kind() == io::ErrorKind::Unsupported {
-        return true;
-    }
+    // 按平台各写一个完整的表达式（Windows 上没有 errno 那一路）。
     #[cfg(unix)]
-    if error.raw_os_error() == Some(libc::ENOLCK) {
-        return true;
+    {
+        error.kind() == io::ErrorKind::Unsupported || error.raw_os_error() == Some(libc::ENOLCK)
     }
-    false
+    #[cfg(not(unix))]
+    {
+        error.kind() == io::ErrorKind::Unsupported
+    }
 }
 
 /// The lock file of the database `data_dir` holds.

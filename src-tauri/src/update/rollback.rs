@@ -593,6 +593,8 @@ mod tests {
 
     #[test]
     fn previous_is_the_newest_older_desktop_release_with_the_manifest() {
+        // 这几个测试造的都是 macOS 的包，按 macOS 认包名（Windows 上跑测试时
+        // 不带 `_on` 的版本按 Windows 的 `-setup.exe` 认，一个都找不到）。
         let mut draft = release(
             "v1.6.1",
             &["latest.json", "dodoer-1.6.1-macos-arm64.app.tar.gz"],
@@ -626,13 +628,26 @@ mod tests {
             ),
         ];
         let current = Version::parse("1.6.2").unwrap();
-        let (version, found) =
-            previous_release(&releases, &current, "latest.json", "arm64").unwrap();
+        let (version, found) = previous_release_on(
+            PackagePlatform::Macos,
+            &releases,
+            &current,
+            "latest.json",
+            "arm64",
+        )
+        .unwrap();
         assert_eq!(version, Version::parse("1.6.0").unwrap());
         assert_eq!(found.tag_name, "v1.6.0");
 
         let oldest = Version::parse("1.5.0").unwrap();
-        assert!(previous_release(&releases, &oldest, "latest.json", "arm64").is_none());
+        assert!(previous_release_on(
+            PackagePlatform::Macos,
+            &releases,
+            &oldest,
+            "latest.json",
+            "arm64"
+        )
+        .is_none());
     }
 
     #[test]
@@ -657,10 +672,22 @@ mod tests {
             ),
         ];
         let current = Version::parse("1.6.5").unwrap();
-        let found = previous_release(&releases, &current, "latest-x64.json", "x64");
+        let found = previous_release_on(
+            PackagePlatform::Macos,
+            &releases,
+            &current,
+            "latest-x64.json",
+            "x64",
+        );
         assert_eq!(found.unwrap().0, Version::parse("1.6.2").unwrap());
         // an arm64 app goes back to the newest older release with an arm64 package
-        let arm64 = previous_release(&releases, &current, "latest-x64.json", "arm64");
+        let arm64 = previous_release_on(
+            PackagePlatform::Macos,
+            &releases,
+            &current,
+            "latest-x64.json",
+            "arm64",
+        );
         assert_eq!(arm64.unwrap().0, Version::parse("1.6.4").unwrap());
     }
 
@@ -697,8 +724,15 @@ mod tests {
         let history = stable(&["1.6.5", "1.6.4", "1.6.2"]);
         let current = Version::parse("1.6.5").unwrap();
         let pick = |arch: &str| {
-            previous_stable_with_package(&history, &releases, &current, "latest-x64.json", arch)
-                .map(|(version, entry)| (version.to_string(), entry.tag.clone()))
+            previous_stable_with_package_on(
+                PackagePlatform::Macos,
+                &history,
+                &releases,
+                &current,
+                "latest-x64.json",
+                arch,
+            )
+            .map(|(version, entry)| (version.to_string(), entry.tag.clone()))
         };
         assert_eq!(
             pick("x64"),
@@ -711,7 +745,14 @@ mod tests {
         // history 里的版本在 Release 列表里找不到：不回退到它
         let missing = stable(&["1.6.5", "1.6.3"]);
         assert_eq!(
-            previous_stable_with_package(&missing, &releases, &current, "latest-x64.json", "x64"),
+            previous_stable_with_package_on(
+                PackagePlatform::Macos,
+                &missing,
+                &releases,
+                &current,
+                "latest-x64.json",
+                "x64"
+            ),
             None
         );
     }

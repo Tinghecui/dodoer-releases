@@ -2176,11 +2176,16 @@ mod tests {
         assert_eq!(s.env_token, None);
         assert_eq!(s.shared_npm_prefix, None);
 
+        // Windows 上 `/usr` 没有盘符，不算绝对路径，换一个带盘符的。
+        #[cfg(windows)]
+        let (raw_prefix, prefix) = (r"C:\usr\.\lib\..", Path::new(r"C:\usr"));
+        #[cfg(not(windows))]
+        let (raw_prefix, prefix) = ("/usr/./lib/..", Path::new("/usr"));
         let s = resolve_settings(
-            &env_of(&[("COWORK_SHARED_NPM_PREFIX", "/usr/./lib/..")]),
+            &env_of(&[("COWORK_SHARED_NPM_PREFIX", raw_prefix)]),
             Path::new("/cwd"),
         );
-        assert_eq!(s.shared_npm_prefix.as_deref(), Some(Path::new("/usr")));
+        assert_eq!(s.shared_npm_prefix.as_deref(), Some(prefix));
         // Relative: ignored rather than resolved against the cwd.
         let s = resolve_settings(
             &env_of(&[("CODEG_SHARED_NPM_PREFIX", "usr")]),
@@ -2918,6 +2923,7 @@ mod tests {
         assert!(get(&[("CODEG_BRIDGE_HOST_PATTERN", "*.dev.x")], true).is_empty());
     }
 
+    #[cfg(unix)]
     fn made_up_secrets() -> HandoffSecrets {
         HandoffSecrets {
             token: Some("tok-made-up-for-handoff".into()),

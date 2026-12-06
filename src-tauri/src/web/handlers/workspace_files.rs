@@ -1729,6 +1729,8 @@ mod tests {
         assert_eq!(dir_listing(root.path()), vec!["one.txt".to_string()]);
     }
 
+    // 只有下面那个 Unix 上的测试用（Windows 的文件名里不能有反斜杠）。
+    #[cfg(unix)]
     fn test_manager() -> Arc<crate::workspace_transfer::WorkspaceTransferManager> {
         Arc::new(
             crate::workspace_transfer::WorkspaceTransferManager::new_for_tests(

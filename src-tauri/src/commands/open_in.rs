@@ -426,8 +426,17 @@ mod tests {
     #[tokio::test]
     async fn spawn_ends_options_before_the_target_path() {
         let (target, recorded) = record_launch_arg("-n").await;
-        let expected = format!("-- {}", target.to_string_lossy());
-        assert_eq!(recorded, expected, "stub recorded {recorded:?}");
+        let path = recorded
+            .strip_prefix("-- ")
+            .unwrap_or_else(|| panic!("stub recorded {recorded:?}, expected `-- ` first"));
+        // Windows 上 std 给 `.cmd` 拼命令行时，带 `~`、空格这类字符的参数整个加引号
+        // （CI 的临时目录就是 `RUNNER~1` 这样的短名），`echo %*` 原样带着引号。
+        #[cfg(windows)]
+        let path = path
+            .strip_prefix('"')
+            .and_then(|p| p.strip_suffix('"'))
+            .unwrap_or(path);
+        assert_eq!(path, target.to_string_lossy(), "stub recorded {recorded:?}");
     }
 
     #[tokio::test]

@@ -532,6 +532,12 @@ mod tests {
         .unwrap()
     }
 
+    /// `dir` 下的 `name`，用这个平台的分隔符拼（Windows 上是 `\`），
+    /// 和配置里写的路径一个样。
+    fn under(dir: &str, name: &str) -> String {
+        Path::new(dir).join(name).display().to_string()
+    }
+
     /// The entry under a `Host` line, up to the next one.
     fn entry_of<'a>(text: &'a str, host_line: &str) -> &'a str {
         let start = text
@@ -554,10 +560,12 @@ mod tests {
             legacy: None,
         };
         let text = written(&plan);
-        let own =
+        let own = format!(
             "Match originalhost imac,desktop exec \"printenv CODEG_CLI_CALLER >/dev/null\"\n  \
-                   ControlPath \"/srv/data/host-ssh/cm-aaaa1111-${CODEG_CLI_CALLER}\"\n";
-        let at = text.find(own).unwrap_or_else(|| panic!("{text}"));
+             ControlPath \"{}\"\n",
+            under("/srv/data/host-ssh", "cm-aaaa1111-${CODEG_CLI_CALLER}")
+        );
+        let at = text.find(&own).unwrap_or_else(|| panic!("{text}"));
         assert!(at < text.find("Host imac desktop\n").unwrap());
 
         let deep = Path::new("/a/very/long/data/directory/that/goes/on/and/on/host-ssh");
@@ -622,13 +630,22 @@ mod tests {
         assert!(imac.contains("  HostName dodoer-aaaa1111\n"));
         assert!(imac.contains("  HostKeyAlias dodoer-aaaa1111\n"));
         assert!(imac.contains("  User me\n"));
-        assert!(imac.contains("  IdentityFile \"/srv/data/host-ssh/id_ed25519\"\n"));
-        assert!(imac.contains("  UserKnownHostsFile \"/srv/data/host-ssh/known_hosts\"\n"));
+        assert!(imac.contains(&format!(
+            "  IdentityFile \"{}\"\n",
+            under("/srv/data/host-ssh", "id_ed25519")
+        )));
+        assert!(imac.contains(&format!(
+            "  UserKnownHostsFile \"{}\"\n",
+            under("/srv/data/host-ssh", "known_hosts")
+        )));
         assert!(imac.contains("  StrictHostKeyChecking yes\n"));
         assert!(imac.contains(&format!(
             "  ProxyCommand '/opt/codeg/codeg-cli' desktop proxy --device {ID_A}\n"
         )));
-        assert!(imac.contains("  ControlPath \"/srv/data/host-ssh/cm-aaaa1111\"\n"));
+        assert!(imac.contains(&format!(
+            "  ControlPath \"{}\"\n",
+            under("/srv/data/host-ssh", "cm-aaaa1111")
+        )));
         // Not lending now: still there, logging in as it did last.
         let laptop = entry_of(&text, "laptop");
         assert!(laptop.contains("  User me2\n"));
@@ -694,7 +711,10 @@ mod tests {
         assert!(desktop.contains("  ProxyCommand '/opt/codeg/codeg-cli' desktop proxy\n"));
         let control = control_name(KEY_A);
         assert!(control.starts_with("cm-") && control.len() == "cm-".len() + 8);
-        assert!(desktop.contains(&format!("  ControlPath \"/srv/data/host-ssh/{control}\"\n")));
+        assert!(desktop.contains(&format!(
+            "  ControlPath \"{}\"\n",
+            under("/srv/data/host-ssh", &control)
+        )));
         assert_ne!(control_name(KEY_B), control);
         assert_eq!(control_name(&format!(" {KEY_A}\n")), control);
         assert_eq!(known_hosts(&plan), format!("dodoer-desktop {KEY_A}\n"));
@@ -717,7 +737,10 @@ mod tests {
             Path::new("/opt/it's/codeg-cli"),
         )
         .unwrap();
-        assert!(odd.contains("IdentityFile \"/data/50%%/host-ssh/id_ed25519\""));
+        assert!(odd.contains(&format!(
+            "IdentityFile \"{}\"",
+            under("/data/50%%/host-ssh", "id_ed25519")
+        )));
         assert!(odd.contains(&format!(
             r#"ProxyCommand '/opt/it'\''s/codeg-cli' desktop proxy --device {ID_A}"#
         )));
@@ -734,8 +757,12 @@ mod tests {
         include(&ssh_config, &ours).unwrap();
         let first = std::fs::read_to_string(&ssh_config).unwrap();
         assert!(first.contains(&format!("Include \"{}\"", ours.display())));
-        assert_eq!(existing_mode(&ssh_config), Some(0o600));
-        assert_eq!(existing_mode(ssh_config.parent().unwrap()), Some(0o700));
+        // 文件权限只有 Unix 上有（Windows 上 `existing_mode` 总是 `None`）。
+        #[cfg(unix)]
+        {
+            assert_eq!(existing_mode(&ssh_config), Some(0o600));
+            assert_eq!(existing_mode(ssh_config.parent().unwrap()), Some(0o700));
+        }
 
         // A file of the person's own: the include above it, the rest as was.
         std::fs::write(&ssh_config, "Host work\n  User someone\n").unwrap();
@@ -745,6 +772,7 @@ mod tests {
         let include_at = text.find("Include ").unwrap();
         assert!(include_at < text.find("Host work").unwrap());
         assert!(text.ends_with("Host work\n  User someone\n"));
+        #[cfg(unix)]
         assert_eq!(existing_mode(&ssh_config), Some(0o644), "its mode kept");
 
         // Again: nothing changes.

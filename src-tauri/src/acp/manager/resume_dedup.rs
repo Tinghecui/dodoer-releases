@@ -50,7 +50,8 @@ impl ConnectionManager {
     }
 }
 
-#[cfg(test)]
+// 测试起的是 `sleep`、用的是 Unix 路径，Windows 上一个都不编（不然 import 全都没用上）。
+#[cfg(all(test, unix))]
 mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;

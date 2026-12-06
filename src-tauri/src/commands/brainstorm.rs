@@ -1487,7 +1487,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result.project, name);
-        assert_eq!(Path::new(&result.path), abs.as_path());
+        // 对外的路径去掉了 Windows 的 `\\?\` 前缀，期望值也去掉再比。
+        assert_eq!(result.path, result_path_text(&abs));
         assert_eq!(result.title, "点子墙");
         assert_eq!((result.total, result.done), (3, 1));
         assert_eq!(

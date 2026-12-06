@@ -231,6 +231,22 @@ pub fn open_raw(root: &Path, agent: AgentType, id: &str) -> io::Result<BTreeMap<
         .collect()
 }
 
+/// 写的时候用的历史目录。Windows 上换成 `\\?\` 开头的完整路径：
+/// 原始记录的副本放在 `<历史目录>\<智能体>-<64 位摘要>\raw\<64 位>\<64 位>`，
+/// 加上数据目录很容易超过 260 个字符；std 自己的文件操作会处理长路径，
+/// 但 `tempfile` 改名（`persist`）直接把路径交给 `MoveFileExW`，
+/// 超长就报「找不到路径」，整次保存失败。别的系统原样用。
+fn long_path_root(root: &Path) -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        fs::canonicalize(root)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(root.to_path_buf())
+    }
+}
+
 fn write_line(writer: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut *writer, value)?;
     writer.write_all(b"\n")
@@ -254,6 +270,7 @@ pub fn save_with_timestamp_source(
     timestamps: TimestampSource,
 ) -> io::Result<()> {
     files::private_directory(root)?;
+    let root = &long_path_root(root)?;
     let agent = detail.summary.agent_type;
     let id = &detail.summary.id;
     let dir = directory(root, agent, id);

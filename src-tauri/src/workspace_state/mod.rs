@@ -2524,6 +2524,8 @@ mod tests {
 
     /// 文件名里本来就带「 -> 」的未跟踪文件不是改名：快照要按真实路径列出，
     /// 不能只留后半截、跑到根目录去（#851）。
+    /// 只在 Unix 上跑：Windows 的文件名里不能有 `>`，这样的文件根本建不出来。
+    #[cfg(unix)]
     #[tokio::test]
     async fn collect_git_snapshot_keeps_arrow_in_untracked_name() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2589,6 +2591,8 @@ mod tests {
     }
 
     /// 末尾带空格的文件：快照要原样列出路径，行数也要对得上（#2590）。
+    /// 只在 Unix 上跑：Windows 建文件时会把名字末尾的空格去掉，建不出这样的文件。
+    #[cfg(unix)]
     #[tokio::test]
     async fn collect_git_snapshot_keeps_trailing_space_in_name() {
         let dir = tempfile::tempdir().expect("tempdir");

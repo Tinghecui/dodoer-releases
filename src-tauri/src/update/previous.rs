@@ -328,19 +328,21 @@ mod tests {
     }
 
     /// 一个假的应用包：`Contents/Info.plist` 写着 `marker`，带一个指向包里的
-    /// 软链接（Frameworks 里就有）。
+    /// 软链接（Frameworks 里就有）。下面三个帮手只有 Unix 上的测试用。
+    #[cfg(unix)]
     fn fake_bundle(path: &Path, marker: &str) {
         std::fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
         std::fs::write(path.join("Contents/Info.plist"), marker).unwrap();
         std::fs::write(path.join("Contents/MacOS/codeg"), b"#!bin").unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink("MacOS/codeg", path.join("Contents/Current")).unwrap();
     }
 
+    #[cfg(unix)]
     fn marker(path: &Path) -> String {
         std::fs::read_to_string(path.join("Contents/Info.plist")).unwrap()
     }
 
+    #[cfg(unix)]
     fn names(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()

@@ -391,15 +391,29 @@ mod tests {
 
     /// A stand-in for jev.py: answers `ui-css` with the given confidence.
     fn stub(dir: &std::path::Path, confidence: f64) -> String {
-        let path = dir.join(format!("jev-stub-{confidence}.sh"));
-        std::fs::write(
-            &path,
+        let answer = format!(
+            "{{\"ok\": true, \"response\": {{\"answers\": {{\"category\": {{\"choice\": \"ui-css\", \"confidence\": {confidence}}}}}}}}}"
+        );
+        let request = dir.join("request.json");
+        // Windows 上跑不了 `/bin/sh` 脚本，写一个 `.cmd`：`more` 把 stdin 上的请求
+        // 全部读完写进文件，再回答。
+        #[cfg(windows)]
+        let (path, script) = (
+            dir.join(format!("jev-stub-{confidence}.cmd")),
             format!(
-                "#!/bin/sh\ncat > \"{}/request.json\"\necho '{{\"ok\": true, \"response\": {{\"answers\": {{\"category\": {{\"choice\": \"ui-css\", \"confidence\": {confidence}}}}}}}}}'\n",
-                dir.display()
+                "@echo off\r\nmore > \"{}\"\r\necho {answer}\r\n",
+                request.display()
             ),
-        )
-        .unwrap();
+        );
+        #[cfg(not(windows))]
+        let (path, script) = (
+            dir.join(format!("jev-stub-{confidence}.sh")),
+            format!(
+                "#!/bin/sh\ncat > \"{}\"\necho '{answer}'\n",
+                request.display()
+            ),
+        );
+        std::fs::write(&path, script).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

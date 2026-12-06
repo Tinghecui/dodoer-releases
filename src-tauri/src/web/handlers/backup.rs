@@ -226,12 +226,23 @@ async fn receive_upload(
     Ok(file_name)
 }
 
+/// 网页版给 `uploadId`（先上传再按编号取）；桌面版本地窗口给 `srcPath`
+/// （用户在系统对话框里选的文件），两者必须且只能给一个。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrepareParams {
-    pub upload_id: String,
+    #[serde(default)]
+    pub upload_id: Option<String>,
+    #[serde(default)]
+    pub src_path: Option<String>,
     #[serde(default)]
     pub passphrase: Option<String>,
+}
+
+/// 本进程是不是桌面 App 自己起的子进程（`local_daemon`）。只有这时才按路径
+/// 读文件：独立服务器上按路径读等于让网页读服务器上任意文件。
+fn accepts_src_path() -> bool {
+    std::env::var(crate::local_daemon::CHILD_ENV).is_ok_and(|v| v == "1")
 }
 
 /// Decrypt once and hand back a handle the rest of the restore flow reuses,
@@ -240,12 +251,37 @@ pub async fn backup_prepare_source(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<PrepareParams>,
 ) -> Result<Json<PreparedSource>, AppCommandError> {
-    let src = resolve_upload(&state, &params.upload_id)?;
-    // `true`: the upload is a transient temp file, and staging no longer
-    // deletes it — the prepared source takes it over.
-    let prepared =
-        prepare_source_core(&src, &state.data_dir, params.passphrase.as_deref(), true).await?;
-    Ok(Json(prepared))
+    prepare_source_for(&state, params, accepts_src_path())
+        .await
+        .map(Json)
+}
+
+async fn prepare_source_for(
+    state: &AppState,
+    params: PrepareParams,
+    allow_src_path: bool,
+) -> Result<PreparedSource, AppCommandError> {
+    let passphrase = params.passphrase.as_deref();
+    match (params.upload_id, params.src_path) {
+        (Some(upload_id), None) => {
+            let src = resolve_upload(state, &upload_id)?;
+            // `true`: the upload is a transient temp file, and staging no longer
+            // deletes it — the prepared source takes it over.
+            prepare_source_core(&src, &state.data_dir, passphrase, true).await
+        }
+        (None, Some(src_path)) => {
+            if !allow_src_path {
+                return Err(AppCommandError::invalid_input(
+                    "srcPath is only accepted by the desktop app's own server",
+                ));
+            }
+            // `false`: the file is the user's own, never take it over or delete it.
+            prepare_source_core(&PathBuf::from(src_path), &state.data_dir, passphrase, false).await
+        }
+        _ => Err(AppCommandError::invalid_input(
+            "Exactly one of uploadId or srcPath is required",
+        )),
+    }
 }
 
 #[derive(Deserialize)]
@@ -468,6 +504,137 @@ mod tests {
         backup_upload(Extension(state.clone()), multipart_of(body).await)
             .await
             .map(|Json(r)| r)
+    }
+
+    /// 桌面版本地窗口：设置里选好的备份文件按路径交给本机子进程。
+    #[test]
+    fn prepare_params_accept_a_desktop_src_path() {
+        let parsed = serde_json::from_str::<PrepareParams>(
+            r#"{"srcPath":"/tmp/backup.codeg.zip","passphrase":null}"#,
+        );
+        assert!(
+            parsed.is_ok(),
+            "srcPath must be accepted: {:?}",
+            parsed.err()
+        );
+    }
+
+    /// 导出要从磁盘上的数据库拍快照，内存库做不了。
+    async fn disk_state() -> (Arc<AppState>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("data dir");
+        let db = crate::db::test_helpers::fresh_disk_db(dir.path()).await;
+        let state = Arc::new(AppState::new_for_test(db, dir.path().to_path_buf()));
+        (state, dir)
+    }
+
+    /// 用服务器自己的导出接口做一份真的备份，返回存档路径（挪到数据目录外，
+    /// 像用户存到「文稿」里那样）。
+    async fn exported_backup(state: &Arc<AppState>, out: &std::path::Path) -> PathBuf {
+        backup_create_ticket(
+            Extension(state.clone()),
+            Json(CreateBackupParams {
+                include_external_transcripts: false,
+                passphrase: None,
+            }),
+        )
+        .await
+        .map(|_| ())
+        .expect("export");
+        let tmp = state.data_dir.join(BACKUP_TMP_DIR);
+        let built = std::fs::read_dir(&tmp)
+            .expect("export dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().ends_with(".codeg.zip"))
+            .expect("exported archive");
+        let dest = out.join("codeg-backup-test.codeg.zip");
+        std::fs::copy(&built, &dest).expect("copy archive");
+        dest
+    }
+
+    fn by_path(path: &std::path::Path) -> PrepareParams {
+        PrepareParams {
+            upload_id: None,
+            src_path: Some(path.to_string_lossy().into_owned()),
+            passphrase: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_desktop_child_prepares_a_backup_by_path_and_keeps_the_file() {
+        let (state, _dir) = disk_state().await;
+        let out = tempfile::tempdir().expect("out dir");
+        let archive = exported_backup(&state, out.path()).await;
+        let prepared = prepare_source_for(&state, by_path(&archive), true)
+            .await
+            .expect("prepare by path");
+        assert!(prepared.source_id.is_some());
+        assert!(!prepared.preview.encrypted);
+        assert!(
+            prepared.preview.compatible,
+            "reject: {:?}",
+            prepared.preview.reject_reason
+        );
+        assert!(
+            archive.exists(),
+            "the user's own file must not be taken over"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_standalone_server_refuses_a_src_path() {
+        let (state, _dir) = disk_state().await;
+        let out = tempfile::tempdir().expect("out dir");
+        let archive = exported_backup(&state, out.path()).await;
+        let err = prepare_source_for(&state, by_path(&archive), false)
+            .await
+            .map(|_| ())
+            .expect_err("standalone server must refuse srcPath");
+        assert_eq!(err.code, AppErrorCode::InvalidInput, "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn prepare_needs_exactly_one_of_upload_id_and_src_path() {
+        let (state, _dir) = test_state().await;
+        for (upload_id, src_path) in [
+            (None, None),
+            (
+                Some("x".to_string()),
+                Some("/nowhere/backup.codeg.zip".to_string()),
+            ),
+        ] {
+            let params = PrepareParams {
+                upload_id,
+                src_path,
+                passphrase: None,
+            };
+            let err = prepare_source_for(&state, params, true)
+                .await
+                .map(|_| ())
+                .expect_err("ambiguous params");
+            assert_eq!(err.code, AppErrorCode::InvalidInput, "{err:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_web_upload_id_path_still_prepares() {
+        let (state, _dir) = disk_state().await;
+        let out = tempfile::tempdir().expect("out dir");
+        let archive = exported_backup(&state, out.path()).await;
+        let bytes = std::fs::read(&archive).expect("read archive");
+        let up_dir = state.data_dir.join(RESTORE_UPLOAD_DIR);
+        std::fs::create_dir_all(&up_dir).expect("upload dir");
+        let upload_id = uuid::Uuid::new_v4().simple().to_string();
+        std::fs::write(up_dir.join(format!("{upload_id}.bin")), bytes).expect("write upload");
+        let params = PrepareParams {
+            upload_id: Some(upload_id),
+            src_path: None,
+            passphrase: None,
+        };
+        let prepared = prepare_source_for(&state, params, false)
+            .await
+            .expect("prepare by upload id");
+        assert!(prepared.source_id.is_some());
     }
 
     #[tokio::test]

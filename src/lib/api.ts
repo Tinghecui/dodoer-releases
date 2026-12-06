@@ -6876,7 +6876,11 @@ export async function stageRestoreDesktop(args: {
   sourceId: string
   externalMode?: ExternalRestoreMode | null
 }): Promise<StagedRestore> {
-  return getTransport().call<StagedRestore>(
+  // 本地窗口的这条请求由本机的服务器子进程回答，回的是网页版的
+  // StageRestoreWebResult；App 自己的命令回的是 StagedRestore 本身。
+  const result = await getTransport().call<
+    StagedRestore | StageRestoreWebResult
+  >(
     "backup_restore_stage",
     {
       sourceId: args.sourceId,
@@ -6884,6 +6888,7 @@ export async function stageRestoreDesktop(args: {
     },
     { timeoutMs: BACKUP_LONG_CALL_TIMEOUT_MS }
   )
+  return "staged" in result ? result.staged : result
 }
 
 export interface StageRestoreWebResult {

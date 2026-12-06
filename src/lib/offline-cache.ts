@@ -11,9 +11,9 @@
 // - 怎么分开：键前面是服务器地址（`getServerBaseUrl`）。前端拿不到「是哪个
 //   员工」，所以只按服务器地址分（Cowork 一个员工一个地址）；IndexedDB 本身也
 //   按来源隔开。
-// - 什么时候清：退出登录时清掉这个服务器的全部缓存。退出时页面马上跳走，异步
-//   的删除不一定做完，所以先同步打一个标记（localStorage），下次任何读写之前
-//   按标记先清。
+// - 什么时候清：退出登录时清掉这个服务器的全部缓存，清完（最多等
+//   `OFFLINE_CACHE_PURGE_TIMEOUT_MS`）再跳走（#2660）。先同步打一个标记
+//   （localStorage），超时没清完的，下次任何读写之前按标记先清。
 // - 桌面 App 连本机后端、断网不影响，不存（`usesWebTransport`）。
 //
 // 读出来的东西只用于离线时显示，联网后由服务器的新数据整份替换（见
@@ -423,4 +423,30 @@ export function markOfflineCachePurge(): void {
     // 写不了标记就只靠下面的异步清。
   }
   void clearOfflineCacheForServer()
+}
+
+/** 退出登录时最多等清缓存多久（毫秒），超时照样跳走、靠标记兜底。 */
+export const OFFLINE_CACHE_PURGE_TIMEOUT_MS = 1500
+
+/**
+ * 退出登录、页面要跳走前调（#2660）：同步打上标记，再等清除做完，最多等
+ * `timeoutMs`。页面一跳走，没做完的 IndexedDB 删除会被浏览器中止，而退出后
+ * 一般不会再回到这个员工的地址，标记兜不了底，所以要等。超时或出错都正常
+ * 返回，标记留着，下次打开这个页面时先清。
+ */
+export function purgeOfflineCacheBeforeLeave(
+  timeoutMs: number = OFFLINE_CACHE_PURGE_TIMEOUT_MS
+): Promise<void> {
+  try {
+    localStorage.setItem(PURGE_MARKER_KEY, "1")
+  } catch {
+    // 写不了标记就只靠下面的清除。
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs)
+  })
+  return Promise.race([clearOfflineCacheForServer(), timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
 }

@@ -22,7 +22,8 @@ import {
   hasShellServers,
 } from "./shell-servers"
 import { clearStoredToken } from "./sso"
-import { markOfflineCachePurge } from "@/lib/offline-cache"
+import { purgeOfflineCacheBeforeLeave } from "@/lib/offline-cache"
+import { clearWorkspaceLocalStateOnSignOut } from "./sign-out-local-state"
 
 export const COWORK_ACCOUNT_URL = "/_cowork/account"
 export const COWORK_LOGOUT_URL = "/_cowork/logout"
@@ -44,21 +45,20 @@ export function coworkCanSignOut(): boolean {
 /**
  * 退出登录。iOS 壳带凭证接口时（#2064）先让手机忘记这一台记着的登录（不然下次
  * 打开壳又把令牌设回来、自动登录进去），不管成没成功再照旧退出；别的服务器记着
- * 的登录不动。没有凭证接口时同步走完，和原来一样。
+ * 的登录不动。
+ *
+ * #2660：跳走前先等离线缓存清完（最多约 1.5 秒），再清掉本机的标签、已读记录、
+ * 项目路径（草稿和界面偏好保留），最后才跳转。
  */
-export function coworkSignOut(): Promise<void> {
-  const finish = () => {
-    clearStoredToken()
-    // #2161：这台设备上这个服务器的离线缓存（会话列表和内容）一起清掉。同步打
-    // 标记再开始删，页面随即跳走也不怕：下次打开时先按标记清完再读。
-    markOfflineCachePurge()
-    window.location.assign(COWORK_LOGOUT_URL)
-  }
-  if (!hasShellCredentials()) {
-    finish()
-    return Promise.resolve()
-  }
-  return forgetCurrentShellCredential().then(finish)
+export async function coworkSignOut(): Promise<void> {
+  if (hasShellCredentials()) await forgetCurrentShellCredential()
+  clearStoredToken()
+  // #2161：这台设备上这个服务器的离线缓存（会话列表和内容）一起清掉。页面一跳
+  // 走没做完的删除就被中止，所以等它；超时了标记还在，下次打开时先清。
+  await purgeOfflineCacheBeforeLeave()
+  // 放在等待之后：等的时候界面可能又写了一遍标签、已读记录。
+  clearWorkspaceLocalStateOnSignOut()
+  window.location.assign(COWORK_LOGOUT_URL)
 }
 
 /** Whether "open in desktop app" makes sense here (see the header comment). */

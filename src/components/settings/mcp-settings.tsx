@@ -407,6 +407,23 @@ export function detectSseSpec(text: string): boolean {
   )
 }
 
+/**
+ * 从 JSON.parse 的报错里算出出错的行号（从 1 开始）。各家浏览器的写法不同：
+ * Chrome 写「position 42 (line 4 column 1)」，Firefox 写「at line 4 column 1」，
+ * Safari 什么都不写，算不出来就返回 null。
+ */
+export function jsonErrorLine(text: string, err: unknown): number | null {
+  const message = err instanceof Error ? err.message : String(err)
+  const lineMatch = /\bline (\d+)/i.exec(message)
+  if (lineMatch) return Number(lineMatch[1])
+  const posMatch = /\bposition (\d+)/i.exec(message)
+  if (posMatch) {
+    const pos = Math.min(Number(posMatch[1]), text.length)
+    return text.slice(0, pos).split("\n").length
+  }
+  return null
+}
+
 function parseJsonObject(
   text: string,
   name: string,
@@ -417,12 +434,18 @@ function parseJsonObject(
     throw new Error(t("errors.jsonEmpty", { name }))
   }
 
+  // 解析原文（不先 trim），这样算出来的行号和输入框里看到的一致
   let parsed: unknown
   try {
-    parsed = JSON.parse(trimmed)
+    parsed = JSON.parse(text)
   } catch (err) {
-    const message = toLocalizedErrorMessage(err, t)
-    throw new Error(t("errors.jsonInvalid", { name, message }))
+    // 浏览器自带的 SyntaxError 文案是英文，只从里面取出行号，不原样拼进提示
+    const line = jsonErrorLine(text, err)
+    throw new Error(
+      line === null
+        ? t("errors.jsonInvalid", { name })
+        : t("errors.jsonInvalidAtLine", { name, line })
+    )
   }
 
   if (!isObject(parsed)) {
@@ -484,6 +507,10 @@ export function McpSettings() {
   const [pendingUninstall, setPendingUninstall] =
     useState<LocalMcpServer | null>(null)
   const [draftSpecText, setDraftSpecText] = useState(DEFAULT_DRAFT_SPEC)
+  // 表单内的校验报错（#2662）：不用右下角的浮动提示，它正好压住「取消」「创建」/
+  // 「保存」按钮。改了对应的输入就清掉。
+  const [draftError, setDraftError] = useState<string | null>(null)
+  const [localSpecError, setLocalSpecError] = useState<string | null>(null)
   const [draftAppsDraft, setDraftAppsDraft] = useState<
     Record<McpAppType, boolean>
   >(appsToDraft(APP_OPTIONS.map((x) => x.value)))
@@ -605,6 +632,7 @@ export function McpSettings() {
     if (!selectedLocal) return
     const nextSpec = JSON.stringify(selectedLocal.spec, null, 2)
     setLocalSpecText(nextSpec)
+    setLocalSpecError(null)
     setLocalAppsDraft(appsToDraft(selectedLocal.apps))
   }, [selectedLocal])
 
@@ -746,10 +774,10 @@ export function McpSettings() {
         mcpT
       )
     } catch (err) {
-      const message = toLocalizedErrorMessage(err, mcpT)
-      toast.error(message)
+      setLocalSpecError(toLocalizedErrorMessage(err, mcpT))
       return
     }
+    setLocalSpecError(null)
 
     // Apps the user can see and toggle in the UI.
     const visibleApps = selectedAppsFromDraft(localAppsDraft)
@@ -811,23 +839,24 @@ export function McpSettings() {
     setSelection({ kind: "draft" })
     setDraftServerId("")
     setDraftSpecText(DEFAULT_DRAFT_SPEC)
+    setDraftError(null)
     setDraftAppsDraft(appsToDraft(APP_OPTIONS.map((item) => item.value)))
   }, [])
 
   const saveDraft = useCallback(async () => {
     const trimmedId = draftServerId.trim()
     if (!trimmedId) {
-      toast.error(t("toasts.serverIdRequired"))
+      setDraftError(t("toasts.serverIdRequired"))
       return
     }
 
     if (!isValidMcpServerId(trimmedId)) {
-      toast.error(t("local.serverIdInvalid"))
+      setDraftError(t("local.serverIdInvalid"))
       return
     }
 
     if (installedServers.some((server) => server.id === trimmedId)) {
-      toast.error(t("toasts.serverIdExists", { id: trimmedId }))
+      setDraftError(t("toasts.serverIdExists", { id: trimmedId }))
       return
     }
 
@@ -839,10 +868,10 @@ export function McpSettings() {
         mcpT
       )
     } catch (err) {
-      const message = toLocalizedErrorMessage(err, mcpT)
-      toast.error(message)
+      setDraftError(toLocalizedErrorMessage(err, mcpT))
       return
     }
+    setDraftError(null)
 
     const apps = normalizeApps(selectedAppsFromDraft(draftAppsDraft))
     if (apps.length === 0) {
@@ -1592,7 +1621,9 @@ export function McpSettings() {
                       {suggested.label}
                     </Button>
                     <p className="text-xs text-muted-foreground">
-                      {t(suggested.note)}
+                      {t.rich(suggested.note, {
+                        b: (chunks) => <strong>{chunks}</strong>,
+                      })}
                     </p>
                   </div>
                 ))}
@@ -1604,7 +1635,10 @@ export function McpSettings() {
                 </div>
                 <Input
                   value={draftServerId}
-                  onChange={(event) => setDraftServerId(event.target.value)}
+                  onChange={(event) => {
+                    setDraftServerId(event.target.value)
+                    setDraftError(null)
+                  }}
                   placeholder={t("local.serverIdPlaceholder")}
                   aria-invalid={draftServerIdInvalid || undefined}
                 />
@@ -1650,9 +1684,18 @@ export function McpSettings() {
                 </p>
                 <Textarea
                   value={draftSpecText}
-                  onChange={(event) => setDraftSpecText(event.target.value)}
+                  onChange={(event) => {
+                    setDraftSpecText(event.target.value)
+                    setDraftError(null)
+                  }}
+                  aria-invalid={draftError ? true : undefined}
                   className="min-h-[22.5rem] font-mono text-xs"
                 />
+                {draftError ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {draftError}
+                  </p>
+                ) : null}
               </div>
 
               {draftEnvOnRemote ? (
@@ -1771,9 +1814,18 @@ export function McpSettings() {
                 </p>
                 <Textarea
                   value={localSpecText}
-                  onChange={(event) => setLocalSpecText(event.target.value)}
+                  onChange={(event) => {
+                    setLocalSpecText(event.target.value)
+                    setLocalSpecError(null)
+                  }}
+                  aria-invalid={localSpecError ? true : undefined}
                   className="min-h-[22.5rem] font-mono text-xs"
                 />
+                {localSpecError ? (
+                  <p role="alert" className="text-xs text-destructive">
+                    {localSpecError}
+                  </p>
+                ) : null}
               </div>
 
               {localEnvOnRemote ? (

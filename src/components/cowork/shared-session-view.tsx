@@ -383,6 +383,9 @@ function SharedSessionView({
   // #1820：右侧留言栏能收起（头部的「留言」按钮再打开）。收起时记下当时已有的
   // 留言，按钮上写之后别人新写了几条。
   const [commentsOpen, setCommentsOpen] = useState(true)
+  // #2452：用户自己点头部按钮打开过留言栏。之后放不下也不自动收起（不然一挂上
+  // 就又被收起），对话列让出保底宽度，留言栏整栏（连同关闭按钮）看得到。
+  const [commentsPinned, setCommentsPinned] = useState(false)
   const [seenCommentIds, setSeenCommentIds] = useState<ReadonlySet<string>>(
     () => new Set()
   )
@@ -571,9 +574,14 @@ function SharedSessionView({
             <SharedCommentsButton
               open={commentsOpen}
               newCount={newComments}
-              onClick={() =>
-                commentsOpen ? closeComments() : setCommentsOpen(true)
-              }
+              onClick={() => {
+                if (commentsOpen) {
+                  closeComments()
+                } else {
+                  setCommentsPinned(true)
+                  setCommentsOpen(true)
+                }
+              }}
             />
           )}
           {!gone && (
@@ -630,9 +638,16 @@ function SharedSessionView({
           </p>
         )}
       </header>
-      <div className="flex min-h-0 flex-1">
-        {/* 保底宽度：这一行实在排不下时宁可溢出，也不把对话挤成一窄条（#1820）。 */}
-        <div className="flex min-w-[300px] flex-1 flex-col">
+      {/* #2452：这一行溢出时裁在自己里面，不把整个视图（连同头部的关闭按钮）撑宽。 */}
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {/* 保底宽度：这一行实在排不下时宁可溢出，也不把对话挤成一窄条（#1820）。
+            用户自己点开的留言栏除外（#2452）：对话列让出来，留言栏不被裁掉。 */}
+        <div
+          className={cn(
+            "flex flex-1 flex-col",
+            commentsPinned && commentsOpen ? "min-w-0" : "min-w-[300px]"
+          )}
+        >
           <div
             ref={scrollRef}
             onScroll={handleScroll}
@@ -688,7 +703,7 @@ function SharedSessionView({
               ))}
             </div>
           </div>
-          {/* 手机上留言栏本来就不画（CommentsSidebar 返回空），输入框一起
+          {/* 手机上不画右侧留言栏（下面判断 isMobile，#2452），输入框一起
               藏起来，免得只能发、看不到线程（#2171）。 */}
           {!gone && !isMobile && (
             <SharedCommentFooter>
@@ -699,8 +714,12 @@ function SharedSessionView({
             </SharedCommentFooter>
           )}
         </div>
-        {!gone && commentsOpen && (
-          <SharedCommentsSidebar api={comments} onClose={closeComments} />
+        {!gone && !isMobile && commentsOpen && (
+          <SharedCommentsSidebar
+            api={comments}
+            onClose={closeComments}
+            onNoRoom={commentsPinned ? undefined : closeComments}
+          />
         )}
       </div>
     </div>
@@ -762,12 +781,15 @@ function SharedCommentsButton({
 function SharedCommentsSidebar({
   api,
   onClose,
+  onNoRoom,
 }: {
   api: ReturnType<typeof useSessionComments>
   onClose: () => void
+  /** 辅助面板没开、这一行还是放不下时收起留言栏；用户自己点开过就不给（#2452）。 */
+  onNoRoom?: () => void
 }) {
   const asideRef = useRef<HTMLElement>(null)
-  useRoomForComments(asideRef, onClose)
+  useRoomForComments(asideRef, onClose, onNoRoom)
   return <CommentsSidebar api={api} asideRef={asideRef} onClose={onClose} />
 }
 

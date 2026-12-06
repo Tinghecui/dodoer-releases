@@ -843,12 +843,12 @@ describe("SharedSessionHost", () => {
   // #1820：和自己会话的留言栏（#1649）一样，对话列加留言栏这一行太窄、辅助面板
   // 又开着时，先收起辅助面板；关掉只读视图时再打开。
   describe("room for the comments column (#1820)", () => {
-    function measureRow(width: number) {
+    function measureRow(width: number | (() => number)) {
       return vi
         .spyOn(HTMLElement.prototype, "getBoundingClientRect")
         .mockImplementation(function (this: HTMLElement) {
           const aside = this.querySelector(":scope > [data-comments-sidebar]")
-          const w = aside ? width : 0
+          const w = aside ? (typeof width === "function" ? width() : width) : 0
           return {
             width: w,
             height: 600,
@@ -890,7 +890,8 @@ describe("SharedSessionHost", () => {
     // 辅助面板又被收起一次。
     it("aux reopened by the user while still too narrow: closes the comments column, the header button reopens it", async () => {
       chrome.auxOpen = true
-      const spy = measureRow(600)
+      // 收起辅助面板后这一行放得下（#2452 起收起后仍放不下会直接收起留言栏）。
+      const spy = measureRow(() => (chrome.auxOpen ? 600 : 800))
       try {
         makeAvailable()
         api.teamEntries.mockResolvedValue(page([]))
@@ -975,6 +976,129 @@ describe("SharedSessionHost", () => {
       fireEvent.click(button)
       expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
       expect(button.getAttribute("aria-label")).toBe("Comments")
+    })
+
+    // #2452：1024 宽开着文件栏时，挤占宽度的是文件栏、辅助面板本来就没开，
+    // 这时直接收起留言栏，头部「留言」按钮能再打开；辅助面板不动。
+    it("#2452：辅助面板没开、这一行还是放不下时收起留言栏，头部按钮能再打开", async () => {
+      chrome.auxOpen = false
+      const spy = measureRow(500)
+      try {
+        makeAvailable()
+        api.teamEntries.mockResolvedValue(page([]))
+        renderHost()
+        await open()
+        await flush()
+        expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+        expect(auxSetOpen).not.toHaveBeenCalled()
+        const button = document.querySelector(
+          "[data-shared-comments-button]"
+        ) as HTMLButtonElement | null
+        expect(button?.getAttribute("aria-pressed")).toBe("false")
+        expect(screen.getByRole("button", { name: "Close" })).toBeTruthy()
+        // 用户自己点开：不再被自动收起，对话列让出保底宽度，留言栏整栏看得到。
+        act(() => {
+          button?.click()
+        })
+        await flush()
+        const aside = document.querySelector("[data-comments-sidebar]")
+        expect(aside).not.toBeNull()
+        expect(button?.getAttribute("aria-pressed")).toBe("true")
+        const conversation = aside?.previousElementSibling
+        expect(conversation?.className).toContain("min-w-0")
+        expect(conversation?.className).not.toContain("min-w-[300px]")
+        expect(auxSetOpen).not.toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    // #2452 返工：辅助面板（文件树）和文件栏都开着，收起辅助面板以后这一行还是
+    // 放不下：等辅助面板滑完再量一次，还放不下就收起留言栏，辅助面板还给用户。
+    it("#2452：收起辅助面板后还是放不下时，等它滑完收起留言栏", async () => {
+      chrome.auxOpen = true
+      const spy = measureRow(() => (chrome.auxOpen ? 420 : 560))
+      try {
+        makeAvailable()
+        api.teamEntries.mockResolvedValue(page([]))
+        renderHost()
+        await open()
+        expect(auxSetOpen).toHaveBeenCalledTimes(1)
+        expect(auxSetOpen).toHaveBeenLastCalledWith(false)
+        // 下一次轮询重画，看到辅助面板确实收起了；这一下还在滑，不做决定。
+        await act(async () => {
+          vi.advanceTimersByTime(SHARED_VIEW_POLL_MS)
+        })
+        await flush()
+        // 滑完以后再量：仍然放不下，留言栏收起，辅助面板还回去。
+        await act(async () => {
+          vi.advanceTimersByTime(1_000)
+        })
+        await flush()
+        expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+        expect(chrome.auxOpen).toBe(true)
+        expect(screen.getByRole("button", { name: "Close" })).toBeTruthy()
+        // 头部按钮重新打开：辅助面板再让一次，留言栏保持展开、整栏看得到。
+        const button = document.querySelector(
+          "[data-shared-comments-button]"
+        ) as HTMLButtonElement | null
+        act(() => {
+          button?.click()
+        })
+        await flush()
+        expect(chrome.auxOpen).toBe(false)
+        await act(async () => {
+          vi.advanceTimersByTime(SHARED_VIEW_POLL_MS)
+        })
+        await flush()
+        await act(async () => {
+          vi.advanceTimersByTime(1_000)
+        })
+        await flush()
+        const aside = document.querySelector("[data-comments-sidebar]")
+        expect(aside).not.toBeNull()
+        expect(aside?.previousElementSibling?.className).toContain("min-w-0")
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    it("#2452：收起辅助面板后放得下时留言栏照常展开", async () => {
+      chrome.auxOpen = true
+      const spy = measureRow(() => (chrome.auxOpen ? 500 : 900))
+      try {
+        makeAvailable()
+        api.teamEntries.mockResolvedValue(page([]))
+        renderHost()
+        await open()
+        await act(async () => {
+          vi.advanceTimersByTime(SHARED_VIEW_POLL_MS)
+        })
+        await flush()
+        await act(async () => {
+          vi.advanceTimersByTime(1_000)
+        })
+        await flush()
+        expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+        expect(chrome.auxOpen).toBe(false)
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    it("#2452：辅助面板没开、放得下时留言栏照常展开", async () => {
+      chrome.auxOpen = false
+      const spy = measureRow(1200)
+      try {
+        makeAvailable()
+        api.teamEntries.mockResolvedValue(page([]))
+        renderHost()
+        await open()
+        await flush()
+        expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+      } finally {
+        spy.mockRestore()
+      }
     })
 
     it("wide enough: leaves the aux panel alone", async () => {
@@ -1279,6 +1403,23 @@ describe("SharedSessionHost", () => {
       ).toBe("Let my agent continue")
       const row = document.querySelector("[data-shared-session-bar] > div")
       expect(row?.className).not.toContain("safe-area-inset")
+    })
+
+    it("#2452：手机上不显示右侧留言栏，关闭按钮照常在，这一行溢出也不撑宽视图", async () => {
+      chrome.mobile = true
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([entry(0, "user", "a")]))
+      renderHost()
+      await open()
+      await flush()
+      expect(view()).not.toBeNull()
+      expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+      expect(screen.getByRole("button", { name: "Close" })).toBeTruthy()
+      const row = document.querySelector(
+        "[data-shared-session-view] > header + div"
+      )
+      expect(row?.className).toContain("min-w-0")
+      expect(row?.className).toContain("overflow-hidden")
     })
 
     it("手机上不显示底部留言输入框，宽屏上还在", async () => {

@@ -903,6 +903,8 @@ export function OwnSessionComments({
 const COMMENTS_PANEL_PX = 288
 /** 对话列至少留这么宽，标题、消息、输入框才放得下；不够就先收起辅助面板。 */
 const MIN_CONVERSATION_PX = 420
+/** 辅助面板收起要滑一阵（布局里的 PANEL_SLIDE_MS 240ms 加收尾），等这么久再量。 */
+const AUX_SLIDE_SETTLE_MS = 400
 
 /**
  * #1649：留言栏和对话并排。这一行（留言栏的父元素）分给对话列的宽度不到
@@ -912,18 +914,27 @@ const MIN_CONVERSATION_PX = 420
  *
  * `onTooNarrow`（#1820 复测）：给了时，收过一次辅助面板、看到它真的收起来以后，
  * 用户又把辅助面板打开、这一行又放不下时调它（收起留言栏）：谁后打开谁留下。
+ *
+ * `onNoRoom`（#2452）：给了时，辅助面板本来就没开、这一行还是放不下（文件栏占了
+ * 地方、窗口本身就窄）时调它（收起留言栏）。用户自己点开留言栏以后调用方不再给，
+ * 不然留言栏一重新挂上就又被收起、头部按钮点不开。收过辅助面板、它也收起来了，
+ * 这一行还是放不下（辅助面板和文件栏都开着）时，等辅助面板滑完再量一次，仍放不下
+ * 也调它；留言栏一收，辅助面板照 #1649 还给用户。
  */
 export function useRoomForComments(
   asideRef: RefObject<HTMLElement | null>,
-  onTooNarrow?: () => void
+  onTooNarrow?: () => void,
+  onNoRoom?: () => void
 ) {
   const aux = useOptionalAuxPanelContext()
   const auxRef = useRef(aux)
   const onTooNarrowRef = useRef(onTooNarrow)
+  const onNoRoomRef = useRef(onNoRoom)
   const checkRef = useRef<(() => void) | null>(null)
   useEffect(() => {
     auxRef.current = aux
     onTooNarrowRef.current = onTooNarrow
+    onNoRoomRef.current = onNoRoom
   })
   useEffect(() => {
     const row = asideRef.current?.parentElement
@@ -931,18 +942,48 @@ export function useRoomForComments(
     // idle：还没收过；collapsing：刚叫辅助面板收起、还没看到它收；collapsed：
     // 看到收起了，之后再打开就是用户自己开的。
     let phase: "idle" | "collapsing" | "collapsed" = "idle"
-    const check = () => {
-      const current = auxRef.current
-      if (!current) return
-      if (!current.isOpen) {
-        if (phase === "collapsing") phase = "collapsed"
-        return
-      }
+    // 等辅助面板滑完再量的定时器（#2452）。
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    const tooNarrow = () => {
       const width = row.getBoundingClientRect().width
       // 0 是还没排版（或量不到），不当成窄屏。
-      if (!(width > 0 && width - COMMENTS_PANEL_PX < MIN_CONVERSATION_PX)) {
+      return width > 0 && width - COMMENTS_PANEL_PX < MIN_CONVERSATION_PX
+    }
+    const clearSettle = () => {
+      if (settleTimer !== null) clearTimeout(settleTimer)
+      settleTimer = null
+    }
+    const settleThenCheck = () => {
+      clearSettle()
+      settleTimer = setTimeout(() => {
+        settleTimer = null
+        if (auxRef.current?.isOpen === true) return
+        if (tooNarrow()) onNoRoomRef.current?.()
+      }, AUX_SLIDE_SETTLE_MS)
+    }
+    const check = () => {
+      const current = auxRef.current
+      const auxOpen = current?.isOpen === true
+      if (!auxOpen && phase === "collapsing") {
+        // 刚看到辅助面板收起：它还在滑出去，这时量的宽度不准，不在这一下做决定。
+        // 滑完以后再量一次（#2452）。
+        phase = "collapsed"
+        settleThenCheck()
         return
       }
+      if (!tooNarrow()) {
+        clearSettle()
+        return
+      }
+      if (!current || !auxOpen) {
+        // #2452：辅助面板本来就没开，窄是文件栏或窗口本身造成的，没有可让的：
+        // 直接收起留言栏（头部「留言」按钮能再打开）。自己会话不传 onNoRoom，不变。
+        if (phase === "idle") onNoRoomRef.current?.()
+        // 收过辅助面板、它还在滑：等滑完再量，免得半路的宽度误判。
+        else settleThenCheck()
+        return
+      }
+      clearSettle()
       if (phase === "idle") {
         phase = "collapsing"
         current.setOpen(false)
@@ -957,6 +998,7 @@ export function useRoomForComments(
     observer?.observe(row)
     return () => {
       checkRef.current = null
+      clearSettle()
       observer?.disconnect()
       if (phase !== "idle") auxRef.current?.setOpen(true)
     }

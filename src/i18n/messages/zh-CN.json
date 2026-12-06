@@ -55,7 +55,7 @@
       "appearance": "外观",
       "agents": "智能体",
       "mcp": "MCP",
-      "skills": "Skills",
+      "skills": "技能",
       "shortcuts": "快捷键",
       "version_control": "版本控制",
       "system": "系统",
@@ -111,18 +111,18 @@
       "sectionDescription": "选择按钮、强调色和高亮使用的色调。",
       "current": "当前颜色：{color}",
       "options": {
-        "neutral": "Neutral",
-        "zinc": "Zinc",
-        "slate": "Slate",
-        "stone": "Stone",
-        "gray": "Gray",
-        "red": "Red",
-        "rose": "Rose",
-        "orange": "Orange",
-        "green": "Green",
-        "blue": "Blue",
-        "yellow": "Yellow",
-        "violet": "Violet"
+        "neutral": "中性",
+        "zinc": "锌灰",
+        "slate": "石板灰",
+        "stone": "岩石灰",
+        "gray": "灰",
+        "red": "红",
+        "rose": "玫瑰",
+        "orange": "橙",
+        "green": "绿",
+        "blue": "蓝",
+        "yellow": "黄",
+        "violet": "紫罗兰"
       }
     },
     "customStyle": {
@@ -653,7 +653,7 @@
     }
   },
   "SkillsSettings": {
-    "title": "Skills",
+    "title": "技能",
     "description": "左侧选择 Skill，右侧默认预览 Markdown，点击编辑后可修改并保存。",
     "loadingAgents": "正在加载支持 Skills 的 Agent...",
     "emptyNoManageableAgents": "当前没有可管理 Skills 的 Agent。",
@@ -858,8 +858,30 @@
     }
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK管理",
+    "title": "智能体管理",
     "description": "统一管理 Agent 的连接SDK、启用状态、环境变量、配置管理与版本预检信息。",
+    "descriptions": {
+      "claude_code": "Anthropic Claude 的 ACP 封装",
+      "codex": "OpenAI 编码助手的 ACP 适配器",
+      "gemini": "Google 官方的 Gemini 命令行工具",
+      "open_claw": "OpenClaw 是在你自己设备上运行的个人 AI 助手。",
+      "cline": "自主编码智能体命令行工具",
+      "open_code": "开源编码智能体",
+      "hermes": "Nous Research 的自我改进智能体（ACP）",
+      "code_buddy": "腾讯云官方 AI 编码助手（ACP）",
+      "kimi_code": "月之暗面官方命令行编码助手（ACP）",
+      "pi": "可自行扩展的编码智能体（通过 pi-acp 接入 ACP）",
+      "grok": "xAI 官方编码智能体和命令行工具（通过 grok agent stdio 接入 ACP）",
+      "cursor": "Cursor 的编码智能体（通过 cursor-agent acp 接入 ACP）",
+      "zcode": "官方 ZCode 运行时，经社区 ACP 桥接入",
+      "deepseek": "面向编辑器的 DeepSeek Harness 智能体（通过 deepseek-acp 接入 ACP）",
+      "qoder": "阿里巴巴的 Qoder 编码智能体命令行工具（用 --acp 原生支持 ACP）",
+      "antigravity": "Google 的 AI 编码智能体（官方 ACP 服务）",
+      "kiro": "亚马逊的终端 Kiro 智能体（用 kiro-cli acp 原生支持 ACP）",
+      "trae": "字节跳动的终端 TRAE 编码智能体（用 traecli acp serve 原生支持 ACP）",
+      "command_code": "Command Code 的终端编码智能体（用 command-code acp 原生支持 ACP）",
+      "minimax_code": "MiniMax 的终端编码智能体（用 mcode acp 原生支持 ACP）"
+    },
     "loadingAgents": "加载 Agent 列表中...",
     "agentList": "Agent 列表",
     "emptyNoAgent": "暂无可用 Agent。",
@@ -1050,7 +1072,11 @@
       "disabled": "禁用",
       "unchecked": "未检测",
       "agentEnabledAria": "{name} 已启用",
-      "agentEnabledSwitch": "{name} 启用"
+      "agentEnabledSwitch": "{name} 启用",
+      "checking": "检测中",
+      "pass": "通过",
+      "fail": "失败",
+      "warn": "有警告"
     },
     "preflight": {
       "count": "预检项：{count}",
@@ -3813,6 +3839,8 @@
         "loadingSettings": "正在加载设置...",
         "loadingMode": "正在加载模式...",
         "modeLabel": "模式",
+        "settingTitleModel": "模型",
+        "settingTitleEffort": "思考强度",
         "toggleOn": "开",
         "toggleOff": "关",
         "agentSettings": "智能体设置",

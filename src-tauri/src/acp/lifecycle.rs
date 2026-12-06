@@ -443,15 +443,20 @@ async fn handle_event(
             else {
                 return Ok(());
             };
-            let (conversation_id, agent_type) = {
+            let (conversation_id, agent_type, fork_persisting) = {
                 let snap = state_arc.read().await;
-                (snap.conversation_id, snap.agent_type)
+                (snap.conversation_id, snap.agent_type, snap.fork_persisting)
             };
+            // #2592：分叉正在写库时，`conversation_id` 还是原会话的行，而这个
+            // 会话号是分叉出来的新会话。绑上去就会把原会话改指到分叉上（原会话
+            // 的编号、分享、留言跟着分叉走）。分叉行由 `persist_fork_outcome`
+            // 自己写这个会话号，连接随后改挂过去，这里什么都不做。
+            if fork_persisting {
+                return Ok(());
+            }
             if let Some(cid) = conversation_id {
                 // Guarded bind: the row may already be bound to a DIFFERENT
-                // session. That is legitimate for a fork (which has already
-                // inserted the sibling holding the outgoing id, so this is a
-                // plain re-point) and for a custom agent continuing its
+                // session. That is legitimate for a custom agent continuing its
                 // conversation under a new session (`continues`), and
                 // destructive otherwise — a session re-minted under a live
                 // binding would otherwise overwrite the id the row's whole
@@ -862,14 +867,18 @@ async fn flag_parent_after_child_turn(
 
 /// Snapshot the connection's `(state, emitter)` into the lifecycle cache when
 /// `ConversationLinked` arrives. Idempotent on repeat calls (re-link on the
-/// already-bound path is a no-op so we don't churn the cached refs).
+/// already-bound path keeps the cached refs; only the row id follows a fork's
+/// re-link, #2592).
 async fn try_cache_link(
     cache: &mut HashMap<String, CachedConn>,
     manager: &ConnectionManager,
     connection_id: &str,
     conversation_id: i32,
 ) {
-    if cache.contains_key(connection_id) {
+    if let Some(cached) = cache.get_mut(connection_id) {
+        // #2592：分叉把连接改挂到了新插的分叉行上，收尾时要改的是分叉行，
+        // 不再是原会话的行。
+        cached.conversation_id = conversation_id;
         return;
     }
     // The connection is necessarily still in the manager at this point —
@@ -3906,6 +3915,48 @@ mod tests {
         assert_eq!(reloaded.external_id.as_deref(), Some("ext-99"));
     }
 
+    /// #2592：分叉写库的时候，`SessionStarted{S2}` 不能把原会话的行改到 S2 上，
+    /// 也不能把原会话拆成两行（原会话的编号、分享、留言要留在原来的行上）。
+    #[tokio::test]
+    async fn handle_event_leaves_the_original_row_while_a_fork_persists() {
+        use sea_orm::EntityTrait;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/test-fork-lc").await;
+        let conv =
+            conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+                .await
+                .unwrap();
+        conversation_service::bind_external_id(&db.conn, conv.id, "session-S1", &[])
+            .await
+            .unwrap();
+        let mgr = ConnectionManager::new();
+        {
+            let mut map = mgr.connections.lock().await;
+            let conn = fake_connection_with_state("c1", Some(conv.id));
+            conn.state.write().await.fork_persisting = true;
+            map.insert("c1".to_string(), conn);
+        }
+        let env = EventEnvelope {
+            seq: 1,
+            connection_id: "c1".to_string(),
+            payload: AcpEvent::SessionStarted {
+                session_id: "session-S2".into(),
+            },
+        };
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
+        let reloaded = conversation_service::get_by_id(&db.conn, conv.id)
+            .await
+            .unwrap();
+        assert_eq!(reloaded.external_id.as_deref(), Some("session-S1"));
+        let all = crate::db::entities::conversation::Entity::find()
+            .all(&db.conn)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 1, "the original must not be split");
+    }
+
     #[tokio::test]
     async fn handle_event_keeps_a_tool_approval_for_the_bound_conversation() {
         let db = test_helpers::fresh_in_memory_db().await;
@@ -5211,6 +5262,21 @@ mod tests {
         conversation_id: i32,
     ) {
         try_cache_link(cache, manager, connection_id, conversation_id).await;
+    }
+
+    /// #2592：分叉把连接改挂到分叉行以后，缓存里记的行也要跟过去，连接断开时
+    /// 收尾的是分叉行，不是原会话。
+    #[tokio::test]
+    async fn try_cache_link_follows_a_relink_to_the_fork_row() {
+        let mgr = ConnectionManager::new();
+        {
+            let mut map = mgr.connections.lock().await;
+            map.insert("c1".to_string(), fake_connection_with_state("c1", Some(21)));
+        }
+        let mut cache: HashMap<String, CachedConn> = HashMap::new();
+        try_cache_link(&mut cache, &mgr, "c1", 21).await;
+        try_cache_link(&mut cache, &mgr, "c1", 29).await;
+        assert_eq!(cache.get("c1").map(|c| c.conversation_id), Some(29));
     }
 
     #[tokio::test]

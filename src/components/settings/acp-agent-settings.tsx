@@ -48,6 +48,10 @@ import {
   setCustomAgentDisplay,
 } from "@/lib/custom-agents"
 import { AgentIcon } from "@/components/agent-icon"
+import {
+  agentCheckStatusLabel,
+  agentDescriptionLabel,
+} from "@/components/settings/acp-agent-labels"
 import { AddCustomAgentDialog } from "@/components/settings/add-custom-agent-dialog"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { CustomAgentMcpToggle } from "@/components/settings/custom-agent-mcp-toggle"
@@ -6363,7 +6367,7 @@ export function AcpAgentSettings() {
           <span
             className={`text-2xs font-semibold shrink-0 ${statusTone(check.status)}`}
           >
-            {check.status.toUpperCase()}
+            {agentCheckStatusLabel(check.status, t)}
           </span>
         </button>
 
@@ -8691,12 +8695,7 @@ export function AcpAgentSettings() {
               const summary = summarizeChecks(allChecks)
               const displaySummary: CheckStatus | "unchecked" | "checking" =
                 isChecking ? "checking" : summary
-              const statusLabel =
-                displaySummary === "unchecked"
-                  ? t("status.unchecked")
-                  : displaySummary === "checking"
-                    ? "Checking"
-                    : displaySummary.toUpperCase()
+              const statusLabel = agentCheckStatusLabel(displaySummary, t)
               const statusToneClass = !draft.enabled
                 ? "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
                 : displaySummary === "pass"
@@ -8916,7 +8915,7 @@ export function AcpAgentSettings() {
                   </div>
                 </div>
                 <p className="mt-2 text-xs text-muted-foreground">
-                  {selectedAgent.description}
+                  {agentDescriptionLabel(selectedAgent, t)}
                 </p>
               </div>
 

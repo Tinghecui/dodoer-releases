@@ -150,7 +150,8 @@ export async function acpCancel(connectionId: string): Promise<void> {
 export interface ForkResult {
   forkedSessionId: string
   originalSessionId: string
-  siblingConversationId: number
+  /** #2592：后端为分叉新插的会话行；原会话的行和编号不变。 */
+  forkedConversationId: number
 }
 
 export async function acpFork(connectionId: string): Promise<ForkResult> {

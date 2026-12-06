@@ -368,3 +368,93 @@ it("shows a filtered current model without offering it again", () => {
     )
   ).toEqual(["relay/allowed"])
 })
+
+describe("模型菜单的标题按界面语言显示（#2456）", () => {
+  const titles = { model: "模型", effort: "思考强度", mode: "模式" }
+
+  it("模型、思考强度、模式三项用传进来的本地化标题", () => {
+    const settings = buildSessionSettings({
+      configOptions: [
+        select("model", "Model", "model", "opus", ["opus", "sonnet"]),
+        select("effort", "Effort", "thought_level", "high", ["low", "high"]),
+        select("mode", "Mode", "mode", "plan", ["default", "plan"]),
+        select("sandbox", "Sandbox", null, "on", ["on", "off", "ask"]),
+      ],
+      modes: [],
+      currentModeId: null,
+      modeTitle: "模式",
+      titles,
+    })
+    expect(settings.map((s) => s.title)).toEqual([
+      "模型",
+      "思考强度",
+      "模式",
+      "Sandbox",
+    ])
+  })
+
+  it("按 category 认模型：id 不叫 model 也换成本地化标题", () => {
+    const settings = buildSessionSettings({
+      configOptions: [
+        select("primary-model", "Model", "model", "a", ["a", "b"]),
+      ],
+      modes: [],
+      currentModeId: null,
+      modeTitle: "模式",
+      titles,
+    })
+    expect(settings[0].title).toBe("模型")
+  })
+
+  it("不传 titles 时保持智能体给的名字", () => {
+    const settings = build([
+      select("effort", "Effort", "thought_level", "high", ["low", "high"]),
+    ])
+    expect(settings[0].title).toBe("Effort")
+  })
+})
+
+describe("开关不换标题（#2456）", () => {
+  it("Kiro 的 Thinking 还没设值（default）时也不换成思考强度", () => {
+    const settings = buildSessionSettings({
+      configOptions: [
+        select("thinking", "Thinking", "thought_level", "default", [
+          "on",
+          "off",
+        ]),
+      ],
+      modes: [],
+      currentModeId: null,
+      modeTitle: "模式",
+      titles: { model: "模型", effort: "思考强度", mode: "模式" },
+    })
+    expect(settings[0].title).toBe("Thinking")
+  })
+
+  it("Cline 的 Provider（category 为 model）不换成模型", () => {
+    const settings = buildSessionSettings({
+      configOptions: [
+        select("model", "Model", "model", "a", ["a", "b"]),
+        select("provider", "Provider", "model", "cline", ["cline", "openai"]),
+      ],
+      modes: [],
+      currentModeId: null,
+      modeTitle: "模式",
+      titles: { model: "模型", effort: "思考强度", mode: "模式" },
+    })
+    expect(settings.map((s) => s.title)).toEqual(["模型", "Provider"])
+  })
+
+  it("thought_level 的开 / 关开关保留智能体给的名字", () => {
+    const settings = buildSessionSettings({
+      configOptions: [
+        select("thinking", "Thinking", "thought_level", "on", ["on", "off"]),
+      ],
+      modes: [],
+      currentModeId: null,
+      modeTitle: "模式",
+      titles: { model: "模型", effort: "思考强度", mode: "模式" },
+    })
+    expect(toggle(settings[0]).title).toBe("Thinking")
+  })
+})

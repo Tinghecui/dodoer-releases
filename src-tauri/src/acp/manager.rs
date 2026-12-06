@@ -3025,13 +3025,12 @@ impl ConnectionManager {
         }
     }
 
-    /// Fork the agent's session and persist the resulting two-row layout in
-    /// one backend call: the current row gets re-pointed at S2 (the forked
-    /// session) with a `[Fork]` title prefix, and a freshly-created sibling
-    /// row preserves the pre-fork (S1) history at `PendingReview`. Frontend
-    /// no longer touches `external_id` or fork-related row creation —
-    /// the wire `ForkResultInfo` carries `sibling_conversation_id` for tab/UI
-    /// reconciliation.
+    /// Fork the agent's session and persist the result in one backend call
+    /// (#2592): the current row keeps its id and the pre-fork session S1, a
+    /// new row is inserted for the forked session S2 with a `[Fork]` title
+    /// prefix, and the connection (which now runs S2) is re-linked to that new
+    /// row. The wire `ForkResultInfo` carries `forked_conversation_id` so the
+    /// frontend can move the open tab onto the fork.
     pub async fn fork_session(
         &self,
         db: &AppDatabase,
@@ -3101,8 +3100,8 @@ impl ConnectionManager {
             }
         }
 
-        // Fork requires a linked conversation row — the sibling we're about
-        // to create exists to preserve THIS row's pre-fork history. Without
+        // Fork requires a linked conversation row — it keeps the pre-fork
+        // history and the fork row copies its title, folder and tags. Without
         // a current row, fork would either orphan S1 or violate the
         // no-pre-prompt-row invariant.
         let conversation_id = state_arc.read().await.conversation_id.ok_or_else(|| {
@@ -3185,9 +3184,9 @@ impl ConnectionManager {
         // `session/fork` and re-points the live session to S2 REGARDLESS of
         // whether this caller survives — `handle_fork_or_exit` ignores a dead
         // reply channel and still attaches + emits `SessionStarted{S2}`. So the
-        // DB persistence (sibling row preserving S1 + `[Fork]` title) must NOT be
-        // tied to this future; otherwise a dropped caller would strand the live
-        // session on S2 with the pre-fork S1 history orphaned and no sibling row.
+        // DB persistence (the `[Fork]` row holding S2, and re-linking the
+        // connection to it) must NOT be tied to this future; otherwise a dropped
+        // caller would strand the live session on S2 with no row owning it.
         // We run enqueue → reply → persist → emit in a DETACHED task that OWNS
         // the `prompt_guard`: dropping this future no longer aborts the
         // persistence — it runs to completion and only then releases the lock.
@@ -3200,18 +3199,34 @@ impl ConnectionManager {
             // persistence from caller cancellation.
             let _prompt_guard = prompt_guard;
             let outcome: Result<ForkResultInfo, AcpError> = async {
+                // #2592：从发出 `Fork` 起，lifecycle 收到的 `SessionStarted{S2}`
+                // 不再绑到原会话的行上（见 `SessionState::fork_persisting`）。
+                // 连接改挂到分叉行以后才放开；写库失败时不放开：连接马上会被
+                // `fork_unsynced` 关掉，原会话的行不能被它改到 S2 上。
+                state_arc.write().await.fork_persisting = true;
                 // Protocol-only round trip — no DB writes inside the loop.
-                let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-                cmd_tx
-                    .send(ConnectionCommand::Fork {
-                        fork_point,
-                        reply: reply_tx,
-                    })
-                    .await
-                    .map_err(|_| AcpError::ProcessExited)?;
-                let protocol_result = reply_rx
-                    .await
-                    .map_err(|_| AcpError::protocol("Fork reply channel closed".to_string()))??;
+                let protocol_result = async {
+                    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+                    cmd_tx
+                        .send(ConnectionCommand::Fork {
+                            fork_point,
+                            reply: reply_tx,
+                        })
+                        .await
+                        .map_err(|_| AcpError::ProcessExited)?;
+                    reply_rx
+                        .await
+                        .map_err(|_| AcpError::protocol("Fork reply channel closed".to_string()))?
+                }
+                .await;
+                let protocol_result = match protocol_result {
+                    Ok(r) => r,
+                    Err(e) => {
+                        // 没分出去，连接还在原来的会话上。
+                        state_arc.write().await.fork_persisting = false;
+                        return Err(e);
+                    }
+                };
 
                 let forked_session_id = protocol_result.forked_session_id;
                 let original_session_id = protocol_result.original_session_id;
@@ -3220,28 +3235,42 @@ impl ConnectionManager {
                 // 标记在放开 `prompt_guard` 之前打上，调用方离开了也拒发
                 // （`fork_unsynced`，dodoer #2350）。上面 `Fork` 没发出去、回包失败时
                 // 连接还在旧会话上，不打标记。
-                let sibling_id = match Self::persist_fork_outcome(
+                let (fork_id, fork_folder_id) = match Self::persist_fork_outcome(
                     &db_conn,
                     conversation_id,
                     forked_session_id.clone(),
-                    original_session_id.clone(),
                 )
                 .await
                 {
-                    Ok(id) => id,
+                    Ok(ids) => ids,
                     Err(e) => {
                         fork_unsynced::mark(&conn_id_for_task);
                         return Err(e);
                     }
                 };
 
-                // Fork mutates the sidebar in two ways the rest of the system
-                // never sees otherwise: the current row's title (`[Fork] …`) and
-                // external_id (→ S2) changed, and a brand-new sibling row now
-                // exists (external_id S1, PendingReview). Broadcast both on
-                // `conversation://changed` so every other client converges in
-                // real time instead of waiting for a manual refresh. Both rows
-                // are roots; the helper still guards `parent_id` internally.
+                // The connection now runs S2, which the fork row owns: re-link
+                // it there (still under `prompt_lock`, so the next prompt is
+                // filed on the fork), then let the lifecycle subscriber bind
+                // again — a late `SessionStarted{S2}` is now an idempotent
+                // no-op on the fork row.
+                emit_with_state(
+                    &state_arc,
+                    &emitter,
+                    AcpEvent::ConversationLinked {
+                        conversation_id: fork_id,
+                        folder_id: fork_folder_id,
+                        parent_conversation_id: None,
+                        parent_tool_use_id: None,
+                    },
+                )
+                .await;
+                state_arc.write().await.fork_persisting = false;
+
+                // A brand-new fork row exists that the rest of the system never
+                // sees otherwise; broadcast it (and the original, whose live
+                // connection just left) on `conversation://changed` so every
+                // client converges without a manual refresh.
                 crate::commands::conversations::emit_conversation_upsert(
                     &emitter,
                     &db_conn,
@@ -3249,14 +3278,14 @@ impl ConnectionManager {
                 )
                 .await;
                 crate::commands::conversations::emit_conversation_upsert(
-                    &emitter, &db_conn, sibling_id,
+                    &emitter, &db_conn, fork_id,
                 )
                 .await;
 
                 Ok(ForkResultInfo {
                     forked_session_id,
                     original_session_id,
-                    sibling_conversation_id: sibling_id,
+                    forked_conversation_id: fork_id,
                 })
             }
             .await;
@@ -3286,71 +3315,59 @@ impl ConnectionManager {
         }
     }
 
-    /// Persist the two-row fork layout: re-point the current row at S2 under a
-    /// locked `[Fork]` title prefix, and INSERT a sibling row preserving the
-    /// pre-fork (S1) history at `PendingReview`, which inherits the original's
-    /// title lock. Returns the sibling row id.
+    /// Persist the fork (#2592): the current row stays exactly as it is — same
+    /// id, still bound to the pre-fork session S1, same title — and a NEW row
+    /// is inserted for the forked session S2 under a locked `[Fork]` title.
+    /// Returns `(fork_row_id, folder_id)`; the caller re-links the connection
+    /// (which now runs S2) to the fork row.
     ///
-    /// Both titles outlive the per-turn auto-title backfill by design: neither
-    /// the user's own name nor codeg's `[Fork] ` marker exists in the session
-    /// file the backfill re-parses, so an unlocked row would silently revert to
-    /// the parsed title on its next detail load.
+    /// Why the original keeps its row: Cowork's shares, comments and read
+    /// marks, the mind-map categories and anything else keyed by the
+    /// conversation's numeric id all belong to the conversation the user
+    /// forked FROM. Upstream's layout (re-point the current row at S2, insert
+    /// a sibling for S1) moved every one of them onto the fork.
     ///
-    /// Factored out of [`fork_session`] so the cancellation-shielded task body
-    /// stays readable. Everything runs in one transaction so a mid-sequence
-    /// failure can't leak: if INSERT fails we don't re-point the current row at
-    /// S2 (it stays bound to S1; the lifecycle subscriber's eventual
-    /// `SessionStarted{S2}` write would still occur, but the user-visible row
-    /// layout stays consistent until then). If the current-row UPDATE fails we
-    /// never insert a sibling — no orphan.
+    /// The `[Fork] ` title is locked: no parser derives it from a transcript,
+    /// so on an unlocked row the per-turn auto-title backfill would replace it
+    /// with the session-file title on the next detail load and both rows would
+    /// wear the same name. A titleless row writes no title and stays unlocked,
+    /// so the backfill can still give the fork its first name.
     ///
     /// The transaction is deliberately WRITE-FIRST. SeaORM's SQLite backend
-    /// always opens a transaction with a plain (deferred) `BEGIN` — access mode
-    /// isn't configurable per-transaction for SQLite — so a transaction that
-    /// LED with the `SELECT` of the current row would take a read snapshot
-    /// first; if any other pooled connection commits a write before this
-    /// transaction's later UPDATE (routine under this app's concurrent
-    /// multi-conversation load), SQLite can't promote that now-stale snapshot
-    /// to a writer and fails the whole transaction with `SQLITE_BUSY_SNAPSHOT`
-    /// (code 517) — surfaced to the user as "database is locked" even though
-    /// nothing was actually deadlocked, and NOT retried by `busy_timeout` (that
-    /// only covers ordinary lock contention). So the FIRST statement is a write
-    /// (bump `updated_at`, which we want anyway and which claims the writer
-    /// lock), and only THEN do we read the row. Reading under the held write
-    /// lock has a second payoff: because no other writer can interpose between
-    /// the read and the UPDATE/INSERT, the title/metadata we derive can't be a
-    /// stale snapshot that a concurrent rename/soft-delete already superseded —
-    /// the fork observes the latest committed row and never clobbers a newer
-    /// title or forks from stale routing.
+    /// always opens a transaction with a plain (deferred) `BEGIN`, so a
+    /// transaction that LED with the `SELECT` of the current row would take a
+    /// read snapshot first; if another pooled connection commits a write before
+    /// this transaction's INSERT, SQLite can't promote that stale snapshot to a
+    /// writer and fails with `SQLITE_BUSY_SNAPSHOT` (code 517, "database is
+    /// locked"), which `busy_timeout` does not retry. So the FIRST statement is
+    /// a self-assigning write on the current row (`updated_at = updated_at`:
+    /// it claims the writer lock without floating the original to the top of
+    /// "recent"), and only THEN is the row read — under the held lock, so the
+    /// title/metadata the fork copies can't be a stale snapshot that a
+    /// concurrent rename/soft-delete already superseded.
     ///
-    /// The claim write is filtered on `deleted_at IS NULL` (the codebase-wide
-    /// "live row" predicate). Forking a soft-deleted conversation would
-    /// otherwise resurrect it as a fresh, visible sibling (`deleted_at = None`),
-    /// so a claim that matches no LIVE row is treated as not-found and the whole
-    /// fork aborts without writing anything.
+    /// The claim is filtered on `deleted_at IS NULL`: forking a soft-deleted
+    /// conversation would otherwise bring it back as a visible fork, so a claim
+    /// that matches no LIVE row aborts the whole fork without writing anything.
     async fn persist_fork_outcome(
         db_conn: &DatabaseConnection,
         conversation_id: i32,
         forked_session_id: String,
-        original_session_id: String,
-    ) -> Result<i32, AcpError> {
+    ) -> Result<(i32, i32), AcpError> {
         use sea_orm::sea_query::Expr;
         use sea_orm::{ColumnTrait, QueryFilter};
 
         db_conn
-            .transaction::<_, i32, sea_orm::DbErr>(|txn| {
+            .transaction::<_, (i32, i32), sea_orm::DbErr>(|txn| {
                 Box::pin(async move {
                     let now = chrono::Utc::now();
 
-                    // WRITE FIRST — see the fn doc. Bumping `updated_at` is the
-                    // transaction's opening statement so SQLite acquires the
-                    // writer lock immediately instead of taking a deferred read
-                    // snapshot it would later have to (and might fail to)
-                    // promote. Filtered on `deleted_at IS NULL` so a soft-deleted
-                    // conversation can't be forked back into a live sibling;
-                    // `rows_affected == 0` means the row is gone OR deleted.
+                    // WRITE FIRST — see the fn doc.
                     let claimed = conversation::Entity::update_many()
-                        .col_expr(conversation::Column::UpdatedAt, Expr::value(now))
+                        .col_expr(
+                            conversation::Column::UpdatedAt,
+                            Expr::col(conversation::Column::UpdatedAt).into(),
+                        )
                         .filter(conversation::Column::Id.eq(conversation_id))
                         .filter(conversation::Column::DeletedAt.is_null())
                         .exec(txn)
@@ -3361,12 +3378,7 @@ impl ConnectionManager {
                         )));
                     }
 
-                    // Read UNDER the write lock: this SELECT sees the latest
-                    // committed state and no other writer can interpose before
-                    // this transaction finishes, so the derived title/metadata
-                    // below can't be superseded by a concurrent rename/delete.
-                    // The successful live-row claim above guarantees this returns
-                    // Some; the `ok_or_else` is defensive.
+                    // Read UNDER the write lock (see the fn doc).
                     let current = conversation::Entity::find_by_id(conversation_id)
                         .one(txn)
                         .await?
@@ -3376,116 +3388,69 @@ impl ConnectionManager {
                             ))
                         })?;
 
-                    // Strip any `[Fork]` prefix tolerantly (matches the prior
-                    // frontend regex `/^\[Fork]\s*/g` behaviour for both spaced
-                    // and no-space variants). None title stays None.
+                    // Some live row already holds S2 (defensive: the lifecycle
+                    // subscriber no longer binds S2 while a fork persists, see
+                    // `SessionState::fork_persisting`). Adopt it as the fork
+                    // rather than INSERT a duplicate, which the UNIQUE index
+                    // over `(external_id, agent_type)` would refuse — rolling
+                    // back the whole fork.
+                    if let Some(existing) = conversation::Entity::find()
+                        .filter(conversation::Column::ExternalId.eq(forked_session_id.clone()))
+                        .filter(conversation::Column::AgentType.eq(current.agent_type.clone()))
+                        .filter(conversation::Column::Id.ne(conversation_id))
+                        .filter(conversation::Column::DeletedAt.is_null())
+                        .one(txn)
+                        .await?
+                    {
+                        return Ok((existing.id, existing.folder_id));
+                    }
+
+                    // Strip any `[Fork]` prefix tolerantly (spaced and no-space
+                    // variants) so a re-fork doesn't stack prefixes. None title
+                    // stays None.
                     let clean_title: Option<String> = current.title.as_ref().map(|t| {
                         t.strip_prefix("[Fork]")
                             .map(str::trim_start)
                             .unwrap_or(t.as_str())
                             .to_string()
                     });
-
-                    let folder_id = current.folder_id;
-                    let agent_type_str = current.agent_type.clone();
-                    let git_branch = current.git_branch.clone();
-                    // The lock rides along with the title it protects: the
-                    // sibling holds the pre-fork history of the very row the
-                    // user renamed, so a hand-picked name has to stay locked
-                    // there too. Born unlocked, the sibling's first detail load
-                    // re-parses S1 and lets `refresh_auto_title` adopt the
-                    // session-file title — the rename silently reverting on the
-                    // conversation the fork was supposed to leave untouched.
-                    // Inheriting (not forcing) keeps an auto-titled sibling
-                    // eligible for later backfills.
-                    let title_locked = current.title_locked;
-                    // The sibling keeps the original's sidebar routing (a forked
-                    // chat conversation must stay in the Chat group). `Delegate`
-                    // is unreachable here — children are never forked from the
-                    // UI — but the invariant `delegate ⟺ parent_id set` wins
-                    // over inheritance, so it degrades to `Regular`.
-                    let sibling_kind = match current.kind {
+                    let fork_title = clean_title.map(|clean| format!("[Fork] {clean}"));
+                    let fork_title_locked = fork_title.is_some();
+                    // The fork stays in the original's sidebar group (a forked
+                    // chat stays a chat). `Delegate` is unreachable here —
+                    // children are never forked from the UI — but the invariant
+                    // `delegate ⟺ parent_id set` wins, so it degrades to
+                    // `Regular`.
+                    let fork_kind = match current.kind {
                         ConversationKind::Delegate => ConversationKind::Regular,
                         ref kind => kind.clone(),
                     };
-                    // The pre-fork history was started where the original was.
-                    let source = current.source.clone();
-                    // ...and was recorded in the directory the original
-                    // remembers as its origin (a worktree it was re-parented
-                    // out of, the scratch dir of a chat it was moved out of).
-                    // The stale-id history fallback matches on it, and the chat
-                    // scratch-dir GC keeps the directory alive while some row
-                    // remembers it — so the sibling must carry it too, or
-                    // deleting the original would leave the sibling's history
-                    // (and the files the agent wrote) to be reclaimed.
-                    let origin_cwd = current.origin_cwd.clone();
 
-                    // UPDATE current row → S2. Writing external_id explicitly
-                    // here closes the race against `refreshConversations()`
-                    // after this fn returns; the lifecycle subscriber's later
-                    // SessionStarted{S2} write is an idempotent no-op.
-                    let mut active: conversation::ActiveModel = current.into();
-                    if let Some(ref clean) = clean_title {
-                        active.title = Set(Some(format!("[Fork] {clean}")));
-                        // ...and lock it. The `[Fork] ` marker is codeg's own —
-                        // no parser derives it from a transcript — so on an
-                        // unlocked row it survives only until the next detail
-                        // load, where the auto-title backfill adopts the
-                        // session-file title and the two rows this fork just
-                        // created end up wearing the SAME name. Forking is a
-                        // deliberate user action on a conversation the user
-                        // named (or accepted the name of), so treating the
-                        // result as user-set is honest; the cost is that the
-                        // forked row stops tracking the session file's title,
-                        // exactly as a rename would. A titleless row writes no
-                        // title here and stays unlocked, so the backfill can
-                        // still give it its first name.
-                        active.title_locked = Set(true);
-                    }
-                    active.external_id = Set(Some(forked_session_id));
-                    active.updated_at = Set(now);
-                    active.update(txn).await?;
+                    // No turn runs on the fork yet (a fork is refused while a
+                    // turn is in flight), so an `InProgress` the original still
+                    // wears is stale and must not make the fork look busy.
+                    let fork_status = match current.status {
+                        ConversationStatus::InProgress => ConversationStatus::PendingReview,
+                        ref status => status.clone(),
+                    };
 
-                    // The lifecycle subscriber may have got here first. Its
-                    // `SessionStarted{S2}` handler now runs the guarded
-                    // `bind_external_id`, which preserves S1 on its own row
-                    // when nothing else holds it — and that race is real, not
-                    // theoretical: the fork reply is sent to us BEFORE
-                    // `handle_fork_or_exit` emits `SessionStarted{S2}` (see
-                    // `connection.rs`), so this detached persistence task and
-                    // the lifecycle worker run concurrently from that point.
-                    //
-                    // Inserting a second S1 row would not merely duplicate it:
-                    // `idx_conversation_external_agent` is UNIQUE over
-                    // `(external_id, agent_type)`, so the INSERT would fail and
-                    // roll back the whole fork. Adopt whatever already holds S1
-                    // instead and return ITS id — the caller feeds that straight
-                    // into `ForkResultInfo.sibling_conversation_id` and the
-                    // sidebar upsert, both of which must name a real row.
-                    if let Some(existing) = conversation::Entity::find()
-                        .filter(conversation::Column::ExternalId.eq(original_session_id.clone()))
-                        .filter(conversation::Column::AgentType.eq(agent_type_str.clone()))
-                        .filter(conversation::Column::Id.ne(conversation_id))
-                        .filter(conversation::Column::DeletedAt.is_null())
-                        .one(txn)
-                        .await?
-                    {
-                        return Ok(existing.id);
-                    }
-
-                    // INSERT sibling row preserving pre-fork (S1) history.
-                    // PendingReview because no live agent is attached to S1.
-                    let sibling = conversation::ActiveModel {
+                    // INSERT the fork row. It inherits the original's status
+                    // (see above), model, branch, where it was
+                    // started (`source`) and the directory its history was
+                    // recorded in (`origin_cwd`: the stale-id history fallback
+                    // matches on it, and the chat scratch-dir GC keeps a dir
+                    // alive while some row remembers it).
+                    let fork = conversation::ActiveModel {
                         id: NotSet,
-                        folder_id: Set(folder_id),
-                        title: Set(clean_title),
-                        title_locked: Set(title_locked),
-                        agent_type: Set(agent_type_str),
-                        status: Set(ConversationStatus::PendingReview),
-                        kind: Set(sibling_kind),
-                        model: Set(None),
-                        git_branch: Set(git_branch),
-                        external_id: Set(Some(original_session_id)),
+                        folder_id: Set(current.folder_id),
+                        title: Set(fork_title),
+                        title_locked: Set(fork_title_locked),
+                        agent_type: Set(current.agent_type.clone()),
+                        status: Set(fork_status),
+                        kind: Set(fork_kind),
+                        model: Set(current.model.clone()),
+                        git_branch: Set(current.git_branch.clone()),
+                        external_id: Set(Some(forked_session_id)),
                         parent_id: Set(None),
                         parent_tool_use_id: Set(None),
                         delegation_call_id: Set(None),
@@ -3494,24 +3459,22 @@ impl ConnectionManager {
                         updated_at: Set(now),
                         deleted_at: Set(None),
                         pinned_at: Set(None),
-                        origin_cwd: Set(origin_cwd),
+                        origin_cwd: Set(current.origin_cwd.clone()),
                         assistant_id: Set(None),
                         assistant_snapshot: Set(None),
-                        source: Set(source),
+                        source: Set(current.source.clone()),
                         interrupted_at: Set(None),
                     };
-                    let inserted = sibling.insert(txn).await?;
-                    // The sibling keeps the pre-fork history under the
-                    // original's name, so it keeps the original's tags too —
-                    // without them the user's tagging would appear to have
-                    // fallen off the conversation they forked FROM.
+                    let inserted = fork.insert(txn).await?;
+                    // The fork starts from the same conversation, so it starts
+                    // with the same tags; the original keeps its own.
                     crate::db::service::conversation_tag_service::copy_conversation_tags(
                         txn,
                         conversation_id,
                         inserted.id,
                     )
                     .await?;
-                    Ok(inserted.id)
+                    Ok((inserted.id, inserted.folder_id))
                 })
             })
             .await
@@ -9466,6 +9429,16 @@ mod tests {
                 .turn_in_flight,
             "a failed fork must leave the gate clear"
         );
+        // 没分出去：连接还在原来的会话上，lifecycle 照常绑它的会话号。
+        assert!(
+            !mgr.get_state(conn_id)
+                .await
+                .unwrap()
+                .read()
+                .await
+                .fork_persisting,
+            "a fork that never reached the agent must not keep holding the lifecycle bind"
+        );
         let lock = mgr.clone_prompt_lock(conn_id).await.unwrap();
         assert!(
             lock.try_lock().is_ok(),
@@ -9482,8 +9455,8 @@ mod tests {
         // must NOT be tied to the caller's future — a dropped caller (HTTP client
         // disconnect) must not strand the live session on S2 with the pre-fork S1
         // history orphaned. We drop the caller mid-fork (reply withheld), then
-        // release the reply and assert the detached task STILL persists the
-        // current row (→ S2, `[Fork]` title) and the sibling (→ S1).
+        // release the reply and assert the detached task STILL inserts the
+        // fork row (→ S2, `[Fork]` title) while the original stays on S1.
         use crate::acp::connection::ConnectionCommand;
         use crate::db::test_helpers;
         use sea_orm::EntityTrait;
@@ -9574,19 +9547,21 @@ mod tests {
         go_tx.send(()).ok();
         let _ = fake_loop.await;
 
-        // Poll (bounded) until the two-row layout appears.
+        // Poll (bounded) until the fork row appears.
         let mut persisted = false;
         for _ in 0..200 {
             let current = conversation_service::get_by_id(&db.conn, pre.id)
                 .await
                 .unwrap();
             let rows = conversation::Entity::find().all(&db.conn).await.unwrap();
-            let has_sibling = rows
-                .iter()
-                .any(|r| r.id != pre.id && r.external_id.as_deref() == Some("session-S1"));
-            if current.external_id.as_deref() == Some("session-S2")
-                && current.title.as_deref() == Some("[Fork] Topic")
-                && has_sibling
+            let has_fork = rows.iter().any(|r| {
+                r.id != pre.id
+                    && r.external_id.as_deref() == Some("session-S2")
+                    && r.title.as_deref() == Some("[Fork] Topic")
+            });
+            if current.external_id.as_deref() == Some("session-S1")
+                && current.title.as_deref() == Some("Topic")
+                && has_fork
             {
                 persisted = true;
                 break;
@@ -12726,14 +12701,75 @@ mod tests {
         (mgr, join)
     }
 
+    /// #2592：分享、留言、已读都按会话的数字编号记在控制面上。分叉以后原会话
+    /// 必须还是原来那一行（编号、S1、标题都不变），分叉是新插的一行，连接改挂到它上面。
     #[tokio::test]
-    async fn fork_session_writes_atomic_two_row_layout() {
+    async fn fork_session_keeps_the_original_row_and_links_the_new_fork_row() {
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/fork-keep-id").await;
+        let pre = conversation_service::create(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("回复确认".into()),
+            None,
+        )
+        .await
+        .unwrap();
+        conversation_service::bind_external_id(&db.conn, pre.id, "session-S1", &[])
+            .await
+            .unwrap();
+
+        let (mgr, join) =
+            manager_with_fake_fork("c-keep-id", pre.id, "session-S2", "session-S1").await;
+        mgr.fork_session(&db, "c-keep-id", None, None, None)
+            .await
+            .expect("fork_session should succeed");
+        let _ = join.await;
+
+        let original = conversation_service::get_by_id(&db.conn, pre.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            original.external_id.as_deref(),
+            Some("session-S1"),
+            "原会话的行要留在 S1 上"
+        );
+        assert_eq!(original.title.as_deref(), Some("回复确认"));
+
+        let listed = crate::commands::conversations::list_all_conversations_core(
+            &db.conn,
+            &EventEmitter::Noop,
+            &crate::chat_channel::manager::ChatChannelManager::new(),
+            crate::commands::conversations::ListAllConversationsOptions::default(),
+        )
+        .await
+        .unwrap();
+        let fork = listed
+            .iter()
+            .find(|c| c.external_id.as_deref() == Some("session-S2"))
+            .expect("分叉要有一行指向 S2");
+        assert_ne!(fork.id, pre.id, "分叉必须是新的一行");
+        assert_eq!(fork.title.as_deref(), Some("[Fork] 回复确认"));
+
+        let state = mgr.get_state("c-keep-id").await.expect("connection state");
+        assert_eq!(
+            state.read().await.conversation_id,
+            Some(fork.id),
+            "连接已经在分叉的会话上，要改挂到分叉行"
+        );
+        assert!(!state.read().await.fork_persisting);
+    }
+
+    #[tokio::test]
+    async fn fork_session_writes_the_fork_as_a_new_row() {
         use crate::db::test_helpers;
         let db = test_helpers::fresh_in_memory_db().await;
         let folder_id = test_helpers::seed_folder(&db, "/tmp/fork-happy").await;
 
         // Pre-existing row: stands in for the conversation about to be forked.
-        // Title gets a `[Fork] ` prefix; sibling row inherits the clean title.
+        // It stays as it is; the fork row gets the `[Fork] ` prefix.
         let pre = conversation_service::create(
             &db.conn,
             folder_id,
@@ -12743,8 +12779,10 @@ mod tests {
         )
         .await
         .unwrap();
-        // External_id starts as S1 — manager.fork_session will swap to S2.
         conversation_service::bind_external_id(&db.conn, pre.id, "session-S1", &[])
+            .await
+            .unwrap();
+        conversation_service::update_status(&db.conn, pre.id, ConversationStatus::Completed)
             .await
             .unwrap();
 
@@ -12758,29 +12796,63 @@ mod tests {
 
         assert_eq!(result.forked_session_id, "session-S2");
         assert_eq!(result.original_session_id, "session-S1");
-        let sibling_id = result.sibling_conversation_id;
-        assert_ne!(sibling_id, pre.id, "sibling row must be a fresh row");
+        let fork_id = result.forked_conversation_id;
+        assert_ne!(fork_id, pre.id, "the fork must be a fresh row");
 
-        // Current row: external_id=S2, title prefixed.
-        let current = conversation_service::get_by_id(&db.conn, pre.id)
+        // Original row: untouched.
+        let original = conversation_service::get_by_id(&db.conn, pre.id)
             .await
             .unwrap();
-        assert_eq!(current.external_id.as_deref(), Some("session-S2"));
-        assert_eq!(current.title.as_deref(), Some("[Fork] Original Topic"));
+        assert_eq!(original.external_id.as_deref(), Some("session-S1"));
+        assert_eq!(original.title.as_deref(), Some("Original Topic"));
+        assert_eq!(original.status, "completed");
 
-        // Sibling row: external_id=S1, clean title, PendingReview, same folder/git_branch.
-        let sibling = conversation_service::get_by_id(&db.conn, sibling_id)
+        // Fork row: external_id=S2, prefixed title, the original's status,
+        // same folder/git_branch.
+        let fork = conversation_service::get_by_id(&db.conn, fork_id)
             .await
             .unwrap();
-        assert_eq!(sibling.external_id.as_deref(), Some("session-S1"));
-        assert_eq!(sibling.title.as_deref(), Some("Original Topic"));
-        assert_eq!(sibling.status, "pending_review");
-        assert_eq!(sibling.folder_id, folder_id);
-        assert_eq!(sibling.git_branch.as_deref(), Some("feature/x"));
+        assert_eq!(fork.external_id.as_deref(), Some("session-S2"));
+        assert_eq!(fork.title.as_deref(), Some("[Fork] Original Topic"));
+        assert_eq!(fork.status, "completed");
+        assert_eq!(fork.folder_id, folder_id);
+        assert_eq!(fork.git_branch.as_deref(), Some("feature/x"));
+    }
+
+    /// No turn runs on a fresh fork, so an `InProgress` the original still
+    /// wears must not make the fork look busy in the sidebar.
+    #[tokio::test]
+    async fn fork_session_does_not_copy_a_stale_in_progress_onto_the_fork() {
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/fork-status").await;
+        // `create` starts a row at InProgress.
+        let pre = conversation_service::create(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("Busy".into()),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let (mgr, join) =
+            manager_with_fake_fork("c-fork-status", pre.id, "session-S2", "session-S1").await;
+        let result = mgr
+            .fork_session(&db, "c-fork-status", None, None, None)
+            .await
+            .unwrap();
+        let _ = join.await;
+
+        let fork = conversation_service::get_by_id(&db.conn, result.forked_conversation_id)
+            .await
+            .unwrap();
+        assert_eq!(fork.status, "pending_review");
     }
 
     #[tokio::test]
-    async fn fork_session_sibling_keeps_the_conversations_tags() {
+    async fn fork_session_fork_starts_with_the_conversations_tags() {
         use crate::db::service::conversation_tag_service;
         use crate::db::test_helpers;
         let db = test_helpers::fresh_in_memory_db().await;
@@ -12822,22 +12894,22 @@ mod tests {
 
         let mut expected = vec![global.id, owned.id];
         expected.sort_unstable();
-        let sibling = conversation_service::get_by_id(&db.conn, result.sibling_conversation_id)
+        let fork = conversation_service::get_by_id(&db.conn, result.forked_conversation_id)
             .await
             .unwrap();
-        assert_eq!(sibling.tag_ids, expected, "the pre-fork history keeps its tags");
-        let current = conversation_service::get_by_id(&db.conn, pre.id)
+        assert_eq!(fork.tag_ids, expected, "the fork starts with the same tags");
+        let original = conversation_service::get_by_id(&db.conn, pre.id)
             .await
             .unwrap();
-        assert_eq!(current.tag_ids, expected, "the forked row keeps them too");
+        assert_eq!(original.tag_ids, expected, "the original keeps its own");
     }
 
-    /// The sibling holds the pre-fork history, which was recorded where the
-    /// original remembers: a chat moved into a project, forked, and then the
-    /// moved row deleted must still leave the sibling's history (and the chat's
-    /// scratch dir, which the GC keeps for any row remembering it) intact.
+    /// The fork's history was recorded where the original remembers: a chat
+    /// moved into a project, forked, and then the original deleted must still
+    /// leave the fork's history (and the chat's scratch dir, which the GC keeps
+    /// for any row remembering it) intact.
     #[tokio::test]
-    async fn fork_session_sibling_remembers_where_the_history_was_recorded() {
+    async fn fork_session_fork_remembers_where_the_history_was_recorded() {
         use crate::db::test_helpers;
         let db = test_helpers::fresh_in_memory_db().await;
         let data_dir = tempfile::tempdir().expect("tempdir");
@@ -12877,14 +12949,11 @@ mod tests {
             .expect("fork_session should succeed");
         let _ = join.await;
 
-        let sibling = conversation_service::get_by_id(&db.conn, result.sibling_conversation_id)
+        let fork = conversation_service::get_by_id(&db.conn, result.forked_conversation_id)
             .await
             .unwrap();
-        assert_eq!(
-            sibling.origin_cwd.as_deref(),
-            Some(chat.folder.path.as_str())
-        );
-        assert_eq!(sibling.folder_id, project);
+        assert_eq!(fork.origin_cwd.as_deref(), Some(chat.folder.path.as_str()));
+        assert_eq!(fork.folder_id, project);
 
         conversation_service::soft_delete(&db.conn, chat.conversation_id)
             .await
@@ -12921,33 +12990,31 @@ mod tests {
         let result = mgr.fork_session(&db, "c-restack", None, None, None).await.unwrap();
         let _ = join.await;
 
-        let current = conversation_service::get_by_id(&db.conn, pre.id)
+        let fork = conversation_service::get_by_id(&db.conn, result.forked_conversation_id)
             .await
             .unwrap();
         assert_eq!(
-            current.title.as_deref(),
+            fork.title.as_deref(),
             Some("[Fork] Topic"),
             "should re-stack as single [Fork] prefix, not [Fork] [Fork] ..."
         );
-        let sibling = conversation_service::get_by_id(&db.conn, result.sibling_conversation_id)
+        let original = conversation_service::get_by_id(&db.conn, pre.id)
             .await
             .unwrap();
-        assert_eq!(sibling.title.as_deref(), Some("Topic"));
+        assert_eq!(
+            original.title.as_deref(),
+            Some("[Fork] Topic"),
+            "the original is untouched"
+        );
     }
 
     #[tokio::test]
-    async fn fork_session_adopts_a_sibling_the_lifecycle_subscriber_already_made() {
-        // Fork's reply reaches us BEFORE `handle_fork_or_exit` emits
-        // `SessionStarted{S2}`, so this persistence and the lifecycle worker
-        // (which retries with backoff) run concurrently. If the lifecycle side
-        // lands first, its guarded `bind_external_id` has already preserved S1
-        // on a row of its own.
-        //
-        // Inserting a second S1 row then is not a cosmetic duplicate:
-        // `(external_id, agent_type)` is UNIQUE, so the INSERT fails and rolls
-        // back the entire fork — the user's fork just breaks. Adopt the
-        // existing row instead, and return ITS id, because the caller puts that
-        // id straight into the fork result and the sidebar upsert.
+    async fn fork_session_adopts_a_row_that_already_holds_the_forked_session() {
+        // Defensive: if some live row already holds S2, inserting a second one
+        // would trip the UNIQUE index over `(external_id, agent_type)` and roll
+        // back the whole fork. Adopt that row as the fork instead and return
+        // ITS id — the caller re-links the connection to it and puts it in the
+        // fork result and the sidebar upsert.
         use crate::db::test_helpers;
         let db = test_helpers::fresh_in_memory_db().await;
         let folder_id = test_helpers::seed_folder(&db, "/tmp/fork-raced").await;
@@ -12964,23 +13031,30 @@ mod tests {
         conversation_service::bind_external_id(&db.conn, pre.id, "session-S1", &[])
             .await
             .unwrap();
-        // Lifecycle got there first: S2 landed on the row and S1 was preserved.
-        let preserved_id = conversation_service::bind_external_id(&db.conn, pre.id, "session-S2", &[])
+        let holder = conversation_service::create(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("Holder".into()),
+            None,
+        )
+        .await
+        .unwrap();
+        conversation_service::bind_external_id(&db.conn, holder.id, "session-S2", &[])
             .await
-            .unwrap()
-            .expect("the lifecycle bind preserves S1");
+            .unwrap();
 
         let (mgr, join) =
             manager_with_fake_fork("c-raced", pre.id, "session-S2", "session-S1").await;
         let result = mgr
             .fork_session(&db, "c-raced", None, None, None)
             .await
-            .expect("fork must survive the lifecycle subscriber winning the race");
+            .expect("fork must survive a row already holding S2");
         let _ = join.await;
 
         assert_eq!(
-            result.sibling_conversation_id, preserved_id,
-            "fork must report the row that actually holds S1"
+            result.forked_conversation_id, holder.id,
+            "fork must report the row that actually holds S2"
         );
         let listed = crate::commands::conversations::list_all_conversations_core(
             &db.conn,
@@ -12990,18 +13064,11 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(
-            listed.len(),
-            2,
-            "exactly two rows regardless of who won the race, got {listed:?}"
-        );
-        assert_eq!(
-            listed
-                .iter()
-                .filter(|c| c.external_id.as_deref() == Some("session-S1"))
-                .count(),
-            1
-        );
+        assert_eq!(listed.len(), 2, "no duplicate row, got {listed:?}");
+        let original = conversation_service::get_by_id(&db.conn, pre.id)
+            .await
+            .unwrap();
+        assert_eq!(original.external_id.as_deref(), Some("session-S1"));
     }
 
     #[tokio::test]
@@ -13025,14 +13092,17 @@ mod tests {
         .unwrap();
         let (mgr, join) =
             manager_with_fake_fork("c-nosp", pre.id, "session-S2", "session-S1").await;
-        mgr.fork_session(&db, "c-nosp", None, None, None).await.unwrap();
+        let result = mgr
+            .fork_session(&db, "c-nosp", None, None, None)
+            .await
+            .unwrap();
         let _ = join.await;
 
-        let current = conversation_service::get_by_id(&db.conn, pre.id)
+        let fork = conversation_service::get_by_id(&db.conn, result.forked_conversation_id)
             .await
             .unwrap();
         assert_eq!(
-            current.title.as_deref(),
+            fork.title.as_deref(),
             Some("[Fork] NoSpaceTitle"),
             "no-space prefix must be tolerantly stripped before re-stacking"
         );
@@ -13041,14 +13111,10 @@ mod tests {
     #[tokio::test]
     async fn fork_session_reads_latest_committed_row_not_a_cached_snapshot() {
         // Regression guard for the write-first ordering in `persist_fork_outcome`.
-        // The fork must derive its `[Fork] …` title and the sibling's preserved
-        // title from the row's LATEST committed state, read under the write lock
-        // the transaction takes with its opening statement — not from a value
-        // captured earlier. If a future change reintroduces an early/cached read
-        // (e.g. reading before the transaction, or threading a stale title in as
-        // a param), a rename committed just before the fork would be clobbered.
-        // Here we commit the rename first, then fork, and assert the fork
-        // reflects the renamed title on both rows.
+        // The fork must derive its `[Fork] …` title from the row's LATEST
+        // committed state, read under the write lock the transaction takes with
+        // its opening statement — not from a value captured earlier. Here we
+        // commit the rename first, then fork, and assert the fork reflects it.
         use crate::db::test_helpers;
         let db = test_helpers::fresh_in_memory_db().await;
         let folder_id = test_helpers::seed_folder(&db, "/tmp/fork-latest").await;
@@ -13062,9 +13128,6 @@ mod tests {
         )
         .await
         .unwrap();
-        // Commit a manual rename AFTER creation but BEFORE the fork runs. A
-        // correct fork observes this; a stale-snapshot fork would emit
-        // "[Fork] Stale Original" / "Stale Original" instead.
         conversation_service::update_title(&db.conn, pre.id, "Renamed By User".into())
             .await
             .unwrap();
@@ -13074,33 +13137,26 @@ mod tests {
         let result = mgr.fork_session(&db, "c-latest", None, None, None).await.unwrap();
         let _ = join.await;
 
-        let current = conversation_service::get_by_id(&db.conn, pre.id)
+        let fork = conversation_service::get_by_id(&db.conn, result.forked_conversation_id)
             .await
             .unwrap();
         assert_eq!(
-            current.title.as_deref(),
+            fork.title.as_deref(),
             Some("[Fork] Renamed By User"),
             "fork must prefix the LATEST committed title, not a stale snapshot"
         );
-        let sibling = conversation_service::get_by_id(&db.conn, result.sibling_conversation_id)
+        let original = conversation_service::get_by_id(&db.conn, pre.id)
             .await
             .unwrap();
-        assert_eq!(
-            sibling.title.as_deref(),
-            Some("Renamed By User"),
-            "sibling must preserve the LATEST committed title, not a stale snapshot"
-        );
+        assert_eq!(original.title.as_deref(), Some("Renamed By User"));
     }
 
     #[tokio::test]
-    async fn fork_session_sibling_inherits_the_manual_title_lock() {
-        // A rename locks the row (`update_title` sets `title_locked`) precisely
-        // so the per-turn auto-title backfill can never overwrite the user's
-        // name. The sibling the fork inserts IS that conversation's pre-fork
-        // history, so it must inherit the lock: without it the user's name
-        // survives only until the sibling's first detail load, which re-parses
-        // S1 and adopts the session-file title (rename → fork → the original
-        // conversation silently reverts to its pre-rename name).
+    async fn fork_session_keeps_the_originals_manual_title_and_lock() {
+        // A rename locks the row so the per-turn auto-title backfill can never
+        // overwrite the user's name. The fork leaves the original row alone, so
+        // the name and the lock stay there, and the next detail load's backfill
+        // (the title parsed out of the S1 transcript) is a no-op on both rows.
         use crate::db::test_helpers;
         let db = test_helpers::fresh_in_memory_db().await;
         let folder_id = test_helpers::seed_folder(&db, "/tmp/fork-lock").await;
@@ -13124,45 +13180,28 @@ mod tests {
         let result = mgr.fork_session(&db, "c-fork-lock", None, None, None).await.unwrap();
         let _ = join.await;
 
-        let sibling_id = result.sibling_conversation_id;
-        let sibling = conversation_service::get_by_id(&db.conn, sibling_id)
+        let original = conversation_service::get_by_id(&db.conn, pre.id)
             .await
             .unwrap();
-        assert_eq!(sibling.title.as_deref(), Some("YYY"));
-        assert!(
-            sibling.title_locked,
-            "the sibling carries the renamed conversation's history, so it must \
-             inherit the manual title lock"
-        );
-        // The forked row keeps the lock it already had (it is the same row).
-        let current = conversation_service::get_by_id(&db.conn, pre.id)
+        assert_eq!(original.title.as_deref(), Some("YYY"));
+        assert!(original.title_locked);
+        let fork_id = result.forked_conversation_id;
+        let fork = conversation_service::get_by_id(&db.conn, fork_id)
             .await
             .unwrap();
-        assert_eq!(current.title.as_deref(), Some("[Fork] YYY"));
-        assert!(current.title_locked);
+        assert_eq!(fork.title.as_deref(), Some("[Fork] YYY"));
+        assert!(fork.title_locked);
 
-        // End-to-end guard: this is exactly what the next detail load does
-        // (`get_folder_conversation_with_live_core` → `refresh_auto_title` with
-        // the title parsed out of the S1 transcript). It must be a no-op on
-        // both rows.
-        assert!(
-            !conversation_service::refresh_auto_title(&db.conn, sibling_id, "XXX".into())
-                .await
-                .unwrap(),
-            "the auto-title backfill must not revert the sibling's user-set name"
-        );
         assert!(
             !conversation_service::refresh_auto_title(&db.conn, pre.id, "XXX".into())
                 .await
-                .unwrap()
+                .unwrap(),
+            "the auto-title backfill must not revert the original's user-set name"
         );
-        assert_eq!(
-            conversation_service::get_by_id(&db.conn, sibling_id)
+        assert!(
+            !conversation_service::refresh_auto_title(&db.conn, fork_id, "XXX".into())
                 .await
                 .unwrap()
-                .title
-                .as_deref(),
-            Some("YYY")
         );
     }
 
@@ -13170,9 +13209,9 @@ mod tests {
     async fn fork_session_locks_the_prefixed_title_it_writes() {
         // The `[Fork] ` marker exists nowhere in the transcript, so on an
         // unlocked row the very next detail load erases it: the auto-title
-        // backfill adopts the parsed session-file title, leaving the forked row
-        // and its sibling wearing the same name with nothing to tell them
-        // apart. The fork therefore locks the title it writes.
+        // backfill adopts the parsed session-file title, leaving the fork and
+        // the original wearing the same name with nothing to tell them apart.
+        // The fork therefore locks the title it writes.
         use crate::db::test_helpers;
         let db = test_helpers::fresh_in_memory_db().await;
         let folder_id = test_helpers::seed_folder(&db, "/tmp/fork-prefix-lock").await;
@@ -13196,37 +13235,32 @@ mod tests {
             .unwrap();
         let _ = join.await;
 
-        let current = conversation_service::get_by_id(&db.conn, pre.id)
+        let fork_id = result.forked_conversation_id;
+        let fork = conversation_service::get_by_id(&db.conn, fork_id)
             .await
             .unwrap();
-        assert_eq!(current.title.as_deref(), Some("[Fork] Auto Title"));
+        assert_eq!(fork.title.as_deref(), Some("[Fork] Auto Title"));
         assert!(
-            current.title_locked,
+            fork.title_locked,
             "the fork's own title must be protected from the auto-title backfill"
         );
-        // The backfill the next detail load runs, with the title parsed out of
-        // the forked transcript (a copy of S1, so the pre-fork title).
         assert!(
-            !conversation_service::refresh_auto_title(&db.conn, pre.id, "Auto Title".into())
+            !conversation_service::refresh_auto_title(&db.conn, fork_id, "Auto Title".into())
                 .await
                 .unwrap(),
             "the backfill must not strip the `[Fork] ` marker"
         );
-        assert_eq!(
-            conversation_service::get_by_id(&db.conn, pre.id)
-                .await
-                .unwrap()
-                .title
-                .as_deref(),
-            Some("[Fork] Auto Title")
-        );
-        // The sibling wears the parsed title itself, so it needs no such
-        // protection — see `fork_session_sibling_stays_unlocked_for_an_auto_title`.
+        // The original wears the parsed title itself and stays unlocked, so a
+        // title the agent regenerates later still lands on it.
+        let original = conversation_service::get_by_id(&db.conn, pre.id)
+            .await
+            .unwrap();
+        assert!(!original.title_locked, "forking must not lock the original");
         assert!(
-            !conversation_service::get_by_id(&db.conn, result.sibling_conversation_id)
+            conversation_service::refresh_auto_title(&db.conn, pre.id, "Newer Title".into())
                 .await
-                .unwrap()
-                .title_locked
+                .unwrap(),
+            "the backfill must still be able to update the unlocked original"
         );
     }
 
@@ -13252,71 +13286,21 @@ mod tests {
             .unwrap();
         let _ = join.await;
 
-        let current = conversation_service::get_by_id(&db.conn, pre.id)
+        let fork = conversation_service::get_by_id(&db.conn, result.forked_conversation_id)
             .await
             .unwrap();
-        assert_eq!(current.title, None, "no title to prefix");
-        assert!(!current.title_locked, "an unwritten title must stay unlocked");
-        let sibling = conversation_service::get_by_id(&db.conn, result.sibling_conversation_id)
-            .await
-            .unwrap();
-        assert_eq!(sibling.title, None);
-        assert!(!sibling.title_locked);
+        assert_eq!(fork.title, None, "no title to prefix");
+        assert!(!fork.title_locked, "an unwritten title must stay unlocked");
         // Both rows can still be named by the backfill.
+        assert!(
+            conversation_service::refresh_auto_title(&db.conn, fork.id, "First Name".into())
+                .await
+                .unwrap()
+        );
         assert!(
             conversation_service::refresh_auto_title(&db.conn, pre.id, "First Name".into())
                 .await
                 .unwrap()
-        );
-        assert!(
-            conversation_service::refresh_auto_title(&db.conn, sibling.id, "First Name".into())
-                .await
-                .unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn fork_session_sibling_stays_unlocked_for_an_auto_title() {
-        // Inheriting the lock must mean INHERITING it, not always setting it:
-        // an auto-titled conversation's sibling stays eligible for the
-        // auto-title backfill, so a title the agent regenerates later still
-        // lands on the preserved history.
-        use crate::db::test_helpers;
-        let db = test_helpers::fresh_in_memory_db().await;
-        let folder_id = test_helpers::seed_folder(&db, "/tmp/fork-unlocked").await;
-
-        let pre = conversation_service::create(
-            &db.conn,
-            folder_id,
-            AgentType::ClaudeCode,
-            Some("Auto Title".into()),
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(!pre.title_locked, "a fresh row starts unlocked");
-
-        let (mgr, join) =
-            manager_with_fake_fork("c-fork-unlocked", pre.id, "session-S2", "session-S1").await;
-        let result = mgr
-            .fork_session(&db, "c-fork-unlocked", None, None, None)
-            .await
-            .unwrap();
-        let _ = join.await;
-
-        let sibling_id = result.sibling_conversation_id;
-        assert!(
-            !conversation_service::get_by_id(&db.conn, sibling_id)
-                .await
-                .unwrap()
-                .title_locked,
-            "an auto-derived title must not become locked by forking"
-        );
-        assert!(
-            conversation_service::refresh_auto_title(&db.conn, sibling_id, "Newer Title".into())
-                .await
-                .unwrap(),
-            "the backfill must still be able to update an unlocked sibling"
         );
     }
 
@@ -13325,8 +13309,8 @@ mod tests {
         // The current-row write is the transaction's first statement and its
         // `rows_affected == 0` is the not-found signal. If the linked row has
         // vanished (hard-deleted out from under a live connection), the fork
-        // must error and, because the sibling INSERT shares the transaction,
-        // leave NO orphan sibling behind.
+        // must error and, because the fork-row INSERT shares the transaction,
+        // leave NO orphan fork row behind.
         use crate::db::test_helpers;
         let db = test_helpers::fresh_in_memory_db().await;
         // Seed a folder but NO conversation row; the connection points at an id
@@ -13352,18 +13336,18 @@ mod tests {
         );
 
         // No orphan: the failed transaction rolled back, so the DB holds zero
-        // conversation rows (the sibling INSERT must not have committed).
+        // conversation rows (the fork-row INSERT must not have committed).
         let all = conversation::Entity::find().all(&db.conn).await.unwrap();
         assert!(
             all.is_empty(),
-            "a failed fork must not leave an orphan sibling row, found: {}",
+            "a failed fork must not leave an orphan fork row, found: {}",
             all.len()
         );
     }
 
     #[tokio::test]
     async fn fork_session_errors_without_orphan_when_row_soft_deleted() {
-        // Forking a soft-deleted conversation must NOT resurrect it: the sibling
+        // Forking a soft-deleted conversation must NOT resurrect it: the fork-row
         // insert would set `deleted_at = None`, creating a fresh visible row from
         // deleted data. The write-first claim filters `deleted_at IS NULL`, so a
         // deleted row matches nothing → the fork aborts with a not-found error,
@@ -13401,10 +13385,10 @@ mod tests {
         );
 
         // No resurrection: exactly the original row remains, still soft-deleted,
-        // still bound to S1 — no visible sibling was inserted, and the current
+        // still bound to S1 — no visible fork row was inserted, and the current
         // row was neither re-pointed at S2 nor `[Fork]`-prefixed.
         let all = conversation::Entity::find().all(&db.conn).await.unwrap();
-        assert_eq!(all.len(), 1, "no sibling row should have been inserted");
+        assert_eq!(all.len(), 1, "no fork row should have been inserted");
         let only = &all[0];
         assert_eq!(only.id, pre.id);
         assert!(
@@ -13425,7 +13409,7 @@ mod tests {
 
     #[tokio::test]
     async fn fork_session_rejects_unbound_connection() {
-        // Without a linked conversation_id the sibling row would orphan S1
+        // Without a linked conversation_id the fork row would orphan S1
         // history (no row to point at it). fork_session must refuse early —
         // BEFORE sending the Fork command to the agent, so we don't burn an
         // ACP round-trip on a request we can't persist.
@@ -13520,20 +13504,21 @@ mod tests {
         let _ = join.await;
 
         assert_eq!(result.forked_session_id, "session-S2");
-        // The connection is now linked to the row...
+        // The row the caller named keeps the pre-fork S1 history...
+        let original = conversation_service::get_by_id(&db.conn, pre.id)
+            .await
+            .unwrap();
+        assert_eq!(original.external_id.as_deref(), Some("session-S1"));
+        assert_eq!(original.title.as_deref(), Some("History"));
+        // ...a new `[Fork]` row holds S2...
+        let fork = conversation_service::get_by_id(&db.conn, result.forked_conversation_id)
+            .await
+            .unwrap();
+        assert_eq!(fork.external_id.as_deref(), Some("session-S2"));
+        assert_eq!(fork.title.as_deref(), Some("[Fork] History"));
+        // ...and the connection, which now runs S2, is linked to the fork.
         let linked = mgr.get_state("c-relink").await.expect("connection exists");
-        assert_eq!(linked.read().await.conversation_id, Some(pre.id));
-        // ...the current row is re-pointed to S2 with a `[Fork]` title...
-        let current = conversation_service::get_by_id(&db.conn, pre.id)
-            .await
-            .unwrap();
-        assert_eq!(current.external_id.as_deref(), Some("session-S2"));
-        assert_eq!(current.title.as_deref(), Some("[Fork] History"));
-        // ...and a sibling preserves the pre-fork S1 history.
-        let sibling = conversation_service::get_by_id(&db.conn, result.sibling_conversation_id)
-            .await
-            .unwrap();
-        assert_eq!(sibling.external_id.as_deref(), Some("session-S1"));
+        assert_eq!(linked.read().await.conversation_id, Some(fork.id));
     }
 
     // --- wait_for_session_options polling ----------------------------------

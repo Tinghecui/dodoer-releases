@@ -198,3 +198,28 @@ describe("zh-TW sidebar status uses Traditional wording", () => {
     expect(zhTW.Folder.sidebar[key]).toBe(expected)
   })
 })
+
+describe("中文界面里我们自己的文字不留英文（#2456）", () => {
+  it.each([
+    ["zh-CN", zhCN],
+    ["zh-TW", zhTW],
+  ] as const)(
+    "%s 的主题颜色、技能、智能体页标题已翻译",
+    (_locale, messages) => {
+      for (const [key, value] of Object.entries(
+        messages.AppearanceSettings.themeColor.options
+      )) {
+        expect(value).not.toBe(
+          en.AppearanceSettings.themeColor.options[
+            key as keyof typeof en.AppearanceSettings.themeColor.options
+          ]
+        )
+      }
+      expect(messages.SettingsShell.nav.skills).not.toBe(
+        en.SettingsShell.nav.skills
+      )
+      expect(messages.SkillsSettings.title).not.toBe(en.SkillsSettings.title)
+      expect(messages.AcpAgentSettings.title).not.toMatch(/Agent SDK管理/)
+    }
+  )
+})

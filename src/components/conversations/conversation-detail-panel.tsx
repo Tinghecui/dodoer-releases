@@ -298,6 +298,7 @@ import {
   notifyWorktreeSetupResult,
 } from "./worktree-setup-toasts"
 import { collectDraftTabIds, tabViewKind } from "./tab-view-gate"
+import { switchTabToFork } from "./fork-tab-switch"
 
 interface ConversationTabViewProps {
   tabId: string
@@ -2707,54 +2708,22 @@ const ConversationTabView = memo(function ConversationTabView({
     async (turnId: string) => {
       const connectionId = conn.connectionId
       if (!connectionId || connStatusRef.current !== "connected") return
-      // Snapshot which live turns belong to the PRE-fork session, before the
-      // await. The fork RPC is a window in which a send can still start — a
-      // queued auto-flush, a fast typist, another client — and such a turn
-      // legitimately runs on the forked session, so it must not be swept away
-      // with the history it isn't part of. Naming the stale turns instead of
-      // clearing wholesale is what keeps that distinction.
-      //
-      // COMPLETED turns only. An optimistic user turn is one whose prompt has
-      // not reached the agent yet, and the backend refuses a fork while a turn
-      // is in flight (`AcpError::TurnInProgress`) — so a fork that SUCCEEDS
-      // proves any optimistic turn standing at this moment never started a
-      // turn on the old session, and it will therefore run on the forked one.
-      // Sweeping it would erase the user's own message while its reply streams
-      // in underneath.
-      const preForkSession = useConversationRuntimeStore
-        .getState()
-        .byConversationId.get(effectiveConversationId)
-      const staleLiveTurnIds = (preForkSession?.localTurns ?? []).map(
-        (t) => t.id
-      )
       try {
-        const { forkedSessionId } = await acpFork(
+        const { forkedConversationId } = await acpFork(
           connectionId,
           dbConvIdRef.current,
           folderId,
           turnId
         )
-        sessionIdRef.current = forkedSessionId
-        setExternalId(effectiveConversationId, forkedSessionId)
-        // The backend's two-row reshuffle: the current row now points at S2
-        // and a freshly inserted sibling preserves S1.
+        // #2592：原会话的行不动（编号、分享、留言都留在它上面），分叉是后端新插
+        // 的一行，连接已经改挂到它上面。侧栏拉一遍新行，再把这个标签换成分叉；
+        // 原会话的排队区和输入框草稿留在原会话名下。
         refreshConversations()
-        // This row's HISTORY just changed — the whole point is that S2 ends
-        // at the chosen turn. The turns rendered right now came
-        // from S1 — the persisted detail plus every turn this session streamed
-        // — so leaving them would show the fork with the parent's full history
-        // until the tab is closed and reopened.
-        //
-        // The removal rides ON the refetch rather than preceding it, so the
-        // two land as one dispatch: no frame shows S2's history beside S1's
-        // turns, and a refetch that FAILS removes nothing (it dispatches
-        // `FETCH_DETAIL_ERROR`, leaving the timeline as it was rather than
-        // stranding the row with neither the old turns nor new ones).
-        // `preserveLive` keeps everything else — the point of naming the stale
-        // turns is that a reply started during the fork survives.
-        refetchDetail(effectiveConversationId, {
-          preserveLive: true,
-          dropLiveTurnIds: staleLiveTurnIds,
+        switchTabToFork({
+          tabId,
+          folderId,
+          forkedConversationId,
+          agentType: selectedAgent,
         })
       } catch (err) {
         // A turn in flight is transient here, not a failure to report as one —
@@ -2782,12 +2751,11 @@ const ConversationTabView = memo(function ConversationTabView({
     [
       conn.connectionId,
       coworkT,
-      effectiveConversationId,
       folderId,
-      refetchDetail,
       refreshConversations,
-      setExternalId,
+      selectedAgent,
       t,
+      tabId,
     ]
   )
 

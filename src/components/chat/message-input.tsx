@@ -2527,6 +2527,11 @@ export function MessageInput({
         modes: showModeSelector ? availableModes : [],
         currentModeId: showModeSelector ? effectiveModeId : null,
         modeTitle: t("modeLabel"),
+        titles: {
+          model: t("settingTitleModel"),
+          effort: t("settingTitleEffort"),
+          mode: t("modeLabel"),
+        },
       }),
     [
       availableConfigOptions,

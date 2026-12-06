@@ -14178,7 +14178,7 @@ async fn handle_fork_or_exit(
     );
 
     // Reply protocol-level result to manager.fork_session, which will combine
-    // it with the freshly-created sibling row id to produce the wire ForkResultInfo.
+    // it with the freshly-created fork row id to produce the wire ForkResultInfo.
     let original_session_id = fork_info.original_session_id;
     let _ = fork_info
         .reply
@@ -14257,15 +14257,15 @@ async fn handle_fork_or_exit(
     };
 
     // Release the session the fork left. codeg stopped routing it when the
-    // caller dropped its `AgentSession`, and the sibling row
-    // `persist_fork_outcome` keeps for its history re-opens it on a connection
+    // caller dropped its `AgentSession`, and the original conversation row
+    // (which keeps the pre-fork history, #2592) re-opens it on a connection
     // of its own. Left open on the agent, it is not free:
     //
     //   * codex holds a thread's writer lock for as long as an app-server has
     //     the thread loaded, and `session/fork` never lets the PARENT go (up to
     //     2.1.x it unsubscribes only the child; 2.2.0 not even that).
     //     An open parent stays loaded for the life of this connection, and
-    //     opening the sibling row fails with `session_busy`. Closing is
+    //     opening the original row fails with `session_busy`. Closing is
     //     `thread/unsubscribe`, which is also what codex's own TUI does to the
     //     thread it forks from. The app-server then unloads the thread, and
     //     with it the lock, once it has gone `thread_unload_delay_secs` (60,
@@ -14618,8 +14618,8 @@ fn classify_session_load_failure(
     //  * codeg itself, for about a minute after a fork: `session/fork`
     //    never releases the PARENT's lock (codex-acp 1.8.0–2.1.x unsubscribe
     //    only the child, `threadUnsubscribe({threadId: response.thread.id})`,
-    //    and 2.2.0 keeps the child subscribed too), so the sibling row codeg
-    //    creates to keep the pre-fork history hits the lock until the forking
+    //    and 2.2.0 keeps the child subscribed too), so the original row,
+    //    which keeps the pre-fork history, hits the lock until the forking
     //    connection lets the parent go. It closes the parent right after the
     //    step that resumes the child (`close_forked_parent`), and the
     //    app-server unloads it `thread_unload_delay_secs` later (60, which
@@ -32660,8 +32660,8 @@ mod tests {
         ));
     }
 
-    /// After a codex fork, the sibling row codeg creates to keep the pre-fork
-    /// history points at the PARENT thread — whose writer the forking process
+    /// After a codex fork, the original row (which keeps the pre-fork
+    /// history, #2592) points at the PARENT thread — whose writer the forking process
     /// holds until codex unloads the thread, about a minute after codeg closes
     /// it, because `session/fork` never unsubscribes the parent. Opening it in
     /// that window must stop with a banner, never fall through to

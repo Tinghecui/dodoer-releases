@@ -2623,7 +2623,7 @@ pub struct RemoteControlInfo {
 
 /// Internal reply shape from the connection loop back to `manager.fork_session`
 /// — protocol-only, before any DB writes. The manager combines this with the
-/// freshly-created sibling row id to produce the wire-level `ForkResultInfo`.
+/// freshly-created fork row id to produce the wire-level `ForkResultInfo`.
 #[derive(Debug, Clone)]
 pub struct ForkProtocolResult {
     pub forked_session_id: String,
@@ -2635,10 +2635,10 @@ pub struct ForkProtocolResult {
 pub struct ForkResultInfo {
     pub forked_session_id: String,
     pub original_session_id: String,
-    /// DB id of the sibling conversation row that backend created to preserve
-    /// the pre-fork (S1) history. The current connection's conversation row
-    /// (still bound in `SessionState`) gets re-pointed to S2 in the same call.
-    pub sibling_conversation_id: i32,
+    /// DB id of the new conversation row the backend created for the forked
+    /// session (S2); the connection is re-linked to it. The row the fork was
+    /// made from keeps its id and the pre-fork (S1) history (#2592).
+    pub forked_conversation_id: i32,
 }
 
 #[cfg(test)]

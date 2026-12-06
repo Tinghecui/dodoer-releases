@@ -116,8 +116,49 @@ function rankOf(
   return 3
 }
 
+/** 模型、思考强度、模式三项的本地化标题（#2456）。 */
+export interface SessionSettingTitles {
+  model: string
+  effort: string
+  mode: string
+}
+
+// 智能体发来的标题是英文（Model / Effort / Mode），这三项是我们认得的，按
+// 界面语言换掉；别的选项照旧用智能体给的名字。选项的值和说明不动。
+function localizedTitle(
+  option: SessionConfigOptionInfo,
+  titles: SessionSettingTitles | undefined
+): string {
+  if (!titles) return option.name
+  // 模型：id 是 model，或 category 是 model 且名字就叫 Model。Cline 的
+  // 「Provider」category 也是 model，不能也改成「模型」。
+  if (
+    option.id === MODEL_CONFIG_OPTION_ID ||
+    (option.category === "model" &&
+      option.name.trim().toLowerCase() === "model")
+  )
+    return titles.model
+  // 开 / 关两项的（Kiro 的 Thinking）不是选强度：值还是 default、显示成分段
+  // 控件时也不换，免得设了开 / 关以后标题又跳回去。
+  if (option.category === "thought_level" && !isOnOffPair(option))
+    return titles.effort
+  if (option.category === "mode") return titles.mode
+  return option.name
+}
+
+// 选项正好是一对开 / 关（on/off、true/false），不看当前值。
+function isOnOffPair(option: SessionConfigOptionInfo): boolean {
+  if (option.kind.type !== "select") return false
+  const values = option.kind.options.map((o) => o.value.toLowerCase())
+  if (values.length !== 2) return false
+  return ON_OFF_PAIRS.some(
+    ([on, off]) => values.includes(on) && values.includes(off)
+  )
+}
+
 function configOptionSetting(
-  option: SessionConfigOptionInfo
+  option: SessionConfigOptionInfo,
+  titles?: SessionSettingTitles
 ): SessionSetting | null {
   const base = {
     key: `config:${option.id}`,
@@ -161,6 +202,8 @@ function configOptionSetting(
   const isList = isModel || optionCount > SESSION_SETTING_SEGMENTED_MAX
   return {
     ...base,
+    // 开关（如 Kiro 的「Thinking」开 / 关）不换：只换选值的三项。
+    title: localizedTitle(option, titles),
     kind: isList ? "list" : "segmented",
     isModel,
     currentValue,
@@ -214,6 +257,8 @@ export interface BuildSessionSettingsInput {
   currentModeId: string | null
   /** Localized title for the legacy mode setting. */
   modeTitle: string
+  /** 模型、思考强度、模式三项的本地化标题；不给就用智能体发来的名字。 */
+  titles?: SessionSettingTitles
 }
 
 export function buildSessionSettings({
@@ -221,10 +266,11 @@ export function buildSessionSettings({
   modes,
   currentModeId,
   modeTitle,
+  titles,
 }: BuildSessionSettingsInput): SessionSetting[] {
   const ranked: { setting: SessionSetting; rank: number; index: number }[] = []
   configOptions.forEach((option, index) => {
-    const setting = configOptionSetting(option)
+    const setting = configOptionSetting(option, titles)
     if (setting) ranked.push({ setting, rank: rankOf(setting, option), index })
   })
   if (modes.length > 0 && currentModeId) {

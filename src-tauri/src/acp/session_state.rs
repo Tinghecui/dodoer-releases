@@ -802,6 +802,12 @@ pub struct SessionState {
     /// not part of the client-visible snapshot.
     pub turn_in_flight: bool,
 
+    /// #2592：分叉正在写库（`fork_session` 从发出 `Fork` 到分叉行建好、连接改挂
+    /// 到分叉行为止）。这段时间里 lifecycle 收到的 `SessionStarted{S2}` 不去绑
+    /// `conversation_id`：那时它还是原会话的行，绑上就把原会话改指到分叉的新会话，
+    /// 原会话的编号、分享、留言跟着分叉走。分叉行由 `persist_fork_outcome` 自己写 S2。
+    pub fork_persisting: bool,
+
     /// #1645：codeg 发出的这一轮 prompt 是什么时候被接下的（和 `turn_in_flight`
     /// 同时由 manager 设，毫秒精度），`TurnComplete` 时挪进
     /// [`Self::last_turn_prompt_started_at`]。连接断了时它还在，就说明断在
@@ -1065,6 +1071,7 @@ impl SessionState {
             pending_user_message: None,
             pending_user_message_started_at: None,
             turn_in_flight: false,
+            fork_persisting: false,
             prompt_started_at: None,
             last_turn_prompt_started_at: None,
             last_direct_user_at: None,

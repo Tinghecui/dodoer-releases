@@ -74,6 +74,7 @@ export function AgentConfigSection({
   agentType,
 }: AgentConfigSectionProps) {
   const t = useTranslations("Automations")
+  const tInput = useTranslations("Folder.chat.messageInput")
   const vocabulary = useAgentVocabulary(agentType)
   const inline = layout === "inline"
 
@@ -188,6 +189,11 @@ export function AgentConfigSection({
       modes: modes ? vocabulary.modes(modes.available_modes) : [],
       currentModeId: modes ? (modeId ?? modes.current_mode_id) : null,
       modeTitle: t("mode"),
+      titles: {
+        model: tInput("settingTitleModel"),
+        effort: tInput("settingTitleEffort"),
+        mode: t("mode"),
+      },
     })
     return (
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">

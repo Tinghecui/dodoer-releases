@@ -140,14 +140,18 @@ pub async fn forget_connection(app: &AppHandle, connection_id: i32) {
 }
 
 /// A remote connection's address, token or headers were edited: its tunnel,
-/// if open, closes, and the next page request opens it again to wherever the
-/// connection now points.
+/// if open, closes, and opens again to wherever the connection now points —
+/// at once when a tab has used it (see `Egress::renew`), so the tabs' banner
+/// follows without waiting for a page's next request. The reconnect runs on
+/// its own: whoever changed the connection does not wait for the remote host.
 pub async fn connection_changed(app: &AppHandle, connection_id: i32) {
     if let Some(egress) = app
         .try_state::<EgressRegistry>()
         .and_then(|egresses| egresses.get(connection_id))
     {
-        egress.reset().await;
+        tauri::async_runtime::spawn(async move {
+            egress.renew().await;
+        });
     }
 }
 

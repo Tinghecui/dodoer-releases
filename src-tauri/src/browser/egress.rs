@@ -34,7 +34,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -371,6 +371,9 @@ struct Session {
     streams: Mutex<HashMap<u32, Slot>>,
     next_id: AtomicU32,
     closed: CancellationToken,
+    /// 是 `reset` 有意关掉的：它收尾时不再报「隧道关了」，免得盖过紧接着
+    /// 连上的新隧道的 Ready。
+    retired: AtomicBool,
 }
 
 impl Session {
@@ -562,7 +565,24 @@ impl Egress {
         *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.failures.lock().unwrap_or_else(|e| e.into_inner()).clear();
         if let Some(session) = current.take() {
+            session.retired.store(true, Ordering::SeqCst);
             session.shut();
+            // 在锁里当场报掉，而不是等旧隧道收尾时再报：那时可能已经连上了新的。
+            self.status.send_replace(EgressStatus::Down {
+                reason: "the tunnel closed".into(),
+            });
+        }
+    }
+
+    /// 连接的地址、令牌或请求头改了：关掉旧隧道；已经有标签用过它的（状态
+    /// 不是 Idle），马上用新的目标再连一次。标签这时未必还会发请求（比如冷
+    /// 启动时用旧令牌没连上、停在出错页的标签），不连的话状态会一直停在
+    /// Down，红条要等用户手动刷新才消失。连不上就照旧是 Down，原因是新的。
+    pub async fn renew(&self) {
+        let used = self.status() != EgressStatus::Idle;
+        self.reset().await;
+        if used {
+            let _ = self.connect().await;
         }
     }
 
@@ -668,6 +688,7 @@ impl Egress {
                     streams: Mutex::new(HashMap::new()),
                     next_id: AtomicU32::new(1),
                     closed: CancellationToken::new(),
+                    retired: AtomicBool::new(false),
                 });
                 *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 // Ready before the session runs: one that dies at once must
@@ -676,10 +697,12 @@ impl Egress {
                 let status = self.status.clone();
                 let watched = session.clone();
                 tokio::spawn(async move {
-                    run_session(socket, watched, outgoing).await;
-                    status.send_replace(EgressStatus::Down {
-                        reason: "the tunnel closed".into(),
-                    });
+                    run_session(socket, watched.clone(), outgoing).await;
+                    if !watched.retired.load(Ordering::SeqCst) {
+                        status.send_replace(EgressStatus::Down {
+                            reason: "the tunnel closed".into(),
+                        });
+                    }
                 });
                 *current = Some(session.clone());
                 Ok(session)
@@ -1115,6 +1138,104 @@ mod tests {
         egress.clear_failure(&target("remote.localhost", 3000));
         assert_eq!(egress.recent_failure("remote.localhost", 3000), None);
         assert_eq!(egress.recent_failure("[::1]", 8080), Some(StreamFailure::Timeout));
+    }
+
+    /// 一个假的远端隧道：接 `accepts` 个 WebSocket，每个都一直开着、不说话。
+    async fn fake_tunnel(accepts: usize) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            for _ in 0..accepts {
+                let (stream, _) = listener.accept().await.unwrap();
+                #[allow(clippy::result_large_err)]
+                let socket = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                     mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                        response.headers_mut().insert(
+                            "sec-websocket-protocol",
+                            tokio_tungstenite::tungstenite::http::HeaderValue::from_static(TUNNEL_PROTOCOL),
+                        );
+                        Ok(response)
+                    },
+                )
+                .await
+                .unwrap();
+                held.push(socket);
+            }
+            std::future::pending::<()>().await;
+            drop(held);
+        });
+        format!("ws://127.0.0.1:{port}/tunnel")
+    }
+
+    /// 读目标时先用「旧令牌」（读不出），`fixed` 置上以后才指向 `ws_url`。
+    fn switchable_loader(
+        ws_url: String,
+        fixed: Arc<std::sync::atomic::AtomicBool>,
+    ) -> TargetLoader {
+        Arc::new(move || {
+            let (ws_url, fixed) = (ws_url.clone(), fixed.clone());
+            Box::pin(async move {
+                if !fixed.load(Ordering::SeqCst) {
+                    return Err("the remote server refused the token".to_string());
+                }
+                Ok(TunnelTarget {
+                    ws_url,
+                    token: "made-up-token".into(),
+                    headers: HeaderMap::new(),
+                })
+            })
+        })
+    }
+
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_left_down_by_the_old_token_comes_back_when_the_connection_changes() {
+        let fixed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let egress = Egress::start(switchable_loader(fake_tunnel(1).await, fixed.clone()))
+            .await
+            .unwrap();
+        // 冷启动时恢复的标签用旧令牌连，连不上。
+        assert!(matches!(
+            egress.connect().await,
+            Err(EgressStatus::Down { .. })
+        ));
+        assert!(matches!(egress.status(), EgressStatus::Down { .. }));
+        // 一键连接换了新令牌：标签不再发请求，隧道也要自己连回来。
+        fixed.store(true, Ordering::SeqCst);
+        egress.renew().await;
+        settle().await;
+        assert_eq!(egress.status(), EgressStatus::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_live_tunnel_renewed_stays_ready_rather_than_reported_down_late() {
+        let fixed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let egress = Egress::start(switchable_loader(fake_tunnel(2).await, fixed))
+            .await
+            .unwrap();
+        egress.connect().await.unwrap();
+        assert_eq!(egress.status(), EgressStatus::Ready);
+        egress.renew().await;
+        // 旧隧道收尾时那句「隧道关了」不能盖过新隧道的 Ready。
+        settle().await;
+        assert_eq!(egress.status(), EgressStatus::Ready);
+    }
+
+    #[tokio::test]
+    async fn an_unused_tunnel_is_not_opened_by_a_change() {
+        let fixed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let egress = Egress::start(switchable_loader(fake_tunnel(1).await, fixed))
+            .await
+            .unwrap();
+        egress.renew().await;
+        settle().await;
+        assert_eq!(egress.status(), EgressStatus::Idle);
     }
 
     #[test]

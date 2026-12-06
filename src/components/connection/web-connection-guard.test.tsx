@@ -293,7 +293,29 @@ describe("WebConnectionGuard", () => {
       expect(store.reloadThroughPortalLogin).not.toHaveBeenCalled()
     })
 
-    it("leaves the proxy sign-in dialog's go to login as it was", () => {
+    // #2658：清了 cookie 以后被 nginx 拦下，弹的是「登录已过期」（代理那种）。
+    // 它的「去登录」也要经门户回到原页，不能先跳 /login（回来落在首页）。
+    it("reloads through the portal from the proxy sign-in dialog too", () => {
+      store.coworkInfo = { portal: true }
+      renderGuard()
+      act(() => store.setState("proxyUnauthorized"))
+      fireEvent.click(screen.getByRole("button", { name: "Go to login" }))
+      expect(store.reloadThroughPortalLogin).toHaveBeenCalledTimes(1)
+      expect(store.reloadThroughPortalLogin).toHaveBeenCalledWith("cowork-sso")
+      expect(store.redirectToCodegLogin).not.toHaveBeenCalled()
+    })
+
+    it("keeps the proxy dialog's /login route on a server without the portal", () => {
+      store.coworkInfo = { portal: false }
+      renderGuard()
+      act(() => store.setState("proxyUnauthorized"))
+      fireEvent.click(screen.getByRole("button", { name: "Go to login" }))
+      expect(store.redirectToCodegLogin).toHaveBeenCalledTimes(1)
+      expect(store.reloadThroughPortalLogin).not.toHaveBeenCalled()
+    })
+
+    it("keeps the proxy dialog's /login route in the iOS shell", () => {
+      store.iosShell = true
       store.coworkInfo = { portal: true }
       renderGuard()
       act(() => store.setState("proxyUnauthorized"))

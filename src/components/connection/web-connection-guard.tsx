@@ -31,7 +31,7 @@ import { COWORK_SSO_TOKEN } from "@/lib/cowork/sso"
 import { isIosShell } from "@/lib/transport/detect"
 
 /**
- * #2462：会话过期后的「去登录」。Cowork 构建、服务器在门户后面（已经知道
+ * #2462：会话过期后的「去登录」（#2658 起前置代理登录过期那种也用它）。Cowork 构建、服务器在门户后面（已经知道
  * `cowork_info` 的 portal 为真）时整页重新打开当前地址，经门户登录回到这一页；
  * 没有门户、还不知道、非 Cowork 构建和 iOS 壳（壳有自己记着的令牌，走登录页
  * 那条路）照旧去 /login。
@@ -129,7 +129,12 @@ export function WebConnectionGuard() {
         <AlertDialogFooter>
           {showProxyUnauthorized ? (
             <>
-              <Button variant="outline" onClick={() => redirectToCodegLogin()}>
+              {/* #2658：门户后面清了 cookie 时被 nginx 拦下，弹的是这一种；
+                  「去登录」同样经门户回到原页，不先跳 /login */}
+              <Button
+                variant="outline"
+                onClick={() => goToLoginAfterSessionExpired()}
+              >
                 {t("goToLogin")}
               </Button>
               <Button onClick={() => window.location.reload()}>

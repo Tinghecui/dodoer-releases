@@ -17,6 +17,7 @@ const terminal = vi.hoisted(() => ({
   closeTerminal: vi.fn(),
   closeOtherTerminals: vi.fn(),
   closeAllTerminals: vi.fn(),
+  switchTerminal: vi.fn(),
 }))
 const busy = vi.hoisted(() => ({
   terminalIsBusy: vi.fn<(id: string) => Promise<boolean | null>>(),
@@ -37,7 +38,7 @@ vi.mock("@/contexts/terminal-context", () => ({
     tabs: allTabs,
     visibleTabs: shown.visibleTabs ?? allTabs,
     activeTabId: shown.activeTabId,
-    switchTerminal: () => {},
+    switchTerminal: terminal.switchTerminal,
     closeTerminal: terminal.closeTerminal,
     closeOtherTerminals: terminal.closeOtherTerminals,
     closeAllTerminals: terminal.closeAllTerminals,
@@ -294,6 +295,33 @@ describe("TerminalTabBar close confirmation", () => {
     )
     expect(terminal.closeTerminal).toHaveBeenCalledTimes(1)
     expect(terminal.closeOtherTerminals).not.toHaveBeenCalled()
+  })
+})
+
+// #2657 审查员指出：点当前标签会把光标放回终端，重命名时点输入框不能算点标签，
+// 不然光标被抢回终端、输入框失焦，重命名就提前结束了。
+describe("TerminalTabBar rename", () => {
+  beforeEach(() => {
+    shown.visibleTabs = null
+    shown.activeTabId = "t1"
+    terminal.switchTerminal.mockClear()
+  })
+
+  it("clicking a tab switches to it", () => {
+    renderBar()
+    fireEvent.click(screen.getByText("Terminal 1"))
+    expect(terminal.switchTerminal).toHaveBeenCalledWith("t1")
+  })
+
+  it("clicking the rename box doesn't count as clicking the tab", async () => {
+    renderBar()
+    fireEvent.contextMenu(screen.getByText("Terminal 1"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }))
+    const input = await screen.findByDisplayValue("Terminal 1")
+    fireEvent.mouseDown(input)
+    fireEvent.click(input)
+    expect(terminal.switchTerminal).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue("Terminal 1")).toBeInTheDocument()
   })
 })
 

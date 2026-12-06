@@ -281,4 +281,35 @@ describe("TerminalView 什么时候拿焦点（#2451）", () => {
     await flushFrames()
     expect(h.focus).toBe(0)
   })
+  async function mountActive() {
+    const view = render(inPanel(<TerminalView {...props} isActive isVisible />))
+    await waitFor(() => expect(h.spawn).toHaveBeenCalled())
+    await flushFrames()
+    h.focus = 0
+    return view
+  }
+
+  it("再点已经选中的这个终端时，把光标放回终端（#2657）", async () => {
+    await mountActive()
+    outside.focus()
+    act(() => markTerminalFocusIntent("terminal-1"))
+    await flushFrames()
+    expect(h.focus).toBeGreaterThan(0)
+  })
+
+  it("当前终端不因为点了别的终端而聚焦（#2657）", async () => {
+    await mountActive()
+    outside.focus()
+    act(() => markTerminalFocusIntent("terminal-2"))
+    await flushFrames()
+    expect(h.focus).toBe(0)
+  })
+
+  it("不是当前终端时，点它不会在这里立刻聚焦（#2657）", async () => {
+    await mountInactive()
+    outside.focus()
+    act(() => markTerminalFocusIntent("terminal-1"))
+    await flushFrames()
+    expect(h.focus).toBe(0)
+  })
 })

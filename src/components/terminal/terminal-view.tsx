@@ -54,7 +54,10 @@ import {
 } from "@/hooks/use-open-url-target"
 import { detectPlatform } from "@/hooks/use-platform"
 import type { TerminalEvent, TerminalSnapshot } from "@/lib/types"
-import { takeTerminalFocusIntent } from "@/lib/terminal-focus-intent"
+import {
+  subscribeTerminalFocusIntent,
+  takeTerminalFocusIntent,
+} from "@/lib/terminal-focus-intent"
 import type { ITerminalAddon, Terminal as XTermTerminal } from "@xterm/xterm"
 
 /** 「发到聊天」小按钮大约的宽高（px），用来把它夹在终端区域以内。 */
@@ -939,6 +942,19 @@ export function TerminalView({
         }
       })
     }
+  }, [isActive, isVisible, terminalId])
+
+  // #2657：点的是已经选中的这个终端时，它不会再「变成当前」，上面的 effect
+  // 不重跑；当前且看得见时订阅，用户点的是自己就当场拿走、把光标放回来。
+  useEffect(() => {
+    if (!isActive || !isVisible) return
+    return subscribeTerminalFocusIntent((pickedId) => {
+      if (pickedId !== terminalId) return
+      if (!takeTerminalFocusIntent(terminalId)) return
+      requestAnimationFrame(() => {
+        termRef.current?.focus()
+      })
+    })
   }, [isActive, isVisible, terminalId])
 
   // React to zoom / font-family / font-size changes. Updates refs synchronously so

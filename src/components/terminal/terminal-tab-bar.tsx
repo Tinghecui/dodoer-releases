@@ -215,7 +215,12 @@ export function TerminalTabBar({
                     ? "bg-background text-foreground"
                     : "text-muted-foreground hover:text-foreground hover:bg-muted"
                 }`}
-                onClick={() => switchTerminal(tab.id)}
+                onClick={() => {
+                  // 正在重命名时点的是输入框：不算点标签，不然光标被放回终端，
+                  // 输入框一失焦重命名就结束了（#2657）。
+                  if (editingId === tab.id) return
+                  switchTerminal(tab.id)
+                }}
                 onMouseDown={(event) => {
                   if (editingId === tab.id) return
                   handleMiddleClickClose(event, () => requestCloseOne(tab))

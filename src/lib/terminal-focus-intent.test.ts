@@ -3,6 +3,7 @@ import {
   TERMINAL_FOCUS_INTENT_TTL_MS,
   markTerminalFocusIntent,
   resetTerminalFocusIntentForTests,
+  subscribeTerminalFocusIntent,
   takeTerminalFocusIntent,
 } from "./terminal-focus-intent"
 
@@ -30,5 +31,15 @@ describe("terminal focus intent（#2451）", () => {
     markTerminalFocusIntent("terminal-a")
     markTerminalFocusIntent(null)
     expect(takeTerminalFocusIntent("terminal-a")).toBe(false)
+  })
+
+  it("记下时通知订阅的终端，取消订阅后不再通知（#2657）", () => {
+    const seen: string[] = []
+    const stop = subscribeTerminalFocusIntent((id) => seen.push(id))
+    markTerminalFocusIntent("terminal-a")
+    markTerminalFocusIntent(null)
+    stop()
+    markTerminalFocusIntent("terminal-b")
+    expect(seen).toEqual(["terminal-a"])
   })
 })

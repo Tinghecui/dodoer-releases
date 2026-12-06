@@ -19,6 +19,7 @@ import {
 import { getActiveRemoteConnectionId, getTransport } from "@/lib/transport"
 import { FOLDER_CHANGED_EVENT, type FolderChange } from "@/lib/types"
 import { randomUUID } from "@/lib/utils"
+import { markTerminalFocusIntent } from "@/lib/terminal-focus-intent"
 import { getCurrentWindowLabel } from "@/lib/browser/window-label"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useFolderTabsStore } from "@/stores/folder-tabs-store"
@@ -585,11 +586,13 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
           // 关掉的是选中的那个时，落到还看得见的最后一个；跟随开着、这个项目
           // 没有剩下的就不选，面板显示空状态（不跳到别的项目的终端，#787）。
           const visible = next.filter((t) => isVisibleRef.current(t))
-          setActiveTabId((prevActive) =>
-            prevActive === id
-              ? (visible[visible.length - 1]?.id ?? null)
-              : prevActive
-          )
+          setActiveTabId((prevActive) => {
+            if (prevActive !== id) return prevActive
+            const fallback = visible[visible.length - 1]?.id ?? null
+            // 用户关掉的是选中的那个：落到的终端接着拿光标（#2451）。
+            markTerminalFocusIntent(fallback)
+            return fallback
+          })
         }
         return next
       })
@@ -608,6 +611,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         removeExitedTerminals(closed.map((t) => t.id))
         return prev.filter((t) => !closed.includes(t))
       })
+      markTerminalFocusIntent(id)
       setActiveTabId(id)
     },
     [killTerminalTabs, removeExitedTerminals]
@@ -689,7 +693,9 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     setTabs((prev) => prev.map((t) => (t.id === id ? { ...t, title } : t)))
   }, [])
 
+  // 用户在终端标签栏上点选：这个终端变成当前时拿光标（#2451）。
   const switchTerminal = useCallback((id: string) => {
+    markTerminalFocusIntent(id)
     setActiveTabId(id)
   }, [])
 

@@ -54,6 +54,7 @@ import {
 } from "@/hooks/use-open-url-target"
 import { detectPlatform } from "@/hooks/use-platform"
 import type { TerminalEvent, TerminalSnapshot } from "@/lib/types"
+import { takeTerminalFocusIntent } from "@/lib/terminal-focus-intent"
 import type { ITerminalAddon, Terminal as XTermTerminal } from "@xterm/xterm"
 
 /** 「发到聊天」小按钮大约的宽高（px），用来把它夹在终端区域以内。 */
@@ -913,8 +914,16 @@ export function TerminalView({
   ])
 
   // Refit and focus when becoming active or panel becomes visible
+  // #2451：终端常驻挂载，切项目、切会话也会让它变成当前终端。那时不能把光标
+  // 抢进终端（字会打进 shell）。所以面板刚打开（含刚挂载）时照旧聚焦；只是
+  // 「变成当前终端」时，要用户在终端面板里亲手点选、关掉别的落到它，才聚焦。
+  const focusSeenVisibleRef = useRef<boolean | null>(null)
   useEffect(() => {
+    const wasVisible = focusSeenVisibleRef.current
+    focusSeenVisibleRef.current = isVisible
+    const panelJustShown = wasVisible !== true
     if (isActive && isVisible) {
+      const userPicked = takeTerminalFocusIntent(terminalId)
       requestAnimationFrame(() => {
         const el = containerRef.current
         if (
@@ -925,10 +934,12 @@ export function TerminalView({
         ) {
           fitAddonRef.current?.fit()
         }
-        termRef.current?.focus()
+        if (panelJustShown || userPicked) {
+          termRef.current?.focus()
+        }
       })
     }
-  }, [isActive, isVisible])
+  }, [isActive, isVisible, terminalId])
 
   // React to zoom / font-family / font-size changes. Updates refs synchronously so
   // async init() always reads the latest values, and pushes them to already-mounted

@@ -6,6 +6,10 @@ import {
   useCommandTerminalLinkStore,
 } from "@/stores/command-terminal-link-store"
 import { useFolderTabsStore } from "@/stores/folder-tabs-store"
+import {
+  resetTerminalFocusIntentForTests,
+  takeTerminalFocusIntent,
+} from "@/lib/terminal-focus-intent"
 
 const h = vi.hoisted(() => ({
   terminalKill: vi.fn(async () => {}),
@@ -992,6 +996,23 @@ describe("TerminalProvider follows the active project", () => {
     expect(active()).toBe(global.id)
     goTo(7)
     expect(active()).toBe(global.id)
+  })
+
+  // #2451：用户点选的终端要拿光标，切项目换上来的不拿。
+  it("marks only a user-picked terminal for focus, not one a project switch brings back", () => {
+    const { goTo, tabs } = setup()
+    fireEvent.click(screen.getByRole("button", { name: "New" }))
+    fireEvent.click(screen.getByRole("button", { name: "New" }))
+    resetTerminalFocusIntentForTests()
+    const [a1, a2] = tabs()
+    fireEvent.click(screen.getByRole("button", { name: "Pick first" }))
+    expect(takeTerminalFocusIntent(a1.id)).toBe(true)
+    expect(takeTerminalFocusIntent(a1.id)).toBe(false)
+
+    goTo(8)
+    goTo(7)
+    expect(takeTerminalFocusIntent(a1.id)).toBe(false)
+    expect(takeTerminalFocusIntent(a2.id)).toBe(false)
   })
 })
 

@@ -57,6 +57,7 @@ import { COWORK_BUILD } from "@/lib/cowork/brand"
 import { useCoworkText } from "@/lib/cowork/i18n"
 import { useHideDesktopOnly } from "@/hooks/use-hide-desktop-only"
 import { armComposerTypeahead } from "@/lib/composer-typeahead"
+import { requestComposerFocus } from "@/lib/composer-focus-request"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions, useTabStore } from "@/contexts/tab-context"
 import { listUnsentDrafts } from "@/stores/tab-store"
@@ -2574,6 +2575,8 @@ export function SidebarConversationList({
       // workbench route (e.g. Automations) was taking over the content region.
       openConversations()
       openTab(folderId, id, agentType as Parameters<typeof openTab>[2], false)
+      // #2451：点开会话就是要接着说话，光标进它的输入框。
+      requestComposerFocus(useTabStore.getState().activeTabId)
     },
     [openTab, openConversations]
   )
@@ -2582,6 +2585,7 @@ export function SidebarConversationList({
     (id: number, agentType: string, folderId: number) => {
       openConversations()
       openTab(folderId, id, agentType as Parameters<typeof openTab>[2], true)
+      requestComposerFocus(useTabStore.getState().activeTabId)
     },
     [openTab, openConversations]
   )

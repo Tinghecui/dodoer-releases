@@ -24,6 +24,10 @@ import {
   type SidebarConversationListHandle,
 } from "./sidebar-conversation-list"
 import type { DbConversationSummary, FolderDetail } from "@/lib/types"
+import {
+  resetComposerFocusRequestForTests,
+  takeComposerFocusRequest,
+} from "@/lib/composer-focus-request"
 import type { TagFilter } from "@/lib/conversation-tags"
 import {
   resetAppWorkspaceStore,
@@ -3538,6 +3542,27 @@ describe("SidebarConversationList — 触屏长按行内菜单后松手", () => 
       fireEvent.click(card)
     })
     expect(onSelect).toHaveBeenCalledTimes(1)
+  })
+
+  // #2451：点开会话就是要接着说话，给打开的那个标签发「请聚焦输入框」。
+  it("点开会话后给它的标签发一次聚焦输入框的请求（单击、双击都算）", () => {
+    seed()
+    resetComposerFocusRequestForTests()
+    vi.spyOn(stableTabFns, "openTab").mockImplementation(() => {
+      store.activeTabId = "tab-conv-11"
+    })
+    render(tree())
+    const card = document.querySelector('[data-conversation-id="11"]')!
+    act(() => {
+      fireEvent.click(card)
+    })
+    expect(takeComposerFocusRequest("tab-conv-11")).toBe(true)
+    store.activeTabId = null
+    act(() => {
+      fireEvent.doubleClick(card)
+    })
+    expect(takeComposerFocusRequest("tab-conv-11")).toBe(true)
+    resetComposerFocusRequestForTests()
   })
 
   it("鼠标点按会话卡片不受影响", () => {

@@ -32,6 +32,10 @@ import {
   type QueueFailedHeadNotice,
 } from "@/components/chat/message-queue-display"
 import { cn } from "@/lib/utils"
+import {
+  subscribeComposerFocusRequest,
+  takeComposerFocusRequest,
+} from "@/lib/composer-focus-request"
 import { buildSessionSettings, modelBrief } from "@/lib/session-settings"
 import { AgentIcon } from "@/components/agent-icon"
 import { GLASS_CARD_CLASS, useGlassRefraction } from "@/components/ui/glass"
@@ -44,6 +48,8 @@ const COMPOSER_EXPAND_MS = 320
 const COMPOSER_COLLAPSE_MS = 260
 const COMPOSER_EXPAND_EASE = "cubic-bezier(0.22, 1, 0.36, 1)"
 const COMPOSER_COLLAPSE_EASE = "cubic-bezier(0.4, 0, 0.2, 1)"
+/** 侧栏点开会话后，等输入框展开、编辑器建好最多等多少帧（约 2 秒）。 */
+const COMPOSER_FOCUS_WAIT_FRAMES = 120
 /** Height of the collapsed bar (h-12) at 100% zoom. The bar is sized in rem,
  *  so it grows with the interface zoom; the outline follows its measured
  *  height and uses this only until there is one (and in tests). */
@@ -438,23 +444,53 @@ export const ChatInput = memo(function ChatInput({
     }
   }, [])
   useEffect(() => cancelFocusRetry, [cancelFocusRetry])
+  // 点了输入框以外的地方（输入框跟着收起）：还在排着的聚焦重试作废，免得过后
+  // 输入框因为别的原因展开时把光标抢回来（#2451）。
+  useEffect(() => {
+    const cancelOnOutsidePress = (event: PointerEvent) => {
+      if (!containerRef.current?.contains(event.target as Node)) {
+        cancelFocusRetry()
+      }
+    }
+    document.addEventListener("pointerdown", cancelOnOutsidePress)
+    return () =>
+      document.removeEventListener("pointerdown", cancelOnOutsidePress)
+  }, [cancelFocusRetry])
   // immediate：先同步试一次（手势里直接 focus，手机才弹软键盘），不行再按帧重试。
-  const expandAndFocus = (immediate = false) => {
+  // waitForEditor：还没展开、编辑器还没建好时也接着等（侧栏刚点开的会话，#2451），
+  // 最多等 COMPOSER_FOCUS_WAIT_FRAMES 帧。
+  const expandAndFocus = (immediate = false, waitForEditor = false) => {
     setFocused(true)
     cancelFocusRetry()
     // 按下时焦点在哪：手机上点过、滑过消息列表，焦点就留在列表上。用户点的是
     // 输入框，这个焦点要拿过来；只有之后用户又把焦点放到了别处，才不再抢。
     // 以前一律不抢，iOS 上点收起条只展开、不出键盘，得再点一次。
     const pressedFrom = document.activeElement
-    let framesLeft = Math.ceil(COMPOSER_EXPAND_MS / 16) + 4
+    let framesLeft = waitForEditor
+      ? COMPOSER_FOCUS_WAIT_FRAMES
+      : Math.ceil(COMPOSER_EXPAND_MS / 16) + 4
+    // 展开过一次以后又收起了（用户点了别处、失了焦点），就不再等。
+    let sawExpanded = false
+    const retry = () => {
+      framesLeft -= 1
+      if (framesLeft > 0) focusFrameRef.current = requestAnimationFrame(attempt)
+    }
     const attempt = () => {
       focusFrameRef.current = null
       const container = containerRef.current
-      if (container?.dataset.composerState !== "expanded") return
+      if (container?.dataset.composerState !== "expanded") {
+        if (waitForEditor && !sawExpanded) retry()
+        return
+      }
+      sawExpanded = true
       const editor = container.querySelector<HTMLElement>(
         '[contenteditable="true"]'
       )
-      if (!editor || editor.contains(document.activeElement)) return
+      if (editor?.contains(document.activeElement)) return
+      if (!editor) {
+        if (waitForEditor) retry()
+        return
+      }
       const active = document.activeElement
       if (
         active &&
@@ -465,12 +501,36 @@ export const ChatInput = memo(function ChatInput({
         return
       editor.focus()
       if (editor.contains(document.activeElement)) return
-      framesLeft -= 1
-      if (framesLeft > 0) focusFrameRef.current = requestAnimationFrame(attempt)
+      retry()
     }
     if (immediate) attempt()
     else focusFrameRef.current = requestAnimationFrame(attempt)
   }
+  const expandAndFocusRef = useRef(expandAndFocus)
+  useLayoutEffect(() => {
+    expandAndFocusRef.current = expandAndFocus
+  })
+
+  // #2451：从侧栏点开这个会话时，光标进输入框（收起的输入框跟着展开），
+  // 切过去就能直接打字。只认点给这个标签的那一次请求。
+  useEffect(() => {
+    if (!isActive || !attachmentTabId) return
+    const take = () => {
+      if (takeComposerFocusRequest(attachmentTabId)) {
+        expandAndFocusRef.current(false, true)
+      }
+    }
+    take()
+    const unsubscribe = subscribeComposerFocusRequest((tabId) => {
+      if (tabId === attachmentTabId) take()
+    })
+    return () => {
+      unsubscribe()
+      // 切走了（或卸载）：还在等编辑器的那次聚焦作废，不能过后把光标抢回这个
+      // 已经不是当前的输入框。
+      cancelFocusRetry()
+    }
+  }, [isActive, attachmentTabId, cancelFocusRetry])
 
   // #1670：手指点一下，浏览器在 pointerup/touchend 之后还会补发一次兼容的
   // mousedown/click。那时收起条已经 pointer-events-none，补发的 mousedown 落在

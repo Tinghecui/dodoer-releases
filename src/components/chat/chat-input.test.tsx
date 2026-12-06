@@ -9,13 +9,19 @@ import type { ComponentProps } from "react"
 const lastProps = vi.hoisted(() => ({
   current: null as Record<string, unknown> | null,
 }))
+// 编辑器建好没有：真组件里编辑器是异步挂上的（#2451 的测试要等它）。
+const editorState = vi.hoisted(() => ({ ready: true }))
 vi.mock("@/components/chat/message-input", () => ({
   MessageInput: (props: Record<string, unknown>) => {
     lastProps.current = props
     return (
       <div data-testid="composer-card">
         {/* 编辑区：真组件里是 contenteditable，tabIndex 让 jsdom 认它可聚焦 */}
-        <div contentEditable tabIndex={0} data-testid="editor" />
+        <div
+          contentEditable={editorState.ready ? true : undefined}
+          tabIndex={0}
+          data-testid="editor"
+        />
         <button type="button" data-testid="agent-icon">
           agent
         </button>
@@ -41,6 +47,10 @@ vi.mock("next-intl", () => ({
 }))
 
 import { ChatInput } from "./chat-input"
+import {
+  requestComposerFocus,
+  resetComposerFocusRequestForTests,
+} from "@/lib/composer-focus-request"
 
 /**
  * jsdom's `fireEvent.pointerDown` drops `pointerType` (it builds a plain
@@ -772,5 +782,139 @@ describe("ChatInput slow agent start (#1006)", () => {
     expect(hint?.textContent).not.toContain("waitingToSend")
     fireEvent.click(screen.getByRole("button", { name: "slowStartReconnect" }))
     expect(onReconnect).toHaveBeenCalledTimes(1)
+  })
+})
+
+// #2451：从侧栏点开一个有消息的会话，光标要进它的输入框，切过去就能直接打字。
+describe("ChatInput focus request from the sidebar", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    resetComposerFocusRequestForTests()
+    editorState.ready = true
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    resetComposerFocusRequestForTests()
+    editorState.ready = true
+  })
+
+  function renderTab(tabId: string, isActive: boolean) {
+    let props: ComponentProps<typeof ChatInput> = {
+      status: "connected",
+      hasMessages: true,
+      promptCapabilities: {
+        image: false,
+        audio: false,
+        embedded_context: false,
+      },
+      onSend: vi.fn(),
+      onCancel: vi.fn(),
+      attachmentTabId: tabId,
+      isActive,
+    }
+    const sidebarRow = document.createElement("button")
+    sidebarRow.textContent = "demo 的另一个会话"
+    document.body.appendChild(sidebarRow)
+    const view = render(<ChatInput {...props} />)
+    const container = view.container.querySelector("[data-composer-state]")!
+    return {
+      container,
+      sidebarRow,
+      activate() {
+        props = { ...props, isActive: true }
+        view.rerender(<ChatInput {...props} />)
+      },
+      update(next: Partial<ComponentProps<typeof ChatInput>>) {
+        props = { ...props, ...next }
+        view.rerender(<ChatInput {...props} />)
+      },
+      cleanup() {
+        sidebarRow.remove()
+      },
+    }
+  }
+
+  it("expands and focuses the composer of the tab opened from the sidebar", () => {
+    const tab = renderTab("tab-demo-2", false)
+    expect(tab.container).toHaveAttribute("data-composer-state", "collapsed")
+    // 用户点了侧栏的会话：焦点在侧栏按钮上，点的同时发出请求。
+    tab.sidebarRow.focus()
+    requestComposerFocus("tab-demo-2")
+    tab.activate()
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(tab.container).toHaveAttribute("data-composer-state", "expanded")
+    expect(document.activeElement).toBe(screen.getByTestId("editor"))
+    tab.cleanup()
+  })
+
+  it("leaves another tab's composer collapsed", () => {
+    const tab = renderTab("tab-other", false)
+    tab.sidebarRow.focus()
+    requestComposerFocus("tab-demo-2")
+    tab.activate()
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(tab.container).toHaveAttribute("data-composer-state", "collapsed")
+    expect(document.activeElement).toBe(tab.sidebarRow)
+    tab.cleanup()
+  })
+
+  it("does not grab the caret when the tab is reached without a request", () => {
+    const tab = renderTab("tab-demo-2", false)
+    tab.sidebarRow.focus()
+    tab.activate()
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(tab.container).toHaveAttribute("data-composer-state", "collapsed")
+    tab.cleanup()
+  })
+
+  // 编辑器还没建好时用户就切走了：等编辑器的重试要停掉，过后不能把光标抢回来。
+  it("stops waiting for the editor once the tab is switched away", () => {
+    editorState.ready = false
+    const tab = renderTab("tab-demo-2", false)
+    tab.sidebarRow.focus()
+    requestComposerFocus("tab-demo-2")
+    tab.activate()
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    tab.update({ isActive: false })
+    editorState.ready = true
+    // 换一个回调让 memo 过的组件重画，编辑器这才挂上。
+    tab.update({ onSend: vi.fn() })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(document.activeElement).toBe(tab.sidebarRow)
+    tab.cleanup()
+  })
+
+  it("stops waiting for the editor once the user presses elsewhere", () => {
+    editorState.ready = false
+    const tab = renderTab("tab-demo-2", false)
+    tab.sidebarRow.focus()
+    requestComposerFocus("tab-demo-2")
+    tab.activate()
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    // 点了空白处：输入框收起，这次聚焦作废。
+    fireEvent.pointerDown(document.body)
+    expect(tab.container).toHaveAttribute("data-composer-state", "collapsed")
+    // 过后输入框因为别的原因又展开、编辑器也建好了，光标不能被抢过去。
+    editorState.ready = true
+    tab.update({ status: "connecting" })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(tab.container).toHaveAttribute("data-composer-state", "expanded")
+    expect(document.activeElement).toBe(tab.sidebarRow)
+    tab.cleanup()
   })
 })

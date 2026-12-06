@@ -98,3 +98,4 @@
 {"t":"2026-12-06T16:10:10Z","running":[{"wf":"release-train","run":47671018294,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-06T16:07:15Z"}],"queued":[]}
 {"t":"2026-12-06T16:20:10Z","running":[{"wf":"release-train","run":47671018294,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-06T16:07:15Z"}],"queued":[]}
 {"t":"2026-12-06T16:30:17Z","running":[],"queued":[]}
+{"t":"2026-12-06T16:40:10Z","running":[],"queued":[]}

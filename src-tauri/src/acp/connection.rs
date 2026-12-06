@@ -8897,8 +8897,6 @@ where
         parent_connection_id.to_string(),
         "--socket-path".to_string(),
         injection.socket_path.to_string_lossy().to_string(),
-        "--token".to_string(),
-        token.clone(),
         // Self-cleanup watchdog: codeg-mcp exits when this PID is gone so
         // orphaned companions can't keep the binary file locked across an
         // installer upgrade (Windows) or hold a stale broker connection
@@ -8918,6 +8916,12 @@ where
         args.push(disabled_builtins.join(","));
     }
     server = server.args(args);
+    // 委派令牌走环境变量，不放进命令行（#2581）：命令行同一台机器上谁都能用
+    // ps 看到，智能体列进程就会把令牌带进会话记录。
+    server = server.env(vec![agent_client_protocol::schema::v1::EnvVariable::new(
+        CODEG_MCP_TOKEN_ENV,
+        token.clone(),
+    )]);
     servers.push(McpServer::Stdio(server));
     Some(CompanionInjection {
         token,
@@ -8926,6 +8930,9 @@ where
         result_enabled: flags.result,
     })
 }
+
+/// codeg-mcp 读委派令牌的环境变量名，和 `bin/codeg_mcp.rs` 里的一致。
+const CODEG_MCP_TOKEN_ENV: &str = "CODEG_MCP_TOKEN";
 
 /// Split the delegate-target adjustments into the two companion flags:
 /// custom agents to APPEND to `delegate_to_agent`'s enum (the registered set
@@ -48081,6 +48088,49 @@ mod tests {
             .map(|i| server.args[i + 1].clone());
         assert_eq!(features.as_deref(), Some("result"));
         assert!(injection.tokens.lookup(&injected.token).await.is_some());
+    }
+
+    /// 委派令牌不能出现在 codeg-mcp 的启动参数里（#2581）：同一台机器上谁都能
+    /// 用 ps 看到命令行，智能体列进程就把它带进了会话记录。改从环境变量传。
+    #[tokio::test]
+    async fn the_delegation_token_rides_the_env_not_the_command_line() {
+        let injection = test_delegation_injection(
+            Arc::new(TestAllAgentsAvailable) as Arc<dyn AgentAvailabilityLookup>
+        );
+        let mut servers: Vec<McpServer> = Vec::new();
+        let injected = inject_codeg_mcp_with_binary_locator(
+            &mut servers,
+            &injection,
+            "token-root",
+            std::path::Path::new("/tmp"),
+            LaunchGroups {
+                tasks: false,
+                result: true,
+            },
+            HostToolsPolicy::Agent,
+            || Some(PathBuf::from("/opt/codeg/codeg-mcp")),
+        )
+        .await
+        .expect("a companion for submit_result alone");
+        let McpServer::Stdio(server) = &servers[0] else {
+            panic!("a stdio server: {servers:?}");
+        };
+        assert!(
+            !server.args.iter().any(|a| a == "--token"),
+            "no --token flag on the command line: {:?}",
+            server.args
+        );
+        assert!(
+            !server.args.iter().any(|a| a.contains(&injected.token)),
+            "the token itself must not be on the command line: {:?}",
+            server.args
+        );
+        let env_token = server
+            .env
+            .iter()
+            .find(|e| e.name == "CODEG_MCP_TOKEN")
+            .map(|e| e.value.clone());
+        assert_eq!(env_token.as_deref(), Some(injected.token.as_str()));
     }
 
     /// Cowork fork: the browser group follows `is_served`, not the build. The

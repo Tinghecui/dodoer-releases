@@ -9,14 +9,15 @@
 //! `tasks` / `result` / `automations` / `taskboard`).
 //!
 //! The agent's MCP config (injected by codeg via `load_mcp_servers_for_agent`)
-//! spawns this binary with three required flags:
+//! spawns this binary with two required flags and the per-launch token in
+//! the environment:
 //!
-//!   codeg-mcp \
+//!   CODEG_MCP_TOKEN=<ephemeral secret> codeg-mcp \
 //!     --parent-connection-id <uuid> \
-//!     --socket-path <abs path> \
-//!     --token <ephemeral secret>
+//!     --socket-path <abs path>
 //!
-//! All three are required and the binary exits early if any is missing.
+//! 令牌放环境变量而不放命令行：命令行同一台机器上谁都能用 ps 看到（#2581）。
+//! 旧父进程传的 `--token <secret>` 仍然认，环境变量优先。缺了任何一样就退出。
 //! `--custom-agents` optionally carries the `custom:<id>` slugs registered
 //! in the parent, so `delegate_to_agent`'s schema can offer them as targets;
 //! `--disabled-agents` optionally names the built-ins to drop from that
@@ -72,7 +73,22 @@ struct Args {
     disabled_agents: Option<String>,
 }
 
+/// 父进程放委派令牌的环境变量（#2581：令牌不再放进命令行，免得 ps 看到）。
+const TOKEN_ENV: &str = "CODEG_MCP_TOKEN";
+
 fn parse_args() -> Result<Args, String> {
+    let env_token = std::env::var(TOKEN_ENV).ok();
+    // 读到就从自己的环境里删掉，不再传给以后起的子进程。此时还没有别的线程。
+    std::env::remove_var(TOKEN_ENV);
+    parse_args_from(std::env::args().skip(1), env_token)
+}
+
+/// 解析启动参数。`env_token` 是环境变量里带来的令牌，优先用它；
+/// 没有时退回 `--token`（兼容还在用命令行传的旧父进程）。
+fn parse_args_from(
+    argv: impl IntoIterator<Item = String>,
+    env_token: Option<String>,
+) -> Result<Args, String> {
     let mut parent_connection_id = None;
     let mut socket_path = None;
     let mut token = None;
@@ -81,7 +97,7 @@ fn parse_args() -> Result<Args, String> {
     let mut custom_agents = None;
     let mut disabled_agents = None;
 
-    let mut iter = std::env::args().skip(1);
+    let mut iter = argv.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--parent-connection-id" => {
@@ -131,7 +147,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "codeg-mcp --parent-connection-id <uuid> --socket-path <path> --token <secret> [--parent-pid <pid>] [--features delegation,feedback,ask,sessions,tasks,result] [--custom-agents custom:<id>,...] [--disabled-agents <agent>,...]"
+                    "codeg-mcp --parent-connection-id <uuid> --socket-path <path> [--token <secret>] [--parent-pid <pid>] [--features delegation,feedback,ask,sessions,tasks,result] [--custom-agents custom:<id>,...] [--disabled-agents <agent>,...]"
                 );
                 std::process::exit(0);
             }
@@ -142,7 +158,10 @@ fn parse_args() -> Result<Args, String> {
         parent_connection_id: parent_connection_id
             .ok_or_else(|| "missing --parent-connection-id".to_string())?,
         socket_path: socket_path.ok_or_else(|| "missing --socket-path".to_string())?,
-        token: token.ok_or_else(|| "missing --token".to_string())?,
+        token: env_token
+            .filter(|t| !t.is_empty())
+            .or(token)
+            .ok_or_else(|| format!("missing token (set {TOKEN_ENV} or pass --token)"))?,
         parent_pid,
         features,
         custom_agents,
@@ -313,4 +332,51 @@ async fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(extra: &[&str]) -> Vec<String> {
+        let mut v = vec![
+            "--parent-connection-id".to_string(),
+            "conn-1".to_string(),
+            "--socket-path".to_string(),
+            "/tmp/broker.sock".to_string(),
+        ];
+        v.extend(extra.iter().map(|s| s.to_string()));
+        v
+    }
+
+    /// 令牌只从环境变量来（#2581：不再放进命令行）。
+    #[test]
+    fn the_token_comes_from_the_env() {
+        let args = parse_args_from(argv(&[]), Some("tok-from-env".to_string()))
+            .expect("env token is enough");
+        assert_eq!(args.token, "tok-from-env");
+    }
+
+    /// 旧的调用方仍然用 --token，照样能用。
+    #[test]
+    fn the_legacy_token_flag_still_works() {
+        let args = parse_args_from(argv(&["--token", "tok-from-flag"]), None)
+            .expect("--token still accepted");
+        assert_eq!(args.token, "tok-from-flag");
+    }
+
+    /// 两边都没有就报缺令牌。
+    #[test]
+    fn a_missing_token_is_an_error() {
+        let err = parse_args_from(argv(&[]), None)
+            .err()
+            .expect("no token anywhere");
+        assert!(err.contains("token"), "{err}");
+    }
+
+    /// 环境变量是空串时当作没给。
+    #[test]
+    fn an_empty_env_token_counts_as_missing() {
+        assert!(parse_args_from(argv(&[]), Some(String::new())).is_err());
+    }
 }

@@ -53,8 +53,20 @@ const GROUP_READ = {
   id: "7",
   name: "预发测试组",
   members: [
-    { name: "alice", label: "爱丽丝", role: "leader", disabled: false },
-    { name: "bob", label: "鲍勃", role: "member", disabled: true },
+    {
+      name: "alice",
+      label: "爱丽丝",
+      role: "leader",
+      disabled: false,
+      pending: false,
+    },
+    {
+      name: "bob",
+      label: "鲍勃",
+      role: "member",
+      disabled: true,
+      pending: false,
+    },
   ],
 }
 
@@ -294,7 +306,15 @@ describe("宽容地读", () => {
     ).toEqual({
       id: "3",
       name: "3",
-      members: [{ name: "bob", label: "bob", role: "member", disabled: false }],
+      members: [
+        {
+          name: "bob",
+          label: "bob",
+          role: "member",
+          disabled: false,
+          pending: false,
+        },
+      ],
     })
   })
 
@@ -446,5 +466,31 @@ describe("谁能进团队管理", () => {
     env.call.mockResolvedValue(base)
     const member = renderHook(() => useTeamAdminAccess())
     await waitFor(() => expect(member.result.current).toBeNull())
+  })
+})
+
+describe("组成员的待接受（#2591）", () => {
+  it("控制面标了 pending 的成员读成待接受，没标的不是", () => {
+    expect(
+      normalizeAdminGroup({
+        id: 7,
+        name: "研发组",
+        members: [
+          { name: "alice", label: "爱丽丝", role: "leader", disabled: false },
+          {
+            name: "bob",
+            label: "鲍勃",
+            role: "member",
+            disabled: false,
+            pending: true,
+          },
+          { name: "nina", label: "妮娜", role: "member", pending: "yes" },
+        ],
+      }).members.map((m) => [m.name, m.pending])
+    ).toEqual([
+      ["alice", false],
+      ["bob", true],
+      ["nina", false],
+    ])
   })
 })

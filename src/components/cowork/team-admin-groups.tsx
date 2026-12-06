@@ -151,6 +151,12 @@ function MemberLine({
           {t("adminGroupLeaderBadge")}
         </span>
       )}
+      {/* 还没接受邀请：组长看不到他的会话，移出就是撤回邀请 */}
+      {member.pending && (
+        <span className="rounded border border-border px-1.5 text-[0.6875rem] text-muted-foreground">
+          {t("adminGroupPendingBadge")}
+        </span>
+      )}
       {member.disabled && (
         <span className="text-xs text-destructive">
           {t("adminStatusDisabled")}
@@ -176,7 +182,9 @@ function MemberLine({
           disabled={busy}
           onClick={onRemove}
         >
-          {t("adminGroupMemberRemove")}
+          {member.pending
+            ? t("adminGroupInviteWithdraw")
+            : t("adminGroupMemberRemove")}
         </Button>
       )}
     </li>
@@ -278,6 +286,10 @@ const CONFIRM_TEXT = {
     title: "adminConfirmGroupMemberRemoveTitle",
     body: "adminConfirmGroupMemberRemoveBody",
   },
+  withdraw: {
+    title: "adminConfirmGroupInviteWithdrawTitle",
+    body: "adminConfirmGroupInviteWithdrawBody",
+  },
 } as const
 
 function GroupCard({
@@ -306,7 +318,7 @@ function GroupCard({
   const [renaming, setRenaming] = useState<string | null>(null)
   // 等用户确认的成员操作：设组长、撤组长、移出
   const [confirming, setConfirming] = useState<{
-    action: "leaderSet" | "leaderUnset" | "remove"
+    action: "leaderSet" | "leaderUnset" | "remove" | "withdraw"
     member: AdminGroupMember
   } | null>(null)
   const mounted = useMounted()
@@ -418,7 +430,12 @@ function GroupCard({
               member={member}
               admin={admin}
               busy={busy}
-              onRemove={() => setConfirming({ action: "remove", member })}
+              onRemove={() =>
+                setConfirming({
+                  action: member.pending ? "withdraw" : "remove",
+                  member,
+                })
+              }
               onLeader={(leader) =>
                 setConfirming({
                   action: leader ? "leaderSet" : "leaderUnset",
@@ -468,7 +485,10 @@ function GroupCard({
                 setConfirming(null)
                 if (!pending) return
                 const name = pending.member.name
-                if (pending.action === "remove") {
+                if (
+                  pending.action === "remove" ||
+                  pending.action === "withdraw"
+                ) {
                   run(() => adminGroupMemberRemove(group.id, name))
                 } else {
                   const leader = pending.action === "leaderSet"

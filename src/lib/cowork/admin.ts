@@ -89,6 +89,8 @@ export interface AdminGroupMember {
   label: string
   role: AdminGroupRole
   disabled: boolean
+  /** 被加进组、本人还没接受邀请（控制面 0.18 起进组要本人接受）。 */
+  pending: boolean
 }
 
 export interface AdminGroup {
@@ -155,6 +157,7 @@ function groupMember(raw: unknown): AdminGroupMember | null {
     label: str(r.label) || name,
     role: role(r.role),
     disabled: r.disabled === true,
+    pending: r.pending === true,
   }
 }
 

@@ -29,6 +29,8 @@ import {
   teamCommentDelete,
   teamCommentForwarded,
   teamEntries,
+  teamGroupInviteAccept,
+  teamGroupInviteDecline,
   teamGroupNoticeDismiss,
   teamSearch,
   teamSessionId,
@@ -67,6 +69,7 @@ const SUMMARY = {
     ],
   },
   groupNotices: [{ id: "3", groupName: "前端组", leaders: ["鲍勃"] }],
+  groupInvites: [],
 }
 
 /** 假的命令层：按 op 回答。 */
@@ -650,6 +653,7 @@ describe("宽容地读返回值", () => {
       sharedNew: 0,
       commentUnread: { total: 0, sessions: [] },
       groupNotices: [],
+      groupInvites: [],
     })
     expect(normalizeTeamSummary(null).sharedNew).toBe(0)
   })
@@ -1116,5 +1120,47 @@ describe("契约样例：读进来的编号原样发回去还是同一个数字�
       "stateAwaitingPermission",
       "stateReview",
     ])
+  })
+})
+
+describe("待接受的进组邀请（#2591）", () => {
+  beforeEach(() => {
+    env.call.mockReset().mockResolvedValue({})
+  })
+
+  it("summary.groupInvites 读出组编号、组名和组长；没有这个字段是空的", () => {
+    const s = normalizeTeamSummary({
+      groupInvites: [
+        { id: 5, groupName: "研发组", leaders: ["爱丽丝"] },
+        { id: 6, name: "测试组", leaders: [{ name: "bob", label: "鲍勃" }] },
+        { groupName: "没有编号的不要" },
+      ],
+    })
+    expect(s.groupInvites).toEqual([
+      { id: "5", groupName: "研发组", leaders: ["爱丽丝"] },
+      { id: "6", groupName: "测试组", leaders: ["鲍勃"] },
+    ])
+    expect(normalizeTeamSummary({}).groupInvites).toEqual([])
+  })
+
+  it("team 的 pending 读成待接受的名单；没有这个字段是空的", () => {
+    const v = normalizeTeamView({
+      id: 1,
+      name: "研发组",
+      members: [],
+      pending: [{ name: "nina", label: "妮娜" }, { name: "bob" }, {}],
+    })
+    expect(v.pending).toEqual([
+      { name: "nina", label: "妮娜" },
+      { name: "bob", label: "bob" },
+    ])
+    expect(normalizeTeamView({ members: [] }).pending).toEqual([])
+  })
+
+  it("接受、拒绝邀请发的组编号是数字", async () => {
+    await teamGroupInviteAccept("5")
+    expect(lastArgs()).toEqual({ op: "group_invite_accept", group: 5, id: 5 })
+    await teamGroupInviteDecline("5")
+    expect(lastArgs()).toEqual({ op: "group_invite_decline", group: 5, id: 5 })
   })
 })

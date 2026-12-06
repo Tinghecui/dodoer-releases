@@ -168,9 +168,14 @@
     {
       "id": 17,
       "feature": "团队 / 组长视图",
-      "status": "stories-only",
-      "web": [],
-      "stories": "X1（流程组）"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/regressions/R2591.spec.mjs",
+          "stories": ["X2", "V1"]
+        }
+      ],
+      "stories": "X1（流程组）；R2591 的固定用例只盖进组邀请：组员没接受时团队管理页和组长「团队」标「待接受」、被邀请的人在收件箱接受后组长看得到他"
     },
     {
       "id": 18,

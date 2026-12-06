@@ -385,3 +385,62 @@ describe("TeamMembersList", () => {
     expect(document.querySelector("[data-team-members-list] i")).toBeNull()
   })
 })
+
+describe("待接受邀请的组员（#2591）", () => {
+  beforeEach(() => {
+    useCoworkTeamStore.getState().reset()
+    vi.spyOn(Date, "now").mockReturnValue(NOW)
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    useCoworkTeamStore.getState().reset()
+  })
+
+  function renderZh() {
+    return render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <TeamMembersList />
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("组里只有待接受的人：写「N 人待接受邀请」并列出名字，不写「组里还没有成员」", async () => {
+    api.teamView.mockReset().mockResolvedValue({
+      id: "g1",
+      name: "研发组",
+      since: "",
+      members: [],
+      pending: [
+        { name: "member-n", label: "妮娜" },
+        { name: "member-b", label: "鲍勃" },
+      ],
+    })
+    makeAvailable([{ id: "g1", name: "研发组" }])
+    renderZh()
+    await act(async () => {})
+    expect(screen.queryByText("组里还没有成员")).toBeNull()
+    expect(screen.getByText("2 人待接受邀请")).toBeTruthy()
+    const rows = Array.from(
+      document.querySelectorAll("[data-team-pending-member]")
+    ).map((el) => el.getAttribute("data-team-pending-member"))
+    expect(rows).toEqual(["member-n", "member-b"])
+    expect(screen.getByText("妮娜")).toBeTruthy()
+    expect(screen.getAllByText("待接受")).toHaveLength(2)
+  })
+
+  it("有已接受的成员也有待接受的：成员照常画，待接受的另列一节", async () => {
+    api.teamView.mockReset().mockResolvedValue({
+      ...teamOf("研发组"),
+      pending: [{ name: "member-n", label: "妮娜" }],
+    })
+    makeAvailable([{ id: "g1", name: "研发组" }])
+    renderZh()
+    await act(async () => {})
+    expect(document.querySelectorAll("[data-team-member]")).toHaveLength(2)
+    expect(
+      document.querySelector('[data-team-pending-member="member-n"]')
+        ?.textContent
+    ).toContain("妮娜")
+    expect(screen.queryByText("组里还没有成员")).toBeNull()
+  })
+})

@@ -94,10 +94,22 @@ export interface TeamGroupNotice {
   leaders: string[]
 }
 
+/**
+ * 别人把我加进组、我还没接受的邀请（#2591，控制面 0.18 起进组要本人接受）。
+ * `id` 是组的编号，接受、拒绝时原样传回。
+ */
+export interface TeamGroupInvite {
+  id: string
+  groupName: string
+  leaders: string[]
+}
+
 export interface CoworkTeamSummary {
   sharedNew: number
   commentUnread: { total: number; sessions: TeamCommentUnreadSession[] }
   groupNotices: TeamGroupNotice[]
+  /** 读进来时总会填；手写的数据（测试）可以不写，当没有邀请。 */
+  groupInvites?: TeamGroupInvite[]
 }
 
 export interface TeamTargets {
@@ -240,6 +252,11 @@ export interface TeamView {
   name: string
   since: string
   members: TeamMember[]
+  /**
+   * 已经加进组、本人还没接受邀请的人（只给组长，只有名字，#2591）。读进来时
+   * 总会填；手写的数据（测试）可以不写，当没有。
+   */
+  pending?: TeamUser[]
 }
 
 export interface TeamSearchHit {
@@ -435,6 +452,21 @@ export function normalizeTeamSummary(raw: unknown): CoworkTeamSummary {
         }
       })
     ),
+    groupInvites: compact(
+      arr(r.groupInvites).map((item): TeamGroupInvite | null => {
+        const n = obj(item)
+        const id = str(n.id)
+        if (!id) return null
+        return {
+          id,
+          groupName: str(n.groupName) || str(n.name),
+          // 组长写成名字的文字；给的是 { name, label } 也认
+          leaders: arr(n.leaders)
+            .map((l) => (typeof l === "string" ? l : (user(l)?.label ?? "")))
+            .filter(Boolean),
+        }
+      })
+    ),
   }
 }
 
@@ -617,6 +649,7 @@ export function normalizeTeamView(raw: unknown): TeamView {
         }
       })
     ),
+    pending: compact(arr(r.pending).map(user)),
   }
 }
 
@@ -918,6 +951,23 @@ export async function teamGroupNoticeDismiss(noticeId: string): Promise<void> {
   await callCoworkTeam("group_notice_dismiss", {
     noticeId: teamNumericId(noticeId),
   })
+}
+
+/**
+ * 接受 / 拒绝进组邀请（#2591）。组的编号 `group` 和 `id` 两个名字都给：
+ * 本仓库这时拉到的控制面还没有这两个操作，两种写法都认得。
+ */
+function inviteArgs(groupId: string): Record<string, unknown> {
+  const id = teamNumericId(groupId)
+  return { group: id, id }
+}
+
+export async function teamGroupInviteAccept(groupId: string): Promise<void> {
+  await callCoworkTeam("group_invite_accept", inviteArgs(groupId))
+}
+
+export async function teamGroupInviteDecline(groupId: string): Promise<void> {
+  await callCoworkTeam("group_invite_decline", inviteArgs(groupId))
 }
 
 /** 工作界面会话的数字 id 转成契约里的 `id`（十进制字符串）；草稿等没有数字号的给 null。 */

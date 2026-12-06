@@ -313,11 +313,24 @@ export function TeamMembersList({
             </button>
           </div>
         )}
-        {view !== null && view.members.length === 0 && (
-          <p className="px-2 py-2 text-[0.75rem] text-muted-foreground">
-            {t("teamEmpty")}
-          </p>
-        )}
+        {view !== null &&
+          view.members.length === 0 &&
+          (view.pending ?? []).length === 0 && (
+            <p className="px-2 py-2 text-[0.75rem] text-muted-foreground">
+              {t("teamEmpty")}
+            </p>
+          )}
+        {/* 只有还没接受邀请的人（#2591）：组不是空的，只是他们还没确认 */}
+        {view !== null &&
+          view.members.length === 0 &&
+          (view.pending ?? []).length > 0 && (
+            <p
+              data-team-pending-only=""
+              className="px-2 py-2 text-[0.75rem] text-muted-foreground"
+            >
+              {t("teamPendingOnly", { count: (view.pending ?? []).length })}
+            </p>
+          )}
         {view !== null && (
           <ul className="flex flex-col gap-px">
             {view.members.map((member) => {
@@ -435,6 +448,39 @@ export function TeamMembersList({
               )
             })}
           </ul>
+        )}
+        {/* 加进组、本人还没接受邀请的人：只有名字，接受以前组长看不到他的会话 */}
+        {view !== null && (view.pending ?? []).length > 0 && (
+          <section data-team-pending="" className="mt-1">
+            {view.members.length > 0 && (
+              <p className="px-2 pt-1 pb-0.5 text-[0.6875rem] text-muted-foreground">
+                {t("teamPendingTitle")}
+              </p>
+            )}
+            <ul className="flex flex-col gap-px">
+              {(view.pending ?? []).map((p) => (
+                <li
+                  key={p.name}
+                  data-team-pending-member={p.name}
+                  title={p.label}
+                  className="flex h-[1.9375rem] min-w-0 items-center gap-[0.375rem] rounded-[0.625rem] pl-[1.0625rem] pr-[0.375rem] text-sidebar-foreground"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-full bg-muted text-[0.625rem] font-medium leading-none text-muted-foreground"
+                  >
+                    {ownerInitial(p.label)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-muted-foreground">
+                    {p.label}
+                  </span>
+                  <span className="shrink-0 rounded border border-border px-1.5 text-[0.6875rem] text-muted-foreground">
+                    {t("teamPendingBadge")}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
       </div>
     </div>

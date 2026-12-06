@@ -21,6 +21,9 @@ const api = vi.hoisted(() => ({
   teamSharedSeen: vi.fn(),
   teamCommentsSeen: vi.fn(),
   teamGroupNoticeDismiss: vi.fn(),
+  teamGroupInviteAccept: vi.fn<(id: string) => Promise<void>>(),
+  teamGroupInviteDecline: vi.fn<(id: string) => Promise<void>>(),
+  refreshCoworkTeamSummary: vi.fn<() => Promise<boolean>>(),
   teamView: vi.fn(),
   call: vi.fn(),
 }))
@@ -32,6 +35,9 @@ vi.mock("@/lib/cowork/team", async (importOriginal) => {
     teamSharedSeen: api.teamSharedSeen,
     teamCommentsSeen: api.teamCommentsSeen,
     teamGroupNoticeDismiss: api.teamGroupNoticeDismiss,
+    teamGroupInviteAccept: api.teamGroupInviteAccept,
+    teamGroupInviteDecline: api.teamGroupInviteDecline,
+    refreshCoworkTeamSummary: api.refreshCoworkTeamSummary,
     teamView: api.teamView,
   }
 })
@@ -156,6 +162,9 @@ beforeEach(() => {
   api.teamSharedSeen.mockReset().mockResolvedValue({})
   api.teamCommentsSeen.mockReset().mockResolvedValue({})
   api.teamGroupNoticeDismiss.mockReset().mockResolvedValue(undefined)
+  api.teamGroupInviteAccept.mockReset().mockResolvedValue(undefined)
+  api.teamGroupInviteDecline.mockReset().mockResolvedValue(undefined)
+  api.refreshCoworkTeamSummary.mockReset().mockResolvedValue(true)
   api.teamView.mockReset().mockRejectedValue(new Error("not called"))
   api.call.mockReset().mockResolvedValue({})
 })
@@ -756,5 +765,87 @@ describe("waitForOwnConversation", () => {
       })
     })
     await expect(pending).resolves.toBeNull()
+  })
+})
+
+describe("进组邀请（#2591）", () => {
+  const WITH_INVITE: CoworkTeamSummary = {
+    ...SUMMARY,
+    groupInvites: [{ id: "5", groupName: "研发组", leaders: ["Alice"] }],
+  }
+
+  it("邀请算进未读数，收件箱里写明组长能看到全部会话，带接受、拒绝按钮", async () => {
+    makeAvailable(WITH_INVITE)
+    renderInbox()
+    expect(
+      inboxButton().querySelector("[data-team-inbox-count]")?.textContent
+    ).toBe("8")
+    await openInbox()
+    const entry = inboxItem("invite:5")
+    expect(entry.textContent).toContain("研发组")
+    expect(entry.textContent).toContain("Alice")
+    expect(entry.textContent).toContain("including ones from before you join")
+    expect(
+      Array.from(entry.querySelectorAll("button")).map((b) => b.textContent)
+    ).toEqual(["Accept", "Decline"])
+    // 筛「组」也看得到
+    fireEvent.click(screen.getByRole("button", { name: "Groups" }))
+    expect(itemKeys()).toContain("invite:5")
+  })
+
+  it("点接受调 group_invite_accept，成功后这条消失并马上重拉 summary", async () => {
+    makeAvailable(WITH_INVITE)
+    renderInbox()
+    await openInbox()
+    fireEvent.click(
+      Array.from(inboxItem("invite:5").querySelectorAll("button")).find(
+        (b) => b.textContent === "Accept"
+      )!
+    )
+    expect(api.teamGroupInviteAccept).toHaveBeenCalledWith("5")
+    await waitFor(() => expect(itemKeys()).not.toContain("invite:5"))
+    expect(useCoworkTeamStore.getState().summary?.groupInvites).toEqual([])
+    expect(api.refreshCoworkTeamSummary).toHaveBeenCalled()
+  })
+
+  it("点拒绝调 group_invite_decline", async () => {
+    makeAvailable(WITH_INVITE)
+    renderInbox()
+    await openInbox()
+    fireEvent.click(
+      Array.from(inboxItem("invite:5").querySelectorAll("button")).find(
+        (b) => b.textContent === "Decline"
+      )!
+    )
+    expect(api.teamGroupInviteDecline).toHaveBeenCalledWith("5")
+    expect(api.teamGroupInviteAccept).not.toHaveBeenCalled()
+    await waitFor(() => expect(itemKeys()).not.toContain("invite:5"))
+  })
+
+  it("接受失败：邀请留在原处，写出没成功，按钮还能再点", async () => {
+    api.teamGroupInviteAccept.mockRejectedValue(new Error("boom"))
+    makeAvailable(WITH_INVITE)
+    renderInbox()
+    await openInbox()
+    const accept = () =>
+      Array.from(inboxItem("invite:5").querySelectorAll("button")).find(
+        (b) => b.textContent === "Accept"
+      )!
+    fireEvent.click(accept())
+    await waitFor(() =>
+      expect(inboxItem("invite:5").textContent).toContain("boom")
+    )
+    expect(useCoworkTeamStore.getState().summary?.groupInvites).toHaveLength(1)
+    expect(accept().disabled).toBe(false)
+  })
+
+  it("全部标已读不替人接受或拒绝邀请", async () => {
+    makeAvailable(WITH_INVITE)
+    renderInbox()
+    await openInbox()
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
+    expect(api.teamGroupInviteAccept).not.toHaveBeenCalled()
+    expect(api.teamGroupInviteDecline).not.toHaveBeenCalled()
+    expect(itemKeys()).toContain("invite:5")
   })
 })

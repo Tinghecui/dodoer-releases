@@ -1,10 +1,11 @@
 "use client"
 
 // CoTeam 的收件箱（#1235 第 6 行）：侧栏顶部铃铛右边一个按钮，带未读数；
-// 点开是一条流：新分享、我的会话上的新留言、对我留言的回复、被加入组的提示。
-// 铃铛本身（按会话动态排序的开关）不动。
+// 点开是一条流：新分享、我的会话上的新留言、对我留言的回复、被加入组的提示、
+// 还没接受的进组邀请（#2591，带「接受 / 拒绝」）。铃铛本身（按会话动态排序的开关）不动。
 //
-// 未读数 = 新分享数 + 未读留言数 + 未处理的进组提示数，全部来自 `summary`。
+// 未读数 = 新分享数 + 未读留言数 + 未处理的进组提示数 + 没处理的进组邀请数，全部来自 `summary`。
+// 进组邀请要本人点接受或拒绝才算处理，「全部标已读」不替人做这个决定。
 // 留言、回复、进组提示的条目直接用 `summary` 里的；新分享的说明和标题要从
 // `shared` 拿：只在收件箱打开时拉，开着期间每来一次新的 `summary` 再拉（不自己
 // 另起轮询）。团队功能不可用时按钮不画，什么请求都不发。
@@ -27,7 +28,10 @@ import {
 import { formatBadgeCount } from "@/components/conversations/sidebar-unread-badge"
 import {
   TEAM_SIGNED_OUT_CODE,
+  refreshCoworkTeamSummary,
   teamCommentsSeen,
+  teamGroupInviteAccept,
+  teamGroupInviteDecline,
   teamGroupNoticeDismiss,
   teamShared,
   teamSharedSeen,
@@ -35,6 +39,7 @@ import {
   toCoworkTeamError,
   type CoworkTeamSummary,
   type TeamCommentUnreadSession,
+  type TeamGroupInvite,
   type TeamGroupNotice,
   type TeamGroupRef,
   type TeamSharedItem,
@@ -54,13 +59,14 @@ import {
 import { openOwnSessionComments } from "./session-comments"
 import { sortSharedItems } from "./shared-with-me-list"
 
-/** 收件箱的未读数：新分享数 + 未读留言数 + 未处理的进组提示数。 */
+/** 收件箱的未读数：新分享数 + 未读留言数 + 未处理的进组提示数 + 进组邀请数。 */
 export function teamInboxUnread(summary: CoworkTeamSummary | null): number {
   if (!summary) return 0
   return (
     summary.sharedNew +
     summary.commentUnread.total +
-    summary.groupNotices.length
+    summary.groupNotices.length +
+    (summary.groupInvites ?? []).length
   )
 }
 
@@ -85,6 +91,7 @@ type InboxEntry =
   | { kind: "comment"; key: string; session: TeamCommentUnreadSession }
   | { kind: "reply"; key: string; session: TeamCommentUnreadSession }
   | { kind: "group"; key: string; notice: TeamGroupNotice }
+  | { kind: "invite"; key: string; invite: TeamGroupInvite }
 
 function sessionKey(x: { owner: string; id: string }): string {
   return `${x.owner}/${x.id}`
@@ -95,7 +102,7 @@ function matchesFilter(entry: InboxEntry, filter: TeamInboxFilter): boolean {
   if (filter === "shares") return entry.kind === "share"
   if (filter === "comments")
     return entry.kind === "comment" || entry.kind === "reply"
-  return entry.kind === "group"
+  return entry.kind === "group" || entry.kind === "invite"
 }
 
 /**
@@ -246,6 +253,13 @@ function withoutNotice(noticeId: string) {
   })
 }
 
+function withoutInvite(groupId: string) {
+  return (s: CoworkTeamSummary): CoworkTeamSummary => ({
+    ...s,
+    groupInvites: (s.groupInvites ?? []).filter((i) => i.id !== groupId),
+  })
+}
+
 export function TeamInbox({
   onOpenOwnSession,
   onOpenEntry,
@@ -292,6 +306,14 @@ function TeamInboxButton({
   // 最后一次分享列表请求还没回来：这时手上的列表（上次打开时拉的）可能是旧的，
   // 全部标已读和回复条目的访问来源都不能拿它当准。
   const sharedPending = useRef(false)
+  // 正在接受 / 拒绝的邀请（组编号）：期间按钮点不了。
+  const [inviteBusy, setInviteBusy] = useState<ReadonlySet<string>>(
+    () => new Set()
+  )
+  // 接受 / 拒绝没成功的邀请：组编号 → 出错的说明。邀请留在原处，可以再点。
+  const [inviteErrors, setInviteErrors] = useState<
+    Readonly<Record<string, string>>
+  >({})
   const unread = teamInboxUnread(summary)
 
   // 拉一次分享列表，拉到后把列表交给 `onList`（只在这是最后一次请求时）。
@@ -391,8 +413,48 @@ function TeamInboxButton({
     [patch]
   )
 
+  // 接受或拒绝一份进组邀请：成功了才从收件箱拿掉（再马上重拉一次 summary）；
+  // 没成功就留着，写明没成功，按钮还能再点。
+  const answerInvite = useCallback(
+    (invite: TeamGroupInvite, accept: boolean) => {
+      const id = invite.id
+      setInviteBusy((prev) => new Set(prev).add(id))
+      setInviteErrors((prev) => {
+        if (!(id in prev)) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
+      const call = accept ? teamGroupInviteAccept : teamGroupInviteDecline
+      const settle = () => {
+        if (!mounted.current) return
+        setInviteBusy((prev) => {
+          const next = new Set(prev)
+          next.delete(id)
+          return next
+        })
+      }
+      call(id).then(
+        () => {
+          settle()
+          patch(withoutInvite(id))
+          void refreshCoworkTeamSummary().catch(() => false)
+        },
+        (err: unknown) => {
+          settle()
+          const e = toCoworkTeamError(err)
+          if (!mounted.current || e.code === TEAM_SIGNED_OUT_CODE) return
+          setInviteErrors((prev) => ({ ...prev, [id]: e.message || e.code }))
+        }
+      )
+    },
+    [patch]
+  )
+
   const entries = useMemo((): InboxEntry[] => {
     const list: InboxEntry[] = []
+    for (const invite of summary?.groupInvites ?? [])
+      list.push({ kind: "invite", key: `invite:${invite.id}`, invite })
     for (const notice of summary?.groupNotices ?? [])
       list.push({ kind: "group", key: `group:${notice.id}`, notice })
     for (const item of shared ?? [])
@@ -414,7 +476,7 @@ function TeamInboxButton({
 
   const openEntry = useCallback(
     (entry: InboxEntry) => {
-      // 进组提示没有「打开」，这里只有分享、留言、回复三种。
+      // 进组提示、邀请没有「打开」，这里只有分享、留言、回复三种。
       onOpenEntry?.()
       if (entry.kind === "share") {
         openSharedItem(entry.item)
@@ -464,6 +526,8 @@ function TeamInboxButton({
     (entry: InboxEntry) => {
       if (entry.kind === "share") markShareSeen(entry.item)
       else if (entry.kind === "group") dismissNotice(entry.notice)
+      // 邀请只能本人点接受或拒绝，标已读不动它
+      else if (entry.kind === "invite") return
       else markCommentsSeen(entry.session)
     },
     [markShareSeen, dismissNotice, markCommentsSeen]
@@ -597,7 +661,45 @@ function TeamInboxButton({
                 data-inbox-item={entry.key}
                 className="group flex min-w-0 items-start gap-1 rounded-[0.625rem] px-1 py-1 hover:bg-[var(--g-hover)]"
               >
-                {entry.kind === "group" ? (
+                {entry.kind === "invite" ? (
+                  <div className="flex min-w-0 flex-1 flex-col gap-1 px-1">
+                    <p className="text-[0.75rem] break-words">
+                      {entry.invite.leaders.length > 0
+                        ? t("inboxGroupInvite", {
+                            group: entry.invite.groupName,
+                            leaders: leadersOf(entry.invite.leaders),
+                          })
+                        : t("inboxGroupInviteNoLeader", {
+                            group: entry.invite.groupName,
+                          })}
+                    </p>
+                    {inviteErrors[entry.invite.id] !== undefined && (
+                      <p className="text-[0.6875rem] break-words text-destructive">
+                        {t("inboxGroupInviteFailed", {
+                          message: inviteErrors[entry.invite.id],
+                        })}
+                      </p>
+                    )}
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        disabled={inviteBusy.has(entry.invite.id)}
+                        onClick={() => answerInvite(entry.invite, true)}
+                        className="inline-flex h-6 shrink-0 items-center rounded-md bg-primary px-2 text-[0.6875rem] text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        {t("inboxGroupInviteAccept")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={inviteBusy.has(entry.invite.id)}
+                        onClick={() => answerInvite(entry.invite, false)}
+                        className="inline-flex h-6 shrink-0 items-center rounded-md px-2 text-[0.6875rem] text-muted-foreground hover:bg-[var(--g-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        {t("inboxGroupInviteDecline")}
+                      </button>
+                    </div>
+                  </div>
+                ) : entry.kind === "group" ? (
                   <>
                     <p className="min-w-0 flex-1 px-1 text-[0.75rem] break-words">
                       {entry.notice.leaders.length > 0
@@ -651,7 +753,7 @@ function TeamInboxButton({
 function InboxEntryText({
   entry,
 }: {
-  entry: Exclude<InboxEntry, { kind: "group" }>
+  entry: Exclude<InboxEntry, { kind: "group" } | { kind: "invite" }>
 }) {
   const t = useTranslations("CoworkTeam")
   if (entry.kind === "share") {

@@ -471,3 +471,60 @@ describe("登录过期、服务器太老（#1882 完成标准 8）", () => {
     expect(await screen.findByText(T.adminForbidden)).toBeInTheDocument()
   })
 })
+
+describe("待接受的成员（#2591）", () => {
+  const PENDING_GROUP = {
+    id: 1,
+    name: "预发测试组",
+    members: [
+      { name: "alice", label: "爱丽丝", role: "leader", disabled: false },
+      {
+        name: "bob",
+        label: "鲍勃",
+        role: "member",
+        disabled: false,
+        pending: true,
+      },
+    ],
+  }
+
+  it("没接受邀请的人标「待接受」，移出按钮改成撤回邀请", async () => {
+    route({
+      groups: () => ({ groups: [PENDING_GROUP] }),
+      group_member_remove: () => ({
+        ...PENDING_GROUP,
+        members: [PENDING_GROUP.members[0]],
+      }),
+    })
+    renderGroups(true)
+    const card = await groupCard()
+    const bob = memberRow(card, "鲍勃")
+    expect(within(bob).getByText(T.adminGroupPendingBadge)).toBeInTheDocument()
+    expect(
+      within(bob).queryByRole("button", { name: T.adminGroupMemberRemove })
+    ).not.toBeInTheDocument()
+    // 已接受的人不标
+    expect(
+      within(memberRow(card, "爱丽丝")).queryByText(T.adminGroupPendingBadge)
+    ).not.toBeInTheDocument()
+
+    fireEvent.click(
+      within(bob).getByRole("button", { name: T.adminGroupInviteWithdraw })
+    )
+    await answerConfirm(
+      fill(T.adminConfirmGroupInviteWithdrawTitle, {
+        name: "鲍勃",
+        group: "预发测试组",
+      }),
+      fill(T.adminConfirmGroupInviteWithdrawBody, { name: "鲍勃" })
+    )
+    await vi.waitFor(() =>
+      expect(within(card).queryByText("鲍勃")).not.toBeInTheDocument()
+    )
+    expect(calls("group_member_remove")[0][1]).toEqual({
+      op: "group_member_remove",
+      id: 1,
+      name: "bob",
+    })
+  })
+})

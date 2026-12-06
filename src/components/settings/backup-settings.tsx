@@ -155,6 +155,9 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
   const [restoring, setRestoring] = useState(false)
   const [staged, setStaged] = useState<StagedRestore | null>(null)
   const [pendingBlocked, setPendingBlocked] = useState(false)
+  // 选的文件上传或准备失败（比如不是备份）时的说明。toast 几秒就消失，
+  // 这里留在面板上，直到用户换一个文件。
+  const [restoreError, setRestoreError] = useState<string | null>(null)
 
   // ── External transcripts (opt-in restore) ──
   const [externalChoice, setExternalChoice] = useState<ExternalChoice>("skip")
@@ -262,8 +265,11 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
             : await prepareBackupSourceWeb(source.origin.uploadId, pass)
         setPreview(prepared.preview)
         setRestoreSource({ ...source, sourceId: prepared.sourceId ?? null })
+        setRestoreError(null)
       } catch (err) {
-        toast.error(localize(err))
+        const message = localize(err)
+        toast.error(message)
+        setRestoreError(message)
         setPreview(null)
         setRestoreSource({ ...source, sourceId: null })
       } finally {
@@ -291,6 +297,7 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
     setPreview(null)
     setStaged(null)
     setRestorePassphrase("")
+    setRestoreError(null)
     resetExternalState()
     await runPrepare(source, null)
   }, [runPrepare, resetExternalState, releasePrepared, restoreSource])
@@ -302,6 +309,7 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
       setPreview(null)
       setStaged(null)
       setRestorePassphrase("")
+      setRestoreError(null)
       resetExternalState()
       setUploading(true)
       try {
@@ -314,7 +322,9 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
         setRestoreSource(source)
         await runPrepare(source, null)
       } catch (err) {
-        toast.error(localize(err))
+        const message = localize(err)
+        toast.error(message)
+        setRestoreError(message)
       } finally {
         setUploading(false)
       }
@@ -655,6 +665,15 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
             />
           )}
         </div>
+
+        {restoreError && (
+          <div
+            role="alert"
+            className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-2xs text-destructive"
+          >
+            {restoreError}
+          </div>
+        )}
 
         {pendingBlocked && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-2xs text-amber-500">

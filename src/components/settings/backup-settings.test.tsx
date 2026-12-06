@@ -373,6 +373,50 @@ describe("BackupSettings — restore", () => {
     )
   })
 
+  it("keeps a visible error on the panel when the picked file is not a backup", async () => {
+    vi.mocked(prepareBackupSourceWeb).mockRejectedValueOnce({
+      code: "invalid_input",
+      message: "unknown format",
+      i18n_key: "backup.restore.error.unknownFormat",
+    })
+    renderSettings()
+    await openRestoreTab()
+    const input = document.querySelector(
+      'input[type="file"][accept*=".codegbak"]'
+    ) as HTMLInputElement
+    Object.defineProperty(input, "files", {
+      value: [new File(["x"], "photo.png")],
+      configurable: true,
+    })
+    fireEvent.change(input)
+
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(
+      enMessages.backup.restore.error.unknownFormat
+    )
+    expect(
+      screen.getByRole("button", { name: t.restore.button })
+    ).toBeDisabled()
+
+    // 再选一个能准备成功的文件，错误提示就消失
+    vi.mocked(prepareBackupSourceWeb).mockResolvedValue({
+      sourceId: "s1",
+      preview: {
+        encrypted: false,
+        needsPassphrase: false,
+        manifest: manifest(),
+        compatible: true,
+      },
+    } as never)
+    Object.defineProperty(input, "files", {
+      value: [new File(["x"], "b.codeg.zip")],
+      configurable: true,
+    })
+    fireEvent.change(input)
+    await screen.findByText(t.restore.preview.title)
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+
   it("offers an escape hatch when a restore is already staged", async () => {
     vi.mocked(stageRestoreWeb).mockRejectedValue({
       code: "already_exists",

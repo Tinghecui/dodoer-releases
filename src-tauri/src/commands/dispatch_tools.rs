@@ -497,7 +497,9 @@ fn send_answer_text(sent: &crate::commands::dispatch_send::SendOutcome) -> Strin
     };
     let queued_hint = if sent.result == SendResult::Queued {
         " It goes out once that session's turn ends and nothing waits on the user; \
-         wait_sessions reports when it is sent."
+         wait_sessions reports when it is sent, or `dropped` with the reason (for example \
+         the user cancelled it in the session). The queue_id is internal, only for \
+         wait_sessions: never show it to the user, refer to the message by its content."
     } else {
         ""
     };
@@ -1444,6 +1446,22 @@ pub fn claude_project_dir_name(path: &str) -> String {
 mod tests {
     use super::*;
     use crate::db::entities::conversation::{self as conv_entity, ConversationKind};
+
+    /// #2705：排队成功的回执写明 `queue_id` 是内部编号，不要告诉用户。
+    #[test]
+    fn the_queued_receipt_says_the_queue_id_is_internal() {
+        use crate::commands::dispatch_send::{SendOutcome, SendResult};
+        let text = send_answer_text(&SendOutcome {
+            session_id: 7,
+            link: "codeg://conversation/7".to_string(),
+            result: SendResult::Queued,
+            queue_id: Some("q7-abc-1".to_string()),
+            resumed: false,
+        });
+        assert!(text.contains("q7-abc-1"), "{text}");
+        assert!(text.contains("internal"), "{text}");
+        assert!(text.contains("never show it to the user"), "{text}");
+    }
     use crate::db::entities::folder as folder_entity;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
     use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};

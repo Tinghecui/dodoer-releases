@@ -28,7 +28,7 @@ use crate::acp::manager::ConnectionManager;
 use crate::db::service::conversation_service;
 use crate::db::AppDatabase;
 
-use super::dispatch_send::{DispatchSessions, DriverError};
+use super::dispatch_send::{DispatchSessions, DriverError, QueueDropWhy};
 
 /// 事件里带的错误最多这么多个字符。
 pub const WATCH_EXCERPT_CHARS: usize = 200;
@@ -210,6 +210,8 @@ pub enum WatchEventKind {
         queue_id: String,
         /// 原文的前 [`QUEUED_DROPPED_EXCERPT_CHARS`] 个字符。
         text_excerpt: String,
+        /// #2705：用户亲自接手，还是用户在会话里取消了。
+        why: QueueDropWhy,
     },
     /// 在跑，但从 `last_progress_at` 起安静了至少卡住分钟数。
     SuspectedStall {
@@ -304,11 +306,14 @@ impl WatchEvent {
             WatchEventKind::Errored { error_excerpt } => {
                 format!("出错了：「{}」", error_excerpt.trim())
             }
-            WatchEventKind::QueuedDropped { text_excerpt, .. } => {
-                format!(
-                    "排着的那条没发：用户亲自接手了（原文：「{}」）",
-                    text_excerpt.trim()
-                )
+            WatchEventKind::QueuedDropped {
+                text_excerpt, why, ..
+            } => {
+                let what = match why {
+                    QueueDropWhy::UserTookOver => "用户亲自接手了",
+                    QueueDropWhy::UserCancelled => "用户在会话里取消了",
+                };
+                format!("排着的那条没发：{what}（原文：「{}」）", text_excerpt.trim())
             }
             WatchEventKind::AwaitingUser {
                 reason, via_child, ..
@@ -932,7 +937,8 @@ impl DispatchWatch {
         let sights = self.eyes.sights(&ids).await;
         let mut state = self.state.lock().await;
         let mut events = state.judge.observe(&roster, &sights, now, &settings, false);
-        // #1993：因为用户接手丢掉的排队消息，作为那个会话的一件事报（总开关关着时也取走）。
+        // #1993：因为用户接手丢掉的排队消息，作为那个会话的一件事报（总开关关着时也取走）；
+        // #2705：用户在会话里取消的也一样。
         for dropped in self.sessions.take_dropped_for_watch() {
             let sight = sights
                 .iter()
@@ -948,6 +954,7 @@ impl DispatchWatch {
                         .chars()
                         .take(QUEUED_DROPPED_EXCERPT_CHARS)
                         .collect(),
+                    why: dropped.why,
                 },
                 direct_user: sight.and_then(|s| s.direct_user_note(now)),
             });
@@ -2518,6 +2525,54 @@ mod task_tests {
         });
         w.at(1200).await;
         assert!(w.watch.pending_events().await.is_empty());
+    }
+
+    /// #2705：用户在会话里取消了调度员排着的一条：下一条巡检消息写「用户在会话里取消了」
+    /// 和原文，不写「用户亲自接手了」，也不露排队编号。
+    #[tokio::test]
+    async fn a_queued_message_cancelled_by_the_user_is_reported() {
+        use crate::acp::delegation::transport::DispatchSendMode;
+        use crate::commands::dispatch_send::SendResult;
+        let w = w().await;
+        let s = w.watched().await;
+        let d = w.dispatcher().await;
+        w.driver.set(s, |n| {
+            n.conn_id = Some(format!("conn-{s}"));
+            n.running = true;
+        });
+        let out = w
+            .sessions
+            .send_to_session(d, s, "END-2 收尾", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        assert_eq!(out.result, SendResult::Queued);
+        let queue_id = out.queue_id.unwrap();
+        assert!(w.sessions.cancel_queued(&queue_id));
+
+        w.see(SessionSight {
+            conversation_id: s,
+            title: format!("任务{s}"),
+            connection_id: Some(format!("c-{s}")),
+            running: true,
+            last_progress_at: Some(t0()),
+            prompt_started_at: Some(t0()),
+            ..Default::default()
+        });
+        w.at(60).await;
+        let pending = w.watch.pending_events().await;
+        let dropped: Vec<_> = pending
+            .iter()
+            .filter(|e| matches!(e.kind, WatchEventKind::QueuedDropped { .. }))
+            .collect();
+        assert_eq!(dropped.len(), 1, "{pending:?}");
+        let text = dropped[0].describe();
+        assert!(
+            text.contains("排着的那条没发：用户在会话里取消了"),
+            "{text}"
+        );
+        assert!(text.contains("「END-2 收尾」"), "{text}");
+        assert!(!text.contains("亲自接手"), "{text}");
+        assert!(!text.contains(&queue_id), "{text}");
     }
 
     /// 完成标准 8：到点有在跑的会话时发汇总（不等合并窗口），没有时跳过；间隔从上一次

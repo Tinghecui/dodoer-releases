@@ -49,6 +49,8 @@ pub const DISPATCH_QUEUE_CHANGED_EVENT: &str = "dispatch-queue://changed";
 const FINISHED_KEEP: usize = 500;
 /// `wait_sessions` 每个会话最多报这么多条排队记录（新的在后）。
 const QUEUE_REPORT_MAX: usize = 20;
+/// #2705：用户取消的那条，原因里带原文的前这么多个字符。
+const CANCELLED_REASON_EXCERPT_CHARS: usize = 60;
 /// 排队的消息在等目标空下来时，除了连接事件，隔这么久也再看一眼：防止某种
 /// 没有事件的收尾（比如后台那一轮悄悄结束）让消息一直卡着。
 const QUEUE_RECHECK: Duration = Duration::from_secs(15);
@@ -458,13 +460,24 @@ struct Observed {
     queue: Vec<QueueEntry>,
 }
 
-/// #1993：排队以后用户亲自接手、没发出去的一条，交给巡检在下一条消息里报。
+/// 排着的一条为什么没发（巡检消息里按它写）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueDropWhy {
+    /// #1993：排队以后用户亲自在这个会话里说了话。
+    UserTookOver,
+    /// #2705：用户在会话里点了取消。
+    UserCancelled,
+}
+
+/// #1993：排队以后用户亲自接手、没发出去的一条，交给巡检在下一条消息里报；
+/// #2705：用户在会话里取消的一条也一样。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DroppedForWatch {
     pub session_id: i32,
     pub queue_id: String,
     /// 调度员给的原文（不带「〔来自调度员〕」那一行）。
     pub text: String,
+    pub why: QueueDropWhy,
 }
 
 /// #1993：用户亲自接手着一个会话（[`DIRECT_USER_HOLD`] 之内亲自说过话、之后没交还）。
@@ -929,6 +942,7 @@ impl DispatchSessions {
                             session_id,
                             queue_id: head.queue_id.clone(),
                             text: head.text.clone(),
+                            why: QueueDropWhy::UserTookOver,
                         });
                 }
                 continue;
@@ -1045,12 +1059,40 @@ impl DispatchSessions {
     }
 
     /// 界面上点了取消：还没发的那条不发了，记成 `dropped`。已经发出或不认识的返回假。
+    /// #2705：原因写成调度员能直接转述的话，带上原文的开头（调度员不用靠编号认是
+    /// 哪条），并交给巡检，下一条巡检消息告诉调度员。
     pub fn cancel_queued(&self, queue_id: &str) -> bool {
-        self.finish(
-            queue_id,
-            QueueStatus::Dropped,
-            Some("cancelled by the user".to_string()),
-        )
+        let Some(item) = self
+            .lock()
+            .items
+            .iter()
+            .find(|i| i.queue_id == queue_id && i.status == QueueStatus::Waiting)
+            .cloned()
+        else {
+            return false;
+        };
+        let head: String = item
+            .text
+            .trim()
+            .chars()
+            .take(CANCELLED_REASON_EXCERPT_CHARS)
+            .collect();
+        let reason = format!(
+            "cancelled by the user in the session (用户在会话里取消了这条，原文：「{head}」)"
+        );
+        if !self.finish(queue_id, QueueStatus::Dropped, Some(reason)) {
+            return false;
+        }
+        self.dropped_for_watch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(DroppedForWatch {
+                session_id: item.session_id,
+                queue_id: item.queue_id,
+                text: item.text,
+                why: QueueDropWhy::UserCancelled,
+            });
+        true
     }
 
     /// `wait_sessions`。
@@ -1692,6 +1734,20 @@ mod tests {
         assert!(f.driver.sends().is_empty());
         let report = f.sessions.queue_report(id, &[]);
         assert_eq!(report[0].status, QueueStatus::Dropped);
+        // #2705：原因写明是用户在会话里取消的，带上原文，调度员不用靠编号认。
+        let reason = report[0].reason.clone().unwrap_or_default();
+        assert!(
+            reason.contains("cancelled by the user in the session"),
+            "{reason}"
+        );
+        assert!(reason.contains("用户在会话里取消了这条"), "{reason}");
+        assert!(reason.contains("「算了」"), "{reason}");
+        // 也交给巡检，下一条巡检消息告诉调度员。
+        let dropped = f.sessions.take_dropped_for_watch();
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(dropped[0].session_id, id);
+        assert_eq!(dropped[0].queue_id, queue_id);
+        assert_eq!(dropped[0].text, "算了");
     }
 
     /// `steer`：目标在跑时送进这一轮（插话那条路），不当新消息发。

@@ -136,6 +136,12 @@ pub const RULES_CONTENT: &str = "\
 - 用户亲自说话后 30 分钟内，后端会挡住你往这个会话发话（`send_to_session` 的 `queue`、`steer`、`interrupt` 都会被拒）；你之前排着、还没发出去的消息也不会再发，巡检会告诉你「排着的那条没发」。
 - 要往这个会话发话，先问用户。只有用户明确说「交还」「你接着管」「可以发了」这类话时，才用 `watch_sessions` 的 `handback` 交还，再发。`watch_sessions` 返回的 `user_took_over_minutes_ago` 说明用户接手了几分钟。
 
+## 排着的消息
+
+- 用 `send_to_session` 的 `queue` 排了消息、用户问进展时，先用 `wait_sessions`（`wait_ms` 给 0，`queue_ids` 带上你拿到的编号）查一遍这些消息的状态，再回答：`sent` 是发出去了，`waiting` 是还在排，`dropped` 是没发、不会再发。
+- `dropped` 的照 `reason` 告诉用户为什么没发：写着用户在会话里取消的，就说这条被用户取消了，不要再说它很快会发；巡检写「排着的那条没发」时也一样。
+- `queue_id` 是内部编号，只在调 `wait_sessions` 时用，不要写进给用户的回复：向用户提到某条排队消息时，用它的内容指代（比如「让它收尾的那条」）。
+
 ## 汇报和记忆
 
 - 每次开会话或发话后，告诉用户开了或用了哪个会话（带链接）。
@@ -609,6 +615,20 @@ mod tests {
             "已经没有意义",
             "stale",
             "not_allowed",
+        ] {
+            assert!(
+                RULES_CONTENT.contains(point),
+                "rules must mention `{point}`"
+            );
+        }
+        // #2705：汇报前先查排队消息的状态，被丢掉的照原因说；排队编号不给用户看。
+        for point in [
+            "## 排着的消息",
+            "wait_sessions",
+            "dropped",
+            "被用户取消了",
+            "`queue_id` 是内部编号",
+            "不要写进给用户的回复",
         ] {
             assert!(
                 RULES_CONTENT.contains(point),

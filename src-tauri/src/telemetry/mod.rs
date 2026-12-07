@@ -72,12 +72,29 @@ pub fn take_env_from(handed: Option<BTreeMap<String, String>>) {
             .filter_map(|name| Some((name.clone(), std::env::var(&name).ok()?)))
             .collect()
     });
-    let config = config::resolve(&|k| raw.get(k).cloned());
+    let env = |k: &str| std::env::var(k).ok();
+    let config = config::resolve(&taken_or_env(&raw, &env));
     for name in config::env_names() {
         std::env::remove_var(name);
     }
     let _ = TAKEN.set(config);
     let _ = TAKEN_ENV.set(raw);
+}
+
+/// 算配置时查变量的办法：`CODEG_TELEMETRY_*` 只看 `raw`（交接换上来的程序环境里没有），
+/// 别的（`USER` / `LOGNAME`、桌面子进程标记）照常看进程环境。只看 `raw` 时这些都读不到，
+/// 服务端报的用户成了 `unknown`（12-02 ~ 12-07）。
+fn taken_or_env<'a>(
+    raw: &'a BTreeMap<String, String>,
+    env: &'a dyn Fn(&str) -> Option<String>,
+) -> impl Fn(&str) -> Option<String> + 'a {
+    move |k| {
+        if config::env_names().any(|name| name == k) {
+            raw.get(k).cloned()
+        } else {
+            env(k)
+        }
+    }
 }
 
 /// 启动时读到的 `CODEG_TELEMETRY_*`（[`take_env_from`]），交接时交给新程序。
@@ -383,6 +400,48 @@ mod tests {
 
     fn envelope(dsn: &str) -> String {
         format!("{{\"dsn\":\"{dsn}\",\"sent_at\":\"2026-11-14T00:00:00Z\"}}\n{{\"type\":\"event\"}}\n{{}}\n")
+    }
+
+    fn map_of(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_login_name_is_read_from_the_process_not_the_taken_vars() {
+        let raw = map_of(&[("CODEG_TELEMETRY_DSN", DSN)]);
+        let process = map_of(&[("USER", "cw-james"), ("CODEG_TELEMETRY_ENV", "removed")]);
+        let env = |k: &str| process.get(k).cloned();
+        let lookup = taken_or_env(&raw, &env);
+        let config = config::resolve_with(&lookup, &config::Builtin::default());
+        assert_eq!(config.user, "james");
+        assert_eq!(config.environment, "production");
+        assert_eq!(config.dsn.as_deref(), Some(DSN));
+
+        let process = map_of(&[("LOGNAME", "cw-pat")]);
+        let env = |k: &str| process.get(k).cloned();
+        let lookup = taken_or_env(&raw, &env);
+        let config = config::resolve_with(&lookup, &config::Builtin::default());
+        assert_eq!(config.user, "pat");
+    }
+
+    #[test]
+    fn a_desktop_child_is_told_from_the_process_env() {
+        let builtin = config::Builtin {
+            dsn: Some("https://pub@x.test/10".to_string()),
+            web_dsn: Some("https://pub@x.test/11".to_string()),
+        };
+        let raw = BTreeMap::new();
+        let process = map_of(&[(crate::local_daemon::CHILD_ENV, "1")]);
+        let env = |k: &str| process.get(k).cloned();
+        let config = config::resolve_with(&taken_or_env(&raw, &env), &builtin);
+        assert_eq!(config.environment, config::DESKTOP_LOCAL_ENVIRONMENT);
+
+        let env = |_: &str| None::<String>;
+        let config = config::resolve_with(&taken_or_env(&raw, &env), &builtin);
+        assert_eq!(config.environment, config::COMMUNITY_ENVIRONMENT);
     }
 
     #[test]

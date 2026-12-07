@@ -50,6 +50,25 @@ afterEach(() => {
 })
 
 describe("RemoteConnectionStatus", () => {
+  it("says the local service is reconnecting in a local window", () => {
+    const transport = createHealth()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <RemoteConnectionStatus transport={transport} variant="local" />
+      </NextIntlClientProvider>
+    )
+    act(() => {
+      vi.advanceTimersByTime(4_000)
+    })
+    expect(screen.getByRole("status")).toBeInTheDocument()
+    expect(
+      screen.getByText(enMessages.WebConnection.reconnectingLocalDescription)
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(enMessages.WebConnection.reconnectingDescription)
+    ).not.toBeInTheDocument()
+  })
+
   it("starts the shared proxy but hides brief initial connects", () => {
     const { transport } = renderStatus()
     expect(transport.eventStream).toHaveBeenCalledTimes(1)

@@ -17,11 +17,22 @@
 import type { ServerCompat } from "@/lib/cowork/compat"
 import { localDaemonRoute } from "./local-daemon-routing"
 import type {
+  RemoteConnectionState,
+  RemoteDesktopTransport,
+} from "./remote-desktop-transport"
+import type {
   CallOptions,
   EventStream,
   Transport,
   UnsubscribeFn,
 } from "./types"
+
+type ConnectionHealth = Partial<
+  Pick<
+    RemoteDesktopTransport,
+    "getConnectionSnapshot" | "subscribeConnection" | "reconnectNow"
+  >
+>
 
 export class LocalDaemonTransport implements Transport {
   /** The child's event stream (Subscribe-with-Snapshot). */
@@ -88,6 +99,25 @@ export class LocalDaemonTransport implements Transport {
 
   onServerInfo(callback: (info: ServerCompat) => void): UnsubscribeFn {
     return this.daemon.onServerInfo?.(callback) ?? (() => {})
+  }
+
+  // 子进程连接的健康状态（#2446）：本机窗口的断线提示条读这里，
+  // 跟远端窗口读 RemoteDesktopTransport 一样。子进程没有这些方法时当作一直连着。
+  getConnectionSnapshot(): RemoteConnectionState {
+    return (
+      (this.daemon as ConnectionHealth).getConnectionSnapshot?.() ?? "connected"
+    )
+  }
+
+  subscribeConnection(callback: () => void): UnsubscribeFn {
+    return (
+      (this.daemon as ConnectionHealth).subscribeConnection?.(callback) ??
+      (() => {})
+    )
+  }
+
+  reconnectNow(): void {
+    ;(this.daemon as ConnectionHealth).reconnectNow?.()
   }
 
   destroy(): void {

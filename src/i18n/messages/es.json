@@ -6016,6 +6016,7 @@
   "WebConnection": {
     "disconnectedTitle": "Conexión perdida",
     "reconnectingDescription": "Intentando volver a conectar con el servidor. Normalmente se recupera solo en unos segundos.",
+    "reconnectingLocalDescription": "Intentando volver a conectar con el servicio local de este equipo. Normalmente se recupera solo en unos segundos.",
     "reconnectNow": "Volver a conectar ahora",
     "reconnectingBanner": "Conexión perdida, reconectando…",
     "sessionExpiredTitle": "Sesión caducada",

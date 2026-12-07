@@ -96,6 +96,47 @@ describe("LocalDaemonTransport", () => {
     t.destroy()
     expect(daemon.destroy).toHaveBeenCalled()
   })
+
+  it("reports the child's connection health so the window can show an outage", () => {
+    const shell = fakeTransport("shell")
+    let state: "connected" | "reconnecting" | "disconnected" = "reconnecting"
+    const listeners = new Set<() => void>()
+    const daemon = {
+      ...fakeTransport("daemon"),
+      getConnectionSnapshot: () => state,
+      subscribeConnection: vi.fn((cb: () => void) => {
+        listeners.add(cb)
+        return () => listeners.delete(cb)
+      }),
+      reconnectNow: vi.fn(),
+    }
+    const t = new LocalDaemonTransport(
+      shell as unknown as Transport,
+      daemon as unknown as Transport
+    )
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+    const heard = vi.fn()
+    const off = t.subscribeConnection(heard)
+    state = "disconnected"
+    for (const l of listeners) l()
+    expect(heard).toHaveBeenCalledTimes(1)
+    expect(t.getConnectionSnapshot()).toBe("disconnected")
+    t.reconnectNow()
+    expect(daemon.reconnectNow).toHaveBeenCalledTimes(1)
+    off()
+    expect(listeners.size).toBe(0)
+  })
+
+  it("counts a child without connection health as connected", () => {
+    const t = new LocalDaemonTransport(
+      fakeTransport("shell") as unknown as Transport,
+      fakeTransport("daemon") as unknown as Transport
+    )
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    const off = t.subscribeConnection(() => {})
+    expect(() => off()).not.toThrow()
+    expect(() => t.reconnectNow()).not.toThrow()
+  })
 })
 
 describe("localDaemonInfo", () => {

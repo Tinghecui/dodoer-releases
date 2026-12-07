@@ -6016,6 +6016,7 @@
   "WebConnection": {
     "disconnectedTitle": "Connexion perdue",
     "reconnectingDescription": "Tentative de reconnexion au serveur. Cela se rétablit généralement tout seul en quelques secondes.",
+    "reconnectingLocalDescription": "Tentative de reconnexion au service local de cet ordinateur. Cela se rétablit généralement tout seul en quelques secondes.",
     "reconnectNow": "Se reconnecter maintenant",
     "reconnectingBanner": "Connexion perdue, reconnexion…",
     "sessionExpiredTitle": "Session expirée",

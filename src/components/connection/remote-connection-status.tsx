@@ -12,11 +12,9 @@ import type { RemoteDesktopTransport } from "@/lib/transport/remote-desktop-tran
 
 type ConnectionHealth = Pick<
   RemoteDesktopTransport,
-  | "getConnectionSnapshot"
-  | "subscribeConnection"
-  | "eventStream"
-  | "reconnectNow"
->
+  "getConnectionSnapshot" | "subscribeConnection" | "reconnectNow"
+> &
+  Partial<Pick<RemoteDesktopTransport, "eventStream">>
 
 /** Mounted after the remote transport is configured, so it cannot subscribe
  * to the local shell by mistake. Keep the workspace mounted during an outage,
@@ -24,8 +22,11 @@ type ConnectionHealth = Pick<
  * window's subscription to it has stopped. */
 export function RemoteConnectionStatus({
   transport,
+  variant = "remote",
 }: {
   transport: ConnectionHealth
+  /** "local"：本机窗口，断的是这台电脑上的内置服务，不是服务器（#2446）。 */
+  variant?: "remote" | "local"
 }) {
   const t = useTranslations("WebConnection")
   const subscribe = useCallback(
@@ -46,7 +47,7 @@ export function RemoteConnectionStatus({
   useEffect(() => {
     // Settings and other restored remote shells may have no conversation
     // subscribers yet. Start the same shared proxy, not a second socket.
-    transport.eventStream()
+    transport.eventStream?.()
   }, [transport])
 
   useEffect(() => {
@@ -111,7 +112,11 @@ export function RemoteConnectionStatus({
         <p>{t("disconnectedTitle")}</p>
         {retrying && (
           <p className="text-muted-foreground">
-            {t("reconnectingDescription")}
+            {t(
+              variant === "local"
+                ? "reconnectingLocalDescription"
+                : "reconnectingDescription"
+            )}
           </p>
         )}
       </div>

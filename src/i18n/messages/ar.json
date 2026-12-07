@@ -6016,6 +6016,7 @@
   "WebConnection": {
     "disconnectedTitle": "انقطع الاتصال",
     "reconnectingDescription": "تتم محاولة إعادة الاتصال بالخادم. عادةً ما يُستعاد الاتصال تلقائيًا خلال ثوانٍ قليلة.",
+    "reconnectingLocalDescription": "تتم محاولة إعادة الاتصال بالخدمة المحلية على هذا الكمبيوتر. عادةً ما يُستعاد الاتصال تلقائيًا خلال ثوانٍ قليلة.",
     "reconnectNow": "إعادة الاتصال الآن",
     "reconnectingBanner": "انقطع الاتصال، جارٍ إعادة الاتصال…",
     "sessionExpiredTitle": "انتهت الجلسة",

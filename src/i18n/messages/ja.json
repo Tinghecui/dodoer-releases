@@ -6016,6 +6016,7 @@
   "WebConnection": {
     "disconnectedTitle": "接続が切断されました",
     "reconnectingDescription": "サーバーへの再接続を試みています。通常は数秒で自動的に復旧します。",
+    "reconnectingLocalDescription": "このコンピューターのローカルサービスへの再接続を試みています。通常は数秒で自動的に復旧します。",
     "reconnectNow": "今すぐ再接続",
     "reconnectingBanner": "接続が切れました。再接続しています…",
     "sessionExpiredTitle": "セッションの有効期限が切れました",

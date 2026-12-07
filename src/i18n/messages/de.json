@@ -6016,6 +6016,7 @@
   "WebConnection": {
     "disconnectedTitle": "Verbindung getrennt",
     "reconnectingDescription": "Verbindung zum Server wird wiederhergestellt. Das geschieht normalerweise innerhalb weniger Sekunden automatisch.",
+    "reconnectingLocalDescription": "Verbindung zum lokalen Dienst auf diesem Computer wird wiederhergestellt. Das geschieht normalerweise innerhalb weniger Sekunden automatisch.",
     "reconnectNow": "Jetzt neu verbinden",
     "reconnectingBanner": "Verbindung unterbrochen, verbinde neu…",
     "sessionExpiredTitle": "Sitzung abgelaufen",

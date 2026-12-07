@@ -6016,6 +6016,7 @@
   "WebConnection": {
     "disconnectedTitle": "連線已中斷",
     "reconnectingDescription": "正在嘗試重新連線伺服器，通常會在幾秒內自動恢復。",
+    "reconnectingLocalDescription": "正在嘗試重新連線本機服務，通常會在幾秒內自動恢復。",
     "reconnectNow": "立即重新連線",
     "reconnectingBanner": "連線已中斷，正在重新連線…",
     "sessionExpiredTitle": "工作階段已過期",

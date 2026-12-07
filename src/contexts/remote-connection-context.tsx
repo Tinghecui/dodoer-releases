@@ -20,6 +20,8 @@ import {
 } from "@/lib/transport"
 import type { RemoteDesktopTransport } from "@/lib/transport/remote-desktop-transport"
 import { RemoteConnectionStatus } from "@/components/connection/remote-connection-status"
+import { isLocalChildDaemon } from "@/lib/transport/local-daemon"
+import type { LocalDaemonTransport } from "@/lib/transport/local-daemon-transport"
 import { resetBackendScopedStores } from "@/stores/backend-scoped-store-reset"
 import {
   getRemoteWorkspaceConnection,
@@ -408,10 +410,19 @@ export function RemoteConnectionGate({ children }: { children: ReactNode }) {
   return (
     <RemoteConnectionContext.Provider value={value}>
       {children}
-      {hasRemoteConnection && (
+      {hasRemoteConnection ? (
         <RemoteConnectionStatus
           transport={getTransport() as RemoteDesktopTransport}
         />
+      ) : (
+        // #2446：本机窗口的 daemon 是子进程时，走的是同一套代理重连，
+        // 内置服务断了也要提示；daemon 在 app 里或没有 daemon 时不挂。
+        isLocalChildDaemon() && (
+          <RemoteConnectionStatus
+            transport={getTransport() as LocalDaemonTransport}
+            variant="local"
+          />
+        )
       )}
     </RemoteConnectionContext.Provider>
   )

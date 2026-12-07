@@ -67,10 +67,10 @@ export_tree() {
     # shellcheck disable=SC2086
     (cd "$out" && rm -rf -- $line)
   done < "$cfg/exclude.txt"
-  # 兜底：exclude.txt 是一张「删掉哪些」的清单，漏一行就整个目录公开了。control/、.cowork/ 和 push-relay/ 不靠那张清单一处把关，
+  # 兜底：exclude.txt 是一张「删掉哪些」的清单，漏一行就整个目录公开了。control/、.cowork/、.coteam/ 和 push-relay/ 不靠那张清单一处把关，
   # 删完还在就不同步（清单里的那行被改掉、删掉时走到这里）
   local private
-  for private in control .cowork push-relay; do
+  for private in control .cowork .coteam push-relay; do
     [[ ! -e "$out/$private" ]] || fail "导出的内容里还有 $private/（.github/public/exclude.txt 里那一行没了？），不同步"
   done
   if [[ -d "$out/.github/public/workflows" ]]; then

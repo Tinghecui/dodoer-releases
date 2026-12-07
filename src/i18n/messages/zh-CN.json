@@ -2178,6 +2178,10 @@
       "confirm": "生成",
       "included": "同时提交 {count} 个未跟踪文件",
       "drop": "不提交这些未跟踪文件",
+      "leftOut": "另有 {count} 个新文件不会提交",
+      "select": "选择",
+      "selectDescription": "勾选的文件会在回车提交时和已跟踪的改动一起提交；未勾选的留在本地，不提交。",
+      "selectConfirm": "完成",
       "stagedMeanwhile": "部分取消勾选的文件在此期间已被暂存，会随已跟踪改动一起提交"
     },
     "toasts": {

@@ -865,6 +865,46 @@ describe("GitChangesTab untracked files and the ✨", () => {
     expect(checkbox("new/b.ts")).toHaveAttribute("aria-checked", "false")
   })
 
+  // #2590：直接回车不带未跟踪文件，要在提交框下面说出来，并给一个勾选入口。
+  it("says Enter leaves the untracked files out and offers to pick them (#2590)", async () => {
+    const { box } = setup()
+    expect(
+      screen.getByText("2 new files won't be committed")
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Choose" }))
+    expect(checkbox("new/a.ts")).toHaveAttribute("aria-checked", "true")
+    fireEvent.click(checkbox("new/b.ts"))
+    fireEvent.click(screen.getByRole("button", { name: "Done" }))
+
+    // 只是选文件，不写提交说明。
+    expect(generateMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
+    expect(
+      screen.getByText("Also commits 1 untracked file")
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/won't be committed/)).not.toBeInTheDocument()
+
+    fireEvent.change(box, { target: { value: "feat: add a" } })
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" })
+    })
+    expect(gitCommitMock).toHaveBeenCalledWith(
+      "/repo",
+      "feat: add a",
+      ["f0001", "new/a.ts"],
+      "f1"
+    )
+  })
+
+  it("has no left-out line without untracked files (#2590)", () => {
+    setup([tracked])
+    expect(screen.queryByText(/won't be committed/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Choose" })
+    ).not.toBeInTheDocument()
+  })
+
   it("only fills the box when a kept file went away while it was written", async () => {
     const { view, box } = setup()
     let finish!: (value: Generated) => void

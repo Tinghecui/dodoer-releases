@@ -2178,6 +2178,10 @@
       "confirm": "생성",
       "included": "추적되지 않은 파일 {count}개도 함께 커밋",
       "drop": "추적되지 않은 파일은 커밋하지 않기",
+      "leftOut": "새 파일 {count}개는 커밋되지 않습니다",
+      "select": "선택",
+      "selectDescription": "선택한 파일은 Enter로 커밋할 때 추적 중인 변경 사항과 함께 커밋됩니다. 선택하지 않은 파일은 추적되지 않은 상태로 남습니다.",
+      "selectConfirm": "완료",
       "stagedMeanwhile": "선택 해제한 파일 일부가 그 사이 스테이지되어 추적된 변경과 함께 커밋됩니다"
     },
     "toasts": {

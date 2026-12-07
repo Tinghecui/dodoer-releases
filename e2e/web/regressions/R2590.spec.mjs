@@ -1,5 +1,6 @@
 // 回归（#2590）：文件名末尾带空格时，变更面板里差异能看到内容，回车提交能成功。
 // 用例在 alice 的 work 目录下另建一个 git 项目：先提交一个末尾带空格的文件，再改它一行（已跟踪的改动，回车提交一定带上它）。
+// 最后再建一个未跟踪文件，从提交框下面的「选择」勾上它一起提交（#2590 定下的提示）。
 // 用完从工作区移除、目录删掉。不改 alice 的设置，不碰 demo。
 import { execFileSync } from "node:child_process"
 import {
@@ -126,6 +127,40 @@ test("R2590 文件名末尾带空格时差异是空的、提交失败", async ({
           timeout: 20_000,
         })
         await expect(page.getByText(/fatal: pathspec/)).toHaveCount(0)
+      }
+    )
+
+    // 回车只提交已跟踪的改动；新文件没勾时提交框下面要说出来，并能从那里勾上一起提交
+    const NEW_FILE = "r2590 new "
+    const NEW_MESSAGE = `R2590 new ${NAME}`
+    asAlice("sh", "-c", 'printf "new\\n" > "$1/$2"', "sh", dir, NEW_FILE)
+    await point(
+      "新建一个未跟踪文件后，提交框下面显示「另有 1 个新文件不会提交」和「选择」；选上它再回车，它也一起提交了",
+      "变更面板直接回车不带新文件，界面上也没说",
+      async () => {
+        const aux = await auxTab(page, "变更")
+        await expect(aux.getByText("另有 1 个新文件不会提交")).toBeVisible({
+          timeout: 25_000,
+        })
+        await aux.getByRole("button", { name: "选择", exact: true }).click()
+        await page
+          .getByRole("dialog")
+          .getByRole("button", { name: "完成", exact: true })
+          .click()
+        await expect(aux.getByText("同时提交 1 个未跟踪文件")).toBeVisible({
+          timeout: 10_000,
+        })
+        const box = aux.getByRole("textbox", { name: "提交信息（回车提交）" })
+        await box.fill(NEW_MESSAGE)
+        await box.press("Enter")
+        await expect
+          .poll(
+            () => asAlice("git", "-C", dir, "log", "-1", "--format=%s").trim(),
+            { timeout: 30_000 }
+          )
+          .toBe(NEW_MESSAGE)
+        expect(asAlice("git", "-C", dir, "status", "--porcelain")).toBe("")
+        await shot(page, "R2590", "untracked-picked")
       }
     )
   } finally {

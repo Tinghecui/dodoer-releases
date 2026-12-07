@@ -833,6 +833,8 @@ export function GitChangesTab() {
   )
   // The untracked files on offer while the ✨'s dialog is open.
   const [untrackedOffer, setUntrackedOffer] = useState<string[] | null>(null)
+  // 弹框是提交框下面的「选择」打开的：只挑文件，不写提交说明（#2590）。
+  const [untrackedOfferToSelect, setUntrackedOfferToSelect] = useState(false)
   // Checked there: they wait to be committed with the message.
   const [includedUntracked, setIncludedUntracked] = useState<string[]>([])
   // Left unchecked there: they start unchecked the next time it asks.
@@ -849,6 +851,9 @@ export function GitChangesTab() {
     ]
   }, [includedUntracked, trackedPaths, untrackedPaths])
   const includedUntrackedCount = commitPaths.length - trackedPaths.length
+  // 回车不带的未跟踪文件：一个都没勾时在提交框下面说出来（#2590）。
+  const leftOutUntrackedCount =
+    includedUntrackedCount === 0 ? untrackedPaths.length : 0
   // The latest list, for a commit that follows a generation on its own.
   const commitPathsRef = useRef(commitPaths)
   commitPathsRef.current = commitPaths
@@ -971,11 +976,17 @@ export function GitChangesTab() {
     // Untracked files are offered first: the message describes, and the
     // commit takes, only the ones kept checked.
     if (untrackedPaths.length > 0) {
+      setUntrackedOfferToSelect(false)
       setUntrackedOffer(untrackedPaths)
       return
     }
     void generateFor(trackedPaths)
   }, [generateFor, trackedPaths, untrackedPaths])
+  const handleSelectUntracked = useCallback(() => {
+    if (untrackedPaths.length === 0) return
+    setUntrackedOfferToSelect(true)
+    setUntrackedOffer(untrackedPaths)
+  }, [untrackedPaths])
   const handleUntrackedPicked = useCallback(
     (picked: string[]) => {
       const offered = untrackedOffer ?? []
@@ -1003,9 +1014,18 @@ export function GitChangesTab() {
       const untracked = new Set(untrackedPaths)
       const included = picked.filter((path) => untracked.has(path))
       setIncludedUntracked(included)
+      // 「选择」打开的只记下勾了哪些，回车时一起提交，不写提交说明。
+      if (untrackedOfferToSelect) return
       void generateFor([...trackedPaths, ...included])
     },
-    [generateFor, tGenerate, trackedPaths, untrackedOffer, untrackedPaths]
+    [
+      generateFor,
+      tGenerate,
+      trackedPaths,
+      untrackedOffer,
+      untrackedOfferToSelect,
+      untrackedPaths,
+    ]
   )
   const handleDropIncludedUntracked = useCallback(() => {
     setExcludedUntracked((prev) => new Set([...prev, ...includedUntracked]))
@@ -1867,6 +1887,28 @@ export function GitChangesTab() {
               </button>
             </div>
           )}
+          {/* #2590：回车只提交已跟踪的改动，未跟踪文件一个都没勾时说出来，
+              并给个入口打开同一个勾选框。 */}
+          {leftOutUntrackedCount > 0 && (
+            <div className="-mt-1 flex min-w-0 basis-full items-center gap-1 px-1.5 pb-1 text-2xs text-muted-foreground">
+              <span
+                className="truncate"
+                title={listPaths(untrackedPaths, 20, "\n")}
+              >
+                {tGenerate("untracked.leftOut", {
+                  count: leftOutUntrackedCount,
+                })}
+              </span>
+              <button
+                type="button"
+                className="shrink-0 rounded-sm px-1 text-foreground underline-offset-2 hover:underline disabled:pointer-events-none disabled:opacity-50"
+                onClick={handleSelectUntracked}
+                disabled={committing || generating}
+              >
+                {tGenerate("untracked.select")}
+              </button>
+            </div>
+          )}
         </div>
       )}
       <CommitMessageSettingsDialog
@@ -1878,6 +1920,7 @@ export function GitChangesTab() {
         files={untrackedOffer}
         excluded={excludedUntracked}
         hasTrackedChanges={trackedPaths.length > 0}
+        purpose={untrackedOfferToSelect ? "select" : "generate"}
         onConfirm={handleUntrackedPicked}
         onCancel={() => setUntrackedOffer(null)}
       />

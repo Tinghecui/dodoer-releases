@@ -2178,6 +2178,10 @@
       "confirm": "Generar",
       "included": "También incluye {count, plural, one {# archivo no rastreado} other {# archivos no rastreados}}",
       "drop": "No incluir los archivos no rastreados",
+      "leftOut": "{count, plural, one {# archivo nuevo no se incluirá} other {# archivos nuevos no se incluirán}}",
+      "select": "Elegir",
+      "selectDescription": "Los archivos marcados se incluyen con los cambios rastreados al pulsar Intro. Los no marcados siguen sin rastrear.",
+      "selectConfirm": "Listo",
       "stagedMeanwhile": "Algunos archivos que desmarcaste se prepararon mientras tanto, así que entran en el commit con los cambios rastreados"
     },
     "toasts": {

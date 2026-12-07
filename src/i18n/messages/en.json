@@ -2178,6 +2178,10 @@
       "confirm": "Generate",
       "included": "Also commits {count, plural, one {# untracked file} other {# untracked files}}",
       "drop": "Don't commit the untracked files",
+      "leftOut": "{count, plural, one {# new file won't be committed} other {# new files won't be committed}}",
+      "select": "Choose",
+      "selectDescription": "Checked files are committed with the tracked changes when you press Enter. Unchecked files stay untracked.",
+      "selectConfirm": "Done",
       "stagedMeanwhile": "Some files you unchecked were staged in the meantime, so they're committed with the tracked changes"
     },
     "toasts": {

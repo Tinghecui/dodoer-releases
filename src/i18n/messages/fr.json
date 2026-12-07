@@ -2178,6 +2178,10 @@
       "confirm": "Générer",
       "included": "Inclut aussi {count, plural, one {# fichier non suivi} other {# fichiers non suivis}}",
       "drop": "Ne pas inclure les fichiers non suivis",
+      "leftOut": "{count, plural, one {# nouveau fichier ne sera pas inclus} other {# nouveaux fichiers ne seront pas inclus}}",
+      "select": "Choisir",
+      "selectDescription": "Les fichiers cochés sont inclus avec les modifications suivies quand vous appuyez sur Entrée. Les autres restent non suivis.",
+      "selectConfirm": "Terminé",
       "stagedMeanwhile": "Certains fichiers décochés ont été indexés entre-temps : ils sont inclus dans le commit avec les changements suivis"
     },
     "toasts": {

@@ -2178,6 +2178,10 @@
       "confirm": "產生",
       "included": "同時提交 {count} 個未追蹤檔案",
       "drop": "不提交這些未追蹤檔案",
+      "leftOut": "另有 {count} 個新檔案不會提交",
+      "select": "選擇",
+      "selectDescription": "勾選的檔案會在按 Enter 提交時與已追蹤的變更一起提交；未勾選的留在本機，不提交。",
+      "selectConfirm": "完成",
       "stagedMeanwhile": "部分取消勾選的檔案在此期間已被暫存，會隨已追蹤變更一起提交"
     },
     "toasts": {

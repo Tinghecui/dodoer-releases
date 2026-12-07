@@ -2178,6 +2178,10 @@
       "confirm": "Generieren",
       "included": "Committet auch {count, plural, one {# nicht verfolgte Datei} other {# nicht verfolgte Dateien}}",
       "drop": "Nicht verfolgte Dateien nicht committen",
+      "leftOut": "{count, plural, one {# neue Datei wird nicht committet} other {# neue Dateien werden nicht committet}}",
+      "select": "Auswählen",
+      "selectDescription": "Markierte Dateien werden beim Drücken der Eingabetaste mit den verfolgten Änderungen committet. Nicht markierte Dateien bleiben unverfolgt.",
+      "selectConfirm": "Fertig",
       "stagedMeanwhile": "Einige abgewählte Dateien wurden inzwischen gestaget und werden mit den verfolgten Änderungen committet"
     },
     "toasts": {

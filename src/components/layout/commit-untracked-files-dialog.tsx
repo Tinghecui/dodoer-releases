@@ -24,6 +24,9 @@ interface CommitUntrackedFilesDialogProps {
   /** Whether the commit has tracked changes, so that checking nothing still
    *  leaves something to describe. */
   hasTrackedChanges: boolean
+  /** 「generate」：✨ 写提交说明前问；「select」：提交框下面的「选择」，只挑
+   *  回车要一起提交的文件，不写说明（#2590）。 */
+  purpose?: "generate" | "select"
   /** The checked files, in the order they were offered. */
   onConfirm: (included: string[]) => void
   onCancel: () => void
@@ -38,6 +41,7 @@ export function CommitUntrackedFilesDialog({
   files,
   excluded,
   hasTrackedChanges,
+  purpose = "generate",
   onConfirm,
   onCancel,
 }: CommitUntrackedFilesDialogProps) {
@@ -64,7 +68,9 @@ export function CommitUntrackedFilesDialog({
       ? listed
       : listed.slice(0, MAX_LISTED_UNTRACKED_FILES)
   const hiddenCount = listed.length - visible.length
-  const canConfirm = hasTrackedChanges || selected.size > 0
+  const selecting = purpose === "select"
+  // 只挑文件时一个都不勾也行：回车照旧只提交已跟踪的改动。
+  const canConfirm = selecting || hasTrackedChanges || selected.size > 0
 
   const toggle = (file: string) => {
     setSelected((prev) => {
@@ -95,7 +101,9 @@ export function CommitUntrackedFilesDialog({
       >
         <DialogHeader>
           <DialogTitle>{t("title")}</DialogTitle>
-          <DialogDescription>{t("description")}</DialogDescription>
+          <DialogDescription>
+            {selecting ? t("selectDescription") : t("description")}
+          </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2 text-xs">
@@ -168,7 +176,7 @@ export function CommitUntrackedFilesDialog({
                 onConfirm(listed.filter((file) => selected.has(file)))
               }
             >
-              {t("confirm")}
+              {selecting ? t("selectConfirm") : t("confirm")}
             </Button>
           </DialogFooter>
         </div>

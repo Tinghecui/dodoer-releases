@@ -4370,6 +4370,33 @@ impl ConnectionManager {
         ids
     }
 
+    /// #1681：计划内重启要自动续接（发「服务重启了」让智能体回一轮）的对话。和
+    /// [`Self::conversations_with_background_work`] 一样看任何一条活连接，但跳过进程观察
+    /// 已经标成存疑（侧栏的「?」）的连接：它的进程在重启之前就没了，不算被这次重启打断；
+    /// 自动续接补上的一轮会把「?」清成「已完成」，用户就看不出后台任务没跑完了。
+    /// 这类对话照旧落进 `background-marks.json`，重启后接着画「?」，等用户自己处理。
+    pub async fn conversations_with_live_background_work(&self) -> Vec<i32> {
+        let connections = self.connections.lock().await;
+        let mut ids = Vec::new();
+        for conn in connections.values() {
+            let state = conn.state.read().await;
+            if state.status == ConnectionStatus::Disconnected
+                || state.process_watch.uncertain.is_some()
+            {
+                continue;
+            }
+            let Some(conversation_id) = state.conversation_id else {
+                continue;
+            };
+            if state.background_pending().0 > 0 {
+                ids.push(conversation_id);
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     /// Cowork 加的：15 秒一次的进程观察（`lifecycle_subscriber_task` 调）。只看在跑或在等
     /// 后台、pid 格子非 0（或先前非 0、现在 0）的连接，读法见 `acp::process_watch`。
     /// #1554：空闲的 Claude 连接也看记下的 Claude 进程（#1979：只认命令行带 `stream-json`
@@ -10582,6 +10609,40 @@ mod tests {
                 .map(|e| (e.conversation_id, e.count))
                 .collect::<Vec<_>>(),
             vec![(42, 1)]
+        );
+    }
+
+    /// #1681：重启续接名单不收进程已经存疑（「?」）的连接；普通在等后台的照旧收，
+    /// 同一个对话还有一条健康的活连接在等后台时也照旧收。
+    #[tokio::test]
+    async fn live_background_work_skips_connections_already_marked_uncertain() {
+        use crate::acp::types::BackgroundUncertainReason;
+        let mgr = ConnectionManager::new();
+        let with_work = |id: &str, conv_id: i32, uncertain: bool| {
+            let conn = fake_connection(id, Some(conv_id));
+            if let Ok(mut state) = conn.state.try_write() {
+                state.background_outstanding = 1;
+                if uncertain {
+                    state.process_watch.uncertain = Some(BackgroundUncertainReason::AgentExited);
+                }
+            }
+            conn
+        };
+        {
+            let mut map = mgr.connections.lock().await;
+            map.insert("c1".to_string(), with_work("c1", 51, true));
+            map.insert("c2".to_string(), with_work("c2", 52, false));
+            map.insert("c3".to_string(), with_work("c3", 53, true));
+            map.insert("c4".to_string(), with_work("c4", 53, false));
+        }
+        assert_eq!(
+            mgr.conversations_with_live_background_work().await,
+            vec![52, 53]
+        );
+        // 原来的名单（交接用）不变。
+        assert_eq!(
+            mgr.conversations_with_background_work().await,
+            vec![51, 52, 53]
         );
     }
 

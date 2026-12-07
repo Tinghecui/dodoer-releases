@@ -139,7 +139,7 @@ pub async fn interrupt_turns_for_shutdown(
     let intent = read_intent(data_dir, Utc::now());
     let turns = crate::commands::conversations::interrupt_running_turns_core(conn, manager).await;
     let background = if intent.is_some() {
-        manager.conversations_with_background_work().await
+        manager.conversations_with_live_background_work().await
     } else {
         Vec::new()
     };

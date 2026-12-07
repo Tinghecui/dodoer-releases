@@ -22,6 +22,8 @@ import type {
   SessionConfigOptionInfo,
 } from "@/lib/types"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
+import { getAgentLabel } from "@/lib/custom-agents"
+import type { AgentOptionsErrorKind } from "./use-agent-options"
 
 // Picking this clears the override (inherit the agent's own default); the
 // codeg prefix avoids colliding with a real option id.
@@ -42,6 +44,11 @@ interface AgentConfigSectionProps {
    *  its values into the new one. */
   stale?: boolean
   error: string | null
+  /** 认得出的失败种类（`useAgentOptions` 的 `errorKind`）：认得出就显示本地化
+   *  文案，否则照旧显示 `error` 原文。 */
+  errorKind?: AgentOptionsErrorKind | null
+  /** 失败的那次探测是哪个智能体的（`useAgentOptions` 的 `errorAgentType`）。 */
+  errorAgentType?: AgentType | null
   onReload: () => void
   modeId: string | null
   configValues: Record<string, string>
@@ -64,7 +71,9 @@ export function AgentConfigSection({
   snapshot,
   loading,
   stale = false,
-  error,
+  error: rawError,
+  errorKind = null,
+  errorAgentType = null,
   onReload,
   modeId,
   configValues,
@@ -77,6 +86,11 @@ export function AgentConfigSection({
   const tInput = useTranslations("Folder.chat.messageInput")
   const vocabulary = useAgentVocabulary(agentType)
   const inline = layout === "inline"
+  // 后端「没装」的提示是写死的英文，这里换成界面语言的说法。
+  const error =
+    rawError && errorKind === "not_installed" && errorAgentType
+      ? t("agentNotInstalled", { agent: getAgentLabel(errorAgentType) })
+      : rawError
 
   if (loading || (stale && !error)) {
     return (

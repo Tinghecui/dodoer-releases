@@ -277,3 +277,50 @@ describe("useAgentOptions cache retention", () => {
     expect(describeAgentOptions).toHaveBeenCalledTimes(2)
   })
 })
+
+// #2695：探测失败是「没装」时要认出来，界面才能换成本地化文案。
+describe("useAgentOptions not-installed failure", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    __resetAgentOptionsCacheForTests()
+    describeAgentOptions.mockReset()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("flags a dependency_missing 'is not installed' error", async () => {
+    describeAgentOptions.mockRejectedValue({
+      code: "dependency_missing",
+      message:
+        "Claude Code is not installed. Please install it in Agent Settings.",
+    })
+    const { result } = renderHook(() =>
+      useAgentOptions("claude_code" as AgentType, "/tmp/not-installed-probe")
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(result.current.error).toBe(
+      "Claude Code is not installed. Please install it in Agent Settings."
+    )
+    expect(result.current.errorKind).toBe("not_installed")
+    expect(result.current.errorAgentType).toBe("claude_code")
+  })
+
+  it("leaves other failures unclassified", async () => {
+    describeAgentOptions.mockRejectedValue({
+      code: "internal_error",
+      message: "probe exploded",
+    })
+    const { result } = renderHook(() =>
+      useAgentOptions("claude_code" as AgentType, "/tmp/other-failure-probe")
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(result.current.error).toBe("probe exploded")
+    expect(result.current.errorKind).toBeNull()
+  })
+})

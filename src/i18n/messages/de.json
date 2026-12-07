@@ -6794,6 +6794,7 @@
     "presetWeekdays": "Werktags 9 Uhr",
     "presetCustom": "Benutzerdefiniert",
     "probing": "Optionen werden geladen…",
+    "agentNotInstalled": "{agent} ist nicht installiert. Bitte installiere es in den Agent-Einstellungen.",
     "retry": "Erneut versuchen",
     "configNone": "Dieser Agent hat keine konfigurierbaren Optionen",
     "inherit": "Agent-Standard",

@@ -6794,6 +6794,7 @@
     "presetWeekdays": "Weekdays 9am",
     "presetCustom": "Custom",
     "probing": "Loading options…",
+    "agentNotInstalled": "{agent} is not installed. Please install it in Agent Settings.",
     "retry": "Retry",
     "configNone": "This agent has no configurable options",
     "inherit": "Agent default",

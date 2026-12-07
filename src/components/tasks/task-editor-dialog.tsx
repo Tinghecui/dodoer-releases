@@ -483,6 +483,8 @@ function TaskEditorBody({
               loading={agentOptions.loading}
               stale={!agentOptions.current}
               error={agentOptions.error}
+              errorKind={agentOptions.errorKind}
+              errorAgentType={agentOptions.errorAgentType}
               onReload={agentOptions.reload}
               modeId={modeId}
               configValues={configValues}

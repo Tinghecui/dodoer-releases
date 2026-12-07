@@ -6794,6 +6794,7 @@
     "presetWeekdays": "평일 오전 9시",
     "presetCustom": "사용자 지정",
     "probing": "옵션 불러오는 중…",
+    "agentNotInstalled": "{agent}이(가) 설치되어 있지 않습니다. 에이전트 설정에서 설치하세요.",
     "retry": "다시 시도",
     "configNone": "이 에이전트에는 구성 가능한 옵션이 없습니다",
     "inherit": "에이전트 기본값",

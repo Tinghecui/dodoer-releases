@@ -477,3 +477,53 @@ describe("effectiveSelections and snapshotLabels with switches", () => {
     ).toEqual({ config_labels: { model: "Haiku" } })
   })
 })
+
+// #2695：后端「没装」的提示是写死的英文，中文界面要显示中文。
+describe("AgentConfigSection not-installed error", () => {
+  afterEach(() => cleanup())
+
+  it("shows the not-installed probe failure in the UI language", async () => {
+    const zhMessages = (await import("@/i18n/messages/zh-CN.json")).default
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <AgentConfigSection
+          snapshot={null}
+          loading={false}
+          error="Claude Code is not installed. Please install it in Agent Settings."
+          errorKind="not_installed"
+          errorAgentType="claude_code"
+          onReload={vi.fn()}
+          modeId={null}
+          configValues={{}}
+          onModeChange={vi.fn()}
+          onConfigChange={vi.fn()}
+          layout="inline"
+        />
+      </NextIntlClientProvider>
+    )
+    expect(
+      screen.getByText("Claude Code 尚未安装，请到「智能体设置」里安装。")
+    ).toBeTruthy()
+    expect(screen.queryByText(/is not installed/)).toBeNull()
+    expect(screen.getByRole("button", { name: "重试" })).toBeTruthy()
+  })
+
+  it("keeps an unrecognised failure verbatim", () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <AgentConfigSection
+          snapshot={null}
+          loading={false}
+          error="probe exploded"
+          onReload={vi.fn()}
+          modeId={null}
+          configValues={{}}
+          onModeChange={vi.fn()}
+          onConfigChange={vi.fn()}
+          layout="stacked"
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByText("probe exploded")).toBeTruthy()
+  })
+})

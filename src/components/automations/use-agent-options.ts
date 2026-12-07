@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { describeAgentOptions } from "@/lib/api"
-import { toErrorMessage } from "@/lib/app-error"
+import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import type { AgentOptionsSnapshot, AgentType } from "@/lib/types"
 
 // Module-scope probe cache, isolated from the chat selectors (same approach as
@@ -90,6 +90,30 @@ export function __resetAgentOptionsCacheForTests(): void {
   inflight.clear()
 }
 
+/** 探测失败里前端认得出、要换成本地化文案的几种。 */
+export type AgentOptionsErrorKind = "not_installed"
+
+/**
+ * 认出「智能体没装」：后端 `AcpError::SdkNotInstalled` 转成 code
+ * `dependency_missing`，文字是写死的英文「{agent} is not installed. …」，
+ * 不带 i18n_key。后端注明「is not installed」是给前端匹配用的固定子串
+ * （会话那边的 acp-connections-context 也是这么认的）。
+ */
+export function classifyAgentOptionsError(
+  error: unknown
+): AgentOptionsErrorKind | null {
+  const appError = extractAppCommandError(error)
+  const message = appError
+    ? appError.message
+    : error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : ""
+  if (appError && appError.code !== "dependency_missing") return null
+  return message.includes("is not installed") ? "not_installed" : null
+}
+
 export interface AgentOptionsState {
   snapshot: AgentOptionsSnapshot | null
   /** Which agent `snapshot` was probed from — NOT necessarily the `agentType`
@@ -110,6 +134,11 @@ export interface AgentOptionsState {
   current: boolean
   loading: boolean
   error: string | null
+  /** 认得出的失败种类（目前只有「没装」），界面据此显示本地化文案；
+   *  认不出时为 null，照旧显示 `error` 原文。 */
+  errorKind: AgentOptionsErrorKind | null
+  /** 失败的那次探测是哪个智能体的，给本地化文案填名字。没失败时为 null。 */
+  errorAgentType: AgentType | null
   reload: () => void
   /** Resolve the snapshot for a save-time read, keyed to the CURRENT agent +
    *  folder (never a snapshot retained across an agent/folder switch): the cached
@@ -148,7 +177,11 @@ export function useAgentOptions(
     snapshot: AgentOptionsSnapshot
   } | null>(null)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [failure, setFailure] = useState<{
+    message: string
+    kind: AgentOptionsErrorKind | null
+    agent: AgentType
+  } | null>(null)
   const reqRef = useRef(0)
 
   const load = useCallback(
@@ -170,13 +203,13 @@ export function useAgentOptions(
         const cached = readCache(agent, folder, model)
         if (cached) {
           setLoaded({ agent, folder, model, snapshot: cached })
-          setError(null)
+          setFailure(null)
           setLoading(false)
           return
         }
       }
       setLoading(true)
-      setError(null)
+      setFailure(null)
       setLoaded(null)
       fetchOptions(agent, folder, model)
         .then((fresh) => {
@@ -186,7 +219,11 @@ export function useAgentOptions(
         })
         .catch((e) => {
           if (reqRef.current !== id) return
-          setError(toErrorMessage(e))
+          setFailure({
+            message: toErrorMessage(e),
+            kind: classifyAgentOptionsError(e),
+            agent,
+          })
           setLoading(false)
         })
     },
@@ -243,7 +280,9 @@ export function useAgentOptions(
       loaded.folder === (folderPath ?? null) &&
       loaded.model === preferredModel,
     loading,
-    error,
+    error: failure?.message ?? null,
+    errorKind: failure?.kind ?? null,
+    errorAgentType: failure?.agent ?? null,
     reload,
     ensure,
   }

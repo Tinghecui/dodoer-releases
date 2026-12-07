@@ -6794,6 +6794,7 @@
     "presetWeekdays": "工作日 9 點",
     "presetCustom": "自訂",
     "probing": "正在載入選項…",
+    "agentNotInstalled": "{agent} 尚未安裝，請到「智慧體設定」裡安裝。",
     "retry": "重試",
     "configNone": "此代理程式沒有可設定的選項",
     "inherit": "代理程式預設",

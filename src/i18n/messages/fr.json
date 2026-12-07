@@ -6794,6 +6794,7 @@
     "presetWeekdays": "En semaine 9 h",
     "presetCustom": "Personnalisé",
     "probing": "Chargement des options…",
+    "agentNotInstalled": "{agent} n’est pas installé. Installez-le dans les paramètres des agents.",
     "retry": "Réessayer",
     "configNone": "Cet agent n'a aucune option configurable",
     "inherit": "Par défaut de l'agent",

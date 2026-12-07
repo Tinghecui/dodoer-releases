@@ -6794,6 +6794,7 @@
     "presetWeekdays": "工作日 9 点",
     "presetCustom": "自定义",
     "probing": "正在加载选项…",
+    "agentNotInstalled": "{agent} 尚未安装，请到「智能体设置」里安装。",
     "retry": "重试",
     "configNone": "该智能体没有可配置项",
     "inherit": "智能体默认",

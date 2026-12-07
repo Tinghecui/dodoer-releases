@@ -6794,6 +6794,7 @@
     "presetWeekdays": "平日 9 時",
     "presetCustom": "カスタム",
     "probing": "オプションを読み込み中…",
+    "agentNotInstalled": "{agent} がインストールされていません。エージェント設定でインストールしてください。",
     "retry": "再試行",
     "configNone": "このエージェントに設定可能な項目はありません",
     "inherit": "エージェント既定",

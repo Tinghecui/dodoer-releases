@@ -17,6 +17,7 @@ import {
   savePersistedPanelState,
 } from "@/lib/panel-state-storage"
 import { isDesktop } from "@/lib/platform"
+import { useCoworkTeamAvailable } from "@/stores/cowork-team-store"
 import { MAC_TRAFFIC_LIGHT_INSET, NO_LIGHTS_LEAD } from "@/lib/window-chrome"
 
 const STORAGE_KEY = "workspace:left-sidebar"
@@ -32,6 +33,11 @@ const DEFAULT_WIDTH = 320
 // right padding and the 8px gutter right of the pane (the pane inset on the
 // left is already in the reserve).
 const BASE_MIN_WIDTH = 242
+// Cowork（#1235）：团队可用时，铃铛右边还有团队收件箱，自己带一个「99+」未读
+// 角标（#2700：两个角标一出，右边三个按钮就折到第二行）。按铃铛那 88 的同一种
+// 量法：前面 2px 间距 + 按钮左右各 4px + 图标 15 + 图标和角标间 2 + 角标
+// （左右各 4px 加 10px 字号的「99+」约 19.5）≈ 55。
+const TEAM_INBOX_WIDTH = 55
 const MAX_WIDTH = 900
 const DEFAULT_IS_OPEN = true
 
@@ -49,12 +55,16 @@ const DEFAULT_IS_OPEN = true
  * does not. So the
  * header stays one row at every zoom, and the minimum grows only as much as
  * its buttons do.
+ *
+ * `teamInbox`：团队功能可用、头部画着团队收件箱时为真，最小宽度再加上它和它
+ * 的角标（同样随缩放放大）。
  */
-export function resolveSidebarMinWidth(zoom = 100): number {
+export function resolveSidebarMinWidth(zoom = 100, teamInbox = false): number {
   const macTrafficLights = isDesktop() && detectPlatform() === "macos"
   const scale = (px: number) => Math.round((px * Math.max(zoom, 100)) / 100)
   return (
     scale(BASE_MIN_WIDTH) +
+    (teamInbox ? scale(TEAM_INBOX_WIDTH) : 0) +
     (macTrafficLights ? MAC_TRAFFIC_LIGHT_INSET : scale(NO_LIGHTS_LEAD))
   )
 }
@@ -105,7 +115,12 @@ export function SidebarProvider({ children }: SidebarProviderProps) {
   // Platform- and zoom-derived minimum (see resolveSidebarMinWidth). Read the
   // context directly so the provider also works without appearance settings.
   const zoom = useContext(AppearanceContext)?.zoomLevel ?? 100
-  const minWidth = useMemo(() => resolveSidebarMinWidth(zoom), [zoom])
+  // 团队可用与否是启动后探测出来的，变了最小宽度跟着变。
+  const teamInbox = useCoworkTeamAvailable()
+  const minWidth = useMemo(
+    () => resolveSidebarMinWidth(zoom, teamInbox),
+    [zoom, teamInbox]
+  )
 
   const toggle = useCallback(() => setIsOpen((prev) => !prev), [])
 
@@ -128,9 +143,17 @@ export function SidebarProvider({ children }: SidebarProviderProps) {
     // Hydrate from localStorage after mount to keep SSR/CSR markup consistent.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setIsOpen(stored?.isOpen ?? defaultOpen)
-    setWidthState(clampWidth(stored?.width ?? DEFAULT_WIDTH, minWidth))
+    // 宽度先原样读回来，由下面那个 effect 夹到最小值。
+    setWidthState(Math.min(MAX_WIDTH, stored?.width ?? DEFAULT_WIDTH))
     setRestored(true)
-  }, [storageKey, minWidth])
+  }, [storageKey])
+
+  // 最小宽度会在挂上以后变（缩放、团队可用是启动后才探测出来的）：只把宽度
+  // 夹到新的最小值，不重新读存着的开关，免得手机上刚收起的抽屉又弹开。
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setWidthState((w) => clampWidth(w, minWidth))
+  }, [minWidth])
 
   useEffect(() => {
     if (!restored) return

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
@@ -6,6 +6,7 @@ import {
   resolveSidebarMinWidth,
   useSidebarContext,
 } from "./sidebar-context"
+import { useCoworkTeamStore } from "@/stores/cowork-team-store"
 
 const env = vi.hoisted(() => ({
   desktop: true,
@@ -23,13 +24,21 @@ function Probe() {
   const ctx = useSidebarContext()
   return (
     <>
-      <div data-testid="probe" data-min={ctx.minWidth} data-width={ctx.width} />
+      <div
+        data-testid="probe"
+        data-min={ctx.minWidth}
+        data-width={ctx.width}
+        data-open={String(ctx.isOpen)}
+      />
       {/* What a handle drag past either end asks for. */}
       <button type="button" onClick={() => ctx.setWidth(100)}>
         narrow
       </button>
       <button type="button" onClick={() => ctx.setWidth(1200)}>
         wide
+      </button>
+      <button type="button" onClick={() => ctx.setOpen(false)}>
+        close
       </button>
     </>
   )
@@ -45,6 +54,7 @@ function renderProvider() {
   return {
     min: () => Number(probe.dataset.min),
     width: () => Number(probe.dataset.width),
+    open: () => probe.dataset.open === "true",
   }
 }
 
@@ -53,6 +63,7 @@ describe("sidebar minimum width", () => {
     localStorage.clear()
     env.desktop = true
     env.platform = "macos"
+    useCoworkTeamStore.getState().reset()
   })
 
   // The traffic lights sit at the header's far left on the macOS desktop app
@@ -100,5 +111,65 @@ describe("sidebar minimum width", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "wide" }))
     expect(probe.width()).toBe(900)
+  })
+
+  // Cowork：团队收件箱插在铃铛和列表工具之间，自己带「99+」角标；团队可用时
+  // 最小宽度要把它算进去，不然两个角标一出，右边三个按钮就折到第二行。
+  it("adds the team inbox button and its count when the team is available", () => {
+    expect(resolveSidebarMinWidth(100, true)).toBe(317 + 55)
+    expect(resolveSidebarMinWidth(100, false)).toBe(317)
+    // 收件箱是 rem 尺寸，跟着缩放一起放大。
+    expect(resolveSidebarMinWidth(125, true)).toBe(
+      resolveSidebarMinWidth(125, false) + 69
+    )
+    env.platform = "windows"
+    expect(resolveSidebarMinWidth(100, true)).toBe(250 + 55)
+  })
+
+  it("widens a stored sidebar once the team turns out to be available", () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ isOpen: true, width: 320 })
+    )
+    const probe = renderProvider()
+    expect(probe.min()).toBe(317)
+    expect(probe.width()).toBe(320)
+
+    act(() => {
+      useCoworkTeamStore.setState({ available: true })
+    })
+    expect(probe.min()).toBe(372)
+    expect(probe.width()).toBe(372)
+  })
+
+  // 团队可用是启动后才探测出来的：最小宽度变了只夹宽度，不能把存着的开关
+  // 重新读回来，不然手机上刚收起的侧栏抽屉又弹开。
+  it("does not reopen a collapsed mobile drawer when the minimum changes", () => {
+    const innerWidth = window.innerWidth
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 500,
+    })
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ isOpen: true, width: 320 })
+      )
+      const probe = renderProvider()
+      fireEvent.click(screen.getByRole("button", { name: "close" }))
+      expect(probe.open()).toBe(false)
+
+      act(() => {
+        useCoworkTeamStore.setState({ available: true })
+      })
+      expect(probe.min()).toBe(372)
+      expect(probe.width()).toBe(372)
+      expect(probe.open()).toBe(false)
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: innerWidth,
+      })
+    }
   })
 })

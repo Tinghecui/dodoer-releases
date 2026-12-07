@@ -45,6 +45,28 @@ public struct OpenFlow: Equatable {
 
     /// 网页加载画面上的标记（cowork-codeg#2235）：页面里还有它就是还没启动完。
     public static let bootStuckScript = #"document.querySelector('[data-codeg-boot="loading"]') !== null"#
+    /// 查加载画面时最多等多久回话；等不到说明网页进程没了或者卡死了
+    public static let pageReplyTimeout: TimeInterval = 3
+
+    /// 回到前台、或者到点查加载画面时，网页的回话说明什么。
+    public enum PageCheck: Equatable {
+        /// 网页好好的
+        case fine
+        /// 还停在加载画面上
+        case stuck
+        /// 网页进程没了（查询报「进程已终止」）：按打开服务器的步骤重开，网页视图会自己起一个新进程
+        case dead
+        /// 3 秒没回话：进程还在但卡死了（模拟器上冻住网页进程实测）。同一个网页视图再加载还是交给它、一直黑着，
+        /// 要换一个新的网页视图再重开
+        case hung
+    }
+
+    /// `reply`：`bootStuckScript` 的结果，nil 表示没回话；`processGone`：查询报的是网页进程已终止。
+    public static func pageCheck(reply: Bool?, processGone: Bool) -> PageCheck {
+        if processGone { return .dead }
+        guard let reply else { return .hung }
+        return reply ? .stuck : .fine
+    }
 
     public enum Phase: Equatable {
         /// 没有在打开（还没开始，或者去了启动页）
@@ -59,7 +81,10 @@ public struct OpenFlow: Equatable {
 
     public enum Action: Equatable {
         case loadNetwork
+        /// 用缓存打开要打开的那个地址
         case loadCache
+        /// 那个地址缓存里没有（比如带会话参数的工作区地址）：用缓存打开这台服务器的首页
+        case loadCacheRoot
         /// 开始 6 秒计时；到了发 `.timedOut`
         case startTimer
         case cancelTimer
@@ -72,8 +97,10 @@ public struct OpenFlow: Equatable {
     }
 
     public enum Event: Equatable {
-        /// 开始打开（冷启动、点「重连」、网页进程被杀后重开）
+        /// 开始打开服务器首页（冷启动、点「重连」）
         case start
+        /// 开始打开服务器上的某个页面；`root`：是不是首页（不是的话缓存里没有时再试首页的缓存）
+        case startAt(root: Bool)
         /// 页面开始显示（WKNavigationDelegate 的 didCommit）
         case committed
         case failed(OpenFailure)
@@ -85,6 +112,10 @@ public struct OpenFlow: Equatable {
 
     public private(set) var phase: Phase = .idle
     public private(set) var overlay = false
+    /// 这次打开的是不是服务器首页
+    private var openingRoot = true
+    /// 这次打开的不是首页、还没试过首页的缓存
+    private var rootCacheLeft = false
 
     public init() {}
 
@@ -100,11 +131,16 @@ public struct OpenFlow: Equatable {
     public mutating func handle(_ event: Event) -> [Action] {
         switch (event, phase) {
         case (.start, _):
+            return handle(.startAt(root: true))
+
+        case (.startAt(let root), _):
             phase = .network(timed: true)
+            openingRoot = root
+            rootCacheLeft = !root
             return [.loadNetwork, .startTimer]
 
         case (.reachable, _):
-            return wantsProbe ? handle(.start) : []
+            return wantsProbe ? handle(.startAt(root: openingRoot)) : []
 
         case (.committed, .network), (.committed, .cache):
             phase = .shown
@@ -116,7 +152,11 @@ public struct OpenFlow: Equatable {
             return [.loadCache]
 
         // 用缓存加载失败就是缓存里没有。WebKit 这时报的是「取消」（NSURLErrorCancelled，模拟器上实测），
-        // 所以这两条放在「取消不管」前面。
+        // 所以这几条放在「取消不管」前面。打开的不是首页时先试首页的缓存。
+        case (.failed, .cache) where rootCacheLeft:
+            rootCacheLeft = false
+            return [.loadCacheRoot]
+
         case (.failed, .cache(afterTimeout: false)):
             return leave()
 

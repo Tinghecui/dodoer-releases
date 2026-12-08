@@ -28,7 +28,15 @@ import {
 import type { FolderDetail } from "@/lib/types"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { leftChromeReserve, rightChromeReserve } from "@/lib/window-chrome"
-import { COMMENTS_POLL_MS } from "./session-comments"
+import {
+  RightChromePortal,
+  RightChromeSlot,
+} from "@/components/layout/right-chrome-slot"
+import {
+  COMMENTS_POLL_MS,
+  SessionCommentsButton,
+  useOwnCommentsStore,
+} from "./session-comments"
 import {
   SHARED_VIEW_POLL_MS,
   SharedSessionHost,
@@ -744,6 +752,51 @@ describe("SharedSessionHost", () => {
       useCoworkTeamStore.getState().closeSharedSession()
     })
     expect(screen.getByTestId("probe").textContent).toBe("false")
+  })
+
+  // #2596 / #2603：只读视图盖住自己的会话时，自己会话挂在右上胶囊里的
+  // 留言按钮要退回被藏起来的原处：胶囊里看不到、点不到，留言栏也打不开。
+  it("takes my own conversation's comments button out of the top-right capsule while open", async () => {
+    makeAvailable()
+    api.teamEntries.mockResolvedValue(page([]))
+    useOwnCommentsStore.getState().reset()
+    const { container } = render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <RightChromeSlot />
+        <SharedSessionHost>
+          <RightChromePortal
+            enabled
+            fallback={
+              <div data-testid="fallback">
+                <SessionCommentsButton conversationId={7} />
+              </div>
+            }
+          >
+            <SessionCommentsButton conversationId={7} />
+          </RightChromePortal>
+        </SharedSessionHost>
+      </NextIntlClientProvider>
+    )
+    const slot = container.querySelector("[data-right-chrome-slot]")!
+    expect(slot.querySelector("[data-session-comments-button]")).not.toBeNull()
+
+    await open()
+
+    expect(slot.querySelector("[data-session-comments-button]")).toBeNull()
+    expect(slot.childElementCount).toBe(0)
+    for (const button of document.querySelectorAll<HTMLButtonElement>(
+      "[data-session-comments-button]"
+    )) {
+      // 还能找到的只有原处那个：它在被藏起来的子树里。
+      expect(screen.getByTestId("fallback").contains(button)).toBe(true)
+    }
+    expect(useOwnCommentsStore.getState().openFor).toBeNull()
+
+    act(() => {
+      useCoworkTeamStore.getState().closeSharedSession()
+    })
+    expect(slot.querySelector("[data-session-comments-button]")).not.toBeNull()
+    expect(useOwnCommentsStore.getState().openFor).toBeNull()
   })
 
   it("folds away when the team feature becomes unavailable", async () => {

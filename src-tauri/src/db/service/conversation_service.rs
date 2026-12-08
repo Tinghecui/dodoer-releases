@@ -27,6 +27,31 @@ pub async fn create(
         git_branch,
         None,
         ConversationKind::Regular,
+        conversation::ConversationStatus::InProgress,
+    )
+    .await
+}
+
+/// 和 [`create`] 一样，只是建出来的行状态是「待复查」（不在运行）。
+/// 前端提前建会话（消息还没发出去）走这条：建好的那一刻就不是「进行中」，
+/// 不用再发一个请求改状态（#2762：那个请求没发出去 app 就退出了，这一行会
+/// 一直停在「进行中」、侧栏一直转圈）。真发消息时后端照常标回「进行中」。
+pub async fn create_not_running(
+    conn: &DatabaseConnection,
+    folder_id: i32,
+    agent_type: AgentType,
+    title: Option<String>,
+    git_branch: Option<String>,
+) -> Result<conversation::Model, DbError> {
+    create_inner(
+        conn,
+        folder_id,
+        agent_type,
+        title,
+        git_branch,
+        None,
+        ConversationKind::Regular,
+        conversation::ConversationStatus::PendingReview,
     )
     .await
 }
@@ -50,6 +75,28 @@ pub async fn create_chat(
         git_branch,
         None,
         ConversationKind::Chat,
+        conversation::ConversationStatus::InProgress,
+    )
+    .await
+}
+
+/// [`create_chat`] 的「待复查」版本，见 [`create_not_running`]。
+pub async fn create_chat_not_running(
+    conn: &DatabaseConnection,
+    folder_id: i32,
+    agent_type: AgentType,
+    title: Option<String>,
+    git_branch: Option<String>,
+) -> Result<conversation::Model, DbError> {
+    create_inner(
+        conn,
+        folder_id,
+        agent_type,
+        title,
+        git_branch,
+        None,
+        ConversationKind::Chat,
+        conversation::ConversationStatus::PendingReview,
     )
     .await
 }
@@ -74,11 +121,19 @@ pub async fn create_with_delegation(
         ConversationKind::Regular
     };
     create_inner(
-        conn, folder_id, agent_type, title, git_branch, delegation, kind,
+        conn,
+        folder_id,
+        agent_type,
+        title,
+        git_branch,
+        delegation,
+        kind,
+        conversation::ConversationStatus::InProgress,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn create_inner(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -87,6 +142,7 @@ async fn create_inner(
     git_branch: Option<String>,
     delegation: Option<crate::acp::delegation::spawner::DelegationLink>,
     kind: ConversationKind,
+    status: conversation::ConversationStatus,
 ) -> Result<conversation::Model, DbError> {
     let at_str = serde_json::to_value(agent_type)
         .ok()
@@ -118,7 +174,7 @@ async fn create_inner(
         title: Set(title),
         title_locked: Set(false),
         agent_type: Set(at_str),
-        status: Set(conversation::ConversationStatus::InProgress),
+        status: Set(status),
         kind: Set(kind),
         model: Set(None),
         git_branch: Set(git_branch),

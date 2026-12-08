@@ -410,6 +410,10 @@ pub struct CreateConversationParams {
     pub folder_id: i32,
     pub agent_type: AgentType,
     pub title: Option<String>,
+    /// true：建出来的行直接是「待复查」（不在运行），见
+    /// `create_conversation_with_status_core`（#2762）。不传就是「进行中」。
+    #[serde(default)]
+    pub not_running: Option<bool>,
 }
 
 pub async fn create_conversation(
@@ -417,11 +421,12 @@ pub async fn create_conversation(
     Json(params): Json<CreateConversationParams>,
 ) -> Result<Json<i32>, AppCommandError> {
     let db = &state.db;
-    let result = conv_commands::create_conversation_core(
+    let result = conv_commands::create_conversation_with_status_core(
         &db.conn,
         params.folder_id,
         params.agent_type,
         params.title,
+        params.not_running.unwrap_or(false),
     )
     .await?;
     conv_commands::emit_conversation_upsert(&state.emitter, &db.conn, result).await;
@@ -436,18 +441,22 @@ pub struct CreateChatConversationParams {
     /// Reuse an eagerly-created scratch dir (from `create_chat_dir`) instead of
     /// minting a new one, so the ACP cwd stays put across the first send.
     pub existing_dir: Option<String>,
+    /// 同 `CreateConversationParams::not_running`。
+    #[serde(default)]
+    pub not_running: Option<bool>,
 }
 
 pub async fn create_chat_conversation(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<CreateChatConversationParams>,
 ) -> Result<Json<conv_commands::CreateChatConversationResult>, AppCommandError> {
-    let result = conv_commands::create_chat_conversation_core(
+    let result = conv_commands::create_chat_conversation_with_status_core(
         &state.db.conn,
         &state.data_dir,
         params.agent_type,
         params.title,
         params.existing_dir.as_deref(),
+        params.not_running.unwrap_or(false),
     )
     .await?;
     conv_commands::emit_conversation_upsert(&state.emitter, &state.db.conn, result.conversation_id)

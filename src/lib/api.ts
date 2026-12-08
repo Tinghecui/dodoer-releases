@@ -4306,12 +4306,15 @@ export async function createHyperframesProject(params: {
 export async function createConversation(
   folderId: number,
   agentType: AgentType,
-  title?: string
+  title?: string,
+  // #2762：true 时建出来的行直接是「待复查」（不在运行），不用建好再另发请求改状态
+  opts?: { notRunning?: boolean }
 ): Promise<number> {
   return getTransport().call("create_conversation", {
     folderId,
     agentType,
     title: title ?? null,
+    notRunning: opts?.notRunning ?? null,
   })
 }
 
@@ -4326,12 +4329,15 @@ export async function createChatConversation(
   title?: string,
   // Reuse a scratch dir already minted by `createChatDir` (eager connect) so the
   // ACP cwd never moves across the first send; omit to let the backend mint one.
-  existingDir?: string
+  existingDir?: string,
+  // 同 createConversation 的 notRunning（#2762）
+  opts?: { notRunning?: boolean }
 ): Promise<CreateChatConversationResult> {
   return getTransport().call("create_chat_conversation", {
     agentType,
     title: title ?? null,
     existingDir: existingDir ?? null,
+    notRunning: opts?.notRunning ?? null,
   })
 }
 

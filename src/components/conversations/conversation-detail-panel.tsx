@@ -381,18 +381,20 @@ function buildUserTurnFromMessageBlocks(
 const DRAFT_CREATE_DEPS: DraftCreateDeps = {
   listAllConversations: (params) => listAllConversations(params),
   getFolder: (id) => getFolder(id),
-  createConversation: (folder, agent, title) =>
-    createConversation(folder, agent, title),
-  createChatConversation: (agent, title, dir) =>
-    createChatConversation(agent, title, dir),
-  // 第 5 次返工：后端建行时记成「进行中」，消息发出去之前标成「待复查」
-  // （回合结束后的状态，表示轮到用户）；真发消息时后端再标回「进行中」。
+  // #2762：建行时就建成「待复查」（回合结束后的状态，表示轮到用户），不再
+  // 建成「进行中」再另发请求改；真发消息时后端再标回「进行中」。
+  createConversation: (folder, agent, title, opts) =>
+    createConversation(folder, agent, title, opts),
+  createChatConversation: (agent, title, dir, opts) =>
+    createChatConversation(agent, title, dir, opts),
+  // 第 5 次返工：找回的行（老办法建成「进行中」的）消息发出去之前标成「待复查」。
   // 第 7 次返工：改状态会更新会话的时间，侧栏会把它当成「已完成，尚未查看」；
   // 这条会话还没开始，标完记成看过。
   markConversationNotRunning: async (id) => {
     await updateConversationStatus(id, "pending_review")
     markConversationSeen(id)
   },
+  markConversationSeen: (id) => markConversationSeen(id),
 }
 
 /** #2450：首屏的输入框（`el` 包着它）这会儿拿着焦点没有。 */

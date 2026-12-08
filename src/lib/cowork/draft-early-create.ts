@@ -261,22 +261,36 @@ export interface DraftCreateDeps {
   createConversation: (
     folderId: number,
     agent: AgentType,
-    title: string
+    title: string,
+    opts: DraftCreateOptions
   ) => Promise<number>
   createChatConversation: (
     agent: AgentType,
     title: string,
-    chatDir: string | undefined
+    chatDir: string | undefined,
+    opts: DraftCreateOptions
   ) => Promise<CreateChatConversationResult>
-  /** 把行标成不在运行（后端建行时就记成「进行中」）。 */
+  /** 把行标成不在运行（找回的行：那次建会话可能是按老办法建成「进行中」的）。 */
   markConversationNotRunning: (conversationId: number) => Promise<void>
+  /** 本地记成看过（建好的会话还没开始，侧栏别当成「已完成、未查看」）。 */
+  markConversationSeen: (conversationId: number) => void
 }
+
+/** 建会话的选项：提前建的会话一律建成不在运行（#2762）。 */
+export interface DraftCreateOptions {
+  notRunning: true
+}
+
+const DRAFT_CREATE_OPTIONS: DraftCreateOptions = { notRunning: true }
 
 // #650 第 5 次返工（P1-2）：后端建会话行时就把它记成「进行中」，第一条消息
 // 发出去以后才真的在跑。提前建好、消息却没发出去（发送失败、排队的消息被删、
 // 刷新后等着点重试）的会话，侧栏会一直转圈、算进「N 个会话进行中」。所以建好
 // 或找回的行交给调用方之前先标成不在运行；真发消息时后端会再标回「进行中」。
 // 标失败只记日志：会话照样能用，只是侧栏多转一会儿。
+// #2762：新建的行改成在建行的那个请求里就定成不在运行（后端的 notRunning），
+// 不再靠建好以后另发的这个请求：回车后马上退出 app，这个请求没发出去，那一行
+// 就一直停在「进行中」。这里只留给找回已有行的路。
 async function markNotRunning(
   deps: DraftCreateDeps,
   conversationId: number
@@ -449,7 +463,8 @@ export function noteDraftCreateIntent(
  * 刷新后认不回来），交给调用方按失败处理。
  * 排除发请求前就在的行以后还剩不止一条的，分不清，不认，照常建。
  * 建好以后票据还在：调用方绑好标签后调 `clearDraftCreateTicket`。
- * 建好或找回的行都先标成不在运行（见 `markNotRunning`），再交给调用方。
+ * 建出来的行一开始就不在运行（#2762）；找回的行先标成不在运行（见
+ * `markNotRunning`），再交给调用方。
  */
 export async function createOrAdoptDraftConversation(
   spec: DraftCreateSpec,
@@ -500,9 +515,10 @@ export async function createOrAdoptDraftConversation(
     const res = await deps.createChatConversation(
       spec.agent,
       spec.title,
-      chatDir ?? undefined
+      chatDir ?? undefined,
+      DRAFT_CREATE_OPTIONS
     )
-    await markNotRunning(deps, res.conversationId)
+    deps.markConversationSeen(res.conversationId)
     return {
       conversationId: res.conversationId,
       folderId: res.folderId,
@@ -513,9 +529,10 @@ export async function createOrAdoptDraftConversation(
   const id = await deps.createConversation(
     spec.folderId,
     spec.agent,
-    spec.title
+    spec.title,
+    DRAFT_CREATE_OPTIONS
   )
-  await markNotRunning(deps, id)
+  deps.markConversationSeen(id)
   return { conversationId: id, folderId: null, folder: null, adopted: false }
 }
 

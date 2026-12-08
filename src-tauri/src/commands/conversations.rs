@@ -3108,6 +3108,20 @@ pub async fn create_conversation_core(
     agent_type: AgentType,
     title: Option<String>,
 ) -> Result<i32, AppCommandError> {
+    create_conversation_with_status_core(conn, folder_id, agent_type, title, false).await
+}
+
+/// [`create_conversation_core`] 加一个开关：`not_running` 为 true 时建出来的行
+/// 直接是「待复查」，不是「进行中」（#2762）。前端提前建会话、消息还没发出去时用：
+/// 以前建好以后要另发一个请求改状态，那个请求没发出去 app 就退出的话，
+/// 这一行会一直停在「进行中」。
+pub async fn create_conversation_with_status_core(
+    conn: &sea_orm::DatabaseConnection,
+    folder_id: i32,
+    agent_type: AgentType,
+    title: Option<String>,
+    not_running: bool,
+) -> Result<i32, AppCommandError> {
     let git_branch = if let Some(folder) = folder_service::get_folder_by_id(conn, folder_id)
         .await
         .map_err(AppCommandError::from)?
@@ -3117,9 +3131,13 @@ pub async fn create_conversation_core(
         None
     };
 
-    let model = conversation_service::create(conn, folder_id, agent_type, title, git_branch)
-        .await
-        .map_err(AppCommandError::from)?;
+    let model = if not_running {
+        conversation_service::create_not_running(conn, folder_id, agent_type, title, git_branch)
+            .await
+    } else {
+        conversation_service::create(conn, folder_id, agent_type, title, git_branch).await
+    }
+    .map_err(AppCommandError::from)?;
     Ok(model.id)
 }
 
@@ -3131,8 +3149,16 @@ pub async fn create_conversation(
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
+    not_running: Option<bool>,
 ) -> Result<i32, AppCommandError> {
-    let id = create_conversation_core(&db.conn, folder_id, agent_type, title).await?;
+    let id = create_conversation_with_status_core(
+        &db.conn,
+        folder_id,
+        agent_type,
+        title,
+        not_running.unwrap_or(false),
+    )
+    .await?;
     emit_conversation_upsert(&EventEmitter::from_app(&app), &db.conn, id).await;
     Ok(id)
 }
@@ -3350,6 +3376,27 @@ pub async fn create_chat_conversation_core(
     title: Option<String>,
     existing_dir: Option<&str>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
+    create_chat_conversation_with_status_core(
+        conn,
+        data_dir,
+        agent_type,
+        title,
+        existing_dir,
+        false,
+    )
+    .await
+}
+
+/// [`create_chat_conversation_core`] 加 `not_running` 开关，见
+/// [`create_conversation_with_status_core`]。
+pub async fn create_chat_conversation_with_status_core(
+    conn: &sea_orm::DatabaseConnection,
+    data_dir: &std::path::Path,
+    agent_type: AgentType,
+    title: Option<String>,
+    existing_dir: Option<&str>,
+    not_running: bool,
+) -> Result<CreateChatConversationResult, AppCommandError> {
     let path = match existing_dir {
         Some(dir) => {
             std::fs::create_dir_all(dir).map_err(AppCommandError::io)?;
@@ -3369,19 +3416,24 @@ pub async fn create_chat_conversation_core(
     // soft-deleting the just-created hidden folder — otherwise it would linger as
     // an orphan (active, conversation-less, never reached by the delete path) and
     // pollute the active-folder scope.
-    let model =
-        match conversation_service::create_chat(conn, folder.id, agent_type, title, None).await {
-            Ok(model) => model,
-            Err(create_err) => {
-                if let Err(cleanup_err) = folder_service::remove_folder(conn, &folder.path).await {
-                    tracing::error!(
+    let created = if not_running {
+        conversation_service::create_chat_not_running(conn, folder.id, agent_type, title, None)
+            .await
+    } else {
+        conversation_service::create_chat(conn, folder.id, agent_type, title, None).await
+    };
+    let model = match created {
+        Ok(model) => model,
+        Err(create_err) => {
+            if let Err(cleanup_err) = folder_service::remove_folder(conn, &folder.path).await {
+                tracing::error!(
                         "[conversations] failed to clean up orphan chat folder {} after conversation create error: {cleanup_err}",
                         folder.id
                     );
-                }
-                return Err(AppCommandError::from(create_err));
             }
-        };
+            return Err(AppCommandError::from(create_err));
+        }
+    };
 
     Ok(CreateChatConversationResult {
         conversation_id: model.id,
@@ -3398,6 +3450,7 @@ pub async fn create_chat_conversation(
     agent_type: AgentType,
     title: Option<String>,
     existing_dir: Option<String>,
+    not_running: Option<bool>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
     use tauri::Manager;
     let data_dir = app
@@ -3405,12 +3458,13 @@ pub async fn create_chat_conversation(
         .app_data_dir()
         .map(|p| crate::paths::resolve_effective_data_dir(&p))
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let result = create_chat_conversation_core(
+    let result = create_chat_conversation_with_status_core(
         &db.conn,
         &data_dir,
         agent_type,
         title,
         existing_dir.as_deref(),
+        not_running.unwrap_or(false),
     )
     .await?;
     emit_conversation_upsert(
@@ -5241,6 +5295,53 @@ mod tests {
             .expect("read back");
         assert_eq!(summary.folder_id, folder_id);
         assert_eq!(summary.agent_type, AgentType::ClaudeCode);
+    }
+
+    // #2762：提前建会话（消息还没发出去）要一次就建成「待复查」，不能先记成
+    // 「进行中」再等前端另发请求改：那个请求没发出去 app 就退出的话，侧栏一直转圈。
+    #[tokio::test]
+    async fn create_conversation_not_running_is_never_in_progress() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-conv-test-idle").await;
+        let idle = create_conversation_with_status_core(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("early".into()),
+            true,
+        )
+        .await
+        .expect("create idle");
+        let row = conversation_service::get_by_id(&db.conn, idle)
+            .await
+            .expect("read back");
+        assert_eq!(row.status, "pending_review");
+
+        // 不带开关的照旧是「进行中」（自动化、调度这些建了马上就跑的路径）
+        let running = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
+            .await
+            .expect("create running");
+        let row = conversation_service::get_by_id(&db.conn, running)
+            .await
+            .expect("read back");
+        assert_eq!(row.status, "in_progress");
+
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let chat = create_chat_conversation_with_status_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::ClaudeCode,
+            Some("early chat".into()),
+            None,
+            true,
+        )
+        .await
+        .expect("create idle chat");
+        let row = conversation_service::get_by_id(&db.conn, chat.conversation_id)
+            .await
+            .expect("read back");
+        assert_eq!(row.status, "pending_review");
+        assert_eq!(row.kind, conversation::ConversationKind::Chat);
     }
 
     #[tokio::test]

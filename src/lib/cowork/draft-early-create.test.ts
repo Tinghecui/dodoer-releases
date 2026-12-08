@@ -195,6 +195,7 @@ describe("createOrAdoptDraftConversation", () => {
         folder,
       })),
       markConversationNotRunning: vi.fn(async () => {}),
+      markConversationSeen: vi.fn(),
     }
   }
 
@@ -365,11 +366,47 @@ describe("createOrAdoptDraftConversation", () => {
 
   // #650 第 5 次返工（P1-2）：会话建出来、第一条消息还没发出去时，侧栏不能
   // 一直转圈。建好或找回的行在交给调用方之前先标成不在运行。
-  it("marks a created row as not running before handing it over", async () => {
+  // #2762：不在运行要在建行的那一下就定下来，不能靠建好以后另发的请求：
+  // 回车后马上退出 app，那个请求没发出去，这一行就一直「进行中」、侧栏一直转圈。
+  it("creates the row as not running in the same request", async () => {
     const d = deps()
     const res = await createOrAdoptDraftConversation(spec, d, T0)
     expect(res.conversationId).toBe(55)
-    expect(d.markConversationNotRunning).toHaveBeenCalledWith(55)
+    expect(d.createConversation).toHaveBeenCalledWith(
+      7,
+      "claude_code",
+      spec.title,
+      { notRunning: true }
+    )
+    expect(d.markConversationNotRunning).not.toHaveBeenCalled()
+    // 建好的会话还没开始，记成看过，侧栏不当成「已完成、未查看」
+    expect(d.markConversationSeen).toHaveBeenCalledWith(55)
+  })
+
+  it("creates a chat row as not running in the same request", async () => {
+    const d = deps()
+    const res = await createOrAdoptDraftConversation(
+      { ...spec, chat: true, chatDir: folder.path },
+      d,
+      T0
+    )
+    expect(res.conversationId).toBe(66)
+    expect(d.createChatConversation).toHaveBeenCalledWith(
+      "claude_code",
+      spec.title,
+      folder.path,
+      { notRunning: true }
+    )
+    expect(d.markConversationNotRunning).not.toHaveBeenCalled()
+    expect(d.markConversationSeen).toHaveBeenCalledWith(66)
+  })
+
+  // 相当于建好以后进程就退出了：另发的改状态请求永远回不来，也不能卡住交接
+  it("does not wait on a status request that never returns", async () => {
+    const d = deps()
+    d.markConversationNotRunning.mockReturnValue(new Promise<void>(() => {}))
+    const res = await createOrAdoptDraftConversation(spec, d, T0)
+    expect(res).toMatchObject({ conversationId: 55, adopted: false })
   })
 
   it("marks an adopted row as not running too", async () => {
@@ -388,11 +425,20 @@ describe("createOrAdoptDraftConversation", () => {
     expect(d.markConversationNotRunning).toHaveBeenCalledWith(41)
   })
 
-  it("still hands the row over when marking it fails", async () => {
-    const d = deps()
+  it("still hands an adopted row over when marking it fails", async () => {
+    writeDraftCreateTicket("tab-a", {
+      startedAt: T0,
+      agent: "claude_code",
+      title: spec.title,
+      chat: false,
+      folderId: 7,
+      chatDir: null,
+      knownIds: [],
+    })
+    const d = deps([row()])
     d.markConversationNotRunning.mockRejectedValue(new Error("offline"))
-    const res = await createOrAdoptDraftConversation(spec, d, T0)
-    expect(res.conversationId).toBe(55)
+    const res = await createOrAdoptDraftConversation(spec, d, T0 + 20_000)
+    expect(res.conversationId).toBe(41)
   })
 })
 
@@ -440,6 +486,7 @@ describe("recoverDraftConversation", () => {
         folder,
       })),
       markConversationNotRunning: vi.fn(async () => {}),
+      markConversationSeen: vi.fn(),
     }
   }
 
@@ -543,11 +590,6 @@ describe("recoverDraftConversation", () => {
     const res = await recover(d, { wait })
     expect(wait).toHaveBeenCalledTimes(2)
     expect(d.createChatConversation).toHaveBeenCalledTimes(1)
-    expect(d.createChatConversation).toHaveBeenCalledWith(
-      "claude_code",
-      "问个问题",
-      folder.path
-    )
     expect(res).toMatchObject({
       conversationId: 66,
       folderId: 90,
@@ -556,7 +598,13 @@ describe("recoverDraftConversation", () => {
       agent: "claude_code",
       title: "问个问题",
     })
-    expect(d.markConversationNotRunning).toHaveBeenCalledWith(66)
+    expect(d.createChatConversation).toHaveBeenCalledWith(
+      "claude_code",
+      "问个问题",
+      folder.path,
+      { notRunning: true }
+    )
+    expect(d.markConversationNotRunning).not.toHaveBeenCalled()
   })
 
   it("creates at once when the create request never went out", async () => {
@@ -575,7 +623,8 @@ describe("recoverDraftConversation", () => {
     expect(d.createConversation).toHaveBeenCalledWith(
       7,
       "claude_code",
-      "问个问题"
+      "问个问题",
+      { notRunning: true }
     )
     expect(wait).not.toHaveBeenCalled()
   })
@@ -649,6 +698,7 @@ describe("noteDraftCreateIntent", () => {
         createConversation: vi.fn(),
         createChatConversation: vi.fn(),
         markConversationNotRunning: vi.fn(),
+        markConversationSeen: vi.fn(),
       },
       T0
     )
@@ -731,6 +781,7 @@ describe("sessionIdForBoundDraft", () => {
           folder,
         })),
         markConversationNotRunning: vi.fn(async () => {}),
+        markConversationSeen: vi.fn(),
       }
       const spec = {
         tabId,

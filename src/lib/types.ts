@@ -1120,6 +1120,42 @@ export interface DispatchQueueChange {
   items: DispatchQueuedMessage[]
 }
 
+/** 用户排队消息（#2745）变了：那个会话现在的整个队列（Rust
+ *  `MESSAGE_QUEUE_CHANGED_EVENT`，带 [MessageQueueChange]）。 */
+export const MESSAGE_QUEUE_CHANGED_EVENT = "message-queue://changed"
+
+/** 服务端排队消息的状态（Rust `MessageQueueStatus`）。列表和事件里只会有
+ *  `queued` / `sending` / `failed`；`sent` 只在入队时撞上已经发过的 id 才会返回。 */
+export type MessageQueueStatus = "queued" | "sending" | "sent" | "failed"
+
+/** 服务端存的一条用户排队消息（Rust `QueuedUserMessage`）。 */
+export interface ServerQueuedMessage {
+  /** 客户端生成的条目 id（UUID），同一个 id 只排一次、只发一次。 */
+  id: string
+  conversationId: number
+  /** 图片只带 `file://` 引用，不带字节。 */
+  blocks: PromptInputBlock[]
+  /** 入队时用户看到的模式；`null` 表示发送时不动模式。 */
+  modeId: string | null
+  status: MessageQueueStatus
+  /** 失败种类（如 `auth`、`send_failed`），只有 `failed` 才有。 */
+  failureKind: string | null
+  /** 失败原文，只有 `failed` 才有。 */
+  failureMessage: string | null
+  /** ISO 时间。 */
+  createdAt: string
+  updatedAt: string
+}
+
+/** Rust `MessageQueueChange`。 */
+export interface MessageQueueChange {
+  conversationId: number
+  items: ServerQueuedMessage[]
+}
+
+/** 入队时新的一条放在哪：队尾（平常），还是队首（编辑队首后放回去）。 */
+export type MessageQueuePlacement = "tail" | "head"
+
 /** 调度员代答的一次记录（Rust `AnswerRecord`）。 */
 export interface DispatchAnswerRecord {
   /** 卡在哪个会话上（子会话卡着时是子会话）。 */

@@ -182,6 +182,31 @@ pub fn build_router_with_proxy_auth(
             "/cancel_dispatch_queue_item",
             post(handlers::dispatcher::cancel_dispatch_queue_item),
         )
+        // ─── 用户排队消息（#2745）───
+        .route(
+            "/list_message_queue",
+            post(handlers::message_queue::list_message_queue),
+        )
+        .route(
+            "/enqueue_message_queue_item",
+            // 文字最多 512K 字符，比默认的 2 MiB 请求体大；图片照旧先走
+            // `/upload_attachment`、只带文件引用，所以 4 MiB 就够。
+            post(handlers::message_queue::enqueue_message_queue_item).layer(DefaultBodyLimit::max(
+                crate::commands::message_queue::ENQUEUE_BODY_LIMIT_BYTES,
+            )),
+        )
+        .route(
+            "/delete_message_queue_item",
+            post(handlers::message_queue::delete_message_queue_item),
+        )
+        .route(
+            "/reorder_message_queue",
+            post(handlers::message_queue::reorder_message_queue),
+        )
+        .route(
+            "/retry_message_queue_item",
+            post(handlers::message_queue::retry_message_queue_item),
+        )
         .route(
             "/list_dispatch_answers",
             post(handlers::dispatcher::list_dispatch_answers),

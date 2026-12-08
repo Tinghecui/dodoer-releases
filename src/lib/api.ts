@@ -175,6 +175,8 @@ import type {
   CreateChatConversationResult,
   DispatchAnswerRecord,
   DispatchQueuedMessage,
+  MessageQueuePlacement,
+  ServerQueuedMessage,
   BrainstormCreatedSession,
   BrainstormDiscussionStart,
   BrainstormSessions,
@@ -6549,6 +6551,59 @@ export async function cancelDispatchQueueItem(
   queueId: string
 ): Promise<boolean> {
   return getTransport().call("cancel_dispatch_queue_item", { queueId })
+}
+
+// ─── 用户排队消息（#2745）：存在服务端，由服务端按顺序发 ──────────────────────
+
+/** 会话 `conversationId` 排队中、正在发、失败的消息，按顺序。 */
+export async function listMessageQueue(
+  conversationId: number
+): Promise<ServerQueuedMessage[]> {
+  return getTransport().call("list_message_queue", { conversationId })
+}
+
+/**
+ * 把一条消息交给服务端排队。`id` 是客户端生成的 UUID：同一个 id 已经有了（包括
+ * 已经发过的）就返回现有那条，不会再排、再发。超过上限时抛出带中文原因的错误。
+ */
+export async function enqueueMessageQueueItem(params: {
+  conversationId: number
+  id: string
+  blocks: PromptInputBlock[]
+  modeId: string | null
+  placement?: MessageQueuePlacement
+}): Promise<ServerQueuedMessage> {
+  return getTransport().call("enqueue_message_queue_item", {
+    conversationId: params.conversationId,
+    id: params.id,
+    // 和 acpPrompt 同一条规则：走 HTTP 请求体时（网页端、桌面端连远端工作区），
+    // 已上传图片只带 file:// 引用，不带 base64（不然大截图撞请求体上限，
+    // 服务端也会把已上传的图片再落一份盘）。
+    blocks: stripUploadedImagePayloads(
+      params.blocks,
+      !isDesktop() || getActiveRemoteConnectionId() !== null
+    ),
+    modeId: params.modeId,
+    placement: params.placement ?? "tail",
+  })
+}
+
+/** 删除一条排队中或失败的消息；正在发、已发、不认识的返回 `false`。 */
+export async function deleteMessageQueueItem(id: string): Promise<boolean> {
+  return getTransport().call("delete_message_queue_item", { id })
+}
+
+/** 按 `ids` 的顺序重排会话的队列，返回排好的队列。 */
+export async function reorderMessageQueue(
+  conversationId: number,
+  ids: string[]
+): Promise<ServerQueuedMessage[]> {
+  return getTransport().call("reorder_message_queue", { conversationId, ids })
+}
+
+/** 失败的那条改回排队中；不是失败状态的返回 `false`。 */
+export async function retryMessageQueueItem(id: string): Promise<boolean> {
+  return getTransport().call("retry_message_queue_item", { id })
 }
 
 /** 会话 `conversationId` 上调度员代答过的记录，旧的在前（只在内存里，重启就没了）。 */

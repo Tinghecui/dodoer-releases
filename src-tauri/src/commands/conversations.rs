@@ -3683,6 +3683,14 @@ pub async fn delete_conversation_with_cleanup_core(
         conversation_id,
     )
     .await;
+    // 用户排队消息（#2745）：会话删了，排着的不再发，图片文件一起删。
+    crate::commands::message_queue::forget_conversation_queue(
+        conn,
+        emitter,
+        &crate::paths::codeg_uploads_root(),
+        conversation_id,
+    )
+    .await;
     if let Some(folder_id) = folder_id {
         retire_chat_folder_if_unused(conn, folder_id).await;
     }

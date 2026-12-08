@@ -41,6 +41,7 @@ pub mod jenny_progress;
 pub mod logging;
 pub mod mcp;
 pub mod mcp_service;
+pub mod message_queue;
 pub mod model_provider;
 pub mod office_tools;
 pub mod office_watch_proxy;

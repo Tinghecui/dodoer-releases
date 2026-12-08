@@ -144,6 +144,25 @@ pub fn spawn_startup_housekeeping(
         }
     });
 
+    // 用户排队消息（#2745）：上次停下时「正在发」的那条标成失败（不自动重发），
+    // 清掉 7 天前已发的去重记录。
+    {
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            let root = crate::paths::codeg_uploads_root();
+            match crate::commands::message_queue::recover_message_queue_on_startup(&conn, &root)
+                .await
+            {
+                Ok((failed, purged)) if failed + purged > 0 => tracing::info!(
+                    "[message-queue] startup: {failed} interrupted item(s) marked failed, \
+                     {purged} expired sent record(s) purged"
+                ),
+                Ok(_) => {}
+                Err(err) => tracing::error!("[message-queue] startup recovery failed: {err}"),
+            }
+        });
+    }
+
     // Orphaned chat scratch dirs: pre-send drafts that never bound to a
     // conversation, plus dirs left behind by deleted chat conversations.
     // Anything still in use is left for next startup.

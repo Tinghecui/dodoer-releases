@@ -81,6 +81,7 @@ pub mod local_daemon;
 pub mod logging;
 pub mod mcp;
 pub mod mcp_service;
+pub mod message_queue;
 pub mod model_provider;
 #[cfg(feature = "tauri-runtime")]
 pub mod notification;

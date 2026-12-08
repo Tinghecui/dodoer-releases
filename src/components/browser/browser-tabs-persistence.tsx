@@ -30,16 +30,6 @@ import { getCurrentWindowLabel } from "@/lib/browser/window-label"
  *  events) into one localStorage write. */
 const SAVE_DEBOUNCE_MS = 400
 
-// Window labels this document already restored for. Guards the StrictMode
-// double effect and a re-mount of the workspace providers within one
-// document; a new document (reload, relaunch) starts empty and restores.
-const restoredWindows = new Set<string>()
-
-/** Tests only. */
-export function resetBrowserTabsPersistenceForTests(): void {
-  restoredWindows.clear()
-}
-
 /**
  * Keeps the browser tabs of this window in localStorage and brings them back
  * on the next run. Mounted once inside the workspace providers, next to the
@@ -63,15 +53,23 @@ export function BrowserTabsPersistence() {
     fileTabsRef.current = fileTabs
   }, [fileTabs])
   const lastWrittenRef = useRef<PersistedBrowserTab[] | null>(null)
+  // 这个实例恢复过没有。只挡同一个实例里重复跑的 effect（StrictMode）；
+  // 同一个页面里工作区被卸掉又挂上（远端窗口登录失效后重新连上）是新实例、
+  // 新的空标签栏，要再从存档恢复一次，不然第一次保存就拿空标签栏把存档删了。
+  // 重复恢复不会多出标签：restoreBrowserTabs 按地址去重。
+  const restoredRef = useRef(false)
+  // 恢复已经发出、标签还没进标签栏：这时的空快照不是用户关掉了标签，
+  // 不能拿它覆盖存档。标签栏里第一次出现浏览器标签后放开。
+  const restorePendingRef = useRef(false)
 
-  // Restore once per document, then open the gate for writes.
+  // Restore once per mount, then open the gate for writes.
   useEffect(() => {
     let cancelled = false
     void browserCapabilities().then((caps) => {
       if (cancelled || !caps.available) return
       const label = getCurrentWindowLabel()
-      if (!restoredWindows.has(label)) {
-        restoredWindows.add(label)
+      if (!restoredRef.current) {
+        restoredRef.current = true
         const entries = readPersistedBrowserTabs(label)
         lastWrittenRef.current = entries
         // A profile deleted since the last run has no store any more; its
@@ -82,7 +80,10 @@ export function BrowserTabsPersistence() {
             ? entry
             : { ...entry, profile: DEFAULT_BROWSER_PROFILE_ID }
         )
-        if (restorable.length > 0) restoreBrowserTabs(restorable)
+        if (restorable.length > 0) {
+          restorePendingRef.current = true
+          restoreBrowserTabs(restorable)
+        }
       }
       setReady(true)
     })
@@ -115,6 +116,10 @@ export function BrowserTabsPersistence() {
         fileTabsRef.current,
         getBrowserTabState
       )
+      if (restorePendingRef.current) {
+        if (snapshot.length === 0) return
+        restorePendingRef.current = false
+      }
       if (
         lastWrittenRef.current &&
         samePersistedBrowserTabs(lastWrittenRef.current, snapshot)

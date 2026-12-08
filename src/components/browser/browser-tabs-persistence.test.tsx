@@ -1,3 +1,4 @@
+import { StrictMode } from "react"
 import { act, render } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -45,10 +46,7 @@ import {
   resetBrowserTabStoreForTests,
   setBrowserTabState,
 } from "@/lib/browser/browser-tab-store"
-import {
-  BrowserTabsPersistence,
-  resetBrowserTabsPersistenceForTests,
-} from "./browser-tabs-persistence"
+import { BrowserTabsPersistence } from "./browser-tabs-persistence"
 
 function browserTab(id: string, initialUrl: string): FileWorkspaceTab {
   return {
@@ -80,12 +78,10 @@ describe("BrowserTabsPersistence", () => {
     mocks.restoreBrowserTabs.mockClear()
     mocks.capabilities.mockClear()
     mocks.fileTabs = []
-    resetBrowserTabsPersistenceForTests()
     resetBrowserTabStoreForTests()
   })
   afterEach(() => {
     vi.useRealTimers()
-    resetBrowserTabsPersistenceForTests()
     resetBrowserTabStoreForTests()
   })
 
@@ -264,6 +260,66 @@ describe("BrowserTabsPersistence", () => {
       vi.advanceTimersByTime(500)
     })
     expect(localStorage.getItem(browserTabsStorageKey("main"))).toBeNull()
+  })
+
+  // 远端窗口登录失效时整个工作区被卸掉，重新连上后在同一个页面里重新挂上：
+  // 新实例要再恢复一次，也不能拿空的标签栏把存档删掉。
+  it("restores again when re-mounted in the same document", async () => {
+    const stored = [
+      {
+        url: "http://localhost:8765/",
+        title: "Dev",
+        folderId: 1,
+        profile: "default",
+      },
+    ]
+    writePersistedBrowserTabs(stored, "main")
+    mocks.fileTabs = []
+    const first = render(<BrowserTabsPersistence />)
+    await flush()
+    expect(mocks.restoreBrowserTabs).toHaveBeenCalledTimes(1)
+    mocks.fileTabs = [browserTab("t1", "http://localhost:8765/")]
+    first.rerender(<BrowserTabsPersistence />)
+    first.unmount()
+
+    // 重新挂上的工作区是空的标签栏。
+    mocks.fileTabs = []
+    render(<BrowserTabsPersistence />)
+    await flush()
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(mocks.restoreBrowserTabs).toHaveBeenCalledTimes(2)
+    expect(mocks.restoreBrowserTabs).toHaveBeenLastCalledWith([
+      {
+        url: "http://localhost:8765/",
+        title: "example.com",
+        folderId: 1,
+        profile: "default",
+      },
+    ])
+    expect(readPersistedBrowserTabs("main")).toHaveLength(1)
+  })
+
+  it("restores only once under StrictMode", async () => {
+    writePersistedBrowserTabs(
+      [
+        {
+          url: "https://example.com/a",
+          title: "A",
+          folderId: null,
+          profile: "default",
+        },
+      ],
+      "main"
+    )
+    render(
+      <StrictMode>
+        <BrowserTabsPersistence />
+      </StrictMode>
+    )
+    await flush()
+    expect(mocks.restoreBrowserTabs).toHaveBeenCalledTimes(1)
   })
 
   it("stays out of the way in web mode", async () => {

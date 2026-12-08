@@ -66,6 +66,41 @@ describe("CommitUntrackedFilesDialog", () => {
     expect(confirmButton()).toBeEnabled()
   })
 
+  it("when only choosing files, says what Enter commits and confirms with Done", () => {
+    const onConfirm = vi.fn()
+    render(
+      dialog({ purpose: "select", excluded: new Set(["b.ts"]), onConfirm })
+    )
+
+    expect(
+      screen.getByText(
+        "Checked files are committed with the tracked changes when you press Enter. Unchecked files stay untracked."
+      )
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(
+        "Checked files are described in the message and committed with it. Unchecked files stay untracked."
+      )
+    ).toBeNull()
+    expect(screen.queryByRole("button", { name: "Generate" })).toBeNull()
+
+    const done = screen.getByRole("button", { name: "Done" })
+    expect(done).toHaveFocus()
+    fireEvent.click(done)
+    expect(onConfirm).toHaveBeenCalledWith(["a.ts", "c.ts"])
+  })
+
+  it("when only choosing files, lets nothing be checked even without tracked changes", () => {
+    const onConfirm = vi.fn()
+    render(dialog({ purpose: "select", hasTrackedChanges: false, onConfirm }))
+
+    fireEvent.click(screen.getByRole("button", { name: "Unselect all" }))
+    const done = screen.getByRole("button", { name: "Done" })
+    expect(done).toBeEnabled()
+    fireEvent.click(done)
+    expect(onConfirm).toHaveBeenCalledWith([])
+  })
+
   it("lists a long offer in part, while select all covers every file", () => {
     const files = Array.from(
       { length: MAX_LISTED_UNTRACKED_FILES + 20 },

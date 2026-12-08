@@ -39,6 +39,7 @@ vi.mock("@/hooks/use-acp-agents", () => ({
 vi.setConfig({ testTimeout: 20_000 })
 
 import enMessages from "@/i18n/messages/en.json"
+import zhMessages from "@/i18n/messages/zh-CN.json"
 import { __resetAgentOptionsCacheForTests } from "@/components/automations/use-agent-options"
 import { resetAssistantsStore } from "@/stores/assistants-store"
 import { AssistantEditorDialog } from "./assistant-editor-dialog"
@@ -1093,5 +1094,30 @@ describe("AssistantEditorDialog — required options", () => {
       "submit"
     )
     expect(screen.queryByRole("button", { name: "Create" })).toBeNull()
+  })
+
+  it("localizes the agent-not-installed probe failure instead of the backend's English", async () => {
+    api.describeAgentOptions.mockRejectedValue({
+      code: "dependency_missing",
+      message:
+        "OpenCode is not installed. Please install it in Agent Settings.",
+    })
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <AssistantEditorDialog
+          open
+          onOpenChange={() => {}}
+          assistant={saved()}
+        />
+      </NextIntlClientProvider>
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "加载配置项失败：OpenCode 尚未安装，请到「智能体设置」里安装。"
+        )
+      ).toBeInTheDocument()
+    )
+    expect(screen.queryByText(/is not installed/)).toBeNull()
   })
 })

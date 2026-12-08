@@ -24,6 +24,7 @@ import {
 } from "@/components/automations/use-agent-options"
 import { Button } from "@/components/ui/button"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
+import { getAgentLabel } from "@/lib/custom-agents"
 import type {
   AgentOptionsSnapshot,
   AgentType,
@@ -50,7 +51,14 @@ export type OptionsGate =
   /** The saved agent is disabled or not installed: show the saved names. */
   | { kind: "unavailable-agent" }
   | { kind: "loading"; modelRow: OptionRow | null }
-  | { kind: "error"; message: string; modelRow: OptionRow | null }
+  | {
+      kind: "error"
+      message: string
+      /** 探测失败是因为这个智能体没装：显示本地化文案，不用后端的英文原句。
+       *  认不出时为 null，照旧显示 `message`。 */
+      notInstalledAgent: AgentType | null
+      modelRow: OptionRow | null
+    }
   /** The agent has a model selector and no model the agent offers is picked. */
   | { kind: "pick-model"; modelRow: OptionRow }
   /** A model is picked; waiting for the snapshot probed for it. */
@@ -150,7 +158,13 @@ export function useRequiredOptionsGate({
     if (agentType === null) return { kind: "no-agent" }
     if (unavailable) return { kind: "unavailable-agent" }
     if (probe.error && !probe.loading) {
-      return { kind: "error", message: probe.error, modelRow }
+      return {
+        kind: "error",
+        message: probe.error,
+        notInstalledAgent:
+          probe.errorKind === "not_installed" ? probe.errorAgentType : null,
+        modelRow,
+      }
     }
     if (currentRows && currentSnapshot) {
       const currentModelRow = findModelRow(currentRows)
@@ -181,6 +195,8 @@ export function useRequiredOptionsGate({
     agentType,
     unavailable,
     probe.error,
+    probe.errorKind,
+    probe.errorAgentType,
     probe.loading,
     currentRows,
     currentSnapshot,
@@ -231,6 +247,7 @@ export function RequiredOptionsSection({
 }) {
   const t = useTranslations("AcpAgentSettings.multiAgent.assistants")
   const tm = useTranslations("AcpAgentSettings.multiAgent")
+  const ta = useTranslations("Automations")
   const probing = (
     <OptionBlock>
       <StatusLine
@@ -284,7 +301,14 @@ export function RequiredOptionsSection({
               icon={<AlertCircle className="size-3.5" aria-hidden />}
               action={retry(false)}
             >
-              {tm("probeFailed", { detail: gate.message })}
+              {tm("probeFailed", {
+                // 后端「没装」的提示是写死的英文，换成界面语言的说法。
+                detail: gate.notInstalledAgent
+                  ? ta("agentNotInstalled", {
+                      agent: getAgentLabel(gate.notInstalledAgent),
+                    })
+                  : gate.message,
+              })}
             </StatusLine>
           </OptionBlock>
           <SavedOptionLabels saved={saved} />

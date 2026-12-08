@@ -32,6 +32,7 @@ import {
   type DelegationAgentDefaultsPanelProps,
 } from "./delegation-agent-defaults"
 import enMessages from "@/i18n/messages/en.json"
+import zhMessages from "@/i18n/messages/zh-CN.json"
 
 type Defaults = Partial<Record<AgentType, AgentDelegationDefaults>>
 
@@ -876,5 +877,32 @@ describe("DelegationAgentDefaultsPanel agent picker and notices", () => {
     expect(screen.queryByText(/Multi-Agent Collaboration is off/)).toBeNull()
     rerender(panel({}, () => {}, { delegationEnabled: true }))
     expect(screen.queryByText(/Multi-Agent Collaboration is off/)).toBeNull()
+  })
+
+  it("localizes the agent-not-installed probe failure instead of the backend's English", async () => {
+    vi.useFakeTimers()
+    describeAgentOptions.mockRejectedValue({
+      code: "dependency_missing",
+      message:
+        "Claude Code is not installed. Please install it in Agent Settings.",
+    })
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <DelegationAgentDefaultsPanel
+          value={{
+            claude_code: { config_values: { model: `missing-${unique()}` } },
+          }}
+          onChange={() => {}}
+        />
+      </NextIntlClientProvider>
+    )
+    await settle()
+    expect(
+      screen.getByText(
+        "加载配置项失败：Claude Code 尚未安装，请到「智能体设置」里安装。"
+      )
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/is not installed/)).toBeNull()
+    vi.useRealTimers()
   })
 })

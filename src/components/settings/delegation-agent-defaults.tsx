@@ -38,6 +38,11 @@ import {
 import { describeAgentOptions } from "@/lib/api"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { toErrorMessage } from "@/lib/app-error"
+import { getAgentLabel } from "@/lib/custom-agents"
+import {
+  classifyAgentOptionsError,
+  type AgentOptionsErrorKind,
+} from "@/components/automations/use-agent-options"
 import {
   AgentSelect,
   findModelRow,
@@ -138,6 +143,7 @@ export function DelegationAgentDefaultsPanel({
   onShowGeneral,
 }: DelegationAgentDefaultsPanelProps) {
   const t = useTranslations("AcpAgentSettings.multiAgent")
+  const tAutomations = useTranslations("Automations")
   // Custom ACP agents are delegation targets too (codeg-mcp advertises them
   // in `delegate_to_agent`'s enum), so the registry's list — in the user's
   // agent order — is the list offered. A disabled agent is left out of the
@@ -162,6 +168,8 @@ export function DelegationAgentDefaultsPanel({
     model: string | null
     loading: boolean
     error: string | null
+    /** 认得出的失败种类（目前只有「没装」），显示本地化文案用。 */
+    errorKind?: AgentOptionsErrorKind | null
   } | null>(null)
   const reqIdRef = useRef(0)
 
@@ -192,7 +200,13 @@ export function DelegationAgentDefaultsPanel({
         setProbe({ agent, model, loading: false, error: null })
       } catch (err: unknown) {
         if (reqIdRef.current !== reqId) return
-        setProbe({ agent, model, loading: false, error: toErrorMessage(err) })
+        setProbe({
+          agent,
+          model,
+          loading: false,
+          error: toErrorMessage(err),
+          errorKind: classifyAgentOptionsError(err),
+        })
       }
     },
     []
@@ -228,7 +242,17 @@ export function DelegationAgentDefaultsPanel({
     x: T | null
   ): x is T => x !== null && x.agent === selectedAgent && x.model === probeModel
   const probing = forSelection(probe) && probe.loading
-  const probeError = forSelection(probe) && !probe.loading ? probe.error : null
+  const failedProbe =
+    forSelection(probe) && !probe.loading && probe.error !== null ? probe : null
+  // 后端「没装」的提示是写死的英文，换成界面语言的说法。
+  const probeError =
+    failedProbe === null
+      ? null
+      : failedProbe.errorKind === "not_installed"
+        ? tAutomations("agentNotInstalled", {
+            agent: getAgentLabel(failedProbe.agent),
+          })
+        : failedProbe.error
   // Only a snapshot probed for EXACTLY the current (agent, model) is offered
   // whole. For the whole debounce window after a pick the selection is
   // already the new one while the snapshot is still the previous one's; a

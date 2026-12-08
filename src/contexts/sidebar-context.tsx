@@ -32,7 +32,9 @@ const DEFAULT_WIDTH = 320
 // view options (3 × 24 + 2 × 2), the 2px gaps between them, the header's 8px
 // right padding and the 8px gutter right of the pane (the pane inset on the
 // left is already in the reserve).
-const BASE_MIN_WIDTH = 242
+// Cowork（#2716）：铃铛最多同时出三个计数（等待确认、运行中、未读），上面只算了
+// 两个。第三个按同一种量法（2px 间距 + 角标约 30.5）≈ 33，合计 275。
+const BASE_MIN_WIDTH = 275
 // Cowork（#1235）：团队可用时，铃铛右边还有团队收件箱，自己带一个「99+」未读
 // 角标（#2700：两个角标一出，右边三个按钮就折到第二行）。按铃铛那 88 的同一种
 // 量法：前面 2px 间距 + 按钮左右各 4px + 图标 15 + 图标和角标间 2 + 角标
@@ -44,9 +46,9 @@ const DEFAULT_IS_OPEN = true
 /**
  * The narrowest the sidebar may be dragged. On the macOS desktop app the native
  * traffic lights sit at the header's far left, ahead of the chrome overlay, so
- * only there does the minimum add their inset (242 + 75 = 317). Windows, Linux
+ * only there does the minimum add their inset (275 + 75 = 350). Windows, Linux
  * and the browser have no traffic lights, only the short lead before the
- * toggle (242 + 8 = 250): sized for the lights anyway, the column bottomed out
+ * toggle (275 + 8 = 283): sized for the lights anyway, the column bottomed out
  * wider than anything in it needs. Both minimums leave the header the same
  * room for the overlay and the view controls.
  *

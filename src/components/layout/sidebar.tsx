@@ -620,9 +620,11 @@ export function Sidebar({
       )}
     >
       {/* jenny fork: one row at the window-chrome buttons' own 2px rhythm —
-          toggle, search, the bell (running / unread counts), then the list
-          tools — so no gap opens inside it at any width; the empty space after
-          the tools is the header's own drag region. The sidebar minimum is
+          toggle, search, the bell (awaiting / running / unread counts), the
+          team inbox with its unread count (Cowork, only when the team is
+          available), then the list tools — so no gap opens inside it at any
+          width; the empty space after the tools is the header's own drag
+          region. The sidebar minimum is
           sized (and zoom-scaled) to hold this row (`resolveSidebarMinWidth`).
           The wrap is only a fallback against clipping (e.g. an unusually wide
           count); each row is the 46px head. */}
@@ -674,8 +676,8 @@ export function Sidebar({
           onOpenEntry={closeDrawerOnMobile}
         />
         {/* One row at the window-chrome buttons' 2px rhythm — toggle,
-            search, the bell, then the list tools — with no gap opening inside
-            it at any width; the empty space after the tools is the header's
+            search, the bell, the team inbox, then the list tools — with no gap
+            opening inside it at any width; the empty space after the tools is the header's
             own drag region. */}
         <div
           data-sidebar-header-controls

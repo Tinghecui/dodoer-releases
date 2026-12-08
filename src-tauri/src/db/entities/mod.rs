@@ -17,6 +17,7 @@ pub mod folder;
 pub mod folder_command;
 pub mod folder_group;
 pub mod folder_link;
+pub mod message_queue_item;
 pub mod model_provider;
 pub mod opened_tab;
 pub mod prelude;

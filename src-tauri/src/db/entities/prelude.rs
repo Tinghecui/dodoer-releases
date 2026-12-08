@@ -19,6 +19,7 @@ pub use super::folder::Entity as Folder;
 pub use super::folder_command::Entity as FolderCommand;
 pub use super::folder_group::Entity as FolderGroup;
 pub use super::folder_link::Entity as FolderLink;
+pub use super::message_queue_item::Entity as MessageQueueItem;
 pub use super::model_provider::Entity as ModelProvider;
 pub use super::opened_tab::Entity as OpenedTab;
 pub use super::quick_message::Entity as QuickMessage;

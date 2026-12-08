@@ -9,6 +9,7 @@ import { ConversationMessageThread } from "./conversation-message-thread"
 let height: number
 let writes: { top: number; bottom: number }[]
 let observers: Set<TestResizeObserver>
+let positions: WeakMap<HTMLElement, number>
 class TestResizeObserver {
   targets = new Set<Element>()
   constructor(readonly callback: ResizeObserverCallback) {
@@ -51,6 +52,25 @@ async function advance(ms: number) {
   })
 }
 
+function viewportOf(view: ReturnType<typeof render>) {
+  return view.container.querySelector("[data-content]")!
+    .parentElement as HTMLElement
+}
+
+/** Moves the viewport without a write the test counts — a scroll the thread
+ *  did not ask for (a virtual-list correction, a clamp) — and, unless told
+ *  otherwise, delivers the scroll event the browser would fire for it. */
+function drift(viewport: HTMLElement, top: number, event = true) {
+  act(() => {
+    positions.set(viewport, top)
+    if (event) viewport.dispatchEvent(new Event("scroll"))
+  })
+}
+
+function gap(viewport: HTMLElement) {
+  return height - 400 - viewport.scrollTop
+}
+
 function ScrollOnSend() {
   const { scrollToBottom } = useStickToBottomContext()
   return <button onClick={() => scrollToBottom()}>send</button>
@@ -91,7 +111,7 @@ beforeEach(() => {
     () => height
   )
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400)
-  const positions = new WeakMap<HTMLElement, number>()
+  positions = new WeakMap<HTMLElement, number>()
   vi.spyOn(HTMLElement.prototype, "scrollTop", "get").mockImplementation(
     function (this: HTMLElement) {
       return positions.get(this) ?? 0
@@ -220,5 +240,131 @@ describe("conversation entry scrolling", () => {
     const view = render(thread())
     view.unmount()
     expect(observers.size).toBe(0)
+  })
+})
+
+describe("staying at the bottom", () => {
+  it("re-engages the entry pin after a scroll nobody asked for", async () => {
+    const view = render(thread())
+    const viewport = viewportOf(view)
+    deliverResize()
+    await advance(100)
+    // 先有一次在底部的滚动事件，库才知道「上一次」在哪里
+    drift(viewport, height - 400)
+    await advance(20)
+    // 虚拟列表的修正把视图往上挪了：库把它当成用户往上翻，松开了锁
+    drift(viewport, 900)
+    await advance(20)
+    height += 700
+    deliverResize()
+    await advance(1500)
+    expect(gap(viewport)).toBeLessThanOrEqual(2)
+  })
+
+  it("returns to the bottom when that scroll is the last thing to happen on entry", async () => {
+    const view = render(thread())
+    const viewport = viewportOf(view)
+    deliverResize()
+    await advance(100)
+    drift(viewport, height - 400)
+    await advance(20)
+    // 最后一次量行高之后，虚拟列表的修正才把视图往上挪，库松开了锁；
+    // 之后再没有大小变化
+    drift(viewport, 900)
+    await advance(1500)
+    expect(gap(viewport)).toBeLessThanOrEqual(2)
+  })
+
+  it("leaves a reader who scrolls up after an entry correction where they are", async () => {
+    const view = render(thread())
+    const viewport = viewportOf(view)
+    deliverResize()
+    await advance(100)
+    drift(viewport, height - 400)
+    await advance(20)
+    // 进场时的修正先让库松开了锁，接着用户自己往上翻（库已经松开，
+    // 不会再经过 stopScroll）
+    drift(viewport, 900)
+    await advance(5)
+    act(() => {
+      viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }))
+    })
+    drift(viewport, 600)
+    await advance(20)
+    height += 900
+    deliverResize()
+    await advance(1500)
+    expect(viewport.scrollTop).toBe(600)
+  })
+
+  it("returns to the bottom when the view drifts up under the lock", async () => {
+    height = 3000
+    const view = render(thread())
+    const viewport = viewportOf(view)
+    deliverResize()
+    await advance(1600)
+    // 内容变矮（量出来比估的小），同一帧里视图被挪到了中间：
+    // 库在 resize 期间不认这次滚动，锁还挂着，却停在了中间
+    height = 2700
+    deliverResize()
+    drift(viewport, 1200)
+    await advance(100)
+    expect(gap(viewport)).toBeLessThanOrEqual(2)
+  })
+
+  it("comes back to the bottom when the window is shown again", async () => {
+    const view = render(thread())
+    const viewport = viewportOf(view)
+    deliverResize()
+    await advance(1600)
+    // 窗口在后台时没有一帧画面：内容长了，视图没跟上，也没有滚动事件
+    drift(viewport, 800, false)
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    await advance(100)
+    expect(gap(viewport)).toBeLessThanOrEqual(2)
+  })
+
+  it("leaves a reader who scrolled up where they are as content arrives", async () => {
+    const view = render(thread())
+    const viewport = viewportOf(view)
+    deliverResize()
+    await advance(1600)
+    drift(viewport, height - 400)
+    await advance(20)
+    act(() => {
+      viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }))
+    })
+    drift(viewport, 700)
+    await advance(20)
+    for (let i = 0; i < 5; i++) {
+      height += 400
+      deliverResize()
+      await advance(200)
+    }
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    await advance(500)
+    expect(viewport.scrollTop).toBe(700)
+  })
+
+  it("does not pull a reader back during entry either", async () => {
+    const view = render(thread())
+    const viewport = viewportOf(view)
+    deliverResize()
+    await advance(100)
+    drift(viewport, height - 400)
+    await advance(20)
+    act(() => {
+      viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }))
+    })
+    drift(viewport, 600)
+    await advance(20)
+    height += 900
+    deliverResize()
+    await advance(1500)
+    expect(viewport.scrollTop).toBe(600)
   })
 })

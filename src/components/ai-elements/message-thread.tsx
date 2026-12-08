@@ -7,7 +7,7 @@ import { useChatAnimationsEnabled } from "@/hooks/use-appearance"
 import { cn } from "@/lib/utils"
 import { ArrowDownIcon, DownloadIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useCallback, useEffect } from "react"
+import { useCallback, useEffect, useRef } from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 
 /**
@@ -140,18 +140,29 @@ const isEditableTarget = (target: EventTarget | null): boolean =>
  * scrolls them back to the bottom. This reads the user's intent from the input
  * itself, which no resize can disguise, and escapes on it.
  */
-const EscapeLockOnUserScroll = () => {
+const EscapeLockOnUserScroll = ({
+  onUserScrollUp,
+}: {
+  onUserScrollUp?: () => void
+}) => {
   const { scrollRef, stopScroll, state } = useStickToBottomContext()
+  const onUserScrollUpRef = useRef(onUserScrollUp)
+  useEffect(() => {
+    onUserScrollUpRef.current = onUserScrollUp
+  }, [onUserScrollUp])
 
   useEffect(() => {
     const viewport = scrollRef.current
     if (!viewport) return
 
     const escape = () => {
-      if (state.escapedFromLock && !state.isAtBottom) return
       // A deliberate `ignoreEscapes` scroll keeps its lock, as in the library.
       if (state.animation?.ignoreEscapes) return
       if (viewport.scrollHeight <= viewport.clientHeight) return
+      // 锁已经松开（库自己的滚轮、滚动判断先松开了）也照样告诉外面：用户
+      // 确实往上翻了，外面要靠它分清「用户离开」和「库误判」。
+      onUserScrollUpRef.current?.()
+      if (state.escapedFromLock && !state.isAtBottom) return
       stopScroll()
     }
 
@@ -254,11 +265,15 @@ const EscapeLockOnUserScroll = () => {
   return null
 }
 
-export type MessageThreadProps = ComponentProps<typeof StickToBottom>
+export type MessageThreadProps = ComponentProps<typeof StickToBottom> & {
+  /** 用户往上翻（滚轮、触屏、键盘、拖滚动条）时调用，不管锁有没有松开。 */
+  onUserScrollUp?: () => void
+}
 
 export const MessageThread = ({
   className,
   children,
+  onUserScrollUp,
   ...props
 }: MessageThreadProps) => (
   <StickToBottom
@@ -271,7 +286,7 @@ export const MessageThread = ({
     {(context) => (
       <>
         <StickThroughViewportResize />
-        <EscapeLockOnUserScroll />
+        <EscapeLockOnUserScroll onUserScrollUp={onUserScrollUp} />
         {typeof children === "function" ? children(context) : children}
       </>
     )}

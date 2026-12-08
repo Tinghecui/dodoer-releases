@@ -238,6 +238,25 @@ describe("useMessageQueue（服务端排队区，#2745）", () => {
     expect(result.current.queue[0]).toMatchObject({ failure: "send_failed" })
   })
 
+  it("服务端标的「智能体起不来」照原样显示（#2764），面板据此给两条出路", async () => {
+    mockList.mockResolvedValue([
+      serverItem("a", "A", {
+        status: "failed",
+        failureKind: "agent_stuck",
+        failureMessage: "一直没有就绪",
+      }),
+    ])
+    const { result } = renderHook(() =>
+      useMessageQueue(null, { serverConversationId: CONV })
+    )
+    await waitFor(() => expect(result.current.queue).toHaveLength(1))
+    expect(result.current.queue[0]).toMatchObject({
+      failed: true,
+      failure: "agent_stuck",
+      failureMessage: "一直没有就绪",
+    })
+  })
+
   it("编辑队首：开始时先从服务端撤回，保存后同一个 id、新内容放回队首", async () => {
     mockList.mockResolvedValue([serverItem("a", "A"), serverItem("b", "B")])
     const { result } = renderHook(() =>

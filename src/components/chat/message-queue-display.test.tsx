@@ -480,6 +480,29 @@ describe("MessageQueueDisplay with a failed head", () => {
     expect(onDelete).toHaveBeenCalledWith("q1")
   })
 
+  // #2764：智能体起不来的那条给两条出路：再连一次、在新会话里发出这条。
+  it("offers a second way out next to the first one", async () => {
+    const reconnect = vi.fn()
+    const sendInNew = vi.fn()
+    const { container } = renderDisplay({
+      queue: [failed("q1", "use pnpm")],
+      onRetry: vi.fn(),
+      failedHeadNotice: {
+        reason: "It will not start.",
+        action: { label: "Reconnect", onClick: reconnect },
+        secondaryAction: { label: "Send it elsewhere", onClick: sendInNew },
+      },
+    })
+    const actions = container.querySelectorAll("[data-queue-blocked-action]")
+    expect(actions).toHaveLength(2)
+    await userEvent.click(screen.getByRole("button", { name: "Reconnect" }))
+    expect(reconnect).toHaveBeenCalledTimes(1)
+    await userEvent.click(
+      screen.getByRole("button", { name: "Send it elsewhere" })
+    )
+    expect(sendInNew).toHaveBeenCalledTimes(1)
+  })
+
   it("renders the Chinese hint", () => {
     const { container } = render(
       <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>

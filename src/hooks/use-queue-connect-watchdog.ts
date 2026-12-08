@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { queueWaitsOnIdleConnection } from "@/lib/queue-flush"
+import {
+  queueWaitsOnIdleConnection,
+  STALE_TARGET_FAIL_MS,
+} from "@/lib/queue-flush"
 import type { QueueFailureKind, QueuedMessage } from "./use-message-queue"
 import { useNotReadyAutoRetry } from "./use-not-ready-auto-retry"
 import { useSlowConnectWait } from "./use-slow-connect-wait"
@@ -19,7 +22,9 @@ export type QueueAgentUnavailable = "not_installed" | "connect_failed" | null
  *     又没有连接在进行（#1118）：第一次等满时限只再连一次（已连上、只是会话
  *     还在初始化的不打断，接着等），不标失败；再等满一个时限还没就绪，再连
  *     一次并把队首标 `not_ready`（#1539：服务重启后读回长会话常超过 15 秒）；
- *   - 标成 `not_ready` 的，连接就绪后自动重试一次（#1539）；
+ *   - 标成 `not_ready` 的，连接就绪后自动重试一次（#1539）；再等满一个时限
+ *     还没就绪（自动重试也就不会来），改标 `agent_stuck`：这个会话的智能体
+ *     起不来，排队区不再写「就绪后自动再发」，给「再连一次」等出路（#2764）；
  *   - 连接还在起来、只是慢（#1006）：不标失败，返回已等的秒数和「重新连接」。
  *
  * #2161：网页和服务器之间断了（`linkUp` 为 false）时上面这些全部暂停：重连
@@ -59,7 +64,8 @@ export function useQueueConnectWatchdog({
   agentUnavailable: QueueAgentUnavailable
   /** 网页和服务器之间的连接是好的（桌面端一直是 true）。断了就全部暂停。 */
   linkUp: boolean
-  failHead: (failure?: QueueFailureKind) => void
+  /** `over` 给了：只把已经是 `over` 失败的队首改标成 `failure`（#2764）。 */
+  failHead: (failure?: QueueFailureKind, over?: QueueFailureKind) => void
   retry: (id: string) => void
   handleFocus: () => void
   retargetConnection: () => void
@@ -171,6 +177,31 @@ export function useQueueConnectWatchdog({
     ready: connectionReady && !selectorsLoading && linkUp,
     retry,
   })
+
+  // #2764：标了 not_ready 以后连接一直没就绪（连接停在已连上、会话一直没初始化
+  // 完，或者一直在连、一直没人连），上面那条自动重试永远等不到，排队区就一直
+  // 停在「等待就绪」。再等满一个时限还没就绪，改标 agent_stuck：说清这个会话
+  // 的智能体起不来，由用户再连一次或者拿到新会话里发。断网时不算（#2161），
+  // 智能体用不了的另有原因和出路，不碰。
+  const headNotReady = headFailed && head?.failure === "not_ready"
+  const notReadyStuck =
+    headNotReady &&
+    linkUp &&
+    agentUnavailable == null &&
+    !(connectionReady && !selectorsLoading)
+  // 回调换了引用不重新计时（同 useStaleTargetFail）
+  const failHeadRef = useRef(failHead)
+  useEffect(() => {
+    failHeadRef.current = failHead
+  }, [failHead])
+  useEffect(() => {
+    if (!notReadyStuck || headId == null) return
+    const timer = setTimeout(() => {
+      if (connectionReadyRef.current && !selectorsLoadingRef.current) return
+      failHeadRef.current("agent_stuck", "not_ready")
+    }, STALE_TARGET_FAIL_MS)
+    return () => clearTimeout(timer)
+  }, [notReadyStuck, headId])
 
   // #1006：连接还在起来（启动、握手），等满时限换成「启动较慢，已等待 N 秒」并给
   // 「重新连接」。消息继续排着、不标失败。目标不对的、没有连接在进行的、连不上的

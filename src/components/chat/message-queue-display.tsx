@@ -18,6 +18,8 @@ export interface QueueFailedHeadNotice {
   reason?: string
   /** Where the user can fix it — a link after the hint. */
   action?: { label: string; onClick: () => void }
+  /** Cowork（#2764）：第二条出路，排在 `action` 后面（例如「在新会话里发出这条」）。 */
+  secondaryAction?: { label: string; onClick: () => void }
   /**
    * Cowork（#1551）：这条已经发出去了，是这一轮中途失败。提示不再说「发送失败」，
    * 只说能重试或删除（和 `reason` 那句不打架）。
@@ -361,6 +363,16 @@ export function MessageQueueDisplay({
               className="ml-1 underline underline-offset-2 hover:text-destructive/80"
             >
               {failedHeadNotice.action.label}
+            </button>
+          ) : null}
+          {failedHeadNotice?.secondaryAction ? (
+            <button
+              type="button"
+              data-queue-blocked-action=""
+              onClick={failedHeadNotice.secondaryAction.onClick}
+              className="ml-2 underline underline-offset-2 hover:text-destructive/80"
+            >
+              {failedHeadNotice.secondaryAction.label}
             </button>
           ) : null}
         </p>

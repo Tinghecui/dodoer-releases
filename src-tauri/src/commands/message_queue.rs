@@ -756,6 +756,12 @@ pub const AUTH_FAILURE_KIND: &str = "auth";
 pub const SEND_FAILURE_KIND: &str = "send_failed";
 /// 发出去了、但这一轮没回话就失败了（只会由旧浏览器队列以失败交过来）。
 pub const TURN_FAILURE_KIND: &str = "turn_failed";
+/// #2764：已有的连接等满 [`STUCK_AFTER`] 还没就绪，这个会话的智能体起不来了
+/// （界面上给「再连一次」和「在新会话里发出这条」）。
+pub const AGENT_STUCK_FAILURE_KIND: &str = "agent_stuck";
+/// [`AGENT_STUCK_FAILURE_KIND`] 的原因。
+const AGENT_STUCK_MESSAGE: &str =
+    "这个会话的智能体一直没有就绪，可能起不来了。可以再连一次，或者在新会话里发出这条。";
 /// 以失败入队、没给原文时用的原因。
 const ENQUEUED_FAILED_MESSAGE: &str = "这条之前没有发出去，请确认后再点重试。";
 
@@ -821,6 +827,9 @@ pub trait UserQueueDriver: Send + Sync {
 
 /// 刚接上的连接等智能体会话就绪，最多等这么久（Gemini 这类光回 initialize 就要十来秒）。
 const READY_TIMEOUT: StdDuration = StdDuration::from_secs(120);
+/// #2764：已有的连接一直没就绪，最多等这么久（和刚接上的连接等就绪一样长），
+/// 再久就把队首标成智能体起不来。
+const STUCK_AFTER: StdDuration = READY_TIMEOUT;
 /// 等就绪时多久看一眼连接状态。
 const READY_POLL: StdDuration = StdDuration::from_millis(100);
 /// 智能体说没登录时，连接终止事件带的代码（`AcpError::AgentAuthRequired` 的 `code()`）。
@@ -1027,6 +1036,10 @@ pub struct UserQueuePump {
     /// 队列有变化时收到一个 `()`。
     nudges: broadcast::Sender<()>,
     recheck: StdDuration,
+    /// #2764：已有的连接一直没就绪，等这么久就把队首标成智能体起不来。
+    stuck_after: StdDuration,
+    /// #2764：各会话从什么时候起看到连接没就绪，记的是当时的队首。
+    not_ready_since: StdMutex<HashMap<i32, (String, tokio::time::Instant)>>,
 }
 
 impl UserQueuePump {
@@ -1044,6 +1057,8 @@ impl UserQueuePump {
             pumping: StdMutex::new(HashSet::new()),
             nudges: broadcast::channel(64).0,
             recheck: PUMP_RECHECK,
+            stuck_after: STUCK_AFTER,
+            not_ready_since: StdMutex::new(HashMap::new()),
         }
     }
 
@@ -1051,6 +1066,13 @@ impl UserQueuePump {
     #[cfg(test)]
     fn with_recheck(mut self, recheck: StdDuration) -> Self {
         self.recheck = recheck;
+        self
+    }
+
+    /// 测试用：换掉「连接一直没就绪」的时限。
+    #[cfg(test)]
+    fn with_stuck_after(mut self, stuck_after: StdDuration) -> Self {
+        self.stuck_after = stuck_after;
         self
     }
 
@@ -1185,12 +1207,28 @@ impl UserQueuePump {
         let conn_id = match now.conn_id.clone() {
             Some(conn_id) => {
                 if !self.driver.ready(&conn_id).await {
+                    // #2764：一直没就绪就不再干等，标成智能体起不来
+                    if self.stuck_too_long(&head) {
+                        return self
+                            .fail(
+                                &head,
+                                QueueFailure {
+                                    kind: AGENT_STUCK_FAILURE_KIND,
+                                    message: AGENT_STUCK_MESSAGE.to_string(),
+                                },
+                            )
+                            .await;
+                    }
                     return Delivery::Busy;
                 }
+                self.forget_not_ready(conversation_id);
                 conn_id
             }
             None => match self.driver.resume(&conversation).await {
-                Ok(conn_id) => conn_id,
+                Ok(conn_id) => {
+                    self.forget_not_ready(conversation_id);
+                    conn_id
+                }
                 Err(failure) => return self.fail(&head, failure).await,
             },
         };
@@ -1262,6 +1300,38 @@ impl UserQueuePump {
                 Delivery::Done
             }
         }
+    }
+
+    /// #2764：已有的连接没就绪。同一条队首第一次看到时记下时间，之后等满
+    /// `stuck_after` 返回 true（记录随之清掉，用户点重试后重新计时）。队首换了
+    /// 从头计。
+    fn stuck_too_long(&self, head: &message_queue_item::Model) -> bool {
+        let now = tokio::time::Instant::now();
+        let mut since = self
+            .not_ready_since
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match since.get(&head.conversation_id) {
+            Some((id, at)) if *id == head.id => {
+                if now.duration_since(*at) < self.stuck_after {
+                    return false;
+                }
+                since.remove(&head.conversation_id);
+                true
+            }
+            _ => {
+                since.insert(head.conversation_id, (head.id.clone(), now));
+                false
+            }
+        }
+    }
+
+    /// 连接就绪了：这个会话的「没就绪」计时作废。
+    fn forget_not_ready(&self, conversation_id: i32) {
+        self.not_ready_since
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&conversation_id);
     }
 
     /// 还是队首、还在排队中的这条标成失败（停在队首，等用户点重试）。队首这期间
@@ -2533,6 +2603,53 @@ mod tests {
         let d = f.driver.clone();
         eventually("sent once ready", || d.sends().len() == 1).await;
         assert!(f.driver.sends()[0].contains(" h h "));
+    }
+
+    /// #2764：已有的连接一直没就绪（Claude 进程第一轮就死了、会话一直没初始化完）：
+    /// 等满时限就把队首标成「智能体起不来」，不再一直留在排队中；用户点重试后重新
+    /// 计时，连接就绪了照常发。
+    #[tokio::test]
+    async fn connection_never_ready_fails_head_as_agent_stuck() {
+        let mut f = pump_fixture().await;
+        f.pump = Arc::new(
+            UserQueuePump::new(
+                f.db.conn.clone(),
+                EventEmitter::Noop,
+                f.root.path().to_path_buf(),
+                f.driver.clone(),
+            )
+            .with_recheck(StdDuration::from_millis(10))
+            .with_stuck_after(StdDuration::from_millis(60)),
+        );
+        let c = f.conv;
+        f.live(false);
+        *f.driver.not_ready.lock().unwrap() = true;
+        f.enqueue("s", None).await;
+        settle().await;
+        assert_eq!(f.status("s").await, MessageQueueStatus::Queued);
+
+        for _ in 0..200 {
+            if f.status("s").await == MessageQueueStatus::Failed {
+                break;
+            }
+            tokio::time::sleep(StdDuration::from_millis(5)).await;
+        }
+        let list = f.list().await;
+        assert_eq!(list[0].status, MessageQueueStatus::Failed);
+        assert_eq!(
+            list[0].failure_kind.as_deref(),
+            Some(AGENT_STUCK_FAILURE_KIND)
+        );
+        assert!(f.driver.sends().is_empty());
+
+        // 重试：连接这回好了，照常发出
+        *f.driver.not_ready.lock().unwrap() = false;
+        retry_message_queue_item_core(&f.db.conn, &EventEmitter::Noop, "s")
+            .await
+            .unwrap();
+        f.pump.kick(c);
+        let d = f.driver.clone();
+        eventually("sent after retry", || d.sends().len() == 1).await;
     }
 
     /// 切模式（要等智能体回话）期间用户编辑了队首（撤回、改了内容用同一个 id 放回

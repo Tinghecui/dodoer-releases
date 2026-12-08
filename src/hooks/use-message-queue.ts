@@ -158,6 +158,12 @@ export type QueueFailureKind =
   | "send_failed"
   | "not_ready"
   | "offline"
+  /**
+   * #2764：等就绪标了 `not_ready` 以后再等满一个时限还没就绪（前端），或者服务端
+   * 发队首时已有的连接一直没就绪：这个会话的智能体起不来。不再自动重发，
+   * 给「再连一次」和「在新会话里发出这条」。
+   */
+  | "agent_stuck"
 
 export interface UseMessageQueueReturn {
   queue: QueuedMessage[]
@@ -188,8 +194,10 @@ export interface UseMessageQueueReturn {
    * will — no usable agent, or the worktree it was to start in could not be
    * created — so it shows the retry / delete row instead of waiting forever.
    * Does nothing on an empty queue or a head that is already failed.
+   * #2764：给了 `over` 就反过来，只把已经是 `over` 失败的队首改标成
+   * `failure`（同一条、原位），别的都不动。
    */
-  failHead: (failure?: QueueFailureKind) => void
+  failHead: (failure?: QueueFailureKind, over?: QueueFailureKind) => void
   /** Clear an item's `failed` flag so the auto-flush sends it again. */
   retry: (id: string) => void
   /**
@@ -655,9 +663,16 @@ function useLocalMessageQueue(
   )
 
   const failHead = useCallback(
-    (failure?: QueueFailureKind) => {
+    (failure?: QueueFailureKind, over?: QueueFailureKind) => {
       const current = queueRef.current
-      if (current.length === 0 || current[0].failed) return
+      if (current.length === 0) return
+      if (over !== undefined) {
+        const head = current[0]
+        if (!head.failed || head.failure !== over || !failure) return
+        commit([{ ...head, failure }, ...current.slice(1)])
+        return
+      }
+      if (current[0].failed) return
       commit([
         { ...current[0], failed: true, ...(failure ? { failure } : {}) },
         ...current.slice(1),
@@ -994,7 +1009,9 @@ interface LocalQueue extends UseMessageQueueReturn {
 /** 服务端失败种类 → 排队区的失败种类（`auth` 才有「去登录」；旧队列以
  *  `turn_failed` 交过去的还是「已经发出，本轮中途失败」）。 */
 function failureKindFromServer(kind: string | null): QueueFailureKind {
-  return kind === "auth" || kind === "turn_failed" ? kind : "send_failed"
+  return kind === "auth" || kind === "turn_failed" || kind === "agent_stuck"
+    ? kind
+    : "send_failed"
 }
 
 /** 文字块拼起来，比对缓存的草稿是不是同一份内容用。 */
@@ -1375,10 +1392,10 @@ export function useMessageQueue(
   }, [localDequeue])
 
   const failHead = useCallback(
-    (failure?: QueueFailureKind) => {
+    (failure?: QueueFailureKind, over?: QueueFailureKind) => {
       // 服务端那几条的失败由服务端标；这里只标前端还排着的
       if (serverIdRef.current != null && readQueue().length === 0) return
-      localFailHead(failure)
+      localFailHead(failure, over)
     },
     [localFailHead, readQueue]
   )

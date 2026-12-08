@@ -1251,6 +1251,15 @@ export function CanvasConversationSurface({
   const queueHeadFailure = queueHeadFailed
     ? (msgQueue[0]?.failure ?? null)
     : null
+  // #2764：这个会话的智能体起不来：「再连一次」强制重连、再放开这条，由排队区
+  // 照常等就绪发出。卡片上不开新会话（没有标签页可开），只给这一条出路。
+  const queueStuckHeadId =
+    queueHeadFailure === "agent_stuck" ? (msgQueue[0]?.id ?? null) : null
+  const handleStuckReconnect = useCallback(() => {
+    if (queueStuckHeadId == null) return
+    void forceReconnect()
+    mqRetry(queueStuckHeadId)
+  }, [forceReconnect, mqRetry, queueStuckHeadId])
   const queueFailedHeadNotice = useMemo<QueueFailedHeadNotice | null>(() => {
     if (!queueHeadFailed) return null
     if (agentUnavailable != null) {
@@ -1270,10 +1279,22 @@ export function CanvasConversationSurface({
         }),
       }
     }
+    if (queueHeadFailure === "agent_stuck") {
+      return {
+        reason: coworkT("queueAgentStuckReason", {
+          agent: getAgentLabel(agentType),
+        }),
+        action: {
+          label: coworkT("queueAgentStuckReconnect"),
+          onClick: handleStuckReconnect,
+        },
+      }
+    }
     return null
   }, [
     queueHeadFailed,
     queueHeadFailure,
+    handleStuckReconnect,
     agentUnavailable,
     agentType,
     tQueue,

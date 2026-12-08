@@ -1015,3 +1015,49 @@ describe("the saved conversation's queue lives on the server (#2745)", () => {
     expect(effect).toContain("selectedModeIdRef.current")
   })
 })
+
+// #2764：等就绪超时、又一直没就绪的那条，watchdog 改标 agent_stuck（行为由
+// use-queue-connect-watchdog.test.ts 跑）。这里守着面板和画布卡片给它的提示：
+// 说清智能体起不来、不再写「自动再发」，给「再连一次」（面板还给「在新会话里
+// 发出这条」）。
+describe("a message whose agent will not start (#2764)", () => {
+  const canvas = readFileSync(
+    join(__dirname, "..", "canvas", "canvas-conversation-surface.tsx"),
+    "utf8"
+  )
+
+  it("says the agent will not start, with reconnect and send-in-new", () => {
+    const branch = between(
+      'if (queueHeadFailure === "agent_stuck") {',
+      "return null"
+    )
+    expect(branch).toContain('coworkT("queueAgentStuckReason"')
+    expect(branch).toContain("onClick: handleStuckReconnect")
+    expect(branch).toContain("onClick: handleStuckSendInNew")
+    expect(branch).not.toContain("autoResend")
+  })
+
+  it("reconnects and then releases the message on reconnect", () => {
+    const handler = between("const handleStuckReconnect = useCallback(", "}, [")
+    expect(handler).toContain("void forceReconnect()")
+    expect(handler).toContain("mqRetry(queueStuckHeadId)")
+  })
+
+  it("hands the text to a new conversation of the same agent", () => {
+    const handler = between("const handleStuckSendInNew = useMemo(", "}, [")
+    expect(handler).toContain("openNewConversationTab(")
+    expect(handler).toContain("forceAgent: selectedAgent")
+    expect(handler).toContain("parkAskSelectionPrompt(target.tabId")
+  })
+
+  it("gives the canvas card the same reason and a reconnect", () => {
+    const branch = sliceBetween(
+      canvas,
+      'if (queueHeadFailure === "agent_stuck") {',
+      "return null"
+    )
+    expect(branch).toContain('coworkT("queueAgentStuckReason"')
+    expect(branch).toContain("onClick: handleStuckReconnect")
+    expect(branch).not.toContain("autoResend")
+  })
+})

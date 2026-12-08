@@ -152,6 +152,12 @@ const en = {
   // A queued message that waited too long for the agent to be ready (#1539).
   queueNotReadyReason:
     "{agent} took too long to get ready, so it is reconnecting. Once it is ready this message is sent again by itself.",
+  // Still not ready a while after that (#2764): this conversation's agent
+  // will not start. Not resent by itself any more.
+  queueAgentStuckReason:
+    "{agent} in this conversation will not start, so this message was not sent.",
+  queueAgentStuckReconnect: "Reconnect",
+  queueAgentStuckSendInNew: "Send it in a new conversation",
   // A message sent while the page could not reach the server (#1962): the
   // send-failed notice, and the reason above the failed queue row.
   sendOfflineWillResend:
@@ -490,6 +496,9 @@ const zhCN: Record<CoworkTextKey, string> = {
   queueTurnFailedReason: "这条已经发出，本轮中途失败；重试会再发一次。",
   queueNotReadyReason:
     "{agent} 迟迟没有就绪，已经重新连接；就绪后会自动再发一次。",
+  queueAgentStuckReason: "这个会话的 {agent} 起不来，这条没有发出去。",
+  queueAgentStuckReconnect: "再连一次",
+  queueAgentStuckSendInNew: "在新会话里发出这条",
   sendOfflineWillResend: "消息还没发出：连不上服务器。连接恢复后会自动发出。",
   queueOfflineReason: "联网后自动发出。",
   hostSshTitle: "把这台电脑借给智能体",
@@ -790,6 +799,9 @@ const zhTW: Record<CoworkTextKey, string> = {
   queueTurnFailedReason: "這則已經送出，本輪中途失敗；重試會再送一次。",
   queueNotReadyReason:
     "{agent} 遲遲沒有就緒，已經重新連線；就緒後會自動再送一次。",
+  queueAgentStuckReason: "這個對話的 {agent} 起不來，這則沒有送出。",
+  queueAgentStuckReconnect: "再連一次",
+  queueAgentStuckSendInNew: "在新對話裡送出這則",
   sendOfflineWillResend: "訊息還沒送出：連不上伺服器。連線恢復後會自動送出。",
   queueOfflineReason: "連線後自動送出。",
   hostSshTitle: "把這台電腦借給智慧體",

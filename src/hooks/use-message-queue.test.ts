@@ -317,6 +317,34 @@ describe("useMessageQueue failHead", () => {
   })
 })
 
+// #2764：等就绪标了 not_ready、后来确定智能体起不来的，原位改标 agent_stuck。
+describe("useMessageQueue failHead over another failure", () => {
+  it("re-marks a head failed with that kind, in place", () => {
+    const { result } = renderHook(() => useMessageQueue())
+    act(() => {
+      result.current.enqueue(draft("A"), null)
+      result.current.enqueue(draft("B"), null)
+    })
+    act(() => result.current.failHead("not_ready"))
+    const [a, b] = result.current.queue
+    act(() => result.current.failHead("agent_stuck", "not_ready"))
+    expect(result.current.queue[0]).toEqual({ ...a, failure: "agent_stuck" })
+    expect(result.current.queue[1]).toBe(b)
+  })
+
+  it("leaves a head that is not failed, or failed another way, alone", () => {
+    const { result } = renderHook(() => useMessageQueue())
+    act(() => result.current.enqueue(draft("A"), null))
+    act(() => result.current.failHead("agent_stuck", "not_ready"))
+    expect(result.current.queue[0].failed).not.toBe(true)
+    act(() => result.current.failHead("auth"))
+    const before = result.current.queue
+    act(() => result.current.failHead("agent_stuck", "not_ready"))
+    expect(result.current.queue).toBe(before)
+    expect(result.current.queue[0].failure).toBe("auth")
+  })
+})
+
 describe("useMessageQueue failure kind", () => {
   it("records why a send failed and forgets it on retry", () => {
     const { result } = renderHook(() => useMessageQueue())

@@ -368,4 +368,83 @@ describe("useQueueConnectWatchdog", () => {
       expect(failHead).not.toHaveBeenCalled()
     })
   })
+
+  // #2764：标了 not_ready 以后，连接一直没就绪（自动重试那一次也就不会来），
+  // 以前就停在「等待就绪」不再变。再等满一个时限还没就绪，改标 agent_stuck：
+  // 排队区说这个会话的智能体起不来，不再说「就绪后自动再发」。
+  describe("a not_ready head that never gets ready (#2764)", () => {
+    it("re-marks it agent_stuck after one more timeout", () => {
+      const { failHead } = setup({
+        queue: [item("not_ready")],
+        connStatus: "connected",
+        connectionReady: false,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS - 1)
+      })
+      expect(failHead).not.toHaveBeenCalled()
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      expect(failHead).toHaveBeenCalledWith("agent_stuck", "not_ready")
+    })
+
+    it("also re-marks it when nothing is connecting at all", () => {
+      const { failHead } = setup({
+        queue: [item("not_ready")],
+        connStatus: "disconnected",
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS)
+      })
+      expect(failHead).toHaveBeenCalledWith("agent_stuck", "not_ready")
+    })
+
+    it("leaves it to the auto-retry once the connection gets ready", () => {
+      const { rerender, failHead, retry } = setup({
+        queue: [item("not_ready")],
+        connStatus: "connected",
+        connectionReady: false,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS / 2)
+      })
+      rerender({
+        ...base,
+        queue: [item("not_ready")],
+        connStatus: "connected",
+        connectionReady: true,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS * 2)
+      })
+      expect(retry).toHaveBeenCalledWith("q1")
+      expect(failHead).not.toHaveBeenCalled()
+    })
+
+    it("does not re-mark it while the link to the server is down", () => {
+      const { failHead } = setup({
+        queue: [item("not_ready")],
+        connStatus: "connected",
+        connectionReady: false,
+        linkUp: false,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS * 2)
+      })
+      expect(failHead).not.toHaveBeenCalled()
+    })
+
+    it("leaves other failures alone", () => {
+      const { failHead } = setup({
+        queue: [item("send_failed")],
+        connStatus: "connected",
+        connectionReady: false,
+      })
+      act(() => {
+        vi.advanceTimersByTime(STALE_TARGET_FAIL_MS * 2)
+      })
+      expect(failHead).not.toHaveBeenCalled()
+    })
+  })
 })

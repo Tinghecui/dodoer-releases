@@ -231,6 +231,7 @@ import { useConversationDetail } from "@/hooks/use-conversation-detail"
 import { useOutOfTurnContentNotice } from "@/hooks/use-out-of-turn-content-notice"
 import {
   buildSteerPayload,
+  draftRidesBlocks,
   extractUserImagesFromDraft,
   getPromptDraftDisplayText,
   promptDraftTitleSeed,
@@ -3843,6 +3844,47 @@ const ConversationTabView = memo(function ConversationTabView({
   const queueHeadFailure = queueHeadFailed
     ? (msgQueue[0]?.failure ?? null)
     : null
+  // #2764：这个会话的智能体起不来（等就绪超时又一直没就绪）。「再连一次」：
+  // 强制重连再放开这条，由排队区照常等就绪发出；「在新会话里发出这条」：同一个
+  // 项目、目录、智能体开一个新会话，把这条的文字交给它发（同「就选中内容提问」
+  // 那条交接路）。原会话的这条留着，用户确认新会话发出去了再删，不会丢。
+  const queueHeadItem = queueHeadFailed ? (msgQueue[0] ?? null) : null
+  const queueStuckHeadId =
+    queueHeadItem?.failure === "agent_stuck" ? queueHeadItem.id : null
+  const queueStuckHeadText =
+    queueHeadItem?.failure === "agent_stuck" &&
+    !draftRidesBlocks(queueHeadItem.draft)
+      ? (buildSteerPayload(queueHeadItem.draft)?.text ?? null)
+      : null
+  const handleStuckReconnect = useCallback(() => {
+    if (queueStuckHeadId == null) return
+    void forceReconnect()
+    mqRetry(queueStuckHeadId)
+  }, [forceReconnect, mqRetry, queueStuckHeadId])
+  const handleStuckSendInNew = useMemo(() => {
+    if (queueStuckHeadText == null || !canAskSelection) return undefined
+    return () => {
+      if (askFolderId == null || workingDirForConnection == null) return
+      const target = openNewConversationTab(
+        askFolderId,
+        workingDirForConnection,
+        { targetGroup: groupId, forceAgent: selectedAgent }
+      )
+      parkAskSelectionPrompt(target.tabId, {
+        prompt: queueStuckHeadText,
+        agentType: target.agentType,
+        folderId: target.folderId,
+      })
+    }
+  }, [
+    queueStuckHeadText,
+    canAskSelection,
+    askFolderId,
+    workingDirForConnection,
+    openNewConversationTab,
+    groupId,
+    selectedAgent,
+  ])
   const queueFailedHeadNotice = useMemo<QueueFailedHeadNotice | null>(() => {
     if (!queueHeadFailed) return null
     if (agentUnavailableReason != null) {
@@ -3884,10 +3926,32 @@ const ConversationTabView = memo(function ConversationTabView({
     if (queueHeadFailure === "offline") {
       return { reason: coworkT("queueOfflineReason"), autoResend: "connection" }
     }
+    // #2764：智能体起不来，不再自动重发（不给 autoResend，照失败标红）。
+    if (queueHeadFailure === "agent_stuck") {
+      return {
+        reason: coworkT("queueAgentStuckReason", {
+          agent: getAgentLabel(selectedAgent),
+        }),
+        action: {
+          label: coworkT("queueAgentStuckReconnect"),
+          onClick: handleStuckReconnect,
+        },
+        ...(handleStuckSendInNew
+          ? {
+              secondaryAction: {
+                label: coworkT("queueAgentStuckSendInNew"),
+                onClick: handleStuckSendInNew,
+              },
+            }
+          : {}),
+      }
+    }
     return null
   }, [
     queueHeadFailed,
     queueHeadFailure,
+    handleStuckReconnect,
+    handleStuckSendInNew,
     agentUnavailableReason,
     tAgentSelector,
     tSessionFailure,

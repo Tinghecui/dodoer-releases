@@ -8,6 +8,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { leaveInPage, wasOpenedInPage } from "@/lib/in-page-navigation"
 import { isDesktop } from "@/lib/transport"
 import { isIosShell } from "@/lib/transport/detect"
+import { cn } from "@/lib/utils"
 
 /**
  * 页面里临时接管返回按钮的处理（#1335）：提交、推送、stash 在手机上进了详情时，
@@ -70,12 +71,23 @@ export function MobileBackButton() {
     () => null
   )
   if (isDesktop()) return null
-  if (!isMobile && !isIosShell() && !wasOpenedInPage()) return null
+  const iosShell = isIosShell()
+  if (!isMobile && !iosShell && !wasOpenedInPage()) return null
   return (
     <Button
       variant="ghost"
       size="icon"
-      className="h-8 w-8"
+      className={cn(
+        "relative h-8 w-8",
+        // 点击区域（#2740）：看得见的按钮还是 32×32，用一层透明的 ::after
+        // 往左、往上扩，不往右、往下扩，盖不住旁边的菜单按钮和下面的内容。
+        // 平常扩 12px 到 44×44；iOS 壳里按钮贴着屏幕左上角，一直扩到屏幕边
+        // （外层 overflow-hidden 会把多出去的裁掉）。
+        "after:absolute after:right-0 after:bottom-0",
+        iosShell
+          ? "after:-left-[100vw] after:-top-[100vh]"
+          : "after:-left-3 after:-top-3"
+      )}
       aria-label={t("back")}
       title={t("back")}
       onClick={() => (override ? override.current() : leaveInPage())}

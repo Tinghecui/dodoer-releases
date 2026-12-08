@@ -2,6 +2,8 @@
 
 import {
   useCallback,
+  useEffect,
+  useRef,
   useState,
   type ComponentType,
   type ReactNode,
@@ -36,6 +38,7 @@ import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { cn } from "@/lib/utils"
+import { isMobileLayout } from "@/lib/in-page-navigation"
 import {
   detectEnvironment,
   isIosShell,
@@ -310,6 +313,9 @@ function isWindowsRuntime(): boolean {
 // 浏览器页，又会被滚过去（#983）。
 const PAGE_ONLY_PARAMS = ["focus"]
 
+/** 点了分类、路由一直没落地时，过这么久把选中还给实际的分类（#2740） */
+const PENDING_NAV_TIMEOUT_MS = 3000
+
 /** 左侧导航换页时带过去的查询串：保留 `?remoteConnectionId=` 这类整个窗口
  *  都要的，去掉只对当前页有用的。 */
 export function settingsNavSearch(search: string): string {
@@ -351,6 +357,22 @@ export function SettingsShell({ children }: SettingsShellProps) {
   // metadata title back, and this shell is a layout that stays mounted.
   useDocumentTitle(brandTitle(windowTitle))
 
+  // 点到了、路由还没落地的那一项（#2740）：先显示成选中，不等新页面出来。
+  // `from` 是点的时候的路径：路径变了（落地了、或者落到了别处）就不再算，
+  // 选中跟着实际的路径走；一直没变（导航没成）就等计时器还回去。
+  const [pendingNav, setPendingNav] = useState<{
+    href: string
+    from: string
+  } | null>(null)
+  if (pendingNav && pendingNav.from !== normalizedPathname) setPendingNav(null)
+  const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (pendingTimer.current) clearTimeout(pendingTimer.current)
+    },
+    []
+  )
+
   const navigateTo = useCallback(
     (href: string) => {
       if (typeof window === "undefined") return
@@ -361,6 +383,13 @@ export function SettingsShell({ children }: SettingsShellProps) {
         setNavOpen(false)
         return
       }
+
+      setPendingNav({ href: target, from: normalizedPathname })
+      if (pendingTimer.current) clearTimeout(pendingTimer.current)
+      pendingTimer.current = setTimeout(() => {
+        pendingTimer.current = null
+        setPendingNav(null)
+      }, PENDING_NAV_TIMEOUT_MS)
 
       // Preserve current query string so the active remote workspace context
       // (`?remoteConnectionId=N`) carries over to sub-pages — without this,
@@ -375,10 +404,15 @@ export function SettingsShell({ children }: SettingsShellProps) {
         return
       }
 
-      router.push(fullTarget)
+      // 在当前页打开的设置（手机布局、iOS 壳，#2740）：切分类替换当前这一条
+      // 历史，「返回」一下就回到打开设置之前的页面，不一层层退回看过的分类。
+      // 宽屏另开的设置窗口、桌面版照旧推新历史。
+      if (detectEnvironment() !== "tauri" && isMobileLayout())
+        router.replace(fullTarget)
+      else router.push(fullTarget)
       setNavOpen(false)
     },
-    [router, setNavOpen]
+    [router, setNavOpen, normalizedPathname]
   )
 
   const env = detectEnvironment()
@@ -389,6 +423,17 @@ export function SettingsShell({ children }: SettingsShellProps) {
     teamAdmin,
     account
   )
+  // 打开设置后把导航里的每一页预取一次（#2740），切分类时不再等下载；
+  // 导航里后来多出来的（团队管理、账户）出现时补上，已经预取过的不再取
+  const prefetched = useRef<Set<string>>(new Set())
+  const navHrefs = filteredNavItems.map((item) => item.href).join("\n")
+  useEffect(() => {
+    for (const href of navHrefs.split("\n")) {
+      if (!href || prefetched.current.has(href)) continue
+      prefetched.current.add(href)
+      router.prefetch(href)
+    }
+  }, [router, navHrefs])
   const pageHidden = isSettingsPageHidden(
     pathname,
     env,
@@ -417,9 +462,12 @@ export function SettingsShell({ children }: SettingsShellProps) {
   const renderNavItem = (item: SettingsNavItem) => {
     const Icon = item.icon
     const translationKey = `nav.${item.labelKey}` as const
+    const activePath =
+      pendingNav && pendingNav.from === normalizedPathname
+        ? pendingNav.href
+        : normalizedPathname
     const active =
-      normalizedPathname === item.href ||
-      normalizedPathname.startsWith(`${item.href}/`)
+      activePath === item.href || activePath.startsWith(`${item.href}/`)
     return (
       <Button
         key={item.href}

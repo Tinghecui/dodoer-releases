@@ -21,6 +21,7 @@ import {
   isProjectBootInPage,
   navigateInPage,
   PROJECT_BOOT_POPUP_URL,
+  replaceInPage,
   PROJECT_BOOT_WINDOW_NAME,
   setPendingWorkspaceFolder,
   withoutInPageRecord,
@@ -4057,6 +4058,62 @@ interface OpenSettingsWindowOptions {
 /** 设置页里能直接滚到的卡片，后端只放行这几个值 */
 export type SettingsFocus = "chrome"
 
+/**
+ * 设置分区 → 设置页的路由，和后端 `src-tauri/src/web/handlers/folders.rs` 的
+ * `open_settings_window` 一致（#2740）：手机布局下打开设置不再问后端，地址在
+ * 这里算。后端加了分区、改了规则，这里要跟着改（反过来也一样）。不认识的
+ * （包括 `general`、`web-service`）都落到外观页。
+ */
+const SETTINGS_SECTION_ROUTES: Partial<Record<SettingsSection, string>> = {
+  appearance: "/settings/appearance",
+  agents: "/settings/agents",
+  mcp: "/settings/mcp",
+  skills: "/settings/skills",
+  experts: "/settings/experts",
+  science: "/settings/science",
+  "office-tools": "/settings/office-tools",
+  collaboration: "/settings/collaboration",
+  browser: "/settings/browser",
+  "computer-use": "/settings/computer-use",
+  "version-control": "/settings/version-control",
+  shortcuts: "/settings/shortcuts",
+  system: "/settings/system",
+}
+const DEFAULT_SETTINGS_ROUTE = "/settings/appearance"
+
+/** 打开设置时要去的地址（含 `?agent=`、`?focus=`），规则同后端。 */
+export function settingsPagePath(
+  section?: SettingsSection,
+  options?: OpenSettingsWindowOptions
+): string {
+  const route =
+    (section && SETTINGS_SECTION_ROUTES[section]) || DEFAULT_SETTINGS_ROUTE
+  if (route === "/settings/agents") {
+    // 只认小写字母、数字、下划线，和后端一样
+    const agent = options?.agentType?.trim() ?? ""
+    return agent && /^[a-z0-9_]+$/.test(agent)
+      ? `${route}?agent=${agent}`
+      : route
+  }
+  if (route === "/settings/browser" && options?.focus?.trim() === "chrome") {
+    return `${route}?focus=chrome`
+  }
+  return route
+}
+
+/**
+ * 手机布局下连点设置按钮（#2740）：路由还没落地、地址还不在设置里时，后面
+ * 几下不再推历史。只挡这么久，之后照常（比如那一下导航没成）。
+ */
+const SETTINGS_REOPEN_GUARD_MS = 1000
+let lastInPageSettingsOpen = Number.NEGATIVE_INFINITY
+
+function isInSettings(): boolean {
+  if (typeof window === "undefined") return false
+  const path = window.location.pathname
+  return path === "/settings" || path.startsWith("/settings/")
+}
+
 export async function openSettingsWindow(
   section?: SettingsSection,
   options?: OpenSettingsWindowOptions
@@ -4070,6 +4127,21 @@ export async function openSettingsWindow(
       locale,
       remoteConnectionId: getActiveRemoteConnectionId(),
     })
+  }
+  // 手机布局（窄屏或 iOS 壳）：在当前页打开，地址在前端算，不等网络（#2740）
+  if (isMobileLayout()) {
+    const path = settingsPagePath(section, options)
+    if (isInSettings()) {
+      // 已经在设置里：不带分区就是已经到了；带分区换到那一页，不加历史，
+      // 「返回」还是一下回到打开设置之前的页面
+      if (section) replaceInPage(path)
+      return
+    }
+    const now = Date.now()
+    if (now - lastInPageSettingsOpen < SETTINGS_REOPEN_GUARD_MS) return
+    lastInPageSettingsOpen = now
+    navigateInPage(path)
+    return
   }
   // Web mode: open in new window
   return openAppPage(`settings-${section ?? "general"}`, () =>

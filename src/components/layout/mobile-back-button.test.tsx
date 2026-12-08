@@ -84,4 +84,40 @@ describe("MobileBackButton（#1332）", () => {
     renderButton()
     expect(screen.getByRole("button", { name: "Back" })).toBeTruthy()
   })
+
+  // #2740：点击区域至少 44×44（看得见的按钮还是 32×32，往左、往上各扩
+  // 12px，不往右扩，盖不住右边的菜单按钮）；iOS 壳里一直延伸到屏幕左边和上边
+  it("点击区域往左上扩到 44×44，按钮本身大小不变", () => {
+    renderButton()
+    const button = screen.getByRole("button", { name: "Back" })
+    const cls = button.className.split(/\s+/)
+    expect(cls).toEqual(expect.arrayContaining(["h-8", "w-8", "relative"]))
+    expect(cls).toEqual(
+      expect.arrayContaining([
+        "after:absolute",
+        "after:-left-3",
+        "after:-top-3",
+        "after:right-0",
+        "after:bottom-0",
+      ])
+    )
+    expect(cls).not.toContain("after:-left-[100vw]")
+  })
+
+  it("iOS 壳里点击区域延伸到屏幕左边和上边", () => {
+    ;(window as unknown as Record<string, unknown>).__CODEG_SHELL__ = "ios"
+    renderButton()
+    const cls = screen
+      .getByRole("button", { name: "Back" })
+      .className.split(/\s+/)
+    expect(cls).toEqual(
+      expect.arrayContaining([
+        "after:-left-[100vw]",
+        "after:-top-[100vh]",
+        "after:right-0",
+        "after:bottom-0",
+      ])
+    )
+    expect(cls).not.toContain("after:-left-3")
+  })
 })

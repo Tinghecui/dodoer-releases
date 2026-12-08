@@ -1,4 +1,4 @@
-// P0 固定脚本：设置和敏感信息（stories.md 的 J1 J4 Q10 O9）。改了的设置测完改回原样；J4 建的假供应商 O9 查完删掉。
+// P0 固定脚本：设置和敏感信息（stories.md 的 J1 J4 Q10 O9），加上手机上设置页的返回（W14）。改了的设置测完改回原样；J4 建的假供应商 O9 查完删掉。
 import {
   test,
   expect,
@@ -331,4 +331,69 @@ test("O9 敏感信息不外露", { tag: "@smoke-readonly" }, async ({ page }) =>
     String(x.name || "").startsWith(PROVIDER)
   ))
     await api(page, ME.url, "delete_model_provider", { id: p.id })
+})
+
+// W14（#2740）：手机上在当前页打开的设置里切分类不加浏览器历史，「返回」按一下就回到工作区；
+// 打开设置的地址在前端算，不再问 /api/open_settings_window。只看、只切页面，不改任何设置。
+test("W14 手机上返回一下就出设置", async ({ page }) => {
+  test.skip(!COWORK && !VERIFY && !BARE, "只在真 Cowork、验收机和 PR 快测上走")
+  await enterWorkspace(page)
+  // 手机宽度：设置在当前页打开，导航在抽屉里
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`${ME.url}/workspace`)
+  const openSettings = page.getByRole("button", {
+    name: /^(打开设置|Open Settings)$/,
+  })
+  const back = page.getByRole("button", { name: /^(返回|Back)$/ }).first()
+  await point(
+    "点设置按钮进到设置页",
+    "手机上点设置按钮进不了设置",
+    async () => {
+      await openSettings.first().click()
+      await page.waitForURL(/\/settings\//, { timeout: 20_000 })
+    }
+  )
+  await point(
+    "左边连点 4 个分类，浏览器历史不增加，地址跟着变",
+    "手机上设置里每切一个分类就多一条浏览器历史",
+    async () => {
+      const before = await page.evaluate(() => history.length)
+      for (const [name, path] of [
+        [/^(常规|General)$/, "/settings/general"],
+        [/^(系统|System)$/, "/settings/system"],
+        [/^(智能体|Agents)$/, "/settings/agents"],
+        [/^(外观|Appearance)$/, "/settings/appearance"],
+      ]) {
+        // 导航抽屉的按钮紧挨着返回按钮
+        await back.locator("xpath=following-sibling::button[1]").click()
+        await page.getByRole("dialog").getByRole("button", { name }).click()
+        await page.waitForURL((u) => u.pathname === path, { timeout: 15_000 })
+      }
+      expect(await page.evaluate(() => history.length)).toBe(before)
+    }
+  )
+  await point(
+    "按一次「返回」就回到工作区",
+    "手机上设置里按返回只退回上一个分类、出不去设置",
+    async () => {
+      await back.click()
+      await page.waitForURL(/\/workspace/, { timeout: 15_000 })
+    }
+  )
+  const asked = []
+  page.on("request", (r) => {
+    if (/\/api\/open_settings_window/.test(r.url())) asked.push(r.url())
+  })
+  await point(
+    "再点设置，不请求 /api/open_settings_window 就进到设置页",
+    "手机上打开设置还要先等服务器返回地址",
+    async () => {
+      await openSettings.first().click()
+      await page.waitForURL(/\/settings\//, { timeout: 20_000 })
+      expect(asked).toEqual([])
+    }
+  )
+  await shot(page, "W14", "settings-back")
+  // 收拾：回到工作区
+  await back.click().catch(() => {})
 })

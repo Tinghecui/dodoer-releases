@@ -286,10 +286,10 @@
       "web": [
         {
           "file": "e2e/web/p0-3-settings.spec.mjs",
-          "stories": ["J1"]
+          "stories": ["J1", "W14"]
         }
       ],
-      "stories": "J1 剩下的（字体字号、登录页和弹窗）"
+      "stories": "J1 剩下的（字体字号、登录页和弹窗）；W14 的固定用例盖手机宽度下设置里切 4 个分类不加历史、返回一下回到工作区、再打开设置不请求 open_settings_window"
     },
     {
       "id": 28,

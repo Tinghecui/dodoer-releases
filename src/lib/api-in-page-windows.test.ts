@@ -71,14 +71,8 @@ afterEach(() => {
 })
 
 describe("手机布局下在当前页打开", () => {
+  // 设置不在这里：手机布局下地址在前端算、不问后端（#2740，api-settings-path.test.ts）
   it.each([
-    [
-      "设置",
-      () => openSettingsWindow("appearance"),
-      "/settings/appearance?locale=en",
-      "open_settings_window",
-      { section: "appearance", agentType: null, focus: null },
-    ],
     [
       "推送",
       () => openPushWindow(7, "dev"),
@@ -156,15 +150,34 @@ describe("手机布局下在当前页打开", () => {
     expect(winOpen).not.toHaveBeenCalled()
   })
 
+  it("设置：不问后端，在前端算好地址导航过去，不开新窗口", async () => {
+    stubMatchMedia(true)
+    const winOpen = vi.spyOn(window, "open")
+
+    await openSettingsWindow("appearance")
+
+    expect(mocks.call).not.toHaveBeenCalled()
+    expect(mocks.push).toHaveBeenCalledWith("/settings/appearance")
+    expect(winOpen).not.toHaveBeenCalled()
+    expect(mocks.shellCall).not.toHaveBeenCalled()
+  })
+
   it("iOS 壳里即使宽屏也在当前页打开，不调桌面命令", async () => {
+    // 跳过连点保护（#2740）：上一个用例刚打开过设置
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(Date.now() + 60_000)
     stubMatchMedia(false)
     ;(window as unknown as Record<string, unknown>).__CODEG_SHELL__ = "ios"
     const winOpen = vi.spyOn(window, "open")
-    mocks.call.mockResolvedValue({ path: "/settings/general" })
 
-    await openSettingsWindow()
+    try {
+      await openSettingsWindow()
+    } finally {
+      vi.useRealTimers()
+    }
 
-    expect(mocks.push).toHaveBeenCalledWith("/settings/general")
+    expect(mocks.call).not.toHaveBeenCalled()
+    expect(mocks.push).toHaveBeenCalledWith("/settings/appearance")
     expect(winOpen).not.toHaveBeenCalled()
     expect(mocks.shellCall).not.toHaveBeenCalled()
   })

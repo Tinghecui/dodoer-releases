@@ -476,6 +476,9 @@ pub struct SettingsNavigationResult {
 
 /// Web equivalent of `open_settings_window`: returns the target navigation path.
 /// The web client handles the actual navigation.
+///
+/// 手机布局下前端不问这里，自己按同样的规则算地址（`src/lib/api.ts` 的
+/// `settingsPagePath`，#2740）：这里加分区、改规则时那边也要跟着改。
 pub async fn open_settings_window(
     Json(params): Json<OpenSettingsWindowParams>,
 ) -> Result<Json<SettingsNavigationResult>, AppCommandError> {

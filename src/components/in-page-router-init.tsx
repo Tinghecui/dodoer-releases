@@ -17,6 +17,7 @@ export function InPageRouterInit() {
     () =>
       setInPageRouter({
         push: (path) => router.push(path),
+        replace: (path) => router.replace(path),
         back: () => router.back(),
       }),
     [router]

@@ -25,6 +25,8 @@ export function isMobileLayout(): boolean {
 
 interface InPageRouter {
   push: (path: string) => void
+  /** 替换当前这一条历史（#2740）；没给时退回整页替换 */
+  replace?: (path: string) => void
   back: () => void
 }
 
@@ -291,6 +293,24 @@ export function navigateInPage(path: string): void {
   }
   writeStored(ASSIGNING_KEY, root)
   window.location.assign(path)
+}
+
+/**
+ * 和 {@link navigateInPage} 一样在当前页打开 `path`，但替换当前这一条历史、
+ * 不新加一条（#2740）：已经在设置里时再打开设置的某个分区，「返回」还是一下
+ * 回到打开设置之前的页面。
+ */
+export function replaceInPage(path: string): void {
+  const root = rootOf(path)
+  const roots = readOpenedRoots()
+  if (root !== IN_PAGE_HOME_PATH && !roots.includes(root))
+    writeOpenedRoots([...roots, root])
+  if (inPageRouter?.replace) {
+    inPageRouter.replace(path)
+    return
+  }
+  writeStored(ASSIGNING_KEY, root)
+  window.location.replace(path)
 }
 
 /** 离开当前页：有历史记录就后退，没有就回到工作区。 */

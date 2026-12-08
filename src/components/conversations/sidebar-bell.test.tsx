@@ -115,3 +115,48 @@ describe("SidebarBell with background work", () => {
     expect(unread(container)).toBe("1")
   })
 })
+
+// #2793：等批准的会话只算「等你回复」，不再同时算进「进行中」。
+describe("SidebarBell with a session waiting on the user", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    resetAppWorkspaceStore()
+    useBackgroundPendingStore.setState({
+      bySession: new Map(),
+      byConversation: new Map(),
+    })
+    useAwaitingUserStore.setState({
+      bySession: new Map(),
+      byTaskConversation: new Set(),
+      byConversation: new Map(),
+      attachedSessions: new Set(),
+    })
+    useAppWorkspaceStore.setState({
+      conversations: [
+        { ...conv(1), status: "in_progress" },
+        { ...conv(2), status: "in_progress" },
+      ],
+    })
+  })
+  afterEach(() => cleanup())
+
+  const awaitingCount = (container: HTMLElement) =>
+    container
+      .querySelector("[data-global-awaiting-count]")
+      ?.getAttribute("data-global-awaiting-count") ?? null
+
+  it("counts a session waiting for approval as awaiting only, not running", () => {
+    act(() =>
+      useAwaitingUserStore.setState({
+        byConversation: new Map([[2, "permission" as const]]),
+      })
+    )
+    const { container } = renderBell()
+    expect(awaitingCount(container)).toBe("1")
+    expect(running(container)).toBe("1")
+
+    act(() => useAwaitingUserStore.setState({ byConversation: new Map() }))
+    expect(awaitingCount(container)).toBeNull()
+    expect(running(container)).toBe("2")
+  })
+})

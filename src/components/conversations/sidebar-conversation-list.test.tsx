@@ -2572,6 +2572,37 @@ describe("SidebarConversationList — folder groups", () => {
     }
   })
 
+  // #2793：等批准的会话只算「等你回复」，不进文件夹和分组的「进行中」角标。
+  it("leaves a session waiting on the user out of the running badges", () => {
+    groupWith(
+      [5],
+      [
+        conv(11, 5, { status: "in_progress" }),
+        conv(12, 5, { status: "in_progress" }),
+      ]
+    )
+    act(() =>
+      useAwaitingUserStore.setState({
+        byConversation: new Map([[12, "permission" as const]]),
+      })
+    )
+    try {
+      const { container } = render(tree())
+      expect(
+        container.querySelector('[title="1 session running"]')
+      ).not.toBeNull()
+      expect(container.querySelector('[title="2 sessions running"]')).toBeNull()
+
+      act(() => useAwaitingUserStore.setState({ byConversation: new Map() }))
+      expect(container.querySelector('[title="1 session running"]')).toBeNull()
+      expect(
+        container.querySelector('[title="2 sessions running"]')
+      ).not.toBeNull()
+    } finally {
+      useAwaitingUserStore.setState({ byConversation: new Map() })
+    }
+  })
+
   it("renders no group badge when nothing in it is running", () => {
     groupWith([5], [conv(11, 5, { status: "done" })])
     const { container } = render(tree())

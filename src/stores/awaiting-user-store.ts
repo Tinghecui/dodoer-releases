@@ -243,6 +243,23 @@ export function awaitingUserFor(
     : null
 }
 
+/** #2793：根会话停在用户身上（铃铛黄色「等你回复」算的就是这些）。子会话的
+ *  提示已经记在父会话上，所以只看根会话。「进行中」的计数要跳过它们，
+ *  免得同一个会话被数两次。 */
+export function isAwaitingRoot(
+  state: AwaitingUserState,
+  conv: {
+    parent_id?: number | null
+    external_id: string | null
+    id: number
+  }
+): boolean {
+  return (
+    conv.parent_id == null &&
+    awaitingUserFor(state, conv.external_id, conv.id) != null
+  )
+}
+
 /** What the session behind `externalId` — or the task-engine session of
  *  conversation `conversationId` — waits on the user for, or `null`. */
 export function useAwaitingUser(

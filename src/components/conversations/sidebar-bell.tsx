@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl"
 import { useShallow } from "zustand/react/shallow"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
-  awaitingUserFor,
+  isAwaitingRoot,
   useAwaitingUserStore,
 } from "@/stores/awaiting-user-store"
 import {
@@ -72,13 +72,13 @@ export function SidebarBell({
   // Roots only: a sub-agent's prompt already marks its parent's session.
   // One count per row, whichever source (a live connection, or the task
   // engine's headless merge or task run, #167) — or both — says it waits.
-  const awaiting = conversations.filter(
-    (c) =>
-      c.parent_id == null &&
-      awaitingUserFor(awaitingState, c.external_id, c.id) != null
+  const awaiting = conversations.filter((c) =>
+    isAwaitingRoot(awaitingState, c)
   ).length
-  const running = conversations.filter((c) =>
-    countsAsRunning(backgroundState, c)
+  // #2793：等你回复的会话只算黄色那一个数，不再同时算「进行中」。
+  const running = conversations.filter(
+    (c) =>
+      countsAsRunning(backgroundState, c) && !isAwaitingRoot(awaitingState, c)
   ).length
   const unread =
     countUnreadByGroup(

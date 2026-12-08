@@ -181,6 +181,7 @@ import {
 } from "@/stores/conversation-seen-store"
 import {
   awaitingUserFor,
+  isAwaitingRoot,
   useAwaitingUserStore,
 } from "@/stores/awaiting-user-store"
 import {
@@ -1837,11 +1838,13 @@ export function SidebarConversationList({
     const map = new Map<number, number>()
     for (const conv of conversations) {
       if (!countsAsRunning(backgroundState, conv)) continue
+      // #2793：等你回复的会话不算「进行中」，和铃铛一致。
+      if (isAwaitingRoot(awaitingState, conv)) continue
       const groupId = displayChildToParent.get(conv.folder_id) ?? conv.folder_id
       map.set(groupId, (map.get(groupId) ?? 0) + 1)
     }
     return map
-  }, [conversations, displayChildToParent, backgroundState])
+  }, [conversations, displayChildToParent, backgroundState, awaitingState])
 
   // Unread root sessions per display group (jenny fork) — same grouping and
   // full-list counting as the running badge, so collapsing a folder or

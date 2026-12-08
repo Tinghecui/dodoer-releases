@@ -2098,7 +2098,16 @@ fn apply_in_flight_message_id(
     if !gate_fired && matched > 1 {
         return None;
     }
-    let target_idx = if gate_fired { loose_idx } else { target_idx }?;
+    // 首轮（#2791）：新会话第一轮前面没有更早的轮次，闸门永远不触发。这时
+    // 整份记录（走完了没被上限截断，走到这里就是走完了）只有一条用户轮次、
+    // 而且它按「图只比位置」对得上，就认它：记录里没有别的用户轮次，也就没有
+    // 「更早一轮里同样的字、另一张图」可以认错。两条及以上照旧按字节比。
+    let first_round_unique = target_idx.is_none() && user_turns_seen == 1;
+    let target_idx = if gate_fired || first_round_unique {
+        loose_idx
+    } else {
+        target_idx
+    }?;
 
     // Never create a duplicate id. The broadcast id is normally disjoint from
     // parser `turn-N` ids (and `is_reserved_turn_id` in the manager rejects a
@@ -4583,9 +4592,12 @@ mod tests {
         apply_in_flight_message_id(&mut turns, &pending_image("msg-live", "AAAA"), Some(turn_started()));
         assert_eq!(turns[0].id, "msg-live", "uri difference is ignored, data matches");
 
-        let mut turns = vec![image_turn("turn-0", "AAAA")];
+        // 记录里不止一条用户轮次、又证明不了这一轮从哪开始时，图按字节比
+        // （只有一条用户轮次的首轮放宽了，见 #2791 的用例）。
+        let mut turns = vec![image_turn("turn-0", "AAAA"), image_turn("turn-1", "CCCC")];
         apply_in_flight_message_id(&mut turns, &pending_image("msg-live", "BBBB"), Some(turn_started()));
         assert_eq!(turns[0].id, "turn-0", "different image bytes → no stamp");
+        assert_eq!(turns[1].id, "turn-1", "different image bytes → no stamp");
     }
 
     /// 带截图的消息（#2753）：智能体写进记录的图和发出去的不是同一串字节
@@ -4661,17 +4673,101 @@ mod tests {
         assert_eq!(stamped, None);
         assert_eq!(turns[1].id, "turn-1");
 
-        // 证明不了这一轮从哪开始（整份记录都不早于开始时刻）：图照旧按字节比，
-        // 免得认成更早一轮里同样文字、另一张图的提问。
+        // 证明不了这一轮从哪开始（整份记录都不早于开始时刻），记录里又有两条
+        // 文字相同的带图提问：图照旧按字节比，免得认成更早一轮里同样文字、
+        // 另一张图的提问。
+        let mut turns = vec![
+            image_prompt(
+                "turn-0",
+                "看看这张截图",
+                "QU5PVEhFUi1JTUFHRQ",
+                "image/png",
+                at(1),
+            ),
+            assistant_text_turn("turn-1", "a cat", at(2), true),
+            image_prompt(
+                "turn-2",
+                "看看这张截图",
+                "UkVTSVpFRC1KUEVH",
+                "image/jpeg",
+                at(3),
+            ),
+        ];
+        let stamped =
+            apply_in_flight_message_id(&mut turns, &pending("看看这张截图"), Some(turn_started()));
+        assert_eq!(stamped, None);
+        assert_eq!(turns[0].id, "turn-0");
+        assert_eq!(turns[2].id, "turn-2");
+    }
+
+    /// 新会话第一轮就带大图（#2791）：前面没有更早的轮次，时间闸门不触发，
+    /// 原来退回按字节比图，认不出被智能体缩小过的图，刷新后消息显示两遍。
+    /// 整份记录只有这一条用户轮次时，没有「更早一轮同样文字、另一张图」可以
+    /// 认错，图也只按位置比。
+    #[test]
+    fn stamps_first_round_image_prompt_whose_bytes_the_agent_rewrote() {
+        let image_prompt = |id: &str, text: &str, data: &str, ts| MessageTurn {
+            id: id.into(),
+            role: TurnRole::User,
+            blocks: vec![
+                ContentBlock::Image {
+                    data: data.into(),
+                    mime_type: "image/jpeg".into(),
+                    uri: None,
+                    image_id: None,
+                    byte_len: None,
+                },
+                ContentBlock::Text { text: text.into() },
+            ],
+            timestamp: ts,
+            usage: None,
+            duration_ms: None,
+            model: None,
+            completed_at: None,
+            agent_message_id: None,
+        };
+        let pending = |text: &str| crate::acp::session_state::PendingUserMessage {
+            message_id: "msg-live".into(),
+            blocks: vec![
+                crate::acp::types::UserMessageBlock::Image {
+                    data: "T1JJR0lOQUwtUE5H".into(),
+                    mime_type: "image/png".into(),
+                },
+                crate::acp::types::UserMessageBlock::Text { text: text.into() },
+            ],
+        };
+
+        let mut turns = vec![
+            image_prompt("turn-0", "描述这张图", "UkVTSVpFRC1KUEVH", at(1)),
+            assistant_text_turn("turn-1", "一张截图", at(2), false),
+            assistant_text_turn("turn-2", "ran sleep 5", at(3), false),
+            assistant_text_turn("turn-3", "ran ls", at(4), false),
+        ];
+        let stamped =
+            apply_in_flight_message_id(&mut turns, &pending("描述这张图"), Some(turn_started()));
+        assert_eq!(stamped.as_deref(), Some("msg-live"));
+        assert_eq!(turns[0].id, "msg-live", "首轮的图被改写过也认得出");
+
+        // 只有一条用户轮次但文字不一样：照旧不认。
         let mut turns = vec![image_prompt(
             "turn-0",
-            "看看这张截图",
+            "另一句话",
             "UkVTSVpFRC1KUEVH",
-            "image/jpeg",
             at(1),
         )];
         let stamped =
-            apply_in_flight_message_id(&mut turns, &pending("看看这张截图"), Some(turn_started()));
+            apply_in_flight_message_id(&mut turns, &pending("描述这张图"), Some(turn_started()));
+        assert_eq!(stamped, None);
+        assert_eq!(turns[0].id, "turn-0");
+
+        // 首轮里中途又发了一条消息（两条用户轮次），图的字节对不上：不放宽，
+        // 不打标记（宁可多显示一条，也不藏消息）。
+        let mut turns = vec![
+            image_prompt("turn-0", "描述这张图", "UkVTSVpFRC1KUEVH", at(1)),
+            user_text_turn("turn-1", "also check the tests", at(2)),
+        ];
+        let stamped =
+            apply_in_flight_message_id(&mut turns, &pending("描述这张图"), Some(turn_started()));
         assert_eq!(stamped, None);
         assert_eq!(turns[0].id, "turn-0");
     }

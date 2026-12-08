@@ -3904,6 +3904,7 @@
         "steerItemNow": "插入当前回合",
         "steerItemAsNote": "作为留言，供下次检查时读取",
         "sendFailed": "发送失败",
+        "sending": "正在发送",
         "waitingConnection": "等待联网",
         "waitingAgent": "等待就绪",
         "retryNow": "现在重试",

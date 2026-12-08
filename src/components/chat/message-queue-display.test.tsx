@@ -719,3 +719,49 @@ describe("MessageQueueDisplay touch targets", () => {
     }
   })
 })
+
+describe("MessageQueueDisplay — 服务端排队区（#2745）", () => {
+  afterEach(cleanup)
+
+  it("队首是服务端标的失败、宿主没给原因时，显示服务端记下的原文", () => {
+    const failed: QueuedMessage = {
+      ...item("a", "first"),
+      onServer: true,
+      failed: true,
+      failure: "send_failed",
+      failureMessage: "接不上会话：the session's folder is gone",
+    }
+    const { container } = renderDisplay({ queue: [failed, item("b", "B")] })
+    const reason = container.querySelector("[data-queue-blocked-reason]")
+    expect(reason).toHaveTextContent("接不上会话：the session's folder is gone")
+  })
+
+  it("宿主给了原因时用宿主的", () => {
+    const failed: QueuedMessage = {
+      ...item("a", "first"),
+      onServer: true,
+      failed: true,
+      failure: "auth",
+      failureMessage: "Authentication required",
+    }
+    const { container } = renderDisplay({
+      queue: [failed],
+      failedHeadNotice: { reason: "Sign in first" },
+    })
+    expect(
+      container.querySelector("[data-queue-blocked-reason]")
+    ).toHaveTextContent("Sign in first")
+  })
+
+  it("服务端正在发的那条标「正在发送」", () => {
+    const sending: QueuedMessage = {
+      ...item("a", "first"),
+      onServer: true,
+      serverStatus: "sending",
+    }
+    const { container } = renderDisplay({ queue: [sending, item("b", "B")] })
+    const rows = container.querySelectorAll("[data-queue-item]")
+    expect(within(rows[0] as HTMLElement).getByText(TQ.sending)).toBeTruthy()
+    expect(rows[1].querySelector("[data-queue-sending]")).toBeNull()
+  })
+})

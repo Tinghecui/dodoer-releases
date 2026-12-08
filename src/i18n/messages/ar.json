@@ -3904,6 +3904,7 @@
         "steerItemNow": "إدراج في الدور الحالي",
         "steerItemAsNote": "إرسال كملاحظة للفحص التالي",
         "sendFailed": "فشل الإرسال",
+        "sending": "جارٍ الإرسال",
         "waitingConnection": "بانتظار الاتصال",
         "waitingAgent": "بانتظار جاهزية الوكيل",
         "retryNow": "أعد المحاولة الآن",

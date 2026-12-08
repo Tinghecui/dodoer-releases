@@ -3904,6 +3904,7 @@
         "steerItemNow": "현재 턴에 삽입",
         "steerItemAsNote": "메모로 보내 다음 점검 때 읽도록 함",
         "sendFailed": "전송 실패",
+        "sending": "전송 중",
         "waitingConnection": "연결 대기 중",
         "waitingAgent": "준비 대기 중",
         "retryNow": "지금 다시 시도",

@@ -3904,6 +3904,7 @@
         "steerItemNow": "Insérer dans le tour en cours",
         "steerItemAsNote": "Envoyer comme note pour la prochaine vérification",
         "sendFailed": "Échec de l’envoi",
+        "sending": "Envoi en cours",
         "waitingConnection": "En attente de connexion",
         "waitingAgent": "En attente de l’agent",
         "retryNow": "Réessayer maintenant",

@@ -912,7 +912,11 @@ const ConversationTabView = memo(function ConversationTabView({
     dbConversationId != null
       ? messageQueueStorageKey(dbConversationId)
       : draftMessageQueueStorageKey(tabId),
-    { alsoReadKey: draftMessageQueueStorageKey(tabId) }
+    {
+      alsoReadKey: draftMessageQueueStorageKey(tabId),
+      // #2745：已保存的会话排队区放在服务端，由服务端发
+      serverConversationId: dbConversationId,
+    }
   )
   const {
     queue: msgQueue,
@@ -937,6 +941,7 @@ const ConversationTabView = memo(function ConversationTabView({
     editingItemId: mqEditingItemId,
     startEditing: mqStartEditing,
     cancelEditing: mqCancelEditing,
+    setSendTimeMode: mqSetSendTimeMode,
   } = messageQueue
   // #970：发出去以后、后端回话之前退出再打开，这条读回成「发送失败」。
   // 后端把发送带的 clientMessageId 当成用户消息的 id，放进会话快照
@@ -1432,6 +1437,9 @@ const ConversationTabView = memo(function ConversationTabView({
     // switched keeps the OLD agent's connection live at the same cwd until the
     // lifecycle reconnects — which, for a not-installed target, never happens.
     if (!connectionReady) return
+    // #2745：已保存会话的排队区由服务端发，前端一条都不发（多个窗口加服务端
+    // 会发好几遍）。还没交给服务端的那几条由 useMessageQueue 交过去。
+    if (dbConversationId != null) return
     if (runtimeSyncState === "awaiting_persist") return
     // A row being inserted into the (just-ended) turn is still queued; sending
     // it now would deliver it twice. See `queueSteerInFlight`.
@@ -1616,8 +1624,21 @@ const ConversationTabView = memo(function ConversationTabView({
       getWebConnectionSnapshot,
       getWebConnectionServerSnapshot
     ) === "connected"
+  // #2745：服务端那几条由服务端接上会话再发，不用等这个标签的连接。
+  const localMsgQueue = useMemo(
+    () => msgQueue.filter((item) => !item.onServer),
+    [msgQueue]
+  )
+  // #2745：`adoptSendTimeMode` 的条目等这个标签知道了模式，再带上它交给服务端
+  useEffect(() => {
+    mqSetSendTimeMode(
+      connectionReady && !selectorsLoading
+        ? (selectedModeIdRef.current ?? null)
+        : undefined
+    )
+  }, [connectionReady, selectorsLoading, selectedModeId, mqSetSendTimeMode])
   const { queueSlowWaitSeconds, onQueueReconnect } = useQueueConnectWatchdog({
-    queue: msgQueue,
+    queue: localMsgQueue,
     connStatus,
     composerConnStatus,
     connectionReady,

@@ -121,8 +121,21 @@ const api = vi.hoisted(() => ({
   createChatConversation: vi.fn(),
   createConversation: vi.fn(),
   createChatDir: vi.fn(),
+  // #2745：已保存会话的排队区在服务端。默认服务端队列是空的，交过去的请求
+  // 一直不回（排着的消息就一直留在这张卡片的排队区里显示）。
+  listMessageQueue: vi.fn(async () => []),
+  enqueueMessageQueueItem: vi.fn<
+    (params: { id: string; conversationId: number }) => Promise<unknown>
+  >(() => new Promise(() => {})),
+  deleteMessageQueueItem: vi.fn(async () => true),
+  reorderMessageQueue: vi.fn(async () => []),
+  retryMessageQueueItem: vi.fn(async () => true),
 }))
 vi.mock("@/lib/api", () => api)
+vi.mock("@/lib/platform", () => ({
+  subscribe: vi.fn(async () => () => {}),
+  onTransportReconnect: vi.fn(() => () => {}),
+}))
 
 vi.mock("@/lib/notify", () => ({ notify: vi.fn() }))
 
@@ -581,28 +594,57 @@ describe("a bound card's queue and steering", () => {
     expect(queued()).toHaveLength(1)
   })
 
-  it("sends the head once the turn ends, one per turn", async () => {
+  // #2745：已保存会话的排队区由服务端发：这一轮结束时卡片自己一条都不发，
+  // 排着的按顺序交给服务端（带卡片的会话号），由服务端在这一轮结束时发。
+  it("hands queued messages to the server in order and sends none itself when the turn ends", async () => {
     const second: PromptDraft = {
       blocks: [{ type: "text", text: "second" }],
       displayText: "second",
     }
-    lifecycle.conn = connection("codex", "prompting")
-    const { rerender } = render(card())
-    await enqueue(draft)
-    await enqueue(second)
+    api.enqueueMessageQueueItem.mockReset()
+    api.enqueueMessageQueueItem.mockImplementation(
+      async (params: { id: string; conversationId: number }) => ({
+        id: params.id,
+        conversationId: params.conversationId,
+        blocks: [],
+        modeId: null,
+        status: "queued",
+        failureKind: null,
+        failureMessage: null,
+        createdAt: "",
+        updatedAt: "",
+      })
+    )
+    try {
+      lifecycle.conn = connection("codex", "prompting")
+      const { rerender } = render(card())
+      await enqueue(draft)
+      await enqueue(second)
+      await flush()
 
-    lifecycle.conn = connection("codex", "connected")
-    rerender(card())
-    await flush()
+      lifecycle.conn = connection("codex", "connected")
+      rerender(card())
+      await flush()
 
-    // The head went out with the card's conversation; the second waits behind
-    // the send it just made (`awaiting_persist`), for the next turn end.
-    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
-    expect(lifecycle.handleSend.mock.calls[0][0]).toEqual(draft)
-    expect(lifecycle.handleSend.mock.calls[0][2]).toMatchObject({
-      conversationId: 7,
-    })
-    expect(queued().map((item) => item.draft)).toEqual([second])
+      expect(lifecycle.handleSend).not.toHaveBeenCalled()
+      const calls = api.enqueueMessageQueueItem.mock.calls as unknown as Array<
+        [{ conversationId: number; blocks: unknown; placement: string }]
+      >
+      expect(calls.map((call) => call[0].blocks)).toEqual([
+        draft.blocks,
+        second.blocks,
+      ])
+      expect(calls[0][0]).toMatchObject({
+        conversationId: 7,
+        placement: "tail",
+      })
+      expect(queued().every((item) => item.onServer)).toBe(true)
+    } finally {
+      api.enqueueMessageQueueItem.mockReset()
+      api.enqueueMessageQueueItem.mockImplementation(
+        () => new Promise(() => {})
+      )
+    }
   })
 
   // #2067 第 3 行：头脑风暴的「开始讨论」把记下的原文交给对话界面，走和输入框
@@ -936,7 +978,15 @@ describe("a bound card's queue does not wait for the agent forever", () => {
     expect(lifecycle.forceReconnect).toHaveBeenCalledTimes(1)
   })
 
-  it("retries a timed-out head by itself once the agent is ready", async () => {
+  // #2745：重试以后由服务端发，卡片自己不发。
+  it("retries a timed-out head by itself once the agent is ready, through the server", async () => {
+    let handOver: ((value: unknown) => void) | null = null
+    api.enqueueMessageQueueItem.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          handOver = resolve
+        })
+    )
     lifecycle.conn = connection("codex", "disconnected")
     const { rerender } = render(card())
     await send()
@@ -954,6 +1004,23 @@ describe("a bound card's queue does not wait for the agent forever", () => {
       vi.advanceTimersByTime(1_000)
     })
 
-    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+    expect(queued()[0].failed).toBeFalsy()
+    const id = queued()[0].id
+    await act(async () => {
+      handOver!({
+        id,
+        conversationId: 21,
+        blocks: draft.blocks,
+        modeId: null,
+        status: "queued",
+        failureKind: null,
+        failureMessage: null,
+        createdAt: "",
+        updatedAt: "",
+      })
+    })
+    expect(queued()).toHaveLength(1)
+    expect(queued()[0]).toMatchObject({ id, onServer: true })
+    expect(lifecycle.handleSend).not.toHaveBeenCalled()
   })
 })

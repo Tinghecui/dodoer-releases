@@ -3904,6 +3904,7 @@
         "steerItemNow": "In aktuellen Turn einfügen",
         "steerItemAsNote": "Als Notiz für die nächste Abfrage senden",
         "sendFailed": "Senden fehlgeschlagen",
+        "sending": "Wird gesendet",
         "waitingConnection": "Wartet auf Verbindung",
         "waitingAgent": "Wartet auf Agent",
         "retryNow": "Jetzt erneut versuchen",

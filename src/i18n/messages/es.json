@@ -3904,6 +3904,7 @@
         "steerItemNow": "Insertar en el turno actual",
         "steerItemAsNote": "Enviar como nota para la próxima comprobación",
         "sendFailed": "Error al enviar",
+        "sending": "Enviando",
         "waitingConnection": "Esperando conexión",
         "waitingAgent": "Esperando al agente",
         "retryNow": "Reintentar ahora",

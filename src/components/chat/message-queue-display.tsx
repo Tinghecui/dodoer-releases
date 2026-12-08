@@ -146,8 +146,19 @@ function QueueItem({
         {item.draft.displayText}
       </span>
       {failed && (
-        <span className="shrink-0 text-3xs text-destructive">
+        <span
+          className="shrink-0 text-3xs text-destructive"
+          title={item.failureMessage}
+        >
           {t("sendFailed")}
+        </span>
+      )}
+      {!failed && item.serverStatus === "sending" && (
+        <span
+          data-queue-sending=""
+          className="shrink-0 text-3xs text-muted-foreground"
+        >
+          {t("sending")}
         </span>
       )}
       {pending && (
@@ -284,6 +295,10 @@ export function MessageQueueDisplay({
   // untrue. Say what is holding the queue and how to release it. Judged on
   // the whole queue: a failed head under edit still holds the rest.
   const headFailed = queue[0].failed === true
+  // #2745：服务端（或交给服务端时）记下的失败原文，宿主没给原因时显示它
+  const headReason =
+    failedHeadNotice?.reason ??
+    (headFailed ? queue[0].failureMessage : undefined)
   // Cowork（#2457）：队首会自己重发（断网、等智能体就绪），不当失败说
   const headAutoResend = headFailed
     ? (failedHeadNotice?.autoResend ?? null)
@@ -324,9 +339,9 @@ export function MessageQueueDisplay({
           className="mb-1 text-xs leading-relaxed text-destructive"
         >
           {retryAllButton}
-          {failedHeadNotice?.reason ? (
+          {headReason ? (
             <span data-queue-blocked-reason="" className="mr-1">
-              {failedHeadNotice.reason}
+              {headReason}
             </span>
           ) : null}
           {t(

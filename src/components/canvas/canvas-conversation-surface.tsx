@@ -682,7 +682,11 @@ export function CanvasConversationSurface({
     editingItemId: mqEditingItemId,
     startEditing: mqStartEditing,
     cancelEditing: mqCancelEditing,
-  } = useMessageQueue(queueStorageKey)
+    setSendTimeMode: mqSetSendTimeMode,
+  } = useMessageQueue(queueStorageKey, {
+    // #2745：已保存的会话排队区放在服务端，由服务端发
+    serverConversationId: dbConversationId,
+  })
   // A memory-only queue (another surface holds the stored one) would die with
   // this card — and leaving the canvas unmounts every card. Whatever is still
   // waiting is handed to the stored queue on the way out, where the surface
@@ -704,9 +708,12 @@ export function CanvasConversationSurface({
     () => () => {
       const { key, queue } = handOverRef.current
       if (key == null) return
+      // #2745：服务端那几条不用交（服务端存着、会照常发）
       appendToStoredQueue(
         key,
-        queue.map((item) => ({ ...item, failure: "send_failed" as const }))
+        queue
+          .filter((item) => !item.onServer)
+          .map((item) => ({ ...item, failure: "send_failed" as const }))
       )
     },
     []
@@ -773,6 +780,8 @@ export function CanvasConversationSurface({
   // A failed head waits for retry, and one open in the editor for Save/Cancel.
   useEffect(() => {
     if (!queueEnabled || !connectionReady) return
+    // #2745：已保存会话的排队区由服务端发，前端一条都不发
+    if (dbConversationId != null) return
     if (runtimeSyncState === "awaiting_persist") return
     if (queueSteerInFlight) return
     if (msgQueue.length === 0 || queueHeadFailed || queueHeadEditing) return
@@ -791,6 +800,7 @@ export function CanvasConversationSurface({
     return () => clearTimeout(timer)
   }, [
     queueEnabled,
+    dbConversationId,
     connectionReady,
     runtimeSyncState,
     queueSteerInFlight,
@@ -816,8 +826,13 @@ export function CanvasConversationSurface({
         : ("connect_failed" as const)
       : null
   const webOffline = useWebOffline()
+  // #2745：服务端那几条由服务端接上会话再发，不用等这张卡片的连接。
+  const localMsgQueue = useMemo(
+    () => msgQueue.filter((item) => !item.onServer),
+    [msgQueue]
+  )
   const { queueSlowWaitSeconds, onQueueReconnect } = useQueueConnectWatchdog({
-    queue: msgQueue,
+    queue: localMsgQueue,
     connStatus,
     composerConnStatus: composerStatus,
     connectionReady,
@@ -1210,6 +1225,12 @@ export function CanvasConversationSurface({
   useEffect(() => {
     selectedModeIdRef.current = selectedModeId
   }, [selectedModeId])
+  // #2745：`adoptSendTimeMode` 的条目等这张卡片知道了模式，再带上它交给服务端
+  useEffect(() => {
+    mqSetSendTimeMode(
+      connectionReady && !selectorsLoading ? selectedModeId : undefined
+    )
+  }, [connectionReady, selectorsLoading, selectedModeId, mqSetSendTimeMode])
 
   // The queue's retry buttons: clear the flag and let the flush send it, and
   // bring a dropped connection back up for it (a no-op otherwise).

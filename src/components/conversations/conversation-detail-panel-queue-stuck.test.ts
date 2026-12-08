@@ -80,7 +80,8 @@ describe("no usable agent fails the waiting message", () => {
     expect(effect).toContain("if (queueLength === 0 || headFailed) return")
     expect(effect).toContain('failHead("send_failed")')
     const call = watchdogCall()
-    expect(call).toContain("queue: msgQueue,")
+    // #2745：服务端那几条由服务端发，等连接的保护只看前端还排着的
+    expect(call).toContain("queue: localMsgQueue,")
     expect(call).toContain("agentUnavailable,")
     expect(call).toContain("failHead: mqFailHead,")
   })
@@ -973,5 +974,31 @@ describe("the undelivered mark survives a reload", () => {
     expect(mark).toContain("writeUndeliveredMark(dbConversationId, null)")
     const del = between("const handleQueueDelete", "// 排队区等连接的那组保护")
     expect(del).toContain("writeUndeliveredMark(id, null)")
+  })
+})
+
+// #2745：已保存会话的排队区放在服务端、由服务端发。面板的自动发送对已保存
+// 的会话一条都不发（多个窗口加服务端会发好几遍），排队区读写服务端。
+describe("the saved conversation's queue lives on the server (#2745)", () => {
+  it("hands the queue hook the saved conversation id", () => {
+    const call = between(
+      "const messageQueue = useMessageQueue(",
+      "const {\n    queue: msgQueue,"
+    )
+    expect(call).toContain("serverConversationId: dbConversationId,")
+  })
+
+  it("never dequeues a saved conversation's queue in the auto-flush", () => {
+    const effect = between(
+      "    if (!connectionReady) return\n",
+      "autoSendQueueRef.current()"
+    )
+    expect(effect).toContain("if (dbConversationId != null) return")
+  })
+
+  it("tells the queue the tab's mode once it is known", () => {
+    const effect = between("mqSetSendTimeMode(", "}, [connectionReady")
+    expect(effect).toContain("connectionReady && !selectorsLoading")
+    expect(effect).toContain("selectedModeIdRef.current")
   })
 })

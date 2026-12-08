@@ -4,10 +4,27 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react"
-import type { MessageTurn, PromptDraft } from "@/lib/types"
+import {
+  MESSAGE_QUEUE_CHANGED_EVENT,
+  type MessageQueueChange,
+  type MessageQueuePlacement,
+  type MessageTurn,
+  type PromptDraft,
+  type PromptInputBlock,
+  type ServerQueuedMessage,
+} from "@/lib/types"
+import {
+  deleteMessageQueueItem,
+  enqueueMessageQueueItem,
+  listMessageQueue,
+  reorderMessageQueue,
+  retryMessageQueueItem,
+} from "@/lib/api"
+import { onTransportReconnect, subscribe } from "@/lib/platform"
 import { randomUUID } from "@/lib/utils"
 import {
   CLAIM_REFRESH_MS,
@@ -94,6 +111,20 @@ export interface QueuedMessage {
    * 不会是别的），见 `dropDelivered`。
    */
   firstOfConversation?: boolean
+  /**
+   * #2745：这条存在服务端（已保存会话的排队区），由服务端按顺序发。前端只
+   * 显示、编辑、删除、排序；绝不自己出队发送。
+   */
+  onServer?: true
+  /** #2745：服务端的状态：排队中，还是正在交给智能体（`sending`）。 */
+  serverStatus?: "queued" | "sending"
+  /** #2745：失败原文（服务端记下的，或交给服务端时被拒的中文原因）。 */
+  failureMessage?: string
+  /**
+   * #2745：还在前端、等着交给服务端的这条，交过去时放队首还是队尾（默认队尾）。
+   * 放回队首的（`requeueFront`、点重试）排在已经在服务端的那些前面。
+   */
+  serverPlacement?: "head" | "tail"
 }
 
 export type QueueFailureKind =
@@ -214,6 +245,12 @@ export interface UseMessageQueueReturn {
   editingItemId: string | null
   startEditing: (id: string) => void
   cancelEditing: () => void
+  /**
+   * #2745：告诉排队区这个标签现在的模式（还不知道时给 `undefined`）。
+   * `adoptSendTimeMode` 的条目等它知道了，再带上这个模式交给服务端。
+   * 不是服务端排队区的不做事。
+   */
+  setSendTimeMode: (modeId: string | null | undefined) => void
 }
 
 /**
@@ -299,14 +336,8 @@ function persistQueue(
   return true
 }
 
-/**
- * `storageKey` (Cowork fork, #159): keep the queue across a page reload and an
- * app restart under this key (`messageQueueStorageKey`); null / omitted keeps
- * it in memory only. The queue read back at mount is all failed — see
- * `message-queue-storage.ts`. Only the window that claims the key reads and
- * writes it (dodoer #416); another window's queue stays in memory.
- */
-export function useMessageQueue(
+/** 只在前端的排队区（存 sessionStorage），见下面 `useMessageQueue` 的说明。 */
+function useLocalMessageQueue(
   storageKey?: string | null,
   opts?: {
     /**
@@ -315,7 +346,7 @@ export function useMessageQueue(
      */
     alsoReadKey?: string | null
   }
-): UseMessageQueueReturn {
+): LocalQueue {
   const alsoReadKey = opts?.alsoReadKey ?? null
   // What `storageKey` stored is read once its claim is confirmed (below).
   const [queue, setQueue] = useState<QueuedMessage[]>([])
@@ -338,6 +369,9 @@ export function useMessageQueue(
   // #650 第 10 次返工：出了队、还没有着落的（见 `dequeue` / `settle`）。不在
   // 排队区里显示，但跟着排队区一起存，排在前面。
   const inFlightRef = useRef<QueuedMessage[]>([])
+  // #2745：在路上的那些变了（出队、hold、settle）就加一，服务端排队区等
+  // 在路上的都有了着落再把前端排着的交过去。
+  const [inFlightVersion, setInFlightVersion] = useState(0)
 
   // Update the authoritative ref first, then schedule the render. A plain value
   // (not a functional updater) is correct because `queueRef.current` is always
@@ -633,6 +667,7 @@ export function useMessageQueue(
     const current = queueRef.current
     if (current.length === 0 || current[0].failed) return undefined
     inFlightRef.current = [...inFlightRef.current, current[0]]
+    setInFlightVersion((v) => v + 1)
     commit(current.slice(1))
     return current[0]
   }, [commit])
@@ -652,6 +687,7 @@ export function useMessageQueue(
         ...(firstOfConversation ? { firstOfConversation: true } : {}),
       }
       inFlightRef.current = [...inFlightRef.current, item]
+      setInFlightVersion((v) => v + 1)
       // 排队区本身没变，只是让存储当场写上这一条
       commit(queueRef.current)
       return item.id
@@ -716,6 +752,7 @@ export function useMessageQueue(
     const before = inFlightRef.current
     if (!before.some((item) => item.id === id)) return
     inFlightRef.current = before.filter((item) => item.id !== id)
+    setInFlightVersion((v) => v + 1)
     const key = storageKeyRef.current
     if (!key) return
     if (ownedKeyRef.current === key) {
@@ -805,6 +842,34 @@ export function useMessageQueue(
 
   const getQueueLength = useCallback(() => queueRef.current.length, [])
 
+  // #2745：服务端排队区用的几个内部操作（见 `useMessageQueue`）。
+  const patchItem = useCallback(
+    (id: string, patch: Partial<QueuedMessage>) => {
+      const current = queueRef.current
+      if (!current.some((item) => item.id === id)) return
+      commit(
+        current.map((item) => (item.id === id ? { ...item, ...patch } : item))
+      )
+    },
+    [commit]
+  )
+  const dropItem = useCallback(
+    (id: string) => {
+      const current = queueRef.current
+      if (!current.some((item) => item.id === id)) return
+      commit(current.filter((item) => item.id !== id))
+    },
+    [commit]
+  )
+  const pushFront = useCallback(
+    (item: QueuedMessage) => {
+      commit([item, ...queueRef.current.filter((q) => q.id !== item.id)])
+    },
+    [commit]
+  )
+  const readQueue = useCallback(() => queueRef.current, [])
+  const inFlightCount = useCallback(() => inFlightRef.current.length, [])
+
   const startEditing = useCallback(
     (id: string) => {
       setEditingItemId(id)
@@ -839,5 +904,678 @@ export function useMessageQueue(
     editingItemId,
     startEditing,
     cancelEditing,
+    setSendTimeMode: noopSetSendTimeMode,
+    internal: {
+      patchItem,
+      dropItem,
+      pushFront,
+      readQueue,
+      inFlightCount,
+      inFlightVersion,
+    },
+  }
+}
+
+function noopSetSendTimeMode() {}
+
+interface LocalQueue extends UseMessageQueueReturn {
+  internal: {
+    patchItem: (id: string, patch: Partial<QueuedMessage>) => void
+    dropItem: (id: string) => void
+    pushFront: (item: QueuedMessage) => void
+    readQueue: () => QueuedMessage[]
+    inFlightCount: () => number
+    inFlightVersion: number
+  }
+}
+
+// ─── #2745：已保存会话的排队区放在服务端 ──────────────────────────────────
+
+/** 服务端失败种类 → 排队区的失败种类（`auth` 才有「去登录」）。 */
+function failureKindFromServer(kind: string | null): QueueFailureKind {
+  return kind === "auth" ? "auth" : "send_failed"
+}
+
+/** 文字块拼起来，比对缓存的草稿是不是同一份内容用。 */
+function blocksTextKey(blocks: readonly PromptInputBlock[]): string {
+  return blocks
+    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+    .join("\n")
+}
+
+/** 服务端只存 `PromptInputBlock` 列表；没有这一份的原草稿时由它还原一份。 */
+export function draftFromServerBlocks(
+  blocks: readonly PromptInputBlock[]
+): PromptDraft {
+  const text = blocksTextKey(blocks).trim()
+  const names = blocks.flatMap((block) =>
+    block.type === "resource_link" ? [block.name] : []
+  )
+  return {
+    blocks: [...blocks],
+    displayText: text || names.join(", "),
+  }
+}
+
+/** 服务端的一条 → 排队区的一条。`cached` 是这个标签交过去时的原草稿。 */
+export function queuedFromServer(
+  item: ServerQueuedMessage,
+  cached?: PromptDraft
+): QueuedMessage {
+  const draft =
+    cached && blocksTextKey(cached.blocks) === blocksTextKey(item.blocks)
+      ? cached
+      : draftFromServerBlocks(item.blocks)
+  const failed = item.status === "failed"
+  return {
+    id: item.id,
+    draft,
+    modeId: item.modeId,
+    onServer: true,
+    serverStatus: item.status === "sending" ? "sending" : "queued",
+    ...(failed
+      ? {
+          failed: true,
+          failure: failureKindFromServer(item.failureKind),
+          ...(item.failureMessage
+            ? { failureMessage: item.failureMessage }
+            : {}),
+        }
+      : {}),
+  }
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === "string") return error
+  if (error && typeof error === "object" && "message" in error) {
+    const message = (error as { message?: unknown }).message
+    if (typeof message === "string") return message
+  }
+  return String(error)
+}
+
+/**
+ * `storageKey` (Cowork fork, #159): keep the queue across a page reload and an
+ * app restart under this key (`messageQueueStorageKey`); null / omitted keeps
+ * it in memory only. The queue read back at mount is all failed — see
+ * `message-queue-storage.ts`. Only the window that claims the key reads and
+ * writes it (dodoer #416); another window's queue stays in memory.
+ *
+ * #2745：`serverConversationId` 给了（已保存的会话），排队区存在服务端：
+ * 列表从服务端读、订阅 `message-queue://changed`，入队、删除、排序、重试都
+ * 交给服务端，由服务端在这一轮结束时按顺序发；`dequeue` 永远不出队，前端的
+ * 自动发送就不会再发。前端只留两种：还没交过去的（交过去就拿掉）和交不过去 /
+ * 直接发送失败的（标失败，点重试再交）。没给时和原来一样只在前端。
+ */
+export function useMessageQueue(
+  storageKey?: string | null,
+  opts?: {
+    alsoReadKey?: string | null
+    serverConversationId?: number | null
+  }
+): UseMessageQueueReturn {
+  const local = useLocalMessageQueue(storageKey, {
+    alsoReadKey: opts?.alsoReadKey,
+  })
+  const serverId = opts?.serverConversationId ?? null
+  const {
+    patchItem,
+    dropItem,
+    pushFront,
+    readQueue,
+    inFlightCount,
+    inFlightVersion,
+  } = local.internal
+  const {
+    queue: localQueue,
+    editingItemId,
+    startEditing: localStartEditing,
+    cancelEditing: localCancelEditing,
+    remove: localRemove,
+    retry: localRetry,
+    retryAll: localRetryAll,
+    reorder: localReorder,
+    moveToFront: localMoveToFront,
+    updateItem: localUpdateItem,
+    dequeue: localDequeue,
+    getQueueLength: localGetQueueLength,
+    requeueFront: localRequeueFront,
+    failHead: localFailHead,
+    removeIfUnchanged: localRemoveIfUnchanged,
+  } = local
+
+  const serverIdRef = useRef(serverId)
+  useLayoutEffect(() => {
+    serverIdRef.current = serverId
+  }, [serverId])
+  // 状态带上是哪个会话的：换了会话，旧会话那份当场不算（不用在 effect 里清）
+  const [serverState, setServerState] = useState<{
+    forId: number | null
+    items: QueuedMessage[]
+  }>({ forId: null, items: [] })
+  const serverItemsRef = useRef<QueuedMessage[]>([])
+  const setServerItems = useCallback((next: QueuedMessage[]) => {
+    serverItemsRef.current = next
+    setServerState({ forId: serverIdRef.current, items: next })
+  }, [])
+  // 这个标签交过去的原草稿（带图片字节、原来的显示文字），按条目 id
+  const draftCacheRef = useRef<Map<string, PromptDraft>>(new Map())
+  const fromServer = useCallback(
+    (items: readonly ServerQueuedMessage[]) =>
+      items.map((item) =>
+        queuedFromServer(item, draftCacheRef.current.get(item.id))
+      ),
+    []
+  )
+  // 编辑中、已经从服务端撤回的那条和它原来的位置（见 startEditing）
+  const [heldState, setHeldState] = useState<{
+    forId: number | null
+    item: QueuedMessage
+    index: number
+  } | null>(null)
+  const heldRef = useRef<{ item: QueuedMessage; index: number } | null>(null)
+  const setHeld = useCallback(
+    (next: { item: QueuedMessage; index: number } | null) => {
+      heldRef.current = next
+      setHeldState(next && { ...next, forId: serverIdRef.current })
+    },
+    []
+  )
+  const [sendTimeMode, setSendTimeModeState] = useState<
+    string | null | undefined
+  >(undefined)
+  const sendTimeModeRef = useRef(sendTimeMode)
+  const setSendTimeMode = useCallback((modeId: string | null | undefined) => {
+    sendTimeModeRef.current = modeId
+    setSendTimeModeState(modeId)
+  }, [])
+
+  // 改服务端队列的请求一个接一个发：编辑是「删除 + 同一个 id 放回」，顺序乱了
+  // 放回的会被删掉。
+  const opsRef = useRef<Promise<void>>(Promise.resolve())
+  const runOp = useCallback((op: () => Promise<void>) => {
+    const next = opsRef.current.then(op).catch((error) => {
+      console.error("[message-queue] server queue op failed:", error)
+    })
+    opsRef.current = next
+    return next
+  }, [])
+
+  // 读列表、订阅变化事件；断线重连后再读一遍（期间的事件丢了）。
+  // 事件比列表请求新：请求发出后来过事件的，请求的结果不用。
+  const genRef = useRef(0)
+  const reload = useCallback(
+    (id: number) => {
+      const gen = ++genRef.current
+      void listMessageQueue(id)
+        .then((items) => {
+          if (gen !== genRef.current || serverIdRef.current !== id) return
+          setServerItems(fromServer(items))
+        })
+        .catch((error) => {
+          console.error("[message-queue] list failed:", error)
+        })
+    },
+    [fromServer, setServerItems]
+  )
+  useEffect(() => {
+    serverItemsRef.current = []
+    heldRef.current = null
+    if (serverId == null) return
+    const id = serverId
+    let disposed = false
+    const unsubs: Array<() => void> = []
+    void subscribe<MessageQueueChange>(
+      MESSAGE_QUEUE_CHANGED_EVENT,
+      (change) => {
+        if (disposed || change.conversationId !== id) return
+        genRef.current += 1
+        setServerItems(fromServer(change.items))
+      }
+    )
+      .then((off) => {
+        if (disposed) off()
+        else unsubs.push(off)
+      })
+      .catch(() => {})
+    const offReconnect = onTransportReconnect(() => reload(id))
+    if (offReconnect) unsubs.push(offReconnect)
+    reload(id)
+    return () => {
+      disposed = true
+      for (const off of unsubs) off()
+    }
+  }, [serverId, reload, fromServer, setServerItems])
+
+  /** 服务端回来的一条先放进列表（事件可能还没到），不重复放。 */
+  const noteServerItem = useCallback(
+    (item: ServerQueuedMessage, placement: MessageQueuePlacement) => {
+      if (item.status === "sent") return
+      if (serverIdRef.current !== item.conversationId) return
+      const current = serverItemsRef.current
+      if (current.some((entry) => entry.id === item.id)) return
+      const mapped = queuedFromServer(item, draftCacheRef.current.get(item.id))
+      setServerItems(
+        placement === "head" ? [mapped, ...current] : [...current, mapped]
+      )
+    },
+    [setServerItems]
+  )
+
+  // 前端排着、还没交给服务端的，交过去：在路上的（直接发送还没着落的）都有了
+  // 着落再交，不然后排的会抢在它前面发出去。失败的、编辑中的不交；
+  // `adoptSendTimeMode` 的等知道了模式再交。交不过去的标失败、写上原因，留在
+  // 排队区等用户点重试。
+  const handingRef = useRef(false)
+  const [handOverTick, setHandOverTick] = useState(0)
+  useEffect(() => {
+    if (serverId == null || handingRef.current) return
+    if (inFlightCount() > 0) return
+    const ready = localQueue.filter(
+      (item) =>
+        !item.failed &&
+        item.id !== editingItemId &&
+        (!item.adoptSendTimeMode || sendTimeMode !== undefined)
+    )
+    if (ready.length === 0) return
+    const conversationId = serverId
+    // 放队首的倒着交（每条都插到最前面，交完顺序和排队区里一样），再交队尾的
+    const heads = ready
+      .filter((item) => item.serverPlacement === "head")
+      .reverse()
+    const tails = ready.filter((item) => item.serverPlacement !== "head")
+    const batch: Array<[QueuedMessage, MessageQueuePlacement]> = [
+      ...heads.map((item) => [item, "head"] as [QueuedMessage, "head"]),
+      ...tails.map((item) => [item, "tail"] as [QueuedMessage, "tail"]),
+    ]
+    handingRef.current = true
+    void runOp(async () => {
+      for (const [item, placement] of batch) {
+        draftCacheRef.current.set(item.id, item.draft)
+        try {
+          const saved = await enqueueMessageQueueItem({
+            conversationId,
+            id: item.id,
+            blocks: item.draft.blocks,
+            modeId: item.adoptSendTimeMode
+              ? (sendTimeModeRef.current ?? null)
+              : item.modeId,
+            placement,
+          })
+          noteServerItem(saved, placement)
+          if (readQueue().some((entry) => entry.id === item.id)) {
+            dropItem(item.id)
+          } else {
+            // 交的路上用户把它删了：服务端那份也删掉
+            await deleteMessageQueueItem(item.id).catch(() => false)
+          }
+        } catch (error) {
+          draftCacheRef.current.delete(item.id)
+          patchItem(item.id, {
+            failed: true,
+            failure: "send_failed",
+            failureMessage: errorText(error),
+            serverPlacement: undefined,
+          })
+        }
+      }
+    }).finally(() => {
+      handingRef.current = false
+      setHandOverTick((v) => v + 1)
+    })
+  }, [
+    serverId,
+    localQueue,
+    editingItemId,
+    sendTimeMode,
+    inFlightVersion,
+    handOverTick,
+    inFlightCount,
+    readQueue,
+    dropItem,
+    patchItem,
+    noteServerItem,
+    runOp,
+  ])
+
+  const serverMode = serverId != null
+  const serverItems = useMemo(
+    () => (serverState.forId === serverId ? serverState.items : []),
+    [serverState, serverId]
+  )
+  const held = heldState && heldState.forId === serverId ? heldState : null
+  const isServerId = useCallback(
+    (id: string) =>
+      serverItemsRef.current.some((item) => item.id === id) ||
+      heldRef.current?.item.id === id,
+    []
+  )
+
+  // 显示的排队区：前端那几条在前，服务端的在后；编辑中撤回的那条放回原位
+  // （排队区不显示编辑中的那条，但位置要占着，拖动排序按它算）。
+  const serverView = useMemo(() => {
+    if (!held || serverItems.some((item) => item.id === held.item.id))
+      return serverItems
+    const at = Math.max(
+      0,
+      Math.min(held.index - localQueue.length, serverItems.length)
+    )
+    return [...serverItems.slice(0, at), held.item, ...serverItems.slice(at)]
+  }, [serverItems, held, localQueue.length])
+  const queue = useMemo(
+    () => (serverMode ? [...localQueue, ...serverView] : localQueue),
+    [serverMode, localQueue, serverView]
+  )
+  const queueRef = useRef(queue)
+  useLayoutEffect(() => {
+    queueRef.current = queue
+  }, [queue])
+
+  const requeueFront = useCallback(
+    (draft: PromptDraft, modeId: string | null) => {
+      if (!serverIdRef.current) return localRequeueFront(draft, modeId)
+      pushFront({ id: randomUUID(), draft, modeId, serverPlacement: "head" })
+    },
+    [localRequeueFront, pushFront]
+  )
+
+  const dequeue = useCallback((): QueuedMessage | undefined => {
+    // 服务端排队区由服务端发，前端的自动发送一条都不出队
+    if (serverIdRef.current != null) return undefined
+    return localDequeue()
+  }, [localDequeue])
+
+  const failHead = useCallback(
+    (failure?: QueueFailureKind) => {
+      // 服务端那几条的失败由服务端标；这里只标前端还排着的
+      if (serverIdRef.current != null && readQueue().length === 0) return
+      localFailHead(failure)
+    },
+    [localFailHead, readQueue]
+  )
+
+  const retry = useCallback(
+    (id: string) => {
+      if (serverIdRef.current == null) return localRetry(id)
+      if (serverItemsRef.current.some((item) => item.id === id)) {
+        setServerItems(
+          serverItemsRef.current.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  failed: undefined,
+                  failure: undefined,
+                  failureMessage: undefined,
+                }
+              : item
+          )
+        )
+        void runOp(async () => {
+          await retryMessageQueueItem(id)
+        })
+        return
+      }
+      // 前端那条：清掉失败，放队首交给服务端
+      patchItem(id, {
+        failed: false,
+        failure: undefined,
+        failureMessage: undefined,
+        serverPlacement: "head",
+      })
+    },
+    [localRetry, patchItem, runOp, setServerItems]
+  )
+
+  const retryAll = useCallback((): number => {
+    if (serverIdRef.current == null) return localRetryAll()
+    const editing = editingItemId
+    let cleared = 0
+    for (const item of readQueue()) {
+      if (!item.failed || item.id === editing) continue
+      cleared += 1
+      patchItem(item.id, {
+        failed: false,
+        failure: undefined,
+        failureMessage: undefined,
+        serverPlacement: "head",
+      })
+    }
+    const failedServer = serverItemsRef.current.filter(
+      (item) => item.failed && item.id !== editing
+    )
+    if (failedServer.length > 0) {
+      cleared += failedServer.length
+      const ids = new Set(failedServer.map((item) => item.id))
+      setServerItems(
+        serverItemsRef.current.map((item) =>
+          ids.has(item.id)
+            ? {
+                ...item,
+                failed: undefined,
+                failure: undefined,
+                failureMessage: undefined,
+              }
+            : item
+        )
+      )
+      void runOp(async () => {
+        for (const item of failedServer) await retryMessageQueueItem(item.id)
+      })
+    }
+    return cleared
+  }, [
+    editingItemId,
+    localRetryAll,
+    patchItem,
+    readQueue,
+    runOp,
+    setServerItems,
+  ])
+
+  const remove = useCallback(
+    (id: string) => {
+      if (serverIdRef.current == null || !isServerId(id)) return localRemove(id)
+      // 清掉编辑状态（排队区里没有这一条，本身不改）
+      localRemove(id)
+      if (heldRef.current?.item.id === id) {
+        // 编辑开始时已经从服务端撤回了
+        setHeld(null)
+        return
+      }
+      setServerItems(serverItemsRef.current.filter((item) => item.id !== id))
+      void runOp(async () => {
+        await deleteMessageQueueItem(id)
+      })
+    },
+    [isServerId, localRemove, runOp, setHeld, setServerItems]
+  )
+
+  const removeIfUnchanged = useCallback(
+    (id: string, draft: PromptDraft): boolean => {
+      // 服务端那几条不是失败副本，不走这条路
+      if (serverIdRef.current != null && isServerId(id)) return false
+      return localRemoveIfUnchanged(id, draft)
+    },
+    [isServerId, localRemoveIfUnchanged]
+  )
+
+  /** 按 `ids`（这个会话服务端队列的新顺序）重排服务端那几条。 */
+  const reorderServer = useCallback(
+    (ids: string[]) => {
+      const byId = new Map(
+        serverItemsRef.current.map((item) => [item.id, item])
+      )
+      const next = ids.flatMap((id) => {
+        const item = byId.get(id)
+        return item ? [item] : []
+      })
+      if (next.length !== serverItemsRef.current.length) return
+      if (next.every((item, i) => item === serverItemsRef.current[i])) return
+      setServerItems(next)
+      const conversationId = serverIdRef.current
+      if (conversationId == null) return
+      void runOp(async () => {
+        await reorderMessageQueue(conversationId, ids)
+      })
+    },
+    [runOp, setServerItems]
+  )
+
+  const reorder = useCallback(
+    (items: QueuedMessage[]) => {
+      if (serverIdRef.current == null) return localReorder(items)
+      // 和前端排队区同样只认真正的重排；前端那几条和服务端那几条各自排
+      const current = queueRef.current
+      if (items.length !== current.length) return
+      const known = new Set(current.map((item) => item.id))
+      const seen = new Set<string>()
+      for (const item of items) {
+        if (!known.has(item.id) || seen.has(item.id)) return
+        seen.add(item.id)
+      }
+      const localIds = new Set(readQueue().map((item) => item.id))
+      localReorder(items.filter((item) => localIds.has(item.id)))
+      const heldId = heldRef.current?.item.id
+      reorderServer(
+        items
+          .filter((item) => !localIds.has(item.id) && item.id !== heldId)
+          .map((item) => item.id)
+      )
+    },
+    [localReorder, readQueue, reorderServer]
+  )
+
+  const moveToFront = useCallback(
+    (id: string) => {
+      if (serverIdRef.current == null || !isServerId(id))
+        return localMoveToFront(id)
+      if (heldRef.current?.item.id === id) return
+      const ids = serverItemsRef.current.map((item) => item.id)
+      reorderServer([id, ...ids.filter((other) => other !== id)])
+    },
+    [isServerId, localMoveToFront, reorderServer]
+  )
+
+  /** 编辑中撤回的那条放回服务端：原来的位置（队首就是队首）。 */
+  const putBack = useCallback(
+    (item: QueuedMessage, draft: PromptDraft, index: number) => {
+      const conversationId = serverIdRef.current
+      if (conversationId == null) return
+      draftCacheRef.current.set(item.id, draft)
+      void runOp(async () => {
+        try {
+          const saved = await enqueueMessageQueueItem({
+            conversationId,
+            id: item.id,
+            blocks: draft.blocks,
+            modeId: item.modeId,
+            placement: "head",
+          })
+          noteServerItem(saved, "head")
+          if (heldRef.current?.item.id === item.id) setHeld(null)
+          // 不是队首的放回原来的位置
+          const at = index - readQueue().length
+          if (at > 0) {
+            const ids = serverItemsRef.current
+              .map((entry) => entry.id)
+              .filter((id) => id !== item.id)
+            const pos = Math.min(at, ids.length)
+            const ordered = [...ids.slice(0, pos), item.id, ...ids.slice(pos)]
+            await reorderMessageQueue(conversationId, ordered)
+          }
+        } catch (error) {
+          // 放不回去：留在前端、标失败，点重试再交，不丢
+          draftCacheRef.current.delete(item.id)
+          if (heldRef.current?.item.id === item.id) setHeld(null)
+          pushFront({
+            id: item.id,
+            draft,
+            modeId: item.modeId,
+            failed: true,
+            failure: "send_failed",
+            failureMessage: errorText(error),
+          })
+        }
+      })
+    },
+    [noteServerItem, pushFront, readQueue, runOp, setHeld]
+  )
+
+  const startEditing = useCallback(
+    (id: string) => {
+      localStartEditing(id)
+      if (serverIdRef.current == null) return
+      const index = queueRef.current.findIndex((item) => item.id === id)
+      const item = serverItemsRef.current.find((entry) => entry.id === id)
+      if (!item || index < 0) return
+      // 先从服务端撤回，编辑期间这一轮结束了也不会发出旧内容
+      setHeld({ item, index })
+      setServerItems(serverItemsRef.current.filter((entry) => entry.id !== id))
+      void runOp(async () => {
+        const withdrawn = await deleteMessageQueueItem(id).catch(() => false)
+        if (withdrawn) return
+        // 已经在发了（或发出去了）：编辑不了，退出编辑
+        if (heldRef.current?.item.id === id) {
+          setHeld(null)
+          localCancelEditing()
+          if (serverIdRef.current != null) reload(serverIdRef.current)
+        }
+      })
+    },
+    [
+      localCancelEditing,
+      localStartEditing,
+      reload,
+      runOp,
+      setHeld,
+      setServerItems,
+    ]
+  )
+
+  const cancelEditing = useCallback(() => {
+    localCancelEditing()
+    const h = heldRef.current
+    if (serverIdRef.current == null || !h) return
+    putBack(h.item, h.item.draft, h.index)
+  }, [localCancelEditing, putBack])
+
+  const updateItem = useCallback(
+    (id: string, draft: PromptDraft) => {
+      const h = heldRef.current
+      if (serverIdRef.current == null || !h || h.item.id !== id)
+        return localUpdateItem(id, draft)
+      localCancelEditing()
+      setHeld({ item: { ...h.item, draft }, index: h.index })
+      putBack(h.item, draft, h.index)
+    },
+    [localCancelEditing, localUpdateItem, putBack, setHeld]
+  )
+
+  const getQueueLength = useCallback(() => {
+    if (serverIdRef.current == null) return localGetQueueLength()
+    const h = heldRef.current
+    const heldExtra =
+      h && !serverItemsRef.current.some((item) => item.id === h.item.id) ? 1 : 0
+    return localGetQueueLength() + serverItemsRef.current.length + heldExtra
+  }, [localGetQueueLength])
+
+  return {
+    ...local,
+    queue,
+    requeueFront,
+    failHead,
+    retry,
+    retryAll,
+    dequeue,
+    remove,
+    removeIfUnchanged,
+    reorder,
+    moveToFront,
+    updateItem,
+    getQueueLength,
+    startEditing,
+    cancelEditing,
+    setSendTimeMode,
   }
 }

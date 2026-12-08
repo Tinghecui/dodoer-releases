@@ -3904,6 +3904,7 @@
         "steerItemNow": "Insert into current turn",
         "steerItemAsNote": "Send as note for next check",
         "sendFailed": "Send failed",
+        "sending": "Sending",
         "waitingConnection": "Waiting for connection",
         "waitingAgent": "Waiting for agent",
         "retryNow": "Retry now",

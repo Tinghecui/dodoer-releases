@@ -144,25 +144,6 @@ pub fn spawn_startup_housekeeping(
         }
     });
 
-    // 用户排队消息（#2745）：上次停下时「正在发」的那条标成失败（不自动重发），
-    // 清掉 7 天前已发的去重记录。
-    {
-        let conn = conn.clone();
-        tokio::spawn(async move {
-            let root = crate::paths::codeg_uploads_root();
-            match crate::commands::message_queue::recover_message_queue_on_startup(&conn, &root)
-                .await
-            {
-                Ok((failed, purged)) if failed + purged > 0 => tracing::info!(
-                    "[message-queue] startup: {failed} interrupted item(s) marked failed, \
-                     {purged} expired sent record(s) purged"
-                ),
-                Ok(_) => {}
-                Err(err) => tracing::error!("[message-queue] startup recovery failed: {err}"),
-            }
-        });
-    }
-
     // Orphaned chat scratch dirs: pre-send drafts that never bound to a
     // conversation, plus dirs left behind by deleted chat conversations.
     // Anything still in use is left for next startup.
@@ -470,6 +451,30 @@ pub fn spawn_daemon_services(daemon: &Daemon<'_>, options: &DaemonOptions) -> Da
         daemon.bus.clone(),
         Some(daemon.delegation.broker.clone()),
     ));
+
+    // 用户排队消息（#2745）的自动发送。放在生命周期订阅之后：续发出去的那一轮要有人
+    // 写库；服务端在这之前已经认领完热升级交过来的连接（`handoff::adopt`），不会因为
+    // 看不到那些连接又另起一个进程。启动时先把上次停下时「正在发」的那条标成失败
+    // （不自动重发）、清掉 7 天前已发的去重记录，做完才开始发，然后给每个有排队消息
+    // 的会话起任务。
+    tokio::spawn(
+        Arc::new(crate::commands::message_queue::UserQueuePump::new(
+            daemon.conn.clone(),
+            daemon.emitter.clone(),
+            crate::paths::codeg_uploads_root(),
+            Arc::new(crate::commands::message_queue::QueueSessionDriver::new(
+                crate::commands::dispatch_send::ManagerDriver::new(
+                    daemon.db(),
+                    daemon.emitter.clone(),
+                    daemon.connection_manager.clone_ref(),
+                    daemon.data_dir.to_path_buf(),
+                    daemon.bus,
+                ),
+                daemon.bus.clone(),
+            )),
+        ))
+        .start(),
+    );
 
     // Cowork fork (dodoer #1294): a finished turn re-saves its conversation
     // into the local history (`history_store`), and the first start saves the

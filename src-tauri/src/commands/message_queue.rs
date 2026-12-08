@@ -3,7 +3,8 @@
 //!
 //! 这里是存储和接口：列出、入队、删除、排序、重试，按条目 id 去重，上限，桌面端
 //! 内联图片写成文件，删除条目 / 删除会话时一起删文件，队列一有变化就广播
-//! [`MESSAGE_QUEUE_CHANGED_EVENT`]。回合结束时把队首发出去的那部分在后面另做。
+//! [`MESSAGE_QUEUE_CHANGED_EVENT`]；还有自动发送（[`UserQueuePump`]）：会话这一轮
+//! 结束、不在等用户时，服务端按顺序把队首发出去。
 //!
 //! 条目 id 是客户端生成的 UUID，全局唯一：同一个 id 只有一行，入队对它是幂等的
 //! （已有就返回现有那条）；已经发出去的行（`sent`）留 [`SENT_RETENTION_DAYS`] 天，
@@ -11,8 +12,13 @@
 //!
 //! 和调度员的排队（`dispatch_send.rs` 的 `QueueBook`）是两个队列，互不相干。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::time::Duration as StdDuration;
+
+use async_trait::async_trait;
+use tokio::sync::broadcast;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Duration, Utc};
@@ -21,11 +27,15 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::acp::error::AcpError;
 use crate::acp::prompt_hydration::{file_uri_to_path, PROMPT_IMAGES_MAX_ENCODED_BYTES};
 use crate::acp::types::PromptInputBlock;
 use crate::app_error::AppCommandError;
+use crate::commands::dispatch_send::{ManagerDriver, TargetNow};
 use crate::db::entities::conversation;
 use crate::db::entities::message_queue_item::{self, MessageQueueStatus};
+use crate::db::service::conversation_service;
+use crate::models::DbConversationSummary;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 use crate::web::handlers::files::UPLOAD_MAX_BYTES;
 
@@ -158,6 +168,10 @@ pub async fn announce_message_queue(
     emitter: &EventEmitter,
     conversation_id: i32,
 ) {
+    // 队列变了（入队、重试、排序、删了失败的队首……）：叫醒这个会话的自动发送。
+    if let Some(pump) = PUMP.get() {
+        pump.kick(conversation_id);
+    }
     match list_message_queue_core(conn, conversation_id).await {
         Ok(items) => emit_event(
             emitter,
@@ -704,6 +718,620 @@ pub async fn recover_message_queue_on_startup(
         remove_item_files(uploads_root, row.conversation_id, &row.id).await;
     }
     Ok((failed, purged))
+}
+
+// -------- 自动发送 -------------------------------------------------------------
+
+/// 自动发送起连接时连接的属主。
+const PUMP_OWNER_LABEL: &str = "message-queue";
+/// 除了连接事件和队列变化，隔这么久也再看一眼（和调度员排队一样的兜底）。
+const PUMP_RECHECK: StdDuration = StdDuration::from_secs(15);
+/// 切到入队时记下的模式，最多等智能体回这么久。
+const SET_MODE_TIMEOUT: StdDuration = StdDuration::from_secs(30);
+/// 没登录的失败种类（界面上显示「去登录」）。
+pub const AUTH_FAILURE_KIND: &str = "auth";
+/// 别的发送失败的种类。
+pub const SEND_FAILURE_KIND: &str = "send_failed";
+
+/// 一条没发出去的原因：种类（[`AUTH_FAILURE_KIND`] / [`SEND_FAILURE_KIND`]）和原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueFailure {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+impl QueueFailure {
+    fn send(message: impl Into<String>) -> Self {
+        Self {
+            kind: SEND_FAILURE_KIND,
+            message: message.into(),
+        }
+    }
+
+    /// 连接层的错误：没登录的单独一类，别的都是发送失败，原文前面加一句中文。
+    fn from_acp(prefix: &str, e: &AcpError) -> Self {
+        match e {
+            AcpError::AgentAuthRequired(m) => Self {
+                kind: AUTH_FAILURE_KIND,
+                message: m.clone(),
+            },
+            other => Self::send(format!("{prefix}：{other}")),
+        }
+    }
+}
+
+/// [`UserQueueDriver::send`] 没发成。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueueSendError {
+    /// 这一轮还在跑（`AcpError::TurnInProgress`）：不算失败，等下一次动静。
+    Busy,
+    Failed(QueueFailure),
+}
+
+/// 自动发送碰连接的几步。生产上是 [`QueueSessionDriver`]，测试里换成假的。
+#[async_trait]
+pub trait UserQueueDriver: Send + Sync {
+    /// 会话这一刻的样子（和调度员同一个口径）。
+    async fn now(&self, conversation_id: i32) -> TargetNow;
+    /// 已有的连接 `conn_id` 的智能体会话起好了没有（还在握手的不能发：消息只会进缓冲，
+    /// 握手失败就丢了）。
+    async fn ready(&self, conn_id: &str) -> bool;
+    /// 会话没有活着的连接：接上原来的 agent 会话，等握手做完，返回连接编号。
+    async fn resume(&self, conversation: &DbConversationSummary) -> Result<String, QueueFailure>;
+    /// 把连接切到 `mode_id`，等智能体回话。
+    async fn set_mode(&self, conn_id: &str, mode_id: &str) -> Result<(), QueueFailure>;
+    /// 发一条用户消息，用户消息的 id 用 `client_message_id`。
+    async fn send(
+        &self,
+        conn_id: &str,
+        folder_id: i32,
+        conversation_id: i32,
+        blocks: Vec<PromptInputBlock>,
+        client_message_id: &str,
+    ) -> Result<(), QueueSendError>;
+    /// 连接上有动静（一轮结束、开始等人、出错……）时收到一个 `()`。
+    fn wakes(&self) -> broadcast::Receiver<()>;
+}
+
+/// 刚接上的连接等智能体会话就绪，最多等这么久（Gemini 这类光回 initialize 就要十来秒）。
+const READY_TIMEOUT: StdDuration = StdDuration::from_secs(120);
+/// 等就绪时多久看一眼连接状态。
+const READY_POLL: StdDuration = StdDuration::from_millis(100);
+/// 智能体说没登录时，连接终止事件带的代码（`AcpError::AgentAuthRequired` 的 `code()`）。
+const AUTH_ERROR_CODES: [&str; 2] = ["agent_auth_required", "turn_failed_auth_required"];
+
+/// 连接终止时报的错（`AcpEvent::Error` 或者状态里留下的 `last_error`）换成失败原因：
+/// 没登录的单独一类，别的都是「接不上会话」。
+fn handshake_failure(code: Option<&str>, message: &str) -> QueueFailure {
+    if code.is_some_and(|c| AUTH_ERROR_CODES.contains(&c)) {
+        QueueFailure {
+            kind: AUTH_FAILURE_KIND,
+            message: message.to_string(),
+        }
+    } else {
+        QueueFailure::send(format!("接不上会话：{message}"))
+    }
+}
+
+/// 这条连接的智能体会话起好了没有：握手做完（`SessionStarted`，`external_id` 有了）、
+/// 连接没有出错。`spawn_agent` 在握手做完之前就会返回，状态早早就报 `Connected`，
+/// 这时发的消息只是放进缓冲，握手一失败就没了，所以要看 `external_id`。
+fn session_is_ready(state: &crate::acp::SessionState) -> bool {
+    use crate::acp::types::ConnectionStatus;
+    state.external_id.is_some()
+        && !matches!(
+            state.status,
+            ConnectionStatus::Error | ConnectionStatus::Disconnected
+        )
+}
+
+/// 等刚接上的连接 `conn_id` 把智能体会话起好。
+///
+/// `events` 要在起连接之前订阅：握手失败时连接很快就从管理器里删掉了，留下的只有
+/// 总线上那条终止的 `AcpEvent::Error`（没登录就靠它分出来）。连接没了、出错了、
+/// 超时了都算接不上，消息不交出去（交出去也只是进了缓冲，握手失败就悄悄丢了）。
+pub(crate) async fn wait_session_ready(
+    manager: &crate::acp::manager::ConnectionManager,
+    events: &mut broadcast::Receiver<Arc<crate::acp::types::EventEnvelope>>,
+    conn_id: &str,
+    timeout: StdDuration,
+) -> Result<(), QueueFailure> {
+    use crate::acp::types::{AcpEvent, ConnectionStatus};
+    // 拿住状态：连接收尾时会把自己从管理器里删掉，拿住的这份还读得到 `last_error`。
+    let state = manager.get_state(conn_id).await;
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        // 先看总线：终止的错误一定在连接被删掉之前发出。
+        loop {
+            match events.try_recv() {
+                Ok(envelope) if envelope.connection_id == conn_id => {
+                    if let AcpEvent::Error {
+                        message,
+                        code,
+                        terminal: true,
+                        ..
+                    } = &envelope.payload
+                    {
+                        return Err(handshake_failure(code.as_deref(), message));
+                    }
+                }
+                Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(_) => break,
+            }
+        }
+        let Some(state) = state.as_ref() else {
+            return Err(QueueFailure::send("接不上会话：连接已经断开"));
+        };
+        {
+            let s = state.read().await;
+            if session_is_ready(&s) {
+                return Ok(());
+            }
+            if matches!(
+                s.status,
+                ConnectionStatus::Error | ConnectionStatus::Disconnected
+            ) {
+                return Err(match s.last_error.as_ref() {
+                    Some(e) => handshake_failure(e.code.as_deref(), &e.message),
+                    None => QueueFailure::send("接不上会话：连接在握手时断开"),
+                });
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(QueueFailure::send(format!(
+                "接不上会话：智能体 {} 秒内没有就绪",
+                timeout.as_secs()
+            )));
+        }
+        tokio::time::sleep(READY_POLL).await;
+    }
+}
+
+/// 生产上的 [`UserQueueDriver`]：调度员的 [`ManagerDriver`]（连接事件、接会话）加上
+/// 进程内事件总线（接会话时等握手做完、拿到握手失败的原因）。
+pub struct QueueSessionDriver {
+    inner: ManagerDriver,
+    bus: Arc<crate::acp::InternalEventBus>,
+}
+
+impl QueueSessionDriver {
+    pub fn new(inner: ManagerDriver, bus: Arc<crate::acp::InternalEventBus>) -> Self {
+        Self { inner, bus }
+    }
+}
+
+#[async_trait]
+impl UserQueueDriver for QueueSessionDriver {
+    async fn now(&self, conversation_id: i32) -> TargetNow {
+        crate::commands::dispatch_send::SessionDriver::now(&self.inner, conversation_id).await
+    }
+
+    async fn ready(&self, conn_id: &str) -> bool {
+        match self.inner.manager().get_state(conn_id).await {
+            Some(state) => session_is_ready(&*state.read().await),
+            None => false,
+        }
+    }
+
+    async fn resume(&self, conversation: &DbConversationSummary) -> Result<String, QueueFailure> {
+        // 起连接之前订阅：握手失败的那条错误事件不能错过。
+        let mut events = self.bus.subscribe();
+        let conn_id = self
+            .inner
+            .resume_as(conversation, PUMP_OWNER_LABEL)
+            .await
+            .map_err(|e| QueueFailure::from_acp("接不上会话", &e))?;
+        wait_session_ready(self.inner.manager(), &mut events, &conn_id, READY_TIMEOUT).await?;
+        Ok(conn_id)
+    }
+
+    async fn set_mode(&self, conn_id: &str, mode_id: &str) -> Result<(), QueueFailure> {
+        let prefix = format!("切换到发消息时的模式（{mode_id}）失败");
+        match tokio::time::timeout(
+            SET_MODE_TIMEOUT,
+            self.inner
+                .manager()
+                .set_mode_and_wait(conn_id, mode_id.to_string()),
+        )
+        .await
+        {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(e)) => Err(QueueFailure::from_acp(&prefix, &e)),
+            Err(_) => Err(QueueFailure::send(format!(
+                "{prefix}：智能体 {} 秒没有回应",
+                SET_MODE_TIMEOUT.as_secs()
+            ))),
+        }
+    }
+
+    async fn send(
+        &self,
+        conn_id: &str,
+        folder_id: i32,
+        conversation_id: i32,
+        blocks: Vec<PromptInputBlock>,
+        client_message_id: &str,
+    ) -> Result<(), QueueSendError> {
+        self.inner
+            .manager()
+            .send_prompt_linked_with_message_id(
+                self.inner.db(),
+                conn_id,
+                blocks,
+                Some(folder_id),
+                Some(conversation_id),
+                None,
+                Some(client_message_id.to_string()),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| match e {
+                AcpError::TurnInProgress => QueueSendError::Busy,
+                other => QueueSendError::Failed(QueueFailure::from_acp("发送失败", &other)),
+            })
+    }
+
+    fn wakes(&self) -> broadcast::Receiver<()> {
+        crate::commands::dispatch_send::SessionDriver::wakes(&self.inner)
+    }
+}
+
+/// 进程里装好的那一个自动发送（[`announce_message_queue`] 靠它叫醒）。
+static PUMP: OnceLock<Arc<UserQueuePump>> = OnceLock::new();
+
+/// 一次发送的结果。
+enum Delivery {
+    /// 发出去了（或者这条在这期间被删了、改了状态，不归这次管）：接着看下一条。
+    Done,
+    /// 智能体说这一轮还在跑：留在队首，等下一次动静。
+    Busy,
+}
+
+/// 用户排队消息的自动发送：每个有排队消息的会话一个任务，会话这一轮结束、不在等
+/// 用户（[`TargetNow::busy`]）、队首不是失败时，把队首发出去，一条一条按顺序。
+///
+/// 不套调度员的「用户插话后丢弃」：用户自己的队列，用户直接说的话不影响排着的。
+pub struct UserQueuePump {
+    conn: DatabaseConnection,
+    emitter: EventEmitter,
+    uploads_root: PathBuf,
+    driver: Arc<dyn UserQueueDriver>,
+    /// 有任务在跑的会话。
+    pumping: StdMutex<HashSet<i32>>,
+    /// 队列有变化时收到一个 `()`。
+    nudges: broadcast::Sender<()>,
+    recheck: StdDuration,
+}
+
+impl UserQueuePump {
+    pub fn new(
+        conn: DatabaseConnection,
+        emitter: EventEmitter,
+        uploads_root: PathBuf,
+        driver: Arc<dyn UserQueueDriver>,
+    ) -> Self {
+        Self {
+            conn,
+            emitter,
+            uploads_root,
+            driver,
+            pumping: StdMutex::new(HashSet::new()),
+            nudges: broadcast::channel(64).0,
+            recheck: PUMP_RECHECK,
+        }
+    }
+
+    /// 测试用：换掉兜底复查的间隔。
+    #[cfg(test)]
+    fn with_recheck(mut self, recheck: StdDuration) -> Self {
+        self.recheck = recheck;
+        self
+    }
+
+    /// 服务启动时调一次：先把上次停下时「正在发」的标成失败、清掉过期的去重记录，
+    /// 再装好（之后队列一变就叫醒），最后给每个有排队消息的会话起任务。
+    ///
+    /// 恢复必须在第一次发送之前做完：不然刚标成「正在发」的那条会被当成上次
+    /// 留下的，误标成失败。
+    pub async fn start(self: Arc<Self>) {
+        match recover_message_queue_on_startup(&self.conn, &self.uploads_root).await {
+            Ok((failed, purged)) if failed + purged > 0 => tracing::info!(
+                "[message-queue] startup: {failed} interrupted item(s) marked failed, \
+                 {purged} expired sent record(s) purged"
+            ),
+            Ok(_) => {}
+            Err(err) => tracing::error!("[message-queue] startup recovery failed: {err}"),
+        }
+        if PUMP.set(self.clone()).is_err() {
+            tracing::warn!("[message-queue] the queue pump was started twice");
+            return;
+        }
+        self.kick_all_queued().await;
+    }
+
+    /// 给每个有排队中消息的会话起任务（启动时用）。
+    async fn kick_all_queued(self: &Arc<Self>) {
+        let rows = message_queue_item::Entity::find()
+            .filter(message_queue_item::Column::Status.eq(MessageQueueStatus::Queued))
+            .all(&self.conn)
+            .await;
+        match rows {
+            Ok(rows) => {
+                let ids: HashSet<i32> = rows.iter().map(|r| r.conversation_id).collect();
+                for id in ids {
+                    self.kick(id);
+                }
+            }
+            Err(e) => tracing::warn!("[message-queue] could not list queued items: {e}"),
+        }
+    }
+
+    fn pumping(&self) -> std::sync::MutexGuard<'_, HashSet<i32>> {
+        self.pumping
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 这个会话的队列可能有得发了：没有任务就起一个，有就叫醒它。
+    pub fn kick(self: &Arc<Self>, conversation_id: i32) {
+        let start = self.pumping().insert(conversation_id);
+        if start {
+            let me = Arc::clone(self);
+            tokio::spawn(async move { me.pump(conversation_id).await });
+        } else {
+            let _ = self.nudges.send(());
+        }
+    }
+
+    /// 队首：排队中、正在发、失败里最前面那条。
+    async fn head(&self, conversation_id: i32) -> Option<message_queue_item::Model> {
+        match active_rows(&self.conn, conversation_id).await {
+            Ok(rows) => rows.into_iter().next(),
+            Err(e) => {
+                tracing::warn!("[message-queue] read queue of {conversation_id}: {e}");
+                None
+            }
+        }
+    }
+
+    /// 一个会话的任务：队首排队中、会话空着就发；队首失败（等用户点重试）或者队列
+    /// 空了就退出，之后队列一变再起。
+    async fn pump(self: Arc<Self>, conversation_id: i32) {
+        let mut wakes = self.driver.wakes();
+        let mut nudges = self.nudges.subscribe();
+        loop {
+            let head = self
+                .head(conversation_id)
+                .await
+                .filter(|h| h.status != MessageQueueStatus::Failed);
+            let Some(head) = head else {
+                // 先退出登记再看一眼：退出登记前后来的叫醒，要么被这一眼看到，
+                // 要么已经起了新任务。
+                self.pumping().remove(&conversation_id);
+                let again = self
+                    .head(conversation_id)
+                    .await
+                    .is_some_and(|h| h.status == MessageQueueStatus::Queued);
+                if again && self.pumping().insert(conversation_id) {
+                    continue;
+                }
+                return;
+            };
+            if head.status == MessageQueueStatus::Queued {
+                let now = self.driver.now(conversation_id).await;
+                if !now.busy() {
+                    match self.deliver(head, &now).await {
+                        Delivery::Done => continue,
+                        Delivery::Busy => {}
+                    }
+                }
+            }
+            tokio::select! {
+                r = wakes.recv() => {
+                    if matches!(r, Err(broadcast::error::RecvError::Closed)) {
+                        tokio::time::sleep(self.recheck).await;
+                    }
+                }
+                _ = nudges.recv() => {}
+                _ = tokio::time::sleep(self.recheck) => {}
+            }
+        }
+    }
+
+    /// 发队首：没有连接先接上（等智能体会话起好），已有的连接还在握手就等下一次
+    /// 动静；入队时记了模式就先切过去，然后标「正在发」、交给智能体、马上标「已发」
+    /// （重启时不会重发）。
+    ///
+    /// 接会话、切模式都要等（最长几十秒），这期间不拿锁，用户可能删了、编辑了（撤回再
+    /// 放回）、重排了队首：标「正在发」和标失败时都核对它还是队首、内容和模式没变，
+    /// 变了就不管这次的结果，回去重新读队首。
+    async fn deliver(&self, head: message_queue_item::Model, now: &TargetNow) -> Delivery {
+        let conversation_id = head.conversation_id;
+        let conversation = match conversation_service::get_by_id(&self.conn, conversation_id).await
+        {
+            Ok(row) => row,
+            Err(e) => {
+                return self
+                    .fail(&head, QueueFailure::send(format!("找不到这个会话：{e}")))
+                    .await
+            }
+        };
+        let conn_id = match now.conn_id.clone() {
+            Some(conn_id) => {
+                if !self.driver.ready(&conn_id).await {
+                    return Delivery::Busy;
+                }
+                conn_id
+            }
+            None => match self.driver.resume(&conversation).await {
+                Ok(conn_id) => conn_id,
+                Err(failure) => return self.fail(&head, failure).await,
+            },
+        };
+        if let Some(mode_id) = head.mode_id.as_deref() {
+            if let Err(failure) = self.driver.set_mode(&conn_id, mode_id).await {
+                return self.fail(&head, failure).await;
+            }
+        }
+        let blocks: Vec<PromptInputBlock> = match serde_json::from_str(&head.content) {
+            Ok(blocks) => blocks,
+            Err(e) => {
+                return self
+                    .fail(
+                        &head,
+                        QueueFailure::send(format!("这条排队消息的内容读不出来：{e}")),
+                    )
+                    .await
+            }
+        };
+        // 这期间队首变了（删了、编辑了、重排了）：不发，回去重新读队首。
+        if !self
+            .transition_head(&head, MessageQueueStatus::Sending, None)
+            .await
+        {
+            return Delivery::Done;
+        }
+        let id = head.id;
+        match self
+            .driver
+            .send(
+                &conn_id,
+                conversation.folder_id,
+                conversation_id,
+                blocks,
+                &id,
+            )
+            .await
+        {
+            Ok(()) => {
+                self.transition(
+                    &id,
+                    MessageQueueStatus::Sending,
+                    MessageQueueStatus::Sent,
+                    None,
+                )
+                .await;
+                // 发出去了，图片已经读进消息里，桌面端内联图片写的文件不再要。
+                remove_item_files(&self.uploads_root, conversation_id, &id).await;
+                Delivery::Done
+            }
+            Err(QueueSendError::Busy) => {
+                self.transition(
+                    &id,
+                    MessageQueueStatus::Sending,
+                    MessageQueueStatus::Queued,
+                    None,
+                )
+                .await;
+                Delivery::Busy
+            }
+            Err(QueueSendError::Failed(failure)) => {
+                self.transition(
+                    &id,
+                    MessageQueueStatus::Sending,
+                    MessageQueueStatus::Failed,
+                    Some(failure),
+                )
+                .await;
+                Delivery::Done
+            }
+        }
+    }
+
+    /// 还是队首、还在排队中的这条标成失败（停在队首，等用户点重试）。队首这期间
+    /// 变了的不标：这个失败说的是旧内容。
+    async fn fail(&self, head: &message_queue_item::Model, failure: QueueFailure) -> Delivery {
+        tracing::warn!(
+            "[message-queue] item {} failed ({}): {}",
+            head.id,
+            failure.kind,
+            failure.message
+        );
+        self.transition_head(head, MessageQueueStatus::Failed, Some(failure))
+            .await;
+        Delivery::Done
+    }
+
+    /// `head`（排队中）现在还是这个会话的队首、内容和模式和读到时一样，才改成 `to`，
+    /// 改了就广播。和入队、删除、排序同一把锁，核对和改是一步。
+    async fn transition_head(
+        &self,
+        head: &message_queue_item::Model,
+        to: MessageQueueStatus,
+        failure: Option<QueueFailure>,
+    ) -> bool {
+        {
+            let _guard = QUEUE_LOCK.lock().await;
+            let current = match active_rows(&self.conn, head.conversation_id).await {
+                Ok(rows) => rows.into_iter().next(),
+                Err(e) => {
+                    tracing::warn!(
+                        "[message-queue] read queue of {}: {e}",
+                        head.conversation_id
+                    );
+                    return false;
+                }
+            };
+            let Some(row) = current else {
+                return false;
+            };
+            if row.id != head.id
+                || row.status != MessageQueueStatus::Queued
+                || row.content != head.content
+                || row.mode_id != head.mode_id
+            {
+                return false;
+            }
+            let mut active: message_queue_item::ActiveModel = row.into();
+            active.status = Set(to);
+            active.failure_kind = Set(failure.as_ref().map(|f| f.kind.to_string()));
+            active.failure_message = Set(failure.map(|f| f.message));
+            active.updated_at = Set(Utc::now());
+            if let Err(e) = active.update(&self.conn).await {
+                tracing::warn!("[message-queue] update item {}: {e}", head.id);
+                return false;
+            }
+        }
+        announce_message_queue(&self.conn, &self.emitter, head.conversation_id).await;
+        true
+    }
+
+    /// 这条现在是 `from` 才改成 `to`（失败时记下种类和原文），改了就广播。
+    async fn transition(
+        &self,
+        id: &str,
+        from: MessageQueueStatus,
+        to: MessageQueueStatus,
+        failure: Option<QueueFailure>,
+    ) -> bool {
+        let conversation_id = {
+            let _guard = QUEUE_LOCK.lock().await;
+            let row = match message_queue_item::Entity::find_by_id(id.to_string())
+                .one(&self.conn)
+                .await
+            {
+                Ok(Some(row)) if row.status == from => row,
+                Ok(_) => return false,
+                Err(e) => {
+                    tracing::warn!("[message-queue] read item {id}: {e}");
+                    return false;
+                }
+            };
+            let conversation_id = row.conversation_id;
+            let mut active: message_queue_item::ActiveModel = row.into();
+            active.status = Set(to);
+            active.failure_kind = Set(failure.as_ref().map(|f| f.kind.to_string()));
+            active.failure_message = Set(failure.map(|f| f.message));
+            active.updated_at = Set(Utc::now());
+            if let Err(e) = active.update(&self.conn).await {
+                tracing::warn!("[message-queue] update item {id}: {e}");
+                return false;
+            }
+            conversation_id
+        };
+        announce_message_queue(&self.conn, &self.emitter, conversation_id).await;
+        true
+    }
 }
 
 // -------- 桌面端 Tauri 命令 --------------------------------------------------
@@ -1374,6 +2002,759 @@ mod tests {
             kept.status,
             MessageQueueStatus::Sent,
             "still deduped after restart"
+        );
+    }
+
+    // -------- 自动发送（假 driver） -------------------------------------------
+
+    /// 假 driver：每个会话的样子由测试摆好；发出去以后会话进入「在跑」，和真的一样。
+    /// 发的那一刻顺便记下这条在库里的状态（要先落「正在发」再交给智能体）。
+    struct FakeDriver {
+        now: StdMutex<HashMap<i32, TargetNow>>,
+        calls: StdMutex<Vec<String>>,
+        wakes: broadcast::Sender<()>,
+        conn: DatabaseConnection,
+        /// 下一次发送回 Busy（看的时候空着、发的时候又忙了）。
+        busy_once: StdMutex<bool>,
+        /// 发送一律失败，回这个。
+        send_failure: StdMutex<Option<QueueFailure>>,
+        resume_failure: StdMutex<Option<QueueFailure>>,
+        mode_failure: StdMutex<Option<QueueFailure>>,
+        /// 已有的连接还在握手（`ready` 回 false）。
+        not_ready: StdMutex<bool>,
+        /// 有的话，切模式停在这里，等测试放行（模拟切模式要等智能体回话）。
+        mode_gate: StdMutex<Option<Arc<tokio::sync::Notify>>>,
+    }
+
+    impl FakeDriver {
+        fn new(conn: DatabaseConnection) -> Self {
+            Self {
+                now: StdMutex::new(HashMap::new()),
+                calls: StdMutex::new(Vec::new()),
+                wakes: broadcast::channel(64).0,
+                conn,
+                busy_once: StdMutex::new(false),
+                send_failure: StdMutex::new(None),
+                resume_failure: StdMutex::new(None),
+                mode_failure: StdMutex::new(None),
+                not_ready: StdMutex::new(false),
+                mode_gate: StdMutex::new(None),
+            }
+        }
+
+        fn set(&self, id: i32, edit: impl FnOnce(&mut TargetNow)) {
+            edit(self.now.lock().unwrap().entry(id).or_default());
+        }
+
+        /// 这一轮结束（不在跑），并发一个动静。
+        fn end_turn(&self, id: i32) {
+            self.set(id, |n| n.running = false);
+            let _ = self.wakes.send(());
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        fn sends(&self) -> Vec<String> {
+            self.calls()
+                .into_iter()
+                .filter(|c| c.starts_with("send "))
+                .collect()
+        }
+    }
+
+    #[async_trait]
+    impl UserQueueDriver for FakeDriver {
+        async fn now(&self, conversation_id: i32) -> TargetNow {
+            self.now
+                .lock()
+                .unwrap()
+                .get(&conversation_id)
+                .cloned()
+                .unwrap_or_default()
+        }
+        async fn ready(&self, _conn_id: &str) -> bool {
+            !*self.not_ready.lock().unwrap()
+        }
+        async fn resume(
+            &self,
+            conversation: &DbConversationSummary,
+        ) -> Result<String, QueueFailure> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("resume {}", conversation.id));
+            if let Some(f) = self.resume_failure.lock().unwrap().clone() {
+                return Err(f);
+            }
+            let conn_id = format!("conn-r{}", conversation.id);
+            self.set(conversation.id, |n| n.conn_id = Some(conn_id.clone()));
+            Ok(conn_id)
+        }
+        async fn set_mode(&self, conn_id: &str, mode_id: &str) -> Result<(), QueueFailure> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("mode {conn_id} {mode_id}"));
+            let gate = self.mode_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            match self.mode_failure.lock().unwrap().clone() {
+                Some(f) => Err(f),
+                None => Ok(()),
+            }
+        }
+        async fn send(
+            &self,
+            conn_id: &str,
+            _folder_id: i32,
+            conversation_id: i32,
+            blocks: Vec<PromptInputBlock>,
+            client_message_id: &str,
+        ) -> Result<(), QueueSendError> {
+            let busy_once = std::mem::take(&mut *self.busy_once.lock().unwrap());
+            if busy_once || self.now(conversation_id).await.running {
+                return Err(QueueSendError::Busy);
+            }
+            if let Some(f) = self.send_failure.lock().unwrap().clone() {
+                return Err(QueueSendError::Failed(f));
+            }
+            let status = message_queue_item::Entity::find_by_id(client_message_id.to_string())
+                .one(&self.conn)
+                .await
+                .unwrap()
+                .map(|r| r.status);
+            let PromptInputBlock::Text { text } = &blocks[0] else {
+                panic!("text block expected");
+            };
+            self.calls.lock().unwrap().push(format!(
+                "send {conn_id} {conversation_id} {client_message_id} {text} {status:?}"
+            ));
+            self.set(conversation_id, |n| n.running = true);
+            Ok(())
+        }
+        fn wakes(&self) -> broadcast::Receiver<()> {
+            self.wakes.subscribe()
+        }
+    }
+
+    struct PumpFixture {
+        db: AppDatabase,
+        driver: Arc<FakeDriver>,
+        pump: Arc<UserQueuePump>,
+        root: tempfile::TempDir,
+        conv: i32,
+    }
+
+    /// 兜底复查设得很长：测试里只能靠连接动静和 `kick` 发出去。
+    async fn pump_fixture_on(db: AppDatabase) -> PumpFixture {
+        let conv = setup(&db).await;
+        let driver = Arc::new(FakeDriver::new(db.conn.clone()));
+        let root = tempfile::tempdir().unwrap();
+        let pump = Arc::new(
+            UserQueuePump::new(
+                db.conn.clone(),
+                EventEmitter::Noop,
+                root.path().to_path_buf(),
+                driver.clone(),
+            )
+            .with_recheck(StdDuration::from_secs(3600)),
+        );
+        PumpFixture {
+            db,
+            driver,
+            pump,
+            root,
+            conv,
+        }
+    }
+
+    async fn pump_fixture() -> PumpFixture {
+        pump_fixture_on(fresh_in_memory_db().await).await
+    }
+
+    impl PumpFixture {
+        /// 会话有一条活着的连接 `conn-<id>`，`running` 照给的。
+        fn live(&self, running: bool) {
+            let id = self.conv;
+            self.driver.set(id, |n| {
+                n.conn_id = Some(format!("conn-{id}"));
+                n.running = running;
+            });
+        }
+
+        /// 入队（和接口一样），再叫醒自动发送（生产上由 `announce_message_queue` 叫）。
+        async fn enqueue(&self, id: &str, mode_id: Option<&str>) {
+            let mut p = params(self.conv, id, text(id));
+            p.mode_id = mode_id.map(String::from);
+            enqueue_message_core(&self.db.conn, &EventEmitter::Noop, self.root.path(), p)
+                .await
+                .unwrap();
+            self.pump.kick(self.conv);
+        }
+
+        async fn list(&self) -> Vec<QueuedUserMessage> {
+            list_message_queue_core(&self.db.conn, self.conv)
+                .await
+                .unwrap()
+        }
+
+        async fn status(&self, id: &str) -> MessageQueueStatus {
+            message_queue_item::Entity::find_by_id(id.to_string())
+                .one(&self.db.conn)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+        }
+    }
+
+    /// 等条件成立，最多 2 秒（自动发送在别的任务里跑）。
+    async fn eventually(what: &str, cond: impl Fn() -> bool) {
+        for _ in 0..400 {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(StdDuration::from_millis(5)).await;
+        }
+        panic!("timed out waiting for: {what}");
+    }
+
+    async fn settle() {
+        tokio::time::sleep(StdDuration::from_millis(40)).await;
+    }
+
+    /// 完成标准 5：这一轮在跑时排着；结束了发队首，按入队时的模式、用条目 id 当
+    /// 消息 id，发之前库里已经是「正在发」，发完是「已发」、从列表里消失；下一条
+    /// 等那一轮结束再发。
+    #[tokio::test]
+    async fn turn_end_sends_head_then_next_in_order() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(true);
+        f.enqueue("one", Some("plan")).await;
+        f.enqueue("two", None).await;
+        let _ = f.driver.wakes.send(());
+        settle().await;
+        assert!(f.driver.sends().is_empty(), "still running: nothing sent");
+
+        f.driver.end_turn(c);
+        let d = f.driver.clone();
+        eventually("first sent", || d.sends().len() == 1).await;
+        assert_eq!(
+            f.driver.calls(),
+            vec![
+                format!("mode conn-{c} plan"),
+                format!("send conn-{c} {c} one one Some(Sending)"),
+            ]
+        );
+        settle().await;
+        assert_eq!(f.status("one").await, MessageQueueStatus::Sent);
+        assert_eq!(ids(&f.list().await), ["two"]);
+        assert_eq!(f.driver.sends().len(), 1, "the second waits for that turn");
+
+        f.driver.end_turn(c);
+        eventually("second sent", || d.sends().len() == 2).await;
+        assert_eq!(
+            f.driver.sends()[1],
+            format!("send conn-{c} {c} two two Some(Sending)"),
+            "no mode recorded: the mode is left alone"
+        );
+        settle().await;
+        assert!(f.list().await.is_empty());
+    }
+
+    /// 在等用户（权限、提问、计划）时不发，等不卡着了才发。
+    #[tokio::test]
+    async fn awaiting_user_holds_the_queue() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(false);
+        f.driver.set(c, |n| n.awaiting = true);
+        f.enqueue("q", None).await;
+        settle().await;
+        assert!(f.driver.sends().is_empty());
+        f.driver.set(c, |n| n.awaiting = false);
+        let _ = f.driver.wakes.send(());
+        let d = f.driver.clone();
+        eventually("sent after the answer", || d.sends().len() == 1).await;
+    }
+
+    /// 智能体回「这一轮还在跑」（Busy）：不算失败，留在队首、还是排队中，下一次
+    /// 动静再发。
+    #[tokio::test]
+    async fn busy_reply_keeps_item_queued() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(false);
+        *f.driver.busy_once.lock().unwrap() = true;
+        f.enqueue("b", None).await;
+        settle().await;
+        assert!(f.driver.sends().is_empty());
+        let list = f.list().await;
+        assert_eq!(ids(&list), ["b"]);
+        assert_eq!(list[0].status, MessageQueueStatus::Queued);
+        assert_eq!(list[0].failure_kind, None);
+
+        f.driver.end_turn(c);
+        let d = f.driver.clone();
+        eventually("sent on the next wake", || d.sends().len() == 1).await;
+    }
+
+    /// 同一个 id 不发第二次：发过的再入队、再叫醒，都不会再发。
+    #[tokio::test]
+    async fn sent_id_is_never_sent_again() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(false);
+        f.enqueue("once", None).await;
+        let d = f.driver.clone();
+        eventually("sent", || d.sends().len() == 1).await;
+        settle().await;
+        f.driver.end_turn(c);
+        f.enqueue("once", None).await;
+        f.pump.kick(c);
+        let _ = f.driver.wakes.send(());
+        settle().await;
+        assert_eq!(f.driver.sends().len(), 1);
+        assert!(f.list().await.is_empty());
+    }
+
+    /// 完成标准 6：会话没有活着的连接（服务重启后、页面都关着）：先接上再发。
+    #[tokio::test]
+    async fn no_connection_resumes_then_sends() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.enqueue("r", None).await;
+        let d = f.driver.clone();
+        eventually("sent", || d.sends().len() == 1).await;
+        assert_eq!(
+            f.driver.calls(),
+            vec![
+                format!("resume {c}"),
+                format!("send conn-r{c} {c} r r Some(Sending)"),
+            ]
+        );
+    }
+
+    /// 完成标准 7：没登录：标成失败（种类 auth、原文留着），停在队首，后面的不越过
+    /// 它；点重试改回排队中，接着按顺序发。
+    #[tokio::test]
+    async fn auth_failure_stops_at_head_until_retry() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(false);
+        *f.driver.send_failure.lock().unwrap() = Some(QueueFailure {
+            kind: AUTH_FAILURE_KIND,
+            message: "Authentication required".into(),
+        });
+        f.enqueue("a", None).await;
+        f.enqueue("b", None).await;
+        settle().await;
+        let list = f.list().await;
+        assert_eq!(ids(&list), ["a", "b"]);
+        assert_eq!(list[0].status, MessageQueueStatus::Failed);
+        assert_eq!(list[0].failure_kind.as_deref(), Some("auth"));
+        assert_eq!(
+            list[0].failure_message.as_deref(),
+            Some("Authentication required")
+        );
+        assert_eq!(list[1].status, MessageQueueStatus::Queued);
+
+        *f.driver.send_failure.lock().unwrap() = None;
+        f.driver.end_turn(c);
+        settle().await;
+        assert!(
+            f.driver.sends().is_empty(),
+            "b does not jump the failed head"
+        );
+
+        retry_message_queue_item_core(&f.db.conn, &EventEmitter::Noop, "a")
+            .await
+            .unwrap();
+        f.pump.kick(c);
+        let d = f.driver.clone();
+        eventually("a sent after retry", || d.sends().len() == 1).await;
+        assert!(f.driver.sends()[0].contains(" a a "));
+        f.driver.end_turn(c);
+        eventually("then b", || d.sends().len() == 2).await;
+        assert!(f.driver.sends()[1].contains(" b b "));
+    }
+
+    /// 接不上会话、模式切不过去：同样标成失败、停在队首，什么都没发。
+    #[tokio::test]
+    async fn resume_and_mode_failures_mark_failed() {
+        let f = pump_fixture().await;
+        *f.driver.resume_failure.lock().unwrap() =
+            Some(QueueFailure::send("接不上会话：agent exited"));
+        f.enqueue("x", None).await;
+        settle().await;
+        let list = f.list().await;
+        assert_eq!(list[0].status, MessageQueueStatus::Failed);
+        assert_eq!(list[0].failure_kind.as_deref(), Some("send_failed"));
+        assert_eq!(
+            list[0].failure_message.as_deref(),
+            Some("接不上会话：agent exited")
+        );
+
+        let g = pump_fixture().await;
+        g.live(false);
+        *g.driver.mode_failure.lock().unwrap() = Some(QueueFailure::send("切换模式失败"));
+        g.enqueue("y", Some("plan")).await;
+        settle().await;
+        let list = g.list().await;
+        assert_eq!(list[0].status, MessageQueueStatus::Failed);
+        assert_eq!(list[0].failure_message.as_deref(), Some("切换模式失败"));
+        assert!(g.driver.sends().is_empty());
+    }
+
+    /// 已有的连接还在握手（智能体会话没起好）：不发，留在排队中；起好了、有动静
+    /// 再发（不然消息只进了缓冲，握手一失败就丢了）。
+    #[tokio::test]
+    async fn connection_still_handshaking_holds_the_queue() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(false);
+        *f.driver.not_ready.lock().unwrap() = true;
+        f.enqueue("h", None).await;
+        settle().await;
+        assert!(f.driver.sends().is_empty(), "not sent while handshaking");
+        assert_eq!(f.status("h").await, MessageQueueStatus::Queued);
+
+        *f.driver.not_ready.lock().unwrap() = false;
+        f.driver.end_turn(c);
+        let d = f.driver.clone();
+        eventually("sent once ready", || d.sends().len() == 1).await;
+        assert!(f.driver.sends()[0].contains(" h h "));
+    }
+
+    /// 切模式（要等智能体回话）期间用户编辑了队首（撤回、改了内容用同一个 id 放回
+    /// 队首）：发的是改过的内容，不是切模式之前读到的旧内容。
+    #[tokio::test]
+    async fn head_edited_during_mode_switch_sends_new_content() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(true);
+        f.enqueue("a", Some("plan")).await;
+        f.enqueue("b", None).await;
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *f.driver.mode_gate.lock().unwrap() = Some(gate.clone());
+        f.driver.end_turn(c);
+        let d = f.driver.clone();
+        eventually("mode switch started", || {
+            d.calls().iter().any(|x| x.starts_with("mode "))
+        })
+        .await;
+
+        delete_message_queue_item_core(&f.db.conn, &EventEmitter::Noop, f.root.path(), "a")
+            .await
+            .unwrap();
+        let mut p = params(c, "a", text("a-edited"));
+        p.mode_id = Some("plan".into());
+        p.placement = EnqueuePlacement::Head;
+        enqueue_message_core(&f.db.conn, &EventEmitter::Noop, f.root.path(), p)
+            .await
+            .unwrap();
+        *f.driver.mode_gate.lock().unwrap() = None;
+        gate.notify_one();
+        f.pump.kick(c);
+
+        eventually("a sent", || d.sends().len() == 1).await;
+        let sends = f.driver.sends();
+        assert!(
+            sends[0].contains(" a a-edited "),
+            "the edited content goes out, got {sends:?}"
+        );
+    }
+
+    /// 切模式期间用户把后面那条排到了前面：先发新的队首，不按切模式之前读到的那条发。
+    #[tokio::test]
+    async fn reordered_during_mode_switch_sends_new_head_first() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(true);
+        f.enqueue("a", Some("plan")).await;
+        f.enqueue("b", None).await;
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *f.driver.mode_gate.lock().unwrap() = Some(gate.clone());
+        f.driver.end_turn(c);
+        let d = f.driver.clone();
+        eventually("mode switch started", || {
+            d.calls().iter().any(|x| x.starts_with("mode "))
+        })
+        .await;
+
+        reorder_message_queue_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            c,
+            vec!["b".into(), "a".into()],
+        )
+        .await
+        .unwrap();
+        *f.driver.mode_gate.lock().unwrap() = None;
+        gate.notify_one();
+        f.pump.kick(c);
+
+        eventually("something sent", || !d.sends().is_empty()).await;
+        let sends = f.driver.sends();
+        assert!(
+            sends[0].contains(" b b "),
+            "b is the head now, got {sends:?}"
+        );
+        assert_eq!(f.status("a").await, MessageQueueStatus::Queued);
+    }
+
+    fn error_event(
+        conn_id: &str,
+        code: Option<&str>,
+        message: &str,
+    ) -> crate::acp::types::EventEnvelope {
+        crate::acp::types::EventEnvelope {
+            seq: 1,
+            connection_id: conn_id.to_string(),
+            payload: crate::acp::types::AcpEvent::Error {
+                message: message.to_string(),
+                agent_type: "codex".to_string(),
+                code: code.map(String::from),
+                details: None,
+                terminal: true,
+            },
+        }
+    }
+
+    /// 真的连接管理器：握手做完（`external_id` 有了）才算接上。
+    #[tokio::test]
+    async fn wait_session_ready_waits_for_session_started() {
+        let manager = crate::acp::manager::ConnectionManager::new();
+        manager
+            .insert_test_connection("c-ready", AgentType::Codex, None, EventEmitter::Noop)
+            .await;
+        let state = manager.get_state("c-ready").await.unwrap();
+        let (_tx, mut rx) = broadcast::channel(16);
+        let started = tokio::spawn(async move {
+            tokio::time::sleep(StdDuration::from_millis(150)).await;
+            state.write().await.external_id = Some("agent-session-1".into());
+        });
+        let r = wait_session_ready(&manager, &mut rx, "c-ready", StdDuration::from_secs(5)).await;
+        assert_eq!(r, Ok(()));
+        assert!(
+            started.is_finished(),
+            "returned only after the session started"
+        );
+    }
+
+    /// 握手时智能体说没登录、连接已经收尾删掉了：从总线上那条终止错误分出 auth，
+    /// 原文留着（界面据此显示「去登录」）。
+    #[tokio::test]
+    async fn wait_session_ready_reports_auth_from_the_bus() {
+        let manager = crate::acp::manager::ConnectionManager::new();
+        let (tx, mut rx) = broadcast::channel(16);
+        tx.send(Arc::new(error_event("other", None, "unrelated")))
+            .unwrap();
+        tx.send(Arc::new(error_event(
+            "c-auth",
+            Some("agent_auth_required"),
+            "Please sign in",
+        )))
+        .unwrap();
+        let r = wait_session_ready(&manager, &mut rx, "c-auth", StdDuration::from_secs(5)).await;
+        assert_eq!(
+            r,
+            Err(QueueFailure {
+                kind: AUTH_FAILURE_KIND,
+                message: "Please sign in".into(),
+            })
+        );
+    }
+
+    /// 连接出错（还在管理器里）：按留下的 `last_error` 分类；连接没了、也没有错误事件：
+    /// 接不上；一直没起好：超时，都不算接上。
+    #[tokio::test]
+    async fn wait_session_ready_fails_on_error_gone_and_timeout() {
+        use crate::acp::session_state::SessionLastError;
+        use crate::acp::types::ConnectionStatus;
+        let manager = crate::acp::manager::ConnectionManager::new();
+        let (_tx, mut rx) = broadcast::channel(16);
+
+        manager
+            .insert_test_connection("c-err", AgentType::Codex, None, EventEmitter::Noop)
+            .await;
+        {
+            let state = manager.get_state("c-err").await.unwrap();
+            let mut s = state.write().await;
+            s.status = ConnectionStatus::Error;
+            s.last_error = Some(SessionLastError {
+                message: "login needed".into(),
+                code: Some("agent_auth_required".into()),
+                details: None,
+            });
+        }
+        let r = wait_session_ready(&manager, &mut rx, "c-err", StdDuration::from_secs(5)).await;
+        assert_eq!(r.unwrap_err().kind, AUTH_FAILURE_KIND);
+
+        manager
+            .insert_test_connection("c-crash", AgentType::Codex, None, EventEmitter::Noop)
+            .await;
+        {
+            let state = manager.get_state("c-crash").await.unwrap();
+            let mut s = state.write().await;
+            s.status = ConnectionStatus::Error;
+            s.last_error = Some(SessionLastError {
+                message: "agent exited".into(),
+                code: None,
+                details: None,
+            });
+        }
+        let r = wait_session_ready(&manager, &mut rx, "c-crash", StdDuration::from_secs(5)).await;
+        assert_eq!(r, Err(QueueFailure::send("接不上会话：agent exited")));
+
+        let r = wait_session_ready(&manager, &mut rx, "c-gone", StdDuration::from_secs(5)).await;
+        assert_eq!(r, Err(QueueFailure::send("接不上会话：连接已经断开")));
+
+        manager
+            .insert_test_connection("c-slow", AgentType::Codex, None, EventEmitter::Noop)
+            .await;
+        let r =
+            wait_session_ready(&manager, &mut rx, "c-slow", StdDuration::from_millis(250)).await;
+        let failure = r.unwrap_err();
+        assert_eq!(failure.kind, SEND_FAILURE_KIND);
+        assert!(failure.message.contains("没有就绪"), "{}", failure.message);
+    }
+
+    /// 连接层的错误分类：没登录的是 auth，别的是 send_failed（原文前加中文）。
+    #[test]
+    fn acp_errors_map_to_failure_kinds() {
+        let auth = QueueFailure::from_acp(
+            "发送失败",
+            &AcpError::AgentAuthRequired("please log in".into()),
+        );
+        assert_eq!(auth.kind, AUTH_FAILURE_KIND);
+        assert_eq!(auth.message, "please log in");
+        let other = QueueFailure::from_acp("发送失败", &AcpError::ProcessExited);
+        assert_eq!(other.kind, SEND_FAILURE_KIND);
+        assert!(other.message.starts_with("发送失败："), "{}", other.message);
+    }
+
+    /// 完成标准 9：不套调度员的「用户插话后丢弃」：排队以后用户亲自在会话里说了话，
+    /// 排着的照常发；忙的时候用户新说的接到队尾。
+    #[tokio::test]
+    async fn user_speaking_directly_does_not_drop_queued() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(true);
+        f.enqueue("mine", None).await;
+        f.driver.set(c, |n| {
+            n.direct_user = Some(crate::commands::dispatch_watch::DirectUserRecord {
+                at: Utc::now() + Duration::seconds(5),
+                excerpt: "我自己说一句".into(),
+            })
+        });
+        f.enqueue("later", None).await;
+        assert_eq!(ids(&f.list().await), ["mine", "later"]);
+        f.driver.end_turn(c);
+        let d = f.driver.clone();
+        eventually("mine sent", || d.sends().len() == 1).await;
+        assert!(f.driver.sends()[0].contains(" mine mine "));
+        f.driver.end_turn(c);
+        eventually("later sent", || d.sends().len() == 2).await;
+        assert!(f.driver.sends()[1].contains(" later later "));
+    }
+
+    /// 发出去以后，桌面端内联图片写成的文件删掉。
+    #[tokio::test]
+    async fn sent_item_files_are_removed() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(true);
+        let blocks = vec![
+            PromptInputBlock::Text { text: "pic".into() },
+            inline_image(10),
+        ];
+        enqueue_message_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            f.root.path(),
+            params(c, "pic", blocks),
+        )
+        .await
+        .unwrap();
+        let dir = item_dir(f.root.path(), c, "pic");
+        assert!(dir.is_dir());
+        f.pump.kick(c);
+        f.driver.end_turn(c);
+        let d = f.driver.clone();
+        eventually("sent", || d.sends().len() == 1).await;
+        settle().await;
+        assert!(!dir.exists(), "files go once the message is sent");
+    }
+
+    /// 完成标准 8：写入两条（加一条「正在发」）→ 重建服务（同一个库）→ 两条按顺序
+    /// 各发一次；「正在发」的那条读回是失败、写明原因、不自动重发。
+    #[tokio::test]
+    async fn restart_resumes_queue_and_fails_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let conv;
+        {
+            let db = fresh_disk_db(dir.path()).await;
+            let f = pump_fixture_on(db).await;
+            conv = f.conv;
+            for id in ["first", "second", "in-flight"] {
+                enqueue_message_core(
+                    &f.db.conn,
+                    &EventEmitter::Noop,
+                    f.root.path(),
+                    params(conv, id, text(id)),
+                )
+                .await
+                .unwrap();
+            }
+            let row = message_queue_item::Entity::find_by_id("in-flight".to_string())
+                .one(&f.db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut active: message_queue_item::ActiveModel = row.into();
+            active.status = Set(MessageQueueStatus::Sending);
+            active.update(&f.db.conn).await.unwrap();
+            f.db.conn.close().await.unwrap();
+        }
+
+        let db = fresh_disk_db(dir.path()).await;
+        let driver = Arc::new(FakeDriver::new(db.conn.clone()));
+        let root = tempfile::tempdir().unwrap();
+        let pump = Arc::new(
+            UserQueuePump::new(
+                db.conn.clone(),
+                EventEmitter::Noop,
+                root.path().to_path_buf(),
+                driver.clone(),
+            )
+            .with_recheck(StdDuration::from_secs(3600)),
+        );
+        // 不装进全局（别的测试会被它叫醒），只做 `start` 里的两步。
+        recover_message_queue_on_startup(&db.conn, root.path())
+            .await
+            .unwrap();
+        pump.kick_all_queued().await;
+
+        let d = driver.clone();
+        eventually("first sent after restart", || d.sends().len() == 1).await;
+        assert!(driver.sends()[0].contains(" first first "));
+        driver.end_turn(conv);
+        eventually("second sent", || d.sends().len() == 2).await;
+        assert!(driver.sends()[1].contains(" second second "));
+        driver.end_turn(conv);
+        settle().await;
+        assert_eq!(driver.sends().len(), 2, "the in-flight one is not resent");
+        let list = list_message_queue_core(&db.conn, conv).await.unwrap();
+        assert_eq!(ids(&list), ["in-flight"]);
+        assert_eq!(list[0].status, MessageQueueStatus::Failed);
+        assert_eq!(
+            list[0].failure_message.as_deref(),
+            Some(RESTART_FAILURE_MESSAGE)
         );
     }
 

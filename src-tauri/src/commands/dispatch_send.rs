@@ -83,7 +83,8 @@ pub struct TargetNow {
 }
 
 impl TargetNow {
-    fn busy(&self) -> bool {
+    /// 在跑或者在等用户（权限、提问、计划）。用户排队消息（`message_queue`）也按这个口径等。
+    pub(crate) fn busy(&self) -> bool {
         self.running || self.awaiting
     }
 }
@@ -182,6 +183,68 @@ impl ManagerDriver {
             wakes,
         }
     }
+
+    /// 连接管理器和数据库（用户排队消息的 driver 用）。
+    pub(crate) fn manager(&self) -> &ConnectionManager {
+        &self.manager
+    }
+
+    pub(crate) fn db(&self) -> &AppDatabase {
+        &self.db
+    }
+
+    /// 起一条连接接着会话原来的 agent 会话，属主写 `owner`。错误保留原样（用户排队消息
+    /// 要分出「没登录」）。调度员的 [`SessionDriver::resume`] 和用户排队消息共用。
+    pub(crate) async fn resume_as(
+        &self,
+        conversation: &DbConversationSummary,
+        owner: &str,
+    ) -> Result<String, crate::acp::error::AcpError> {
+        use crate::acp::error::AcpError;
+        // 照聊天频道恢复会话的做法（`chat_channel::session_commands` 的
+        // `spawn_chat_connection_for_conversation`）：接着原来的 agent 会话起连接，
+        // 发的时候 `send_prompt_linked` 把连接认回这个会话。
+        let folder = crate::db::service::folder_service::get_folder_by_id(
+            &self.db.conn,
+            conversation.folder_id,
+        )
+        .await
+        // `InvalidInput` 显示的就是原文：调度员看到的错误和原来一字不差。
+        .map_err(|e| AcpError::InvalidInput(e.to_string()))?
+        .ok_or_else(|| AcpError::InvalidInput("the session's folder is gone".to_string()))?;
+        let runtime_env = crate::commands::acp::build_session_runtime_env(
+            &self.db,
+            conversation.agent_type,
+            conversation.external_id.as_deref(),
+            &self.data_dir,
+        )
+        .await?;
+        crate::commands::acp::verify_agent_installed(conversation.agent_type).await?;
+        // 和页面重连同一个口径（`session_prefs`）：接着的会话套它自己记下的
+        // 模型和模式。不套的话连接起在智能体的默认模型上，`record_current`
+        // 又把这个默认记成会话自己的，下次页面重连也跟着变（调度员一直回到
+        // Fable）。
+        let prefs = crate::acp::session_prefs::resolve_connect_prefs(
+            &self.db.conn,
+            conversation.agent_type,
+            conversation.external_id.as_deref(),
+            None,
+            BTreeMap::new(),
+        )
+        .await;
+        self.manager
+            .spawn_agent(
+                conversation.agent_type,
+                Some(folder.path.clone()),
+                conversation.external_id.clone(),
+                runtime_env,
+                owner.to_string(),
+                self.emitter.clone(),
+                prefs.mode_id,
+                prefs.config_values,
+            )
+            .await
+    }
 }
 
 /// 哪些连接事件可能改变 [`TargetNow`]。
@@ -247,50 +310,7 @@ impl SessionDriver for ManagerDriver {
     }
 
     async fn resume(&self, conversation: &DbConversationSummary) -> Result<String, String> {
-        // 照聊天频道恢复会话的做法（`chat_channel::session_commands` 的
-        // `spawn_chat_connection_for_conversation`）：接着原来的 agent 会话起连接，
-        // 发的时候 `send_prompt_linked` 把连接认回这个会话。
-        let folder = crate::db::service::folder_service::get_folder_by_id(
-            &self.db.conn,
-            conversation.folder_id,
-        )
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "the session's folder is gone".to_string())?;
-        let runtime_env = crate::commands::acp::build_session_runtime_env(
-            &self.db,
-            conversation.agent_type,
-            conversation.external_id.as_deref(),
-            &self.data_dir,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        crate::commands::acp::verify_agent_installed(conversation.agent_type)
-            .await
-            .map_err(|e| e.to_string())?;
-        // 和页面重连同一个口径（`session_prefs`）：接着的会话套它自己记下的
-        // 模型和模式。不套的话连接起在智能体的默认模型上，`record_current`
-        // 又把这个默认记成会话自己的，下次页面重连也跟着变（调度员一直回到
-        // Fable）。
-        let prefs = crate::acp::session_prefs::resolve_connect_prefs(
-            &self.db.conn,
-            conversation.agent_type,
-            conversation.external_id.as_deref(),
-            None,
-            BTreeMap::new(),
-        )
-        .await;
-        self.manager
-            .spawn_agent(
-                conversation.agent_type,
-                Some(folder.path.clone()),
-                conversation.external_id.clone(),
-                runtime_env,
-                OWNER_LABEL.to_string(),
-                self.emitter.clone(),
-                prefs.mode_id,
-                prefs.config_values,
-            )
+        self.resume_as(conversation, OWNER_LABEL)
             .await
             .map_err(|e| e.to_string())
     }

@@ -366,21 +366,26 @@ describe("useMessageQueue across a reload", () => {
     first.unmount()
   }
 
-  it("reads the queue back after a remount, all failed, and sends nothing on its own", async () => {
+  // #2745：读回来的不再一律失败：排着的还是排队中，失败的照旧失败、挡在前面
+  it("reads the queue back after a remount: queued stay queued, failed stay failed", async () => {
     await storedABC()
     const { result, unmount } = renderHook(() => useMessageQueue(KEY))
     // Nothing before the claim is confirmed.
     expect(result.current.queue).toEqual([])
     await settle()
     expect(texts(result.current.queue)).toEqual(["A", "B", "C"])
-    expect(result.current.queue.every((item) => item.failed)).toBe(true)
+    expect(result.current.queue.map((item) => item.failed === true)).toEqual([
+      true,
+      false,
+      false,
+    ])
     expect(result.current.queue.map((item) => item.failure)).toEqual([
       "auth",
-      "restored",
-      "restored",
+      undefined,
+      undefined,
     ])
     expect(result.current.queue[2].modeId).toBe("plan")
-    // Nothing leaves until the user retries it.
+    // The failed head holds the rest until the user retries it.
     let sent: ReturnType<typeof result.current.dequeue>
     act(() => {
       sent = result.current.dequeue()
@@ -391,11 +396,11 @@ describe("useMessageQueue across a reload", () => {
       sent = result.current.dequeue()
     })
     expect(sent!.draft.displayText).toBe("A")
-    // The next one still waits for its own retry.
+    // B was still queued: it goes next, no retry needed.
     act(() => {
       sent = result.current.dequeue()
     })
-    expect(sent!).toBeUndefined()
+    expect(sent!.draft.displayText).toBe("B")
     unmount()
   })
 
@@ -405,7 +410,7 @@ describe("useMessageQueue across a reload", () => {
     const { result, unmount } = renderHook(() => useMessageQueue(KEY))
     await settle()
     expect(texts(result.current.queue)).toEqual(["A", "B", "C"])
-    expect(result.current.queue[1].failure).toBe("restored")
+    expect(result.current.queue[1].failed).toBeFalsy()
     unmount()
   })
 
@@ -483,7 +488,7 @@ describe("useMessageQueue across a reload", () => {
     )
     act(() => result.current.enqueue(draft("D"), null))
     // A, retried here, stays; B and C, untouched, are the other window's —
-    // whatever their failure kind (A came back as "auth").
+    // failed or still queued (A came back as "auth", B and C queued).
     expect(texts(result.current.queue)).toEqual(["A", "D"])
     expect(window.localStorage.getItem(KEY)).not.toContain('"displayText":"D"')
     unmount()
@@ -530,7 +535,9 @@ describe("useMessageQueue across a reload", () => {
     rerender({ storageKey: KEY })
     await settle()
     expect(texts(result.current.queue)).toEqual(["A"])
-    expect(result.current.queue[0].failed).toBe(true)
+    // #2745：读回来的还排着，照旧排队中
+    expect(result.current.queue[0]).toMatchObject({ fromStorage: true })
+    expect(result.current.queue[0].failed).toBeFalsy()
     expect(window.localStorage.getItem(KEY)).toContain('"displayText":"A"')
     expect(window.localStorage.getItem(DRAFT_KEY)).toBeNull()
     unmount()
@@ -630,7 +637,9 @@ describe("useMessageQueue across a reload", () => {
     )
     await settle()
     expect(texts(result.current.queue)).toEqual(["A"])
-    expect(result.current.queue[0].failed).toBe(true)
+    // #2745：读回来的还排着，照旧排队中
+    expect(result.current.queue[0]).toMatchObject({ fromStorage: true })
+    expect(result.current.queue[0].failed).toBeFalsy()
     expect(window.localStorage.getItem(KEY)).toContain('"displayText":"A"')
     expect(window.localStorage.getItem(DRAFT_KEY)).toBeNull()
     unmount()
@@ -661,7 +670,9 @@ describe("useMessageQueue across a reload", () => {
     )
     await settle()
     expect(texts(result.current.queue)).toEqual(["A"])
-    expect(result.current.queue[0].failed).toBe(true)
+    // #2745：读回来的还排着，照旧排队中
+    expect(result.current.queue[0]).toMatchObject({ fromStorage: true })
+    expect(result.current.queue[0].failed).toBeFalsy()
     unmount()
   })
 
@@ -869,7 +880,13 @@ describe("useMessageQueue retryAll", () => {
     const { result, unmount } = renderHook(() => useMessageQueue(KEY))
     await settle()
     expect(texts(result.current.queue)).toEqual(["A", "B", "C"])
-    expect(result.current.queue.every((item) => item.failed)).toBe(true)
+    // #2745：读回来还是排队中；先全标失败，接着照原来的流程验
+    act(() => result.current.failHead())
+    expect(result.current.queue.map((item) => item.failed === true)).toEqual([
+      true,
+      false,
+      false,
+    ])
     act(() => {
       result.current.retryAll()
     })
@@ -959,9 +976,12 @@ describe("useMessageQueue: a restored send the conversation already has", () => 
     expect(texts(result.current.queue)).toEqual(["sleep 12", "later"])
     expect(result.current.queue[0]).toMatchObject({
       failed: true,
-      failure: "restored",
+      failure: "send_failed",
+      uncertain: true,
       clientMessageId: "optimistic-sent-1",
     })
+    // #2745：后面那条刷新前还排着，读回来照旧排队中
+    expect(result.current.queue[1].failed).toBeFalsy()
     act(() => result.current.dropDelivered(new Set(["optimistic-sent-1"])))
     expect(texts(result.current.queue)).toEqual(["later"])
     expect(window.localStorage.getItem(KEY)).not.toContain("sleep 12")
@@ -998,6 +1018,53 @@ describe("useMessageQueue: a restored send the conversation already has", () => 
   })
 })
 
+// #2745：出了队、还没带上 clientMessageId 就刷新的那条，也不知道发出去没有：
+// 读回成失败、不确定，不会自己再发一遍。
+describe("useMessageQueue: a send cut off before it was stamped", () => {
+  const KEY = "cowork:message-queue:v1:local:2745-inflight"
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+  })
+
+  it("reads a dequeued item back failed and uncertain, and does not resend it", async () => {
+    const first = renderHook(() => useMessageQueue(KEY))
+    await settle()
+    act(() => {
+      first.result.current.enqueue(draft("going"), null)
+      first.result.current.enqueue(draft("waiting"), null)
+    })
+    act(() => {
+      first.result.current.dequeue()
+    })
+    first.unmount()
+    const { result, unmount } = renderHook(() => useMessageQueue(KEY))
+    await settle()
+    expect(texts(result.current.queue)).toEqual(["going", "waiting"])
+    expect(result.current.queue[0]).toMatchObject({
+      failed: true,
+      failure: "send_failed",
+      uncertain: true,
+    })
+    expect(result.current.queue[0].failureMessage).toContain("不确定")
+    expect(result.current.queue[1].failed).toBeFalsy()
+    let sent: ReturnType<typeof result.current.dequeue>
+    act(() => {
+      sent = result.current.dequeue()
+    })
+    expect(sent!).toBeUndefined()
+    // 点重试清掉不确定，照常发
+    act(() => result.current.retry(result.current.queue[0].id))
+    expect(result.current.queue[0].uncertain).toBeUndefined()
+    act(() => {
+      sent = result.current.dequeue()
+    })
+    expect(sent!.draft.displayText).toBe("going")
+    unmount()
+  })
+})
+
 // #970 返工：重开前这一轮已经回完，快照里没有进行中的用户消息，历史里的
 // 用户轮次 id 也换回了 turn-N。新会话的第一条再按历史里第一条用户消息的文字认。
 describe("useMessageQueue: a first send whose turn finished before the reopen", () => {
@@ -1027,7 +1094,7 @@ describe("useMessageQueue: a first send whose turn finished before the reopen", 
     const { result, unmount } = renderHook(() => useMessageQueue(KEY))
     await settle()
     expect(result.current.queue[0]).toMatchObject({
-      failure: "restored",
+      uncertain: true,
       firstOfConversation: true,
     })
     act(() => result.current.dropDelivered(new Set(["turn-0"]), "sleep 12"))

@@ -146,10 +146,6 @@ const en = {
   agentConnectionLost: "The connection to {agent} was lost.",
   agentErrorGeneric: "{agent} reported an error.",
   turnFailedRetry: "Retry",
-  // A queued message read back after a reload or an app restart (#159):
-  // marked failed, never sent on its own.
-  queueRestoredReason:
-    "It had not been sent when the page reloaded or the app restarted, and is not sent again on its own so it cannot go out twice.",
   // A sent message whose turn failed before the agent answered (#424).
   queueTurnFailedReason:
     "This message was sent, but the turn failed partway. Retrying sends it again.",
@@ -491,8 +487,6 @@ const zhCN: Record<CoworkTextKey, string> = {
   agentConnectionLost: "和 {agent} 的连接断开了。",
   agentErrorGeneric: "{agent} 报错了。",
   turnFailedRetry: "重试",
-  queueRestoredReason:
-    "页面刷新或应用重启时还没发出去，为免重复发送，不会自动续发。",
   queueTurnFailedReason: "这条已经发出，本轮中途失败；重试会再发一次。",
   queueNotReadyReason:
     "{agent} 迟迟没有就绪，已经重新连接；就绪后会自动再发一次。",
@@ -793,8 +787,6 @@ const zhTW: Record<CoworkTextKey, string> = {
   agentConnectionLost: "和 {agent} 的連線斷開了。",
   agentErrorGeneric: "{agent} 回報了錯誤。",
   turnFailedRetry: "重試",
-  queueRestoredReason:
-    "頁面重新整理或應用程式重新啟動時還沒送出，為避免重複傳送，不會自動續傳。",
   queueTurnFailedReason: "這則已經送出，本輪中途失敗；重試會再送一次。",
   queueNotReadyReason:
     "{agent} 遲遲沒有就緒，已經重新連線；就緒後會自動再送一次。",

@@ -757,11 +757,13 @@ describe("a bound card's queue and steering", () => {
     expect(readStoredQueue(key)).toHaveLength(0)
 
     // Leaving the canvas hands what still waits to the stored queue, so the
-    // surface holding it shows it (failed, with a retry) instead of losing it.
+    // surface holding it shows it instead of losing it. #2745：读回来还是
+    // 排队中（不再一律标失败），那边接着交给服务端排队。
     cleanup()
     expect(readStoredQueue(key)).toEqual([
-      expect.objectContaining({ draft, failed: true }),
+      expect.objectContaining({ draft, fromStorage: true }),
     ])
+    expect(readStoredQueue(key)[0].failed).toBeFalsy()
     unregister()
   })
 

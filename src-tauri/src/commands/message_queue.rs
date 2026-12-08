@@ -111,6 +111,13 @@ pub struct EnqueueMessageParams {
     pub mode_id: Option<String>,
     #[serde(default)]
     pub placement: EnqueuePlacement,
+    /// 以失败入队（种类和原文）：升级前存在浏览器里的旧队列交过来时，原来就失败、
+    /// 或者当时正在发、不确定发出去没有的那几条。给了就直接是失败，停在原位等用户
+    /// 点重试，自动发送不发它。种类只认 `auth` / `turn_failed`，别的都按 `send_failed`。
+    #[serde(default)]
+    pub failure_kind: Option<String>,
+    #[serde(default)]
+    pub failure_message: Option<String>,
 }
 
 fn db_err(e: sea_orm::DbErr) -> AppCommandError {
@@ -510,6 +517,17 @@ pub async fn enqueue_message_core(
         EnqueuePlacement::Tail => rows.iter().map(|r| r.position).max().map_or(0, |p| p + 1),
         EnqueuePlacement::Head => rows.iter().map(|r| r.position).min().map_or(0, |p| p - 1),
     };
+    let failure = params.failure_kind.map(|kind| {
+        let kind = match kind.as_str() {
+            AUTH_FAILURE_KIND | TURN_FAILURE_KIND => kind,
+            _ => SEND_FAILURE_KIND.to_string(),
+        };
+        let message = params
+            .failure_message
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| ENQUEUED_FAILED_MESSAGE.to_string());
+        (kind, message)
+    });
     let now = Utc::now();
     let inserted = message_queue_item::ActiveModel {
         id: Set(params.id.clone()),
@@ -517,9 +535,13 @@ pub async fn enqueue_message_core(
         position: Set(position),
         content: Set(content),
         mode_id: Set(params.mode_id),
-        status: Set(MessageQueueStatus::Queued),
-        failure_kind: Set(None),
-        failure_message: Set(None),
+        status: Set(if failure.is_some() {
+            MessageQueueStatus::Failed
+        } else {
+            MessageQueueStatus::Queued
+        }),
+        failure_kind: Set(failure.as_ref().map(|(k, _)| k.clone())),
+        failure_message: Set(failure.map(|(_, m)| m)),
         created_at: Set(now),
         updated_at: Set(now),
     }
@@ -732,6 +754,10 @@ const SET_MODE_TIMEOUT: StdDuration = StdDuration::from_secs(30);
 pub const AUTH_FAILURE_KIND: &str = "auth";
 /// 别的发送失败的种类。
 pub const SEND_FAILURE_KIND: &str = "send_failed";
+/// 发出去了、但这一轮没回话就失败了（只会由旧浏览器队列以失败交过来）。
+pub const TURN_FAILURE_KIND: &str = "turn_failed";
+/// 以失败入队、没给原文时用的原因。
+const ENQUEUED_FAILED_MESSAGE: &str = "这条之前没有发出去，请确认后再点重试。";
 
 /// 一条没发出去的原因：种类（[`AUTH_FAILURE_KIND`] / [`SEND_FAILURE_KIND`]）和原文。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1356,6 +1382,8 @@ pub async fn enqueue_message_queue_item(
     blocks: Vec<PromptInputBlock>,
     mode_id: Option<String>,
     placement: Option<EnqueuePlacement>,
+    failure_kind: Option<String>,
+    failure_message: Option<String>,
 ) -> Result<QueuedUserMessage, AppCommandError> {
     let emitter = EventEmitter::from_app(&app);
     enqueue_message_core(
@@ -1368,6 +1396,8 @@ pub async fn enqueue_message_queue_item(
             blocks,
             mode_id,
             placement: placement.unwrap_or_default(),
+            failure_kind,
+            failure_message,
         },
     )
     .await
@@ -1441,6 +1471,8 @@ mod tests {
             blocks,
             mode_id: None,
             placement: EnqueuePlacement::Tail,
+            failure_kind: None,
+            failure_message: None,
         }
     }
 
@@ -1482,6 +1514,46 @@ mod tests {
         let list = list_message_queue_core(&db.conn, conv).await.unwrap();
         assert_eq!(ids(&list), ["item-1"]);
         assert_eq!(list[0].blocks, text("first"));
+        assert_eq!(list[0].status, MessageQueueStatus::Queued);
+    }
+
+    /// 以失败入队（旧浏览器队列交过来的）：直接是失败，种类和原文照给的；
+    /// 不认识的种类按 send_failed，没给原文的补一句默认原因。
+    #[tokio::test]
+    async fn enqueue_as_failed_keeps_kind_and_message() {
+        let db = fresh_in_memory_db().await;
+        let conv = setup(&db).await;
+        let root = tempfile::tempdir().unwrap();
+        let mut p = params(conv, "old-1", text("old"));
+        p.failure_kind = Some("turn_failed".into());
+        p.failure_message = Some("升级前正在发送，不确定发出去没有".into());
+        let saved = enqueue_message_core(&db.conn, &EventEmitter::Noop, root.path(), p)
+            .await
+            .expect("enqueue as failed");
+        assert_eq!(saved.status, MessageQueueStatus::Failed);
+        let mut q = params(conv, "old-2", text("old2"));
+        q.failure_kind = Some("restored".into());
+        enqueue_message_core(&db.conn, &EventEmitter::Noop, root.path(), q)
+            .await
+            .unwrap();
+        let list = list_message_queue_core(&db.conn, conv).await.unwrap();
+        assert_eq!(ids(&list), ["old-1", "old-2"]);
+        assert_eq!(list[0].status, MessageQueueStatus::Failed);
+        assert_eq!(list[0].failure_kind.as_deref(), Some("turn_failed"));
+        assert_eq!(
+            list[0].failure_message.as_deref(),
+            Some("升级前正在发送，不确定发出去没有")
+        );
+        assert_eq!(list[1].status, MessageQueueStatus::Failed);
+        assert_eq!(list[1].failure_kind.as_deref(), Some(SEND_FAILURE_KIND));
+        assert!(list[1].failure_message.is_some());
+        // 点重试改回排队中
+        assert!(
+            retry_message_queue_item_core(&db.conn, &EventEmitter::Noop, "old-1")
+                .await
+                .unwrap()
+        );
+        let list = list_message_queue_core(&db.conn, conv).await.unwrap();
         assert_eq!(list[0].status, MessageQueueStatus::Queued);
     }
 
@@ -2381,6 +2453,39 @@ mod tests {
         f.driver.end_turn(c);
         eventually("then b", || d.sends().len() == 2).await;
         assert!(f.driver.sends()[1].contains(" b b "));
+    }
+
+    /// 以失败入队的那条（旧浏览器队列交过来的）：自动发送不发它，后面的也不越过它；
+    /// 点重试才发。
+    #[tokio::test]
+    async fn enqueued_as_failed_is_not_sent_until_retry() {
+        let f = pump_fixture().await;
+        let c = f.conv;
+        f.live(false);
+        let mut p = params(c, "old", text("old"));
+        p.failure_kind = Some(SEND_FAILURE_KIND.into());
+        p.failure_message = Some("升级前正在发送，不确定发出去没有".into());
+        enqueue_message_core(&f.db.conn, &EventEmitter::Noop, f.root.path(), p)
+            .await
+            .unwrap();
+        f.pump.kick(c);
+        f.enqueue("next", None).await;
+        settle().await;
+        assert!(
+            f.driver.sends().is_empty(),
+            "the failed head holds the queue"
+        );
+        let list = f.list().await;
+        assert_eq!(ids(&list), ["old", "next"]);
+        assert_eq!(list[0].status, MessageQueueStatus::Failed);
+
+        retry_message_queue_item_core(&f.db.conn, &EventEmitter::Noop, "old")
+            .await
+            .unwrap();
+        f.pump.kick(c);
+        let d = f.driver.clone();
+        eventually("old sent after retry", || d.sends().len() == 1).await;
+        assert!(f.driver.sends()[0].contains(" old old "));
     }
 
     /// 接不上会话、模式切不过去：同样标成失败、停在队首，什么都没发。

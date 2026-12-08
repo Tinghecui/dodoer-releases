@@ -77,15 +77,14 @@ export interface QueuedMessage {
    * Cowork fork: what kind of failure it was, when the panel knows and the
    * queue's hint has something to offer for it. `auth` — the agent refused
    * the turn for credentials, so the hint links to where the agent signs in.
-   * `restored` — read back after a page reload or an app restart
-   * (`message-queue-storage.ts`):
-   * it may or may not have been about to go, so it waits for the user.
+   * （#2745 去掉了 `restored`：刷新前正在发、不知道发出去没有的那条读回成
+   * `send_failed` 加 {@link QueuedMessage.uncertain}，见 `message-queue-storage.ts`。）
    * `turn_failed` — it went out, but the turn failed before the agent
    * answered anything (#424): retrying sends it again.
    * `send_failed` — it never went out (no usable agent, a connection that
    * would not come up, a worktree that could not be created, #1640): the
    * queue's own row already says it failed, so the panel adds nothing, and
-   * reading it back from storage keeps it this kind, not `restored`.
+   * reading it back from storage keeps it this kind.
    * `not_ready` — it never went out: it waited for the agent to become ready
    * longer than STALE_TARGET_FAIL_MS (#1539). The panel says why and retries
    * it once by itself when the connection does become ready; read back from
@@ -99,8 +98,8 @@ export interface QueuedMessage {
   /**
    * #970：这条发出去时带的 clientMessageId（乐观用户轮次的 id）。后端把它
    * 当成这条用户消息的 message_id 广播、放进会话快照。发送途中退出、重开后
-   * 读回成 `restored` 的这条，只要在会话里看到同一个 id，就是已经送到了，
-   * 用 `dropDelivered` 拿掉，不再挂「发送失败」。
+   * 读回成不确定（`uncertain`）的这条，只要在会话里看到同一个 id，就是已经
+   * 送到了，用 `dropDelivered` 拿掉，不再挂「发送失败」。
    */
   clientMessageId?: string
   /**
@@ -125,11 +124,36 @@ export interface QueuedMessage {
    * 放回队首的（`requeueFront`、点重试）排在已经在服务端的那些前面。
    */
   serverPlacement?: "head" | "tail"
+  /**
+   * #2745：刷新或升级前正在发、不知道发出去没有，读回来的（总是和
+   * `failed` / `send_failed` 一起）。不会自己再发；`dropDelivered` 在会话里认出
+   * 它已经送到了就拿掉。点重试清掉。
+   */
+  uncertain?: true
+  /**
+   * #2745：出了队（`dequeue` / `hold`）、正在发的这条。只在「在路上」那一份
+   * 上有，跟着存进存储，刷新后读回来就知道它可能已经发出去了。
+   */
+  inFlight?: true
+  /**
+   * #2745：从存储读回来的（刷新或升级前存下的）。已保存的会话交给服务端时，
+   * 失败的这几条也以失败交过去（服务端不会自动发它）；前端自己失败的不交。
+   * 点重试清掉。
+   */
+  fromStorage?: true
 }
+
+/** 点重试清掉的那些标记。 */
+const RETRY_CLEARS = {
+  failed: false,
+  failure: undefined,
+  failureMessage: undefined,
+  uncertain: undefined,
+  fromStorage: undefined,
+} as const
 
 export type QueueFailureKind =
   | "auth"
-  | "restored"
   | "turn_failed"
   | "send_failed"
   | "not_ready"
@@ -205,14 +229,17 @@ export interface UseMessageQueueReturn {
     firstOfConversation?: boolean
   ) => void
   /**
-   * #970：读回成 `restored` 的条目里，clientMessageId 在 `delivered` 里的
-   * （会话里已经有这条用户消息了）拿掉。按 id 对，不按文字对；唯一的例外是
+   * #970：读回成不确定（`uncertain`）的条目里，clientMessageId 在 `delivered`
+   * 里的（会话里已经有这条用户消息了）拿掉。按 id 对，不按文字对；唯一的例外是
    * 新会话的第一条（`firstOfConversation`）：`firstUserText`（从头加载的历史
    * 里第一条用户消息的文字，见 `firstUserTurnText`）和它的文字一样也拿掉。
+   * #2745：`checked` 为 true 表示会话详情已经读到了、这次比对算数：剩下的
+   * 不确定条目（已保存的会话）这才以失败交给服务端。
    */
   dropDelivered: (
     delivered: ReadonlySet<string>,
-    firstUserText?: string | null
+    firstUserText?: string | null,
+    checked?: boolean
   ) => void
   remove: (id: string) => void
   /**
@@ -419,10 +446,11 @@ function useLocalMessageQueue(
     ownedKeyRef.current = null
     const restoredIds = restoredIdsRef.current
     restoredIdsRef.current = new Set()
-    // A read-back item still failed was never retried here (retry clears
-    // `failed`); whatever its failure kind, the other window owns it now.
+    // A read-back item still marked `fromStorage` was never retried here
+    // (retry clears it); failed or still queued (#2745: read back as queued
+    // now), the other window owns it now.
     const kept = queueRef.current.filter(
-      (item) => !(restoredIds.has(item.id) && item.failed)
+      (item) => !(restoredIds.has(item.id) && item.fromStorage)
     )
     if (kept.length !== queueRef.current.length) commit(kept)
   }, [commit])
@@ -642,7 +670,7 @@ function useLocalMessageQueue(
     (id: string) => {
       commit(
         queueRef.current.map((item) =>
-          item.id === id ? { ...item, failed: false, failure: undefined } : item
+          item.id === id ? { ...item, ...RETRY_CLEARS } : item
         )
       )
     },
@@ -657,7 +685,7 @@ function useLocalMessageQueue(
     const next = queueRef.current.map((item) => {
       if (!item.failed || item.id === editing) return item
       cleared += 1
-      return { ...item, failed: false, failure: undefined }
+      return { ...item, ...RETRY_CLEARS }
     })
     if (cleared > 0) commit(next)
     return cleared
@@ -666,7 +694,11 @@ function useLocalMessageQueue(
   const dequeue = useCallback((): QueuedMessage | undefined => {
     const current = queueRef.current
     if (current.length === 0 || current[0].failed) return undefined
-    inFlightRef.current = [...inFlightRef.current, current[0]]
+    // #2745：在路上的那份带上 inFlight 存下，刷新后读回成「不确定」
+    inFlightRef.current = [
+      ...inFlightRef.current,
+      { ...current[0], inFlight: true },
+    ]
     setInFlightVersion((v) => v + 1)
     commit(current.slice(1))
     return current[0]
@@ -685,6 +717,7 @@ function useLocalMessageQueue(
         modeId,
         ...(clientMessageId ? { clientMessageId } : {}),
         ...(firstOfConversation ? { firstOfConversation: true } : {}),
+        inFlight: true,
       }
       inFlightRef.current = [...inFlightRef.current, item]
       setInFlightVersion((v) => v + 1)
@@ -714,18 +747,14 @@ function useLocalMessageQueue(
     [commit]
   )
 
-  const dropDelivered = useCallback(
+  const dropDeliveredItems = useCallback(
     (delivered: ReadonlySet<string>, firstUserText?: string | null) => {
       if (delivered.size === 0 && !firstUserText) return
       const current = queueRef.current
       // 新会话的第一条只认一份：同一段话读回了两条时只拿掉最前面那条
       let firstMatched = false
       const kept = current.filter((item) => {
-        if (
-          !item.failed ||
-          item.failure !== "restored" ||
-          item.clientMessageId == null
-        )
+        if (!item.failed || !item.uncertain || item.clientMessageId == null)
           return true
         if (delivered.has(item.clientMessageId)) return false
         if (
@@ -746,6 +775,33 @@ function useLocalMessageQueue(
       commit(kept)
     },
     [commit, setEditingItemId]
+  )
+
+  // #2745：`dropDelivered` 拿读到的会话详情比对过、没认出已经送到的不确定条目
+  // （已保存的会话这才把它们以失败交给服务端）
+  const checkedRef = useRef<Set<string>>(new Set())
+  const [checkedVersion, setCheckedVersion] = useState(0)
+  const dropDelivered = useCallback(
+    (
+      delivered: ReadonlySet<string>,
+      firstUserText?: string | null,
+      checked?: boolean
+    ) => {
+      dropDeliveredItems(delivered, firstUserText)
+      if (!checked) return
+      let added = false
+      for (const item of queueRef.current) {
+        if (!item.uncertain || checkedRef.current.has(item.id)) continue
+        checkedRef.current.add(item.id)
+        added = true
+      }
+      if (added) setCheckedVersion((v) => v + 1)
+    },
+    [dropDeliveredItems]
+  )
+  const deliveryChecked = useCallback(
+    (id: string) => checkedRef.current.has(id),
+    []
   )
 
   const settle = useCallback((id: string) => {
@@ -912,6 +968,8 @@ function useLocalMessageQueue(
       readQueue,
       inFlightCount,
       inFlightVersion,
+      deliveryChecked,
+      checkedVersion,
     },
   }
 }
@@ -926,14 +984,17 @@ interface LocalQueue extends UseMessageQueueReturn {
     readQueue: () => QueuedMessage[]
     inFlightCount: () => number
     inFlightVersion: number
+    deliveryChecked: (id: string) => boolean
+    checkedVersion: number
   }
 }
 
 // ─── #2745：已保存会话的排队区放在服务端 ──────────────────────────────────
 
-/** 服务端失败种类 → 排队区的失败种类（`auth` 才有「去登录」）。 */
+/** 服务端失败种类 → 排队区的失败种类（`auth` 才有「去登录」；旧队列以
+ *  `turn_failed` 交过去的还是「已经发出，本轮中途失败」）。 */
 function failureKindFromServer(kind: string | null): QueueFailureKind {
-  return kind === "auth" ? "auth" : "send_failed"
+  return kind === "auth" || kind === "turn_failed" ? kind : "send_failed"
 }
 
 /** 文字块拼起来，比对缓存的草稿是不是同一份内容用。 */
@@ -1013,12 +1074,18 @@ export function useMessageQueue(
   opts?: {
     alsoReadKey?: string | null
     serverConversationId?: number | null
+    /**
+     * #2745：调用方会拿会话详情调 `dropDelivered(…, checked)`（详情面板）。
+     * 给了 true，读回来的不确定条目等比对过再交给服务端；不给的（画布）直接交。
+     */
+    checksDelivered?: boolean
   }
 ): UseMessageQueueReturn {
   const local = useLocalMessageQueue(storageKey, {
     alsoReadKey: opts?.alsoReadKey,
   })
   const serverId = opts?.serverConversationId ?? null
+  const checksDelivered = opts?.checksDelivered === true
   const {
     patchItem,
     dropItem,
@@ -1026,6 +1093,8 @@ export function useMessageQueue(
     readQueue,
     inFlightCount,
     inFlightVersion,
+    deliveryChecked,
+    checkedVersion,
   } = local.internal
   const {
     queue: localQueue,
@@ -1164,20 +1233,25 @@ export function useMessageQueue(
   )
 
   // 前端排着、还没交给服务端的，交过去：在路上的（直接发送还没着落的）都有了
-  // 着落再交，不然后排的会抢在它前面发出去。失败的、编辑中的不交；
+  // 着落再交，不然后排的会抢在它前面发出去。编辑中的不交；
   // `adoptSendTimeMode` 的等知道了模式再交。交不过去的标失败、写上原因，留在
   // 排队区等用户点重试。
+  // 失败的只交从存储读回来的（刷新或升级前存下的旧队列，以及草稿会话建好前
+  // 存下的），以失败交过去，服务端不会自动发它，交完这份存储就清掉；不确定送没
+  // 送到的那几条等详情面板比对过（`dropDelivered`）再交。前端这次自己失败的
+  // （直接发送失败、交不过去的）不交，留在前端。
   const handingRef = useRef(false)
   const [handOverTick, setHandOverTick] = useState(0)
   useEffect(() => {
     if (serverId == null || handingRef.current) return
     if (inFlightCount() > 0) return
-    const ready = localQueue.filter(
-      (item) =>
-        !item.failed &&
-        item.id !== editingItemId &&
-        (!item.adoptSendTimeMode || sendTimeMode !== undefined)
-    )
+    const ready = localQueue.filter((item) => {
+      if (item.id === editingItemId) return false
+      if (item.adoptSendTimeMode && sendTimeMode === undefined) return false
+      if (!item.failed) return true
+      if (!item.fromStorage) return false
+      return !item.uncertain || !checksDelivered || deliveryChecked(item.id)
+    })
     if (ready.length === 0) return
     const conversationId = serverId
     // 放队首的倒着交（每条都插到最前面，交完顺序和排队区里一样），再交队尾的
@@ -1202,6 +1276,14 @@ export function useMessageQueue(
               ? (sendTimeModeRef.current ?? null)
               : item.modeId,
             placement,
+            ...(item.failed
+              ? {
+                  failure: {
+                    kind: item.failure ?? "send_failed",
+                    message: item.failureMessage ?? "",
+                  },
+                }
+              : {}),
           })
           noteServerItem(saved, placement)
           if (readQueue().some((entry) => entry.id === item.id)) {
@@ -1212,11 +1294,14 @@ export function useMessageQueue(
           }
         } catch (error) {
           draftCacheRef.current.delete(item.id)
+          // 不确定的那条留着不确定（还能按 id 认出已经送到）；不再算读回来的，
+          // 不会一直重交
           patchItem(item.id, {
             failed: true,
             failure: "send_failed",
             failureMessage: errorText(error),
             serverPlacement: undefined,
+            fromStorage: undefined,
           })
         }
       }
@@ -1231,6 +1316,9 @@ export function useMessageQueue(
     sendTimeMode,
     inFlightVersion,
     handOverTick,
+    checksDelivered,
+    checkedVersion,
+    deliveryChecked,
     inFlightCount,
     readQueue,
     dropItem,
@@ -1317,12 +1405,7 @@ export function useMessageQueue(
         return
       }
       // 前端那条：清掉失败，放队首交给服务端
-      patchItem(id, {
-        failed: false,
-        failure: undefined,
-        failureMessage: undefined,
-        serverPlacement: "head",
-      })
+      patchItem(id, { ...RETRY_CLEARS, serverPlacement: "head" })
     },
     [localRetry, patchItem, runOp, setServerItems]
   )
@@ -1334,12 +1417,7 @@ export function useMessageQueue(
     for (const item of readQueue()) {
       if (!item.failed || item.id === editing) continue
       cleared += 1
-      patchItem(item.id, {
-        failed: false,
-        failure: undefined,
-        failureMessage: undefined,
-        serverPlacement: "head",
-      })
+      patchItem(item.id, { ...RETRY_CLEARS, serverPlacement: "head" })
     }
     const failedServer = serverItemsRef.current.filter(
       (item) => item.failed && item.id !== editing

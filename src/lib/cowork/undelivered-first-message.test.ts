@@ -84,13 +84,15 @@ describe("shouldMarkUndeliveredMessage", () => {
 
   it("刷新后读回、不知道送没送到的那条不标（#1821）", () => {
     // 回车后马上刷新：这条可能已经送到、甚至回完了，后端会自己写状态；
-    // 读回成 restored 的队首不能当成「没送达」把会话改成本轮未完成
+    // 读回成不确定（#2745 起是 send_failed 加 uncertain）的队首不能当成
+    // 「没送达」把会话改成本轮未完成
     for (const rowMessageCount of [0, 4]) {
       expect(
         shouldMarkUndeliveredMessage({
           ...base,
           rowMessageCount,
-          queueHeadFailure: "restored",
+          queueHeadFailure: "send_failed",
+          queueHeadUncertain: true,
         })
       ).toBe(false)
     }

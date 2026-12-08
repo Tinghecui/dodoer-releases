@@ -916,6 +916,8 @@ const ConversationTabView = memo(function ConversationTabView({
       alsoReadKey: draftMessageQueueStorageKey(tabId),
       // #2745：已保存的会话排队区放在服务端，由服务端发
       serverConversationId: dbConversationId,
+      // 读回来不确定送没送到的，等下面拿会话详情比对过再交给服务端
+      checksDelivered: true,
     }
   )
   const {
@@ -964,9 +966,21 @@ const ConversationTabView = memo(function ConversationTabView({
       ),
     [detail?.turns, detail?.turns_offset, pendingUserMessageId]
   )
+  // #2745：详情读到了，这次比对才算数（没认出送到的才以失败交给服务端）
+  const deliveryCheckReady = detail != null
   useEffect(() => {
-    mqDropDelivered(deliveredUserTurnIds, deliveredFirstUserText)
-  }, [msgQueue, deliveredUserTurnIds, deliveredFirstUserText, mqDropDelivered])
+    mqDropDelivered(
+      deliveredUserTurnIds,
+      deliveredFirstUserText,
+      deliveryCheckReady
+    )
+  }, [
+    msgQueue,
+    deliveredUserTurnIds,
+    deliveredFirstUserText,
+    deliveryCheckReady,
+    mqDropDelivered,
+  ])
   const connStatusRef = useRef(connStatus)
   useEffect(() => {
     connStatusRef.current = connStatus
@@ -1407,6 +1421,7 @@ const ConversationTabView = memo(function ConversationTabView({
   const queueHeadFailureKind = queueHeadFailed
     ? (msgQueue[0]?.failure ?? null)
     : null
+  const queueHeadUncertain = queueHeadFailed && msgQueue[0]?.uncertain === true
   const queueHeadEditing =
     mqEditingItemId != null && msgQueue[0]?.id === mqEditingItemId
   // Cowork fork: upstream re-applied this browser's per-agent picks here
@@ -1532,6 +1547,7 @@ const ConversationTabView = memo(function ConversationTabView({
         queueHeadFailed,
         // #1821 刷新后读回的、#1962 断网待重发的队首都不算没送达
         queueHeadFailure: queueHeadFailureKind,
+        queueHeadUncertain,
         rowStatus,
         rowMessageCount,
         loadedTurnCount,
@@ -1562,6 +1578,7 @@ const ConversationTabView = memo(function ConversationTabView({
     dbConversationId,
     queueHeadFailed,
     queueHeadFailureKind,
+    queueHeadUncertain,
     rowStatus,
     rowMessageCount,
     loadedTurnCount,
@@ -3819,7 +3836,8 @@ const ConversationTabView = memo(function ConversationTabView({
   // install banner opens. A turn the agent refused for credentials: where the
   // agent signs in, the same place as the failure notice's "Sign in" button
   // (the settings page, or behind the portal its AI accounts — #158). A
-  // message read back after a reload: why it waits (#159).
+  // message read back after a reload no longer gets a line of its own here
+  // (#2745): one that may have gone out carries its reason in the queue row.
   const queueHeadFailure = queueHeadFailed
     ? (msgQueue[0]?.failure ?? null)
     : null
@@ -3843,11 +3861,6 @@ const ConversationTabView = memo(function ConversationTabView({
           onClick: () => openAgentSignIn(selectedAgent),
         },
       }
-    }
-    // Read back after a reload or an app restart (#159): it may or may not
-    // have been about to go; the user decides, so it is never sent twice.
-    if (queueHeadFailure === "restored") {
-      return { reason: coworkT("queueRestoredReason") }
     }
     // Sent, then the turn failed before any answer (#424).
     if (queueHeadFailure === "turn_failed") {

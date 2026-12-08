@@ -7,9 +7,12 @@
 // mirrored into localStorage per saved conversation, and read back when the
 // conversation's view mounts.
 //
-// What comes back is ALWAYS failed — retry or delete, never sent on its own:
-// a restart can land at any moment, and sending what was read back could send
-// a message twice.
+// #2745：读回来的不再一律算失败（以前的 `restored`「为免重复发送，不会自动
+// 续发」去掉了）。还排着、没出队的照旧排队中；出了队、正在发的那条
+// （`inFlight` 或者带着发送用的 clientMessageId）不知道送到没有，读回成失败、
+// 写明原因（`uncertain`），等用户看一眼再重试，不会自己再发一遍；原来就失败的
+// 照旧失败。已保存的会话读回来以后整份交给服务端排队（见 `use-message-queue.ts`），
+// 交完这个键就清掉；草稿会话的照旧留在这里。
 //
 // localStorage is shared by every window of the origin, so each stored queue
 // is CLAIMED by one window: the first to open the conversation reads and
@@ -179,8 +182,12 @@ function isDraft(value: unknown): value is PromptDraft {
   )
 }
 
-/** Read `key`'s queue back, every item failed (see the header). Anything
- *  unreadable reads as an empty queue. */
+/** #2745：刷新或升级前正在发、不知道发出去没有的那条读回来时的原因。 */
+export const UNCERTAIN_SEND_MESSAGE =
+  "刷新或升级前这条正在发送，不确定发出去没有，请确认后再点重试。"
+
+/** Read `key`'s queue back (see the header for what comes back failed).
+ *  Anything unreadable reads as an empty queue. */
 export function readStoredQueue(key: string): QueuedMessage[] {
   const store = storage()
   if (!store) return []
@@ -205,37 +212,81 @@ export function readStoredQueue(key: string): QueuedMessage[] {
       typeof e.modeId === "string" ? e.modeId : e.modeId === null ? null : 0
     if (modeId === 0) continue
     ids.add(e.id)
-    items.push({
+    const clientMessageId =
+      typeof e.clientMessageId === "string" && e.clientMessageId
+        ? e.clientMessageId
+        : undefined
+    const base: QueuedMessage = {
       id: e.id,
       draft,
       modeId,
       ...(e.adoptSendTimeMode === true ? { adoptSendTimeMode: true } : {}),
-      ...(typeof e.clientMessageId === "string" && e.clientMessageId
-        ? { clientMessageId: e.clientMessageId }
-        : {}),
+      ...(clientMessageId ? { clientMessageId } : {}),
       ...(e.firstOfConversation === true ? { firstOfConversation: true } : {}),
-      failed: true,
-      // A refusal for credentials keeps its "sign in" link, and a message
-      // whose turn failed after it went out still says so (#424): neither
-      // was "not sent yet". One that failed to go out (no usable agent, a
-      // connect that timed out) was already failed before it was stored, so
-      // switching away and back must not call it "not sent before a reload"
-      // (#1640). Anything else says it was read back after a reload.
-      // One that timed out waiting for the agent to be ready (#1539) never
-      // went out either; it reads back as `send_failed`, so it is only ever
-      // retried by itself in the panel that marked it. The same goes for one
-      // that could not reach the server at all (`offline`, #1962).
-      failure:
-        e.failure === "auth" ||
-        e.failure === "turn_failed" ||
-        e.failure === "send_failed"
-          ? e.failure
-          : e.failure === "not_ready" || e.failure === "offline"
-            ? "send_failed"
-            : "restored",
-    })
+      fromStorage: true,
+    }
+    items.push({ ...base, ...readBackState(e, clientMessageId) })
   }
   return items
+}
+
+/** #2745：存着的这条读回来是什么状态（见文件开头）。 */
+function readBackState(
+  e: Record<string, unknown>,
+  clientMessageId: string | undefined
+): Partial<QueuedMessage> {
+  const failureMessage =
+    typeof e.failureMessage === "string" && e.failureMessage
+      ? e.failureMessage
+      : undefined
+  // 读回来时还不确定的那条，再刷新一次照样不确定（还能按 id 认出已经送到）
+  if (e.uncertain === true) {
+    return {
+      failed: true,
+      failure: "send_failed",
+      uncertain: true,
+      failureMessage: failureMessage ?? UNCERTAIN_SEND_MESSAGE,
+    }
+  }
+  // 原来就失败的照旧失败。A refusal for credentials keeps its "sign in"
+  // link, and a message whose turn failed after it went out still says so
+  // (#424). One that failed to go out (#1640), one that timed out waiting for
+  // the agent (#1539, `not_ready`) and one that could not reach the server
+  // (#1962, `offline`) read back as `send_failed`: only the panel that marked
+  // them retries them by itself. 旧版本存下的失败没有 `failed` 字段，只有种类
+  // （没种类的失败那时也没记下来，读回来只能当排队中）；旧版本读回、没重试又
+  // 存回去的 `restored` 当时就不知道发没发出去，按不确定算。
+  const failed = e.failed === true || typeof e.failure === "string"
+  if (failed) {
+    if (e.failure === "restored") {
+      return {
+        failed: true,
+        failure: "send_failed",
+        uncertain: true,
+        failureMessage: failureMessage ?? UNCERTAIN_SEND_MESSAGE,
+      }
+    }
+    return {
+      failed: true,
+      failure:
+        e.failure === "auth" || e.failure === "turn_failed"
+          ? e.failure
+          : "send_failed",
+      ...(failureMessage ? { failureMessage } : {}),
+    }
+  }
+  // 出了队、正在发的那条（`inFlight`，或者已经带上了发送用的 clientMessageId）：
+  // 不知道送到没有，不自动再发
+  if (e.inFlight === true || clientMessageId) {
+    return {
+      failed: true,
+      failure: "send_failed",
+      uncertain: true,
+      failureMessage: UNCERTAIN_SEND_MESSAGE,
+    }
+  }
+  // 还排着、没出队的：照旧排队中
+  return {}
 }
 
 // #650 第 11 次返工（收件箱 #716 的 P2）：侧栏把存着排队消息的会话排在前面，
@@ -461,7 +512,7 @@ function noteStoredQueueLanded(key: string): void {
 }
 
 /** 把 `items` 接在 `key` 存着的排队消息后面（已经有的 id 不重复），挂着这个
- *  key 的排队区当场读进来（读回的都算失败、带重试）。画布卡片和同一窗口的
+ *  key 的排队区当场读进来（读回的状态见文件开头）。画布卡片和同一窗口的
  *  标签共用一个会话、卡片的排队区只放内存时，卡片卸载前用它把没发的交出去，
  *  不然就丢了（见 `canvas-conversation-surface.tsx`）。 */
 export function appendToStoredQueue(key: string, items: QueuedMessage[]): void {
@@ -551,7 +602,7 @@ export function draftQueueHoldsMessages(tabId: string): boolean {
   return hasStoredDraftQueue(tabId) || liveDraftQueueIds(tabId).size > 0
 }
 
-/** 寄存时要原样带走的内容（发送失败的原因读回来会变成 "restored"，不算）。 */
+/** 寄存时要原样带走的内容（失败与否、原因读回来可能变，不算）。 */
 function storedContent(item: QueuedMessage): string {
   return JSON.stringify([
     item.draft,
@@ -614,7 +665,14 @@ function writeStoredQueueTo(
           ? { clientMessageId: item.clientMessageId }
           : {}),
         ...(item.firstOfConversation ? { firstOfConversation: true } : {}),
-        ...(item.failure ? { failure: item.failure } : {}),
+        // #2745：失败与否、正在发、不确定都存下，读回来时照着还原（见文件开头）
+        ...(item.failed ? { failed: true } : {}),
+        ...(item.failed && item.failure ? { failure: item.failure } : {}),
+        ...(item.failed && item.failureMessage
+          ? { failureMessage: item.failureMessage }
+          : {}),
+        ...(item.failed && item.uncertain ? { uncertain: true } : {}),
+        ...(item.inFlight ? { inFlight: true } : {}),
       })
       // In order: a later item never takes the place of an earlier one.
       if (size + json.length + 1 > MAX_STORED_CHARS) break

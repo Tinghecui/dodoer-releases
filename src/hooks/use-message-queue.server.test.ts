@@ -33,6 +33,10 @@ import {
   retryMessageQueueItem,
 } from "@/lib/api"
 import { useMessageQueue } from "./use-message-queue"
+import {
+  CLAIM_SETTLE_MS,
+  messageQueueStorageKey,
+} from "@/lib/cowork/message-queue-storage"
 
 const mockList = vi.mocked(listMessageQueue)
 const mockEnqueue = vi.mocked(enqueueMessageQueueItem)
@@ -81,6 +85,7 @@ const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)))
 beforeEach(() => {
   handlers.clear()
   sessionStorage.clear()
+  localStorage.clear()
   mockList.mockReset().mockResolvedValue([])
   mockEnqueue
     .mockReset()
@@ -357,5 +362,226 @@ describe("useMessageQueue（服务端排队区，#2745）", () => {
       sent = result.current.dequeue()
     })
     expect(sent!.draft.displayText).toBe("draft")
+  })
+})
+
+/** 等认领存储确认（`acquireStoredQueue`）。 */
+const settleClaim = () =>
+  act(() => new Promise((resolve) => setTimeout(resolve, CLAIM_SETTLE_MS * 2)))
+
+/** 假的服务端：按 id 去重，记下每条交过来的状态。 */
+function fakeServer() {
+  const rows = new Map<string, ServerQueuedMessage>()
+  mockEnqueue.mockImplementation(async (params) => {
+    const existing = rows.get(params.id)
+    if (existing) return existing
+    const row = serverItem(
+      params.id,
+      params.blocks[0]?.type === "text" ? params.blocks[0].text : "",
+      {
+        conversationId: params.conversationId,
+        modeId: params.modeId,
+        ...(params.failure
+          ? {
+              status: "failed" as const,
+              failureKind: params.failure.kind,
+              failureMessage: params.failure.message || "之前没有发出去",
+            }
+          : {}),
+      }
+    )
+    rows.set(params.id, row)
+    return row
+  })
+  return rows
+}
+
+// 完成标准 12：草稿会话还没有 id 时排的消息留在前端；会话建好拿到 id 后立刻
+// 按各自的 id 交给服务端，交完前端那份（连同存储）清掉。
+describe("草稿会话拿到 id 后交给服务端（#2745 第 5 行）", () => {
+  it("没有 id 时留在前端，拿到 id 立刻按各自的 id 交过去，前端那份清掉", async () => {
+    const rows = fakeServer()
+    const draftKey = "cowork:message-queue:v1:local:draft-tab-9"
+    const { result, rerender } = renderHook(
+      ({ id, storageKey }: { id: number | null; storageKey: string }) =>
+        useMessageQueue(storageKey, { serverConversationId: id }),
+      { initialProps: { id: null as number | null, storageKey: draftKey } }
+    )
+    await settleClaim()
+    act(() => {
+      result.current.enqueue(draft("one"), "plan")
+      result.current.enqueue(draft("two"), null)
+    })
+    await flush()
+    expect(mockEnqueue).not.toHaveBeenCalled()
+    const ids = result.current.queue.map((item) => item.id)
+    expect(localStorage.getItem(draftKey)).toContain('"displayText":"one"')
+
+    // 会话建好：绑上会话号（存储也换成会话的键）
+    rerender({ id: CONV, storageKey: messageQueueStorageKey(CONV) })
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(2))
+    expect(mockEnqueue.mock.calls.map(([p]) => [p.id, p.placement])).toEqual([
+      [ids[0], "tail"],
+      [ids[1], "tail"],
+    ])
+    expect(mockEnqueue.mock.calls[0][0]).toMatchObject({
+      conversationId: CONV,
+      modeId: "plan",
+    })
+    expect(mockEnqueue.mock.calls[0][0].failure).toBeUndefined()
+    await settleClaim()
+    await waitFor(() =>
+      expect(result.current.queue.every((item) => item.onServer)).toBe(true)
+    )
+    expect(texts(result.current.queue)).toEqual(["one", "two"])
+    expect([...rows.keys()]).toEqual(ids)
+    expect(localStorage.getItem(draftKey)).toBeNull()
+    expect(localStorage.getItem(messageQueueStorageKey(CONV))).toBeNull()
+  })
+})
+
+// 完成标准 13：已保存会话存在浏览器里的旧队列，第一次加载时交给服务端，交完
+// 删掉这个键。
+describe("旧的浏览器队列交给服务端（#2745 第 5 行）", () => {
+  const KEY = () => messageQueueStorageKey(CONV)
+  const d = (text: string) => ({
+    blocks: [{ type: "text", text }],
+    displayText: text,
+  })
+  /** 升级前的版本存下的格式（没有 failed / inFlight 字段）。 */
+  function storeLegacy() {
+    localStorage.setItem(
+      KEY(),
+      JSON.stringify([
+        { id: "q1", draft: d("queued 1"), modeId: "plan" },
+        {
+          id: "s-done",
+          draft: d("sent done"),
+          modeId: null,
+          clientMessageId: "turn-done",
+        },
+        {
+          id: "s-unk",
+          draft: d("sent unknown"),
+          modeId: null,
+          clientMessageId: "turn-unk",
+        },
+        { id: "f-auth", draft: d("auth"), modeId: null, failure: "auth" },
+        {
+          id: "f-turn",
+          draft: d("turn"),
+          modeId: null,
+          failure: "turn_failed",
+        },
+        {
+          id: "f-send",
+          draft: d("send"),
+          modeId: null,
+          failure: "send_failed",
+        },
+        { id: "q2", draft: d("queued 2"), modeId: null },
+      ])
+    )
+  }
+
+  it("排队中的照旧排队；正在发的先按 id 认、认不出的以失败交；失败的种类不变；交完删键", async () => {
+    const rows = fakeServer()
+    storeLegacy()
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), {
+        serverConversationId: CONV,
+        checksDelivered: true,
+      })
+    )
+    await settleClaim()
+    // 不确定的两条等详情比对过才交；别的先交
+    await waitFor(() => expect(rows.size).toBe(5))
+    expect(rows.has("s-done")).toBe(false)
+    expect(rows.has("s-unk")).toBe(false)
+
+    // 详情读到了：turn-done 已经在会话里，丢掉；turn-unk 认不出，以失败交
+    act(() => result.current.dropDelivered(new Set(["turn-done"]), null, true))
+    await waitFor(() => expect(rows.size).toBe(6))
+    expect(rows.has("s-done")).toBe(false)
+
+    const byId = (id: string) =>
+      mockEnqueue.mock.calls.find(([p]) => p.id === id)![0]
+    expect(byId("q1").failure).toBeUndefined()
+    expect(byId("q1").modeId).toBe("plan")
+    expect(byId("q2").failure).toBeUndefined()
+    expect(byId("f-auth").failure).toMatchObject({ kind: "auth" })
+    expect(byId("f-turn").failure).toMatchObject({ kind: "turn_failed" })
+    expect(byId("f-send").failure).toMatchObject({ kind: "send_failed" })
+    expect(byId("s-unk").failure?.kind).toBe("send_failed")
+    expect(byId("s-unk").failure?.message).toContain("不确定发出去没有")
+    expect(
+      mockEnqueue.mock.calls.every(([p]) => p.conversationId === CONV)
+    ).toBe(true)
+
+    // 交完：前端不留副本，键删掉；显示的是服务端那份，没有 restored
+    await waitFor(() =>
+      expect(result.current.queue.every((item) => item.onServer)).toBe(true)
+    )
+    expect(localStorage.getItem(KEY())).toBeNull()
+    expect(
+      result.current.queue.some(
+        (item) => (item.failure as string | undefined) === "restored"
+      )
+    ).toBe(false)
+    const shown = Object.fromEntries(
+      result.current.queue.map((item) => [item.id, item.failure ?? "queued"])
+    )
+    expect(shown).toMatchObject({
+      q1: "queued",
+      q2: "queued",
+      "f-auth": "auth",
+      "f-turn": "turn_failed",
+      "f-send": "send_failed",
+      "s-unk": "send_failed",
+    })
+  })
+
+  it("两个标签页都有这份：重复交靠 id 去重，服务端只有一条", async () => {
+    const rows = fakeServer()
+    storeLegacy()
+    const one = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(localStorage.getItem(KEY())).toBeNull())
+    one.unmount()
+    // 另一个标签页还存着同一份（比如它的存储是在交之前复制的）
+    storeLegacy()
+    const two = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(localStorage.getItem(KEY())).toBeNull())
+    expect(rows.size).toBe(7)
+    const calls = mockEnqueue.mock.calls.map(([p]) => p.id)
+    expect(calls.filter((id) => id === "q1")).toHaveLength(2)
+    expect([...rows.keys()].filter((id) => id === "q1")).toHaveLength(1)
+    two.unmount()
+  })
+
+  it("服务端拒收的旧条目留在前端标失败，不会一直重交", async () => {
+    storeLegacy()
+    mockEnqueue.mockRejectedValue(new Error("这个会话已经排了 50 条消息"))
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() =>
+      expect(
+        result.current.queue.length > 0 &&
+          result.current.queue.every((item) => item.failed)
+      ).toBe(true)
+    )
+    await flush()
+    const calls = mockEnqueue.mock.calls.length
+    await flush()
+    await flush()
+    expect(mockEnqueue.mock.calls.length).toBe(calls)
+    expect(result.current.queue[0].failureMessage).toContain("50 条")
   })
 })

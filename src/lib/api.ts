@@ -6572,6 +6572,11 @@ export async function enqueueMessageQueueItem(params: {
   blocks: PromptInputBlock[]
   modeId: string | null
   placement?: MessageQueuePlacement
+  /**
+   * 以失败入队（种类和原文）：升级前存在浏览器里的旧队列交过来时，原来就失败、
+   * 或者当时正在发、不确定发出去没有的那几条。服务端不会自动发它，等用户点重试。
+   */
+  failure?: { kind: string; message: string }
 }): Promise<ServerQueuedMessage> {
   return getTransport().call("enqueue_message_queue_item", {
     conversationId: params.conversationId,
@@ -6585,6 +6590,12 @@ export async function enqueueMessageQueueItem(params: {
     ),
     modeId: params.modeId,
     placement: params.placement ?? "tail",
+    ...(params.failure
+      ? {
+          failureKind: params.failure.kind,
+          failureMessage: params.failure.message,
+        }
+      : {}),
   })
 }
 

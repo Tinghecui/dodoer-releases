@@ -121,7 +121,12 @@
       "id": 11,
       "feature": "排队消息、发送失败和重试",
       "status": "partial",
-      "web": [],
+      "web": [
+        {
+          "file": "e2e/web/message-queue.spec.mjs",
+          "stories": ["C24"]
+        }
+      ],
       "desktop": "desktop-e2e 03 只验了「桌面版重开后排队消息标失败、不自己发」",
       "stories": "C5 C16–C18 C23"
     },

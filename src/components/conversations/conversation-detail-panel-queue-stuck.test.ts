@@ -215,7 +215,7 @@ describe("a failed head says what to do about it", () => {
     )
     const auth = notice.slice(
       notice.indexOf('if (queueHeadFailure === "auth") {'),
-      notice.indexOf('if (queueHeadFailure === "restored") {')
+      notice.indexOf('if (queueHeadFailure === "turn_failed") {')
     )
     expect(auth).toContain('tSessionFailure("action.login")')
     // Behind the portal: its AI accounts, and the label says so (#158).
@@ -224,12 +224,24 @@ describe("a failed head says what to do about it", () => {
     expect(auth).toContain("onClick: () => openAgentSignIn(selectedAgent)")
   })
 
-  it("says why a message read back after a reload waits (#159)", () => {
+  // #2745：刷新后读回的不再是「为免重复发送，不会自动续发」：排着的照旧排队、
+  // 由服务端续发；不确定送没送到的那条显示它自己的原因（排队区的提示里）。
+  it("no longer says a message read back after a reload is not resent (#2745)", () => {
     const notice = between(
-      'if (queueHeadFailure === "restored") {',
+      "const queueFailedHeadNotice = useMemo",
       "// Click-to-insert for a queued row"
     )
-    expect(notice).toContain('coworkT("queueRestoredReason")')
+    expect(notice).not.toContain("restored")
+    expect(notice).not.toContain("queueRestoredReason")
+    const coworkText = readFileSync(
+      join(__dirname, "..", "..", "lib", "cowork", "i18n.ts"),
+      "utf8"
+    )
+    expect(coworkText).not.toContain("不会自动续发")
+    expect(coworkText).not.toContain("queueRestoredReason")
+    // 详情面板拿会话详情比对过，读回来不确定的才交给服务端
+    expect(source).toContain("checksDelivered: true")
+    expect(source).toContain("deliveryCheckReady")
   })
 
   it("sends the failure notice's Sign in where the agent signs in (#158)", () => {
@@ -826,8 +838,9 @@ describe("a send that reached the backend before a quit", () => {
     expect(effect).toMatch(
       /firstUserTurnText\(\s*detail\?\.turns,\s*detail\?\.turns_offset,\s*pendingUserMessageId\s*\)/
     )
-    expect(effect).toContain(
-      "mqDropDelivered(deliveredUserTurnIds, deliveredFirstUserText)"
+    // #2745：第三个参数说详情读到了没有（比对过才把不确定的交给服务端）
+    expect(effect).toMatch(
+      /mqDropDelivered\(\s*deliveredUserTurnIds,\s*deliveredFirstUserText,\s*deliveryCheckReady\s*\)/
     )
   })
 })

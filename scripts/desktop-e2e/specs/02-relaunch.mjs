@@ -176,27 +176,33 @@ describe("桌面 app 退出重开（第二次启动）", () => {
       saveState({ conversationId })
       return { folder: folder.id, conversationId, tabs: saved.items.length }
     })
-    await step("localStorage 里放一条排队的消息", async () => {
-      const { conversationId } = loadState()
-      must(conversationId != null, "会话没建成")
-      const queueItemId = `e2e-queued-${Date.now()}`
-      await browser.execute(
-        (k, v) => localStorage.setItem(k, v),
-        `${QUEUE_PREFIX}${conversationId}`,
-        JSON.stringify([
-          {
-            id: queueItemId,
-            draft: {
-              blocks: [{ type: "text", text: QUEUE_TEXT }],
-              displayText: QUEUE_TEXT,
+    // #2745：放的是升级前格式的一条「发送失败」（只有 failure 种类）：重开后交给服务端，
+    // 以失败排着、不会自己发出去。放排队中的话服务端会接着发，结果看有没有智能体，不好验
+    await step(
+      "localStorage 里放一条发送失败的排队消息（升级前的格式）",
+      async () => {
+        const { conversationId } = loadState()
+        must(conversationId != null, "会话没建成")
+        const queueItemId = `e2e-queued-${Date.now()}`
+        await browser.execute(
+          (k, v) => localStorage.setItem(k, v),
+          `${QUEUE_PREFIX}${conversationId}`,
+          JSON.stringify([
+            {
+              id: queueItemId,
+              draft: {
+                blocks: [{ type: "text", text: QUEUE_TEXT }],
+                displayText: QUEUE_TEXT,
+              },
+              modeId: null,
+              failure: "send_failed",
             },
-            modeId: null,
-          },
-        ])
-      )
-      saveState({ queueItemId })
-      return queueItemId
-    })
+          ])
+        )
+        saveState({ queueItemId })
+        return queueItemId
+      }
+    )
   })
 
   it("给第 3 段准备：网页服务地址改成 0.0.0.0", async () => {

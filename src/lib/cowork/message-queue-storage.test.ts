@@ -26,6 +26,7 @@ import {
   messageQueueStorageKey,
   readStoredQueue,
   releaseStoredQueue,
+  UNCERTAIN_SEND_MESSAGE,
   storedQueuesVersion,
   subscribeStoredQueues,
   writeStoredQueue,
@@ -72,20 +73,17 @@ describe("draftMessageQueueStorageKey", () => {
 describe("read / write", () => {
   const KEY = "cowork:message-queue:v1:local:1"
 
-  it("reads every item back failed, keeping a credentials failure as such", () => {
+  // #2745：读回来不再一律失败。还排着的照旧排队中，原来就失败的照旧失败。
+  it("reads a queued item back still queued, a credentials failure as such", () => {
     writeStoredQueue(KEY, [
       item("a", { failed: true, failure: "auth" }),
       item("b", { modeId: "plan" }),
       item("c", { adoptSendTimeMode: true }),
     ])
     expect(readStoredQueue(KEY)).toEqual([
-      { ...item("a"), failed: true, failure: "auth" },
-      { ...item("b", { modeId: "plan" }), failed: true, failure: "restored" },
-      {
-        ...item("c", { adoptSendTimeMode: true }),
-        failed: true,
-        failure: "restored",
-      },
+      { ...item("a"), failed: true, failure: "auth", fromStorage: true },
+      { ...item("b", { modeId: "plan" }), fromStorage: true },
+      { ...item("c", { adoptSendTimeMode: true }), fromStorage: true },
     ])
   })
 
@@ -95,21 +93,31 @@ describe("read / write", () => {
       item("b"),
     ])
     expect(readStoredQueue(KEY)).toEqual([
-      { ...item("a"), failed: true, failure: "turn_failed" },
-      { ...item("b"), failed: true, failure: "restored" },
+      { ...item("a"), failed: true, failure: "turn_failed", fromStorage: true },
+      { ...item("b"), fromStorage: true },
     ])
   })
 
   // #1640：连接失败标成失败的那条，切走再切回来（面板重新挂载、从存储读回）
   // 不能变成「页面刷新时还没发出去」。
-  it("keeps a message whose send failed as such", () => {
+  it("keeps a message whose send failed as such, with its reason", () => {
     writeStoredQueue(KEY, [
-      item("a", { failed: true, failure: "send_failed" }),
+      item("a", {
+        failed: true,
+        failure: "send_failed",
+        failureMessage: "会话已经删除",
+      }),
       item("b"),
     ])
     expect(readStoredQueue(KEY)).toEqual([
-      { ...item("a"), failed: true, failure: "send_failed" },
-      { ...item("b"), failed: true, failure: "restored" },
+      {
+        ...item("a"),
+        failed: true,
+        failure: "send_failed",
+        failureMessage: "会话已经删除",
+        fromStorage: true,
+      },
+      { ...item("b"), fromStorage: true },
     ])
   })
 
@@ -117,7 +125,7 @@ describe("read / write", () => {
   it("reads a message that timed out waiting for the agent as send_failed", () => {
     writeStoredQueue(KEY, [item("a", { failed: true, failure: "not_ready" })])
     expect(readStoredQueue(KEY)).toEqual([
-      { ...item("a"), failed: true, failure: "send_failed" },
+      { ...item("a"), failed: true, failure: "send_failed", fromStorage: true },
     ])
   })
 
@@ -125,15 +133,80 @@ describe("read / write", () => {
   it("reads a message that could not reach the server as send_failed", () => {
     writeStoredQueue(KEY, [item("a", { failed: true, failure: "offline" })])
     expect(readStoredQueue(KEY)).toEqual([
-      { ...item("a"), failed: true, failure: "send_failed" },
+      { ...item("a"), failed: true, failure: "send_failed", fromStorage: true },
     ])
   })
 
-  it("still reads an untyped failure from older data as restored", () => {
+  it("reads a failure without a kind back as send_failed", () => {
     writeStoredQueue(KEY, [item("a", { failed: true })])
     expect(readStoredQueue(KEY)).toEqual([
-      { ...item("a"), failed: true, failure: "restored" },
+      { ...item("a"), failed: true, failure: "send_failed", fromStorage: true },
     ])
+  })
+
+  // #2745：出了队、正在发的那条不知道送到没有：读回成失败、写明原因，不自动再发
+  it("reads an item that was on its way back failed and uncertain", () => {
+    writeStoredQueue(KEY, [
+      item("a", { inFlight: true }),
+      item("b", { inFlight: true, clientMessageId: "turn-b" }),
+    ])
+    expect(readStoredQueue(KEY)).toEqual([
+      {
+        ...item("a"),
+        failed: true,
+        failure: "send_failed",
+        uncertain: true,
+        failureMessage: UNCERTAIN_SEND_MESSAGE,
+        fromStorage: true,
+      },
+      {
+        ...item("b", { clientMessageId: "turn-b" }),
+        failed: true,
+        failure: "send_failed",
+        uncertain: true,
+        failureMessage: UNCERTAIN_SEND_MESSAGE,
+        fromStorage: true,
+      },
+    ])
+    // 再存再读还是不确定（还能按 clientMessageId 认出已经送到）
+    writeStoredQueue(KEY, readStoredQueue(KEY))
+    expect(readStoredQueue(KEY).map((i) => i.uncertain)).toEqual([true, true])
+  })
+
+  // #2745：升级前的旧数据：没有 failed / inFlight 字段，只有种类和 clientMessageId
+  it("reads data stored by the old version by the migration rules", () => {
+    const d = (text: string) => ({
+      blocks: [{ type: "text", text }],
+      displayText: text,
+    })
+    window.localStorage.setItem(
+      KEY,
+      JSON.stringify([
+        { id: "q", draft: d("q"), modeId: null },
+        { id: "s", draft: d("s"), modeId: null, clientMessageId: "turn-s" },
+        { id: "r", draft: d("r"), modeId: null, failure: "restored" },
+        { id: "a", draft: d("a"), modeId: "plan", failure: "auth" },
+        { id: "t", draft: d("t"), modeId: null, failure: "turn_failed" },
+      ])
+    )
+    const back = readStoredQueue(KEY)
+    expect(
+      back.map((i) => [i.id, i.failed ?? false, i.failure ?? null])
+    ).toEqual([
+      ["q", false, null],
+      ["s", true, "send_failed"],
+      ["r", true, "send_failed"],
+      ["a", true, "auth"],
+      ["t", true, "turn_failed"],
+    ])
+    expect(back.map((i) => i.uncertain ?? false)).toEqual([
+      false,
+      true,
+      true,
+      false,
+      false,
+    ])
+    expect(back.some((i) => (i.failure as string) === "restored")).toBe(false)
   })
 
   it("removes the entry once the queue is empty", () => {
@@ -178,15 +251,12 @@ describe("read / write", () => {
 describe("across an app restart", () => {
   const KEY = "cowork:message-queue:v1:local:1"
 
-  it("reads the queue back after sessionStorage starts empty, still failed", () => {
+  it("reads the queue back after sessionStorage starts empty, still queued", () => {
     writeStoredQueue(KEY, [item("a")])
     const before = readStoredQueue(KEY).length
     window.sessionStorage.clear()
     expect([before, readStoredQueue(KEY).length]).toEqual([1, 1])
-    expect(readStoredQueue(KEY)[0]).toMatchObject({
-      failed: true,
-      failure: "restored",
-    })
+    expect(readStoredQueue(KEY)[0].failed).toBeFalsy()
   })
 
   it("the same desktop window takes its claim back at once", () => {

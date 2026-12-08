@@ -1263,9 +1263,6 @@ export function CanvasConversationSurface({
         ),
       }
     }
-    if (queueHeadFailure === "restored") {
-      return { reason: coworkT("queueRestoredReason") }
-    }
     if (queueHeadFailure === "not_ready") {
       return {
         reason: coworkT("queueNotReadyReason", {

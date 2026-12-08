@@ -1,5 +1,5 @@
 // 第 3 段，第三次启动：上次在开始页选了本机，这次直接进本机工作区，不再停在开始页；记号还在；
-// 排队的消息还在、标成失败、没有自己发出去（#681）；已存的网页服务地址 0.0.0.0 保持（#684）；
+// 排队的消息还在、标成失败、没有自己发出去（#681；#2745 起旧的那份交给服务端排着）；已存的网页服务地址 0.0.0.0 保持（#684）；
 // 最后抹掉记住的选择再加载一次：有保存的服务器、第一次启动的样子是开始页。后几项移植自 scripts/desktop-linux-smoke.mjs 的第三次启动。
 import {
   QUEUE_PREFIX,
@@ -80,27 +80,29 @@ describe("桌面 app 退出重开（第三次启动）", () => {
       await shot("02-queued-message")
       return { how, items: seen.items }
     })
-    await step("localStorage 里那条标上了失败原因、还在队列里", async () => {
-      const { conversationId, queueItemId } = loadState()
-      const stored = await waitFor(
-        () =>
-          browser.execute(
-            (key, id) => {
-              const raw = localStorage.getItem(key)
-              const list = raw ? JSON.parse(raw) : []
-              const item = list.find((i) => i.id === id)
-              return item && item.failure
-                ? { failure: item.failure, items: list.length }
-                : null
-            },
-            `${QUEUE_PREFIX}${conversationId}`,
-            queueItemId
-          ),
-        20000
-      )
-      must(stored, "localStorage 里那条没标上失败原因")
-      return stored
-    })
+    // #2745：浏览器里存的旧队列交给服务端：服务端那份是失败、等重试，交完旧键删掉
+    await step(
+      "旧队列交给了服务端：服务端那条是失败、没发出去，localStorage 的旧键删掉了",
+      async () => {
+        const { conversationId, queueItemId } = loadState()
+        const onServer = await waitFor(async () => {
+          const r = await invoke("list_message_queue", { conversationId })
+          const item = (r.ok || []).find((i) => i.id === queueItemId)
+          return item && item.status === "failed" ? item : null
+        }, 20000)
+        must(onServer, "服务端的排队消息里没有那条失败的")
+        const gone = await waitFor(
+          () =>
+            browser.execute(
+              (key) => (localStorage.getItem(key) == null ? true : null),
+              `${QUEUE_PREFIX}${conversationId}`
+            ),
+          20000
+        )
+        must(gone, "交给服务端以后 localStorage 的旧键还在")
+        return { status: onServer.status, failureKind: onServer.failureKind }
+      }
+    )
   })
 
   it("网页服务：已存的 0.0.0.0 保持（#684）", async () => {

@@ -53,12 +53,7 @@ describe("useNotReadyAutoRetry", () => {
 
   it("leaves other failures alone", () => {
     const retry = vi.fn()
-    for (const failure of [
-      "send_failed",
-      "restored",
-      "turn_failed",
-      "auth",
-    ] as const) {
+    for (const failure of ["send_failed", "turn_failed", "auth"] as const) {
       setup({ head: item({ failed: true, failure }), ready: true }, retry)
     }
     setup({ head: item(), ready: true }, retry)

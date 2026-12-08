@@ -552,6 +552,8 @@ async function secondLaunch() {
               displayText: QUEUE_TEXT,
             },
             modeId: null,
+            // #2745：升级前格式的一条「发送失败」：重开后交给服务端，以失败排着、不会自己发
+            failure: "send_failed",
           },
         ]),
       ])
@@ -626,18 +628,26 @@ async function thirdLaunch() {
         `界面上没有标成失败的排队消息；localStorage：${await lsGet(sid, key)}；${brief(await startPage(sid))}`
       )
       must(shown.text.includes(QUEUE_TEXT), `排队消息的字不对：${brief(shown)}`)
-      // 读回来的队列会写回 localStorage，带上 failure:"restored"；一直留在队列里就是没自己发
-      const stored = await waitForJs(
-        sid,
-        `const raw = localStorage.getItem(arguments[0]);
-         const list = raw ? JSON.parse(raw) : [];
-         const item = list.find((i) => i.id === arguments[1]);
-         return item && item.failure ? { failure: item.failure, items: list.length } : null;`,
-        [key, QUEUE_ITEM_ID]
-      )
+      // #2745：浏览器里存的旧队列交给服务端：服务端那条是失败、没自己发，交完旧键删掉
+      const stored = await waitFor(async () => {
+        const r = await invoke(sid, "list_message_queue", { conversationId })
+        const item = (r.ok || []).find((i) => i.id === QUEUE_ITEM_ID)
+        return item && item.status === "failed"
+          ? { failure: item.failureKind, items: r.ok.length }
+          : null
+      }, 20000)
       must(
         stored,
-        `localStorage 里那条没标上失败原因：${await lsGet(sid, key)}`
+        `服务端的排队消息里没有那条失败的；localStorage：${await lsGet(sid, key)}`
+      )
+      const gone = await waitForJs(
+        sid,
+        `return localStorage.getItem(arguments[0]) == null ? true : null;`,
+        [key]
+      )
+      must(
+        gone,
+        `交给服务端以后 localStorage 的旧键还在：${await lsGet(sid, key)}`
       )
       // 那个会话的 tab 不在前面时（重启后前面是别的 tab），它的整个面板是 visibility:hidden 的，排队区自然看不见。
       // 像用户一样点侧栏里的这个会话切过去，再要求看得见

@@ -128,6 +128,54 @@ public let drawerTapScript = """
 })();
 """
 
+/// 每个页面加载前注入：手指没动、抬起 150ms 还没等到 click 的，替它点一下按钮。WebKit 有两种情况会把一下点击吞掉
+/// （2026-12-08 折叠屏真机点击记录确认，网页没有 preventDefault、按钮也没被换掉）：
+/// - 贴着屏幕顶边（离顶边 15pt 以内）点：系统的下拉手势先抢着判断，WebKit 发了 touchend 却不发 click。
+///   设 `preferredScreenEdgesDeferringSystemGestures = .top` 试过，没用。
+/// - 智能体正在输出时点：WebKit 先发 mouseover，这时页面上正好冒出新内容，它当成「第一下是悬停」，不发 click。
+/// 补点以后，同一下迟到的 click（实测正常的 click 在抬起后 3–40ms 到，偶尔 200ms 多）拦掉，免得点两次；
+/// 下一下按下时上一下还没等到就马上补，连着快点也不丢。只补按钮、链接这类控件，输入框不碰（聚焦要真手势）。
+public let tapRescueScript = """
+(function () {
+  var CONTROLS = "button,a[href],[role=button],[role=menuitem],[role=tab],[role=option],[role=switch],[role=checkbox]"
+  var tap = null, late = null
+  function rescue(t) {
+    t.done = true
+    if (t.clicked || t.moved || !t.ended || !t.el.isConnected) return
+    var el = t.el.closest && t.el.closest(CONTROLS)
+    if (!el || el.disabled || el.getAttribute("aria-disabled") === "true") return
+    el.click()
+    late = { el: el, until: Date.now() + 1000 }
+  }
+  addEventListener("touchstart", function (e) {
+    if (tap && !tap.done) rescue(tap)
+    late = null
+    var t = e.touches[0]
+    tap = e.touches.length === 1 && t ? { el: e.target, x: t.clientX, y: t.clientY, t0: Date.now() } : null
+  }, { capture: true, passive: true })
+  addEventListener("touchmove", function (e) {
+    var t = e.touches[0]
+    if (tap && t && (Math.abs(t.clientX - tap.x) > 10 || Math.abs(t.clientY - tap.y) > 10)) tap.moved = true
+  }, { capture: true, passive: true })
+  addEventListener("touchend", function (e) {
+    var t = tap
+    if (!t || t.done) return
+    if (e.defaultPrevented || Date.now() - t.t0 > 800) { t.done = true; return }
+    t.ended = true
+    setTimeout(function () { if (!t.done) rescue(t) }, 150)
+  }, true)
+  addEventListener("click", function (e) {
+    if (late && e.isTrusted && Date.now() < late.until && late.el.contains(e.target)) {
+      late = null
+      e.stopImmediatePropagation()
+      e.preventDefault()
+      return
+    }
+    if (tap) tap.clicked = true
+  }, true)
+})();
+"""
+
 /// 本地启动页的地址。沿用 Tauri 壳的 `tauri://localhost/`：同一个应用编号下网页数据按来源存，
 /// 换了地址，启动页 localStorage 里已经存的服务器列表就读不到了。
 public let launcherURL = URL(string: "tauri://localhost/")!

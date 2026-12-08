@@ -12,7 +12,7 @@ packages:
     path: ShellCore
 settings:
   base:
-    MARKETING_VERSION: "1.2.6"
+    MARKETING_VERSION: "1.2.7"
     # 打包脚本传进来的才是真的构建号（UTC 时间 yymmddHHMM）
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"

@@ -185,6 +185,15 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(noPageScrollScript.contains("body.scrollHeight <= base"))
     }
 
+    func testTapRescueScriptClicksOnlyControlsAndDropsLateClick() {
+        XCTAssertTrue(tapRescueScript.contains("}, 150)"))
+        XCTAssertTrue(tapRescueScript.contains("el.click()"))
+        XCTAssertTrue(tapRescueScript.contains("stopImmediatePropagation"))
+        XCTAssertTrue(tapRescueScript.contains("e.isTrusted"))
+        XCTAssertTrue(tapRescueScript.contains("el.disabled"))
+        XCTAssertFalse(tapRescueScript.contains("input"))
+    }
+
     func testDrawerTapScriptMarksControlsInDialogs() {
         XCTAssertTrue(drawerTapScript.contains("data-base-ui-swipe-ignore"))
         XCTAssertTrue(drawerTapScript.contains("[role=dialog]"))

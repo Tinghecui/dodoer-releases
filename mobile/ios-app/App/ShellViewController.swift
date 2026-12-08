@@ -104,7 +104,7 @@ final class ShellViewController: UIViewController {
     /// 页面加载前后注入的脚本。记着的登录变了要整套重装（WKUserContentController 只能全删），下次加载页面起生效。
     private func installUserScripts(_ controller: WKUserContentController) {
         controller.removeAllUserScripts()
-        let start: [String] = [shellMarkerScript, serversMarkerScript, credentialsMarkerScript, fileInputScript, drawerTapScript]
+        let start: [String] = [shellMarkerScript, serversMarkerScript, credentialsMarkerScript, fileInputScript, drawerTapScript, tapRescueScript]
         for source in start {
             controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }

@@ -519,6 +519,27 @@ describe("done summary follows the import tallies", () => {
     expect(screen.queryByTestId("import-done-warning")).toBeNull()
   })
 
+  it.each([
+    ["restored", { restored: 1, not_found: 1 }],
+    ["refreshed", { updated: 1, not_found: 1 }],
+    ["skipped", { skipped: 1, not_found: 1 }],
+  ] as const)(
+    "%s plus a missing session counts as partially finished",
+    async (_name, tallies) => {
+      await importWith(tallies)
+
+      expect(screen.getByText("Import partially finished")).toBeVisible()
+      expect(
+        screen.getByText(
+          "1 of the selected sessions could not be found and were not imported."
+        )
+      ).toBeVisible()
+      expect(screen.queryByText("Selected sessions not imported")).toBeNull()
+      expect(screen.getByTestId("import-done-warning")).toBeInTheDocument()
+      expect(screen.queryByTestId("import-done-success")).toBeNull()
+    }
+  )
+
   it("failures keep the red warning and list the errors", async () => {
     await importWith({
       imported: 1,

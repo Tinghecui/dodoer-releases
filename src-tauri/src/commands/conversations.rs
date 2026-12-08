@@ -1882,6 +1882,21 @@ fn sig_from_turn_blocks(blocks: &[ContentBlock]) -> Option<Vec<UserContentSig>> 
     Some(sig)
 }
 
+/// 和 `==` 一样逐块比，只是图不比字节和格式：同一个位置上都是图就算对上。
+///
+/// 智能体写进记录的图不一定是发出去的那串字节：大截图会被智能体缩小（有时
+/// 换成别的格式）再存，按字节比就永远认不出这一轮带图的提问（#2753）。只在
+/// 能证明这一轮从哪开始时用（见 [`apply_in_flight_message_id`]），那时候候选
+/// 只有这一轮自己写的用户轮次。
+fn same_prompt_ignoring_image_bytes(a: &[UserContentSig], b: &[UserContentSig]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pair| match pair {
+            (UserContentSig::Text(x), UserContentSig::Text(y)) => x == y,
+            (UserContentSig::Image { .. }, UserContentSig::Image { .. }) => true,
+            _ => false,
+        })
+}
+
 /// How many USER turns [`apply_in_flight_message_id`]'s walk will compare
 /// before giving up.
 ///
@@ -2039,7 +2054,16 @@ fn apply_in_flight_message_id(
     // median of 44 and a p90 of 317. Any N small enough to bound the hazard
     // voids the stamp part-way through most ordinary rounds, mid-turn, which is
     // the exact failure this walk exists to remove.
+    //
+    // Images (#2753): the agent may store a different encoding of the image it
+    // was sent (a large screenshot is downscaled before it is written), so a
+    // byte comparison never finds an image prompt. Once the gate has fired the
+    // candidates are only this round's own user turns, and there an image is
+    // matched by position alone (text still verbatim) — `loose_idx`. Without
+    // the gate the walk may have reached earlier rounds, where the same words
+    // with a different picture are a different prompt, so bytes still count.
     let mut target_idx: Option<usize> = None;
+    let mut loose_idx: Option<usize> = None;
     let mut matched = 0usize;
     let mut user_turns_seen = 0usize;
     let mut gate_fired = false;
@@ -2060,15 +2084,21 @@ fn apply_in_flight_message_id(
         if user_turns_seen > MAX_IN_FLIGHT_WALK_USER_TURNS {
             return None;
         }
-        if sig_from_turn_blocks(&turns[i].blocks).as_ref() == Some(&want) {
+        let Some(sig) = sig_from_turn_blocks(&turns[i].blocks) else {
+            continue;
+        };
+        if sig == want {
             matched += 1;
             target_idx = Some(i);
+        }
+        if same_prompt_ignoring_image_bytes(&sig, &want) {
+            loose_idx = Some(i);
         }
     }
     if !gate_fired && matched > 1 {
         return None;
     }
-    let target_idx = target_idx?;
+    let target_idx = if gate_fired { loose_idx } else { target_idx }?;
 
     // Never create a duplicate id. The broadcast id is normally disjoint from
     // parser `turn-N` ids (and `is_reserved_turn_id` in the manager rejects a
@@ -4494,6 +4524,94 @@ mod tests {
         let mut turns = vec![image_turn("turn-0", "AAAA")];
         apply_in_flight_message_id(&mut turns, &pending_image("msg-live", "BBBB"), Some(turn_started()));
         assert_eq!(turns[0].id, "turn-0", "different image bytes → no stamp");
+    }
+
+    /// 带截图的消息（#2753）：智能体写进记录的图和发出去的不是同一串字节
+    /// （大截图会被智能体缩小、换格式再存），按字节比就认不出这一轮的提问，
+    /// 不打标记，前端就把这条消息显示两遍、这一轮拆成两段。能证明这一轮从哪
+    /// 开始时（前面有更早的轮次），图只按「这个位置有一张图」比，文字照旧
+    /// 逐字比。
+    #[test]
+    fn stamps_image_prompt_whose_bytes_the_agent_rewrote_within_this_round() {
+        let image_prompt = |id: &str, text: &str, data: &str, mime: &str, ts| MessageTurn {
+            id: id.into(),
+            role: TurnRole::User,
+            blocks: vec![
+                ContentBlock::Image {
+                    data: data.into(),
+                    mime_type: mime.into(),
+                    uri: None,
+                    image_id: None,
+                    byte_len: None,
+                },
+                ContentBlock::Text { text: text.into() },
+            ],
+            timestamp: ts,
+            usage: None,
+            duration_ms: None,
+            model: None,
+            completed_at: None,
+            agent_message_id: None,
+        };
+        let pending = |text: &str| crate::acp::session_state::PendingUserMessage {
+            message_id: "msg-live".into(),
+            blocks: vec![
+                crate::acp::types::UserMessageBlock::Image {
+                    data: "T1JJR0lOQUwtUE5H".into(),
+                    mime_type: "image/png".into(),
+                },
+                crate::acp::types::UserMessageBlock::Text { text: text.into() },
+            ],
+        };
+
+        // 前面有更早的一轮：这一轮从哪开始是确定的。
+        let mut turns = vec![
+            user_text_turn("old", "hello", at(-30)),
+            assistant_text_turn("old-a", "hi", at(-29), true),
+            image_prompt(
+                "turn-2",
+                "看看这张截图",
+                "UkVTSVpFRC1KUEVH",
+                "image/jpeg",
+                at(1),
+            ),
+            assistant_text_turn("turn-3", "ran 2 commands", at(2), false),
+        ];
+        let stamped =
+            apply_in_flight_message_id(&mut turns, &pending("看看这张截图"), Some(turn_started()));
+        assert_eq!(stamped.as_deref(), Some("msg-live"));
+        assert_eq!(turns[2].id, "msg-live", "图被改写过也认得出这一轮的提问");
+        assert_eq!(turns[0].id, "old");
+
+        // 文字不一样的照旧不认。
+        let mut turns = vec![
+            user_text_turn("old", "hello", at(-30)),
+            image_prompt(
+                "turn-1",
+                "另一句话",
+                "UkVTSVpFRC1KUEVH",
+                "image/jpeg",
+                at(1),
+            ),
+        ];
+        let stamped =
+            apply_in_flight_message_id(&mut turns, &pending("看看这张截图"), Some(turn_started()));
+        assert_eq!(stamped, None);
+        assert_eq!(turns[1].id, "turn-1");
+
+        // 证明不了这一轮从哪开始（整份记录都不早于开始时刻）：图照旧按字节比，
+        // 免得认成更早一轮里同样文字、另一张图的提问。
+        let mut turns = vec![image_prompt(
+            "turn-0",
+            "看看这张截图",
+            "UkVTSVpFRC1KUEVH",
+            "image/jpeg",
+            at(1),
+        )];
+        let stamped =
+            apply_in_flight_message_id(&mut turns, &pending("看看这张截图"), Some(turn_started()));
+        assert_eq!(stamped, None);
+        assert_eq!(turns[0].id, "turn-0");
     }
 
     #[test]

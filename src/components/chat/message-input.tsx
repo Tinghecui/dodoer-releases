@@ -2272,6 +2272,9 @@ export function MessageInput({
     // Prompting mode: enqueue instead of sending
     if (isPrompting && onEnqueue) {
       onEnqueue(draft, showModeSelector ? effectiveModeId : null)
+      // 图片跟着这条进了排队区，存着的草稿图片同步清掉（#2753）：草稿图片
+      // 还在读的时候同步保存那一步会跳过，读回来会把图又放回输入框。
+      if (effectiveDraftStorageKey) clearDraftImages(effectiveDraftStorageKey)
       resetComposer()
       return
     }

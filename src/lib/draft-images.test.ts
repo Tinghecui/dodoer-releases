@@ -110,6 +110,78 @@ describe("draft images (#2093)", () => {
     expect(hasStoredDraftImages("draft:b")).toBe(true)
   })
 
+  it("a read still waiting when the draft is sent brings nothing back (#2753)", async () => {
+    // 贴了图（还在写）、输入框这时挂上开始读、紧接着发出去：发送清掉了草稿，
+    // 排在后面的读不能把已经发出去的图再交回输入框。
+    void saveDraftImages("draft:a", [image("one")])
+    const loading = loadDraftImages("draft:a")
+    clearDraftImages("draft:a")
+    expect(await loading).toEqual([])
+    expect(hasStoredDraftImages("draft:a")).toBe(false)
+  })
+
+  // 存储读到一半（store.get 还没回来）时草稿被清掉或换了图：读回来的是旧图，
+  // 不能交回输入框，也不能把新存的那条索引误删。
+  function backendWithPausedGet() {
+    const memory = createMemoryDraftImageBackend()
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let started: () => void = () => {}
+    const getStarted = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const paused: DraftImageBackend = {
+      ...memory,
+      get: async (key) => {
+        started()
+        await gate
+        return memory.get(key)
+      },
+    }
+    return { memory, paused, release, getStarted }
+  }
+
+  it("a read already in flight when the draft is sent brings nothing back (#2753)", async () => {
+    const { memory, paused, release, getStarted } = backendWithPausedGet()
+    await memory.put("draft:a", [image("one")])
+    localStorage.setItem(
+      "codeg:message-input-draft-images:v1",
+      JSON.stringify({ "draft:a": 4 })
+    )
+    __setDraftImageBackendForTests(paused)
+    const loading = loadDraftImages("draft:a")
+    await getStarted
+    clearDraftImages("draft:a")
+    release()
+    expect(await loading).toEqual([])
+    expect(hasStoredDraftImages("draft:a")).toBe(false)
+  })
+
+  it("a read in flight when the draft gets new images returns nothing and keeps the new index", async () => {
+    const { memory, paused, release, getStarted } = backendWithPausedGet()
+    __setDraftImageBackendForTests(paused)
+    // 存储里还没有这份草稿（读出来是空的），读的时候又存了一张新的
+    localStorage.setItem(
+      "codeg:message-input-draft-images:v1",
+      JSON.stringify({ "draft:a": 4 })
+    )
+    const loading = loadDraftImages("draft:a")
+    await getStarted
+    const saving = saveDraftImages("draft:a", [image("two", "dHdv")])
+    release()
+    expect(await loading).toEqual([])
+    await saving
+    expect(hasStoredDraftImages("draft:a")).toBe(true)
+    expect(
+      memory
+        .dump()
+        .get("draft:a")
+        ?.map((i) => i.id)
+    ).toEqual(["two"])
+  })
+
   it("does nothing without a storage backend", async () => {
     __setDraftImageBackendForTests(null)
     const result = await saveDraftImages("draft:a", [image("one")])

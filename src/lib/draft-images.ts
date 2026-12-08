@@ -130,6 +130,7 @@ export function __setDraftImageBackendForTests(
   testBackend = backend
   indexCache = null
   writeChains.clear()
+  draftRevisions.clear()
 }
 
 function backend(): DraftImageBackend | null {
@@ -224,6 +225,19 @@ export function hasStoredDraftImages(draftKey: string): boolean {
 // 同时排在两份草稿的队里。
 const writeChains = new Map<string, Promise<unknown>>()
 
+// 每份草稿的图片被存、清、挪过几次（只在内存里）。读的时候记下开头的
+// 次数，读回来发现变了，说明读的这段时间里草稿已经被清掉或换了图
+// （#2753：发出去了），读到的是旧图，不能交回输入框。
+const draftRevisions = new Map<string, number>()
+
+function bumpDraftRevision(draftKey: string): void {
+  draftRevisions.set(draftKey, (draftRevisions.get(draftKey) ?? 0) + 1)
+}
+
+function draftRevision(draftKey: string): number {
+  return draftRevisions.get(draftKey) ?? 0
+}
+
 function enqueueWrite<T>(
   draftKeys: string | readonly string[],
   task: () => Promise<T>
@@ -299,6 +313,7 @@ export function saveDraftImages(
     return Promise.resolve({ dropped, failed: false })
   }
   // 存的时候按「这次的大小」记索引：判断空草稿、算总量都马上用得上
+  bumpDraftRevision(draftKey)
   setIndexEntry(draftKey, keptSize)
   return enqueueWrite(draftKey, async () => {
     try {
@@ -316,9 +331,16 @@ export function saveDraftImages(
 export function loadDraftImages(draftKey: string): Promise<StoredDraftImage[]> {
   const store = backend()
   if (!store || !hasStoredDraftImages(draftKey)) return Promise.resolve([])
+  // 草稿在排队等读、或者读到一半时被清了、换了图（发出去了、删光了，
+  // #2753）：读出来的是已经发走的旧图，不能交回输入框，也不能按「读出来
+  // 是空的」去删别人新记的索引。
+  const revision = draftRevision(draftKey)
+  const changed = () => draftRevision(draftKey) !== revision
   return enqueueWrite(draftKey, async () => {
+    if (changed() || !hasStoredDraftImages(draftKey)) return []
     try {
       const images = (await store.get(draftKey)) ?? []
+      if (changed()) return []
       const valid = images.filter(
         (image) =>
           image &&
@@ -345,6 +367,7 @@ export function loadDraftImages(draftKey: string): Promise<StoredDraftImage[]> {
 export function clearDraftImages(draftKey: string): void {
   const store = backend()
   const had = hasStoredDraftImages(draftKey)
+  bumpDraftRevision(draftKey)
   setIndexEntry(draftKey, null)
   if (!store || !had) return
   void enqueueWrite(draftKey, async () => {
@@ -362,6 +385,8 @@ export function moveDraftImages(fromKey: string, toKey: string): void {
   const store = backend()
   if (!store) return
   const size = readIndex()[fromKey] ?? 0
+  bumpDraftRevision(fromKey)
+  bumpDraftRevision(toKey)
   setIndexEntry(toKey, size)
   setIndexEntry(fromKey, null)
   void enqueueWrite([fromKey, toKey], async () => {

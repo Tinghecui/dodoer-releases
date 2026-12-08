@@ -5276,4 +5276,60 @@ describe("MessageInput draft images survive a reload", () => {
         ?.map((i) => i.data)
     ).toEqual(["ZHJhZnQ="])
   })
+
+  // #2753：回合进行中发消息会进排队区。存着的草稿图片还在读的时候就发了，
+  // 读回来不能把这张图又放回输入框。
+  it("does not bring stored images back after queueing while they load", async () => {
+    await backend.put(draftKey, [
+      {
+        id: "old",
+        data: "b2xk",
+        uri: null,
+        name: "old.png",
+        mimeType: "image/png",
+      },
+    ])
+    localStorage.setItem(
+      "codeg:message-input-draft-images:v1",
+      JSON.stringify({ [draftKey]: 4 })
+    )
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    __setDraftImageBackendForTests({
+      ...backend,
+      get: async (key) => {
+        await gate
+        return backend.get(key)
+      },
+    })
+    const onEnqueue = vi.fn()
+    render(
+      tree({
+        isPrompting: true,
+        disabled: true,
+        onCancel: vi.fn(),
+        onEnqueue,
+        steerChannel: "native",
+      })
+    )
+    await mounted()
+    const editor = composerHandle.current?.getEditor()
+    if (!editor) throw new Error("composer editor not mounted")
+    act(() => {
+      editor.commands.insertContent("look at this")
+    })
+    await userEvent.click(
+      screen.getByTitle(enMessages.Folder.chat.messageInput.queueMessage)
+    )
+    expect(onEnqueue).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      release()
+      await gate
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(attachmentsCapture.current?.imageAttachments ?? []).toEqual([])
+    expect(screen.queryByAltText("old.png")).toBeNull()
+  })
 })

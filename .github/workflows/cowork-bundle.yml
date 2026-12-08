@@ -5,8 +5,11 @@
 # 发布包含 cowork 的代码，从不进这个公开仓库：打好直接传成 cowork 上的草稿 Release，测试都过了再转正，没过就删（cowork-ci/release.sh）。
 # 封口同 cowork-test.yml；status「公开 CI / bundle」「公开 CI / publish」打在 cowork 那个提交上。
 # 设计见 cowork 仓库 .cowork/journal/2026-11-22-cowork-ci-public-runners.md。
+# 2026-12-08 起也从 cowork-codeg 的 control/ 目录打包（并仓库第 4 步，cowork-codeg 的 .cowork/design/control-plane-merge.md）：输入 repo=cowork-codeg、
+# subdir=control，由 cowork-codeg 的 control-release.yml 派过来。克隆的是 cowork-codeg（只取那一个提交），把 control/ 的树单独检出来再打；
+# Release 照旧发在 cowork（tag 打在它的 main 上），日志和 status（「公开 CI / control-bundle」「control-publish」）回到 cowork-codeg。两个输入不给时和原来完全一样。
 name: cowork-bundle
-run-name: "cowork-bundle ${{ inputs.version }} ${{ inputs.publish == 'yes' && '发版' || inputs.publish == 'draft' && '预演' || (inputs.pr && format('PR {0}', inputs.pr) || '只打包') }}"
+run-name: "cowork-bundle ${{ (inputs.repo && inputs.repo != 'cowork') && format('{0} ', inputs.repo) || '' }}${{ inputs.version }} ${{ inputs.publish == 'yes' && '发版' || inputs.publish == 'draft' && '预演' || (inputs.pr && format('PR {0}', inputs.pr) || '只打包') }}"
 
 on:
   workflow_dispatch:
@@ -35,13 +38,19 @@ on:
       tools_sha:
         description: "（预演用）被测的老提交里没有 deploy/ci/bundle.sh 时，用这个提交里的"
         default: ""
+      repo:
+        description: "从哪个私有仓库打包（cowork 或 cowork-codeg），status 和日志也回到它上面；Release 总是发在 cowork"
+        default: "cowork"
+      subdir:
+        description: "打哪个子目录（cowork 留空；cowork-codeg 填 control）"
+        default: ""
 
 permissions:
   contents: read
 
 # 发版按版本排队（同一个版本连着合两次：后一次开始时 Release 已经在了，只测不发）；PR 上新推送取消旧的
 concurrency:
-  group: "${{ inputs.publish == 'yes' && format('cowork-bundle-v{0}', inputs.version) || format('cowork-bundle-{0}', inputs.pr || inputs.sha) }}"
+  group: "${{ inputs.publish == 'yes' && format('cowork-bundle-v{0}', inputs.version) || format('cowork-bundle-{0}{1}', (inputs.repo && inputs.repo != 'cowork') && format('{0}-', inputs.repo) || '', inputs.pr || inputs.sha) }}"
   cancel-in-progress: ${{ inputs.publish != 'yes' && inputs.pr != '' }}
 
 jobs:
@@ -53,6 +62,8 @@ jobs:
     with:
       sha: ${{ inputs.sha }}
       head: ${{ inputs.head || inputs.sha }}
+      repo: ${{ inputs.repo || 'cowork' }}
+      subdir: ${{ inputs.subdir }}
 
   bundle:
     runs-on: ubuntu-24.04
@@ -68,9 +79,16 @@ jobs:
       VERSION: ${{ inputs.version }}
       PUBLISH: ${{ inputs.publish }}
       TOOLS_SHA: ${{ inputs.tools_sha }}
+      REPO_NAME: ${{ inputs.repo || 'cowork' }}
+      SUBDIR: ${{ inputs.subdir }}
     steps:
       - name: 检查输入
         run: |
+          # 只认这两种组合，别的仓库、别的目录一律不打
+          case "$REPO_NAME/$SUBDIR" in
+            cowork/ | cowork-codeg/control) ;;
+            *) echo "输入不对：repo=cowork 时 subdir 留空，repo=cowork-codeg 时 subdir 要是 control"; exit 1 ;;
+          esac
           [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$PR" =~ ^[0-9]*$ && "$TOOLS_SHA" =~ ^([0-9a-f]{40})?$ ]] || { echo "输入不对"; exit 1; }
           [[ "$VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]] || { echo "版本号不对"; exit 1; }
 
@@ -90,7 +108,7 @@ jobs:
           BOT_APP_ID: ${{ vars.BOT_APP_ID }}
           BOT_APP_KEY: ${{ secrets.BOT_APP_KEY }}
         run: |
-          t=$(node shell/.github/workflows/cowork-ci/app-token.mjs cowork,cowork-runtime contents=read) || exit 1
+          t=$(node shell/.github/workflows/cowork-ci/app-token.mjs "$REPO_NAME,cowork-runtime" contents=read) || exit 1
           echo "::add-mask::$t"
           echo "token=$t" >> "$GITHUB_OUTPUT"
 
@@ -118,7 +136,7 @@ jobs:
           BOT_APP_ID: ${{ vars.BOT_APP_ID }}
           BOT_APP_KEY: ${{ secrets.BOT_APP_KEY }}
         run: |
-          GH_TOKEN=$(node shell/.github/workflows/cowork-ci/app-token.mjs cowork contents=write,statuses=write) || exit 1
+          GH_TOKEN=$(node shell/.github/workflows/cowork-ci/app-token.mjs "$REPO_NAME" contents=write,statuses=write) || exit 1
           echo "::add-mask::$GH_TOKEN"
           export GH_TOKEN
           unset BOT_APP_KEY
@@ -138,6 +156,7 @@ jobs:
       VERSION: ${{ inputs.version }}
       PUBLISH: ${{ inputs.publish }}
       RELEASE_ID: ${{ needs.bundle.outputs.release_id }}
+      REPO_NAME: ${{ inputs.repo || 'cowork' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -152,7 +171,9 @@ jobs:
           BOT_APP_ID: ${{ vars.BOT_APP_ID }}
           BOT_APP_KEY: ${{ secrets.BOT_APP_KEY }}
         run: |
-          GH_TOKEN=$(node shell/.github/workflows/cowork-ci/app-token.mjs cowork contents=write,statuses=write) || exit 1
+          # Release 在 cowork 上，status 和日志回到 REPO_NAME：从 control/ 发版时令牌要两个仓库都够得着
+          repos=cowork; [[ "$REPO_NAME" == cowork ]] || repos="cowork,$REPO_NAME"
+          GH_TOKEN=$(node shell/.github/workflows/cowork-ci/app-token.mjs "$repos" contents=write,statuses=write) || exit 1
           echo "::add-mask::$GH_TOKEN"
           export GH_TOKEN
           unset BOT_APP_KEY
@@ -175,6 +196,7 @@ jobs:
       VERSION: ${{ inputs.version }}
       PUBLISH: ${{ inputs.publish }}
       RELEASE_ID: ${{ needs.bundle.outputs.release_id }}
+      REPO_NAME: ${{ inputs.repo || 'cowork' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -189,7 +211,9 @@ jobs:
           BOT_APP_ID: ${{ vars.BOT_APP_ID }}
           BOT_APP_KEY: ${{ secrets.BOT_APP_KEY }}
         run: |
-          GH_TOKEN=$(node shell/.github/workflows/cowork-ci/app-token.mjs cowork contents=write,statuses=write) || exit 1
+          # Release 在 cowork 上，status 和日志回到 REPO_NAME：从 control/ 发版时令牌要两个仓库都够得着
+          repos=cowork; [[ "$REPO_NAME" == cowork ]] || repos="cowork,$REPO_NAME"
+          GH_TOKEN=$(node shell/.github/workflows/cowork-ci/app-token.mjs "$repos" contents=write,statuses=write) || exit 1
           echo "::add-mask::$GH_TOKEN"
           export GH_TOKEN
           unset BOT_APP_KEY

@@ -9,7 +9,8 @@
 # 环境：W、SHA、HEAD_SHA（打 status 的提交，PR 头；空就不打）、GH_TOKEN（cowork 的 contents: write + statuses: write）、
 #       REPO_NAME（可选，默认 cowork）。cowork-codeg = 测的是它的 control/ 目录（cowork-test.yml 的 repo 输入，2026-12-01）：
 #       日志传到 cowork-codeg 的 Release「control-ci-logs」，status 打在 cowork-codeg 的提交上，context 是「公开 CI / control-<名字>」
-#       （那个仓库已经有自己的「公开 CI / …」，加前缀分开），GH_TOKEN 要是 cowork-codeg 的
+#       （那个仓库已经有自己的「公开 CI / …」，加前缀分开），GH_TOKEN 要是 cowork-codeg 的。
+#       2026-12-08 起 cowork-bundle.yml 从 control/ 打包、发版时也这样（control-bundle、control-publish）
 set -uo pipefail
 
 NAME=${1:?}; shift
@@ -17,7 +18,7 @@ NAME=${1:?}; shift
 # 按仓库定：传到哪、status 打到哪、context 和附件名的前缀、Release 建在哪个分支上、说明里怎么称呼
 case "${REPO_NAME:-cowork}" in
   cowork) REPO=Tinghecui/cowork REL=ci-logs TARGET=main CTX="" PREFIX=cowork-ci- TITLE="CI 日志" WHAT="cowork 测试、打包、发布" ;;
-  cowork-codeg) REPO=Tinghecui/cowork-codeg REL=control-ci-logs TARGET=product/v0.40.0 CTX=control- PREFIX=control-ci- TITLE="control/ 的 CI 日志" WHAT="control/ 目录（控制面）测试" ;;
+  cowork-codeg) REPO=Tinghecui/cowork-codeg REL=control-ci-logs TARGET=product/v0.40.0 CTX=control- PREFIX=control-ci- TITLE="control/ 的 CI 日志" WHAT="control/ 目录（控制面）测试、打包、发布" ;;
   *) echo "REPO_NAME 只认 cowork、cowork-codeg"; exit 2 ;;
 esac
 : "${W:?}" "${SHA:?}"

@@ -14,7 +14,8 @@
 #       TOOLS_SHA（可选，bundle：被测的老提交里还没有 deploy/ci/bundle.sh 时，用这个提交里的那份，发版预演用）、
 #       REPO_NAME（可选，默认 cowork：克隆 Tinghecui 下的哪个仓库，只认 cowork、cowork-codeg）、
 #       SUBDIR（可选，默认空：克隆后进这个子目录再跑，只认 control。2026-12-01 控制面并进 cowork-codeg 的 control/ 以后用；
-#       这时只取那一个提交，不拉历史。只管 unit、linux，打包还是从 cowork 仓库来）
+#       这时只取那一个提交，不拉历史。bundle 也认（2026-12-08，并仓库第 4 步）：打包脚本用 git archive HEAD 和仓库顶层，
+#       所以克隆后把 SUBDIR 那棵树单独做成一个没有父提交的提交、检出它，再在顶层照常打，打包脚本不用改，包的顶层也不多一层目录）
 set -uo pipefail
 
 MODE=${1:-}
@@ -24,7 +25,6 @@ REPO_NAME=${REPO_NAME:-cowork}
 SUBDIR=${SUBDIR:-}
 case "$REPO_NAME" in cowork | cowork-codeg) ;; *) echo "REPO_NAME 只认 cowork、cowork-codeg"; exit 2 ;; esac
 case "$SUBDIR" in "" | control) ;; *) echo "SUBDIR 只认空或 control"; exit 2 ;; esac
-if [[ "$MODE" == bundle && -n "$SUBDIR" ]]; then echo "bundle 还不支持 SUBDIR"; exit 2; fi
 # 这两个只给本脚本用，不传给被测的代码（它的环境和原来一样）
 export -n REPO_NAME SUBDIR
 mkdir -p "$W/out" "$W/st"
@@ -76,10 +76,30 @@ clone() {
   fi
   git checkout -q --detach FETCH_HEAD || return 1
   echo "被测：$(git rev-parse HEAD)（要的是 $SHA）"
+  if [[ "$MODE" == bundle && -n "$SUBDIR" ]]; then isolate || return 1; fi
   if [[ "$MODE" == bundle && ! -f deploy/ci/bundle.sh && -n "${TOOLS_SHA:-}" ]]; then
     git -c http.extraHeader="$(auth)" fetch -q "$URL" "$TOOLS_SHA" && git show FETCH_HEAD:deploy/ci/bundle.sh > "$W/st/bundle.sh" || return 1
     echo "deploy/ci/bundle.sh 用 ${TOOLS_SHA::9} 的"
   fi
+}
+
+# 打包用：把 SUBDIR 那棵树做成一个独立的提交（没有父提交），检出它。之后仓库顶层就是 SUBDIR 的内容，
+# deploy/ci/bundle.sh、build-bundle.sh（git rev-parse --show-toplevel、git archive HEAD、git status）和在 cowork 仓库里跑时一样。
+# 提交时间用被打包那个提交的（git archive 拿它当包里文件的时间），作者写死：同一个来源提交每次做出来的是同一个提交号（进 manifest.json）
+isolate() {
+  local src tree when c
+  src=$(git rev-parse HEAD) || return 1
+  tree=$(git rev-parse --verify -q "HEAD:$SUBDIR") || { echo "被测的提交里没有 $SUBDIR/"; return 1; }
+  when=$(git log -1 --format=%cI HEAD) || return 1
+  c=$(GIT_AUTHOR_NAME=cowork-ci GIT_AUTHOR_EMAIL=cowork-ci@users.noreply.github.com GIT_AUTHOR_DATE="$when" \
+    GIT_COMMITTER_NAME=cowork-ci GIT_COMMITTER_EMAIL=cowork-ci@users.noreply.github.com GIT_COMMITTER_DATE="$when" \
+    git commit-tree "$tree" -m "$SUBDIR/ of Tinghecui/$REPO_NAME@$src") || return 1
+  git checkout -q --detach "$c" || return 1
+  [[ -z "$(git status --porcelain)" ]] || { echo "检出 $SUBDIR/ 的树以后工作区不干净"; git status --porcelain | head -20; return 1; }
+  echo "打包用的提交：$c（$SUBDIR/ 的树 $tree，来源 $REPO_NAME@$src）"
+  echo "$REPO_NAME@$src $SUBDIR $c" > "$W/st/source"
+  # 已经在顶层了，后面不用再进子目录
+  SUBDIR=""
 }
 
 unit() {

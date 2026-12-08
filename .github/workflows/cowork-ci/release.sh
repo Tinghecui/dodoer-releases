@@ -9,7 +9,9 @@
 #                                       往 GITHUB_OUTPUT 写 id=<草稿的 id>；那个版本已经发过了就写 id= 并跳过
 #       release.sh publish <id>       转正
 #       release.sh discard <id>       删掉没转正的草稿
-# 环境：W、SHA、VERSION、PUBLISH、GH_TOKEN（cowork 的 contents: write）
+# 环境：W、SHA、VERSION、PUBLISH、GH_TOKEN（cowork 的 contents: write）、
+#       REPO_NAME（可选，默认 cowork）。cowork-codeg = 包是从它的 control/ 打的（2026-12-08，并仓库第 4 步）：Release 照旧建在 cowork 上，
+#       但 SHA 是 cowork-codeg 的提交，cowork 里没有，tag 改打在 cowork 的 main 上（那个仓库冻结以后 main 不再动，只放 Release）
 set -uo pipefail
 
 CMD=${1:-}
@@ -25,6 +27,11 @@ pub() { echo "$*" >&3; }
 pub "COWORK-BEGIN"
 
 REPO=Tinghecui/cowork
+case "${REPO_NAME:-cowork}" in
+  cowork) TARGET=$SHA ;;
+  cowork-codeg) TARGET=main ;;
+  *) echo "REPO_NAME 只认 cowork、cowork-codeg"; exit 2 ;;
+esac
 TAG="v$VERSION"
 [[ "${PUBLISH:-}" == draft ]] && TAG="ci-dryrun-${GITHUB_RUN_ID:-0}"
 
@@ -44,6 +51,7 @@ draft() {
   for old in $(drafts "$TAG"); do echo "删掉旧草稿 $old"; gh api -X DELETE "repos/$REPO/releases/$old" || return 1; done
   local files=("$W/dist/cowork-$VERSION.tar.gz" "$W/dist/cowork-$VERSION.tar.gz.sha256" "$W/dist/bootstrap.sh")
   ls -l "${files[@]}" || return 1
+  [[ -f "$W/st/source" ]] && echo "来源：$(cat "$W/st/source")"
   [[ "$(find "$W/dist" -maxdepth 1 -type f | wc -l)" == 3 ]] || { echo "dist 里不是正好三个文件"; ls -la "$W/dist"; return 1; }
   notes="$(cat "$W/st/notes.md" 2> /dev/null)"
   notes="${notes:-Cowork $VERSION。}
@@ -51,7 +59,7 @@ draft() {
 安装见 docs/install.md，升级：\`cowork upgrade $VERSION\`（或门户「版本」页）。"
   local title="Cowork $VERSION"
   [[ "$PUBLISH" == draft ]] && title="预演 Cowork $VERSION（cowork-bundle 的发版预演，会删）"
-  gh release create "$TAG" "${files[@]}" -R "$REPO" --draft --target "$SHA" --title "$title" --notes "$notes" || return 1
+  gh release create "$TAG" "${files[@]}" -R "$REPO" --draft --target "$TARGET" --title "$title" --notes "$notes" || return 1
   id=$(drafts "$TAG" | head -1)
   [[ -n "$id" ]] || { echo "草稿建了但找不到"; return 1; }
   gh api "repos/$REPO/releases/$id" -q '{draft, tag_name, target_commitish, assets: [.assets[] | {name, size}]}'
@@ -70,7 +78,7 @@ publish() {
     gh api -X DELETE "repos/$REPO/releases/$ID"
     return 0
   fi
-  # 转正：GitHub 这时才把 tag 打在 target_commitish（SHA）上；make_latest 同私有 publish（gh release create 的默认）
+  # 转正：GitHub 这时才把 tag 打在 target_commitish（SHA；从 cowork-codeg 打的包是 cowork 的 main）上；make_latest 同私有 publish（gh release create 的默认）
   gh api -X PATCH "repos/$REPO/releases/$ID" -F draft=false -f make_latest=true -q '{tag_name, draft, html_url}' || return 1
   local t
   t=$(gh api "repos/$REPO/git/ref/tags/$TAG" -q .object.sha) || return 1

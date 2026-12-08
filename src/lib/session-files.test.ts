@@ -991,6 +991,94 @@ describe("整篇写入已经存在的文件算修改", () => {
     })
   })
 
+  // 实时跑完、没刷新时：后端把 Claude 的 Write 按 diff 块重建成编辑的样子
+  // （old_string 是整篇旧文件、new_string 是新内容），结果里没有 @@ 补丁，
+  // 前端按输入的样子把它认成 edit
+  function liveRewrite(id: string, toolId: string): MessageTurn {
+    return editTurn(
+      id,
+      toolId,
+      "/repo/notes.md",
+      "line1\nline2-edited\n",
+      "alpha\nbeta\n"
+    )
+  }
+
+  it("实时形状的整篇覆盖后再编辑，回复卡片显示这一轮的净改动", () => {
+    const [file] = extractReplyFileChanges([
+      liveRewrite("a1", "t1"),
+      editTurn("a2", "t2", "/repo/notes.md", "beta", "beta-edited"),
+    ])
+    expect({ additions: file.additions, deletions: file.deletions }).toEqual({
+      additions: 2,
+      deletions: 2,
+    })
+  })
+
+  it("实时形状的整篇覆盖后再编辑，消息导航各条相加也是净改动", () => {
+    const [group] = extractSessionFilesGrouped([
+      userTurn("u1", "go"),
+      liveRewrite("a1", "t1"),
+      editTurn("a2", "t2", "/repo/notes.md", "beta", "beta-edited"),
+    ])
+    expect({
+      additions: group.files.reduce((sum, f) => sum + f.additions, 0),
+      deletions: group.files.reduce((sum, f) => sum + f.deletions, 0),
+    }).toEqual({ additions: 2, deletions: 2 })
+  })
+
+  it("第二步改的内容不在第一步的新内容里时，照旧相加", () => {
+    const turns = [
+      liveRewrite("a1", "t1"),
+      editTurn("a2", "t2", "/repo/notes.md", "gamma", "gamma-edited"),
+    ]
+    const [file] = extractReplyFileChanges(turns)
+    expect({ additions: file.additions, deletions: file.deletions }).toEqual({
+      additions: 3,
+      deletions: 3,
+    })
+    const [group] = extractSessionFilesGrouped([userTurn("u1", "go"), ...turns])
+    expect({
+      additions: group.files.reduce((sum, f) => sum + f.additions, 0),
+      deletions: group.files.reduce((sum, f) => sum + f.deletions, 0),
+    }).toEqual({ additions: 3, deletions: 3 })
+  })
+
+  it("第一步只是一段编辑、之后全文替换（replace_all）时，不往那一段上套，照旧相加", () => {
+    // 全文替换会改到那一段以外的地方，只套在那一段上会少算
+    const replaceAll = editTurn("a2", "t2", "/repo/notes.md", "foo", "bar")
+    const block = replaceAll.blocks[0] as { input_preview: string }
+    block.input_preview = JSON.stringify({
+      ...JSON.parse(block.input_preview),
+      replace_all: true,
+    })
+    const turns = [
+      editTurn("a1", "t1", "/repo/notes.md", "foo(1)", "foo(2)"),
+      replaceAll,
+    ]
+    const [file] = extractReplyFileChanges(turns)
+    expect({ additions: file.additions, deletions: file.deletions }).toEqual({
+      additions: 2,
+      deletions: 2,
+    })
+    const [group] = extractSessionFilesGrouped([userTurn("u1", "go"), ...turns])
+    expect({
+      additions: group.files.reduce((sum, f) => sum + f.additions, 0),
+      deletions: group.files.reduce((sum, f) => sum + f.deletions, 0),
+    }).toEqual({ additions: 2, deletions: 2 })
+  })
+
+  it("第一步只是一段编辑、之后整篇写入时，不拿那一段和全文比，照旧相加", () => {
+    const [file] = extractReplyFileChanges([
+      editTurn("a1", "t1", "/repo/notes.md", "b", "B"),
+      writeWithOutput("a2", "t2", "a\nB\nc\n", OVERWRITE_PATCH),
+    ])
+    expect({ additions: file.additions, deletions: file.deletions }).toEqual({
+      additions: 2,
+      deletions: 2,
+    })
+  })
+
   it("补丁只覆盖文件中间一段时，用写入的内容补齐没变的行", () => {
     // 原文 a..f，只改了 d；补丁只带 b..f 这一段
     const patch =

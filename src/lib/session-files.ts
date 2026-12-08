@@ -928,8 +928,12 @@ interface FileLineState {
   content: string | null
   // 原有文件在这一轮改之前的全文：第一次改它的是整篇覆盖、能从覆盖补丁和写入
   // 的内容反推出原文时才知道，知道了 additions / deletions 记的是原文到现在
-  // 内容的净差；不知道（null）就把每次改动的增删相加
+  // 内容的净差；不知道（null）就把每次改动的增删相加。第一步是一段已知原文
+  // 和新文的编辑时，记的是那一段的原文（见 baselineIsFragment）
   baseline: string | null
+  // baseline / content 只是文件里的一段（第一步编辑的原文和新文），不是全文：
+  // 之后能套进这段的编辑照样算净差，整篇写入就不能拿来和这段比了
+  baselineIsFragment: boolean
   // 这一轮改过它几次
   ops: number
 }
@@ -942,6 +946,7 @@ function emptyFileLineState(): FileLineState {
     created: false,
     content: null,
     baseline: null,
+    baselineIsFragment: false,
     ops: 0,
   }
 }
@@ -1023,6 +1028,7 @@ function applyFileOp(
   if (createsFile) {
     acc.created = true
     acc.baseline = null
+    acc.baselineIsFragment = false
     acc.content = op.created
     acc.additions =
       op.created !== null ? countLines(op.created) : (diff?.additions ?? 0)
@@ -1049,14 +1055,38 @@ function applyFileOp(
     if (overwritePatch !== null && firstOp && op.created !== null) {
       acc.baseline = overwriteBaseline(overwritePatch, op.created)
     }
+    const firstEdit = op.edits?.length === 1 ? op.edits[0] : null
+    if (
+      firstOp &&
+      firstEdit &&
+      firstEdit.oldText &&
+      !firstEdit.replaceAll &&
+      toolName !== "write" &&
+      op.created === null
+    ) {
+      // 第一步是一段已知原文和新文的编辑（实时跑完的 Write 覆盖也是这个样子：
+      // 原文是整篇旧文件）：记下这一段，之后的编辑落在这段里时按这段的净差
+      // 算，就是整个文件的净差。这一步本身的增删照旧用工具报的
+      acc.baseline = firstEdit.oldText
+      acc.baselineIsFragment = true
+      acc.content = firstEdit.newText
+      acc.additions = diff?.additions ?? 0
+      acc.deletions = diff?.deletions ?? 0
+      return
+    }
     let next: string | null = null
     if (acc.baseline !== null) {
       if (toolName === "write" || op.created !== null) {
-        next = op.created
+        // 整篇写入只能和原文全文比，只知道一段时套不上
+        next = acc.baselineIsFragment ? null : op.created
       } else if (acc.content !== null) {
+        // 全文替换（replace_all）会改到那一段以外的地方，只知道一段时套上去
+        // 会少算，退回相加
         next = op.edits
-          ? applyTextEdits(acc.content, op.edits)
-          : op.patchHunks
+          ? acc.baselineIsFragment && op.edits.some((edit) => edit.replaceAll)
+            ? null
+            : applyTextEdits(acc.content, op.edits)
+          : op.patchHunks && !acc.baselineIsFragment
             ? applyPatchHunks(acc.content, op.patchHunks)
             : null
       }
@@ -1069,6 +1099,7 @@ function applyFileOp(
     } else {
       // 不知道原文或套不上：从这里起照旧相加
       acc.baseline = null
+      acc.baselineIsFragment = false
       acc.content = null
       acc.additions += diff?.additions ?? 0
       acc.deletions += diff?.deletions ?? 0

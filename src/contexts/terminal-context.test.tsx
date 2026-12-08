@@ -8,6 +8,7 @@ import {
 import { useFolderTabsStore } from "@/stores/folder-tabs-store"
 import {
   resetTerminalFocusIntentForTests,
+  subscribeTerminalFocusIntent,
   takeTerminalFocusIntent,
 } from "@/lib/terminal-focus-intent"
 
@@ -910,6 +911,22 @@ describe("TerminalProvider follows the active project", () => {
         >
           Pick first
         </button>
+        <button
+          onClick={() =>
+            terminal.activeTabId &&
+            terminal.switchTerminal(terminal.activeTabId)
+          }
+        >
+          Pick active
+        </button>
+        <button
+          onClick={() =>
+            terminal.tabs[0] &&
+            terminal.closeOtherTerminals(terminal.tabs[0].id)
+          }
+        >
+          Close others
+        </button>
         <span data-testid="tabs">
           {terminal.tabs.map((tab) => `${tab.folderId}:${tab.id}`).join(",")}
         </span>
@@ -1013,6 +1030,43 @@ describe("TerminalProvider follows the active project", () => {
     goTo(7)
     expect(takeTerminalFocusIntent(a1.id)).toBe(false)
     expect(takeTerminalFocusIntent(a2.id)).toBe(false)
+  })
+
+  // #2657：再点已经选中的终端标签，它不会再「变成当前」，要通知当前的终端拿光标。
+  it("tells the current terminal when the user picks it again", () => {
+    const { tabs, active } = setup()
+    fireEvent.click(screen.getByRole("button", { name: "New" }))
+    resetTerminalFocusIntentForTests()
+    const [a] = tabs()
+    expect(active()).toBe(a.id)
+    const heard: string[] = []
+    const unsubscribe = subscribeTerminalFocusIntent((id) => heard.push(id))
+
+    fireEvent.click(screen.getByRole("button", { name: "Pick active" }))
+
+    expect(heard).toEqual([a.id])
+    expect(active()).toBe(a.id)
+    unsubscribe()
+  })
+
+  // #2451：「关闭其它」留下的终端是用户选的，它拿光标。
+  it("marks the terminal kept by close-others for focus", () => {
+    const { tabs, active } = setup()
+    fireEvent.click(screen.getByRole("button", { name: "New" }))
+    fireEvent.click(screen.getByRole("button", { name: "New" }))
+    resetTerminalFocusIntentForTests()
+    const [a1, a2] = tabs()
+    expect(active()).toBe(a2.id)
+    const heard: string[] = []
+    const unsubscribe = subscribeTerminalFocusIntent((id) => heard.push(id))
+
+    fireEvent.click(screen.getByRole("button", { name: "Close others" }))
+
+    expect(tabs().map((t) => t.id)).toEqual([a1.id])
+    expect(active()).toBe(a1.id)
+    expect(heard).toEqual([a1.id])
+    expect(takeTerminalFocusIntent(a1.id)).toBe(true)
+    unsubscribe()
   })
 })
 

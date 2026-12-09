@@ -4665,12 +4665,13 @@ pub(crate) fn to_git_literal_pathspec(path: &str) -> String {
 /// `"path/\344\270\255\346\226\207.txt"`.  With `core.quotePath=false`
 /// the octal escapes are gone, but the quotes may still appear for paths
 /// with spaces, tabs, etc.
+/// 不 trim：文件名首尾的空格是名字的一部分，git 也不会给它加引号（#2628）。
+/// 行尾的换行已经被 `lines()` 去掉了。
 fn unquote_git_path(path: &str) -> String {
-    let trimmed = path.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        trimmed[1..trimmed.len() - 1].to_string()
+    if path.len() >= 2 && path.starts_with('"') && path.ends_with('"') {
+        path[1..path.len() - 1].to_string()
     } else {
-        trimmed.to_string()
+        path.to_string()
     }
 }
 
@@ -5932,11 +5933,11 @@ pub async fn read_file_base64(
     path: String,
     max_bytes: Option<usize>,
 ) -> Result<String, AppCommandError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
+    // 只用 trim 判空，路径原样用：文件名末尾的空格是名字的一部分（#2628）。
+    if path.trim().is_empty() {
         return Err(AppCommandError::invalid_input("Path cannot be empty"));
     }
-    let target = PathBuf::from(trimmed);
+    let target = PathBuf::from(path);
     if !target.exists() {
         return Err(AppCommandError::not_found("File does not exist"));
     }
@@ -11850,6 +11851,36 @@ branch refs/heads/main";
             clone_repository_core(&url, source.to_str().unwrap(), None, &db, scratch.path()).await;
         assert!(result.is_err(), "clone of an option-shaped url succeeded");
         assert!(!marker.exists(), "clone treated the url as --upload-pack");
+    }
+
+    /// #2628：文件名末尾带空格的文件也要能读出来（附加、预览），路径不能被 trim 掉空格。
+    #[tokio::test]
+    async fn read_file_base64_keeps_trailing_space_in_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("note.txt ");
+        std::fs::write(&file, b"hi").expect("write");
+        let path = file.to_string_lossy().to_string();
+
+        let b64 = read_file_base64(path, None).await.expect("read");
+        assert_eq!(b64, "aGk=");
+
+        let err = read_file_base64("   ".to_string(), None).await.unwrap_err();
+        assert_eq!(err.message, "Path cannot be empty");
+    }
+
+    /// #2628：暂存详情、提交详情的文件列表里，首尾带空格的文件名要原样保留。
+    #[test]
+    fn git_file_list_parsers_keep_spaces_around_paths() {
+        assert_eq!(unquote_git_path(" lead.txt "), " lead.txt ");
+        assert_eq!(unquote_git_path("\"quoted\""), "quoted");
+        assert_eq!(
+            parse_raw_file_line(":100644 100644 abc def M\tnote.txt "),
+            Some(("M".to_string(), "note.txt ".to_string()))
+        );
+        assert_eq!(
+            parse_numstat_file_line("1\t2\t lead.txt"),
+            Some((1, 2, " lead.txt".to_string()))
+        );
     }
 }
 

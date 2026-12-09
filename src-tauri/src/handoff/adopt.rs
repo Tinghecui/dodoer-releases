@@ -44,6 +44,11 @@ pub struct BootHandoff {
     pub connections: Vec<BootConnection>,
     /// 清单里有、但 fd 已经不在的连接（`connection_id` 和原因），不认领。
     pub dropped: Vec<(String, String)>,
+    /// 上一代听的接来的 socket（清单的 `listener_fd`，#2765），已经补上 close-on-exec。
+    /// `main` 拿走它接着听。
+    pub listener: Option<OwnedFd>,
+    /// 清单里有 `listener_fd`、但收不下来（不开着、不是在听的 socket）的原因。
+    pub listener_problem: Option<String>,
 }
 
 /// 一条要认领的连接：清单里那一项，加上已经收进来的三个 fd 和临时目录。
@@ -100,6 +105,13 @@ fn take_at_boot_as(
             manifest.daemon_pid
         ));
     }
+    let (listener, listener_problem) = match manifest.listener_fd {
+        None => (None, None),
+        Some(fd) => match crate::web::listen_fd::adopt(fd) {
+            Ok(fd) => (Some(fd), None),
+            Err(reason) => (None, Some(reason)),
+        },
+    };
     let mut connections = Vec::with_capacity(manifest.connections.len());
     let mut dropped = Vec::new();
     for entry in manifest.connections {
@@ -129,6 +141,8 @@ fn take_at_boot_as(
     BootFinding::Found(BootHandoff {
         connections,
         dropped,
+        listener,
+        listener_problem,
     })
 }
 

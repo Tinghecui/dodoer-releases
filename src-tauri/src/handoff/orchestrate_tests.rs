@@ -52,6 +52,10 @@ struct FakeHost {
     log: Arc<Mutex<Vec<String>>>,
     background: Vec<i32>,
     db_held: Arc<AtomicBool>,
+    /// daemon 听的接来的 socket（#2765）。
+    listener: Option<i32>,
+    /// 停没停 accept（#2765）。
+    accept_paused: Arc<AtomicBool>,
 }
 
 impl FakeHost {
@@ -63,6 +67,8 @@ impl FakeHost {
             log: Arc::default(),
             background: vec![77],
             db_held: Arc::default(),
+            listener: None,
+            accept_paused: Arc::default(),
         }
     }
 
@@ -228,6 +234,14 @@ impl HandoffHost for FakeHost {
         self.db_held.store(true, Ordering::SeqCst);
         Ok(Box::new(DbHold(Arc::clone(&self.db_held))))
     }
+
+    fn listener_fd(&self) -> Option<i32> {
+        self.listener
+    }
+
+    fn pause_accepting(&self, paused: bool) {
+        self.accept_paused.store(paused, Ordering::SeqCst);
+    }
 }
 
 /// `execve` 那一刻看到的。
@@ -236,6 +250,7 @@ struct AtExec {
     keep: Vec<i32>,
     gate_closed: bool,
     db_held: bool,
+    accept_paused: bool,
     manifest: HandoffManifest,
     intent: serde_json::Value,
     resume: serde_json::Value,
@@ -256,6 +271,7 @@ struct FakeReplacement {
     at_exec: Mutex<Option<AtExec>>,
     gate: PromptGate,
     db_held: Arc<AtomicBool>,
+    accept_paused: Arc<AtomicBool>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -271,6 +287,7 @@ impl FakeReplacement {
             at_exec: Mutex::default(),
             gate: host.gate.clone(),
             db_held: Arc::clone(&host.db_held),
+            accept_paused: Arc::clone(&host.accept_paused),
             log: Arc::clone(&host.log),
         }
     }
@@ -314,6 +331,7 @@ impl Replacement for FakeReplacement {
             keep: keep.to_vec(),
             gate_closed: self.gate.is_closed(),
             db_held: self.db_held.load(Ordering::SeqCst),
+            accept_paused: self.accept_paused.load(Ordering::SeqCst),
             manifest: crate::handoff::read(&manifest_path(&self.data_dir)).unwrap(),
             intent: read_json(&self.data_dir.join(INTENT_FILE)),
             resume: read_json(&self.data_dir.join(RESUME_FILE)),
@@ -446,6 +464,53 @@ async fn idle_connections_are_handed_over_with_fallback_files_then_exec() {
     assert!(!host.db_held.load(Ordering::SeqCst));
     let left: Vec<_> = std::fs::read_dir(host.dir.path()).unwrap().collect();
     assert!(left.is_empty(), "兜底文件和清单都撤掉：{left:?}");
+}
+
+/// daemon 听的是接来的 socket（#2765）：它跟着带过去、记进清单（版本 3）。
+#[tokio::test]
+async fn an_inherited_listener_is_kept_across_exec_and_listed() {
+    let host = FakeHost {
+        listener: Some(3),
+        ..FakeHost::new(vec![FakeConn::idle("a", 1)])
+    };
+    let replacement = FakeReplacement::for_host(&host);
+    let _ = hand_off(&host, &replacement, Duration::ZERO).await;
+    let at = replacement.at_exec();
+    assert_eq!(
+        at.manifest.version,
+        crate::handoff::LISTENER_MANIFEST_VERSION
+    );
+    assert_eq!(at.manifest.listener_fd, Some(3));
+    assert!(at.keep.contains(&3), "{:?}", at.keep);
+    assert_eq!(at.keep.len(), 4, "三个管道加监听 socket：{:?}", at.keep);
+    let checks = replacement.checks.lock().unwrap().clone();
+    assert_eq!(checks[0].listener_fd, Some(3), "第一次预检就带上它");
+    // 换之前停止 accept（没 accept 的连接留给换上来的程序），`execve` 失败退回去时恢复。
+    assert!(at.accept_paused, "execve 时已经停止 accept");
+    assert!(
+        !host.accept_paused.load(Ordering::SeqCst),
+        "execve 失败后恢复 accept"
+    );
+}
+
+/// 不认版本 3 的程序（#2765 之前发的）换上来会忽略这个 socket、自己去 bind：第一次预检就拒绝，
+/// 什么都没动，控制面照旧普通重启。
+#[tokio::test]
+async fn a_release_without_listener_support_fails_the_first_preflight() {
+    let host = FakeHost {
+        listener: Some(3),
+        ..FakeHost::new(vec![FakeConn::idle("a", 1)])
+    };
+    let replacement = FakeReplacement {
+        reads: &[1, 2],
+        ..FakeReplacement::for_host(&host)
+    };
+    let err = hand_off(&host, &replacement, Duration::ZERO).await;
+    assert!(matches!(err, HandoffError::Preflight(_)), "{err}");
+    assert!(err.to_string().contains("version 3"), "{err}");
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+    assert!(!host.gate.is_closed());
+    assert!(replacement.at_exec.lock().unwrap().is_none());
 }
 
 #[tokio::test]

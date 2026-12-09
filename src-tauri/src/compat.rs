@@ -87,13 +87,20 @@ pub const FEATURES: &[&str] = &[
 /// 只有能交接的才报（[`features_for`]），控制面据此决定升级时调交接还是照旧重启。
 pub const HANDOFF_FEATURE: &str = "handoff";
 
+/// 能在接来的监听 socket 上服务（systemd 的 socket 激活、交接时带过去，`web::listen_fd`，
+/// #2765）。只在 Unix 上报：控制面据此决定敢不敢把员工切到 unix socket。
+pub const LISTEN_INHERITED_FEATURE: &str = "listen_inherited";
+
 /// 这个服务端报的功能：[`FEATURES`]，能交接时（Linux 上的 `codeg-server`，不是
-/// 「stdin 断开即退出」起的）再加 [`HANDOFF_FEATURE`]。`exit_on_stdin_eof` 是
-/// `CODEG_EXIT_ON_STDIN_EOF` 的值。
+/// 「stdin 断开即退出」起的）再加 [`HANDOFF_FEATURE`]，Unix 上再加 [`LISTEN_INHERITED_FEATURE`]。
+/// `exit_on_stdin_eof` 是 `CODEG_EXIT_ON_STDIN_EOF` 的值。
 pub fn features_for(exit_on_stdin_eof: Option<&str>) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
     if crate::handoff::unsupported_reason(exit_on_stdin_eof).is_none() {
         features.push(HANDOFF_FEATURE);
+    }
+    if cfg!(unix) {
+        features.push(LISTEN_INHERITED_FEATURE);
     }
     features
 }
@@ -167,6 +174,12 @@ mod tests {
         .is_none()
         {
             expected.as_array_mut().unwrap().push("handoff".into());
+        }
+        if cfg!(unix) {
+            expected
+                .as_array_mut()
+                .unwrap()
+                .push("listen_inherited".into());
         }
         assert_eq!(fields["features"], expected);
     }

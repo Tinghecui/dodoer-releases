@@ -12,6 +12,9 @@
 //!   `adopt_all` 一条一条认领，`send_auto_messages` 给被取消的那一轮发自动消息。
 //!
 //! 每一阶段把看到的打成 `HANDOFF-E2E key=value` 一行，测试进程照这些行断言。
+//!
+//! 听的 socket（#2765）：第一阶段开一个 unix listener，当成 systemd 交来的记下；交接前连上
+//! 一条、发一句（没人 accept，排在内核里）。第二阶段从清单收下 listener，accept 到这条排队的连接。
 
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -36,6 +39,8 @@ const WATCHDOG: Duration = Duration::from_secs(90);
 const STEP: Duration = Duration::from_secs(20);
 
 const IDLE: &str = "conn-e2e-idle";
+/// 交接前排在 listener 上的那条连接发的话。
+const QUEUED: &[u8] = b"queued-before-exec";
 const RUNNING: &str = "conn-e2e-running";
 
 /// 一行一行回 JSON-RPC 的假 agent，收到的每一行记进 `$LOG`。`session/prompt` 文字是
@@ -77,6 +82,10 @@ fn dir() -> PathBuf {
 
 fn data_dir() -> PathBuf {
     dir().join("data")
+}
+
+fn listener_path() -> PathBuf {
+    dir().join("daemon.sock")
 }
 
 fn agent_log(connection_id: &str) -> PathBuf {
@@ -212,6 +221,19 @@ fn stage_one() {
     report("stage", 1);
     report("self", std::process::id());
     std::fs::create_dir_all(data_dir()).unwrap();
+    // 当成 systemd 交来的 socket：codeg-server 启动时 `take_systemd` 收下、`remember_inherited` 记住。
+    let listener = std::os::unix::net::UnixListener::bind(listener_path()).unwrap();
+    let listener_fd = std::os::fd::IntoRawFd::into_raw_fd(listener);
+    crate::web::listen_fd::remember_inherited(listener_fd);
+    report("listener_fd", listener_fd);
+    // 交接前连上、发一句，没人 accept：换上来的程序要从同一个 socket 上收到它。客户端这一头
+    // 跟着 execve 关掉，排着的连接和数据还在 listener 的队列里。
+    {
+        use std::io::Write;
+        let mut queued = std::os::unix::net::UnixStream::connect(listener_path()).unwrap();
+        queued.write_all(QUEUED).unwrap();
+        std::mem::forget(queued);
+    }
 
     runtime().block_on(async {
         let db = crate::db::test_helpers::fresh_disk_db(&data_dir()).await;
@@ -355,10 +377,41 @@ fn stage_two() {
     report("token_in_cmdline", contains(&proc_self("cmdline"), TOKEN));
 
     let finding = super::adopt::take_at_boot(&data_dir());
-    let super::adopt::BootFinding::Found(handoff) = finding else {
+    let super::adopt::BootFinding::Found(mut handoff) = finding else {
         panic!("换上来的进程没收到清单：{finding:?}");
     };
     report("manifest_connections", handoff.connections.len());
+    report(
+        "listener_problem",
+        handoff
+            .listener_problem
+            .clone()
+            .unwrap_or_else(|| "-".into()),
+    );
+    match handoff.listener.take() {
+        Some(fd) => {
+            use std::io::Read;
+            use std::os::fd::AsRawFd;
+            report("listener_fd", fd.as_raw_fd());
+            // SAFETY: F_GETFD 只查不改。
+            let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            report("listener_cloexec", flags & libc::FD_CLOEXEC != 0);
+            let listener = std::os::unix::net::UnixListener::from(fd);
+            report(
+                "listener_path",
+                listener
+                    .local_addr()
+                    .ok()
+                    .and_then(|a| a.as_pathname().map(|p| p.display().to_string()))
+                    .unwrap_or_else(|| "-".into()),
+            );
+            let (mut conn, _) = listener.accept().expect("accept 排着的连接");
+            let mut got = Vec::new();
+            conn.read_to_end(&mut got).unwrap();
+            report("queued_got", String::from_utf8_lossy(&got));
+        }
+        None => report("listener_fd", "-"),
+    }
 
     runtime().block_on(async {
         let db = crate::db::test_helpers::fresh_disk_db(&data_dir()).await;
@@ -539,4 +592,20 @@ fn a_real_handoff_execs_and_the_new_program_adopts_both_connections() {
     assert_eq!(field(&stdout, "2", "sent_ok"), "1");
     assert_eq!(field(&stdout, "2", "running_got_message"), "true");
     assert_eq!(field(&stdout, "2", "idle_got_message"), "false");
+
+    // 听的 socket 带过去了（#2765）：同一个 fd、补上了 close-on-exec，交接前排着的连接在新程序里收到。
+    assert_eq!(field(&stdout, "2", "listener_problem"), "-");
+    assert_eq!(
+        field(&stdout, "1", "listener_fd"),
+        field(&stdout, "2", "listener_fd")
+    );
+    assert_eq!(field(&stdout, "2", "listener_cloexec"), "true");
+    assert_eq!(
+        field(&stdout, "2", "listener_path"),
+        dir.path().join("daemon.sock").display().to_string()
+    );
+    assert_eq!(
+        field(&stdout, "2", "queued_got"),
+        String::from_utf8_lossy(QUEUED)
+    );
 }

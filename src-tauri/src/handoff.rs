@@ -17,7 +17,12 @@
 //!   见到新号就拒绝，于是不换、照旧走普通重启。
 //! - 版本 2 的内容和 1 一样，升号只为了让 #2088 到 #2157 之间发的版本（v0.6.284 到
 //!   v0.6.293）预检失败：它们认 `--handoff-check`，却不会从继承的管道接访问令牌，换上来会
-//!   另生成一个令牌，整个工作区谁都登不进。新程序读 1 和 2，写 2。
+//!   另生成一个令牌，整个工作区谁都登不进。
+//! - 版本 3 多一个 `listener_fd`：daemon 听的是接来的 socket（systemd 交的 unix socket，
+//!   `web::listen_fd`，#2765）时，这个 fd 也带过去，换上来的程序接着用。老程序不认这个字段，
+//!   换上来会忽略它、自己去 bind，所以只在带了它的时候写 3，老程序的预检拒绝、照旧普通重启
+//!   （systemd 重新起服务时会再交一次 socket）。没有它的照旧写 2。
+//! - 新程序读 1、2、3。
 
 use std::path::{Path, PathBuf};
 
@@ -54,11 +59,14 @@ pub fn unsupported_reason(exit_on_stdin_eof: Option<&str>) -> Option<&'static st
 /// 数据目录里清单的文件名。
 pub const MANIFEST_FILE: &str = "handoff-manifest.json";
 
-/// 这个程序写出来的清单版本。
+/// 这个程序写出来的清单版本（不带监听 socket 的）。
 pub const MANIFEST_VERSION: u32 = 2;
 
-/// 这个程序读得懂的清单版本。版本 1 和 2 内容一样，见模块说明。
-pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2];
+/// 带了监听 socket（`listener_fd`）的清单版本，见模块说明。
+pub const LISTENER_MANIFEST_VERSION: u32 = 3;
+
+/// 这个程序读得懂的清单版本。版本 1 和 2 内容一样，3 多一个 `listener_fd`，见模块说明。
+pub const SUPPORTED_VERSIONS: &[u32] = &[1, 2, 3];
 
 /// 预检用的命令行开关：`codeg-server --handoff-check <清单文件>`。
 pub const CHECK_FLAG: &str = "--handoff-check";
@@ -77,6 +85,10 @@ pub struct HandoffManifest {
     /// 写清单的 daemon 的 pid。原地换程序 pid 不变，认领方拿它核对是不是自己的清单。
     pub daemon_pid: u32,
     pub connections: Vec<ManifestConnection>,
+    /// daemon 听的那个接来的 socket 的 fd 号（`web::listen_fd`）：`execve` 前去掉 close-on-exec，
+    /// 换上来的程序接着在它上面听。自己 bind 的不带（新程序自己 bind），这时没有这一项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listener_fd: Option<i32>,
 }
 
 /// 清单里的一条连接。
@@ -166,7 +178,17 @@ impl HandoffManifest {
             written_at: Utc::now(),
             daemon_pid,
             connections,
+            listener_fd: None,
         }
+    }
+
+    /// 带上监听 socket 的 fd：版本升到 [`LISTENER_MANIFEST_VERSION`]，不认它的老程序预检会拒绝。
+    pub fn with_listener(mut self, fd: Option<i32>) -> Self {
+        if let Some(fd) = fd {
+            self.listener_fd = Some(fd);
+            self.version = LISTENER_MANIFEST_VERSION;
+        }
+        self
     }
 
     /// 每条连接的字段是不是都能用。
@@ -189,6 +211,14 @@ impl HandoffManifest {
         }
         let mut connection_ids = std::collections::HashSet::new();
         let mut fds = std::collections::HashSet::new();
+        if let Some(fd) = self.listener_fd {
+            if fd < 3 {
+                return Err(ManifestError::Incomplete(format!(
+                    "listener_fd {fd} is not a socket fd handed over by the daemon"
+                )));
+            }
+            fds.insert(fd);
+        }
         for (index, conn) in self.connections.iter().enumerate() {
             let fail = |reason: String| ManifestError::Connection { index, reason };
             if conn.pid == 0 {
@@ -212,7 +242,9 @@ impl HandoffManifest {
                     )));
                 }
                 if !fds.insert(fd) {
-                    return Err(fail(format!("{name} {fd} is listed more than once")));
+                    return Err(fail(format!(
+                        "{name} {fd} is listed more than once (or is the listener_fd)"
+                    )));
                 }
             }
             let seed = &conn.seed;
@@ -246,6 +278,8 @@ struct RawManifest {
     written_at: DateTime<Utc>,
     daemon_pid: u32,
     connections: Vec<serde_json::Value>,
+    #[serde(default)]
+    listener_fd: Option<i32>,
 }
 
 /// 从字节解析清单：先认版本号，再一条条读连接，最后校验。
@@ -295,6 +329,7 @@ pub(crate) fn parse_supporting(
         written_at: raw.written_at,
         daemon_pid: raw.daemon_pid,
         connections,
+        listener_fd: raw.listener_fd,
     };
     manifest.validate_supporting(supported)?;
     Ok(manifest)
@@ -691,9 +726,9 @@ mod tests {
     }
 
     #[test]
-    fn check_passes_for_version_1_and_2_manifests() {
+    fn check_passes_for_version_1_2_and_3_manifests() {
         let dir = tempfile::tempdir().unwrap();
-        for version in [1, 2] {
+        for version in [1, 2, 3] {
             let path = dir.path().join(format!("v{version}.json"));
             let mut value = manifest_json();
             value["version"] = serde_json::json!(version);
@@ -705,16 +740,16 @@ mod tests {
     }
 
     #[test]
-    fn this_binary_writes_version_2_and_reads_1_and_2() {
+    fn this_binary_writes_version_2_and_reads_1_to_3() {
         assert_eq!(MANIFEST_VERSION, 2);
-        assert_eq!(SUPPORTED_VERSIONS, &[1, 2]);
+        assert_eq!(SUPPORTED_VERSIONS, &[1, 2, 3]);
         assert_eq!(manifest().version, 2);
         let dir = tempfile::tempdir().unwrap();
         let path = manifest_path(dir.path());
         write(&path, &manifest()).unwrap();
         assert_eq!(read_json_version(&path), 2);
 
-        for version in [1, 2] {
+        for version in [1, 2, 3] {
             let mut value = manifest_json();
             value["version"] = serde_json::json!(version);
             let parsed = parse(&bytes(&value)).unwrap();
@@ -722,17 +757,59 @@ mod tests {
             parsed.validate().unwrap();
         }
         let mut value = manifest_json();
-        value["version"] = serde_json::json!(3);
+        value["version"] = serde_json::json!(4);
         assert!(matches!(
             parse(&bytes(&value)),
-            Err(ManifestError::UnsupportedVersion { found: 3, .. })
+            Err(ManifestError::UnsupportedVersion { found: 4, .. })
         ));
         let mut future = manifest();
-        future.version = 3;
+        future.version = 4;
         assert!(matches!(
             future.validate(),
+            Err(ManifestError::UnsupportedVersion { found: 4, .. })
+        ));
+    }
+
+    /// 带监听 socket 的清单写 3、带着 `listener_fd`；不认 3 的老程序（只认 1、2 的）预检拒绝，
+    /// 不会被换上来以后忽略这个 socket、自己去 bind（#2765）。不带的照旧写 2、没有这一项。
+    #[test]
+    fn a_handed_over_listener_writes_version_3_that_older_programs_refuse() {
+        const UP_TO_2: &[u32] = &[1, 2];
+        let plain = serde_json::to_value(manifest().with_listener(None)).unwrap();
+        assert_eq!(plain["version"], 2);
+        assert!(plain.get("listener_fd").is_none());
+
+        let with = manifest().with_listener(Some(3));
+        assert_eq!(with.version, LISTENER_MANIFEST_VERSION);
+        let dir = tempfile::tempdir().unwrap();
+        let path = manifest_path(dir.path());
+        write(&path, &with).unwrap();
+        assert_eq!(read_json_version(&path), 3);
+        let back = read(&path).unwrap();
+        assert_eq!(back.listener_fd, Some(3));
+        assert!(matches!(
+            read_supporting(&path, UP_TO_2),
             Err(ManifestError::UnsupportedVersion { found: 3, .. })
         ));
+    }
+
+    #[test]
+    fn the_listener_fd_must_be_a_handed_over_fd_of_its_own() {
+        let mut low = manifest().with_listener(Some(2));
+        assert!(low
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("listener_fd"));
+        // 和某条连接的管道撞号
+        low.listener_fd = Some(910);
+        assert!(low
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("listener_fd"));
+        low.listener_fd = Some(3);
+        low.validate().unwrap();
     }
 
     fn read_json_version(path: &Path) -> u64 {
@@ -779,7 +856,7 @@ mod tests {
 
         let future = dir.path().join("future.json");
         let mut value = manifest_json();
-        value["version"] = serde_json::json!(3);
+        value["version"] = serde_json::json!(4);
         std::fs::write(&future, bytes(&value)).unwrap();
         let (code, line) = check_outcome(&future);
         assert_eq!(code, CHECK_REJECTED);

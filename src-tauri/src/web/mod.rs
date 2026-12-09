@@ -9,6 +9,7 @@ pub mod host_browser;
 pub mod host_devices;
 pub mod host_registry;
 pub mod host_tunnel;
+pub mod listen_fd;
 pub mod port_probe;
 pub mod portal_device;
 pub mod proxy_auth;
@@ -603,6 +604,10 @@ pub fn advertise_host(local_addr: Option<std::net::SocketAddr>, configured_host:
 /// unparseable value) serves every interface, so fall back to enumerating
 /// loopback + all local IPv4 via [`get_local_addresses`].
 pub fn addresses_for_bind(host: &str, port: u16) -> Vec<String> {
+    // Cowork：接来的 unix socket（`listen_fd`），记的 host 就是 `unix:<路径>`，没有端口。
+    if host.starts_with("unix:") {
+        return vec![host.to_string()];
+    }
     // Tolerate a bracketed IPv6 literal (`[::1]`): `IpAddr`'s parser rejects
     // brackets, but the configured-host fallback (when `local_addr()` was
     // unavailable) may still carry them.
@@ -1193,6 +1198,14 @@ mod local_address_tests {
         assert!(is_advertisable_ipv4(Ipv4Addr::new(192, 168, 1, 5)));
         assert!(is_advertisable_ipv4(Ipv4Addr::new(10, 0, 0, 4)));
         assert!(is_advertisable_ipv4(Ipv4Addr::new(172, 16, 0, 9)));
+    }
+
+    #[test]
+    fn addresses_for_bind_unix_socket_is_its_path() {
+        assert_eq!(
+            addresses_for_bind("unix:/run/coworkd/cw-a/daemon.sock", 0),
+            vec!["unix:/run/coworkd/cw-a/daemon.sock".to_string()]
+        );
     }
 
     #[test]

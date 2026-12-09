@@ -1,9 +1,11 @@
+use std::future::IntoFuture;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use codeg_lib::app_state::AppState;
 use codeg_lib::web::event_bridge::{EventEmitter, WebEventBroadcaster};
+use codeg_lib::web::listen_fd::{Pausable, ServerListener};
 use codeg_lib::web::{
     addresses_for_bind, advertise_host, resolve_persisted_server_token, WebServerState,
 };
@@ -68,6 +70,17 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    // Cowork（#2765）：systemd 的 socket 激活交来的监听 socket（fd 3）。还是单线程：
+    // `LISTEN_*` 从环境里去掉，子进程不会以为是给它的。
+    #[cfg(unix)]
+    let systemd_listener = match codeg_lib::web::listen_fd::take_systemd() {
+        Ok(fd) => fd,
+        Err(err) => {
+            eprintln!("[SERVER][FATAL] {err}");
+            return ExitCode::from(2);
+        }
+    };
+
     // PATH initialisation MUST happen before the tokio runtime is created.
     // std::env::set_var is not thread-safe (unsafe in Rust edition 2024);
     // #[tokio::main] would spawn worker threads before we reach this point.
@@ -108,10 +121,15 @@ fn main() -> ExitCode {
     // 交接（#1982）：原地换上来的程序先收下上一代交出来的连接：清单改名存档、清单里的 fd
     // 补上 close-on-exec、agent 的临时目录登记回去。在这里做：还是单线程、还没起任何
     // 子进程（不会带走这些 fd）、启动清扫之前（不删这些临时目录）。日志等日志开了再打。
-    let boot = Boot {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut boot = Boot {
         #[cfg(target_os = "linux")]
         handoff: codeg_lib::handoff::adopt::take_at_boot(&resolved_data_dir),
+        #[cfg(unix)]
+        listener: None,
     };
+    #[cfg(unix)]
+    boot.take_listener(systemd_listener);
     // This process's `codeg-cli` discovery file, for everything it starts: a
     // CLI run from one of its terminals or agents connects back to THIS
     // runtime, not to whichever else shares the data directory. Overrides a
@@ -300,13 +318,30 @@ fn main() -> ExitCode {
         ))
 }
 
-/// 启动时收下的交接（#1982 第 7 行），只有 Linux 上有。
+/// 启动时收下的交接（#1982 第 7 行），只有 Linux 上有；还有接来的监听 socket（#2765）。
 struct Boot {
     #[cfg(target_os = "linux")]
     handoff: codeg_lib::handoff::adopt::BootFinding,
+    /// 接来的监听 socket：交接时上一代带过来的，或者 systemd 交的。
+    #[cfg(unix)]
+    listener: Option<std::os::fd::OwnedFd>,
 }
 
 impl Boot {
+    /// 交接清单里带了监听 socket 就用它（原地换程序以后 systemd 的变量已经没了），
+    /// 不然用 systemd 交的。
+    #[cfg(unix)]
+    fn take_listener(&mut self, systemd: Option<std::os::fd::OwnedFd>) {
+        #[cfg(target_os = "linux")]
+        if let codeg_lib::handoff::adopt::BootFinding::Found(handoff) = &mut self.handoff {
+            if let Some(listener) = handoff.listener.take() {
+                self.listener = Some(listener);
+                return;
+            }
+        }
+        self.listener = systemd;
+    }
+
     /// 日志开了以后打：有没有清单、认不认领、哪些连接的 fd 已经不在。
     fn log(&self) {
         #[cfg(target_os = "linux")]
@@ -322,6 +357,9 @@ impl Boot {
                 );
                 for (id, reason) in &handoff.dropped {
                     tracing::warn!("[handoff] connection {id} cannot be adopted: {reason}");
+                }
+                if let Some(reason) = &handoff.listener_problem {
+                    tracing::warn!("[handoff] the listening socket cannot be taken over: {reason}");
                 }
             }
         }
@@ -346,8 +384,10 @@ async fn async_main(
     startup_config: codeg_lib::web::server_config::StartupConfig,
     stdin_closed: Option<tokio::sync::oneshot::Receiver<()>>,
     scan_stranded_turns: bool,
-    boot: Boot,
+    #[cfg_attr(not(unix), allow(unused_mut))] mut boot: Boot,
 ) -> ExitCode {
+    #[cfg(unix)]
+    let inherited_listener = boot.listener.take();
     // 已在 `main` 里校验过；没设置仍用 3080。
     let port: u16 = startup_config.port.unwrap_or(3080);
     let host = std::env::var("CODEG_HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
@@ -766,31 +806,40 @@ async fn async_main(
     );
 
     // Bind
-    let addr = format!("{}:{}", host, port);
-    let listener = match tokio::net::TcpListener::bind(&addr).await {
+    let listener = match listen(
+        &host,
+        port,
+        #[cfg(unix)]
+        inherited_listener,
+    )
+    .await
+    {
         Ok(listener) => listener,
-        Err(e) => {
-            tracing::error!("[SERVER] Failed to bind {}: {}", addr, e);
-            return ExitCode::from(1);
-        }
+        Err(code) => return code,
     };
-
-    if let Err(e) = codeg_lib::web::socket_inherit::mark_listener_non_inheritable(&listener) {
-        tracing::warn!(
-            "[SERVER][WARN] failed to mark listener non-inheritable: {}",
-            e
-        );
-    }
 
     // Command-line access, unless the setting is off. Every return after this
     // point stops it again (the serve error path and the end of `main`).
     state.cli_access.start_if_enabled(&state.db.conn).await;
 
-    let local_addr = listener.local_addr().ok();
-    let actual_port = local_addr.map(|a| a.port()).unwrap_or(port);
+    let local_addr = listener.local_addr();
+    // Cowork（#2765）：unix socket 没有端口，记成 `unix:<路径>`、端口 0。
+    let unix_path = listener.is_unix().then(|| {
+        listener
+            .unix_path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    });
+    let actual_port = match &unix_path {
+        Some(_) => 0,
+        None => local_addr.map(|a| a.port()).unwrap_or(port),
+    };
     // `CODEG_HOST` may be `localhost` or a bracketed IPv6 (`[::1]`); advertise
     // the concrete IP the socket bound to, not the raw config string.
-    let advertised_host = advertise_host(local_addr, &host);
+    let advertised_host = match &unix_path {
+        Some(path) => format!("unix:{path}"),
+        None => advertise_host(local_addr, &host),
+    };
 
     // Publish runtime state so the settings page (served by us) shows
     // the truth — running on `actual_port` with this token — instead of
@@ -807,8 +856,12 @@ async fn async_main(
     // bound where our own socket is, on the ports after ours unless
     // CODEG_BRIDGE_PORTS says otherwise — or nothing of its own at all when
     // CODEG_BRIDGE_HOST_PATTERN names the targets by hostname on this port.
-    let bridge =
-        codeg_lib::web::browser_bridge::BridgeConfig::from_env(&advertised_host, actual_port);
+    // 听 unix socket 时只有按主机名分流这一种（`from_env_on_unix_socket`）。
+    let bridge = if unix_path.is_some() {
+        codeg_lib::web::browser_bridge::BridgeConfig::from_env_on_unix_socket()
+    } else {
+        codeg_lib::web::browser_bridge::BridgeConfig::from_env(&advertised_host, actual_port)
+    };
     match &bridge {
         Some(config) => tracing::info!(
             "[SERVER] Port bridge for dev servers: {}",
@@ -828,10 +881,23 @@ async fn async_main(
 
     // Start serving. Cowork fork: SIGTERM / SIGINT / stdin closed → cancel running turns, disconnect agents,
     // then stop accepting (`cowork::graceful_shutdown`); systemd's TimeoutStopSec is the backstop.
+    // `Pausable`：交接换程序之前停止 accept，没 accept 的连接留给换上来的程序（#2765）。
     let stop_signal = state.web_server_state.shutdown_signal();
-    let serve = axum::serve(listener, router).with_graceful_shutdown(
-        codeg_lib::cowork::graceful_shutdown(state.clone(), stop_signal, stdin_closed),
-    );
+    let shutdown = codeg_lib::cowork::graceful_shutdown(state.clone(), stop_signal, stdin_closed);
+    let serve: std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>> =
+        match listener {
+            ServerListener::Tcp(l) => Box::pin(
+                axum::serve(Pausable(l), router)
+                    .with_graceful_shutdown(shutdown)
+                    .into_future(),
+            ),
+            #[cfg(unix)]
+            ServerListener::Unix(l) => Box::pin(
+                axum::serve(Pausable(l), router)
+                    .with_graceful_shutdown(shutdown)
+                    .into_future(),
+            ),
+        };
     // #1681：上次停机时落盘的「?」先放回来（接请求、自动接上对话之前），侧栏照样画「?」。
     codeg_lib::restart_resume::restore_background_marks(&state.data_dir, &state.event_broadcaster);
     // 计划内重启以后：停机时记下的对话一个一个接上（`restart_resume`）。监听已经开好，
@@ -863,6 +929,55 @@ async fn async_main(
     // this server started.
     services.stop();
     ExitCode::SUCCESS
+}
+
+/// 开始监听。Cowork（#2765）：接来的 socket（systemd 交的、交接时上一代带过来的）直接用，
+/// 记下来、交接时再带过去；没有的话 `CODEG_LISTEN_INHERITED` 开着就退出（不退回去占一个
+/// TCP 端口，systemd 下次起服务时会再交一次），否则照旧 bind `host:port`。
+async fn listen(
+    host: &str,
+    port: u16,
+    #[cfg(unix)] inherited: Option<std::os::fd::OwnedFd>,
+) -> Result<ServerListener, ExitCode> {
+    #[cfg(unix)]
+    if let Some(fd) = inherited {
+        use std::os::fd::AsRawFd;
+        let raw = fd.as_raw_fd();
+        return match ServerListener::from_inherited(fd) {
+            Ok(listener) => {
+                codeg_lib::web::listen_fd::remember_inherited(raw);
+                tracing::info!("[SERVER] serving on the listening socket passed in (fd {raw})");
+                Ok(listener)
+            }
+            Err(e) => {
+                tracing::error!("[SERVER] cannot serve on the socket passed in (fd {raw}): {e}");
+                Err(ExitCode::from(1))
+            }
+        };
+    }
+    if codeg_lib::web::listen_fd::required() {
+        tracing::error!(
+            "[SERVER] {} is set but no listening socket was passed in (systemd socket \
+             activation or a handoff); not binding {host}:{port}",
+            codeg_lib::web::listen_fd::REQUIRED_ENV
+        );
+        return Err(ExitCode::from(1));
+    }
+    let addr = format!("{}:{}", host, port);
+    let listener = match tokio::net::TcpListener::bind(&addr).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            tracing::error!("[SERVER] Failed to bind {}: {}", addr, e);
+            return Err(ExitCode::from(1));
+        }
+    };
+    if let Err(e) = codeg_lib::web::socket_inherit::mark_listener_non_inheritable(&listener) {
+        tracing::warn!(
+            "[SERVER][WARN] failed to mark listener non-inheritable: {}",
+            e
+        );
+    }
+    Ok(ServerListener::Tcp(listener))
 }
 
 /// Whether whoever runs this server lets it share the screen it runs on with

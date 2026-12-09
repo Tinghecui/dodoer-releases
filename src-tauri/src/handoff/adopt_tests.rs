@@ -337,6 +337,8 @@ async fn adopted_connections_leave_the_fallback_lists_and_interrupted_ones_get_a
         ],
         // 有后台任务、fd 已经不在：留在名单里。
         dropped: vec![("conn-4".to_string(), "fd(s) [9] are not open".to_string())],
+        listener: None,
+        listener_problem: None,
     };
 
     let report = adopt_all(&host, dir.path(), handoff).await;
@@ -380,4 +382,48 @@ async fn nothing_to_continue_sends_nothing() {
     let host = FakeHost::default();
     assert!(send_auto_messages(&host, Vec::new()).await.is_empty());
     assert!(host.sent.lock().unwrap().is_empty());
+}
+
+/// 上一代听的接来的 socket（清单的 `listener_fd`，#2765）：收下来、补上 close-on-exec，
+/// `main` 接着在它上面听。
+#[test]
+fn the_handed_over_listener_is_taken_with_cloexec() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = std::os::unix::net::UnixListener::bind(dir.path().join("d.sock")).unwrap();
+    let fd = sock.into_raw_fd();
+    // SAFETY: 测试里自己开的 fd，模拟上一代在 execve 前去掉 close-on-exec。
+    unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+    crate::handoff::write(
+        &manifest_path(dir.path()),
+        &HandoffManifest::new(OUR_PID, Vec::new()).with_listener(Some(fd)),
+    )
+    .unwrap();
+    let BootFinding::Found(handoff) = take_at_boot_as(dir.path(), OUR_PID, |_| None) else {
+        panic!("应该认领");
+    };
+    let listener = handoff.listener.expect("收下监听 socket");
+    assert_eq!(listener.as_raw_fd(), fd);
+    assert!(cloexec(fd));
+    assert!(handoff.listener_problem.is_none());
+}
+
+/// `listener_fd` 不是一个在听的 socket（被关了、号被别的东西占了）：不收，说明原因，
+/// 连接照样认领；`main` 没有接来的 socket 时按 `CODEG_LISTEN_INHERITED` 决定退出还是自己 bind。
+#[test]
+fn a_listener_fd_that_is_not_a_listening_socket_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = tempfile::tempfile().unwrap();
+    crate::handoff::write(
+        &manifest_path(dir.path()),
+        &HandoffManifest::new(OUR_PID, Vec::new()).with_listener(Some(file.as_raw_fd())),
+    )
+    .unwrap();
+    let BootFinding::Found(handoff) = take_at_boot_as(dir.path(), OUR_PID, |_| None) else {
+        panic!("应该认领");
+    };
+    assert!(handoff.listener.is_none());
+    assert!(handoff
+        .listener_problem
+        .as_deref()
+        .is_some_and(|p| p.contains("not a socket")));
 }

@@ -198,6 +198,41 @@ impl BridgeConfig {
     }
 }
 
+impl BridgeConfig {
+    /// Cowork（#2765）：codeg 听的是 unix socket，没有自己的端口。在本机端口上另开监听又回到了
+    /// 端口被别人占的问题，所以只有按主机名分流（`CODEG_BRIDGE_HOST_PATTERN`）这一种：
+    /// 没写模板，或者 `CODEG_BRIDGE_PORTS` 是 off，就不开。
+    pub fn from_env_on_unix_socket() -> Option<Self> {
+        let ports = std::env::var("CODEG_BRIDGE_PORTS").ok();
+        let pattern = std::env::var("CODEG_BRIDGE_HOST_PATTERN").ok();
+        let public_host = std::env::var("CODEG_BRIDGE_PUBLIC_HOST").ok();
+        Self::from_values_on_unix_socket(
+            ports.as_deref(),
+            pattern.as_deref(),
+            public_host.as_deref(),
+        )
+    }
+
+    /// [`BridgeConfig::from_env_on_unix_socket`]，用已经读出来的值。
+    pub fn from_values_on_unix_socket(
+        ports_raw: Option<&str>,
+        host_pattern_raw: Option<&str>,
+        public_host_raw: Option<&str>,
+    ) -> Option<Self> {
+        let pattern = host_pattern_raw.map(str::trim).filter(|p| !p.is_empty())?;
+        let mut config = Self::from_values(
+            "127.0.0.1",
+            0,
+            Some(ports_raw.unwrap_or("auto")),
+            Some(pattern),
+            public_host_raw,
+        )?;
+        // 没有自己的端口要躲开。
+        config.reserved.clear();
+        Some(config)
+    }
+}
+
 /// How the browser addresses one target port when the bridge answers on
 /// codeg's own listener instead of binding a port per target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1901,6 +1936,42 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json["hostPattern"], "{port}.codeg.example");
+    }
+
+    #[test]
+    fn on_a_unix_socket_only_the_host_pattern_bridge_runs() {
+        // 没写模板：不开（不在本机端口上另开监听）
+        assert_eq!(
+            BridgeConfig::from_values_on_unix_socket(Some("auto"), None, None),
+            None
+        );
+        assert_eq!(
+            BridgeConfig::from_values_on_unix_socket(None, Some(" "), None),
+            None
+        );
+        // 写了模板但总开关 off：不开
+        assert_eq!(
+            BridgeConfig::from_values_on_unix_socket(
+                Some("off"),
+                Some("p{port}-a.example.com"),
+                None
+            ),
+            None
+        );
+        let config = BridgeConfig::from_values_on_unix_socket(
+            Some("auto"),
+            Some("p{port}-a.example.com"),
+            None,
+        )
+        .unwrap();
+        assert!(config.ports.is_empty(), "一个端口都不绑");
+        assert!(config.reserved.is_empty());
+        assert!(config.host_pattern.is_some());
+        // CODEG_BRIDGE_PORTS 没设也一样
+        let config =
+            BridgeConfig::from_values_on_unix_socket(None, Some("p{port}-a.example.com"), None)
+                .unwrap();
+        assert!(config.ports.is_empty());
     }
 
     #[test]

@@ -77,6 +77,14 @@ pub trait HandoffHost: Send + Sync {
     async fn close_terminals(&self);
     /// 库停写、落盘。拿着返回值期间别的地方写不了库；丢掉就放开（`execve` 失败时）。
     async fn hold_database(&self) -> Result<Box<dyn Send>, String>;
+    /// daemon 听的接来的 socket（`web::listen_fd`，#2765）：交接时带过去、记进清单。
+    /// 自己 bind 的没有（换上来的程序自己 bind）。
+    fn listener_fd(&self) -> Option<i32> {
+        None
+    }
+    /// 换程序之前停止 accept、`execve` 失败时恢复（#2765）：没 accept 的连接留在 socket 的
+    /// 队列里给换上来的程序，已经 accept 的在 [`BOUNCE_GRACE`] 里回完。
+    fn pause_accepting(&self, _paused: bool) {}
 }
 
 /// 换上去的那个程序。
@@ -170,7 +178,10 @@ pub async fn hand_off(
 
     // 1. 预检：新程序认不认这个程序写的清单。不过就什么都不动。
     let probe = data_dir.join(PREFLIGHT_FILE);
-    let checked = match super::write(&probe, &HandoffManifest::new(pid, Vec::new())) {
+    // 带监听 socket 时清单是版本 3：不认的老程序在这里就拒绝，什么都没动。
+    let listener_fd = host.listener_fd();
+    let preflight = HandoffManifest::new(pid, Vec::new()).with_listener(listener_fd);
+    let checked = match super::write(&probe, &preflight) {
         Ok(()) => replacement.check(&probe).await,
         Err(e) => Err(format!("writing {}: {e}", probe.display())),
     };
@@ -287,8 +298,9 @@ pub async fn hand_off(
     let keep: Vec<i32> = entries
         .iter()
         .flat_map(|e| [e.stdin_fd, e.stdout_fd, e.stderr_fd])
+        .chain(listener_fd)
         .collect();
-    let manifest = HandoffManifest::new(pid, entries);
+    let manifest = HandoffManifest::new(pid, entries).with_listener(listener_fd);
     let manifest_file = manifest_path(&data_dir);
     if let Err(e) = super::write(&manifest_file, &manifest) {
         rollback(backups);
@@ -312,7 +324,8 @@ pub async fn hand_off(
         }
     };
 
-    // 7. 排着的消息回「没送达」，等应答写回去，换程序。
+    // 7. 不再 accept 新连接；排着的消息回「没送达」，等应答写回去，换程序。
+    host.pause_accepting(true);
     gate.commit();
     tokio::time::sleep(BOUNCE_GRACE).await;
     tracing::info!(
@@ -329,6 +342,7 @@ pub async fn hand_off(
     let err = replacement.exec(&keep);
 
     // `execve` 失败：全部退回去。
+    host.pause_accepting(false);
     drop(database);
     rollback(backups);
     drop(handed);
@@ -415,6 +429,14 @@ impl HandoffHost for ServerHost {
 
     async fn hold_database(&self) -> Result<Box<dyn Send>, String> {
         hold_sqlite(&self.state.db.conn).await
+    }
+
+    fn listener_fd(&self) -> Option<i32> {
+        crate::web::listen_fd::inherited()
+    }
+
+    fn pause_accepting(&self, paused: bool) {
+        crate::web::listen_fd::pause_accepting(paused);
     }
 }
 

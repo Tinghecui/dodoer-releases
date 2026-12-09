@@ -172,6 +172,49 @@ describe("useMessageQueue（服务端排队区，#2745）", () => {
     expect(result.current.getQueueLength()).toBe(1)
   })
 
+  it("#2832：交的请求还没返回、变化事件先到了，同一条只显示一次", async () => {
+    // 服务端写库后先广播、再返回：事件到了、请求还挂着
+    const rows: ServerQueuedMessage[] = []
+    const pending: Array<() => void> = []
+    mockEnqueue.mockImplementation(
+      (params) =>
+        new Promise((resolve) => {
+          const text =
+            params.blocks[0]?.type === "text" ? params.blocks[0].text : ""
+          const saved = serverItem(params.id, text)
+          rows.push(saved)
+          for (const handler of [...handlers])
+            handler({ conversationId: CONV, items: [...rows] })
+          pending.push(() => resolve(saved))
+        })
+    )
+    const { result } = renderHook(() =>
+      useMessageQueue(null, { serverConversationId: CONV })
+    )
+    await flush()
+    act(() => {
+      result.current.enqueue(draft("回复 X"), null)
+      result.current.enqueue(draft("回复 Y"), null)
+    })
+    // 一条一条交：X 的请求挂着时事件里已经有 X
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1))
+    expect(texts(result.current.queue)).toEqual(["回复 X", "回复 Y"])
+    expect(result.current.getQueueLength()).toBe(2)
+    await act(async () => {
+      pending.shift()?.()
+    })
+    // Y 的请求挂着时事件里已经有 X、Y（原来顶上多出一行「回复 Y」）
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(2))
+    expect(texts(result.current.queue)).toEqual(["回复 X", "回复 Y"])
+    expect(result.current.getQueueLength()).toBe(2)
+    await act(async () => {
+      pending.shift()?.()
+    })
+    await flush()
+    expect(texts(result.current.queue)).toEqual(["回复 X", "回复 Y"])
+    expect(result.current.getQueueLength()).toBe(2)
+  })
+
   it("服务端拒收（超上限）：留在排队区标失败、写上原因；点重试再交", async () => {
     mockEnqueue.mockRejectedValueOnce(
       new Error("这个会话已经排了 50 条消息，最多 50 条，等前面的发出去再排。")

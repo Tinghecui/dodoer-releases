@@ -1063,6 +1063,33 @@ export function queuedFromServer(
   }
 }
 
+/**
+ * #2832：服务端模式下前端那几条怎么显示。服务端已经有同一个 id 的（交的请求
+ * 还没返回、事件先到了）不显示（`hidden`）；失败的、要放队首的排在服务端那几条
+ * 前面（`front`），等着交到队尾的排在后面（`back`）。
+ */
+function splitLocalQueue(
+  local: readonly QueuedMessage[],
+  serverItems: readonly QueuedMessage[],
+  heldId: string | null
+): {
+  front: QueuedMessage[]
+  back: QueuedMessage[]
+  hidden: QueuedMessage[]
+} {
+  const onServer = new Set(serverItems.map((item) => item.id))
+  if (heldId != null) onServer.add(heldId)
+  const front: QueuedMessage[] = []
+  const back: QueuedMessage[] = []
+  const hidden: QueuedMessage[] = []
+  for (const item of local) {
+    if (onServer.has(item.id)) hidden.push(item)
+    else if (item.failed || item.serverPlacement === "head") front.push(item)
+    else back.push(item)
+  }
+  return { front, back, hidden }
+}
+
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message
   if (typeof error === "string") return error
@@ -1357,20 +1384,40 @@ export function useMessageQueue(
     []
   )
 
-  // 显示的排队区：前端那几条在前，服务端的在后；编辑中撤回的那条放回原位
-  // （排队区不显示编辑中的那条，但位置要占着，拖动排序按它算）。
+  // 显示的排队区：前端失败的、要放队首的在前，服务端的居中，前端等着交到队尾
+  // 的在后（交过去也是排在队尾）；编辑中撤回的那条放回原位（排队区不显示编辑
+  // 中的那条，但位置要占着，拖动排序按它算）。
+  // #2832：服务端写库后先广播、再返回，事件到了而前端那份还没拿掉的那段时间，
+  // 同一个 id 两边都有：以服务端那份为准，前端那份不显示、不算数。
+  const localSplit = useMemo(
+    () => splitLocalQueue(localQueue, serverItems, held?.item.id ?? null),
+    [localQueue, serverItems, held]
+  )
   const serverView = useMemo(() => {
     if (!held || serverItems.some((item) => item.id === held.item.id))
       return serverItems
     const at = Math.max(
       0,
-      Math.min(held.index - localQueue.length, serverItems.length)
+      Math.min(held.index - localSplit.front.length, serverItems.length)
     )
     return [...serverItems.slice(0, at), held.item, ...serverItems.slice(at)]
-  }, [serverItems, held, localQueue.length])
+  }, [serverItems, held, localSplit.front.length])
   const queue = useMemo(
-    () => (serverMode ? [...localQueue, ...serverView] : localQueue),
-    [serverMode, localQueue, serverView]
+    () =>
+      serverMode
+        ? [...localSplit.front, ...serverView, ...localSplit.back]
+        : localQueue,
+    [serverMode, localQueue, localSplit, serverView]
+  )
+  /** 当下（ref）的前端那几条按上面的规则分好。 */
+  const splitNow = useCallback(
+    () =>
+      splitLocalQueue(
+        readQueue(),
+        serverItemsRef.current,
+        heldRef.current?.item.id ?? null
+      ),
+    [readQueue]
   )
   const queueRef = useRef(queue)
   useLayoutEffect(() => {
@@ -1529,8 +1576,13 @@ export function useMessageQueue(
         if (!known.has(item.id) || seen.has(item.id)) return
         seen.add(item.id)
       }
-      const localIds = new Set(readQueue().map((item) => item.id))
-      localReorder(items.filter((item) => localIds.has(item.id)))
+      // 显示的前端那几条各自排；服务端已经有了、不显示的那几条原样排在后面
+      const { front, back, hidden } = splitNow()
+      const localIds = new Set([...front, ...back].map((item) => item.id))
+      localReorder([
+        ...items.filter((item) => localIds.has(item.id)),
+        ...hidden,
+      ])
       const heldId = heldRef.current?.item.id
       reorderServer(
         items
@@ -1538,7 +1590,7 @@ export function useMessageQueue(
           .map((item) => item.id)
       )
     },
-    [localReorder, readQueue, reorderServer]
+    [localReorder, splitNow, reorderServer]
   )
 
   const moveToFront = useCallback(
@@ -1570,7 +1622,7 @@ export function useMessageQueue(
           noteServerItem(saved, "head")
           if (heldRef.current?.item.id === item.id) setHeld(null)
           // 不是队首的放回原来的位置
-          const at = index - readQueue().length
+          const at = index - splitNow().front.length
           if (at > 0) {
             const ids = serverItemsRef.current
               .map((entry) => entry.id)
@@ -1594,7 +1646,7 @@ export function useMessageQueue(
         }
       })
     },
-    [noteServerItem, pushFront, readQueue, runOp, setHeld]
+    [noteServerItem, pushFront, splitNow, runOp, setHeld]
   )
 
   const startEditing = useCallback(
@@ -1652,8 +1704,11 @@ export function useMessageQueue(
     const h = heldRef.current
     const heldExtra =
       h && !serverItemsRef.current.some((item) => item.id === h.item.id) ? 1 : 0
-    return localGetQueueLength() + serverItemsRef.current.length + heldExtra
-  }, [localGetQueueLength])
+    const { front, back } = splitNow()
+    return (
+      front.length + back.length + serverItemsRef.current.length + heldExtra
+    )
+  }, [localGetQueueLength, splitNow])
 
   return {
     ...local,

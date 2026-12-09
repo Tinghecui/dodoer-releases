@@ -4210,7 +4210,29 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   setLabels: (labels) => {
+    const prevLabels = runtime.labels
     runtime.labels = labels
+    // #2824：草稿标签和还没拿到标题的会话标签，标题是建标签时按当时的语言
+    // 写进去的默认文字，recomputeTabs 不会重算它们。切语言时把和旧默认文字
+    // 完全一样的标题换成新语言的；用户或程序自己起的名字不动。标题不进持久化，
+    // 只改内存里的就够。
+    const relabel = (title: string): string => {
+      if (title === prevLabels.newConversation) return labels.newConversation
+      if (title === prevLabels.loadingConversation)
+        return labels.loadingConversation
+      if (title === prevLabels.untitledConversation)
+        return labels.untitledConversation
+      return title
+    }
+    const { rawTabs } = get()
+    let changed = false
+    const next = rawTabs.map((tab) => {
+      const title = relabel(tab.title)
+      if (title === tab.title) return tab
+      changed = true
+      return { ...tab, title }
+    })
+    if (changed) set({ rawTabs: next })
     recomputeTabs()
   },
 

@@ -76,9 +76,20 @@ jobs:
             desc="$CONCLUSION（$BRANCH$again）"
           fi
           desc="${desc:0:140}"
-          jq -n --arg s "$state" --arg u "$URL" --arg d "$desc" --arg c "公开 CI / $NAME" \
-            '{state:$s,target_url:$u,description:$d,context:$c}' \
-            | gh api -X POST "repos/Tinghecui/cowork-codeg/statuses/$sha" --input - >/dev/null
+          body=$(jq -n --arg s "$state" --arg u "$URL" --arg d "$desc" --arg c "公开 CI / $NAME" \
+            '{state:$s,target_url:$u,description:$d,context:$c}')
+          # GitHub 的 API 偶尔回一个空响应（12-08：gh 报 unexpected end of JSON input），这一步红掉以后私有 PR 上的状态就一直停在 pending、
+          # 没人知道。最多试 3 次（隔 5 秒、20 秒）；3 次都不成照样让 job 红，不吞错误。同一个状态多写一次没有坏处。
+          for try in 1 2 3; do
+            if err=$(gh api -X POST "repos/Tinghecui/cowork-codeg/statuses/$sha" --input - <<<"$body" 2>&1 >/dev/null); then break; fi
+            if [[ "$try" == 3 ]]; then
+              echo "::error title=没报回私有仓库::公开 CI / $NAME → $state 写了 3 次都没成（cowork-codeg@${sha:0:12}）：${err:0:300}。私有 PR 上这一格会一直是 pending，重跑这个 job 补报。"
+              exit 1
+            fi
+            wait=$(( try == 1 ? 5 : 20 ))
+            echo "::warning::第 $try 次没写成（${err:0:200}），$wait 秒后再试"
+            sleep "$wait"
+          done
           echo "cowork-codeg@${sha:0:12}：公开 CI / $NAME → $state（$desc）"
 
   # PR 一同步过来就开审，和 Test 同时跑（审查员只读代码，不等 Test 的结果）

@@ -6,6 +6,8 @@
 #   （scripts/ci/ci-retry.mjs）。测试没过不在这里重跑：test.yml 的测试步骤里已经把挂掉的用例单独重跑过了（2026-11-16 起）；
 # - 合并闸：每次 Test 开始、结束都按公开 main 上最近一次跑完的 Test，给所有 pr/<n> 对应的私有 PR 头提交打「合并闸」
 #   （scripts/ci/merge-gate.mjs）；product 红着时是 failure，auto-merge 就停着。
+#   同一个脚本顺手对账（2026-12-09）：私有 PR 上停在 pending 的「公开 CI / …」，那次公开运行其实已经跑完超过 15 分钟的
+#   （下面写回重试 3 次都没成），按实际结果补写。
 # - 自动审查（2026-11-15，源仓库 .cowork/autopilot/design.md 第 2 步）：pr/<n> 上的 Test 第一次开始跑时，派一次 autopilot-review.yml -f pr=<n>；
 #   仓库变量 AUTOPILOT=off 时不派。审查员自己会跳过审过的 PR 头。
 # 要 Secret SOURCE_STATUS_TOKEN：只对 Tinghecui/cowork-codeg 有 Commit statuses 读写权限的 fine-grained token；没配就跳过。

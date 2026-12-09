@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -455,7 +455,8 @@ impl CodexParser {
             return titles;
         };
 
-        for line in BufReader::new(file).lines() {
+        // 不是 UTF-8 的行由 codex_lines 只跳过那一行；真正的读取错误才停。
+        for line in super::codex_lines::lines(BufReader::new(file)) {
             let line = match line {
                 Ok(line) => line,
                 Err(_) => break,
@@ -9226,6 +9227,27 @@ mod tests {
             .get_conversation(conversation_id)
             .expect("get conversation");
         assert_eq!(detail.summary.title.as_deref(), Some("Fix the flaky test"));
+    }
+
+    /// 索引里一行不是 UTF-8 时只跳过这一行，后面的标题照样读进来。
+    #[test]
+    fn a_non_utf8_index_line_skips_only_that_line() {
+        let conversation_id = "00000000-0000-7000-8000-000000000025";
+        let (_temp_dir, parser, index_path) = write_index_title_fixture(conversation_id);
+        let mut bytes = b"{\"id\":\"before\",\"thread_name\":\"Before\"}\n".to_vec();
+        bytes.extend_from_slice(b"{\"id\":\"broken\",\"thread_name\":\"\xff\xfe\"}\n");
+        bytes.extend_from_slice(
+            b"{\"id\":\"00000000-0000-7000-8000-000000000025\",\"thread_name\":\"After the bad line\"}\n",
+        );
+        fs::write(&index_path, bytes).expect("write index");
+
+        let indexed = parser.load_thread_name_index();
+        assert_eq!(indexed.get("before").map(String::as_str), Some("Before"));
+        assert!(!indexed.contains_key("broken"));
+        assert_eq!(
+            indexed.get(conversation_id).map(String::as_str),
+            Some("After the bad line")
+        );
     }
 
     #[test]

@@ -308,6 +308,50 @@ describe("TurnStats zeroed counters", () => {
   })
 })
 
+describe("TurnStats Token 用量点开（#2835）", () => {
+  const usage = {
+    input_tokens: 2_803,
+    output_tokens: 512,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  }
+  const inputLabel = enMessages.Folder.chat.messageList.tokenInput
+
+  it("点一下按钮弹出本轮用量", async () => {
+    renderStats(<TurnStats copyText="hello" usage={usage} />)
+    await userEvent.click(screen.getByLabelText(tokenStatsLabel))
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent(inputLabel)
+    expect(dialog).toHaveTextContent("2.8K")
+  })
+
+  it("聚焦后按回车也能打开，按 Esc 关掉", async () => {
+    renderStats(<TurnStats copyText="hello" usage={usage} />)
+    screen.getByLabelText(tokenStatsLabel).focus()
+    await userEvent.keyboard("{Enter}")
+    expect(await screen.findByRole("dialog")).toHaveTextContent(inputLabel)
+    await userEvent.keyboard("{Escape}")
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+  })
+
+  it("再点一次按钮关掉", async () => {
+    renderStats(<TurnStats copyText="hello" usage={usage} />)
+    const button = screen.getByLabelText(tokenStatsLabel)
+    await userEvent.click(button)
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
+    await userEvent.click(button)
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+  })
+
+  it("悬停只显示标题，不显示用量", async () => {
+    renderStats(<TurnStats copyText="hello" usage={usage} />)
+    await userEvent.hover(screen.getByLabelText(tokenStatsLabel))
+    const tooltip = await screen.findByRole("tooltip")
+    expect(tooltip).toHaveTextContent(tokenStatsLabel)
+    expect(tooltip).not.toHaveTextContent(inputLabel)
+  })
+})
+
 describe("TurnStats 用其他智能体从此处继续（#2182）", () => {
   const continueLabel =
     enMessages.Folder.chat.messageList.continueWithAgentFromHere

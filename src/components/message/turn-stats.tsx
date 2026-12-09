@@ -25,6 +25,11 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { AgentIcon } from "@/components/agent-icon"
 import { useMessageScroll } from "@/components/message/message-scroll-context"
 import { useChatAnimationsEnabled } from "@/hooks/use-appearance"
@@ -337,17 +342,30 @@ export function TurnStats({
           </Tooltip>
         )}
         {hasTokenCounts && usage && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                className={cn(iconButtonClass, "cursor-default")}
-                aria-label={t("tokenStats")}
-              >
-                <Coins aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top" className="max-w-xs">
+          // #2835：用量点一下弹出（点、回车、空格、触屏都能开），悬停只说这是
+          // 什么。原来用量放在悬停提示里，而提示一按下去就关，点了等于没反应。
+          <Popover>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    className={iconButtonClass}
+                    aria-label={t("tokenStats")}
+                  >
+                    <Coins aria-hidden="true" className="h-3.5 w-3.5" />
+                  </button>
+                </PopoverTrigger>
+              </TooltipTrigger>
+              <TooltipContent side="top">{t("tokenStats")}</TooltipContent>
+            </Tooltip>
+            <PopoverContent
+              side="top"
+              align="start"
+              aria-label={t("tokenStats")}
+              className="w-auto max-w-xs gap-1.5 p-3 text-xs"
+            >
+              <div className="font-medium">{t("tokenStats")}</div>
               <div className="flex flex-col gap-0.5">
                 <div className="flex justify-between gap-3">
                   <span>{t("tokenInput")}</span>
@@ -356,8 +374,8 @@ export function TurnStats({
                   </span>
                 </div>
                 {/* An agent that reports no output split at all would otherwise
-                    show a misleading "Output: 0" row. Symmetric with the cache
-                    rows' `> 0` gating below. */}
+                      show a misleading "Output: 0" row. Symmetric with the cache
+                      rows' `> 0` gating below. */}
                 {usage.output_tokens > 0 && (
                   <div className="flex justify-between gap-3">
                     <span>{t("tokenOutput")}</span>
@@ -383,8 +401,8 @@ export function TurnStats({
                   </div>
                 )}
               </div>
-            </TooltipContent>
-          </Tooltip>
+            </PopoverContent>
+          </Popover>
         )}
         {hasJump && (
           <Tooltip>

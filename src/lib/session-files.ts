@@ -1150,11 +1150,16 @@ function turnFileChanges(turn: MessageTurn): TurnFileChange[] {
   if (cached) return cached
 
   const changes: TurnFileChange[] = []
-  for (const block of turn.blocks) {
+  // 和回复下方的「改动文件」一样，失败或被拒的写入没改到文件，不算进行数
+  const erroredToolUseIds = collectErroredToolUseIds([turn])
+  for (const [index, block] of turn.blocks.entries()) {
     if (block.type !== "tool_use") continue
 
     const normalized = normalizeToolName(block.tool_name)
     if (!WRITE_OPS.has(normalized)) continue
+    if (writeDidNotLand(block, turn.blocks[index + 1], erroredToolUseIds)) {
+      continue
+    }
 
     const filePaths = extractFilePaths(block.input_preview)
     if (filePaths.length === 0) continue

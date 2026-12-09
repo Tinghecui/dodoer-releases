@@ -122,6 +122,94 @@ describe("extractSessionFilesGrouped", () => {
       "/repo/y.ts"
     )
   })
+
+  it("和回复卡片一样不算失败的编辑", () => {
+    // 同一轮里一次成功的 Edit、一次找不到原文失败的 Edit、一次状态是 failed 的
+    // Edit、一次没有 id、紧跟着出错结果的 Edit：导航和回复下方都只算成功那次
+    const reply: MessageTurn = {
+      id: "a1",
+      role: "assistant",
+      blocks: [
+        {
+          type: "tool_use",
+          tool_use_id: "ok",
+          tool_name: "Edit",
+          input_preview: JSON.stringify({
+            file_path: "/repo/qa-net.txt",
+            old_string: "alpha",
+            new_string: "alpha2",
+          }),
+        },
+        {
+          type: "tool_result",
+          tool_use_id: "ok",
+          output_preview: "The file has been updated.",
+          is_error: false,
+        },
+        {
+          type: "tool_use",
+          tool_use_id: "missing",
+          tool_name: "Edit",
+          input_preview: JSON.stringify({
+            file_path: "/repo/qa-net.txt",
+            old_string: "two-not-exist",
+            new_string: "x",
+          }),
+        },
+        {
+          type: "tool_result",
+          tool_use_id: "missing",
+          output_preview: "String to replace not found in file.",
+          is_error: true,
+        },
+        {
+          type: "tool_use",
+          tool_use_id: "live-failed",
+          tool_name: "Edit",
+          status: "failed",
+          input_preview: JSON.stringify({
+            file_path: "/repo/qa-net.txt",
+            old_string: "beta",
+            new_string: "beta2",
+          }),
+        },
+        {
+          type: "tool_use",
+          tool_use_id: null,
+          tool_name: "Edit",
+          input_preview: JSON.stringify({
+            file_path: "/repo/qa-net.txt",
+            old_string: "gamma",
+            new_string: "gamma2",
+          }),
+        },
+        {
+          type: "tool_result",
+          tool_use_id: null,
+          output_preview: "String to replace not found in file.",
+          is_error: true,
+        },
+      ],
+      timestamp: "2024-01-01T00:00:01Z",
+    }
+
+    const [group] = extractSessionFilesGrouped([userTurn("u1", "edit"), reply])
+    const total = group.files.reduce(
+      (sum, f) => ({
+        additions: sum.additions + f.additions,
+        deletions: sum.deletions + f.deletions,
+      }),
+      { additions: 0, deletions: 0 }
+    )
+    expect(total).toEqual({ additions: 1, deletions: 1 })
+    expect(group.files).toHaveLength(1)
+
+    const [card] = extractReplyFileChanges([reply])
+    expect(total).toEqual({
+      additions: card.additions,
+      deletions: card.deletions,
+    })
+  })
 })
 
 describe("warmTurnFileChanges", () => {

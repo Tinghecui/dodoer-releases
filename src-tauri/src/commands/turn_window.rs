@@ -190,6 +190,8 @@ pub fn window_meta(turns: &[MessageTurn], offset: usize) -> WindowMeta {
 ///   the label is read from;
 /// - an assistant turn keeps every tool call — which of them edit files is
 ///   decided by the tool-name normalization, and that lives in the frontend —
+///   except one whose result is an error (`writeDidNotLand` skips those, and
+///   the outline keeps no error results to tell it),
 ///   and of the tool results only the one `findToolResultOutput` picks for a
 ///   call (its first result that is not an error and has a non-empty output),
 ///   and only when that output has a line starting with `@@ `: the one case
@@ -236,10 +238,40 @@ fn nav_outline_assistant_blocks(blocks: &[ContentBlock]) -> Vec<ContentBlock> {
     // `answered` records every call whose result has been read, kept or not;
     // the guard inserts before it checks the output, so only a call's first
     // readable result can be kept.
+    //
+    // A call whose write did not land is skipped there (`writeDidNotLand`):
+    // a result for its id that is an error, anywhere in the turn, or for an
+    // id-less call, an id-less error result right after it. The outline
+    // keeps no error results, so it drops those calls instead.
+    let errored: HashSet<&str> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id: Some(id),
+                is_error: true,
+                ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
     let mut answered: HashSet<&str> = HashSet::new();
     let mut kept = Vec::new();
-    for block in blocks {
+    for (index, block) in blocks.iter().enumerate() {
         match block {
+            ContentBlock::ToolUse {
+                tool_use_id: Some(id),
+                ..
+            } if errored.contains(id.as_str()) => {}
+            ContentBlock::ToolUse {
+                tool_use_id: None, ..
+            } if matches!(
+                blocks.get(index + 1),
+                Some(ContentBlock::ToolResult {
+                    tool_use_id: None,
+                    is_error: true,
+                    ..
+                })
+            ) => {}
             ContentBlock::ToolUse { .. } => kept.push(block.clone()),
             ContentBlock::ToolResult {
                 tool_use_id: Some(id),

@@ -4362,6 +4362,9 @@ function AbsolutePathProbe({
         open-abs-f2
       </button>
       <button onClick={() => void openFilePreview("a.ts")}>open-a-f1</button>
+      <button onClick={() => void openFilePreview("/repo/note.txt ")}>
+        open-trailing-space
+      </button>
       <button onClick={() => void openFilePreview("/repo/src/../a.ts")}>
         open-alias-a
       </button>
@@ -4444,6 +4447,21 @@ describe("unified absolute-path file tabs (outside-workspace opens)", () => {
     // No owning folder → no git context and no FS watch on the directory.
     expect(mockedApi.gitIsTracked).not.toHaveBeenCalled()
     expect(workspaceStoreMock.acquiredCount("/outside/notes")).toBe(0)
+  })
+
+  it("文件名末尾的空格原样带进读取请求（#2834）", async () => {
+    const snap = renderAbsolute()
+
+    await act(async () => {
+      screen.getByText("open-trailing-space").click()
+    })
+
+    expect(mockedApi.readFileForEdit).toHaveBeenCalledWith("/repo", "note.txt ")
+    expect(snap().tabs).toHaveLength(1)
+    expect(snap().tabs[0]).toMatchObject({
+      id: fileTabId("/repo/note.txt "),
+      content: "content-of /repo/note.txt ",
+    })
   })
 
   it("expands ~ against the backend home directory", async () => {
@@ -6113,6 +6131,12 @@ describe("PDF file tabs", () => {
         <button onClick={() => void openFilePreview("pic.png")}>
           open-png
         </button>
+        <button onClick={() => void openFilePreview("pic.svg ")}>
+          open-trailing-svg
+        </button>
+        <button onClick={() => void openFilePreview("report.pdf ")}>
+          open-trailing-pdf
+        </button>
       </div>
     )
   }
@@ -6178,6 +6202,40 @@ describe("PDF file tabs", () => {
     expect(tabs()[0]).toMatchObject({
       language: "image",
       content: "data:image/png;base64,JVBERi0x",
+    })
+  })
+
+  it("文件名末尾带空格的图片照样按图片读，路径带着空格、类型按扩展名（#2834）", async () => {
+    const tabs = renderPdfProbe()
+
+    await act(async () => {
+      screen.getByText("open-trailing-svg").click()
+    })
+
+    expect(mockedReadBase64).toHaveBeenCalledWith("/repo/pic.svg ")
+    expect(mockedApi.readFileForEdit).not.toHaveBeenCalled()
+    expect(tabs()[0]).toMatchObject({
+      id: fileTabId("/repo/pic.svg "),
+      language: "image",
+      content: "data:image/svg+xml;base64,JVBERi0x",
+    })
+  })
+
+  it("文件名末尾带空格的 PDF 照样按 PDF 读（#2834）", async () => {
+    const tabs = renderPdfProbe()
+
+    await act(async () => {
+      screen.getByText("open-trailing-pdf").click()
+    })
+
+    expect(mockedReadBase64).toHaveBeenCalledWith(
+      "/repo/report.pdf ",
+      100_000_000
+    )
+    expect(mockedApi.readFileForEdit).not.toHaveBeenCalled()
+    expect(tabs()[0]).toMatchObject({
+      language: "pdf",
+      content: "data:application/pdf;base64,JVBERi0x",
     })
   })
 

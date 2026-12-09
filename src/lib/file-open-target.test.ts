@@ -18,6 +18,25 @@ import {
   splitAbsPath,
 } from "@/lib/file-open-target"
 
+describe("文件名首尾的空格原样保留（#2834）", () => {
+  it("normalizeAbsPath 不去掉文件名末尾的空格", () => {
+    expect(normalizeAbsPath("/r/note.txt ")).toBe("/r/note.txt ")
+    expect(normalizeAbsPath("/r/ dir /a.txt")).toBe("/r/ dir /a.txt")
+    expect(normalizeAbsPath("C:\\r\\pic.png ")).toBe("C:/r/pic.png ")
+  })
+
+  it("splitAbsPath 拆出的文件名带着末尾空格", () => {
+    expect(splitAbsPath("/r/pic.png ")).toEqual({
+      rootPath: "/r",
+      ioPath: "pic.png ",
+    })
+  })
+
+  it("joinRootRel 拼出的路径保留末尾空格，和文件树监听对得上", () => {
+    expect(joinRootRel("/r", "note.txt ")).toBe("/r/note.txt ")
+  })
+})
+
 describe("normalizeAbsPath", () => {
   it("normalizes slashes and strips trailing slashes", () => {
     expect(normalizeAbsPath("/repo/src/")).toBe("/repo/src")

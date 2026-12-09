@@ -37,9 +37,13 @@ export function isUncPath(path: string): boolean {
  * `//server/share` prefix is preserved. POSIX case is preserved
  * (case-sensitivity matches the backend's treatment of relative paths
  * today).
+ *
+ * 不去首尾空格：文件名可以以空格结尾（"note.txt "），去掉就成了另一个不存在的
+ * 文件（#2834）。智能体或用户写的自由文本（markdown 链接、图片地址）由各自的
+ * 入口先 trim 再传进来。
  */
 export function normalizeAbsPath(path: string): string {
-  let normalized = normalizeSlashPath(path.trim())
+  let normalized = normalizeSlashPath(path)
   // URL-style Windows paths ("/C:/x") — the leading slash is a URL
   // artifact (e.g. rehype-harden's re-rooting), not a path component.
   if (/^\/[a-zA-Z]:\//.test(normalized)) {

@@ -181,11 +181,21 @@ const IMAGE_EXTENSIONS = new Set([
   "ico",
 ])
 
+// 文件名末尾的空白不算扩展名的一部分：「pic.png 」这种文件按 png 认，
+// 否则会落进文本读取那一支报错（#2834）。路径本身照旧原样带着空格去读。
+export function imageExtension(path: string): string {
+  return (path.split(".").pop() ?? "").trimEnd().toLowerCase()
+}
+
+// 取小写的文件名并去掉末尾空白，给按扩展名判断的几个函数用（#2834）。
+function lowerBasename(path: string): string {
+  return (path.toLowerCase().split(/[\\/]/).pop() ?? "").trimEnd()
+}
+
 // Images render via base64 preview and carry no etag — callers branch on
 // this before any etag-based disk reconciliation.
 export function isImageFile(path: string): boolean {
-  const ext = path.split(".").pop()?.toLowerCase() ?? ""
-  return IMAGE_EXTENSIONS.has(ext)
+  return IMAGE_EXTENSIONS.has(imageExtension(path))
 }
 
 // Images git can only diff as binary — the ones a text diff has nothing to say
@@ -193,7 +203,7 @@ export function isImageFile(path: string): boolean {
 // deliberately excluded: it is text, `git diff` produces a real line diff for
 // it, and that diff says more than two pictures that may look identical.
 export function isBinaryImageFile(path: string): boolean {
-  const ext = path.split(".").pop()?.toLowerCase() ?? ""
+  const ext = imageExtension(path)
   return ext !== "svg" && IMAGE_EXTENSIONS.has(ext)
 }
 
@@ -202,7 +212,7 @@ export function isBinaryImageFile(path: string): boolean {
 // standalone, renderable documents.
 export function isHtmlPreviewable(path: string | null | undefined): boolean {
   if (!path) return false
-  const basename = path.toLowerCase().split(/[\\/]/).pop() ?? ""
+  const basename = lowerBasename(path)
   const dot = basename.lastIndexOf(".")
   if (dot === -1) return false
   const ext = basename.slice(dot + 1)
@@ -215,7 +225,7 @@ export function isHtmlPreviewable(path: string | null | undefined): boolean {
 // text editor view.
 export function isPdfFile(path: string | null | undefined): boolean {
   if (!path) return false
-  const basename = path.toLowerCase().split(/[\\/]/).pop() ?? ""
+  const basename = lowerBasename(path)
   const dot = basename.lastIndexOf(".")
   if (dot === -1) return false
   return basename.slice(dot + 1) === "pdf"
@@ -226,7 +236,7 @@ export function isPdfFile(path: string | null | undefined): boolean {
 // editor view, so a matching tab is always preview-only.
 export function isOfficePreviewable(path: string | null | undefined): boolean {
   if (!path) return false
-  const basename = path.toLowerCase().split(/[\\/]/).pop() ?? ""
+  const basename = lowerBasename(path)
   const dot = basename.lastIndexOf(".")
   if (dot === -1) return false
   const ext = basename.slice(dot + 1)
@@ -289,7 +299,7 @@ export function isHiddenPath(path: string | null | undefined): boolean {
 
 export function languageFromPath(path: string): string {
   const lower = path.toLowerCase()
-  const basename = lower.split(/[\\/]/).pop() ?? lower
+  const basename = (lower.split(/[\\/]/).pop() ?? lower).trimEnd()
 
   if (BASENAME_MAP[basename]) {
     return BASENAME_MAP[basename]

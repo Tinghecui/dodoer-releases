@@ -78,6 +78,14 @@ describe("parseLocalFileTarget (moved from link-safety, behaviour pinned)", () =
     })
   })
 
+  // #2834 去掉了路径规范化里的 trim：从链接文字来的路径要靠这里自己去掉首尾空白。
+  it("trims surrounding whitespace from free-text link targets", () => {
+    expect(parseLocalFileTarget("  /repo/a.ts  ")).toEqual({
+      path: "/repo/a.ts",
+      line: null,
+    })
+  })
+
   it("reads GitHub-style line ranges from the fragment", () => {
     expect(parseLocalFileTarget("/repo/a.ts#L10-25")).toEqual({
       path: "/repo/a.ts",

@@ -73,6 +73,7 @@ import {
   markFileTabsEvictedByCap,
 } from "@/lib/files/file-tab-evictions"
 import {
+  imageExtension,
   isBinaryImageFile,
   isHiddenPath,
   isHtmlPreviewable,
@@ -654,8 +655,7 @@ async function readBinaryPreview(
     const b64 = await readFileBase64(absPath, PDF_READ_MAX_BYTES)
     return `data:application/pdf;base64,${b64}`
   }
-  const ext = absPath.split(".").pop()?.toLowerCase() ?? ""
-  const mime = IMAGE_MIME[ext] ?? "image/png"
+  const mime = IMAGE_MIME[imageExtension(absPath)] ?? "image/png"
   const b64 = await readFileBase64(absPath)
   return `data:${mime};base64,${b64}`
 }

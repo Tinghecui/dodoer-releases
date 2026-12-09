@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  imageExtension,
+  isBinaryImageFile,
   isHiddenPath,
+  isHtmlPreviewable,
+  isImageFile,
   isOfficeOwnerFile,
+  isOfficePreviewable,
   isPdfFile,
   languageFromPath,
 } from "./language-detect"
@@ -313,5 +318,28 @@ describe("isPdfFile", () => {
     expect(isPdfFile("")).toBe(false)
     expect(isPdfFile(null)).toBe(false)
     expect(isPdfFile(undefined)).toBe(false)
+  })
+})
+
+// #2834：文件名末尾带空格的文件，扩展名照样认出来，不落进文本那一支。
+describe("文件名末尾带空格", () => {
+  it("图片、PDF、办公文档、HTML 都按扩展名认", () => {
+    expect(isImageFile("/r/pic.png ")).toBe(true)
+    expect(isBinaryImageFile("/r/pic.jpg  ")).toBe(true)
+    expect(isBinaryImageFile("/r/pic.svg ")).toBe(false)
+    expect(isPdfFile("/r/report.pdf ")).toBe(true)
+    expect(isOfficePreviewable("/r/plan.docx ")).toBe(true)
+    expect(isHtmlPreviewable("/r/index.html ")).toBe(true)
+  })
+
+  it("扩展名去掉末尾空白、转小写", () => {
+    expect(imageExtension("/r/Pic.SVG ")).toBe("svg")
+  })
+
+  it("语言按去掉末尾空白的文件名认", () => {
+    expect(languageFromPath("/r/main.ts ")).toBe("typescript")
+    expect(languageFromPath("/r/note.txt ")).toBe(
+      languageFromPath("/r/note.txt")
+    )
   })
 })

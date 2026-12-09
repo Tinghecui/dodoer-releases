@@ -2650,6 +2650,8 @@ const ConversationTabView = memo(function ConversationTabView({
     handleSendRef.current = handleSend
   }, [handleSend])
 
+  // #2823 第 2 次返工：挂载时认回了已经开始的会话，绑好后要按它重连（见下）。
+  const reattachRecoveredRef = useRef(false)
   // #650 第 5 次返工：刷新回来的草稿标签，刷新前按回车建会话的请求可能已经
   // 在后端建出了行、浏览器没收到会话号。挂载时按票据找回那一行（见
   // `recoverDraftConversation`），找到就当场绑上：标签变成那条会话，排队区
@@ -2675,6 +2677,20 @@ const ConversationTabView = memo(function ConversationTabView({
         if (!res || dbConvIdRef.current != null || !mountedRef.current) return
         dbConvIdRef.current = res.conversationId
         setDbConversationId(effectiveConversationId, res.conversationId)
+        // #2823 第 2 次返工：退出前消息已经送到、会话已经开始的，标签接回这条
+        // 会话：会话号用它自己的（不留草稿新连上的那个），读它的内容（虚拟 id
+        // 不会自己去读，按上面绑好的会话号读），排队区才能按内容认出已送到。
+        // 连接的目录没变（普通会话，或 chat 的目录正好一样）时自动连接不会重连，
+        // 绑好后由下面那个 effect 断开草稿的新连接、按这条会话重连。
+        const started = res.started
+        if (started) {
+          sessionIdRef.current = null
+          setExternalId(effectiveConversationId, started.externalId)
+          refetchDetail(effectiveConversationId)
+          reattachRecoveredRef.current =
+            res.folder == null ||
+            res.folder.path === workingDirForConnectionRef.current
+        }
         if (res.folder != null && res.folderId != null) {
           // 第 11 次返工：刷新后草稿换了临时目录、连上了新会话，找回的会话在
           // 刷新前的目录里：绑上后连接换目录重连，不留新目录里的会话号。
@@ -2684,7 +2700,7 @@ const ConversationTabView = memo(function ConversationTabView({
             liveSessionId: sessionIdRef.current,
           })
           if (keptSessionId == null) sessionIdRef.current = null
-          setExternalId(effectiveConversationId, keptSessionId)
+          if (!started) setExternalId(effectiveConversationId, keptSessionId)
           upsertFolder(res.folder)
           setCreatedConversationId(res.conversationId)
           // 第 9 次返工：刷新回来的已绑标签 id 按会话号重新生成，绑之前
@@ -2728,6 +2744,18 @@ const ConversationTabView = memo(function ConversationTabView({
     // 只在挂载时跑一次（见上）。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // #2823 第 2 次返工：挂载时认回了已经开始的会话、连接目录又没变的，绑好以后
+  // （会话号、会话 id 都换成那条会话的了）断开草稿那条新连接，按这条会话重连：
+  // 接上服务器上还在跑的那一轮，或者按会话号续上原来的上下文。还没连过的
+  // 标签不用管，等它自己连时用的已经是这条会话的参数。
+  useEffect(() => {
+    if (!reattachRecoveredRef.current || dbConversationId == null) return
+    reattachRecoveredRef.current = false
+    const status = connStatusRef.current
+    if (status == null || status === "disconnected") return
+    void forceReconnect()
+  }, [dbConversationId, forceReconnect])
 
   // "Fork from here": fork at a rendered assistant turn, sending nothing. The
   // ONLY fork entry point — the composer's fork-and-send was removed once this

@@ -118,6 +118,11 @@ export interface DraftCreateTicket {
    * 刷新回来不用找，直接建。
    */
   knownIds: number[] | null
+  /**
+   * #2823：`knownIds` 也记了发请求前就在、已经有消息的同条件会话。有它，重开后
+   * 找回时才认已经收到消息的行（老票据没记这些，分不清，不认）。
+   */
+  knownStarted?: true
 }
 
 export function draftCreateTicketKey(tabId: string): string {
@@ -126,9 +131,13 @@ export function draftCreateTicketKey(tabId: string): string {
   return `${TICKET_PREFIX}:${scope}:${tabId}`
 }
 
+// #2823：存 localStorage，不存 sessionStorage：桌面版退出再打开（升级也是一次
+// 重启）sessionStorage 跟着清空，排队区读回了消息、票据却没了，就找不回回车时
+// 建好的会话。排队区早就改存 localStorage 了（2026-11-18）。票据按标签 id 存，
+// 绑上会话就清掉，过期的写票据时顺手清。
 function ticketStorage(): Storage | null {
   try {
-    return typeof window === "undefined" ? null : window.sessionStorage
+    return typeof window === "undefined" ? null : window.localStorage
   } catch {
     return null
   }
@@ -146,7 +155,8 @@ function isTicket(value: unknown): value is DraftCreateTicket {
     (t.chatDir === null || typeof t.chatDir === "string") &&
     (t.knownIds === null ||
       (Array.isArray(t.knownIds) &&
-        t.knownIds.every((id) => typeof id === "number")))
+        t.knownIds.every((id) => typeof id === "number"))) &&
+    (t.knownStarted === undefined || t.knownStarted === true)
   )
 }
 
@@ -169,15 +179,36 @@ export function readDraftCreateTicket(
   }
 }
 
+/** 清掉过期或读不出的票据（标签关掉了、没绑上会话的，不会有人再清）。 */
+function dropStaleTickets(store: Storage, now: number): void {
+  const stale: string[] = []
+  for (let i = 0; i < store.length; i += 1) {
+    const key = store.key(i)
+    if (!key?.startsWith(`${TICKET_PREFIX}:`)) continue
+    try {
+      const parsed: unknown = JSON.parse(store.getItem(key) ?? "")
+      if (
+        isTicket(parsed) &&
+        now - parsed.startedAt <= DRAFT_CREATE_TICKET_MAX_AGE_MS
+      )
+        continue
+    } catch {
+      // 读不出的也清掉
+    }
+    stale.push(key)
+  }
+  for (const key of stale) store.removeItem(key)
+}
+
 export function writeDraftCreateTicket(
   tabId: string,
   ticket: DraftCreateTicket
 ): void {
   try {
-    ticketStorage()?.setItem(
-      draftCreateTicketKey(tabId),
-      JSON.stringify(ticket)
-    )
+    const store = ticketStorage()
+    // 新票据就是这一刻记的，拿它的时间当现在
+    if (store) dropStaleTickets(store, ticket.startedAt)
+    store?.setItem(draftCreateTicketKey(tabId), JSON.stringify(ticket))
   } catch {
     // 存不下就算了：最坏是刷新后重试多建一个空会话，和以前一样。
   }
@@ -196,8 +227,13 @@ type DraftCreateMatch = Pick<
   "agent" | "title" | "chat" | "folderId"
 >
 
-/** 这一行和要建的会话条件相同：同智能体、标题、种类、文件夹，空的、不是子会话。 */
-function sameDraftShape(
+/** 这一行已经收到过消息（有消息或绑了智能体会话）。 */
+function rowStarted(row: DbConversationSummary): boolean {
+  return row.message_count !== 0 || row.external_id != null
+}
+
+/** 这一行和要建的会话条件相同：同智能体、标题、种类、文件夹，不是子会话（有没有消息不管）。 */
+function sameDraftKind(
   match: DraftCreateMatch,
   row: DbConversationSummary
 ): boolean {
@@ -205,8 +241,15 @@ function sameDraftShape(
   if ((row.title ?? "") !== match.title) return false
   if (row.kind !== (match.chat ? "chat" : "regular")) return false
   if (!match.chat && row.folder_id !== match.folderId) return false
-  if (row.message_count !== 0 || row.external_id != null) return false
   return row.parent_id == null
+}
+
+/** 条件相同，而且是空的。 */
+function sameDraftShape(
+  match: DraftCreateMatch,
+  row: DbConversationSummary
+): boolean {
+  return sameDraftKind(match, row) && !rowStarted(row)
 }
 
 /**
@@ -216,14 +259,24 @@ function sameDraftShape(
  */
 export function adoptableDraftConversations(
   ticket: DraftCreateTicket,
-  rows: readonly DbConversationSummary[]
+  rows: readonly DbConversationSummary[],
+  opts: { allowStarted?: boolean } = {}
 ): DbConversationSummary[] {
   const known = ticket.knownIds
   // 请求还没发出去：不会有那次建出来的行
   if (known == null) return []
+  // #2823：重开后找回时，那次建出来的行可能已经收到消息、正在跑。票据记了发
+  // 请求前就在的有消息的行（knownStarted）才认，不然分不清。
+  const allowStarted =
+    opts.allowStarted === true && ticket.knownStarted === true
   return rows
     .filter((row) => {
-      if (!sameDraftShape(ticket, row)) return false
+      if (
+        allowStarted
+          ? !sameDraftKind(ticket, row)
+          : !sameDraftShape(ticket, row)
+      )
+        return false
       // 发请求前就在的行不是那次建出来的
       if (known.includes(row.id)) return false
       const created = Date.parse(row.created_at)
@@ -303,7 +356,14 @@ async function markNotRunning(
 }
 
 type TicketMatch =
-  | { kind: "found"; result: DraftCreateResult }
+  | {
+      kind: "found"
+      result: DraftCreateResult
+      /** 找到的行已经收到消息（只有找回时会认这种）。 */
+      started: boolean
+      /** 找到的行绑着的智能体会话号。 */
+      externalId: string | null
+    }
   | { kind: "none" }
   | { kind: "unclear" }
 
@@ -311,13 +371,14 @@ type TicketMatch =
 async function matchTicket(
   ticket: DraftCreateTicket,
   rows: readonly DbConversationSummary[],
-  deps: Pick<DraftCreateDeps, "getFolder">
+  deps: Pick<DraftCreateDeps, "getFolder">,
+  opts: { allowStarted?: boolean } = {}
 ): Promise<TicketMatch> {
   const candidates: {
     row: DbConversationSummary
     folder: FolderDetail | null
   }[] = []
-  for (const row of adoptableDraftConversations(ticket, rows)) {
+  for (const row of adoptableDraftConversations(ticket, rows, opts)) {
     if (!ticket.chat) {
       candidates.push({ row, folder: null })
       continue
@@ -339,6 +400,8 @@ async function matchTicket(
       folder,
       adopted: true,
     },
+    started: rowStarted(row),
+    externalId: row.external_id ?? null,
   }
 }
 
@@ -363,6 +426,11 @@ export interface RecoveredDraftConversation extends DraftCreateResult {
   /** 那次建会话用的智能体和标题（绑标签用）。 */
   agent: AgentType
   title: string
+  /**
+   * #2823：找回的行退出前已经收到消息（会话在跑或跑过了）。这时标签要接到这条
+   * 会话原来的智能体会话上（`externalId`）、读它的内容，不能留着草稿那条新连接。
+   */
+  started?: { externalId: string | null }
 }
 
 /**
@@ -409,11 +477,23 @@ export async function recoverDraftConversation(
   if (ticket.knownIds != null) {
     for (let attempt = 0; ; attempt += 1) {
       const rows = await deps.listAllConversations(ticketListParams(ticket))
-      const match = await matchTicket(ticket, rows, deps)
+      // #2823：退出前消息已经送到的，那一行有消息了也认；绑上以后排队区读回
+      // 的那条按会话内容认出已送到、拿掉（dropDelivered），不会再发一遍。
+      const match = await matchTicket(ticket, rows, deps, {
+        allowStarted: true,
+      })
       if (match.kind === "unclear") return null
       if (match.kind === "found") {
-        await markNotRunning(deps, match.result.conversationId)
-        return { ...match.result, ...named }
+        // 已经收到消息的行正在跑或跑过了，不去改它的运行状态
+        if (!match.started) {
+          await markNotRunning(deps, match.result.conversationId)
+          return { ...match.result, ...named }
+        }
+        return {
+          ...match.result,
+          ...named,
+          started: { externalId: match.externalId },
+        }
       }
       if (attempt >= delays.length) break
       await wait(delays[attempt])
@@ -509,7 +589,9 @@ export async function createOrAdoptDraftConversation(
     startedAt: now,
     ...match,
     chatDir,
-    knownIds: rows.filter((r) => sameDraftShape(match, r)).map((r) => r.id),
+    // #2823：有消息的同条件行也记下（找回时可能认有消息的行）
+    knownIds: rows.filter((r) => sameDraftKind(match, r)).map((r) => r.id),
+    knownStarted: true,
   })
   if (spec.chat) {
     const res = await deps.createChatConversation(

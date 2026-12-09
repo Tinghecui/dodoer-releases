@@ -182,8 +182,11 @@ function isDraft(value: unknown): value is PromptDraft {
   )
 }
 
-/** #2745：刷新或升级前正在发、不知道发出去没有的那条读回来时的原因。 */
-export const UNCERTAIN_SEND_MESSAGE =
+/** #2745：刷新或升级前正在发、不知道发出去没有的那条读回来时的原因。
+ *  #2823：读回时不再写进 `failureMessage`（排队区按 `uncertain` 用界面语言
+ *  显示）；旧版本存进去的这句读回时去掉。交给服务端时还用它当原因（服务端
+ *  存的原因本来就是中文）。 */
+export const LEGACY_UNCERTAIN_SEND_MESSAGE =
   "刷新或升级前这条正在发送，不确定发出去没有，请确认后再点重试。"
 
 /** Read `key`'s queue back (see the header for what comes back failed).
@@ -236,7 +239,9 @@ function readBackState(
   clientMessageId: string | undefined
 ): Partial<QueuedMessage> {
   const failureMessage =
-    typeof e.failureMessage === "string" && e.failureMessage
+    typeof e.failureMessage === "string" &&
+    e.failureMessage &&
+    e.failureMessage !== LEGACY_UNCERTAIN_SEND_MESSAGE
       ? e.failureMessage
       : undefined
   // 读回来时还不确定的那条，再刷新一次照样不确定（还能按 id 认出已经送到）
@@ -245,7 +250,7 @@ function readBackState(
       failed: true,
       failure: "send_failed",
       uncertain: true,
-      failureMessage: failureMessage ?? UNCERTAIN_SEND_MESSAGE,
+      ...(failureMessage ? { failureMessage } : {}),
     }
   }
   // 原来就失败的照旧失败。A refusal for credentials keeps its "sign in"
@@ -263,7 +268,7 @@ function readBackState(
         failed: true,
         failure: "send_failed",
         uncertain: true,
-        failureMessage: failureMessage ?? UNCERTAIN_SEND_MESSAGE,
+        ...(failureMessage ? { failureMessage } : {}),
       }
     }
     return {
@@ -282,7 +287,6 @@ function readBackState(
       failed: true,
       failure: "send_failed",
       uncertain: true,
-      failureMessage: UNCERTAIN_SEND_MESSAGE,
     }
   }
   // 还排着、没出队的：照旧排队中

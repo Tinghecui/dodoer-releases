@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
+import { LEGACY_UNCERTAIN_SEND_MESSAGE } from "@/lib/cowork/message-queue-storage"
 
 import { MessageQueueDisplay } from "./message-queue-display"
 
@@ -269,6 +270,41 @@ describe("MessageQueueDisplay with a failed head", () => {
     // Nothing more to offer without a notice from the host.
     expect(container.querySelector("[data-queue-blocked-reason]")).toBeNull()
     expect(container.querySelector("[data-queue-blocked-action]")).toBeNull()
+  })
+
+  // #2823：读回来不确定送没送到的那条，原因按界面语言写，不混进中文
+  it("explains an uncertain head in the UI language", () => {
+    const { container } = renderDisplay({
+      queue: [{ ...failed("q1", "use pnpm"), uncertain: true }],
+      onRetry: vi.fn(),
+    })
+    const reason = container.querySelector("[data-queue-blocked-reason]")
+    expect(reason).toHaveTextContent(TQ.uncertainSend)
+    const hint = container.querySelector("[data-queue-hint]")
+    expect(hint?.textContent ?? "").not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  // #2823 \u8fd4\u5de5\uff1a\u4ea4\u7ed9\u670d\u52a1\u7aef\u7684\u4e0d\u786e\u5b9a\u6761\u76ee\uff0c\u670d\u52a1\u7aef\u5b58\u7684\u539f\u56e0\u662f\u90a3\u53e5\u4e2d\u6587\uff0c\u8bfb\u56de\u6765
+  // \uff08onServer\uff09\u7167\u6837\u6309\u754c\u9762\u8bed\u8a00\u663e\u793a
+  it("explains an uncertain item kept on the server in the UI language", () => {
+    const { container } = renderDisplay({
+      queue: [
+        {
+          ...failed("q1", "use pnpm"),
+          onServer: true,
+          failureMessage: LEGACY_UNCERTAIN_SEND_MESSAGE,
+        },
+      ],
+      onRetry: vi.fn(),
+    })
+    const reason = container.querySelector("[data-queue-blocked-reason]")
+    expect(reason).toHaveTextContent(TQ.uncertainSend)
+    const hint = container.querySelector("[data-queue-hint]")
+    expect(hint?.textContent ?? "").not.toMatch(/[\u4e00-\u9fff]/)
+    expect(screen.getByText(TQ.sendFailed)).toHaveAttribute(
+      "title",
+      TQ.uncertainSend
+    )
   })
 
   it("does not speak of messages below when the failed one is alone", () => {

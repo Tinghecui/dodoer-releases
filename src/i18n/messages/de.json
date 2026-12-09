@@ -3914,6 +3914,7 @@
         "retryAllHint": "Fehlgeschlagene Nachrichten in ihrer Reihenfolge erneut senden",
         "failedHeadHint": "Die erste Nachricht konnte nicht gesendet werden, und die Nachrichten darunter warten auf sie. Versuche es erneut oder entferne sie, um fortzufahren.",
         "failedSingleHint": "Diese Nachricht konnte nicht gesendet werden. Versuche es erneut oder entferne sie.",
+        "uncertainSend": "Diese Nachricht wurde vor dem Neuladen oder Update noch gesendet; ob sie angekommen ist, ist unklar. Bitte prüfen, bevor du es erneut versuchst.",
         "sentHeadHint": "Die Nachrichten darunter warten auf sie. Versuche es erneut oder entferne sie, um fortzufahren.",
         "sentSingleHint": "Versuche es erneut oder entferne sie.",
         "agentNotInstalledHint": "{agent} ist noch nicht installiert oder aktiviert.",

@@ -26,7 +26,7 @@ import {
   messageQueueStorageKey,
   readStoredQueue,
   releaseStoredQueue,
-  UNCERTAIN_SEND_MESSAGE,
+  LEGACY_UNCERTAIN_SEND_MESSAGE,
   storedQueuesVersion,
   subscribeStoredQueues,
   writeStoredQueue,
@@ -156,7 +156,6 @@ describe("read / write", () => {
         failed: true,
         failure: "send_failed",
         uncertain: true,
-        failureMessage: UNCERTAIN_SEND_MESSAGE,
         fromStorage: true,
       },
       {
@@ -164,13 +163,52 @@ describe("read / write", () => {
         failed: true,
         failure: "send_failed",
         uncertain: true,
-        failureMessage: UNCERTAIN_SEND_MESSAGE,
         fromStorage: true,
       },
     ])
     // 再存再读还是不确定（还能按 clientMessageId 认出已经送到）
     writeStoredQueue(KEY, readStoredQueue(KEY))
     expect(readStoredQueue(KEY).map((i) => i.uncertain)).toEqual([true, true])
+  })
+
+  // #2823：不确定的原因由排队区按界面语言显示，存储里不再写死中文；旧版本
+  // 存进去的那句中文读回时去掉，别的原因照旧留着
+  it("keeps no hard-coded reason on an uncertain item, dropping the old one", () => {
+    writeStoredQueue(KEY, [
+      item("a", {
+        failed: true,
+        failure: "send_failed",
+        uncertain: true,
+        failureMessage: LEGACY_UNCERTAIN_SEND_MESSAGE,
+      }),
+      item("b", {
+        failed: true,
+        failure: "send_failed",
+        uncertain: true,
+        failureMessage: "boom",
+      }),
+    ])
+    window.localStorage.setItem(
+      KEY + "-old",
+      JSON.stringify([
+        {
+          id: "r",
+          draft: { blocks: [{ type: "text", text: "r" }], displayText: "r" },
+          modeId: null,
+          failure: "restored",
+          failureMessage: LEGACY_UNCERTAIN_SEND_MESSAGE,
+        },
+      ])
+    )
+    const back = readStoredQueue(KEY)
+    expect(back.map((i) => [i.uncertain, i.failureMessage])).toEqual([
+      [true, undefined],
+      [true, "boom"],
+    ])
+    const old = readStoredQueue(KEY + "-old")
+    expect(old.map((i) => [i.uncertain, i.failureMessage])).toEqual([
+      [true, undefined],
+    ])
   })
 
   // #2745：升级前的旧数据：没有 failed / inFlight 字段，只有种类和 clientMessageId

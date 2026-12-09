@@ -208,7 +208,10 @@ describe("createOrAdoptDraftConversation", () => {
     chatDir: null,
   }
 
-  beforeEach(() => window.sessionStorage.clear())
+  beforeEach(() => {
+    window.sessionStorage.clear()
+    window.localStorage.clear()
+  })
 
   it("reuses the row the interrupted create already made", async () => {
     // 刷新前：票据记下了，请求发出去了（后端建了 41），响应没回来。
@@ -278,6 +281,39 @@ describe("createOrAdoptDraftConversation", () => {
     expect(d.listAllConversations).toHaveBeenCalledTimes(1)
     expect(res).toMatchObject({ conversationId: 55, adopted: false })
     expect(readDraftCreateTicket("tab-a", T0 + 1000)?.knownIds).toEqual([41])
+  })
+
+  // #2823：重开后找回时也认已经收到消息的行，发请求前就在的、有消息的同条件
+  // 会话也要记下来，免得认错。
+  it("notes the matching rows that already had messages too", async () => {
+    const d = deps([
+      row(),
+      row({ id: 43, message_count: 3, external_id: "sess-old" }),
+    ])
+    await createOrAdoptDraftConversation(spec, d, T0)
+    expect(readDraftCreateTicket("tab-a", T0 + 1000)).toMatchObject({
+      knownIds: [41, 43],
+      knownStarted: true,
+    })
+  })
+
+  // #2823：桌面版退出再打开，sessionStorage 跟着清空；票据要留下来，重开后
+  // 才找得回回车时建好的会话。
+  it("keeps the ticket across an app restart", () => {
+    writeDraftCreateTicket("tab-a", {
+      startedAt: T0,
+      agent: "claude_code",
+      title: spec.title,
+      chat: false,
+      folderId: 7,
+      chatDir: null,
+      knownIds: [],
+    })
+    window.sessionStorage.clear()
+    expect(readDraftCreateTicket("tab-a", T0 + 1000)).toMatchObject({
+      title: spec.title,
+      knownIds: [],
+    })
   })
 
   it("never adopts a matching empty row that existed before the create", async () => {
@@ -500,7 +536,10 @@ describe("recoverDraftConversation", () => {
     knownIds: [],
   }
 
-  beforeEach(() => window.sessionStorage.clear())
+  beforeEach(() => {
+    window.sessionStorage.clear()
+    window.localStorage.clear()
+  })
 
   // 第 7 次返工：找回加了重试、找不到时当场建，等待由测试换成立即返回。
   function recover(
@@ -557,6 +596,42 @@ describe("recoverDraftConversation", () => {
       agent_type: "claude_code",
       folder_ids: [7],
     })
+  })
+
+  // #2823：回车后马上退出，消息已经到了后端、会话在跑，重开后找回的那一行
+  // 已经有消息了。照样认它（排队区读回的那条再按会话内容认出已送到、拿掉），
+  // 不再另建一条把消息再发一遍，也不把正在跑的会话标成不在运行。
+  it("finds the row the message already reached, leaving it running", async () => {
+    writeDraftCreateTicket("tab-a", { ...chatTicket, knownStarted: true })
+    const d = deps([row({ message_count: 2, external_id: "sess-1" })])
+    const res = await recover(d)
+    expect(res).toMatchObject({ conversationId: 41, adopted: true })
+    expect(d.markConversationNotRunning).not.toHaveBeenCalled()
+    expect(d.createChatConversation).not.toHaveBeenCalled()
+  })
+
+  // #2823 第 2 次返工：认回有消息的行，要带上它的智能体会话号，标签接回这条会话
+  it("hands back the started row's session so the tab can attach to it", async () => {
+    writeDraftCreateTicket("tab-a", { ...chatTicket, knownStarted: true })
+    const d = deps([row({ message_count: 2, external_id: "sess-1" })])
+    const res = await recover(d)
+    expect(res?.started).toEqual({ externalId: "sess-1" })
+  })
+
+  it("marks no empty row it finds as started", async () => {
+    writeDraftCreateTicket("tab-a", { ...chatTicket, knownStarted: true })
+    const d = deps([row()])
+    const res = await recover(d)
+    expect(res).toMatchObject({ conversationId: 41, adopted: true })
+    expect(res?.started).toBeUndefined()
+  })
+
+  it("never takes a started row it cannot tell apart from an older one", async () => {
+    // 老版本的票据没记有消息的行：分不清是不是发请求前就在的，不认
+    writeDraftCreateTicket("tab-a", chatTicket)
+    const d = deps([row({ message_count: 2, external_id: "sess-1" })])
+    const res = await recover(d)
+    expect(res).toMatchObject({ conversationId: 66, adopted: false })
   })
 
   it("never adopts nor creates when more than one row matches", async () => {
@@ -653,7 +728,10 @@ describe("noteDraftCreateIntent", () => {
     chatDir: null,
   }
 
-  beforeEach(() => window.sessionStorage.clear())
+  beforeEach(() => {
+    window.sessionStorage.clear()
+    window.localStorage.clear()
+  })
 
   it("notes the create before anything is sent", () => {
     noteDraftCreateIntent(spec, T0)

@@ -31,6 +31,7 @@ import {
   acquireStoredQueue,
   canClaimStoredQueue,
   claimStoredQueue,
+  LEGACY_UNCERTAIN_SEND_MESSAGE,
   readStoredQueue,
   registerLiveQueue,
   releaseStoredQueue,
@@ -1324,7 +1325,10 @@ export function useMessageQueue(
               ? {
                   failure: {
                     kind: item.failure ?? "send_failed",
-                    message: item.failureMessage ?? "",
+                    // #2823：不确定的那条前端不再存原因，交过去时补上
+                    message:
+                      item.failureMessage ??
+                      (item.uncertain ? LEGACY_UNCERTAIN_SEND_MESSAGE : ""),
                   },
                 }
               : {}),

@@ -1061,3 +1061,46 @@ describe("a message whose agent will not start (#2764)", () => {
     expect(branch).not.toContain("autoResend")
   })
 })
+
+// #2823 第 2 次返工：重开后认回的是已经收到消息的会话时，标签要读它的内容、
+// 接回它原来的智能体会话，排队区才认得出那条已送到。判断在
+// `recoverDraftConversation`（有单测），这里查它接在面板上。
+describe("a reopened draft that finds its started conversation", () => {
+  const recovery = () =>
+    between(
+      "recoverDraftConversation(tabId, DRAFT_CREATE_DEPS",
+      "// 只在挂载时跑一次（见上）。"
+    )
+
+  it("loads that conversation and takes its session id", () => {
+    const b = recovery()
+    const started = b.indexOf("if (started) {")
+    expect(started).toBeGreaterThan(-1)
+    const block = b.slice(started, b.indexOf("}", started))
+    expect(block).toContain(
+      "setExternalId(effectiveConversationId, started.externalId)"
+    )
+    expect(block).toContain("refetchDetail(effectiveConversationId)")
+    // 会话号要在读内容之前绑好，读的才是那条会话
+    expect(
+      b.indexOf("setDbConversationId(effectiveConversationId")
+    ).toBeLessThan(started)
+    // chat 那条不再拿草稿新目录里的会话号盖掉它
+    expect(b).toContain(
+      "if (!started) setExternalId(effectiveConversationId, keptSessionId)"
+    )
+  })
+
+  it("reconnects onto it when the connection's folder did not change", () => {
+    const b = recovery()
+    expect(b.replace(/\s+/g, " ")).toContain(
+      "reattachRecoveredRef.current = res.folder == null || res.folder.path === workingDirForConnectionRef.current"
+    )
+    const effect = between(
+      "if (!reattachRecoveredRef.current || dbConversationId == null) return",
+      "}, [dbConversationId, forceReconnect])"
+    )
+    expect(effect).toContain("reattachRecoveredRef.current = false")
+    expect(effect).toContain("void forceReconnect()")
+  })
+})

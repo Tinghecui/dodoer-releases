@@ -3914,6 +3914,7 @@
         "retryAllHint": "Enviar de nuevo los mensajes fallidos, en su orden",
         "failedHeadHint": "El primer mensaje no se pudo enviar y los de abajo lo están esperando. Reinténtalo o elimínalo para continuar.",
         "failedSingleHint": "Este mensaje no se pudo enviar. Reinténtalo o elimínalo.",
+        "uncertainSend": "Este mensaje se estaba enviando antes de recargar o actualizar y no es seguro que se haya enviado. Compruébalo antes de reintentar.",
         "sentHeadHint": "Los mensajes de abajo lo están esperando. Reinténtalo o elimínalo para continuar.",
         "sentSingleHint": "Reinténtalo o elimínalo.",
         "agentNotInstalledHint": "{agent} aún no está instalado o habilitado.",

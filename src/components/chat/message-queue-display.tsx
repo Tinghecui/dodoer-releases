@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
 import { draftRidesBlocks } from "@/lib/prompt-draft"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
+import { LEGACY_UNCERTAIN_SEND_MESSAGE } from "@/lib/cowork/message-queue-storage"
 import { COARSE_BOX_32, COARSE_HIT_32, TOUCH_GAP_1 } from "@/lib/touch-target"
 
 /**
@@ -81,6 +82,20 @@ interface QueueItemProps {
   onSteerStart: (id: string) => Promise<void>
 }
 
+/**
+ * #2823：失败条目显示的原因。读回来不确定送没送到的（前端读回的带 `uncertain`；
+ * 交给服务端的，服务端存的是那句中文原因）按界面语言显示 `uncertainText`，
+ * 不在英文界面里夹一句中文。别的原因原样显示。
+ */
+function failureReason(
+  item: QueuedMessage,
+  uncertainText: string
+): string | undefined {
+  if (item.failureMessage === LEGACY_UNCERTAIN_SEND_MESSAGE)
+    return uncertainText
+  return item.failureMessage ?? (item.uncertain ? uncertainText : undefined)
+}
+
 function QueueItem({
   item,
   index,
@@ -150,7 +165,7 @@ function QueueItem({
       {failed && (
         <span
           className="shrink-0 text-3xs text-destructive"
-          title={item.failureMessage}
+          title={failureReason(item, t("uncertainSend"))}
         >
           {t("sendFailed")}
         </span>
@@ -298,9 +313,10 @@ export function MessageQueueDisplay({
   // the whole queue: a failed head under edit still holds the rest.
   const headFailed = queue[0].failed === true
   // #2745：服务端（或交给服务端时）记下的失败原文，宿主没给原因时显示它
+  // #2823：读回来不确定送没送到、又没别的原因的，按界面语言写原因
   const headReason =
     failedHeadNotice?.reason ??
-    (headFailed ? queue[0].failureMessage : undefined)
+    (headFailed ? failureReason(queue[0], t("uncertainSend")) : undefined)
   // Cowork（#2457）：队首会自己重发（断网、等智能体就绪），不当失败说
   const headAutoResend = headFailed
     ? (failedHeadNotice?.autoResend ?? null)

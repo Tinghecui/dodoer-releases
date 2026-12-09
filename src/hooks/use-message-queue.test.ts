@@ -1075,7 +1075,8 @@ describe("useMessageQueue: a send cut off before it was stamped", () => {
       failure: "send_failed",
       uncertain: true,
     })
-    expect(result.current.queue[0].failureMessage).toContain("不确定")
+    // #2823：原因由排队区按界面语言显示，不再存写死的中文
+    expect(result.current.queue[0].failureMessage).toBeUndefined()
     expect(result.current.queue[1].failed).toBeFalsy()
     let sent: ReturnType<typeof result.current.dequeue>
     act(() => {

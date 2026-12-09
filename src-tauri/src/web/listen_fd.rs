@@ -24,6 +24,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 pub const REQUIRED_ENV: &str = "CODEG_LISTEN_INHERITED";
 
 /// systemd 交 fd 时设的变量（sd_listen_fds(3)）。读完就从环境里去掉，子进程不会以为是给它的。
+#[cfg(unix)]
 const SYSTEMD_VARS: [&str; 3] = ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"];
 
 /// systemd 交过来的第一个 fd 的号（`SD_LISTEN_FDS_START`）。

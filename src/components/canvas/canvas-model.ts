@@ -880,6 +880,9 @@ export interface DeriveFlowResult {
    *  card and a grid-shaped region both render at a size their row doesn't
    *  hold. */
   renderedSizes: Map<number, CanvasSize>
+  /** 因为上面的东西长高、只在显示上被往下让开的顶层节点（按库里的 id）：
+   *  当前显示的位置。拖动中的节点不在里面。 */
+  growthPositions: Map<number, { x: number; y: number }>
 }
 
 /**
@@ -1155,12 +1158,126 @@ export function deriveFlowGraph(input: DeriveFlowInput): DeriveFlowResult {
     }
   }
 
+  // 分区按成员数长高以后会盖住原来摆在它下面的东西：只在显示上把它们推开，
+  // 库里的位置不动。避让一律按库里存的位置算，正在拖的节点也按它拖动前存的
+  // 位置参与：拖动中整张图「冻住」，别的节点不会因为指针的位置跳来跳去；
+  // 被拖的节点自己显示在指针给的位置。松手（或调完大小）时，被让开的节点
+  // 连同拖动的一起把显示位置写回库（见 canvas-view 的 commitDraggedPositions
+  // 和 endNodeResize），不然存的和显示的混在一起，重排会把它们上下互换。
+  const shifts = growthShifts(
+    sorted.map((d) => ({
+      id: d.id,
+      x: d.x,
+      y: d.y,
+      width: renderedSizes.get(d.id)?.width ?? d.width,
+      height: renderedSizes.get(d.id)?.height ?? d.height,
+      baseHeight: growthBaseHeight(d),
+    }))
+  )
+  const growthPositions = new Map<number, { x: number; y: number }>()
+  const dbById = new Map(sorted.map((d) => [d.id, d]))
+  for (const [dbId, dy] of shifts) {
+    if (overlay.has(regionNodeId(dbId))) continue
+    const d = dbById.get(dbId)
+    if (d) growthPositions.set(dbId, { x: d.x, y: d.y + dy })
+  }
+  if (growthPositions.size > 0) {
+    for (let i = 0; i < topNodes.length; i++) {
+      const dbId = parseRegionNodeId(topNodes[i].id)
+      const at = dbId == null ? undefined : growthPositions.get(dbId)
+      if (!at) continue
+      topNodes[i] = { ...topNodes[i], position: at }
+    }
+    for (let i = 0; i < regionRects.length; i++) {
+      const at = growthPositions.get(regionRects[i].dbId)
+      if (at) regionRects[i] = { ...regionRects[i], y: at.y }
+    }
+    for (let i = 0; i < pinRects.length; i++) {
+      const at = growthPositions.get(pinRects[i].dbId)
+      if (at) pinRects[i] = { ...pinRects[i], y: at.y }
+    }
+  }
+
   return {
     nodes: [...topNodes, ...memberNodes],
     regionRects,
     pinRects,
     renderedSizes,
+    growthPositions,
   }
+}
+
+/** 长高后让开的最小间距，和整理（packLayout）的默认间距一致。 */
+const GROWTH_GAP = 48
+
+/**
+ * 「原来摆的时候」它占多高：判断谁原来在它下面按这个算，显示得比它高就算长高。
+ * 收起的分区只有标题栏那么高（存的高度是展开时的）；会话卡摆的时候是小卡片，
+ * 展开成大卡片也算长高（调过大小的大卡片存的高度比小卡片大，收起时就不对了）。
+ */
+function growthBaseHeight(d: CanvasNode): number {
+  if (d.kind === "conversation") return CARD_HEIGHT
+  if (isRegionKind(d.kind) && d.collapsed) return REGION_COLLAPSED_HEIGHT
+  return d.height
+}
+
+interface GrowthBox {
+  id: number
+  x: number
+  y: number
+  width: number
+  /** 实际显示的高度。 */
+  height: number
+  /** 原来摆的时候的高度（见 growthBaseHeight）。 */
+  baseHeight: number
+}
+
+/**
+ * 只影响显示的避让：按存的位置，B 在 A 下面（不低于 A 原来的底边）、横向有
+ * 重叠，A 长高（或自己被推下去）以后显示的底边压到了 B，就把 B 推到「A 的显示
+ * 底边 + 间距」（原来的间距比 48 小就保留原来的），并一路传下去。没压到的
+ * 不动，所以把推开后的位置存回库以后再算一遍，结果不变。用户自己叠着摆的
+ * （按存的位置就相交）不管。返回要往下挪的距离，按库里的 id。
+ */
+function growthShifts(boxes: GrowthBox[]): Map<number, number> {
+  const order = [...boxes].sort((a, b) => a.y - b.y || a.x - b.x)
+  const top = new Map<number, number>()
+  const shifts = new Map<number, number>()
+  const placed: GrowthBox[] = []
+  for (const b of order) {
+    let y = b.y
+    for (const a of placed) {
+      const baseBottom = a.y + a.baseHeight
+      if (b.y < baseBottom) continue
+      if (a.x >= b.x + b.width || b.x >= a.x + a.width) continue
+      const displayBottom = (top.get(a.id) ?? a.y) + a.height
+      if (y >= displayBottom) continue
+      y = displayBottom + Math.min(b.y - baseBottom, GROWTH_GAP)
+    }
+    top.set(b.id, y)
+    if (y !== b.y) shifts.set(b.id, y - b.y)
+    placed.push(b)
+  }
+  return shifts
+}
+
+/**
+ * 松手或调完大小时要一起写回库的「被让开的节点」：存的位置换成当时显示的
+ * 位置，被拖的那几个（已经在 moves 里）和要被删的不重复写。
+ */
+export function withGrowthMoves(
+  moves: { id: number; x: number; y: number }[],
+  growthPositions: ReadonlyMap<number, { x: number; y: number }>,
+  skipDbIds?: ReadonlySet<number>
+): { id: number; x: number; y: number }[] {
+  if (growthPositions.size === 0) return moves
+  const taken = new Set(moves.map((m) => m.id))
+  const out = [...moves]
+  for (const [id, at] of growthPositions) {
+    if (taken.has(id) || skipDbIds?.has(id)) continue
+    out.push({ id, x: at.x, y: at.y })
+  }
+  return out
 }
 
 /** Seed layout for the empty-canvas CTA: one folder region per open workspace

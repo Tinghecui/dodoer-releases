@@ -117,6 +117,7 @@ import {
   type NewConversationTarget,
   type PinRect,
   type RegionRect,
+  withGrowthMoves,
 } from "./canvas-model"
 import {
   CanvasViewProvider,
@@ -1098,6 +1099,15 @@ function CanvasFlow({
               gridRows: rowsForRegionHeight(geometry.height),
             }
           : {}
+      // 调大小时被让开的节点同样按显示位置写回（理由见 commitDraggedPositions）：
+      // 分区存的高度变大以后，原来在它下面的就不再算「在下面」了。
+      void moveNodes(
+        withGrowthMoves(
+          [],
+          derivedRef.current.growthPositions,
+          new Set([nodeId])
+        )
+      )
       void patchNode(nodeId, { ...geometry, ...gridPatch }).finally(() => {
         // Resizes never get a dragStop, so the overlays they fed are cleared
         // here — success (store now holds the geometry) and failure (snap
@@ -1119,7 +1129,7 @@ function CanvasFlow({
         })
       })
     },
-    [dbNodes, patchNode]
+    [dbNodes, patchNode, moveNodes]
   )
 
   // ── Drop preview ──
@@ -1520,7 +1530,13 @@ function CanvasFlow({
           })
         )
       }
-      return moves
+      // 被长高的分区让开的节点一起按显示位置写回：被拖的节点存的已经是显示
+      // 位置了，别的还留着存的位置的话，下一次重排会把它们上下互换或叠住。
+      return withGrowthMoves(
+        moves,
+        derivedRef.current.growthPositions,
+        skipDbIds
+      )
     },
     [setDraftsPersisted]
   )

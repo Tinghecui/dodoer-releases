@@ -38,6 +38,7 @@ import {
   parseMemberNodeId,
   parseRegionNodeId,
   regionNodeId,
+  withGrowthMoves,
   resolveNewConversationTarget,
   type CanvasDragSource,
   type ConversationCardData,
@@ -1216,5 +1217,221 @@ describe("basePathName", () => {
   it("never returns an empty label", () => {
     expect(basePathName("/")).toBe("/")
     expect(basePathName("")).toBe("")
+  })
+})
+
+describe("deriveFlowGraph — a grown region pushes what sits below it", () => {
+  // 两个文件夹分区按「建画布时」的样子上下摆：高度都是 2 行，间距 48。
+  const seedHeight =
+    REGION_HEADER_HEIGHT + 2 * REGION_PADDING + 2 * CARD_HEIGHT + CARD_GAP
+  const seedWidth = 3 * CARD_WIDTH + 2 * CARD_GAP + 2 * REGION_PADDING
+  const folders = [folder(1), folder(2)]
+  const busy = Array.from({ length: 30 }, (_, i) =>
+    conv(100 + i, { folder_id: 1 })
+  )
+  const quiet = [conv(200, { folder_id: 2 })]
+  const top = node(1, {
+    kind: "folder",
+    folder_id: 1,
+    x: 0,
+    y: 0,
+    width: seedWidth,
+    height: seedHeight,
+  })
+  const below = node(2, {
+    kind: "folder",
+    folder_id: 2,
+    x: 0,
+    y: seedHeight + 48,
+    width: seedWidth,
+    height: seedHeight,
+  })
+  const pos = (nodes: { id: string; position: { y: number } }[], id: number) =>
+    nodes.find((n) => n.id === regionNodeId(id))!.position
+
+  it("moves the region below out from under the grown one, display only", () => {
+    const { nodes, regionRects, renderedSizes } = deriveFlowGraph({
+      dbNodes: [top, below],
+      conversations: [...busy, ...quiet],
+      allFolders: folders,
+      ...NO_DRAG,
+    })
+    const topHeight = renderedSizes.get(1)!.height
+    expect(topHeight).toBeGreaterThan(seedHeight)
+    expect(pos(nodes, 2).y).toBeGreaterThanOrEqual(topHeight + 48)
+    expect(regionRects.find((r) => r.dbId === 2)!.y).toBe(pos(nodes, 2).y)
+    // 库里存的位置不变。
+    expect(below.y).toBe(seedHeight + 48)
+    // 成员卡片挂在分区下，相对位置不用动。
+    const member = nodes.find((n) => n.id === memberNodeId(2, 200))!
+    expect(member.position).toEqual({
+      x: REGION_PADDING,
+      y: REGION_HEADER_HEIGHT + REGION_PADDING,
+    })
+  })
+
+  it("leaves regions that do not overlap horizontally where they are", () => {
+    const beside = { ...below, x: seedWidth + 48 }
+    const { nodes } = deriveFlowGraph({
+      dbNodes: [top, beside],
+      conversations: [...busy, ...quiet],
+      allFolders: folders,
+      ...NO_DRAG,
+    })
+    expect(pos(nodes, 2)).toEqual({ x: seedWidth + 48, y: seedHeight + 48 })
+  })
+
+  it("passes the push on down a column, cards included", () => {
+    const third = node(3, {
+      kind: "conversation",
+      conversation_id: 200,
+      x: 10,
+      y: 2 * (seedHeight + 48),
+      width: CARD_WIDTH,
+      height: CARD_HEIGHT,
+    })
+    const { nodes, renderedSizes } = deriveFlowGraph({
+      dbNodes: [top, below, third],
+      conversations: [...busy, ...quiet],
+      allFolders: folders,
+      ...NO_DRAG,
+    })
+    const belowY = pos(nodes, 2).y
+    expect(belowY).toBeGreaterThan(below.y)
+    // 第三个确实被推下去了，不只是原地就满足。
+    expect(pos(nodes, 3).y).toBeGreaterThan(third.y)
+    expect(pos(nodes, 3).y).toBeGreaterThanOrEqual(
+      belowY + renderedSizes.get(2)!.height + 48
+    )
+  })
+
+  it("does not move a node the user is dragging, nor one they placed overlapping on purpose", () => {
+    const overlapping = node(3, {
+      kind: "note",
+      x: 20,
+      y: 40,
+      width: 200,
+      height: 100,
+    })
+    const overlay = new Map([[regionNodeId(2), { x: 0, y: seedHeight + 48 }]])
+    const { nodes } = deriveFlowGraph({
+      dbNodes: [top, below, overlapping],
+      conversations: [...busy, ...quiet],
+      allFolders: folders,
+      expandedRegions: new Set(),
+      overlay,
+      frozenMembers: null,
+    })
+    expect(pos(nodes, 2).y).toBe(seedHeight + 48)
+    expect(pos(nodes, 3)).toEqual({ x: 20, y: 40 })
+  })
+
+  // 同一列第三个节点：一个会话卡，存在原来两行分区的下面。
+  const thirdCard = node(3, {
+    kind: "conversation",
+    conversation_id: 200,
+    x: 10,
+    y: 2 * (seedHeight + 48),
+    width: CARD_WIDTH,
+    height: CARD_HEIGHT,
+  })
+  const derive = (
+    dbNodes: ReturnType<typeof node>[],
+    overlay = new Map<string, { x: number; y: number }>(),
+    detailCards?: Set<number>
+  ) =>
+    deriveFlowGraph({
+      dbNodes,
+      conversations: [...busy, ...quiet],
+      allFolders: folders,
+      expandedRegions: new Set(),
+      overlay,
+      frozenMembers: null,
+      detailCards,
+    })
+
+  it("keeps everything else still while a pushed region is dragged", () => {
+    const rest = derive([top, below, thirdCard])
+    const belowAt = pos(rest.nodes, 2)
+    const cardAt = pos(rest.nodes, 3)
+    // 拿起被让开的分区（指针给的是它显示的位置），稍微往下挪一点。
+    const dragging = derive(
+      [top, below, thirdCard],
+      new Map([[regionNodeId(2), { x: 0, y: belowAt.y + 10 }]])
+    )
+    expect(pos(dragging.nodes, 2)).toEqual({ x: 0, y: belowAt.y + 10 })
+    expect(pos(dragging.nodes, 3)).toEqual(cardAt)
+  })
+
+  it("keeps the pushed region where it was while the grown one above is dragged a little", () => {
+    const rest = derive([top, below])
+    const belowAt = pos(rest.nodes, 2)
+    const dragging = derive(
+      [top, below],
+      new Map([[regionNodeId(1), { x: 0, y: 50 }]])
+    )
+    expect(pos(dragging.nodes, 2)).toEqual(belowAt)
+  })
+
+  it("stays put after the drop is written back with the pushed nodes", () => {
+    const rest = derive([top, below, thirdCard])
+    const belowAt = pos(rest.nodes, 2)
+    // 把被让开的分区放在它当时显示的位置往下 10。
+    const moves = withGrowthMoves(
+      [{ id: 2, x: 0, y: belowAt.y + 10 }],
+      rest.growthPositions
+    )
+    expect(moves.map((m) => m.id).sort()).toEqual([2, 3])
+    const stored = [top, below, thirdCard].map((n) => {
+      const m = moves.find((mv) => mv.id === n.id)
+      return m ? { ...n, x: m.x, y: m.y } : n
+    })
+    const after = derive(stored)
+    expect(pos(after.nodes, 2)).toEqual({ x: 0, y: belowAt.y + 10 })
+    // 第三个不会跑到被拖的分区上面去，也不和它叠。
+    const card = pos(after.nodes, 3)
+    expect(card.y).toBeGreaterThanOrEqual(
+      belowAt.y + 10 + after.renderedSizes.get(2)!.height
+    )
+    // 写回以后再算一遍，没有东西再要让。
+    expect(after.growthPositions.size).toBe(0)
+  })
+
+  it("pushes the grown region's lower neighbours one below the other when the middle one is folded", () => {
+    const folded = { ...below, collapsed: true }
+    // 折叠的分区只有标题栏高，下面隔 32 摆了一张便签（按存的高度会算成叠着）。
+    const note = node(3, {
+      kind: "note",
+      x: 10,
+      y: below.y + REGION_COLLAPSED_HEIGHT + 32,
+      width: 200,
+      height: 100,
+    })
+    const { nodes } = derive([top, folded, note])
+    const foldedAt = pos(nodes, 2)
+    expect(foldedAt.y).toBeGreaterThan(below.y)
+    expect(pos(nodes, 3).y).toBe(foldedAt.y + REGION_COLLAPSED_HEIGHT + 32)
+  })
+
+  it("pushes what sits below a card that was resized, folded and opened again", () => {
+    const card = node(1, {
+      kind: "conversation",
+      conversation_id: 200,
+      x: 0,
+      y: 0,
+      // 调过大小的大卡片，存的高度比小卡片大。
+      width: 600,
+      height: 560,
+    })
+    // 收起成小卡片时，下面隔 48 摆了一张便签。
+    const note = node(2, {
+      kind: "note",
+      x: 0,
+      y: CARD_HEIGHT + 48,
+      width: 200,
+      height: 100,
+    })
+    const { nodes } = derive([card, note], undefined, new Set([1]))
+    expect(pos(nodes, 2).y).toBe(560 + 48)
   })
 })

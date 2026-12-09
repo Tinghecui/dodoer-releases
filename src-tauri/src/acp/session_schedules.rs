@@ -42,7 +42,9 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::acp::session_state::{SessionState, ToolCallOutput, ToolCallStatus};
-use crate::acp::types::{async_task_state_is_terminal, AcpEvent, AsyncTaskDelta, AsyncTaskRecord};
+use crate::acp::types::{
+    async_task_state_is_terminal, AcpEvent, AsyncTaskDelta, AsyncTaskRecord, ConnectionStatus,
+};
 use crate::models::AgentType;
 
 mod claude_tasks;
@@ -230,6 +232,7 @@ pub(crate) fn followups(state: &SessionState, payload: &AcpEvent) -> Vec<AcpEven
     let mut out: Vec<AcpEvent> = tool_followup(state, payload).into_iter().collect();
     out.extend(restored_followup(state, payload));
     out.extend(ended_turn_followup(state, payload));
+    out.extend(goal_ended_followup(state, payload));
     out
 }
 
@@ -245,6 +248,19 @@ const COMPLETED_STATE: &str = "completed";
 /// 由 `background_watch::run_watch` 调 [`close_autonomous_turns`] 收，见那里。
 fn ended_turn_followup(state: &SessionState, payload: &AcpEvent) -> Vec<AcpEvent> {
     if !matches!(payload, AcpEvent::TurnComplete { .. }) {
+        return Vec::new();
+    }
+    close_autonomous_turns(state)
+}
+
+/// #2826：目标清掉（或停了）、这条连接也没有回合在跑时，还没收尾的 `turn` 行：
+/// 补一条 `completed`。Claude 的「清除目标」先停这一轮再发「/goal clear」，CLI
+/// 中间自己开的一轮被它打断，没有结束帧也没有 `TurnComplete`。目标不在跑、回合
+/// 也没在跑，就不会再有它自己开的一轮。回合还在跑时不收，等那一轮的 `TurnComplete`。
+fn goal_ended_followup(state: &SessionState, payload: &AcpEvent) -> Vec<AcpEvent> {
+    if !matches!(payload, AcpEvent::GoalActive { goal_active: false })
+        || state.status == ConnectionStatus::Prompting
+    {
         return Vec::new();
     }
     close_autonomous_turns(state)

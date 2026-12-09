@@ -675,3 +675,33 @@ fn a_background_turn_end_edge_alone_leaves_the_turn_row_running() {
     );
     assert_eq!(s.background_pending().0, 2);
 }
+
+/// #2826：Claude 的「清除目标」停掉这一轮再发「/goal clear」，CLI 中间自己开的
+/// 一轮被打断后没有结束帧，也没有 TurnComplete。目标清掉了、回合也没在跑，
+/// 就不会再有它自己开的一轮：GoalActive{false} 把还开着的 turn 行收掉。
+#[test]
+fn a_cleared_goal_closes_the_open_autonomous_turn_when_idle() {
+    let goal_ended = AcpEvent::GoalActive { goal_active: false };
+    let mut s = claude();
+    s.status = ConnectionStatus::Connected;
+    s.goal_active = true;
+    s.apply_event(&autonomous_turn("autonomous-turn-1"));
+    apply_with_followups(&mut s, &goal_ended);
+    assert_eq!(
+        s.async_tasks
+            .get("autonomous-turn-1")
+            .map(|r| r.state.as_str()),
+        Some("completed")
+    );
+    assert!(followups(&s, &goal_ended).is_empty());
+
+    // 回合还在跑（这一轮可能就是它）时不收，等 TurnComplete 收。
+    let mut s = claude();
+    s.status = ConnectionStatus::Prompting;
+    s.goal_active = true;
+    s.apply_event(&autonomous_turn("autonomous-turn-2"));
+    assert!(followups(&s, &goal_ended).is_empty());
+    // 目标还在跑也不收。
+    s.status = ConnectionStatus::Connected;
+    assert!(followups(&s, &AcpEvent::GoalActive { goal_active: true }).is_empty());
+}

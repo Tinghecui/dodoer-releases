@@ -66,21 +66,22 @@ function parseHashLine(hash: string): number | null {
   )
 }
 
+// 不在这里 trim：调用方已经对未解码的原串去过首尾空白，传进来的是解码后的
+// 路径，这时首尾的空格只可能来自编码过的 %20，是文件名本身的一部分（#2866）。
 function splitPathAndLine(rawPath: string): LocalFileTarget {
-  const trimmed = rawPath.trim()
-  const match = trimmed.match(/^(.*):(\d+)(?::\d+)?$/)
+  const match = rawPath.match(/^(.*):(\d+)(?::\d+)?$/)
   if (!match) {
-    return { path: trimmed, line: null }
+    return { path: rawPath, line: null }
   }
 
   const maybePath = match[1]
   if (!maybePath || maybePath.endsWith("://")) {
-    return { path: trimmed, line: null }
+    return { path: rawPath, line: null }
   }
 
   const line = parseLineValue(match[2])
   if (!line) {
-    return { path: trimmed, line: null }
+    return { path: rawPath, line: null }
   }
 
   return { path: maybePath, line }

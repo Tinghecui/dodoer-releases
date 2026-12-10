@@ -86,6 +86,30 @@ describe("parseLocalFileTarget (moved from link-safety, behaviour pinned)", () =
     })
   })
 
+  // #2866：markdown 尖括号链接 </…/note.txt > 交过来时末尾空格已编码成 %20，
+  // 解码出来的首尾空格是文件名本身的一部分，不能再去掉。
+  it("keeps an encoded trailing space that belongs to the file name", () => {
+    expect(parseLocalFileTarget("/home/u/demo/note.txt%20")).toEqual({
+      path: "/home/u/demo/note.txt ",
+      line: null,
+    })
+    expect(parseLocalFileTarget("file:///home/u/demo/note.txt%20")).toEqual({
+      path: "/home/u/demo/note.txt ",
+      line: null,
+    })
+    expect(classifyLinkTarget("/home/u/demo/note.txt%20")).toEqual({
+      kind: "file",
+      target: { path: "/home/u/demo/note.txt ", line: null },
+    })
+  })
+
+  it("still splits a :line suffix off the path", () => {
+    expect(parseLocalFileTarget("/a/b.ts:12")).toEqual({
+      path: "/a/b.ts",
+      line: 12,
+    })
+  })
+
   it("reads GitHub-style line ranges from the fragment", () => {
     expect(parseLocalFileTarget("/repo/a.ts#L10-25")).toEqual({
       path: "/repo/a.ts",

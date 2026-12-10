@@ -3816,7 +3816,7 @@
       "messageInput": {
         "askAnything": "무엇이든 물어보세요...",
         "promptSuggestion": "{suggestion} (Tab 키로 입력)",
-        "promptSuggestionTouch": "{suggestion} (탭하여 입력)",
+        "promptSuggestionTouch": "{suggestion} (오른쪽 위 ‘입력’을 탭)",
         "promptSuggestionFill": "입력",
         "insertNewline": "줄바꿈",
         "removeAttachmentAria": "{name} 제거",

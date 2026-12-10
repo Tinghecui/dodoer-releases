@@ -3816,7 +3816,7 @@
       "messageInput": {
         "askAnything": "اسأل أي شيء...",
         "promptSuggestion": "{suggestion} (اضغط Tab للاستخدام)",
-        "promptSuggestionTouch": "{suggestion} (اضغط للاستخدام)",
+        "promptSuggestionTouch": "{suggestion} (اضغط «استخدام» أعلى اليمين)",
         "promptSuggestionFill": "استخدام",
         "insertNewline": "سطر جديد",
         "removeAttachmentAria": "إزالة {name}",

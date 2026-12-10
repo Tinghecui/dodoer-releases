@@ -3816,7 +3816,7 @@
       "messageInput": {
         "askAnything": "Posez n'importe quelle question...",
         "promptSuggestion": "{suggestion} (Tab pour l’utiliser)",
-        "promptSuggestionTouch": "{suggestion} (touchez pour l’utiliser)",
+        "promptSuggestionTouch": "{suggestion} (touchez « Utiliser » en haut à droite)",
         "promptSuggestionFill": "Utiliser",
         "insertNewline": "Nouvelle ligne",
         "removeAttachmentAria": "Retirer {name}",

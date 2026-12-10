@@ -4880,7 +4880,9 @@ describe("MessageInput predicted follow-up on a coarse pointer", () => {
     await waitFor(() => expect(fillButton()).not.toBeNull())
     expect(fillButton()).toHaveTextContent("Use")
     expect(
-      document.querySelector('[data-placeholder="Run the tests (tap to use)"]')
+      document.querySelector(
+        '[data-placeholder="Run the tests (tap Use, top right)"]'
+      )
     ).not.toBeNull()
 
     act(() => fillButton()!.click())
@@ -4900,17 +4902,12 @@ describe("MessageInput predicted follow-up on a coarse pointer", () => {
     expect(fillButton()).toBeNull()
   })
 
-  // 点灰字填入：jsdom 不排版，把量占位文字的探针桩成一行 (10,10)–(200,30)
+  // 点灰字不填入（#2863）：jsdom 不排版，把每个元素的行方框都桩成一行
+  // (10,10)–(200,30)，下面点的坐标落在这一行上
   function stubPlaceholderLine() {
-    const original = Element.prototype.getClientRects
-    vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (
-      this: Element
-    ) {
-      if (this.hasAttribute("data-composer-placeholder-probe")) {
-        return [new DOMRect(10, 10, 190, 20)] as unknown as DOMRectList
-      }
-      return original.call(this)
-    })
+    vi.spyOn(Element.prototype, "getClientRects").mockImplementation(
+      () => [new DOMRect(10, 10, 190, 20)] as unknown as DOMRectList
+    )
   }
   // 一次 tap：pointerdown → 浏览器把焦点给输入框 → click
   const tapGrayText = () => {
@@ -4938,17 +4935,46 @@ describe("MessageInput predicted follow-up on a coarse pointer", () => {
     })
   }
 
-  it("fills the prediction when the gray text is tapped, without sending", async () => {
+  it("never fills the prediction when the gray text is tapped", async () => {
     stubPlaceholderLine()
     const { onSend } = await mountComposer({
       promptSuggestion: "Run the tests",
     })
-    // 第一下只弹键盘，键盘出来以后再点灰字才填入
+    // 第一下弹键盘，键盘出来以后再点灰字也不填
     tapGrayText()
     expect(composerHandle.current?.isEmpty()).toBe(true)
     tapGrayText()
-    expect(composerHandle.current?.getText()).toBe("Run the tests")
+    expect(composerHandle.current?.isEmpty()).toBe(true)
     expect(onSend).not.toHaveBeenCalled()
+    vi.mocked(Element.prototype.getClientRects).mockRestore()
+  })
+
+  // #2863：点胶囊展开时键盘已经弹出（输入框有焦点），再点一下输入框准备打字，
+  // 点在灰字上，打字后发送，只发出打的字
+  it("sends only the typed words when the already focused composer is tapped on the gray text", async () => {
+    stubPlaceholderLine()
+    const { onSend } = await mountComposer({
+      promptSuggestion: "Run it again in the background",
+    })
+    const editor = composerHandle.current!.getEditor()!
+    act(() => editor.view.focus())
+    tapGrayText()
+    act(() => {
+      editor.commands.insertContent("how many lines")
+    })
+    act(() => {
+      ;(editor.view.dom as HTMLElement).dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        })
+      )
+    })
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend.mock.calls[0][0].blocks).toEqual([
+      { type: "text", text: "how many lines" },
+    ])
     vi.mocked(Element.prototype.getClientRects).mockRestore()
   })
 

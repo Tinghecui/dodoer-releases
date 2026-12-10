@@ -3816,7 +3816,7 @@
       "messageInput": {
         "askAnything": "请开始输入...",
         "promptSuggestion": "{suggestion}（按 Tab 填入）",
-        "promptSuggestionTouch": "{suggestion}（点一下填入）",
+        "promptSuggestionTouch": "{suggestion}（点右上角「填入」）",
         "promptSuggestionFill": "填入",
         "insertNewline": "换行",
         "removeAttachmentAria": "移除 {name}",

@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { MOBILE_LAYOUT_QUERY } from "@/lib/in-page-navigation"
 
-import { PLACEHOLDER_PROBE_ATTR } from "./placeholder-hit"
 import { RichComposer, type RichComposerHandle } from "./rich-composer"
 
 /** Wait until the editor has mounted (immediatelyRender:false makes it async). */
@@ -1370,24 +1369,20 @@ describe("RichComposer fill button for the predicted follow-up (touch)", () => {
   })
 })
 
-// 触屏上点在灰色的预测文字上，和按 Tab 一样填入；灰字以外的空白不算。
-// jsdom 不排版：把量占位文字用的探针每一行的方框桩成固定的一行
-// （left 10、top 10、right 200、bottom 30）。
+// 触屏上点在灰色的预测文字上不填入（#2863），填入只靠「填入」按钮。
+// jsdom 不排版：把每个元素的行方框桩成固定的一行
+// （left 10、top 10、right 200、bottom 30），点击坐标落在它上面。
 describe("RichComposer tap on the predicted follow-up (touch)", () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
+  // 不管量哪个元素，每一行都落在 (10,10)–(200,30)：点击坐标在这一行上就算
+  // 点中了字，以后谁再按位置判断「点中灰字」也一样会被这些用例拦住。
   function stubPlaceholderLine() {
-    const original = Element.prototype.getClientRects
-    vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (
-      this: Element
-    ) {
-      if (this.hasAttribute(PLACEHOLDER_PROBE_ATTR)) {
-        return [new DOMRect(10, 10, 190, 20)] as unknown as DOMRectList
-      }
-      return original.call(this)
-    })
+    vi.spyOn(Element.prototype, "getClientRects").mockImplementation(
+      () => [new DOMRect(10, 10, 190, 20)] as unknown as DOMRectList
+    )
   }
 
   const tap = (
@@ -1419,7 +1414,10 @@ describe("RichComposer tap on the predicted follow-up (touch)", () => {
     })
   }
 
-  it("fills the suggestion like Tab when the tap lands on the gray text, sending nothing", async () => {
+  // #2863：手机上点灰字不再填入，填入只靠右上角的「填入」按钮。点胶囊展开时
+  // 键盘已经弹出来（输入框有焦点），用户再点一下输入框准备打字，点的位置又落在
+  // 占满输入框的灰字上，以前会把猜的那句填进去、和接着打的字一起发出去。
+  it("does not fill when the focused composer is tapped on the gray text", async () => {
     stubCoarsePointer()
     stubPlaceholderLine()
     const onSubmit = vi.fn()
@@ -1427,28 +1425,31 @@ describe("RichComposer tap on the predicted follow-up (touch)", () => {
     const { ref } = await mount({
       onSubmit,
       onChange,
-      placeholder: "Run the tests (tap to use)",
+      placeholder: "Run the tests (tap Use, top right)",
       promptSuggestion: "Run the tests",
       promptSuggestionFillLabel: "Use",
     })
     // 键盘已经弹出来（输入框有焦点）以后再点灰字
     act(() => ref.current?.getEditor()?.view.focus())
     tap(ref, 50, 20)
-    expect(ref.current?.getText()).toBe("Run the tests")
+    tap(ref, 60, 22)
+    expect(ref.current?.isEmpty()).toBe(true)
+    expect(onChange).not.toHaveBeenCalled()
     expect(onSubmit).not.toHaveBeenCalled()
-    expect(onChange).toHaveBeenLastCalledWith("Run the tests")
-    const { selection, doc } = ref.current!.getEditor()!.state
-    expect(selection.empty).toBe(true)
-    expect(selection.to).toBe(doc.content.size - 1)
+    // 「填入」按钮照旧能填
+    const button = document.querySelector(
+      '[data-slot="composer-suggestion-fill"]'
+    ) as HTMLButtonElement
+    expect(button).toBeTruthy()
+    act(() => button.click())
+    expect(ref.current?.getText()).toBe("Run the tests")
   })
 
-  // 为了弹出键盘点的第一下（按下时输入框还没焦点）落在灰字上，只聚焦、不填入；
-  // 不然猜的那句会和接着打的字一起发出去。
-  it("does not fill on the first tap that only focuses the composer; the next tap does", async () => {
+  it("does not fill on the first tap that focuses the composer either", async () => {
     stubCoarsePointer()
     stubPlaceholderLine()
     const { ref } = await mount({
-      placeholder: "Run the tests (tap to use)",
+      placeholder: "Run the tests (tap Use, top right)",
       promptSuggestion: "Run the tests",
       promptSuggestionFillLabel: "Use",
     })
@@ -1464,7 +1465,6 @@ describe("RichComposer tap on the predicted follow-up (touch)", () => {
           clientY: 20,
         })
       )
-      // 浏览器在按下之后把焦点给输入框，click 来的时候已经聚焦
       view.focus()
       paragraph.dispatchEvent(
         new MouseEvent("click", {
@@ -1476,16 +1476,15 @@ describe("RichComposer tap on the predicted follow-up (touch)", () => {
       )
     })
     expect(ref.current?.isEmpty()).toBe(true)
-    // 键盘出来以后再点灰字，才填入
     tap(ref, 50, 20)
-    expect(ref.current?.getText()).toBe("Run the tests")
+    expect(ref.current?.isEmpty()).toBe(true)
   })
 
   it("does not fill when the tap lands beside or below the gray text", async () => {
     stubCoarsePointer()
     stubPlaceholderLine()
     const { ref } = await mount({
-      placeholder: "Run the tests (tap to use)",
+      placeholder: "Run the tests (tap Use, top right)",
       promptSuggestion: "Run the tests",
       promptSuggestionFillLabel: "Use",
     })
@@ -1510,7 +1509,7 @@ describe("RichComposer tap on the predicted follow-up (touch)", () => {
     none.unmount()
 
     const typed = await mount({
-      placeholder: "Run the tests (tap to use)",
+      placeholder: "Run the tests (tap Use, top right)",
       promptSuggestion: "Run the tests",
     })
     act(() => typed.ref.current?.setText("mine"))
@@ -1519,7 +1518,7 @@ describe("RichComposer tap on the predicted follow-up (touch)", () => {
     typed.unmount()
 
     const disabled = await mount({
-      placeholder: "Run the tests (tap to use)",
+      placeholder: "Run the tests (tap Use, top right)",
       promptSuggestion: "Run the tests",
       disabled: true,
     })

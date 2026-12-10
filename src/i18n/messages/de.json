@@ -3816,7 +3816,7 @@
       "messageInput": {
         "askAnything": "Fragen Sie alles...",
         "promptSuggestion": "{suggestion} (Tab zum Übernehmen)",
-        "promptSuggestionTouch": "{suggestion} (zum Übernehmen antippen)",
+        "promptSuggestionTouch": "{suggestion} („Übernehmen“ oben rechts antippen)",
         "promptSuggestionFill": "Übernehmen",
         "insertNewline": "Neue Zeile",
         "removeAttachmentAria": "{name} entfernen",

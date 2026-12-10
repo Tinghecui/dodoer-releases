@@ -1262,19 +1262,30 @@ export function useMessageQueue(
     }
   }, [serverId, reload, fromServer, setServerItems])
 
-  /** 服务端回来的一条先放进列表（事件可能还没到），不重复放。 */
+  /** 服务端回来的一条先放进列表（事件可能还没到），不重复放。
+   * `genAtRequest` 是发请求前的 `genRef`：请求期间来过变化事件、列表里又没有
+   * 这条的，事件比这份返回新（可能已经发掉了，#2856），不往列表里塞，重新读
+   * 一遍真实列表。 */
   const noteServerItem = useCallback(
-    (item: ServerQueuedMessage, placement: MessageQueuePlacement) => {
+    (
+      item: ServerQueuedMessage,
+      placement: MessageQueuePlacement,
+      genAtRequest: number
+    ) => {
       if (item.status === "sent") return
       if (serverIdRef.current !== item.conversationId) return
       const current = serverItemsRef.current
       if (current.some((entry) => entry.id === item.id)) return
+      if (genRef.current !== genAtRequest) {
+        reload(item.conversationId)
+        return
+      }
       const mapped = queuedFromServer(item, draftCacheRef.current.get(item.id))
       setServerItems(
         placement === "head" ? [mapped, ...current] : [...current, mapped]
       )
     },
-    [setServerItems]
+    [setServerItems, reload]
   )
 
   // 前端排着、还没交给服务端的，交过去：在路上的（直接发送还没着落的）都有了
@@ -1313,6 +1324,7 @@ export function useMessageQueue(
       for (const [item, placement] of batch) {
         draftCacheRef.current.set(item.id, item.draft)
         try {
+          const genAtRequest = genRef.current
           const saved = await enqueueMessageQueueItem({
             conversationId,
             id: item.id,
@@ -1339,7 +1351,7 @@ export function useMessageQueue(
                 }
               : {}),
           })
-          noteServerItem(saved, placement)
+          noteServerItem(saved, placement, genAtRequest)
           if (readQueue().some((entry) => entry.id === item.id)) {
             dropItem(item.id)
           } else {
@@ -1622,6 +1634,7 @@ export function useMessageQueue(
       draftCacheRef.current.set(item.id, draft)
       void runOp(async () => {
         try {
+          const genAtRequest = genRef.current
           const saved = await enqueueMessageQueueItem({
             conversationId,
             id: item.id,
@@ -1629,7 +1642,7 @@ export function useMessageQueue(
             modeId: item.modeId,
             placement: "head",
           })
-          noteServerItem(saved, "head")
+          noteServerItem(saved, "head", genAtRequest)
           if (heldRef.current?.item.id === item.id) setHeld(null)
           // 不是队首的放回原来的位置
           const at = index - splitNow().front.length

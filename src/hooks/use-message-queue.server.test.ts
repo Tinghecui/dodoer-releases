@@ -651,3 +651,68 @@ describe("旧的浏览器队列交给服务端（#2745 第 5 行）", () => {
     expect(result.current.queue[0].failureMessage).toContain("50 条")
   })
 })
+
+// #2856：交旧队列时服务端入队后当场就发掉了：事件 [这条]、[] 都比请求的返回
+// 先到，晚到的返回（还是 queued）不能把它塞回排队区。
+describe("交过去的条目先被事件发掉、请求才返回（#2856）", () => {
+  const KEY = () => messageQueueStorageKey(CONV)
+
+  it("事件已经说发掉了：晚到的返回不再塞回去，也不重发", async () => {
+    localStorage.setItem(
+      KEY(),
+      JSON.stringify([
+        {
+          id: "old-1",
+          draft: {
+            blocks: [{ type: "text", text: "旧消息" }],
+            displayText: "旧消息",
+          },
+          modeId: null,
+        },
+      ])
+    )
+    mockEnqueue.mockImplementation(async (params) => {
+      const saved = serverItem(params.id, "旧消息")
+      for (const handler of [...handlers])
+        handler({ conversationId: CONV, items: [saved] })
+      for (const handler of [...handlers])
+        handler({ conversationId: CONV, items: [] })
+      return saved
+    })
+    // 返回晚于事件时读一遍真实列表：服务端已经空了
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(localStorage.getItem(KEY())).toBeNull())
+    await flush()
+    await flush()
+    expect(result.current.queue).toEqual([])
+    expect(mockEnqueue).toHaveBeenCalledTimes(1)
+    let next: unknown = "not called"
+    act(() => {
+      next = result.current.dequeue()
+    })
+    expect(next).toBeUndefined()
+  })
+
+  it("事件还没到就返回的：照旧先显示这条，事件到了以后只剩一条", async () => {
+    const { result } = renderHook(() =>
+      useMessageQueue(null, { serverConversationId: CONV })
+    )
+    await flush()
+    act(() => {
+      result.current.enqueue(draft("新消息"), null)
+    })
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1))
+    const id = mockEnqueue.mock.calls[0][0].id
+    await waitFor(() =>
+      expect(result.current.queue).toEqual([
+        expect.objectContaining({ id, onServer: true }),
+      ])
+    )
+    emit([serverItem(id, "新消息")])
+    expect(result.current.queue).toHaveLength(1)
+    expect(texts(result.current.queue)).toEqual(["新消息"])
+  })
+})

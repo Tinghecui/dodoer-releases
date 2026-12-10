@@ -1325,10 +1325,16 @@ export function useMessageQueue(
               ? {
                   failure: {
                     kind: item.failure ?? "send_failed",
-                    // #2823：不确定的那条前端不再存原因，交过去时补上
+                    // #2823：不确定的那条前端不再存原因，交过去时补上。
+                    // #2864：没写原因的发送失败（刷新时请求还挂着、被掐断的
+                    // 那条就是这样）也不知道发出去没有，同样带上这句，不让
+                    // 服务端补一句「没有发出去」
                     message:
                       item.failureMessage ??
-                      (item.uncertain ? LEGACY_UNCERTAIN_SEND_MESSAGE : ""),
+                      (item.uncertain ||
+                      (item.failure ?? "send_failed") === "send_failed"
+                        ? LEGACY_UNCERTAIN_SEND_MESSAGE
+                        : ""),
                   },
                 }
               : {}),

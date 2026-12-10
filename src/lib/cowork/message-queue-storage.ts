@@ -189,6 +189,12 @@ function isDraft(value: unknown): value is PromptDraft {
 export const LEGACY_UNCERTAIN_SEND_MESSAGE =
   "刷新或升级前这条正在发送，不确定发出去没有，请确认后再点重试。"
 
+/** #2864：交给服务端的失败条目没带原因时，服务端补的那句（和
+ *  `src-tauri/src/commands/message_queue.rs` 的 `ENQUEUED_FAILED_MESSAGE`
+ *  保持一致）。排队区读回来按界面语言显示，不原样显示这句中文。 */
+export const SERVER_ENQUEUED_FAILED_MESSAGE =
+  "这条之前没有发出去，请确认后再点重试。"
+
 /** Read `key`'s queue back (see the header for what comes back failed).
  *  Anything unreadable reads as an empty queue. */
 export function readStoredQueue(key: string): QueuedMessage[] {

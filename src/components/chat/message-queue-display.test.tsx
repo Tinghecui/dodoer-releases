@@ -14,7 +14,10 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
-import { LEGACY_UNCERTAIN_SEND_MESSAGE } from "@/lib/cowork/message-queue-storage"
+import {
+  LEGACY_UNCERTAIN_SEND_MESSAGE,
+  SERVER_ENQUEUED_FAILED_MESSAGE,
+} from "@/lib/cowork/message-queue-storage"
 
 import { MessageQueueDisplay } from "./message-queue-display"
 
@@ -293,6 +296,29 @@ describe("MessageQueueDisplay with a failed head", () => {
           ...failed("q1", "use pnpm"),
           onServer: true,
           failureMessage: LEGACY_UNCERTAIN_SEND_MESSAGE,
+        },
+      ],
+      onRetry: vi.fn(),
+    })
+    const reason = container.querySelector("[data-queue-blocked-reason]")
+    expect(reason).toHaveTextContent(TQ.uncertainSend)
+    const hint = container.querySelector("[data-queue-hint]")
+    expect(hint?.textContent ?? "").not.toMatch(/[\u4e00-\u9fff]/)
+    expect(screen.getByText(TQ.sendFailed)).toHaveAttribute(
+      "title",
+      TQ.uncertainSend
+    )
+  })
+
+  // #2864：交给服务端时没带原因的，服务端补的是一句写死的中文；读回来也按
+  // 界面语言显示，不在英文界面里夹中文
+  it("explains a server-filled failure reason in the UI language", () => {
+    const { container } = renderDisplay({
+      queue: [
+        {
+          ...failed("q1", "use pnpm"),
+          onServer: true,
+          failureMessage: SERVER_ENQUEUED_FAILED_MESSAGE,
         },
       ],
       onRetry: vi.fn(),

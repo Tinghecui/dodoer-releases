@@ -7,7 +7,10 @@ import { useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
 import { draftRidesBlocks } from "@/lib/prompt-draft"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
-import { LEGACY_UNCERTAIN_SEND_MESSAGE } from "@/lib/cowork/message-queue-storage"
+import {
+  LEGACY_UNCERTAIN_SEND_MESSAGE,
+  SERVER_ENQUEUED_FAILED_MESSAGE,
+} from "@/lib/cowork/message-queue-storage"
 import { COARSE_BOX_32, COARSE_HIT_32, TOUCH_GAP_1 } from "@/lib/touch-target"
 
 /**
@@ -86,12 +89,17 @@ interface QueueItemProps {
  * #2823：失败条目显示的原因。读回来不确定送没送到的（前端读回的带 `uncertain`；
  * 交给服务端的，服务端存的是那句中文原因）按界面语言显示 `uncertainText`，
  * 不在英文界面里夹一句中文。别的原因原样显示。
+ * #2864：交过去时没带原因、服务端自己补的那句（老数据库里也存着）同样当不确定，
+ * 按界面语言显示。
  */
 function failureReason(
   item: QueuedMessage,
   uncertainText: string
 ): string | undefined {
-  if (item.failureMessage === LEGACY_UNCERTAIN_SEND_MESSAGE)
+  if (
+    item.failureMessage === LEGACY_UNCERTAIN_SEND_MESSAGE ||
+    item.failureMessage === SERVER_ENQUEUED_FAILED_MESSAGE
+  )
     return uncertainText
   return item.failureMessage ?? (item.uncertain ? uncertainText : undefined)
 }

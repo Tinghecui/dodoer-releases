@@ -35,6 +35,7 @@ import {
 import { useMessageQueue } from "./use-message-queue"
 import {
   CLAIM_SETTLE_MS,
+  LEGACY_UNCERTAIN_SEND_MESSAGE,
   messageQueueStorageKey,
 } from "@/lib/cowork/message-queue-storage"
 
@@ -574,6 +575,9 @@ describe("旧的浏览器队列交给服务端（#2745 第 5 行）", () => {
     expect(byId("f-auth").failure).toMatchObject({ kind: "auth" })
     expect(byId("f-turn").failure).toMatchObject({ kind: "turn_failed" })
     expect(byId("f-send").failure).toMatchObject({ kind: "send_failed" })
+    // #2864：没写原因的发送失败（刷新时请求还挂着、被掐断的那条也是这样）不知道
+    // 发出去没有，交过去时带上「不确定」那句，不让服务端补一句「没有发出去」
+    expect(byId("f-send").failure?.message).toBe(LEGACY_UNCERTAIN_SEND_MESSAGE)
     expect(byId("s-unk").failure?.kind).toBe("send_failed")
     expect(byId("s-unk").failure?.message).toContain("不确定发出去没有")
     expect(

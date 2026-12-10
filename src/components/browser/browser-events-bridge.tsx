@@ -7,6 +7,7 @@ import {
   browserAnswerOpenRequest,
   browserCapabilities,
   browserClose,
+  browserEgressStatuses,
   browserListDownloads,
   browserListTabs,
   browserSetHostRules,
@@ -25,7 +26,10 @@ import {
   hydrateBrowserDownloads,
   setBrowserDownload,
 } from "@/lib/browser/browser-downloads-store"
-import { setBrowserEgressStatus } from "@/lib/browser/browser-egress-store"
+import {
+  replaceBrowserEgressStatuses,
+  setBrowserEgressStatus,
+} from "@/lib/browser/browser-egress-store"
 import {
   browserWorkspaceTabId,
   getBrowserTabState,
@@ -191,6 +195,9 @@ export function BrowserEventsBridge() {
         /* no downloads to show */
       }
       if (cancelled) return
+      // 补查隧道状态时，查询发出以后才收到 `browser://egress` 的连接：事件
+      // 比查询结果新，以事件为准。null 表示还没开始查。
+      let egressHeardSinceQuery: Set<number> | null = null
       // This app's own backend, as for the commands (see `browser-api.ts`).
       const transport = getShellTransport()
       const subs = await Promise.all([
@@ -352,6 +359,7 @@ export function BrowserEventsBridge() {
         transport.subscribe<BrowserEgressPayload>(
           BROWSER_EGRESS_EVENT,
           (payload) => {
+            egressHeardSinceQuery?.add(payload.connectionId)
             setBrowserEgressStatus(payload.connectionId, payload.status)
           }
         ),
@@ -390,6 +398,22 @@ export function BrowserEventsBridge() {
         return
       }
       unsubscribers.push(...subs)
+      // 隧道状态只在变化的那一刻发一次。那一刻这个窗口可能没在听（远端窗口
+      // 登录失效后停在失效页，重新连上时隧道恢复的 Ready 就发在这时），表里
+      // 留着旧的 Down，标签上的红条会一直挂着。订阅好以后向后端补查一次现在
+      // 的状态。
+      const heard = new Set<number>()
+      egressHeardSinceQuery = heard
+      void browserEgressStatuses()
+        .then((entries) => {
+          if (!cancelled) replaceBrowserEgressStatuses(entries, heard)
+        })
+        .catch(() => {
+          // 查不到就照旧只靠事件。
+        })
+        .finally(() => {
+          if (egressHeardSinceQuery === heard) egressHeardSinceQuery = null
+        })
       ready = true
       // The first push, whether or not a change arrived meanwhile: the
       // backend starts with an empty table.

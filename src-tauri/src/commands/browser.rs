@@ -5242,6 +5242,25 @@ pub async fn browser_list_downloads(
     Ok(downloads.list())
 }
 
+/// 每条远端连接的隧道现在的状态。前端的事件桥挂上时补一次：`browser://egress`
+/// 只在状态变化的那一刻发，那一刻窗口没在听（停在登录已失效页、正在恢复），
+/// 它记着的还是旧状态，标签上的红条就一直不消失。
+#[tauri::command]
+pub async fn browser_egress_statuses(
+    egresses: State<'_, crate::browser::egress::EgressRegistry>,
+) -> Result<Vec<crate::browser::types::BrowserEgressPayload>, AppCommandError> {
+    Ok(egresses
+        .statuses()
+        .into_iter()
+        .map(
+            |(connection_id, status)| crate::browser::types::BrowserEgressPayload {
+                connection_id,
+                status,
+            },
+        )
+        .collect())
+}
+
 /// Show a finished download in the file manager. Only reachable for a record
 /// this run made, and it is the record's path that is shown — the caller
 /// names a download, not a path. The frontend falls back to this when the

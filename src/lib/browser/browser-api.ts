@@ -21,6 +21,7 @@ import type {
   Bounds,
   BrowserCapabilities,
   BrowserDownload,
+  BrowserEgressPayload,
   BrowserTabState,
   DetectedService,
   DocGuestState,
@@ -537,6 +538,15 @@ export function browserFind(
 export function browserListDownloads(): Promise<BrowserDownload[]> {
   return getShellTransport().call<BrowserDownload[]>(
     "browser_list_downloads",
+    {}
+  )
+}
+
+/** 每条远端连接的隧道现在的状态。`browser://egress` 只在变化时发，这个给
+ *  事件桥挂上时补一次。 */
+export function browserEgressStatuses(): Promise<BrowserEgressPayload[]> {
+  return getShellTransport().call<BrowserEgressPayload[]>(
+    "browser_egress_statuses",
     {}
   )
 }

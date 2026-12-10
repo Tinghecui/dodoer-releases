@@ -1830,6 +1830,7 @@ mod tauri_app {
                 browser_commands::browser_clear_data,
                 browser_commands::browser_find,
                 browser_commands::browser_list_downloads,
+                browser_commands::browser_egress_statuses,
                 browser_commands::browser_reveal_download,
                 browser_commands::browser_clear_downloads,
                 browser_chrome_commands::browser_chrome_status,

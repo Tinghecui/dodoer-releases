@@ -5,7 +5,7 @@
 
 import { useSyncExternalStore } from "react"
 
-import type { BrowserEgressStatus } from "./types"
+import type { BrowserEgressPayload, BrowserEgressStatus } from "./types"
 
 const statuses = new Map<number, BrowserEgressStatus>()
 const listeners = new Set<() => void>()
@@ -15,6 +15,23 @@ export function setBrowserEgressStatus(
   status: BrowserEgressStatus
 ): void {
   statuses.set(connectionId, status)
+  for (const listener of listeners) listener()
+}
+
+/**
+ * 用后端查回来的「现在」整张换掉：查回来没有的连接按没听说过算（正常）。
+ * `keep` 里的连接是查询发出后才收到事件的，事件比查询新，保留不动。
+ */
+export function replaceBrowserEgressStatuses(
+  entries: readonly BrowserEgressPayload[],
+  keep: ReadonlySet<number>
+): void {
+  for (const connectionId of [...statuses.keys()]) {
+    if (!keep.has(connectionId)) statuses.delete(connectionId)
+  }
+  for (const { connectionId, status } of entries) {
+    if (!keep.has(connectionId)) statuses.set(connectionId, status)
+  }
   for (const listener of listeners) listener()
 }
 

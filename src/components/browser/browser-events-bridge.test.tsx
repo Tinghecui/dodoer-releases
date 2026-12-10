@@ -1,7 +1,10 @@
 import { act, render, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { BrowserCapabilities } from "@/lib/browser/types"
+import type {
+  BrowserCapabilities,
+  BrowserEgressPayload,
+} from "@/lib/browser/types"
 
 type Handler = (payload: unknown) => void
 
@@ -57,6 +60,10 @@ const mocks = vi.hoisted(() => {
     browserListTabs: vi.fn(() =>
       Promise.resolve([{ tabId: "stale-1" }, { tabId: "stale-2" }])
     ),
+    // 隧道现在的状态（事件桥挂上时补查一次）。
+    browserEgressStatuses: vi.fn(
+      (): Promise<BrowserEgressPayload[]> => Promise.resolve([])
+    ),
     browserListDownloads: vi.fn(() =>
       Promise.resolve([
         {
@@ -77,6 +84,7 @@ vi.mock("@/lib/browser/browser-api", () => ({
   browserClose: mocks.browserClose,
   browserListTabs: mocks.browserListTabs,
   browserListDownloads: mocks.browserListDownloads,
+  browserEgressStatuses: mocks.browserEgressStatuses,
   browserSetHostRules: mocks.browserSetHostRules,
   browserSetSignInUserAgent: mocks.browserSetSignInUserAgent,
   browserAgentGrant: mocks.browserAgentGrant,
@@ -118,6 +126,7 @@ import {
 } from "@/lib/browser/browser-downloads-store"
 import {
   resetBrowserEgressStoreForTests,
+  setBrowserEgressStatus,
   useBrowserEgressStatus,
 } from "@/lib/browser/browser-egress-store"
 import { BrowserEventsBridge } from "./browser-events-bridge"
@@ -157,6 +166,7 @@ describe("BrowserEventsBridge", () => {
     mocks.openBrowserTab.mockClear()
     mocks.browserClose.mockClear()
     mocks.browserListDownloads.mockClear()
+    mocks.browserEgressStatuses.mockClear()
     mocks.browserSetHostRules.mockClear()
     mocks.browserSetSignInUserAgent.mockClear()
     mocks.browserAgentGrant.mockClear()
@@ -479,6 +489,61 @@ describe("BrowserEventsBridge", () => {
       "browser://shortcut",
       "browser://state",
     ])
+  })
+
+  it("catches up on a tunnel that came back while no window was listening", async () => {
+    // 吊销设备时记下的 Down；重新连上那一刻的 Ready 发出时窗口还停在登录
+    // 已失效页，事件桥没挂着，没人听到。
+    setBrowserEgressStatus(4, { state: "down", reason: "the tunnel closed" })
+    // 早就删掉的连接，后端已经不记得了。
+    setBrowserEgressStatus(9, { state: "down", reason: "the tunnel closed" })
+    mocks.browserEgressStatuses.mockResolvedValueOnce([
+      { connectionId: 4, status: { state: "ready" } },
+    ])
+    const egress = renderHook(() => ({
+      four: useBrowserEgressStatus(4),
+      nine: useBrowserEgressStatus(9),
+    }))
+    const { unmount } = render(<BrowserEventsBridge />)
+    await flush()
+    await flush()
+    expect(egress.result.current.four).toEqual({ state: "ready" })
+    expect(egress.result.current.nine).toBeNull()
+    expect(mocks.browserEgressStatuses).toHaveBeenCalledTimes(1)
+    egress.unmount()
+    unmount()
+  })
+
+  it("lets an egress event that arrives during the catch-up win over the query", async () => {
+    setBrowserEgressStatus(4, { state: "ready" })
+    let answer: (entries: BrowserEgressPayload[]) => void = () => {}
+    mocks.browserEgressStatuses.mockImplementationOnce(
+      () =>
+        new Promise<BrowserEgressPayload[]>((resolve) => {
+          answer = resolve
+        })
+    )
+    const egress = renderHook(() => useBrowserEgressStatus(4))
+    const { unmount } = render(<BrowserEventsBridge />)
+    await flush()
+    await flush()
+    expect(mocks.browserEgressStatuses).toHaveBeenCalledTimes(1)
+    act(() => {
+      mocks.handlers.get("browser://egress")!({
+        connectionId: 4,
+        status: { state: "down", reason: "the tunnel closed" },
+      })
+    })
+    await act(async () => {
+      answer([{ connectionId: 4, status: { state: "ready" } }])
+      await Promise.resolve()
+    })
+    expect(egress.result.current).toEqual({
+      state: "down",
+      reason: "the tunnel closed",
+    })
+    egress.unmount()
+    unmount()
   })
 
   it("stays silent when no built-in browser is available", async () => {

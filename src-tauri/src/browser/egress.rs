@@ -1030,6 +1030,22 @@ impl EgressRegistry {
             .get(&connection_id)
             .cloned()
     }
+
+    /// 每条连接的隧道现在的状态。`browser://egress` 只在变化的那一刻发一次，
+    /// 那一刻没挂着监听的窗口（比如还停在登录已失效页）靠这个补上。
+    pub fn statuses(&self) -> Vec<(i32, EgressStatus)> {
+        let egresses: Vec<(i32, Arc<Egress>)> = self
+            .egresses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(id, egress)| (*id, egress.clone()))
+            .collect();
+        egresses
+            .into_iter()
+            .map(|(id, egress)| (id, egress.status()))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -1236,6 +1252,28 @@ mod tests {
         egress.renew().await;
         settle().await;
         assert_eq!(egress.status(), EgressStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn the_registry_reports_a_renewed_tunnel_as_ready() {
+        let fixed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ws_url = fake_tunnel(1).await;
+        let registry = EgressRegistry::default();
+        let egress = registry
+            .ensure(7, || switchable_loader(ws_url, fixed.clone()))
+            .await
+            .unwrap();
+        // 设备被吊销：旧令牌连不上，记成 Down。
+        assert!(egress.connect().await.is_err());
+        assert!(matches!(
+            registry.statuses().as_slice(),
+            [(7, EgressStatus::Down { .. })]
+        ));
+        // 重新连上：没人听到那一刻的 Ready，查询要能补上。
+        fixed.store(true, Ordering::SeqCst);
+        egress.renew().await;
+        settle().await;
+        assert_eq!(registry.statuses(), vec![(7, EgressStatus::Ready)]);
     }
 
     #[test]

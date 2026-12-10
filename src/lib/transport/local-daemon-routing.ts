@@ -52,6 +52,7 @@ export const SHELL_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   "browser_doc_open",
   "browser_doc_set_mode",
   "browser_doc_state",
+  "browser_egress_statuses",
   "browser_eval_decide",
   "browser_find",
   "browser_freeze_frame",

@@ -36,6 +36,45 @@ describe("coworkText", () => {
   })
 })
 
+describe("turnFailedAuthRequiredPortal (#2862)", () => {
+  // 新员工从没登录过：失败时说的是还没配 AI 账户，不说「重新登录」
+  it("says no AI account yet, not sign in again", () => {
+    for (const locale of ["en", "zh-CN", "zh-TW"] as const) {
+      const text = coworkText(locale, "turnFailedAuthRequiredPortal", {
+        agent: "Claude Code",
+      })
+      expect(text).not.toMatch(/sign in again|重新登录|重新登入/i)
+    }
+    expect(
+      coworkText("en", "turnFailedAuthRequiredPortal", { agent: "Claude Code" })
+    ).toContain("no AI account")
+    expect(
+      coworkText("zh-CN", "turnFailedAuthRequiredPortal", {
+        agent: "Claude Code",
+      })
+    ).toContain("还没有可用的 AI 账户")
+  })
+
+  // 这类失败那一行只有「去门户配置 AI 账户」一个按钮、没有重试按钮
+  // （turn-error-part.tsx 只在 connection_lost 时给「重试」）：提示不能叫人点重试
+  it("does not tell the user to press a Retry button the line does not have", () => {
+    for (const locale of ["en", "zh-CN", "zh-TW"] as const) {
+      const text = coworkText(locale, "turnFailedAuthRequiredPortal", {
+        agent: "Claude Code",
+      })
+      expect(text).not.toMatch(/retry|重试|重試/i)
+    }
+    expect(
+      coworkText("en", "turnFailedAuthRequiredPortal", { agent: "Claude Code" })
+    ).toContain("send this message again")
+    expect(
+      coworkText("zh-CN", "turnFailedAuthRequiredPortal", {
+        agent: "Claude Code",
+      })
+    ).toContain("重新发送这条消息")
+  })
+})
+
 describe("product name in the Cowork-only strings", () => {
   const locales = ["en", "zh-CN", "zh-TW"] as const
 

@@ -1,7 +1,7 @@
 "use client"
 
-import { useState } from "react"
-import { FolderPlus } from "lucide-react"
+import { useState, type ReactNode } from "react"
+import { FolderPlus, KeyRound } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { WorkspaceFolderDialog } from "@/components/layout/workspace-folder-dialog"
 import { useIsMac } from "@/hooks/use-is-mac"
@@ -9,6 +9,7 @@ import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { COWORK_BUILD } from "@/lib/cowork/brand"
 import { useCoworkText } from "@/lib/cowork/i18n"
 import { useCoworkInfo } from "@/lib/cowork/info"
+import { openCoworkAiAccounts } from "@/lib/cowork/sign-in"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 
@@ -46,13 +47,39 @@ export function GettingStartedCard() {
   )
 }
 
+type Step = { title: string; hint: string; action?: ReactNode }
+
 function GettingStartedSteps({ onOpenProject }: { onOpenProject: () => void }) {
   const t = useCoworkText()
-  const projectsRoot = useCoworkInfo()?.projectsRoot ?? null
+  const info = useCoworkInfo()
+  const projectsRoot = info?.projectsRoot ?? null
   const { shortcuts } = useShortcutSettings()
   const isMac = useIsMac()
 
-  const steps = [
+  // #2862：门户后面，agent 用的是员工在门户配的 AI 账户。新员工还没配时
+  // 第一句就会失败，所以先把这一步摆在最前面，按钮直接打开门户的 AI 账户。
+  const accountStep: Step[] = info?.portal
+    ? [
+        {
+          title: t("gettingStartedAccount"),
+          hint: t("gettingStartedAccountHint"),
+          action: (
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-1.5"
+              onClick={openCoworkAiAccounts}
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              {t("signInViaPortal")}
+            </Button>
+          ),
+        },
+      ]
+    : []
+
+  const steps: Step[] = [
+    ...accountStep,
     {
       title: t("gettingStartedProject"),
       // The folder dialog leads with the "new project" form when the server

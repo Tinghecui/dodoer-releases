@@ -111,6 +111,11 @@ const en = {
   // sidebar's button for the same first step.
   newOrOpenProject: "New or open project",
   gettingStartedTitle: "Get started",
+  // Behind the portal the agents run on the employee's AI accounts, so a new
+  // employee sets one up first (#2862).
+  gettingStartedAccount: "Set up an AI account in the portal first",
+  gettingStartedAccountHint:
+    "Agents run on your AI account. Add one in the portal under My account → AI accounts, then come back here.",
   gettingStartedProject: "Create or open a project",
   gettingStartedProjectHint:
     "Give it a name and it is created under {root}, or open a folder that is already there.",
@@ -133,7 +138,7 @@ const en = {
   agentInstallBrokenPortal:
     "{agent} is not fully installed (the package for this machine's platform is missing). Ask an administrator to reinstall it on the portal's Agents page.",
   turnFailedAuthRequiredPortal:
-    "{agent} needs you to sign in again before it can run this turn. Set it up in the portal under My account → AI accounts, then send this message again.",
+    "{agent} has no AI account it can use yet (or its sign-in has expired). Set one up in the portal under My account → AI accounts, then come back and send this message again.",
   // A turn whose agent process died under the adapter (#1120): what the line
   // says instead of the adapter's English, and its retry (reconnect, then send
   // the turn's message again).
@@ -472,6 +477,9 @@ const zhCN: Record<CoworkTextKey, string> = {
   agentListRetry: "重试",
   newOrOpenProject: "新建或打开项目",
   gettingStartedTitle: "从这里开始",
+  gettingStartedAccount: "先在门户配好 AI 账户",
+  gettingStartedAccountHint:
+    "agent 要用你的 AI 账户才能干活。到门户「我的账户 → AI 账户」添加一个，再回到这里。",
   gettingStartedProject: "新建或打开一个项目",
   gettingStartedProjectHint:
     "起个名字，就在 {root} 下建好；也可以打开那里已有的文件夹。",
@@ -487,7 +495,7 @@ const zhCN: Record<CoworkTextKey, string> = {
   agentInstallBrokenPortal:
     "{agent} 没装完整（缺少本机平台的程序包），请管理员在门户 Agent 页重装。",
   turnFailedAuthRequiredPortal:
-    "{agent} 需要你重新登录后才能执行本轮回复。请到门户「我的账户 → AI 账户」配置，然后重新发送这条消息。",
+    "{agent} 还没有可用的 AI 账户（或登录已失效）。请到门户「我的账户 → AI 账户」配好，再回来重新发送这条消息。",
   turnFailedConnectionLost: "与 {agent} 的连接断了，这一轮没有完成。",
   turnFailedTheAgent: "智能体",
   agentConnectionLost: "和 {agent} 的连接断开了。",
@@ -775,6 +783,9 @@ const zhTW: Record<CoworkTextKey, string> = {
   agentListRetry: "重試",
   newOrOpenProject: "新增或開啟專案",
   gettingStartedTitle: "從這裡開始",
+  gettingStartedAccount: "先在入口網站設定好 AI 帳戶",
+  gettingStartedAccountHint:
+    "agent 要用你的 AI 帳戶才能工作。到入口網站「我的帳戶 → AI 帳戶」新增一個，再回到這裡。",
   gettingStartedProject: "新增或開啟一個專案",
   gettingStartedProjectHint:
     "取個名字，就在 {root} 下建立；也可以開啟那裡現有的資料夾。",
@@ -790,7 +801,7 @@ const zhTW: Record<CoworkTextKey, string> = {
   agentInstallBrokenPortal:
     "{agent} 沒裝完整（缺少本機平台的程式包），請管理員在入口網站 Agent 頁重新安裝。",
   turnFailedAuthRequiredPortal:
-    "{agent} 需要你重新登入後才能執行本輪回覆。請到入口網站「我的帳戶 → AI 帳戶」設定，然後重新傳送這則訊息。",
+    "{agent} 還沒有可用的 AI 帳戶（或登入已失效）。請到入口網站「我的帳戶 → AI 帳戶」設定好，再回來重新傳送這則訊息。",
   turnFailedConnectionLost: "與 {agent} 的連線斷了，這一輪沒有完成。",
   turnFailedTheAgent: "智慧體",
   agentConnectionLost: "和 {agent} 的連線斷開了。",

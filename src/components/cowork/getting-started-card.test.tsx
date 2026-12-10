@@ -12,7 +12,9 @@ import type { FolderDetail } from "@/lib/types"
 const env = vi.hoisted(() => ({
   cowork: true,
   projectsRoot: "/home/bob/projects" as string | null,
+  portal: false,
   dialog: [] as boolean[],
+  openedAccounts: 0,
 }))
 
 vi.mock("@/lib/cowork/brand", async (importOriginal) => {
@@ -27,7 +29,15 @@ vi.mock("@/lib/cowork/brand", async (importOriginal) => {
 vi.mock("@/lib/cowork/info", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/cowork/info")>()),
   useCoworkInfo: () =>
-    env.projectsRoot ? { projectsRoot: env.projectsRoot } : null,
+    env.projectsRoot || env.portal
+      ? { projectsRoot: env.projectsRoot, portal: env.portal }
+      : null,
+}))
+vi.mock("@/lib/cowork/sign-in", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/cowork/sign-in")>()),
+  openCoworkAiAccounts: () => {
+    env.openedAccounts += 1
+  },
 }))
 vi.mock("@/components/layout/workspace-folder-dialog", () => ({
   WorkspaceFolderDialog: ({ open }: { open: boolean }) => {
@@ -55,7 +65,9 @@ describe("GettingStartedCard (AI QA #93)", () => {
     useAppWorkspaceStore.setState({ folders: [], foldersHydrated: true })
     env.cowork = true
     env.projectsRoot = "/home/bob/projects"
+    env.portal = false
     env.dialog = []
+    env.openedAccounts = 0
   })
 
   it("shows the three first steps while there is no project", () => {
@@ -69,6 +81,30 @@ describe("GettingStartedCard (AI QA #93)", () => {
     expect(steps[2].textContent).toContain("发出第一条消息")
     // The send key comes from the shortcut settings (Enter by default).
     expect(steps[2].textContent).toContain("Enter")
+  })
+
+  it("behind the portal, starts with setting up an AI account (#2862)", () => {
+    env.portal = true
+    const view = renderCard()
+    const steps = view
+      .getByTestId("cowork-getting-started")
+      .querySelectorAll("li")
+    expect(steps).toHaveLength(4)
+    expect(steps[0].textContent).toContain("先在门户配好 AI 账户")
+    expect(steps[0].textContent).toContain("我的账户 → AI 账户")
+    expect(steps[1].textContent).toContain("新建或打开一个项目")
+    fireEvent.click(view.getByRole("button", { name: "去门户配置 AI 账户" }))
+    expect(env.openedAccounts).toBe(1)
+  })
+
+  it("without the portal, has no AI account step (#2862)", () => {
+    const view = renderCard("en")
+    expect(view.getByTestId("cowork-getting-started").textContent).not.toMatch(
+      /AI account/i
+    )
+    expect(
+      view.queryByRole("button", { name: "Set up AI accounts in the portal" })
+    ).toBeNull()
   })
 
   it("opens the new / open project dialog from the first step", () => {

@@ -450,9 +450,14 @@
     {
       "id": 44,
       "feature": "AI 账户和 ccr 登录（门户「AI 账户」、员工自己的 ccr）",
-      "status": "stories-only",
-      "web": [],
-      "stories": "V1 第 ③ 步、S3"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/regressions/R2862.spec.mjs",
+          "stories": ["V1"]
+        }
+      ],
+      "stories": "V1 第 ③ 步、S3；R2862 的固定用例只盖新员工空工作区「从这里开始」第一步是先在门户配 AI 账户、按钮打开门户 /me#ai-accounts"
     },
     {
       "id": 45,

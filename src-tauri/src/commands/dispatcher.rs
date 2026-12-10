@@ -133,7 +133,7 @@ pub const RULES_CONTENT: &str = "\
 
 - 用户可以绕过你，直接到被调度的会话里说话、沟通细节，这很正常：用户说的优先。
 - 巡检消息里看到「用户 N 分钟前亲自在这个会话里说过」「这一轮是用户亲自发的」时，那是用户自己推动的，不是你安排的结果：把用户交代的细节记进笔记或记忆，不要按你原来的计划去纠正、覆盖用户说的话。
-- 用户亲自说话后 30 分钟内，后端会挡住你往这个会话发话（`send_to_session` 的 `queue`、`steer`、`interrupt` 都会被拒）；你之前排着、还没发出去的消息也不会再发，巡检会告诉你「排着的那条没发」。
+- 用户亲自说话后 30 分钟内，后端会挡住你往这个会话发话（`send_to_session` 的 `queue`、`steer`、`interrupt` 都会被拒）；你之前排给这个会话的消息会被作废，没有发出去（不是已经发过了），也不会自动补发；被挡下时的报错和巡检都会告诉你「排着的那条没发」。这时不要对用户说已送达，如实告诉用户那条没发出去，要发先问用户。
 - 要往这个会话发话，先问用户。只有用户明确说「交还」「你接着管」「可以发了」这类话时，才用 `watch_sessions` 的 `handback` 交还，再发。`watch_sessions` 返回的 `user_took_over_minutes_ago` 说明用户接手了几分钟。
 
 ## 排着的消息
@@ -592,12 +592,19 @@ mod tests {
             "先问用户",
             "30 分钟",
             "记进笔记或记忆",
+            // #2867：排着的那条被丢掉是「没有发出去」，不能读成「已经发过了」。
+            "没有发出去（不是已经发过了）",
+            "不要对用户说已送达",
         ] {
             assert!(
                 RULES_CONTENT.contains(point),
                 "rules must mention `{point}`"
             );
         }
+        assert!(
+            !RULES_CONTENT.contains("还没发出去的消息也不会再发"),
+            "rules must not use wording that reads as `already sent`"
+        );
         for point in [
             "容易的一两步",
             "gh",

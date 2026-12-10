@@ -1215,6 +1215,65 @@ describe("TerminalView recovery", () => {
     }
   })
 
+  it("backs off while probing a restored tab the backend says is gone", async () => {
+    // 服务重启后刷新：标签记着的终端早就没了。每 150ms 问一次、连问 10 秒，
+    // 两个标签就是一百多次请求，被限流回 429。要退避，并且早点认定不可用。
+    vi.useFakeTimers()
+    try {
+      const exited = vi.fn()
+      const view = render(
+        <TerminalView
+          {...props}
+          attach
+          spawnOnMissing={false}
+          reuseCompleted
+          onProcessExited={exited}
+        />
+      )
+      for (let i = 0; i < 30; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500)
+        })
+      }
+      expect(h.snapshot.mock.calls.length).toBeLessThanOrEqual(8)
+      expect(h.writes.join("")).toContain("unavailable")
+      expect(exited).toHaveBeenCalledWith("terminal-1")
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("backs off after failed probes and still attaches once the terminal answers", async () => {
+    // 429 这类请求失败也不能按 150ms 一直重试：间隔要越拉越长。
+    vi.useFakeTimers()
+    try {
+      const at: number[] = []
+      h.snapshot.mockImplementation(async () => {
+        at.push(Date.now())
+        if (at.length <= 4) throw new Error("429 Too Many Requests")
+        return snapshot("back again", 1)
+      })
+      const view = render(
+        <TerminalView {...props} attach spawnOnMissing={false} reuseCompleted />
+      )
+      for (let i = 0; i < 20; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(500)
+        })
+      }
+      expect(h.writes).toContain("back again")
+      expect(at).toHaveLength(5)
+      const gaps = at.slice(1).map((t, i) => t - at[i])
+      for (let i = 1; i < gaps.length; i++) {
+        expect(gaps[i]).toBeGreaterThan(gaps[i - 1])
+      }
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("holds every fit until a replay has been drawn", async () => {
     // xterm draws a write later. A fit landing before that would lay the
     // replay out at the pane's width — the stray "%" line again.

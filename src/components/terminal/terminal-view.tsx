@@ -768,20 +768,35 @@ export function TerminalView({
       // A restored tab only knows an ID. A reload can beat a terminal_spawn
       // request still in flight, so probe for a short bounded interval before
       // declaring it unavailable; never replay its original command.
+      // 间隔从 150ms 起翻倍、2 秒封顶（请求失败也一样，包括被限流的 429）：
+      // 服务重启后刷新，标签记着的终端都已不在，固定 150ms 连问 10 秒，
+      // 几个标签就能把员工接口的限额打满。后端连续 3 次明确答「不存在」
+      // 且已过了 2 秒，就不再等那个可能还在路上的 spawn。
       const readSnapshot = async (
         retryMissing: boolean,
         accept: (snapshot: TerminalSnapshot) => boolean = (snapshot) =>
           !!(snapshot.alive || snapshot.exists)
       ) => {
-        const deadline = Date.now() + 10_000
+        const startedAt = Date.now()
+        const deadline = startedAt + 10_000
         let lastAnswer: TerminalSnapshot | null = null
+        let delay = 150
+        let missingInARow = 0
         do {
           const snapshot = await terminalSnapshot(terminalId).catch(() => null)
           if (cancelled) return null
           if (snapshot && accept(snapshot)) return snapshot
           if (!retryMissing) return snapshot
           lastAnswer = snapshot
-          await new Promise((resolve) => setTimeout(resolve, 150))
+          missingInARow =
+            snapshot && !snapshot.alive && !snapshot.exists
+              ? missingInARow + 1
+              : 0
+          if (missingInARow >= 3 && Date.now() - startedAt >= 2_000) {
+            return snapshot
+          }
+          await new Promise((resolve) => setTimeout(resolve, delay))
+          delay = Math.min(delay * 2, 2_000)
         } while (!cancelled && Date.now() < deadline)
         // Out of time: the last probe's answer. A session the backend still
         // reports missing counts as gone; one the last probe could not reach

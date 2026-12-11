@@ -8,6 +8,7 @@ import { useConnection, type UseConnectionReturn } from "@/hooks/use-connection"
 import {
   extractAppCommandError,
   isRateLimitedError,
+  isServerUnreachableError,
   toErrorMessage,
 } from "@/lib/app-error"
 import { notify } from "@/lib/notify"
@@ -829,8 +830,15 @@ export function useConnectionLifecycle({
         // #984：没等到回应的，先问调用方服务器回传过这条没有；回传过就是
         // 送到了（回复照常会来），不报失败。
         const uncertain = isUncertainSendError(e)
-        const verdict = uncertain ? onSendFailed?.(e, { uncertain }) : undefined
-        if (verdict === "delivered") return
+        // #2899：反代回的 502、503（服务停着）请求没进服务器，调用方会放回
+        // 排队区、联网后自动重发；也先问过调用方，提示才说得准。
+        const unreachable = !uncertain && isServerUnreachableError(e)
+        const verdict = uncertain
+          ? onSendFailed?.(e, { uncertain })
+          : unreachable
+            ? onSendFailed?.(e)
+            : undefined
+        if (uncertain && verdict === "delivered") return
         const appError = extractAppCommandError(e)
         const message =
           appError?.message ??
@@ -853,7 +861,7 @@ export function useConnectionLifecycle({
         // user turn, drop out of awaiting_persist so the queue keeps
         // flushing). Runs after the toast so the state rollback can't hide
         // the failure.
-        if (!uncertain) onSendFailed?.(e)
+        if (!uncertain && !unreachable) onSendFailed?.(e)
       })
     },
     [connSetMode, sendPrompt, contextKey, touchActivity, t]

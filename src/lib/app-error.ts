@@ -150,6 +150,23 @@ export function isFetchNetworkError(error: unknown): boolean {
   )
 }
 
+/**
+ * Cowork fork (#2899): 请求没进服务器——浏览器根本没拿到回应，或者前面的反代
+ * （门户的 nginx）连不上后面的服务，回了没有 JSON 体的 502、503（网页传输层
+ * 抛成 `{ code: "network_error", message: "HTTP 502" }`）。服务停着的时候发
+ * 消息就是这样。504 不算：反代等超时了，请求可能已经送到。
+ */
+export function isServerUnreachableError(error: unknown): boolean {
+  if (isFetchNetworkError(error)) return true
+  if (!error || typeof error !== "object") return false
+  const { code, message } = error as { code?: unknown; message?: unknown }
+  return (
+    code === "network_error" &&
+    typeof message === "string" &&
+    /^HTTP (502|503)$/.test(message)
+  )
+}
+
 export function toErrorMessage(error: unknown): string {
   const appError = extractAppCommandError(error)
   if (appError) {

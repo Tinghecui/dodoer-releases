@@ -873,13 +873,14 @@ describe("a send that got no answer but reached the server", () => {
 
   // #1962：连不上服务器的标成 offline、告诉发送那层会自动重发；已经是自动
   // 重发的那次又失败，照普通失败处理，不会一直重发。
+  // #2899：反代回的 502、503（服务停着）也算连不上，见 isServerUnreachableError。
   it("marks a send that could not reach the server for one resend", () => {
     const failed = between(
       "const onSendFailed: SendFailedCallback = (error, info) => {",
       "// Pin the tab if it was a temporary preview"
     ).replace(/\s+/g, " ")
     expect(failed).toContain(
-      "isFetchNetworkError(error) && !wasOfflineAutoRetried(sentQueueItemId)"
+      "isServerUnreachableError(error) && !wasOfflineAutoRetried(sentQueueItemId)"
     )
     expect(failed).toContain('autoResend ? "offline" : undefined')
     expect(failed).toContain('return autoResend ? "auto_resend" : undefined')

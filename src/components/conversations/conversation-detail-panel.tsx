@@ -163,7 +163,7 @@ import {
 import { TurnBusyError } from "@/lib/turn-busy"
 import { forkFailureReason, forkFailureTitle } from "@/lib/fork-failure"
 import { deliverQueuedSteer } from "@/lib/queued-steer"
-import { isFetchNetworkError, toErrorMessage } from "@/lib/app-error"
+import { isServerUnreachableError, toErrorMessage } from "@/lib/app-error"
 import {
   commandErrorReason,
   isBranchNameTooLongError,
@@ -2372,6 +2372,8 @@ const ConversationTabView = memo(function ConversationTabView({
       // its link): marked `offline`, and resent once by itself when the link
       // comes back (see useOfflineSendAutoRetry). One that already was that
       // resend fails the plain way, with retry, so it never loops.
+      // #2899: a proxy's bare 502/503 (the service behind it is stopped)
+      // counts the same — the request never reached the server either.
       const sentQueueItemId = queueItemId
       const onSendFailed: SendFailedCallback = (error, info) => {
         if (info?.uncertain && uncertainSends.echoed(optimisticTurn.id)) {
@@ -2382,7 +2384,8 @@ const ConversationTabView = memo(function ConversationTabView({
         lastSentRef.current = null
         removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
         const autoResend =
-          isFetchNetworkError(error) && !wasOfflineAutoRetried(sentQueueItemId)
+          isServerUnreachableError(error) &&
+          !wasOfflineAutoRetried(sentQueueItemId)
         const queueItemId = mqRequeueFailed(
           draft,
           selectedModeIdArg ?? null,

@@ -4,6 +4,7 @@ import {
   REMOTE_TOKEN_REJECTED_REASON,
   isEndpointNotImplementedError,
   isFetchNetworkError,
+  isServerUnreachableError,
   isRemoteTokenRejected,
   toErrorMessage,
 } from "./app-error"
@@ -162,5 +163,41 @@ describe("isEndpointNotImplementedError", () => {
       })
     ).toBe(false)
     expect(isEndpointNotImplementedError(null)).toBe(false)
+  })
+})
+
+// #2899: 服务停了以后门户的 nginx 对 /api/ 回 HTML 的 502，网页传输层抛
+// `{ code: "network_error", message: "HTTP 502" }`。这条请求没进服务器，
+// 和浏览器报断网一样算「连不上」，发送失败时标成离线、联网后自动重发。
+describe("isServerUnreachableError", () => {
+  it("counts a dropped fetch and a proxy's 502/503 as unreachable", () => {
+    expect(isServerUnreachableError(new TypeError("Failed to fetch"))).toBe(
+      true
+    )
+    expect(
+      isServerUnreachableError({ code: "network_error", message: "HTTP 502" })
+    ).toBe(true)
+    expect(
+      isServerUnreachableError({ code: "network_error", message: "HTTP 503" })
+    ).toBe(true)
+  })
+
+  it("leaves a 504 (may have arrived) and the server's own errors alone", () => {
+    expect(
+      isServerUnreachableError({ code: "network_error", message: "HTTP 504" })
+    ).toBe(false)
+    expect(
+      isServerUnreachableError({ code: "network_error", message: "HTTP 500" })
+    ).toBe(false)
+    expect(
+      isServerUnreachableError({
+        code: "internal_error",
+        message: "agent crashed",
+      })
+    ).toBe(false)
+    expect(
+      isServerUnreachableError({ code: "forbidden", message: "HTTP 502" })
+    ).toBe(false)
+    expect(isServerUnreachableError(new Error("Request timed out"))).toBe(false)
   })
 })

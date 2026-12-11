@@ -916,11 +916,16 @@ impl DispatchSessions {
 
     /// #1993：排队的 `head` 排进去以后用户亲自在目标里说过话（调度员文件夹里的对话
     /// 除外）：这条不该再发了。
+    /// #2898：用户往这个会话的排队区排了一句（还没送到智能体）也算亲自说话。
     async fn user_spoke_after_queueing(&self, head: &QueuedMessage, now: &TargetNow) -> bool {
-        if !now
+        let spoke = now
             .direct_user
             .as_ref()
-            .is_some_and(|record| record.at > head.created_at)
+            .is_some_and(|record| record.at > head.created_at);
+        if !spoke
+            && !self
+                .user_queued_after(head.session_id, head.created_at)
+                .await
         {
             return false;
         }
@@ -928,6 +933,23 @@ impl DispatchSessions {
             Ok(row) => !self.in_dispatcher_folder(row.folder_id).await,
             Err(_) => true,
         }
+    }
+
+    /// #2898：`after` 以后用户往会话 `session_id` 的排队区排过一条（排着或正在发）。
+    /// 以失败交过来的（旧队列交接、本来就没发出去的）不算。读不了数据库时不算。
+    async fn user_queued_after(&self, session_id: i32, after: DateTime<Utc>) -> bool {
+        use crate::db::entities::message_queue_item::{self, MessageQueueStatus};
+        use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+        message_queue_item::Entity::find()
+            .filter(message_queue_item::Column::ConversationId.eq(session_id))
+            .filter(
+                message_queue_item::Column::Status
+                    .is_in([MessageQueueStatus::Queued, MessageQueueStatus::Sending]),
+            )
+            .filter(message_queue_item::Column::CreatedAt.gt(after))
+            .count(&self.db.conn)
+            .await
+            .is_ok_and(|n| n > 0)
     }
 
     /// #1993：取走因为用户接手而丢掉的排队消息（巡检放进待发列表）。
@@ -2407,6 +2429,103 @@ mod tests {
         assert_eq!(dropped[0].queue_id, queue_id);
         assert_eq!(dropped[0].text, "跑完以后接着改登录页");
         // 取走就没了，不会报两次。
+        assert!(f.sessions.take_dropped_for_watch().is_empty());
+    }
+
+    /// #2898：目标正忙时调度员排了一条，用户随后在这个会话的排队区排了一句（还没送到
+    /// 智能体、连接上没有亲自发话的记录）：也算用户接手，这一轮结束后调度员那条不发、
+    /// 记成丢弃，交给巡检报。
+    #[tokio::test]
+    async fn a_queued_message_is_dropped_when_the_user_queues_in_the_session() {
+        use crate::commands::message_queue::{
+            enqueue_message_core, EnqueueMessageParams, EnqueuePlacement,
+        };
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        let out = f
+            .send(id, "跑完以后接着改登录页", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        let queue_id = out.queue_id.expect("queued");
+        let uploads = tempfile::tempdir().unwrap();
+        enqueue_message_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            uploads.path(),
+            EnqueueMessageParams {
+                conversation_id: id,
+                id: "user-queued-1".into(),
+                blocks: vec![PromptInputBlock::Text {
+                    text: "我自己来".into(),
+                }],
+                mode_id: None,
+                placement: EnqueuePlacement::Tail,
+                failure_kind: None,
+                failure_message: None,
+            },
+        )
+        .await
+        .expect("user enqueue");
+        f.driver.set(id, |n| n.running = false);
+        f.driver.poke();
+        let sessions = f.sessions.clone();
+        eventually("the queued message is dropped", || {
+            sessions.waiting_for(id).is_empty()
+        })
+        .await;
+        assert!(f.driver.sends().is_empty(), "{:?}", f.driver.sends());
+        let report = f.sessions.queue_report(id, &[]);
+        assert_eq!(report[0].status, QueueStatus::Dropped);
+        let dropped = f.sessions.take_dropped_for_watch();
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(dropped[0].queue_id, queue_id);
+        assert_eq!(dropped[0].why, QueueDropWhy::UserTookOver);
+    }
+
+    /// #2898：排队区里只有调度员排之前就排着的、或者以失败交过来的条目，不算接手，
+    /// 调度员那条照发。
+    #[tokio::test]
+    async fn older_or_failed_user_queue_items_do_not_count_as_taking_over() {
+        use crate::commands::message_queue::{
+            enqueue_message_core, EnqueueMessageParams, EnqueuePlacement,
+        };
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        let uploads = tempfile::tempdir().unwrap();
+        let params = |item: &str, failed: bool| EnqueueMessageParams {
+            conversation_id: id,
+            id: item.into(),
+            blocks: vec![PromptInputBlock::Text {
+                text: "旧的".into(),
+            }],
+            mode_id: None,
+            placement: EnqueuePlacement::Tail,
+            failure_kind: failed.then(|| "send_failed".to_string()),
+            failure_message: None,
+        };
+        enqueue_message_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            uploads.path(),
+            params("before", false),
+        )
+        .await
+        .unwrap();
+        f.send(id, "跑完以后接着改登录页", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        enqueue_message_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            uploads.path(),
+            params("failed-handoff", true),
+        )
+        .await
+        .unwrap();
+        f.driver.set(id, |n| n.running = false);
+        f.driver.poke();
+        let d = f.driver.clone();
+        eventually("the queued message is sent", || d.sends().len() == 1).await;
         assert!(f.sessions.take_dropped_for_watch().is_empty());
     }
 

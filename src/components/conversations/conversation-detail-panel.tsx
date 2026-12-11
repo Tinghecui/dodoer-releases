@@ -3925,9 +3925,19 @@ const ConversationTabView = memo(function ConversationTabView({
       }
     }
     if (queueHeadFailure === "auth") {
+      const viaPortal = signInViaPortal(selectedAgent, coworkInfo)
       return {
+        // #2897：门户模式写明是没配 AI 账户，刷新后（条目交给了服务端、只存了
+        // 一句占位原因）也照样这么说
+        ...(viaPortal
+          ? {
+              reason: coworkT("turnFailedAuthRequiredPortal", {
+                agent: getAgentLabel(selectedAgent),
+              }),
+            }
+          : {}),
         action: {
-          label: signInViaPortal(selectedAgent, coworkInfo)
+          label: viaPortal
             ? coworkT("signInViaPortal")
             : tSessionFailure("action.login"),
           onClick: () => openAgentSignIn(selectedAgent),

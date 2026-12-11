@@ -1104,3 +1104,17 @@ describe("a reopened draft that finds its started conversation", () => {
     expect(effect).toContain("void forceReconnect()")
   })
 })
+
+// #2897：没配 AI 账户失败的队首，门户模式下排队区写明原因（刷新前后一样），
+// 不靠交给服务端时存的那句「没有发出去」
+describe("an auth-failed head says why in portal mode", () => {
+  it("gives the portal's no-AI-account reason with the portal link", () => {
+    const branch = between(
+      'if (queueHeadFailure === "auth") {',
+      'if (queueHeadFailure === "turn_failed")'
+    )
+    expect(branch).toContain('coworkT("turnFailedAuthRequiredPortal"')
+    expect(branch).toContain("signInViaPortal(selectedAgent, coworkInfo)")
+    expect(branch).toContain("agent: getAgentLabel(selectedAgent)")
+  })
+})

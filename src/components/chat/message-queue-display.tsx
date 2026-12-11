@@ -77,6 +77,9 @@ interface QueueItemProps {
   /** Cowork（#2457）：队首失败但会自己重发时，等的是什么（见
    *  {@link QueueFailedHeadNotice.autoResend}）。这一行不当失败显示。 */
   pending?: "connection" | "agent"
+  /** #2897：宿主给队首的原因（{@link QueueFailedHeadNotice.reason}），有就当
+   *  这一行的悬停说明，和上面的红字一致。只给队首。 */
+  hostReason?: string
   onSteerItem?: (id: string) => Promise<void> | void
   steerChannel: "native" | "pull"
   /** Whether an insert from ANY row is in flight — every row's button is
@@ -91,6 +94,9 @@ interface QueueItemProps {
  * 不在英文界面里夹一句中文。别的原因原样显示。
  * #2864：交过去时没带原因、服务端自己补的那句（老数据库里也存着）同样当不确定，
  * 按界面语言显示。
+ * #2897：只有发送类失败（没写种类的按发送失败算）才可能是不确定；没配 AI 账户
+ * （`auth`）、发出去后这一轮失败（`turn_failed`）的，那两句是交给服务端时补的
+ * 占位，不是真原因，当没写原因（由宿主给的说明来写）。
  */
 function failureReason(
   item: QueuedMessage,
@@ -99,8 +105,12 @@ function failureReason(
   if (
     item.failureMessage === LEGACY_UNCERTAIN_SEND_MESSAGE ||
     item.failureMessage === SERVER_ENQUEUED_FAILED_MESSAGE
-  )
+  ) {
+    if (item.failure === "auth" || item.failure === "turn_failed") {
+      return undefined
+    }
     return uncertainText
+  }
   return item.failureMessage ?? (item.uncertain ? uncertainText : undefined)
 }
 
@@ -111,6 +121,7 @@ function QueueItem({
   onDelete,
   onRetry,
   pending,
+  hostReason,
   onSteerItem,
   steerChannel,
   steering,
@@ -173,7 +184,7 @@ function QueueItem({
       {failed && (
         <span
           className="shrink-0 text-3xs text-destructive"
-          title={failureReason(item, t("uncertainSend"))}
+          title={hostReason ?? failureReason(item, t("uncertainSend"))}
         >
           {t("sendFailed")}
         </span>
@@ -426,6 +437,11 @@ export function MessageQueueDisplay({
             onRetry={onRetry}
             pending={
               item === queue[0] && headAutoResend ? headAutoResend : undefined
+            }
+            hostReason={
+              item === queue[0] && headFailed
+                ? failedHeadNotice?.reason
+                : undefined
             }
             onSteerItem={onSteerItem}
             steerChannel={steerChannel}

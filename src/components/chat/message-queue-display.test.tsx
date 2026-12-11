@@ -333,6 +333,66 @@ describe("MessageQueueDisplay with a failed head", () => {
     )
   })
 
+  // #2897：没配 AI 账户（auth）失败的那条交给服务端时没带原因，服务端补了那句
+  // 「没有发出去」；它不是不确定送没送到，读回来不能说成「不确定发出去没有」
+  it("does not call a server-filled auth failure an uncertain send", () => {
+    const { container } = renderDisplay({
+      queue: [
+        {
+          ...failed("q1", "use pnpm"),
+          failure: "auth",
+          onServer: true,
+          failureMessage: SERVER_ENQUEUED_FAILED_MESSAGE,
+        },
+      ],
+      onRetry: vi.fn(),
+    })
+    const hint = container.querySelector("[data-queue-hint]")
+    expect(hint).not.toHaveTextContent(TQ.uncertainSend)
+    expect(container.querySelector("[data-queue-blocked-reason]")).toBeNull()
+    expect(screen.getByText(TQ.sendFailed)).not.toHaveAttribute("title")
+  })
+
+  it("does not call a server-filled turn failure an uncertain send", () => {
+    const { container } = renderDisplay({
+      queue: [
+        {
+          ...failed("q1", "use pnpm"),
+          failure: "turn_failed",
+          onServer: true,
+          failureMessage: LEGACY_UNCERTAIN_SEND_MESSAGE,
+        },
+      ],
+      onRetry: vi.fn(),
+    })
+    const hint = container.querySelector("[data-queue-hint]")
+    expect(hint).not.toHaveTextContent(TQ.uncertainSend)
+  })
+
+  // #2897：宿主给了队首的原因（没配 AI 账户），悬停说明也写这句，和红字一致
+  it("uses the host's reason as the failed head row's hover text", () => {
+    const { container } = renderDisplay({
+      queue: [
+        {
+          ...failed("q1", "use pnpm"),
+          failure: "auth",
+          onServer: true,
+          failureMessage: SERVER_ENQUEUED_FAILED_MESSAGE,
+        },
+        failed("q2", "run the tests"),
+      ],
+      onRetry: vi.fn(),
+      failedHeadNotice: { reason: "No AI account yet." },
+    })
+    expect(
+      container.querySelector("[data-queue-blocked-reason]")
+    ).toHaveTextContent("No AI account yet.")
+    const labels = screen.getAllByText(TQ.sendFailed)
+    expect(labels[0]).toHaveAttribute("title", "No AI account yet.")
+    // 后面那条不是队首，不借队首的原因
+    expect(labels[1]).not.toHaveAttribute("title", "No AI account yet.")
+  })
+
   it("does not speak of messages below when the failed one is alone", () => {
     const { container } = renderDisplay({
       queue: [failed("q1", "use pnpm")],

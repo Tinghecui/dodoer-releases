@@ -58,4 +58,31 @@ describe("projectCreateErrorMessage", () => {
     expect(msg).not.toContain("Request timed out")
     expect(msg).toContain("侧栏")
   })
+
+  it("桌面远端窗口转发超时（network_error + timed out）也说明项目可能已经建好", () => {
+    const msg = projectCreateErrorMessage(
+      {
+        code: "network_error",
+        message: "Remote HTTP request failed",
+        detail:
+          "error sending request for url (http://127.0.0.1:1/api/create_shadcn_project): operation timed out",
+      },
+      t
+    )
+    expect(msg).toBe(
+      projectCreateErrorMessage(new Error("Request timed out"), t)
+    )
+  })
+
+  it("别的网络错误不说成超时", () => {
+    const msg = projectCreateErrorMessage(
+      {
+        code: "network_error",
+        message: "Remote HTTP request failed",
+        detail: "tcp connect error: Connection refused",
+      },
+      t
+    )
+    expect(msg).not.toContain("侧栏")
+  })
 })

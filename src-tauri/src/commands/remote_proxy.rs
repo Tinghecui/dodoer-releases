@@ -314,6 +314,8 @@ pub struct RemoteProxyState {
     /// Cowork fork: the same two, never through a proxy, for loopback URLs.
     loopback_http: reqwest::Client,
     loopback_workspace_http: reqwest::Client,
+    /// 和 `loopback_http` 一样，但不设读超时，见 [`ProxiedClients::long_http`]。
+    loopback_long_http: reqwest::Client,
 }
 
 /// Cowork fork: the clients a remote request goes out on, and the proxy env
@@ -329,6 +331,10 @@ struct ProxiedClients {
     fingerprint: Vec<(String, String)>,
     http: reqwest::Client,
     workspace_http: reqwest::Client,
+    /// 给调用方标了比 [`HTTP_TIMEOUT`] 更长的 `timeout_ms` 的请求用（#2092）：
+    /// 不设读超时，总时长由 `call_api` 按请求限住。读超时只能设在客户端上，
+    /// 建项目时远端装依赖好几分钟一个字节都不回，`http` 30 秒就断了。
+    long_http: reqwest::Client,
 }
 
 impl ProxiedClients {
@@ -341,6 +347,11 @@ impl ProxiedClients {
                 .redirect(connection_redirect_policy())
                 .build()
                 .expect("failed to build reqwest client for remote proxy"),
+            long_http: reqwest::Client::builder()
+                .timeout(HTTP_TIMEOUT_MAX)
+                .redirect(connection_redirect_policy())
+                .build()
+                .expect("failed to build long reqwest client for remote proxy"),
             workspace_http: reqwest::Client::builder()
                 .redirect(connection_redirect_policy())
                 .build()
@@ -369,6 +380,12 @@ impl RemoteProxyState {
                 .no_proxy()
                 .build()
                 .expect("failed to build loopback reqwest client for remote proxy"),
+            loopback_long_http: reqwest::Client::builder()
+                .timeout(HTTP_TIMEOUT_MAX)
+                .redirect(connection_redirect_policy())
+                .no_proxy()
+                .build()
+                .expect("failed to build loopback long reqwest client for remote proxy"),
             loopback_workspace_http: reqwest::Client::builder()
                 .redirect(connection_redirect_policy())
                 .no_proxy()
@@ -386,6 +403,16 @@ impl RemoteProxyState {
             self.loopback_http.clone()
         } else {
             self.proxied(|clients| &clients.http)
+        }
+    }
+
+    /// [`Self::http_for`] without the 30s read timeout, for a request that
+    /// carries its own longer deadline (`call_api`).
+    fn long_http_for(&self, url: &str) -> reqwest::Client {
+        if is_loopback_url(url) {
+            self.loopback_long_http.clone()
+        } else {
+            self.proxied(|clients| &clients.long_http)
         }
     }
 
@@ -617,8 +644,18 @@ pub(crate) async fn call_api(
 
     let body = args.unwrap_or(Value::Object(serde_json::Map::new()));
 
-    let mut request = proxy
-        .http_for(&url)
+    // Per-request override beats the client-wide 30s default. Used by the
+    // ACP probe path (`describeAgentOptions`) whose backend deadline is
+    // longer than 30s — without this override, reqwest would abort here
+    // before the backend can return its structured `ProbeTimedOut`.
+    // Cowork fork: 30 秒是共用客户端上的读超时，按请求改不掉；要等得更久的
+    // （建项目时远端装依赖，几分钟不回字节，#2092）换不设读超时的客户端。
+    let timeout = timeout_ms.map(|ms| Duration::from_millis(ms).min(HTTP_TIMEOUT_MAX));
+    let client = match timeout {
+        Some(t) if t > HTTP_TIMEOUT => proxy.long_http_for(&url),
+        _ => proxy.http_for(&url),
+    };
+    let mut request = client
         .post(&url)
         .bearer_auth(conn.token.trim())
         .headers(conn.headers.to_header_map())
@@ -630,13 +667,8 @@ pub(crate) async fn call_api(
             request = request.header(crate::web::working_device::HEADER, device.id);
         }
     }
-    // Per-request override beats the client-wide 30s default. Used by the
-    // ACP probe path (`describeAgentOptions`) whose backend deadline is
-    // longer than 30s — without this override, reqwest would abort here
-    // before the backend can return its structured `ProbeTimedOut`.
-    if let Some(ms) = timeout_ms {
-        let requested = Duration::from_millis(ms);
-        request = request.timeout(requested.min(HTTP_TIMEOUT_MAX));
+    if let Some(t) = timeout {
+        request = request.timeout(t);
     }
     let response = request.send().await.map_err(|e| {
         AppCommandError::network("Remote HTTP request failed").with_detail(proxy.request_failed(&e))
@@ -4536,5 +4568,32 @@ mod tests {
         assert!(matches!(err.code, AppErrorCode::AuthenticationFailed));
         assert_eq!(err.message, "git push: authentication failed");
         assert_eq!(rejection_reason(&err), None);
+    }
+
+    // ─── 标了长超时的请求不受 30 秒读超时限制（#2092） ─────────────────────
+
+    /// 远端收到请求后一直不回字节（比如建项目时在装依赖），比 30 秒的读超时
+    /// 还久才回。调用方给了更长的 `timeout_ms`，就得等到它回来。
+    #[tokio::test]
+    async fn call_api_with_a_long_timeout_waits_past_the_read_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf).await.unwrap();
+            tokio::time::sleep(HTTP_TIMEOUT + Duration::from_secs(3)).await;
+            let response = json_response("200 OK", r#"{"path":"/fake/qa-project"}"#);
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.flush().await;
+        });
+        let proxy = RemoteProxyState::new();
+        let conn = fake_connection(format!("http://{addr}"));
+        let value = call_api(&proxy, &conn, "create_shadcn_project", None, Some(120_000))
+            .await
+            .expect("a 120s timeout must outlast 33s of silence");
+        assert_eq!(value["path"], "/fake/qa-project");
+        server.await.unwrap();
     }
 }

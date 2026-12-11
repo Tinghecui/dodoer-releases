@@ -15,6 +15,14 @@ export function projectCreateErrorMessage(
   // 网页请求等超时放弃了，后台可能还在建或已经建好（#2092），不能说成失败。
   if (isRequestTimedOut(err)) return t("errors.createTimedOut")
   const appErr = extractAppCommandError(err)
+  // 桌面远端窗口经 app 转发，等超时报的是 network_error，原因在 detail 里
+  // （reqwest 的「operation timed out」），同样不能说成失败。
+  if (
+    appErr?.code === "network_error" &&
+    /timed out/i.test(appErr.detail ?? "")
+  ) {
+    return t("errors.createTimedOut")
+  }
   switch (appErr?.code) {
     case "already_exists":
       return t("errors.directoryExists")

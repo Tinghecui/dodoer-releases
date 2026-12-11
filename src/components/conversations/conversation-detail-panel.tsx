@@ -33,7 +33,10 @@ import {
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { hasImageRefs } from "@/lib/image-ref"
+import {
+  canExportConversationTab,
+  loadConversationExportDetail,
+} from "@/lib/conversation-export-source"
 import {
   extractPermissionToolCallId,
   useAcpActions,
@@ -149,7 +152,6 @@ import {
   updateConversationStatus,
 } from "@/lib/api"
 import { createConversationWorktreeWatchingSetup } from "@/lib/conversation-worktree-setup"
-import { isWindowedDetail } from "@/lib/turn-window"
 import { turnEndedSince, type TurnEndObserved } from "@/lib/turn-end-signal"
 import {
   flushRetryDelayMs,
@@ -4590,20 +4592,16 @@ export function ConversationDetailPanel() {
     closeTab(activeTabId)
   }, [activeTabId, closeTab])
 
+  // 「导出对话」：会话落库了就能导出，不看运行时 store 里有没有 detail——
+  // 草稿新建的会话一直挂在虚拟 key 下，按正式会话号找不到，菜单会一直是灰的。
+  // 导出时内容不在本地就从服务端整份取（`loadConversationExportDetail`）。
+  const canExport = canExportConversationTab(activeConversationTab)
+
   // Narrow reactive reads for the ACTIVE conversation only — a background
-  // conversation's streaming token no longer re-renders this panel. `canExport`
-  // keys on the tab's persisted `conversationId`; the session-details
-  // resolution keys on `runtimeConversationId ?? conversationId` (a brand-new
-  // conversation streams under a virtual runtime id whose live stats differ), so
-  // the two are subscribed SEPARATELY — collapsing them to one lookup would
-  // diverge during the virtual→persisted reconciliation window.
-  const activeExportConversationId =
-    activeConversationTab?.conversationId ?? null
-  const canExport = useConversationRuntimeStore(
-    (s) =>
-      activeExportConversationId != null &&
-      s.byConversationId.get(activeExportConversationId)?.detail != null
-  )
+  // conversation's streaming token no longer re-renders this panel. The
+  // session-details resolution keys on `runtimeConversationId ?? conversationId`
+  // (a brand-new conversation streams under a virtual runtime id whose live
+  // stats differ).
 
   // Resolve the active conversation's summary + live token usage the same way
   // the tab view renders them — a new conversation streams under a virtual
@@ -4633,24 +4631,12 @@ export function ConversationDetailPanel() {
   )
 
   const getExportData = useCallback(async () => {
-    if (!activeConversationTab?.conversationId) return null
-    const session = getRuntimeSession(activeConversationTab.conversationId)
-    if (!session?.detail) return null
-    let detail = session.detail
-    // The loaded detail may be a tail WINDOW (paginated loading); an export
-    // must cover the whole transcript, so fetch the legacy full response on
-    // demand. The window is full when it starts at offset 0.
-    // 按需加载（#1815）的大图只带编号：导出要图片数据，这时也整份重新取，
-    // 并且不要编号模式（照旧内联）。
-    if (
-      (isWindowedDetail(detail) && detail.turns_offset > 0) ||
-      hasImageRefs(detail.turns)
-    ) {
-      detail = await getFolderConversation(
-        session.dbConversationId ?? activeConversationTab.conversationId,
-        { imagesByRef: false }
-      )
-    }
+    const detail = await loadConversationExportDetail(
+      activeConversationTab,
+      getRuntimeSession,
+      getFolderConversation
+    )
+    if (!detail) return null
     return {
       summary: detail.summary,
       turns: detail.turns,

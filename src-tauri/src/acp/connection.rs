@@ -16151,6 +16151,7 @@ async fn run_conversation_loop(
                 // call the canceled turn never completed.
                 cb_state.claude_viewed_results.clear();
                 cb_state.claude_fork_awaiting_result.clear();
+                cb_state.edit_change_start_lines.clear();
                 // Same for a Qoder ask the canceled turn never completed.
                 cb_state.qoder_ask_questions.clear();
                 // And for a Kimi call it never settled.
@@ -18163,6 +18164,60 @@ fn resolve_live_tool_input(text: &str, cwd: Option<&str>, applied: bool) -> Stri
         }
     }
     text.to_string()
+}
+
+/// 同一个编辑调用没落盘的帧沿用第一次算出的 `_change_start_line`。
+///
+/// `resolve_live_tool_input` 靠帧的状态猜磁盘上的文件改没改：只有完成帧当成
+/// 改之后。连续空行末尾再加空行时，片段在改前改后的文件里都对得上，一个落盘
+/// 以后才到、又不带完成状态的帧会按「改之前」在改好的文件上再插一次，多算一行
+/// （实时 L6、刷新后 L5）。所以记下 `(_start_line, _change_start_line)`：
+/// - 完成帧确定是改之后的文件，算出了就以它为准，并更新记下的值；算不出时才沿用；
+/// - 没落盘的帧只在 `_start_line` 和记下的一样时沿用。`_start_line` 变了说明
+///   文件在这个调用之前被别的编辑改过（同一轮先删行再在后面插），换成新算的，
+///   免得起始行和插入行对不上。
+fn pin_live_change_start_line(
+    text: String,
+    applied: bool,
+    tool_call_id: &str,
+    pinned: &mut HashMap<String, (u64, u64)>,
+) -> String {
+    let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return text;
+    };
+    let Some(obj) = parsed.as_object_mut() else {
+        return text;
+    };
+    // 只管能算行号的编辑输入（有 _start_line、不是 replace_all）
+    let Some(start) = obj.get("_start_line").and_then(|v| v.as_u64()) else {
+        return text;
+    };
+    if obj.get("replace_all").and_then(|v| v.as_bool()) == Some(true) {
+        return text;
+    }
+    let computed = obj.get("_change_start_line").and_then(|v| v.as_u64());
+    if let (true, Some(change)) = (applied, computed) {
+        pinned.insert(tool_call_id.to_string(), (start, change));
+        return text;
+    }
+    match pinned.get(tool_call_id) {
+        Some(&(pinned_start, pinned_change)) if pinned_start == start => {
+            if computed == Some(pinned_change) {
+                return text;
+            }
+            obj.insert(
+                "_change_start_line".to_string(),
+                serde_json::json!(pinned_change),
+            );
+            parsed.to_string()
+        }
+        _ => {
+            if let Some(change) = computed {
+                pinned.insert(tool_call_id.to_string(), (start, change));
+            }
+            text
+        }
+    }
 }
 
 /// Try to inject `_start_line` into a JSON object with `file_path` + `old_string`.
@@ -22096,6 +22151,11 @@ struct CodeBuddyLiveState {
     /// at turn start like `claude_viewed_results`: a card the turn left open is
     /// not live any more.
     claude_fork_awaiting_result: HashSet<String>,
+    /// tool_call_id → 记下的 `(_start_line, _change_start_line)`（见
+    /// [`pin_live_change_start_line`]）。磁盘上的文件是改之前还是改之后的只能靠
+    /// 帧的状态猜，落盘以后才到、又不带完成状态的帧会猜错，所以同一个调用沿用
+    /// 第一次算出的值，完成帧算出的值为准。turn 开始时清掉。
+    edit_change_start_lines: HashMap<String, (u64, u64)>,
     /// The plugin-failure list last forwarded as
     /// [`AcpEvent::PluginLoadFailures`] (see `take_new_claude_plugin_failures`).
     /// Claude Code repeats `plugin_errors` on every turn's `system/init`, so
@@ -27170,7 +27230,15 @@ async fn emit_conversation_update(
                 .or(own_raw_input)
                 .or(pi_bash_input)
                 .or(gemini_input)
-                .map(|text| resolve_live_tool_input(&text, cwd, edit_applied));
+                .map(|text| resolve_live_tool_input(&text, cwd, edit_applied))
+                .map(|text| {
+                    pin_live_change_start_line(
+                        text,
+                        edit_applied,
+                        &tool_call_id,
+                        &mut cb_state.edit_change_start_lines,
+                    )
+                });
             // Initial tool_call notification — the frontend reducer
             // treats `raw_output` as a full replacement, so we bypass
             // the diff path and seed the cache with the current snapshot.
@@ -27705,7 +27773,15 @@ async fn emit_conversation_update(
                 .or(own_raw_input)
                 .or(pi_bash_input)
                 .or(gemini_input)
-                .map(|text| resolve_live_tool_input(&text, cwd, edit_applied));
+                .map(|text| resolve_live_tool_input(&text, cwd, edit_applied))
+                .map(|text| {
+                    pin_live_change_start_line(
+                        text,
+                        edit_applied,
+                        &tool_call_id,
+                        &mut cb_state.edit_change_start_lines,
+                    )
+                });
             // Diff the incoming raw_output against the last snapshot we
             // emitted for this tool call. This turns cumulative snapshots
             // from agents (Claude Code, Codex, …) into incremental deltas
@@ -43339,6 +43415,183 @@ mod tests {
         assert_eq!(input["new_string"], "const value = 2;");
         // The diff now lives in the input; it is not shipped a second time.
         assert!(content.is_none());
+    }
+
+    /// 连续空行末尾再加一个空行：首帧（还没落盘）算出插在第 5 行。之后编辑
+    /// 落了盘，又来一个不带完成状态、带着输入的帧，按「改之前」在改好的文件上
+    /// 再插一次会得出 6；同一个调用要沿用首帧的 5，完成帧也一样。
+    #[tokio::test]
+    async fn a_live_edit_keeps_its_first_change_start_line_after_the_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("tail.txt");
+        let path = file.to_string_lossy().to_string();
+        std::fs::write(&file, "a\nb\nc\n\n").expect("write");
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-tail".to_string(),
+            AgentType::ClaudeCode,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        let mut cache = ToolCallOutputCache::default();
+        let mut cb = CodeBuddyLiveState::default();
+        let input =
+            serde_json::json!({"file_path": path, "old_string": "c\n", "new_string": "c\n\n"});
+        let frames = [
+            serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_tail",
+                "_meta": {"claudeCode": {"toolName": "Edit"}}, "kind": "edit",
+                "status": "pending", "title": "Edit tail.txt", "rawInput": input}),
+            serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_tail",
+                "rawInput": input}),
+            serde_json::json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_tail",
+                "status": "completed", "rawInput": input}),
+        ];
+        for (i, frame) in frames.into_iter().enumerate() {
+            if i == 1 {
+                // 首帧之后编辑落盘
+                std::fs::write(&file, "a\nb\nc\n\n\n").expect("write");
+            }
+            let update: SessionUpdate = serde_json::from_value(frame).expect("parses");
+            emit_conversation_update(
+                &state,
+                &EventEmitter::Noop,
+                AgentType::ClaudeCode,
+                update,
+                None,
+                &mut cache,
+                &mut cb,
+            )
+            .await;
+        }
+        let lines: Vec<serde_json::Value> = state
+            .read()
+            .await
+            .recent_events_after(0)
+            .expect("events recorded")
+            .into_iter()
+            .filter_map(|e| match &e.payload {
+                AcpEvent::ToolCall { raw_input, .. }
+                | AcpEvent::ToolCallUpdate { raw_input, .. } => raw_input.clone(),
+                _ => None,
+            })
+            .map(|text| {
+                let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+                v["_change_start_line"].clone()
+            })
+            .collect();
+        assert_eq!(lines, vec![serde_json::json!(5); 3]);
+    }
+
+    /// 依次把几帧喂给同一个编辑调用，`before[i]` 是第 i 帧到之前要写到磁盘上的
+    /// 内容，返回每帧发出去的 `(_start_line, _change_start_line)`。
+    async fn live_edit_line_hints(
+        frames: Vec<(Option<&str>, serde_json::Value)>,
+        file: &std::path::Path,
+    ) -> Vec<(serde_json::Value, serde_json::Value)> {
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-tail".to_string(),
+            AgentType::ClaudeCode,
+            None,
+            "win".to_string(),
+            None,
+        )));
+        let mut cache = ToolCallOutputCache::default();
+        let mut cb = CodeBuddyLiveState::default();
+        for (before, frame) in frames {
+            if let Some(content) = before {
+                std::fs::write(file, content).expect("write");
+            }
+            let update: SessionUpdate = serde_json::from_value(frame).expect("parses");
+            emit_conversation_update(
+                &state,
+                &EventEmitter::Noop,
+                AgentType::ClaudeCode,
+                update,
+                None,
+                &mut cache,
+                &mut cb,
+            )
+            .await;
+        }
+        let events = state
+            .read()
+            .await
+            .recent_events_after(0)
+            .expect("events recorded");
+        events
+            .into_iter()
+            .filter_map(|e| match &e.payload {
+                AcpEvent::ToolCall { raw_input, .. }
+                | AcpEvent::ToolCallUpdate { raw_input, .. } => raw_input.clone(),
+                _ => None,
+            })
+            .map(|text| {
+                let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+                (v["_start_line"].clone(), v["_change_start_line"].clone())
+            })
+            .collect()
+    }
+
+    /// 首个带输入的帧落盘以后才到、按「改之前」多算了一行（6）：完成帧确定是
+    /// 改之后的文件，算出的 5 要发出去，不能被记下的 6 盖掉。
+    #[tokio::test]
+    async fn a_live_edit_completion_keeps_its_own_change_start_line() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("tail.txt");
+        let path = file.to_string_lossy().to_string();
+        let input =
+            serde_json::json!({"file_path": path, "old_string": "c\n", "new_string": "c\n\n"});
+        let frames = vec![
+            (
+                Some("a\nb\nc\n\n\n"),
+                serde_json::json!({"sessionUpdate": "tool_call_update",
+                    "toolCallId": "toolu_late", "rawInput": input}),
+            ),
+            (
+                None,
+                serde_json::json!({"sessionUpdate": "tool_call_update",
+                    "toolCallId": "toolu_late", "status": "completed", "rawInput": input}),
+            ),
+        ];
+        let hints = live_edit_line_hints(frames, &file).await;
+        assert_eq!(
+            hints.last().map(|(_, change)| change.clone()),
+            Some(serde_json::json!(5))
+        );
+    }
+
+    /// 同一轮先删掉文件开头两行，再在后面插：这个调用的首帧在删行之前算出
+    /// 起始行 5、插在第 7 行；删行以后的帧起始行变成 3，插入行要跟着变成 5，
+    /// 不能沿用删行之前的 7（起始行和插入行对不上，前端会补出多余的上下文行）。
+    #[tokio::test]
+    async fn a_live_edit_drops_its_pinned_line_when_the_start_line_moves() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("tail.txt");
+        let path = file.to_string_lossy().to_string();
+        let input =
+            serde_json::json!({"file_path": path, "old_string": "c\n", "new_string": "c\n\n"});
+        let frames = vec![
+            (
+                Some("x\ny\na\nb\nc\n\n"),
+                serde_json::json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_moved",
+                    "_meta": {"claudeCode": {"toolName": "Edit"}}, "kind": "edit",
+                    "status": "pending", "title": "Edit tail.txt", "rawInput": input}),
+            ),
+            (
+                // 别的编辑删掉了开头两行
+                Some("a\nb\nc\n\n"),
+                serde_json::json!({"sessionUpdate": "tool_call_update",
+                    "toolCallId": "toolu_moved", "rawInput": input}),
+            ),
+            (
+                Some("a\nb\nc\n\n\n"),
+                serde_json::json!({"sessionUpdate": "tool_call_update",
+                    "toolCallId": "toolu_moved", "status": "completed", "rawInput": input}),
+            ),
+        ];
+        let hints = live_edit_line_hints(frames, &file).await;
+        let j = |n: u64| serde_json::json!(n);
+        assert_eq!(hints, vec![(j(5), j(7)), (j(3), j(5)), (j(3), j(5))]);
     }
 
     #[tokio::test]

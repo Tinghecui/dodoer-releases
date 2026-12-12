@@ -997,6 +997,9 @@ export interface BackgroundPendingTask {
   scheduled?: boolean
   /** 定时任务下次运行的时间（RFC 3339），后端知道时才有。 */
   next_fire_at?: string | null
+  /** #1747：智能体自己开的一轮（Claude Code 的「Claude is working」，task_type
+   *  `turn`）。老服务器不带。 */
+  autonomous_turn?: boolean
 }
 
 export const BACKGROUND_PENDING_EVENT = "conversation://background"

@@ -206,9 +206,15 @@ export function ConversationActivityBadge({
     const time = scheduled.nextFireAt
       ? formatNextFire(scheduled.nextFireAt, locale)
       : null
-    const label = time
-      ? t("statusScheduledNext", { time })
-      : t("statusScheduledBadge")
+    // #1747：定时任务正到点、智能体在跑那一轮：同一个日历图标加脉动，写「定时任务执行中」。
+    const firing = scheduled.firing === true
+    const label = firing
+      ? time
+        ? t("statusScheduledFiringNext", { time })
+        : t("statusScheduledFiring")
+      : time
+        ? t("statusScheduledNext", { time })
+        : t("statusScheduledBadge")
     const title =
       waiting.names.length > 0 ? `${label}\n${waiting.names.join(", ")}` : label
     return (
@@ -216,11 +222,14 @@ export function ConversationActivityBadge({
         className="relative inline-flex shrink-0 items-center justify-center gap-0.5"
         title={title}
         data-schedule-watch=""
+        data-schedule-firing={firing ? "" : undefined}
       >
-        <CalendarClock
-          className="h-3.5 w-3.5 text-[var(--st-run)]"
+        <span
+          className={firing ? "inline-flex animate-pulse" : "inline-flex"}
           aria-hidden
-        />
+        >
+          <CalendarClock className="h-3.5 w-3.5 text-[var(--st-run)]" />
+        </span>
         {time ? (
           <span
             className="tabular-nums text-[0.71875rem] text-muted-foreground/70"

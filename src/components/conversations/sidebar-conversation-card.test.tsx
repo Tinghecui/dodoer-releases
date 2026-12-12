@@ -1539,6 +1539,44 @@ describe("SidebarConversationCard waiting on background work", () => {
     act(() => replaceServerBackgroundPending([]))
     expect(badge(container)).toBeNull()
   })
+
+  // #1747：定时任务到点，transcript watcher 读到智能体自己开的一轮，把会话行改成
+  // `in_progress`。这时仍是日历图标、「定时任务执行中」，不是转圈。
+  it("keeps a firing timer's calendar while the row says in progress", () => {
+    act(() =>
+      replaceServerBackgroundPending([
+        {
+          conversation_id: 21,
+          count: 2,
+          names: ["Reply with the time"],
+          state: "waiting",
+          tasks: [
+            {
+              task_id: "autonomous-turn-1",
+              name: "Claude is working",
+              autonomous_turn: true,
+            },
+            {
+              task_id: "claude-cron:a1",
+              name: "Reply with the time",
+              scheduled: true,
+            },
+          ],
+        },
+      ])
+    )
+    const { container, queryByTitle } = renderCard({
+      ...ended,
+      status: "in_progress",
+    })
+    const watch = container.querySelector("[data-schedule-watch]")
+    expect(watch).not.toBeNull()
+    expect(watch?.hasAttribute("data-schedule-firing")).toBe(true)
+    expect(queryByTitle("Running")).toBeNull()
+    expect(badge(container)).toBeNull()
+
+    act(() => replaceServerBackgroundPending([]))
+  })
 })
 
 // Cowork fork (#386): the server says no live process is moving this

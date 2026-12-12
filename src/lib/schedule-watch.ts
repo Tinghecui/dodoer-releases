@@ -13,6 +13,8 @@
 export interface ScheduleWatch {
   /** The earliest next fire among the timers, null when none is known. */
   nextFireAt: Date | null
+  /** #1747：定时任务正到点、智能体在跑它自己开的那一轮（「定时任务执行中」）。 */
+  firing?: boolean
 }
 
 /** "14:05" today, with the date in front on any other day. */

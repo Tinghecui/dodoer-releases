@@ -156,6 +156,47 @@ describe("ConversationActivityBadge schedule watch", () => {
   })
 })
 
+// #1747：定时任务到点、智能体正在跑那一轮：仍是日历图标，写「定时任务执行中」，不画沙漏。
+describe("ConversationActivityBadge schedule firing (#1747)", () => {
+  it("says the timer is firing and when it fires next, without the hourglass", () => {
+    const next = new Date()
+    next.setHours(23, 45, 0, 0)
+    const { container } = render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        <ConversationActivityBadge
+          running={false}
+          cancelled={false}
+          waiting={{ count: 2, names: ["回复当前时间"] }}
+          scheduled={{ nextFireAt: next, firing: true }}
+        />
+      </NextIntlClientProvider>
+    )
+    const mark = container.querySelector("[data-schedule-watch]")
+    expect(mark).not.toBeNull()
+    expect(mark!.getAttribute("title")).toBe(
+      "定时任务执行中 · 下次 23:45\n回复当前时间"
+    )
+    expect(mark!.hasAttribute("data-schedule-firing")).toBe(true)
+    expect(container.querySelector("[data-background-pending]")).toBeNull()
+  })
+
+  it("says the timer is firing without a time", () => {
+    const { container } = render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        <ConversationActivityBadge
+          running={false}
+          cancelled={false}
+          waiting={{ count: 2, names: [] }}
+          scheduled={{ nextFireAt: null, firing: true }}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(
+      container.querySelector("[data-schedule-watch]")!.getAttribute("title")
+    ).toBe("定时任务执行中")
+  })
+})
+
 // #1681：服务重启后放回来的「?」，悬停多一句「服务重启过，后台任务已停止」，任务名还在。
 describe("ConversationActivityBadge uncertain after a server restart", () => {
   it("says the server restarted and the background tasks stopped", () => {

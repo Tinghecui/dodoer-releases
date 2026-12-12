@@ -414,7 +414,6 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   ])
 
   const status = conversation.status as ConversationStatus
-  const isRunning = status === "in_progress"
   // The turn ended but background work it launched (a background shell, a
   // monitor) is still out: the agent is not done — it is woken again when
   // that settles — so the row keeps the running colour and an hourglass, and
@@ -430,6 +429,11 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   // on a completed / cancelled row). Both keep the running colour and hold
   // back the unread dot.
   const backgroundMark = backgroundMarkOf(status, background)
+  // #1747：定时任务到点、智能体在跑它自己开的那一轮时会话行是 `in_progress`，
+  // 但仍按定时守候显示（日历、「定时任务执行中」），不转圈。
+  const isRunning =
+    status === "in_progress" &&
+    backgroundMark.waiting?.schedule?.firing !== true
   const isWaiting = backgroundMark.waiting != null
   const uncertain = backgroundMark.uncertain
   const holdsUnread = isWaiting || uncertain != null

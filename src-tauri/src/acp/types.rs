@@ -1173,6 +1173,11 @@ pub struct BackgroundPendingTask {
     /// 定时任务下次运行的时间（RFC 3339），知道时才有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_fire_at: Option<String>,
+    /// #1747：智能体自己开的一轮（Claude Code 的「Claude is working」，`turn` 行），
+    /// 定时任务到点时会和定时任务一起出现：前端据此仍显示「定时任务执行中」，不当成
+    /// 别的后台任务。老客户端不认识这个字段，照旧当后台任务。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autonomous_turn: bool,
 }
 
 /// [`BackgroundPendingEntry::tasks`] 最多带几个。

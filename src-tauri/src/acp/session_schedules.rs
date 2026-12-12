@@ -240,7 +240,7 @@ pub(crate) fn followups(state: &SessionState, payload: &AcpEvent) -> Vec<AcpEven
 
 /// Claude Code 0.97+ 把定时任务到点、ScheduleWakeup 唤醒这类它自己开的一轮报成一条
 /// async task（registry.rs 的 (gggg)），codeg 原来只等适配器的结束帧收它。
-const AUTONOMOUS_TURN_TASK_TYPE: &str = "turn";
+pub(crate) const AUTONOMOUS_TURN_TASK_TYPE: &str = "turn";
 const COMPLETED_STATE: &str = "completed";
 
 /// 这条连接上一轮 `TurnComplete` 时，还没收尾的 `turn` 行：补一条 `completed`。

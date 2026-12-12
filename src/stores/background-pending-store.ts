@@ -3,6 +3,7 @@ import { create } from "zustand"
 import { useShallow } from "zustand/react/shallow"
 import { acpListBackgroundPending } from "@/lib/api"
 import {
+  AUTONOMOUS_TURN_TASK_TYPE,
   SCHEDULE_TASK_TYPE,
   asyncTaskDeadline,
   parseRfc3339,
@@ -54,8 +55,10 @@ export interface BackgroundPending {
   /** upstream #1176: everything still out is a timer the session set for
    *  itself (`session_schedules.rs`), so it is "on schedule", not waiting on
    *  background work. `nextFireAt` (epoch ms) is the earliest next fire this
-   *  source knows of, `null` when it knows none. Absent otherwise. */
-  schedule?: { nextFireAt: number | null }
+   *  source knows of, `null` when it knows none. Absent otherwise.
+   *  #1747：`firing` 是定时任务到点、智能体正在跑它自己开的那一轮（旁边只多了
+   *  「Claude is working」那条 turn 行）：仍算定时守候，显示「定时任务执行中」。 */
+  schedule?: { nextFireAt: number | null; firing?: boolean }
 }
 
 interface BackgroundPendingState {
@@ -89,10 +92,26 @@ export function backgroundPendingOf(
     Math.max(live.length - schedules.length, conn.backgroundOutstanding) +
     schedules.length
   if (count <= 0) return null
-  const names = live.map((t) => t.name || t.description).filter(Boolean)
-  if (schedules.length === count) {
-    return { count, names, schedule: { nextFireAt: statedNextFire(live, now) } }
+  // #1747：定时任务到点时智能体自己开的那一轮（turn 行）不算别的后台任务：只剩
+  // 定时任务和它时仍是定时守候，带 `firing`。watcher 那边还有在跑的（这一轮放到
+  // 后台的命令）就不是。
+  const turns = live.filter((t) => t.task_type === AUTONOMOUS_TURN_TASK_TYPE)
+  if (
+    schedules.length > 0 &&
+    schedules.length + turns.length === count &&
+    conn.backgroundOutstanding <= 0
+  ) {
+    const kept = turns.length > 0 ? schedules : live
+    const names = kept.map((t) => t.name || t.description).filter(Boolean)
+    const nextFireAt = statedNextFire(schedules, now)
+    return {
+      count,
+      names,
+      schedule:
+        turns.length > 0 ? { nextFireAt, firing: true } : { nextFireAt },
+    }
   }
+  const names = live.map((t) => t.name || t.description).filter(Boolean)
   return { count, names }
 }
 
@@ -134,7 +153,8 @@ function samePending(a: BackgroundPending, b: BackgroundPending): boolean {
     a.names.length === b.names.length &&
     a.names.every((n, i) => n === b.names[i]) &&
     (a.schedule == null) === (b.schedule == null) &&
-    a.schedule?.nextFireAt === b.schedule?.nextFireAt
+    a.schedule?.nextFireAt === b.schedule?.nextFireAt &&
+    !!a.schedule?.firing === !!b.schedule?.firing
   )
 }
 
@@ -226,14 +246,28 @@ function pendingOfEntry(
   }
   // upstream #1176: every piece still out is a timer the session set for
   // itself. An older server sends no `scheduled`, and reads as before.
+  // #1747：定时任务到点时智能体自己开的那一轮（`autonomous_turn`）不算别的后台
+  // 任务，带上 `firing`；悬停的任务名里去掉它。
   const tasks = entry.tasks ?? []
-  if (tasks.length === entry.count && tasks.every((t) => t.scheduled)) {
+  const turns = tasks.filter((t) => t.autonomous_turn)
+  if (
+    tasks.length === entry.count &&
+    tasks.some((t) => t.scheduled) &&
+    tasks.every((t) => t.scheduled || t.autonomous_turn)
+  ) {
     let next: number | null = null
     for (const task of tasks) {
       const at = task.next_fire_at ? parseRfc3339(task.next_fire_at) : NaN
       if (!Number.isNaN(at) && (next == null || at < next)) next = at
     }
-    pending.schedule = { nextFireAt: next }
+    pending.schedule =
+      turns.length > 0
+        ? { nextFireAt: next, firing: true }
+        : { nextFireAt: next }
+    if (turns.length > 0) {
+      const turnNames = new Set(turns.map((t) => t.name))
+      pending.names = pending.names.filter((n) => !turnNames.has(n))
+    }
   }
   return pending
 }
@@ -326,7 +360,13 @@ export function backgroundMarkOf(
       ? NO_MARK
       : { waiting: null, uncertain: pending }
   }
-  if (status === "in_progress") return NO_MARK
+  // #1747：定时任务到点，transcript watcher 读到智能体自己开的那一轮，会把会话行改成
+  // `in_progress`。这一轮是定时任务的，仍按定时守候画（日历、「定时任务执行中」）。
+  if (status === "in_progress") {
+    return pending.schedule?.firing === true
+      ? { waiting: pending, uncertain: null }
+      : NO_MARK
+  }
   // #1043：取消（红叉）的行不画沙漏、不算进行中：这一轮没跑完，读数是断开前留下的。
   // 有任务名就交给红叉的悬停写「后台任务没有跑完：…」，和服务器的 abandoned 一样。
   if (status === "cancelled") {
@@ -379,20 +419,39 @@ export function scheduleWatchKey(
   return ahead(pending.schedule.nextFireAt) ?? ahead(server?.nextFireAt) ?? 0
 }
 
+/** #1747：这个定时守候是不是正赶上定时任务到点、智能体在跑它自己开的那一轮
+ *  （「定时任务执行中」）。不是定时守候时为 false。 */
+export function scheduleWatchFiring(
+  state: BackgroundPendingState,
+  externalId: string | null | undefined,
+  conversationId: number | null | undefined,
+  running: boolean
+): boolean {
+  if (running) return false
+  const pending = backgroundPendingFor(state, externalId, conversationId)
+  if (!pending?.schedule || pending.state != null) return false
+  return pending.schedule.firing === true
+}
+
 /** {@link scheduleWatchKey} as a hook: `null` when it is no watch, else the
- *  next fire time, `null` when unknown. */
+ *  next fire time, `null` when unknown, and whether a timer is firing now
+ *  (#1747). */
 export function useScheduleWatch(
   externalId: string | null | undefined,
   conversationId: number | null | undefined,
   running: boolean
-): { nextFireAt: Date | null } | null {
+): { nextFireAt: Date | null; firing?: boolean } | null {
   const key = useBackgroundPendingStore((s) =>
     scheduleWatchKey(s, externalId, conversationId, running)
   )
-  return useMemo(
-    () => (key < 0 ? null : { nextFireAt: key === 0 ? null : new Date(key) }),
-    [key]
+  const firing = useBackgroundPendingStore((s) =>
+    scheduleWatchFiring(s, externalId, conversationId, running)
   )
+  return useMemo(() => {
+    if (key < 0) return null
+    const nextFireAt = key === 0 ? null : new Date(key)
+    return firing ? { nextFireAt, firing: true } : { nextFireAt }
+  }, [key, firing])
 }
 
 /** Cowork fork (#386): the background work holds the row's unread back —
@@ -423,9 +482,11 @@ export function countsAsRunning(
   state: BackgroundPendingState,
   conv: MarkInput
 ): boolean {
-  if (conv.status === "in_progress") return true
   const waiting = backgroundMarkFor(state, conv).waiting
-  return waiting != null && waiting.schedule == null
+  // #1747：定时任务正在跑的那一轮，会话行虽是 `in_progress`，也不算。
+  if (waiting?.schedule != null) return false
+  if (conv.status === "in_progress") return true
+  return waiting != null
 }
 
 /** The live background work of the session behind `externalId` — or, with no

@@ -285,3 +285,56 @@ describe("LiveRunsChip with only the session's own timers (#1176)", () => {
     expect(onStop).toHaveBeenCalledWith("claude-cron:a1b2c3d4")
   })
 })
+
+// #1747：定时任务到点、智能体正在跑那一轮（多一条「Claude is working」）：任务条仍按
+// 定时守候写「定时任务执行中 · 下次 HH:MM」，展开后定时任务那行的「停止守候」还在。
+describe("LiveRunsChip while a timer fires (#1747)", () => {
+  const timer = task({
+    task_id: "claude-cron:a1b2c3d4",
+    name: "patrol",
+    task_type: "schedule",
+    state: "scheduled",
+    phase: "*/5 * * * *",
+  })
+  const turn = task({
+    task_id: "autonomous-turn-1",
+    name: "Claude is working",
+    task_type: "turn",
+    state: "running",
+    description: "A scheduled task fired.",
+  })
+  const firing = runs({ tasks: [timer, turn], subagents: [], delegations: [] })
+
+  it("says the timer is firing and keeps the stop holding", async () => {
+    const next = new Date()
+    next.setHours(23, 45, 0, 0)
+    const onStop = vi.fn(async () => true)
+    renderChip(
+      <LiveRunsChip
+        runs={firing}
+        interactive
+        onStopAsyncTask={onStop}
+        scheduleWatch={{ nextFireAt: next, firing: true }}
+      />
+    )
+    const chip = screen.getByRole("button", {
+      name: "Scheduled task running · next 23:45",
+    })
+    await userEvent.click(chip)
+    const list = await screen.findByRole("dialog")
+    expect(
+      within(list).getByRole("button", { name: m.asyncTasks.stopSchedule })
+    ).toBeVisible()
+  })
+
+  it("counts as usual while the store sees no firing watch", () => {
+    renderChip(
+      <LiveRunsChip
+        runs={firing}
+        interactive
+        scheduleWatch={{ nextFireAt: null }}
+      />
+    )
+    expect(screen.getByRole("button", { name: "2 running" })).toBeVisible()
+  })
+})

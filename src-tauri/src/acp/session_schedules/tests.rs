@@ -705,3 +705,47 @@ fn a_cleared_goal_closes_the_open_autonomous_turn_when_idle() {
     s.status = ConnectionStatus::Connected;
     assert!(followups(&s, &AcpEvent::GoalActive { goal_active: true }).is_empty());
 }
+
+/// #1747：定时任务到点、智能体自己开的那一轮还在跑时，列给前端的后台任务把 turn 行
+/// 标成 `autonomous_turn`，前端据此仍显示「定时任务执行中」，不退回「等待后台任务」。
+/// watcher 那边还有别的后台任务（这一轮放到后台的命令）时不标，照旧是普通的等待。
+#[test]
+fn a_firing_schedule_marks_its_autonomous_turn_row() {
+    let mut s = claude();
+    s.apply_event(&schedule_row("cron-1", "2099-01-01T08:00:00+00:00"));
+    s.apply_event(&autonomous_turn("autonomous-turn-1"));
+    let tasks = s.background_pending_tasks();
+    assert_eq!(tasks.len(), 2);
+    let turn = tasks
+        .iter()
+        .find(|t| t.task_id == "autonomous-turn-1")
+        .unwrap();
+    assert!(turn.autonomous_turn);
+    assert!(!turn.scheduled);
+    let cron = tasks.iter().find(|t| t.task_id == "cron-1").unwrap();
+    assert!(cron.scheduled);
+    assert!(!cron.autonomous_turn);
+
+    s.background_outstanding = 1;
+    assert!(s
+        .background_pending_tasks()
+        .iter()
+        .all(|t| !t.autonomous_turn));
+}
+
+/// #1747：watcher 那边的后台任务在 0 和 1 之间变（这一轮起了后台命令、或者它先结单）时，
+/// 定时任务加 turn 行的读数也要跟着变：广播只比较条数和任务名，条数一直是 2，任务名
+/// 不变就不发，别的窗口会一直卡在「定时任务执行中」或沙漏上。
+#[test]
+fn a_firing_schedule_reading_changes_with_the_watcher_tasks() {
+    let mut s = claude();
+    s.apply_event(&schedule_row("cron-1", "2099-01-01T08:00:00+00:00"));
+    s.apply_event(&autonomous_turn("autonomous-turn-1"));
+    let firing = s.background_pending();
+    s.background_outstanding = 1;
+    let busy = s.background_pending();
+    assert_eq!(firing.0, busy.0);
+    assert_ne!(firing, busy);
+    s.background_outstanding = 0;
+    assert_eq!(s.background_pending(), firing);
+}

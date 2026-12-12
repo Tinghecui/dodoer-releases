@@ -44,6 +44,7 @@ import {
   type DelegationCardSource,
 } from "@/hooks/use-delegation-card-model"
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
+import { AUTONOMOUS_TURN_TASK_TYPE } from "@/lib/async-tasks"
 import { blockingPrompts } from "@/lib/blocking-prompts"
 import { formatElapsedLabel } from "@/lib/format-elapsed"
 import { formatNextFire, type ScheduleWatch } from "@/lib/schedule-watch"
@@ -113,18 +114,31 @@ export function LiveRunsChip({
   // wait for their time — "on schedule · next HH:MM", not "1 running". The
   // store decides (a turn still going, or a one-shot past its time, is no
   // watch); the rows must agree, as they can be a beat ahead of it.
+  // #1747：定时任务到点、智能体在跑它自己开的那一轮时，旁边多一行「Claude is
+  // working」（turn）：store 说是 firing 时照样按定时守候写「定时任务执行中」。
+  const firing = scheduleWatch?.firing === true
   const onlySchedules =
     scheduleWatch != null &&
     runs.count > 0 &&
     runs.count === runs.tasks.length &&
-    runs.tasks.every((task) => task.task_type === "schedule")
+    runs.tasks.some((task) => task.task_type === "schedule") &&
+    runs.tasks.every(
+      (task) =>
+        task.task_type === "schedule" ||
+        (firing && task.task_type === AUTONOMOUS_TURN_TASK_TYPE)
+    )
+  const time = scheduleWatch?.nextFireAt
+    ? formatNextFire(scheduleWatch.nextFireAt, locale)
+    : null
   const label = !onlySchedules
     ? t("count", { count: runs.count })
-    : scheduleWatch?.nextFireAt
-      ? t("scheduledNext", {
-          time: formatNextFire(scheduleWatch.nextFireAt, locale),
-        })
-      : t("scheduled")
+    : firing
+      ? time
+        ? t("scheduledFiringNext", { time })
+        : t("scheduledFiring")
+      : time
+        ? t("scheduledNext", { time })
+        : t("scheduled")
   const ChipIcon = onlySchedules ? CalendarClock : Activity
 
   return (

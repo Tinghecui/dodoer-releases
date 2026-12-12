@@ -2159,8 +2159,14 @@ impl SessionState {
     /// Schedules are only on the AIR side (the watcher never sees them), so
     /// they add to the larger of the two rather than hide behind it — the same
     /// reading as the frontend's `backgroundPendingOf`.
+    ///
+    /// #1747：定时任务到点、watcher 那边没有别的后台任务时（「定时任务执行中」），
+    /// 任务名里不写 turn 行（「Claude is working」），和前端一样。广播只比较条数和
+    /// 任务名：watcher 的后台任务在 0 和 1 之间变时条数不变，靠任务名变了才发出去。
     pub fn background_pending(&self) -> (u32, Vec<String>) {
-        use crate::acp::session_schedules::{is_pending, SCHEDULE_TASK_TYPE};
+        use crate::acp::session_schedules::{
+            is_pending, AUTONOMOUS_TURN_TASK_TYPE, SCHEDULE_TASK_TYPE,
+        };
         let now = Utc::now();
         let live: Vec<_> = self
             .async_tasks
@@ -2175,8 +2181,10 @@ impl SessionState {
         if count == 0 {
             return (0, Vec::new());
         }
+        let firing = schedules > 0 && self.background_outstanding == 0;
         let mut names: Vec<String> = live
             .iter()
+            .filter(|t| !(firing && t.task_type == AUTONOMOUS_TURN_TASK_TYPE))
             .map(|t| {
                 if t.name.is_empty() {
                     t.description.clone()
@@ -2290,11 +2298,17 @@ impl SessionState {
     /// [`crate::acp::types::BACKGROUND_PENDING_TASKS_MAX`] 个。
     ///
     /// 定时任务（upstream #1176）带上 `scheduled` 和下次运行的时间，侧栏和任务条按它显示
-    /// 「定时守候中 · 下次 HH:MM」。
+    /// 「定时守候中 · 下次 HH:MM」；智能体自己开的一轮（`turn` 行）带上
+    /// `autonomous_turn`（#1747）。
     pub fn background_pending_tasks(&self) -> Vec<crate::acp::types::BackgroundPendingTask> {
-        use crate::acp::session_schedules::{is_pending, next_fire, SCHEDULE_TASK_TYPE};
+        use crate::acp::session_schedules::{
+            is_pending, next_fire, AUTONOMOUS_TURN_TASK_TYPE, SCHEDULE_TASK_TYPE,
+        };
         use crate::acp::types::BackgroundPendingTask;
         let now = Utc::now();
+        // #1747：watcher 那边还有在跑的后台任务（这一轮放到后台的命令）时 turn 行
+        // 不标：列表里没有 watcher 的任务，标了前端会把它读成定时任务执行中。
+        let watcher_idle = self.background_outstanding == 0;
         let mut tasks: Vec<BackgroundPendingTask> = self
             .async_tasks
             .values()
@@ -2313,6 +2327,7 @@ impl SessionState {
                         .then(|| next_fire(t, now))
                         .flatten()
                         .map(|at| at.to_rfc3339()),
+                    autonomous_turn: watcher_idle && t.task_type == AUTONOMOUS_TURN_TASK_TYPE,
                 }
             })
             .collect();

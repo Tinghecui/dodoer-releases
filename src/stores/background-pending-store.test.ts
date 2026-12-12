@@ -18,6 +18,7 @@ import {
   publishBackgroundPending,
   replaceServerBackgroundPending,
   reportsBackgroundPending,
+  scheduleWatchFiring,
   scheduleWatchKey,
   useBackgroundPending,
   useBackgroundPendingStore,
@@ -780,5 +781,130 @@ describe("schedule watch (upstream #1176)", () => {
         status: "completed",
       })
     ).toBe(false)
+  })
+})
+
+// #1747：定时任务到点、智能体正在跑它自己开的那一轮时，连接上同时有定时任务行和
+// 一条「Claude is working」（turn 行）。仍按定时守候算（日历图标、「定时任务执行中」），
+// 不退回「等待后台任务」，也不算进「进行中」。
+describe("schedule firing (#1747)", () => {
+  const now = Date.parse("2026-11-26T08:00:00Z")
+  const cron: AsyncTaskRecord = {
+    ...task("claude-cron:a1", "scheduled", "回复当前时间"),
+    task_type: "schedule",
+    phase: "*/5 * * * *",
+  }
+  const turn: AsyncTaskRecord = {
+    ...task("autonomous-turn-1", "running", "Claude is working"),
+    task_type: "turn",
+    description: "A scheduled task fired.",
+  }
+
+  it("keeps a connection with a firing timer on schedule", () => {
+    const pending = backgroundPendingOf(conn("s", [cron, turn]), now)
+    expect(pending?.schedule).toEqual({ nextFireAt: null, firing: true })
+    expect(pending?.names).toEqual(["回复当前时间"])
+  })
+
+  it("is still plain waiting beside a background shell", () => {
+    const pending = backgroundPendingOf(
+      conn("s", [cron, turn, task("1", "running")]),
+      now
+    )
+    expect(pending?.schedule).toBeUndefined()
+    // 智能体这一轮放到后台的命令（watcher 才看得到的）也一样。
+    expect(
+      backgroundPendingOf(conn("s", [cron, turn], 1), now)?.schedule
+    ).toBeUndefined()
+  })
+
+  it("does not take a turn row alone for a watch", () => {
+    expect(
+      backgroundPendingOf(conn("s", [turn]), now)?.schedule
+    ).toBeUndefined()
+  })
+
+  it("reads the server's firing timer, out of the running counts", () => {
+    act(() => {
+      applyServerBackgroundPending({
+        ...entry(21, 2, ["回复当前时间", "Claude is working"]),
+        state: "waiting",
+        tasks: [
+          {
+            task_id: "autonomous-turn-1",
+            name: "Claude is working",
+            autonomous_turn: true,
+          },
+          {
+            task_id: "claude-cron:a1",
+            name: "回复当前时间",
+            scheduled: true,
+            next_fire_at: "2026-11-26T08:05:00+00:00",
+          },
+        ],
+      })
+      applyServerBackgroundPending({
+        ...entry(22, 1, ["Claude is working"]),
+        state: "waiting",
+        tasks: [
+          {
+            task_id: "autonomous-turn-2",
+            name: "Claude is working",
+            autonomous_turn: true,
+          },
+        ],
+      })
+    })
+    const state = useBackgroundPendingStore.getState()
+    const firing = state.byConversation.get(21)
+    expect(firing?.schedule).toEqual({
+      nextFireAt: Date.parse("2026-11-26T08:05:00Z"),
+      firing: true,
+    })
+    expect(firing?.names).toEqual(["回复当前时间"])
+    const row = { id: 21, external_id: null, status: "completed" }
+    expect(countsAsRunning(state, row)).toBe(false)
+    expect(scheduleWatchKey(state, null, 21, false, now)).toBe(
+      Date.parse("2026-11-26T08:05:00Z")
+    )
+    expect(scheduleWatchFiring(state, null, 21, false)).toBe(true)
+    // 只有 turn 行、没有定时任务：照旧是普通的等待。
+    expect(state.byConversation.get(22)?.schedule).toBeUndefined()
+  })
+
+  // transcript watcher 读到定时任务开的那一轮，会把会话行改成 `in_progress`
+  // （默认的待查看会话都会这样）。这时也仍是定时守候，不算进行中。
+  it("keeps a firing timer on schedule while the row says in progress", () => {
+    const pending = backgroundPendingOf(conn("s", [cron, turn]), now)
+    expect(backgroundMarkOf("in_progress", pending).waiting).toBe(pending)
+    // 普通的后台任务照旧：这一轮在跑时转圈，不画沙漏。
+    const busy = backgroundPendingOf(conn("s", [cron, turn], 1), now)
+    expect(backgroundMarkOf("in_progress", busy).waiting).toBeNull()
+
+    act(() => {
+      applyServerBackgroundPending({
+        ...entry(23, 2, ["回复当前时间"]),
+        state: "waiting",
+        tasks: [
+          {
+            task_id: "autonomous-turn-3",
+            name: "Claude is working",
+            autonomous_turn: true,
+          },
+          { task_id: "claude-cron:a3", name: "回复当前时间", scheduled: true },
+        ],
+      })
+    })
+    const state = useBackgroundPendingStore.getState()
+    const row = { id: 23, external_id: null, status: "in_progress" }
+    expect(countsAsRunning(state, row)).toBe(false)
+    // 没有定时任务的一轮照旧算进行中。
+    expect(
+      countsAsRunning(state, {
+        id: 24,
+        external_id: null,
+        status: "in_progress",
+      })
+    ).toBe(true)
   })
 })

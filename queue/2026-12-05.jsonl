@@ -1,0 +1,147 @@
+{"t":"2026-12-05T00:00:15Z","running":[],"queued":[]}
+{"t":"2026-12-05T00:10:08Z","running":[],"queued":[]}
+{"t":"2026-12-05T00:20:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T00:30:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T00:40:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T00:50:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T01:00:12Z","running":[],"queued":[]}
+{"t":"2026-12-05T01:10:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T01:20:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T01:30:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T01:40:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T01:50:13Z","running":[],"queued":[]}
+{"t":"2026-12-05T01:56:18Z","running":[],"queued":[]}
+{"t":"2026-12-05T02:00:08Z","running":[],"queued":[]}
+{"t":"2026-12-05T02:10:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T02:20:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T02:30:12Z","running":[],"queued":[]}
+{"t":"2026-12-05T02:40:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T02:50:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T03:00:12Z","running":[],"queued":[]}
+{"t":"2026-12-05T03:10:12Z","running":[],"queued":[]}
+{"t":"2026-12-05T03:20:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T03:30:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T03:40:15Z","running":[],"queued":[]}
+{"t":"2026-12-05T03:50:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T04:00:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T04:10:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T04:20:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T04:30:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T04:40:16Z","running":[],"queued":[]}
+{"t":"2026-12-05T04:50:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T05:00:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T05:10:10Z","running":[{"wf":"release-train","run":47481833780,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T05:03:59Z"}],"queued":[]}
+{"t":"2026-12-05T05:20:12Z","running":[{"wf":"release-train","run":47481833780,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T05:03:59Z"}],"queued":[]}
+{"t":"2026-12-05T05:30:08Z","running":[],"queued":[]}
+{"t":"2026-12-05T05:40:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T05:50:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T06:00:12Z","running":[],"queued":[]}
+{"t":"2026-12-05T06:10:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T06:20:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T06:30:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T06:40:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T06:50:14Z","running":[{"wf":"release-train","run":47490710595,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T06:47:24Z"}],"queued":[{"job":"整班在等前一班跑完","run":47490760441,"status":"pending","title":"Merge pull request #2469 from Tinghecui/autopilot/2462-r1-portal-relo…","wf":"release-train"}]}
+{"t":"2026-12-05T07:00:17Z","running":[{"wf":"release-train","run":47490710595,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T06:47:24Z"}],"queued":[{"job":"整班在等前一班跑完","run":47491591902,"status":"pending","title":"Merge pull request #2471 from Tinghecui/autopilot/2463-r1-login-cowor…","wf":"release-train"}]}
+{"t":"2026-12-05T07:10:13Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47492316707,"status":"pending","title":"Merge pull request #2478 from Tinghecui/autopilot/2462-r2-desktop-rel…","wf":"release-train"}]}
+{"t":"2026-12-05T07:20:15Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47492657542,"status":"pending","title":"Merge pull request #2475 from Tinghecui/autopilot/2461-r1-account-ide…","wf":"release-train"}]}
+{"t":"2026-12-05T07:30:20Z","running":[{"wf":"release-train","run":47492657542,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T07:20:51Z"}],"queued":[]}
+{"t":"2026-12-05T07:40:15Z","running":[{"wf":"release-train","run":47492657542,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T07:20:51Z"}],"queued":[]}
+{"t":"2026-12-05T07:50:15Z","running":[],"queued":[]}
+{"t":"2026-12-05T08:00:19Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47496753268,"status":"pending","title":"Merge pull request #2486 from Tinghecui/cowork/claude-relay-guard","wf":"release-train"}]}
+{"t":"2026-12-05T08:10:27Z","running":[{"wf":"release-train","run":47496940940,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T08:03:08Z"}],"queued":[]}
+{"t":"2026-12-05T08:20:18Z","running":[{"wf":"release-train","run":47496940940,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T08:03:08Z"}],"queued":[{"job":"整班在等前一班跑完","run":47498291158,"status":"pending","title":"Merge pull request #2503 from Tinghecui/autopilot/2488-r2-frontend-up…","wf":"release-train"}]}
+{"t":"2026-12-05T08:30:18Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47499210001,"status":"pending","title":"Merge pull request #2506 from Tinghecui/autopilot/2466-r3-w12-forbidd…","wf":"release-train"}]}
+{"t":"2026-12-05T08:40:19Z","running":[{"wf":"release-train","run":47499776892,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T08:35:18Z"}],"queued":[{"job":"整班在等前一班跑完","run":47500193813,"status":"pending","title":"Merge pull request #2505 from Tinghecui/autopilot/2497-r1-workbench-a…","wf":"release-train"}]}
+{"t":"2026-12-05T08:50:18Z","running":[{"wf":"release-train","run":47499776892,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T08:35:18Z"}],"queued":[{"job":"整班在等前一班跑完","run":47500193813,"status":"pending","title":"Merge pull request #2505 from Tinghecui/autopilot/2497-r1-workbench-a…","wf":"release-train"}]}
+{"t":"2026-12-05T09:00:19Z","running":[{"wf":"release-train","run":47499776892,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T08:35:18Z"}],"queued":[{"job":"整班在等前一班跑完","run":47500193813,"status":"pending","title":"Merge pull request #2505 from Tinghecui/autopilot/2497-r1-workbench-a…","wf":"release-train"}]}
+{"t":"2026-12-05T09:10:18Z","running":[{"wf":"release-train","run":47502313678,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T09:07:56Z"}],"queued":[]}
+{"t":"2026-12-05T09:20:17Z","running":[{"wf":"release-train","run":47502313678,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T09:07:56Z"}],"queued":[{"job":"整班在等前一班跑完","run":47503513372,"status":"pending","title":"Merge pull request #2512 from Tinghecui/autopilot/2497-r2-apps-drag-r…","wf":"release-train"}]}
+{"t":"2026-12-05T09:30:18Z","running":[{"wf":"release-train","run":47502313678,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T09:07:56Z"}],"queued":[{"job":"整班在等前一班跑完","run":47504458893,"status":"pending","title":"Merge pull request #2513 from Tinghecui/autopilot/2489-r2-slow-mount-…","wf":"release-train"}]}
+{"t":"2026-12-05T09:40:15Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47505034850,"status":"pending","title":"Merge pull request #2520 from Tinghecui/autopilot/2497-r3-apps-keyboa…","wf":"release-train"}]}
+{"t":"2026-12-05T09:50:16Z","running":[{"wf":"release-train","run":47505034850,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T09:44:16Z"}],"queued":[{"job":"整班在等前一班跑完","run":47506183943,"status":"pending","title":"Merge pull request #2523 from Tinghecui/autopilot/2497-r4-apps-reorde…","wf":"release-train"}]}
+{"t":"2026-12-05T10:00:19Z","running":[{"wf":"release-train","run":47505034850,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T09:44:16Z"}],"queued":[{"job":"整班在等前一班跑完","run":47506183943,"status":"pending","title":"Merge pull request #2523 from Tinghecui/autopilot/2497-r4-apps-reorde…","wf":"release-train"}]}
+{"t":"2026-12-05T10:10:17Z","running":[{"wf":"release-train","run":47505034850,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T09:44:16Z"}],"queued":[{"job":"整班在等前一班跑完","run":47506183943,"status":"pending","title":"Merge pull request #2523 from Tinghecui/autopilot/2497-r4-apps-reorde…","wf":"release-train"}]}
+{"t":"2026-12-05T10:20:15Z","running":[{"wf":"release-train","run":47505034850,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T09:44:16Z"}],"queued":[{"job":"整班在等前一班跑完","run":47508541664,"status":"pending","title":"Merge pull request #2515 from Tinghecui/autopilot/2491-r1-git-status-…","wf":"release-train"}]}
+{"t":"2026-12-05T10:29:46Z","running":[{"wf":"release-train","run":47508541664,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T10:22:28Z"}],"queued":[]}
+{"t":"2026-12-05T10:30:16Z","running":[{"wf":"release-train","run":47508541664,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T10:22:28Z"}],"queued":[]}
+{"t":"2026-12-05T10:40:15Z","running":[{"wf":"release-train","run":47508541664,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T10:22:28Z"}],"queued":[{"job":"整班在等前一班跑完","run":47509697739,"status":"pending","title":"Merge pull request #2526 from Tinghecui/autopilot/2489-r3-server-star…","wf":"release-train"}]}
+{"t":"2026-12-05T10:50:13Z","running":[{"wf":"release-train","run":47508541664,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T10:22:28Z"}],"queued":[{"job":"整班在等前一班跑完","run":47510790754,"status":"pending","title":"Merge pull request #2531 from Tinghecui/autopilot/2489-r4-hidden-wind…","wf":"release-train"}]}
+{"t":"2026-12-05T11:00:24Z","running":[{"wf":"release-train","run":47511625113,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T10:53:34Z"}],"queued":[]}
+{"t":"2026-12-05T11:10:14Z","running":[{"wf":"release-train","run":47511625113,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T10:53:34Z"}],"queued":[]}
+{"t":"2026-12-05T11:20:12Z","running":[{"wf":"release-train","run":47511625113,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T10:53:34Z"}],"queued":[{"job":"整班在等前一班跑完","run":47513431573,"status":"pending","title":"Merge pull request #2533 from Tinghecui/autopilot/2490-r3-opencode-mc…","wf":"release-train"}]}
+{"t":"2026-12-05T11:30:15Z","running":[{"wf":"release-train","run":47514149007,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T11:26:13Z"}],"queued":[]}
+{"t":"2026-12-05T11:40:12Z","running":[{"wf":"release-train","run":47514149007,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T11:26:13Z"}],"queued":[{"job":"整班在等前一班跑完","run":47515364397,"status":"pending","title":"Merge pull request #2537 from Tinghecui/cowork/fix-release-path-scan-…","wf":"release-train"}]}
+{"t":"2026-12-05T11:50:18Z","running":[{"wf":"release-train","run":47514149007,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T11:26:13Z"}],"queued":[{"job":"整班在等前一班跑完","run":47515364397,"status":"pending","title":"Merge pull request #2537 from Tinghecui/cowork/fix-release-path-scan-…","wf":"release-train"}]}
+{"t":"2026-12-05T12:00:12Z","running":[{"wf":"release-train","run":47515364397,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T11:58:50Z"}],"queued":[]}
+{"t":"2026-12-05T12:10:12Z","running":[{"wf":"release-train","run":47515364397,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T11:58:50Z"}],"queued":[]}
+{"t":"2026-12-05T12:20:11Z","running":[{"wf":"release-train","run":47515364397,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T11:58:50Z"}],"queued":[]}
+{"t":"2026-12-05T12:30:15Z","running":[],"queued":[]}
+{"t":"2026-12-05T12:40:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T12:50:13Z","running":[{"wf":"release-train","run":47521502226,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T12:47:45Z"}],"queued":[]}
+{"t":"2026-12-05T13:00:18Z","running":[{"wf":"release-train","run":47521502226,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T12:47:45Z"}],"queued":[{"job":"整班在等前一班跑完","run":47522365981,"status":"pending","title":"Merge pull request #2541 from Tinghecui/autopilot/2490-r4-automation-…","wf":"release-train"}]}
+{"t":"2026-12-05T13:10:16Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47522365981,"status":"pending","title":"Merge pull request #2541 from Tinghecui/autopilot/2490-r4-automation-…","wf":"release-train"}]}
+{"t":"2026-12-05T13:20:13Z","running":[{"wf":"release-train","run":47523722412,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T13:16:01Z"}],"queued":[]}
+{"t":"2026-12-05T13:30:11Z","running":[{"wf":"release-train","run":47523722412,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T13:16:01Z"}],"queued":[{"job":"整班在等前一班跑完","run":47525258468,"status":"pending","title":"Merge pull request #2547 from Tinghecui/autopilot/2491-r5-cross-spawn…","wf":"release-train"}]}
+{"t":"2026-12-05T13:40:11Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47525258468,"status":"pending","title":"Merge pull request #2547 from Tinghecui/autopilot/2491-r5-cross-spawn…","wf":"release-train"}]}
+{"t":"2026-12-05T13:50:13Z","running":[{"wf":"release-train","run":47525258468,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T13:48:03Z"}],"queued":[]}
+{"t":"2026-12-05T14:00:12Z","running":[{"wf":"release-train","run":47525258468,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T13:48:03Z"}],"queued":[]}
+{"t":"2026-12-05T14:10:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T14:20:12Z","running":[],"queued":[]}
+{"t":"2026-12-05T14:30:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T14:40:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T14:50:13Z","running":[],"queued":[]}
+{"t":"2026-12-05T15:00:15Z","running":[],"queued":[]}
+{"t":"2026-12-05T15:10:13Z","running":[{"wf":"release-train","run":47533875511,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T15:02:54Z"}],"queued":[]}
+{"t":"2026-12-05T15:20:14Z","running":[{"wf":"release-train","run":47533875511,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T15:02:54Z"}],"queued":[{"job":"整班在等前一班跑完","run":47535046940,"status":"pending","title":"Merge pull request #2550 from Tinghecui/autopilot/2493-r1-cancel-unsa…","wf":"release-train"}]}
+{"t":"2026-12-05T15:30:13Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47535046940,"status":"pending","title":"Merge pull request #2550 from Tinghecui/autopilot/2493-r1-cancel-unsa…","wf":"release-train"}]}
+{"t":"2026-12-05T15:40:20Z","running":[{"wf":"release-train","run":47536613893,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T15:32:06Z"}],"queued":[]}
+{"t":"2026-12-05T15:50:12Z","running":[{"wf":"release-train","run":47536613893,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T15:32:06Z"}],"queued":[]}
+{"t":"2026-12-05T16:00:13Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47539231016,"status":"pending","title":"Merge pull request #2555 from Tinghecui/autopilot/2492-r2-file-tree-p…","wf":"release-train"}]}
+{"t":"2026-12-05T16:10:17Z","running":[{"wf":"release-train","run":47539231016,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T16:05:59Z"}],"queued":[]}
+{"t":"2026-12-05T16:20:18Z","running":[{"wf":"release-train","run":47539231016,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T16:05:59Z"}],"queued":[{"job":"整班在等前一班跑完","run":47541030847,"status":"pending","title":"Merge pull request #2557 from Tinghecui/autopilot/2493-r2-released-te…","wf":"release-train"}]}
+{"t":"2026-12-05T16:30:16Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47542304129,"status":"pending","title":"Merge pull request #2558 from Tinghecui/autopilot/2492-r3-file-tree-u…","wf":"release-train"}]}
+{"t":"2026-12-05T16:40:17Z","running":[{"wf":"release-train","run":47542304129,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T16:36:45Z"}],"queued":[]}
+{"t":"2026-12-05T16:50:17Z","running":[{"wf":"release-train","run":47542304129,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T16:36:45Z"}],"queued":[{"job":"整班在等前一班跑完","run":47544288392,"status":"pending","title":"Merge pull request #2566 from Tinghecui/autopilot/2492-r4-commit-diff…","wf":"release-train"}]}
+{"t":"2026-12-05T17:00:18Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47544288392,"status":"pending","title":"Merge pull request #2566 from Tinghecui/autopilot/2492-r4-commit-diff…","wf":"release-train"}]}
+{"t":"2026-12-05T17:10:14Z","running":[],"queued":[]}
+{"t":"2026-12-05T17:20:14Z","running":[{"wf":"release-train","run":47546179675,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T17:10:39Z"}],"queued":[]}
+{"t":"2026-12-05T17:30:14Z","running":[{"wf":"release-train","run":47546179675,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T17:10:39Z"}],"queued":[{"job":"整班在等前一班跑完","run":47548089301,"status":"pending","title":"Merge pull request #2570 from Tinghecui/autopilot/2493-r3-fork-unsave…","wf":"release-train"}]}
+{"t":"2026-12-05T17:40:14Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47548089301,"status":"pending","title":"Merge pull request #2570 from Tinghecui/autopilot/2493-r3-fork-unsave…","wf":"release-train"}]}
+{"t":"2026-12-05T17:50:11Z","running":[{"wf":"release-train","run":47548089301,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T17:43:15Z"}],"queued":[{"job":"整班在等前一班跑完","run":47549437818,"status":"pending","title":"Merge pull request #2574 from Tinghecui/autopilot/2493-r4-fork-failur…","wf":"release-train"}]}
+{"t":"2026-12-05T18:00:11Z","running":[{"wf":"release-train","run":47548089301,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T17:43:15Z"}],"queued":[{"job":"整班在等前一班跑完","run":47549437818,"status":"pending","title":"Merge pull request #2574 from Tinghecui/autopilot/2493-r4-fork-failur…","wf":"release-train"}]}
+{"t":"2026-12-05T18:10:12Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47549437818,"status":"pending","title":"Merge pull request #2574 from Tinghecui/autopilot/2493-r4-fork-failur…","wf":"release-train"}]}
+{"t":"2026-12-05T18:20:10Z","running":[{"wf":"release-train","run":47549437818,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T18:15:26Z"}],"queued":[]}
+{"t":"2026-12-05T18:30:12Z","running":[{"wf":"release-train","run":47549437818,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-05T18:15:26Z"}],"queued":[]}
+{"t":"2026-12-05T18:40:18Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47554831886,"status":"pending","title":"Merge pull request #2582 from Tinghecui/chore/push-relay-private","wf":"release-train"}]}
+{"t":"2026-12-05T18:50:16Z","running":[{"wf":"release-train","run":47554831886,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T18:47:45Z"}],"queued":[]}
+{"t":"2026-12-05T18:54:18Z","running":[{"wf":"release-train","run":47554831886,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T18:47:45Z"}],"queued":[]}
+{"t":"2026-12-05T19:00:12Z","running":[{"wf":"release-train","run":47554831886,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T18:47:45Z"}],"queued":[]}
+{"t":"2026-12-05T19:10:12Z","running":[],"queued":[]}
+{"t":"2026-12-05T19:20:16Z","running":[],"queued":[]}
+{"t":"2026-12-05T19:30:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T19:40:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T19:50:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T20:00:14Z","running":[{"wf":"release-train","run":47562188679,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T19:54:05Z"}],"queued":[]}
+{"t":"2026-12-05T20:10:21Z","running":[{"wf":"release-train","run":47562188679,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T19:54:05Z"}],"queued":[]}
+{"t":"2026-12-05T20:20:12Z","running":[],"queued":[]}
+{"t":"2026-12-05T20:30:11Z","running":[{"wf":"release-train","run":47565419333,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T20:27:00Z"}],"queued":[]}
+{"t":"2026-12-05T20:40:15Z","running":[{"wf":"release-train","run":47565419333,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-05T20:27:00Z"}],"queued":[]}
+{"t":"2026-12-05T20:50:12Z","running":[],"queued":[]}
+{"t":"2026-12-05T21:00:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T21:10:11Z","running":[{"wf":"desktop-macos-intel","run":47568613425,"job":"dodoer.app (macOS Intel，黑苹果原生编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T21:00:17Z"}],"queued":[]}
+{"t":"2026-12-05T21:20:11Z","running":[{"wf":"desktop-macos-intel","run":47568613425,"job":"dodoer.app (macOS Intel，黑苹果原生编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T21:00:17Z"}],"queued":[]}
+{"t":"2026-12-05T21:30:18Z","running":[],"queued":[]}
+{"t":"2026-12-05T21:40:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T21:50:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T22:00:10Z","running":[],"queued":[]}
+{"t":"2026-12-05T22:10:15Z","running":[],"queued":[]}
+{"t":"2026-12-05T22:20:11Z","running":[],"queued":[]}
+{"t":"2026-12-05T22:30:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T22:40:08Z","running":[],"queued":[]}
+{"t":"2026-12-05T22:50:09Z","running":[],"queued":[]}
+{"t":"2026-12-05T23:00:13Z","running":[],"queued":[]}
+{"t":"2026-12-05T23:10:16Z","running":[{"wf":"release-train","run":47580205361,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T23:02:50Z"}],"queued":[]}
+{"t":"2026-12-05T23:20:17Z","running":[{"wf":"release-train","run":47580205361,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T23:02:50Z"}],"queued":[{"job":"整班在等前一班跑完","run":47581821502,"status":"pending","title":"Merge pull request #2612 from Tinghecui/autopilot/2579-remote-share-r…","wf":"release-train"}]}
+{"t":"2026-12-05T23:30:17Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":47582693099,"status":"pending","title":"Merge pull request #2618 from Tinghecui/autopilot/2447-devices-popove…","wf":"release-train"}]}
+{"t":"2026-12-05T23:40:46Z","running":[{"wf":"release-train","run":47583235437,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T23:35:56Z"}],"queued":[]}
+{"t":"2026-12-05T23:50:46Z","running":[{"wf":"release-train","run":47583235437,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-05T23:35:56Z"}],"queued":[]}

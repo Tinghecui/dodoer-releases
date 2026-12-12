@@ -1,0 +1,146 @@
+{"t":"2026-12-09T00:00:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T00:10:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T00:20:09Z","running":[],"queued":[]}
+{"t":"2026-12-09T00:30:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T00:40:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T00:50:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T01:00:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T01:10:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T01:20:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T01:30:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T01:40:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T01:50:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T02:00:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T02:10:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T02:20:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T02:27:45Z","running":[],"queued":[]}
+{"t":"2026-12-09T02:30:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T02:40:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T02:50:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T03:00:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T03:10:09Z","running":[],"queued":[]}
+{"t":"2026-12-09T03:20:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T03:30:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T03:40:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T03:50:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T04:00:09Z","running":[],"queued":[]}
+{"t":"2026-12-09T04:10:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T04:20:15Z","running":[],"queued":[]}
+{"t":"2026-12-09T04:30:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T04:40:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T04:50:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T05:00:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T05:10:12Z","running":[{"wf":"release-train","run":48233403833,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-09T05:06:31Z"}],"queued":[]}
+{"t":"2026-12-09T05:20:11Z","running":[{"wf":"release-train","run":48233403833,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-09T05:06:31Z"}],"queued":[]}
+{"t":"2026-12-09T05:30:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T05:40:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T05:50:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T06:00:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T06:10:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T06:20:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T06:30:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T06:40:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T06:50:18Z","running":[],"queued":[]}
+{"t":"2026-12-09T07:00:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T07:10:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T07:20:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T07:30:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T07:40:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T07:50:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T08:00:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T08:10:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T08:20:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T08:30:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T08:40:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T08:50:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T09:00:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T09:10:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T09:20:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T09:30:25Z","running":[],"queued":[]}
+{"t":"2026-12-09T09:40:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T09:50:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T10:00:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T10:10:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T10:20:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T10:30:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T10:40:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T10:50:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T11:00:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T11:10:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T11:20:13Z","running":[{"wf":"release-train","run":48289377703,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-09T11:15:06Z"}],"queued":[]}
+{"t":"2026-12-09T11:30:20Z","running":[{"wf":"release-train","run":48289377703,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-09T11:15:06Z"}],"queued":[]}
+{"t":"2026-12-09T11:40:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T11:50:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T12:00:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T12:10:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T12:20:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T12:30:15Z","running":[],"queued":[]}
+{"t":"2026-12-09T12:40:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T12:50:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T13:00:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T13:10:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T13:20:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T13:30:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T13:40:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T13:50:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T14:00:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T14:10:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T14:20:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T14:30:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T14:40:14Z","running":[{"wf":"release-train","run":48324735359,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-09T14:31:18Z"}],"queued":[]}
+{"t":"2026-12-09T14:50:12Z","running":[{"wf":"release-train","run":48324735359,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-09T14:31:18Z"}],"queued":[]}
+{"t":"2026-12-09T15:00:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T15:10:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T15:20:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T15:23:18Z","running":[],"queued":[]}
+{"t":"2026-12-09T15:30:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T15:40:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T15:50:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T16:00:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T16:10:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T16:20:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T16:30:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T16:40:10Z","running":[],"queued":[]}
+{"t":"2026-12-09T16:50:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T17:00:24Z","running":[],"queued":[]}
+{"t":"2026-12-09T17:10:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T17:20:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T17:30:19Z","running":[],"queued":[]}
+{"t":"2026-12-09T17:40:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T17:50:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T18:00:22Z","running":[],"queued":[]}
+{"t":"2026-12-09T18:10:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T18:20:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T18:30:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T18:40:19Z","running":[],"queued":[]}
+{"t":"2026-12-09T18:50:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T19:00:15Z","running":[],"queued":[]}
+{"t":"2026-12-09T19:10:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T19:20:11Z","running":[],"queued":[]}
+{"t":"2026-12-09T19:30:13Z","running":[],"queued":[]}
+{"t":"2026-12-09T19:40:15Z","running":[],"queued":[]}
+{"t":"2026-12-09T19:50:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T20:00:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T20:10:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T20:20:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T20:30:21Z","running":[],"queued":[]}
+{"t":"2026-12-09T20:40:15Z","running":[],"queued":[]}
+{"t":"2026-12-09T20:50:16Z","running":[],"queued":[]}
+{"t":"2026-12-09T21:00:14Z","running":[],"queued":[]}
+{"t":"2026-12-09T21:10:21Z","running":[{"wf":"desktop-macos-intel","run":48404041097,"job":"dodoer.app (macOS Intel，黑苹果原生编译)","status":"in_progress","runner":"hackintosh","started":"2026-12-09T21:00:16Z"}],"queued":[]}
+{"t":"2026-12-09T21:20:17Z","running":[],"queued":[]}
+{"t":"2026-12-09T21:30:15Z","running":[],"queued":[]}
+{"t":"2026-12-09T21:40:12Z","running":[],"queued":[]}
+{"t":"2026-12-09T21:50:15Z","running":[{"wf":"release-train","run":48411707449,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-09T21:40:35Z"}],"queued":[]}
+{"t":"2026-12-09T22:00:16Z","running":[{"wf":"release-train","run":48411707449,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-09T21:40:35Z"}],"queued":[]}
+{"t":"2026-12-09T22:10:14Z","running":[{"wf":"release-train","run":48416238313,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-09T22:06:56Z"}],"queued":[]}
+{"t":"2026-12-09T22:20:17Z","running":[{"wf":"release-train","run":48416238313,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-09T22:06:56Z"}],"queued":[]}
+{"t":"2026-12-09T22:30:24Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":48419722615,"status":"pending","title":"Merge pull request #2842 from Tinghecui/autopilot/2832-queue-dedupe-s…","wf":"release-train"}]}
+{"t":"2026-12-09T22:40:29Z","running":[],"queued":[]}
+{"t":"2026-12-09T22:50:21Z","running":[{"wf":"release-train","run":48422553416,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-09T22:41:06Z"}],"queued":[]}
+{"t":"2026-12-09T23:00:21Z","running":[{"wf":"release-train","run":48422553416,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-09T22:41:06Z"}],"queued":[{"job":"整班在等前一班跑完","run":48424740597,"status":"pending","title":"Merge pull request #2843 from Tinghecui/autopilot/2834-keep-path-trai…","wf":"release-train"}]}
+{"t":"2026-12-09T23:10:16Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":48424740597,"status":"pending","title":"Merge pull request #2843 from Tinghecui/autopilot/2834-keep-path-trai…","wf":"release-train"}]}
+{"t":"2026-12-09T23:20:17Z","running":[{"wf":"release-train","run":48424740597,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-09T23:15:42Z"}],"queued":[]}
+{"t":"2026-12-09T23:30:15Z","running":[{"wf":"release-train","run":48424740597,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-3","started":"2026-12-09T23:15:42Z"}],"queued":[]}
+{"t":"2026-12-09T23:40:13Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":48431295536,"status":"pending","title":"Merge pull request #2851 from Tinghecui/autopilot/2823-uncertain-send…","wf":"release-train"}]}
+{"t":"2026-12-09T23:50:15Z","running":[],"queued":[{"job":"整班在等前一班跑完","run":48434154242,"status":"pending","title":"Merge pull request #2853 from Tinghecui/autopilot/2826-goal-clear-nor…","wf":"release-train"}]}

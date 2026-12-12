@@ -21,8 +21,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::acp::manager::ConnectionManager;
 use crate::acp::one_shot::{self, OneShotRequest};
+use crate::commands::conversations::emit_conversation_upsert;
 use crate::commands::folders::{emit_folder_upsert, git_ref_exists, resolve_git_head};
-use crate::db::service::folder_service;
+use crate::db::service::{conversation_service, folder_service};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::web::event_bridge::EventEmitter;
@@ -163,18 +164,42 @@ async fn run(job: AutoNameJob) -> Result<Option<String>, String> {
         ));
     }
 
-    if let Err(e) =
-        folder_service::replace_folder_alias(&conn, folder_id, &placeholder, &branch).await
+    follow_rename(&conn, &emitter, folder_id, &placeholder, &branch).await;
+    Ok(Some(branch))
+}
+
+/// The branch was renamed `placeholder` → `branch`: the folder's label, its
+/// conversations' recorded branch and every client follow.
+async fn follow_rename(
+    conn: &sea_orm::DatabaseConnection,
+    emitter: &EventEmitter,
+    folder_id: i32,
+    placeholder: &str,
+    branch: &str,
+) {
+    if let Err(e) = folder_service::replace_folder_alias(conn, folder_id, placeholder, branch).await
     {
         tracing::warn!("[worktree-autoname] could not relabel folder {folder_id}: {e}");
     }
-    if let Ok(Some(mut detail)) = folder_service::get_open_folder_by_id(&conn, folder_id).await {
+    // #856：会话记下的分支也跟着改（悬停卡片、会话管理读的是这一列），
+    // 不然要等这个会话下一轮结束才会换过来。
+    match conversation_service::rename_branch_in_folder(conn, folder_id, placeholder, branch).await
+    {
+        Ok(ids) => {
+            for id in ids {
+                emit_conversation_upsert(emitter, conn, id).await;
+            }
+        }
+        Err(e) => tracing::warn!(
+            "[worktree-autoname] could not update conversations of folder {folder_id}: {e}"
+        ),
+    }
+    if let Ok(Some(mut detail)) = folder_service::get_open_folder_by_id(conn, folder_id).await {
         // Carries the branch so every client's chip and sidebar update now,
         // not at their next git-head poll.
-        detail.git_branch = Some(branch.clone());
-        emit_folder_upsert(&emitter, detail);
+        detail.git_branch = Some(branch.to_string());
+        emit_folder_upsert(emitter, detail);
     }
-    Ok(Some(branch))
 }
 
 fn build_prompt(message: &str, nonce: &str) -> String {
@@ -314,6 +339,56 @@ mod tests {
             .await
             .unwrap());
         assert_eq!(alias(&db).await.as_deref(), Some("mine"));
+    }
+
+    /// #856：占位分支改了名，这个文件夹下记着占位名的会话跟着改；记着别的
+    /// 分支的、别的文件夹的会话不动。
+    #[tokio::test]
+    async fn conversations_on_the_placeholder_follow_the_rename() {
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
+        let db = fresh_in_memory_db().await;
+        let wt = seed_folder(&db, "/tmp/codeg-autoname-conv-wt").await;
+        let other = seed_folder(&db, "/tmp/codeg-autoname-conv-other").await;
+        let mut ids = Vec::new();
+        for (folder, branch) in [
+            (wt, "cv/tidy-fox"),
+            (wt, "feature-x"),
+            (other, "cv/tidy-fox"),
+        ] {
+            let row = conversation_service::create(
+                &db.conn,
+                folder,
+                AgentType::ClaudeCode,
+                None,
+                Some(branch.to_string()),
+            )
+            .await
+            .unwrap();
+            ids.push(row.id);
+        }
+
+        follow_rename(
+            &db.conn,
+            &EventEmitter::Noop,
+            wt,
+            "cv/tidy-fox",
+            "cv/fix-login",
+        )
+        .await;
+
+        let mut branches = Vec::new();
+        for id in ids {
+            let row = conversation_service::get_by_id(&db.conn, id).await.unwrap();
+            branches.push(row.git_branch);
+        }
+        assert_eq!(
+            branches,
+            vec![
+                Some("cv/fix-login".to_string()),
+                Some("feature-x".to_string()),
+                Some("cv/tidy-fox".to_string()),
+            ]
+        );
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) {

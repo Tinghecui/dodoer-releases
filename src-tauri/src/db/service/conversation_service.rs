@@ -485,6 +485,42 @@ pub async fn update_git_branch_if_changed(
     Ok(res.rows_affected > 0)
 }
 
+/// Cowork fork (#856)：文件夹的分支被改名（`git branch -m from to`，比如工作树
+/// 的占位分支按第一条消息起了名字）以后，把这个文件夹下记着 `from` 的会话都
+/// 改成 `to`。记着别的分支的会话（用户自己换过分支）不动。不碰 `updated_at`。
+/// 返回改了的会话 id，调用方再逐个广播。
+pub async fn rename_branch_in_folder(
+    conn: &DatabaseConnection,
+    folder_id: i32,
+    from: &str,
+    to: &str,
+) -> Result<Vec<i32>, DbError> {
+    use sea_orm::sea_query::Expr;
+    let to = to.trim();
+    if to.is_empty() || from == to {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<i32> = conversation::Entity::find()
+        .select_only()
+        .column(conversation::Column::Id)
+        .filter(conversation::Column::FolderId.eq(folder_id))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(conversation::Column::GitBranch.eq(from))
+        .into_tuple()
+        .all(conn)
+        .await?;
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    conversation::Entity::update_many()
+        .col_expr(conversation::Column::GitBranch, Expr::value(to))
+        .filter(conversation::Column::Id.is_in(ids.clone()))
+        .filter(conversation::Column::GitBranch.eq(from))
+        .exec(conn)
+        .await?;
+    Ok(ids)
+}
+
 /// Lock a row's title WITHOUT rewriting it. For a conversation whose name was
 /// typed by the user somewhere else — a work task's title, an automation's name
 /// — the seed passed to [`create`] already IS the name; all that's missing is
@@ -4608,6 +4644,67 @@ mod tests {
         let remote_row = raw(&db.conn, remote).await;
         assert_eq!(remote_row.folder_id, elsewhere);
         assert_eq!(remote_row.origin_cwd, None);
+    }
+
+    /// #856：分支改名只改这个文件夹下记着旧名字的活会话。
+    #[tokio::test]
+    async fn rename_branch_in_folder_touches_only_rows_on_the_old_name() {
+        let db = fresh_in_memory_db().await;
+        let wt = seed_folder(&db, "/tmp/codeg-rename-branch-wt").await;
+        let other = seed_folder(&db, "/tmp/codeg-rename-branch-other").await;
+        let mk = |folder: i32, branch: &'static str| {
+            let conn = db.conn.clone();
+            async move {
+                create(
+                    &conn,
+                    folder,
+                    AgentType::ClaudeCode,
+                    None,
+                    Some(branch.into()),
+                )
+                .await
+                .unwrap()
+                .id
+            }
+        };
+        let hit = mk(wt, "cv/tidy-fox").await;
+        let switched = mk(wt, "feature-x").await;
+        let elsewhere = mk(other, "cv/tidy-fox").await;
+        let deleted = mk(wt, "cv/tidy-fox").await;
+        soft_delete(&db.conn, deleted).await.unwrap();
+
+        let ids = rename_branch_in_folder(&db.conn, wt, "cv/tidy-fox", "cv/fix-login")
+            .await
+            .unwrap();
+        assert_eq!(ids, vec![hit]);
+        assert_eq!(
+            raw(&db.conn, hit).await.git_branch.as_deref(),
+            Some("cv/fix-login")
+        );
+        assert_eq!(
+            raw(&db.conn, switched).await.git_branch.as_deref(),
+            Some("feature-x")
+        );
+        assert_eq!(
+            raw(&db.conn, elsewhere).await.git_branch.as_deref(),
+            Some("cv/tidy-fox")
+        );
+        assert_eq!(
+            raw(&db.conn, deleted).await.git_branch.as_deref(),
+            Some("cv/tidy-fox")
+        );
+
+        // 同名或空的新名字什么都不做。
+        assert!(
+            rename_branch_in_folder(&db.conn, wt, "cv/fix-login", "cv/fix-login")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(rename_branch_in_folder(&db.conn, wt, "cv/fix-login", " ")
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     /// Cowork fork: 带了目标分支，整棵树每一行的分支都换成它；没带就保留原值。

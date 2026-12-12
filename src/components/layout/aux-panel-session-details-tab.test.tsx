@@ -60,6 +60,7 @@ import { useTabStore } from "@/contexts/tab-context"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useCoworkTeamStore } from "@/stores/cowork-team-store"
+import type { TeamAwaiting } from "@/lib/cowork/team"
 
 const mockAux = useAuxPanelContext as unknown as Mock
 const mockTabs = useTabStore as unknown as Mock
@@ -359,6 +360,7 @@ describe("SessionDetailsTab", () => {
       over: Partial<{
         title: string
         state: "running" | "waiting" | "done"
+        awaiting: TeamAwaiting | null
       }> = {}
     ) {
       act(() =>
@@ -370,6 +372,7 @@ describe("SessionDetailsTab", () => {
             id: "s-1",
             title: over.title ?? "Release notes v2",
             state: over.state ?? "waiting",
+            awaiting: over.awaiting ?? null,
             updatedAt: "2026-06-12T11:55:00.000Z",
           },
           Date.parse("2026-06-12T12:00:00.000Z")
@@ -394,12 +397,40 @@ describe("SessionDetailsTab", () => {
       expect(detailRows(getAllByRole)).toEqual([
         ["Owner", "Robin"],
         ["Access", "Shared by Robin"],
-        ["Status", "Waiting for an answer"],
+        ["Status", "Ready for review"],
         ["Last updated", "5 minutes ago"],
       ])
       expect(queryByText("My session")).toBeNull()
       expect(queryByTestId("session-agent-avatar")).toBeNull()
       expect(queryByTestId("session-insights")).toBeNull()
+    })
+
+    // #1513：做完等人看的写「待查看」，真在等批准或回答的写明在等什么，
+    // 和团队档、「分享给我的」用同一套说法。
+    it("tells a finished conversation from one that waits on someone", () => {
+      setupScene({ hasActiveConversation: true })
+      openShared()
+      const { getAllByRole } = renderTab()
+      const status = () => detailRows(getAllByRole)[2]
+      pulled({ state: "waiting", awaiting: null })
+      expect(status()).toEqual(["Status", "Ready for review"])
+      pulled({
+        state: "waiting",
+        awaiting: { reason: "question", title: "Which branch?" },
+      })
+      expect(status()).toEqual([
+        "Status",
+        "Waiting for an answer to a question · Which branch?",
+      ])
+      pulled({
+        state: "waiting",
+        awaiting: { reason: "permission", title: null },
+      })
+      expect(status()).toEqual(["Status", "Waiting for approval"])
+      pulled({ state: "running" })
+      expect(status()).toEqual(["Status", "Running"])
+      pulled({ state: "done" })
+      expect(status()).toEqual(["Status", "Finished"])
     })
 
     it("says loading for what it hasn't pulled yet", () => {

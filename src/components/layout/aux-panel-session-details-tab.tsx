@@ -11,7 +11,7 @@ import {
   type SharedSessionInfo,
   type SharedSessionTarget,
 } from "@/stores/cowork-team-store"
-import type { TeamSessionState } from "@/lib/cowork/team"
+import { teamStateLabelKey } from "@/lib/cowork/team"
 import { formatTimeAgo } from "@/lib/relative-time"
 import {
   projectRuntimeSessionDetails,
@@ -130,12 +130,6 @@ export function SessionDetailsTab() {
   )
 }
 
-const SHARED_STATE_KEYS = {
-  running: "stateRunning",
-  waiting: "stateWaiting",
-  done: "stateDone",
-} as const satisfies Record<TeamSessionState, string>
-
 /**
  * 只读分享视图开着时的卡片（#1515）：只画服务端给的几项（标题、主人、怎么
  * 看到的、状态、最后更新）。计划、消息导航这些只有本机的会话才有，不画。
@@ -165,7 +159,14 @@ function SharedSessionDetails({
   if (gone) rows.push([t("sharedDetailsStatus"), t("sharedViewGone")])
   else if (!agent) rows.push([t("sharedDetailsStatus"), t("sharedViewLoading")])
   else {
-    rows.push([t("sharedDetailsStatus"), t(SHARED_STATE_KEYS[agent.state])])
+    // 和团队档、「分享给我的」同一套说法（#1513）：做完等人看的写「待查看」，
+    // 真在等批准或回答的写明在等什么，有标题就跟在后面。
+    const awaiting = agent.awaiting ?? null
+    const stateLabel = t(teamStateLabelKey(agent.state, awaiting))
+    rows.push([
+      t("sharedDetailsStatus"),
+      awaiting?.title ? `${stateLabel} · ${awaiting.title}` : stateLabel,
+    ])
     if (Number.isFinite(updatedAt) && info)
       rows.push([
         t("sharedDetailsUpdated"),

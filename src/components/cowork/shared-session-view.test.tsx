@@ -590,6 +590,47 @@ describe("SharedSessionHost", () => {
     expect(api.teamEntries).toHaveBeenCalledTimes(2)
   })
 
+  it("comes back by itself when the share is restored while the view stays open (#2964)", async () => {
+    makeAvailable()
+    api.teamEntries
+      .mockResolvedValueOnce(page([entry(0, "assistant", "first")]))
+      .mockRejectedValueOnce(new CoworkTeamError("not_found", "not found"))
+      .mockRejectedValueOnce(new CoworkTeamError("not_found", "not found"))
+      .mockResolvedValue(
+        page([entry(0, "assistant", "first"), entry(1, "user", "second")])
+      )
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    renderHost()
+    await open()
+    expect(document.querySelectorAll("[data-shared-entry]")).toHaveLength(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000)
+    })
+    expect(document.querySelector("[data-shared-session-gone]")).not.toBeNull()
+
+    // 对方重新分享了，用户什么都不点：30 秒内视图自己恢复。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    warn.mockRestore()
+    expect(document.querySelector("[data-shared-session-gone]")).toBeNull()
+    // 从头拉，内容不和取消前的拼在一起重复。
+    expect(api.teamEntries).toHaveBeenCalledWith("member-a", "42", -1)
+    expect(
+      Array.from(document.querySelectorAll("[data-md]")).map(
+        (el) => el.textContent
+      )
+    ).toEqual(["first", "second"])
+    // 恢复后回到 3 秒一次的频率。
+    const calls = api.teamEntries.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000)
+    })
+    expect(api.teamEntries).toHaveBeenCalledTimes(calls + 1)
+    expect(api.teamEntries).toHaveBeenLastCalledWith("member-a", "42", 1)
+  })
+
   it("中文界面：读取失败只说「出了点问题，稍后再试」，查不到服务端原文", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     makeAvailable()

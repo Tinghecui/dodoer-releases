@@ -85,6 +85,12 @@ import { useTabStore } from "@/stores/tab-store"
 /** 只读视图多久增量拉一次。 */
 export const SHARED_VIEW_POLL_MS = 3_000
 
+/**
+ * 会话看不到了（取消分享、不在组里）以后，每几次轮询才再问一次（约 15 秒），
+ * 对方重新分享时开着的视图自己恢复（#2964）。
+ */
+export const SHARED_VIEW_GONE_EVERY = 5
+
 /** 门户上这个会话的地址；没有门户地址时是 null（不画「复制链接」）。 */
 export function sharedSessionPortalLink(
   portalUrl: string | null,
@@ -414,6 +420,7 @@ function SharedSessionView({
   const setViewingAgent = useCoworkTeamStore((s) => s.setViewingAgent)
   const comments = useSessionComments(owner, id, false)
   const setCommentTarget = comments.setTarget
+  const retryComments = comments.retry
   // #1820：右侧留言栏能收起（头部的「留言」按钮再打开）。收起时记下当时已有的
   // 留言，按钮上写之后别人新写了几条。
   const [commentsOpen, setCommentsOpen] = useState(true)
@@ -461,10 +468,17 @@ function SharedSessionView({
     let alive = true
     let after = -1
     let inFlight = false
-    let stopped = false
-    const pull = () => {
-      if (stopped || inFlight) return
+    // 会话看不到了：不停掉，降频接着问，重新分享后自己恢复（#2964）。
+    let isGone = false
+    let goneTicks = 0
+    const pull = (force = false) => {
+      if (inFlight) return
       if (typeof document !== "undefined" && document.hidden) return
+      if (isGone && !force) {
+        goneTicks += 1
+        if (goneTicks < SHARED_VIEW_GONE_EVERY) return
+      }
+      goneTicks = 0
       inFlight = true
       teamEntries(owner, id, after).then(
         (page) => {
@@ -473,9 +487,16 @@ function SharedSessionView({
           const fresh = page.entries
             .filter((entry) => entry.seq > after)
             .sort((a, b) => a.seq - b.seq)
-          if (fresh.length > 0) {
-            after = fresh[fresh.length - 1].seq
-            setEntries((prev) => [...prev, ...fresh])
+          // 刚从「看不到」恢复：内容从头填，不拼在旧的后面。
+          const restart = after < 0
+          if (fresh.length > 0) after = fresh[fresh.length - 1].seq
+          if (restart) setEntries(fresh)
+          else if (fresh.length > 0) setEntries((prev) => [...prev, ...fresh])
+          if (isGone) {
+            isGone = false
+            setGone(false)
+            // 看不到期间留言栏不画、拉留言可能失败过，恢复时重拉一次。
+            retryComments()
           }
           const at = Date.now()
           setAgent(page.agent)
@@ -494,7 +515,9 @@ function SharedSessionView({
           if (e.code === "not_found") {
             // 专门提示照旧优先，原文也记一行方便排查。
             noteTeamError("entries", e)
-            stopped = true
+            isGone = true
+            goneTicks = 0
+            after = -1
             setEntries([])
             setAgent(null)
             setGone(true)
@@ -506,9 +529,10 @@ function SharedSessionView({
       )
     }
     pull()
-    const timer = setInterval(pull, SHARED_VIEW_POLL_MS)
+    const timer = setInterval(() => pull(), SHARED_VIEW_POLL_MS)
+    // 切回前台时马上问一次，看不到的也不等降频的那一下。
     const onVisibility = () => {
-      if (!document.hidden) pull()
+      if (!document.hidden) pull(true)
     }
     document.addEventListener("visibilitychange", onVisibility)
     return () => {
@@ -516,7 +540,7 @@ function SharedSessionView({
       clearInterval(timer)
       document.removeEventListener("visibilitychange", onVisibility)
     }
-  }, [owner, id, setViewingAgent])
+  }, [owner, id, setViewingAgent, retryComments])
 
   // 停在底部时，新内容进来跟着滚到底；往上翻着看时不打扰。
   useLayoutEffect(() => {

@@ -1085,11 +1085,8 @@ async fn resolve_window_titles(
     if let Some(locale) = explicit {
         return window_titles_for(locale);
     }
-    let locale = crate::commands::system_settings::load_system_language_settings(conn)
-        .await
-        .map(|settings| settings.language)
-        .unwrap_or_default();
-    window_titles_for(locale)
+    // 跟随系统时数据库里的 `language` 是上次手动选的，不能直接用（#2937）
+    window_titles_for(crate::commands::system_settings::effective_app_locale(conn).await)
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -3244,6 +3241,8 @@ pub async fn set_tray_locale(
     app: AppHandle,
     locale: crate::models::system::AppLocale,
 ) -> Result<(), AppCommandError> {
+    // 记下来，后端自己弹的原生对话框（一键连接的确认框、报错）跟着用（#2937）
+    crate::commands::system_settings::remember_effective_app_locale(locale);
     #[cfg(target_os = "macos")]
     {
         crate::app_menu::rebuild(&app, locale);

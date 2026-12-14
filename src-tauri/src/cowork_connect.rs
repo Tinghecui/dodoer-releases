@@ -38,7 +38,7 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// 取法和 `commands::windows::window_titles_for` 一致：看存着的应用语言。
+    /// 应用语言（`commands::system_settings::effective_app_locale` 算出的实际界面语言）对应哪份。
     pub fn from_locale(locale: AppLocale) -> Self {
         match locale {
             AppLocale::ZhCn | AppLocale::ZhTw => Lang::Zh,
@@ -358,16 +358,13 @@ mod desktop {
         });
     }
 
-    /// 应用的界面语言，取法同 `window_titles_for`；数据库没好、读不到设置时用英文。
+    /// 应用此刻的界面语言（跟随系统时按系统语言，不是上次手动选的那种，#2937）；
+    /// 数据库没好时用英文。
     async fn app_lang(app: &AppHandle) -> Lang {
         let Some(db) = app.try_state::<AppDatabase>() else {
             return Lang::En;
         };
-        let locale = crate::commands::system_settings::load_system_language_settings(&db.conn)
-            .await
-            .map(|settings| settings.language)
-            .unwrap_or_default();
-        Lang::from_locale(locale)
+        Lang::from_locale(crate::commands::system_settings::effective_app_locale(&db.conn).await)
     }
 
     async fn run(app: &AppHandle, url: &str, code: &str, lang: Lang) -> Result<(), String> {

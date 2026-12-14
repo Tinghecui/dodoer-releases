@@ -140,6 +140,134 @@ pub(crate) async fn load_system_language_settings(
     })
 }
 
+/// 前端最近一次推过来的实际界面语言（`set_tray_locale`，i18n-provider 在实际语言变化时调）。
+/// 「跟随系统」时数据库里的 `language` 只是上次手动选过的那种，不能拿来当界面语言；
+/// 前端算好的这份才是用户此刻看到的。
+#[cfg(feature = "tauri-runtime")]
+static PUSHED_APP_LOCALE: std::sync::Mutex<Option<crate::models::system::AppLocale>> =
+    std::sync::Mutex::new(None);
+
+/// 记下前端推来的实际界面语言。
+#[cfg(feature = "tauri-runtime")]
+pub(crate) fn remember_effective_app_locale(locale: crate::models::system::AppLocale) {
+    if let Ok(mut slot) = PUSHED_APP_LOCALE.lock() {
+        *slot = Some(locale);
+    }
+}
+
+/// 一个系统语言标签（`en-US`、`zh-Hant-TW`、`zh_CN.UTF-8`）对应的应用语言，
+/// 和前端 `lib/i18n.ts` 的 `mapLocaleTagToAppLocale` 一致；认不出来给 None。
+#[cfg(feature = "tauri-runtime")]
+pub(crate) fn locale_from_tag(tag: &str) -> Option<crate::models::system::AppLocale> {
+    use crate::models::system::AppLocale;
+    // 去掉 `.UTF-8`、`@euro` 这类 POSIX 后缀
+    let tag = tag.split(['.', '@']).next().unwrap_or("");
+    let normalized = tag.trim().to_ascii_lowercase().replace('_', "-");
+    if normalized.is_empty() || normalized == "c" || normalized == "posix" {
+        return None;
+    }
+    if normalized.starts_with("en") {
+        return Some(AppLocale::En);
+    }
+    if normalized.starts_with("zh-hant")
+        || normalized.ends_with("-tw")
+        || normalized.ends_with("-hk")
+        || normalized.ends_with("-mo")
+    {
+        return Some(AppLocale::ZhTw);
+    }
+    let by_prefix = [
+        ("zh", AppLocale::ZhCn),
+        ("ja", AppLocale::Ja),
+        ("ko", AppLocale::Ko),
+        ("es", AppLocale::Es),
+        ("de", AppLocale::De),
+        ("fr", AppLocale::Fr),
+        ("pt", AppLocale::Pt),
+        ("ar", AppLocale::Ar),
+    ];
+    by_prefix
+        .iter()
+        .find(|(prefix, _)| normalized.starts_with(prefix))
+        .map(|(_, locale)| *locale)
+}
+
+/// 实际界面语言怎么定：前端推来过就用它；没推过（比如冷启动直接被 `codeg://`
+/// 链接拉起、网页还没加载）就看设置：手动选的用 `language`，跟随系统的按
+/// 系统语言标签依次认，都认不出来用英文（和前端的兜底一样）。
+#[cfg(feature = "tauri-runtime")]
+pub(crate) fn resolve_effective_app_locale(
+    settings: &SystemLanguageSettings,
+    pushed: Option<crate::models::system::AppLocale>,
+    system_tags: &[String],
+) -> crate::models::system::AppLocale {
+    if let Some(locale) = pushed {
+        return locale;
+    }
+    match settings.mode {
+        crate::models::system::LanguageMode::Manual => settings.language,
+        crate::models::system::LanguageMode::System => system_tags
+            .iter()
+            .find_map(|tag| locale_from_tag(tag))
+            .unwrap_or_default(),
+    }
+}
+
+/// 系统的首选语言标签，按优先顺序。macOS 读全局的 `AppleLanguages`
+/// （从 Finder、浏览器拉起的 app 一般没有 `LANG`）；其他平台看
+/// `LC_ALL`、`LC_MESSAGES`、`LANG`。会起子进程，放在阻塞线程里调。
+#[cfg(feature = "tauri-runtime")]
+fn system_locale_tags() -> Vec<String> {
+    let mut tags = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(out) = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+        {
+            // 输出形如 `(\n    "en-US",\n    "zh-Hans-CN"\n)`
+            let text = String::from_utf8_lossy(&out.stdout);
+            tags.extend(
+                text.split([',', '\n', '(', ')'])
+                    .map(|s| s.trim().trim_matches('"').to_string())
+                    .filter(|s| !s.is_empty()),
+            );
+        }
+    }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = std::env::var(key) {
+            if !value.trim().is_empty() {
+                tags.push(value);
+            }
+        }
+    }
+    tags
+}
+
+/// 后端自己弹的原生对话框、窗口标题该用的界面语言，见 [`resolve_effective_app_locale`]。
+#[cfg(feature = "tauri-runtime")]
+pub(crate) async fn effective_app_locale(
+    conn: &DatabaseConnection,
+) -> crate::models::system::AppLocale {
+    let pushed = PUSHED_APP_LOCALE.lock().ok().and_then(|slot| *slot);
+    if let Some(locale) = pushed {
+        return locale;
+    }
+    let settings = load_system_language_settings(conn)
+        .await
+        .unwrap_or_default();
+    let system_tags = if settings.mode == crate::models::system::LanguageMode::System {
+        tokio::task::spawn_blocking(system_locale_tags)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    resolve_effective_app_locale(&settings, None, &system_tags)
+}
+
 /// Where `value` lands on this host, if anywhere: the path itself when it
 /// already names an existing file, or the PATH lookup for a bare command name.
 /// `None` means nothing by that name is runnable here.
@@ -1997,5 +2125,87 @@ mod close_behavior_tests {
         mark_close_prompt_listener_ready();
 
         assert!(close_prompt_listener_ready());
+    }
+}
+
+#[cfg(all(test, feature = "tauri-runtime"))]
+mod effective_locale_tests {
+    use super::*;
+    use crate::models::system::{AppLocale, LanguageMode};
+
+    fn tags(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    // #2937：先选过繁体、再改回「跟随系统」，数据库里留着 zh_tw；系统是英文时应当是英文
+    #[test]
+    fn system_mode_follows_the_system_not_the_last_manual_pick() {
+        let settings = SystemLanguageSettings {
+            mode: LanguageMode::System,
+            language: AppLocale::ZhTw,
+        };
+        assert_eq!(
+            resolve_effective_app_locale(&settings, None, &tags(&["en-US", "zh-Hant-TW"])),
+            AppLocale::En
+        );
+        // 第一个认不出来就看下一个，都认不出来用英文
+        assert_eq!(
+            resolve_effective_app_locale(&settings, None, &tags(&["C", "ja_JP.UTF-8"])),
+            AppLocale::Ja
+        );
+        assert_eq!(
+            resolve_effective_app_locale(&settings, None, &tags(&["xx"])),
+            AppLocale::En
+        );
+    }
+
+    #[test]
+    fn manual_mode_uses_the_picked_language() {
+        let settings = SystemLanguageSettings {
+            mode: LanguageMode::Manual,
+            language: AppLocale::ZhTw,
+        };
+        assert_eq!(
+            resolve_effective_app_locale(&settings, None, &tags(&["en-US"])),
+            AppLocale::ZhTw
+        );
+    }
+
+    #[test]
+    fn locale_pushed_by_the_frontend_wins() {
+        let settings = SystemLanguageSettings {
+            mode: LanguageMode::System,
+            language: AppLocale::ZhTw,
+        };
+        assert_eq!(
+            resolve_effective_app_locale(&settings, Some(AppLocale::En), &tags(&["zh-Hant-TW"])),
+            AppLocale::En
+        );
+    }
+
+    #[test]
+    fn locale_tags_map_like_the_frontend() {
+        assert_eq!(locale_from_tag("en-US"), Some(AppLocale::En));
+        assert_eq!(locale_from_tag("zh-Hans-CN"), Some(AppLocale::ZhCn));
+        assert_eq!(locale_from_tag("zh_CN.UTF-8"), Some(AppLocale::ZhCn));
+        assert_eq!(locale_from_tag("zh-Hant"), Some(AppLocale::ZhTw));
+        assert_eq!(locale_from_tag("zh-HK"), Some(AppLocale::ZhTw));
+        assert_eq!(locale_from_tag("pt-BR"), Some(AppLocale::Pt));
+        assert_eq!(locale_from_tag("C.UTF-8"), None);
+        assert_eq!(locale_from_tag(""), None);
+    }
+
+    // 数据库里是手动选的繁体时，不管系统是什么都用繁体（不读系统语言）
+    #[tokio::test]
+    async fn effective_locale_reads_manual_setting_from_db() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        app_metadata_service::upsert_value(
+            &db.conn,
+            SYSTEM_LANGUAGE_SETTINGS_KEY,
+            r#"{"mode":"manual","language":"zh_tw"}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(effective_app_locale(&db.conn).await, AppLocale::ZhTw);
     }
 }

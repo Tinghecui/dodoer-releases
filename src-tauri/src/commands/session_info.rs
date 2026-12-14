@@ -22,11 +22,12 @@ use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::session_info::{
-    ListSessionsQuery, LiveSessionSource, LiveSnapshot, LiveStateKind, NoLiveSessions, ProjectList,
-    ProjectListItem, ProjectWorktree, SessionInfo, SessionInfoAccess, SessionInfoConfig,
-    SessionInfoRuntimeConfig, SessionList, SessionListItem, SessionLive, SessionMessageItem,
-    SessionMessages, SessionProject, SessionProjectRoot, LIST_SESSIONS_DEFAULT_LIMIT,
-    LIST_SESSIONS_MAX_LIMIT, LIST_TITLE_MAX_CHARS, MAX_SESSION_MESSAGES,
+    turn_state_of, ListSessionsQuery, LiveSessionSource, LiveSnapshot, LiveStateKind,
+    NoLiveSessions, ProjectList, ProjectListItem, ProjectWorktree, SessionInfo, SessionInfoAccess,
+    SessionInfoConfig, SessionInfoRuntimeConfig, SessionList, SessionListItem, SessionLive,
+    SessionMessageItem, SessionMessages, SessionProject, SessionProjectRoot, SessionTurnError,
+    LIST_SESSIONS_DEFAULT_LIMIT, LIST_SESSIONS_MAX_LIMIT, LIST_TITLE_MAX_CHARS,
+    MAX_SESSION_MESSAGES,
 };
 use crate::app_error::AppCommandError;
 use crate::commands::conversations::get_folder_conversation_core;
@@ -155,11 +156,15 @@ impl SessionInfoAccess for DbSessionInfoLookup {
             agent_type: Some(agent_type_str(summary.agent_type)),
             title: summary.title.clone().filter(|t| !t.trim().is_empty()),
             status: Some(summary.status.clone()),
+            turn_state: Some(turn_state_of(&summary.status)),
+            interrupted: summary.interrupted_at.is_some(),
+            last_error: incomplete_turn_error(conn, summary.id, &summary.status).await,
             model: summary.model.clone(),
             git_branch: summary.git_branch.clone(),
             workspace_path,
             workspace_name,
-            message_count: Some(summary.message_count),
+            // 库里的消息数对智能体会话一直是建行时的 0，不给；解析了记录再填（#2966）。
+            message_count: None,
             created_at: Some(summary.created_at),
             updated_at: Some(summary.updated_at),
             parent_id: summary.parent_id,
@@ -589,9 +594,11 @@ async fn list_sessions_from_db(
                 .map(|t| truncate_chars(t, LIST_TITLE_MAX_CHARS)),
             agent_type: agent_type_str(row.agent_type),
             model: row.model,
+            turn_state: turn_state_of(&row.status),
+            interrupted: row.interrupted_at.is_some(),
+            last_error: incomplete_turn_error(conn, row.id, &row.status).await,
             status: row.status,
             git_branch: row.git_branch,
-            message_count: row.message_count,
             created_at: row.created_at,
             updated_at: row.updated_at,
             pinned: row.pinned_at.is_some(),
@@ -608,6 +615,21 @@ async fn list_sessions_from_db(
         partial,
         note: None,
     }
+}
+
+/// 上一轮的失败说明：只在本轮未完成（`cancelled`）时给。失败说明只在 TurnComplete 时清，
+/// 重试后在跑、手动标完成、后台轮次结束的会话库里还留着旧的，交出去调度员会误报失败。
+async fn incomplete_turn_error(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    status: &str,
+) -> Option<SessionTurnError> {
+    if status != "cancelled" {
+        return None;
+    }
+    crate::acp::turn_failure::load(conn, conversation_id)
+        .await
+        .map(Into::into)
 }
 
 /// `project` 参数命中的文件夹：和 `name`、`alias` 不分大小写整词相等，或者和
@@ -1358,8 +1380,8 @@ mod tests {
                 "agent_type",
                 "model",
                 "status",
+                "turn_state",
                 "git_branch",
-                "message_count",
                 "created_at",
                 "updated_at",
                 "pinned",
@@ -2177,6 +2199,169 @@ mod tests {
 
     fn ids_of(list: &SessionList) -> Vec<i32> {
         list.sessions.iter().map(|s| s.session_id).collect()
+    }
+
+    /// #2966：回合中被杀的会话（`cancelled` + `interrupted_at`，库里的消息数还是建行时的 0）。
+    /// 调度员拿到的要和侧栏同一个口径：本轮未完成、被打断、带上存下来的失败说明，
+    /// 不能再报「0 条消息」。
+    #[tokio::test]
+    async fn interrupted_session_reports_incomplete_turn_not_zero_messages() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/ls-int/work", None, None, FolderKind::Regular).await;
+        let id = conv(&db, work, "后台 sleep", ConversationKind::Regular, None, 1).await;
+        let row = conv_entity::Entity::find_by_id(id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut am = row.into_active_model();
+        am.status = Set(conv_entity::ConversationStatus::Cancelled);
+        am.interrupted_at = Set(Some(Utc::now()));
+        am.message_count = Set(0);
+        am.update(&db.conn).await.unwrap();
+        crate::acp::turn_failure::save(
+            &db.conn,
+            id,
+            &crate::acp::turn_failure::PersistedTurnFailure {
+                message: "Agent process exited".to_string(),
+                kind: Some(crate::acp::turn_failure::KIND_CONNECTION_LOST.to_string()),
+                at: Utc::now(),
+                prompt_started_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let list = lookup(&db).list_sessions(q(), None).await;
+        let v = serde_json::to_value(&list).unwrap();
+        let row = &v["sessions"][0];
+        assert_eq!(row["session_id"], id);
+        assert_eq!(row["status"], "cancelled");
+        assert_eq!(row["turn_state"], "incomplete", "{row}");
+        assert_eq!(row["interrupted"], true, "{row}");
+        assert_eq!(
+            row["last_error"]["message"], "Agent process exited",
+            "{row}"
+        );
+        assert_eq!(row["last_error"]["kind"], "connection_lost", "{row}");
+        assert!(row.get("message_count").is_none(), "{row}");
+
+        let info = serde_json::to_value(lookup(&db).resolve(id, 0).await).unwrap();
+        assert_eq!(info["turn_state"], "incomplete", "{info}");
+        assert_eq!(info["interrupted"], true, "{info}");
+        assert_eq!(info["last_error"]["kind"], "connection_lost", "{info}");
+        assert!(info.get("message_count").is_none(), "{info}");
+    }
+
+    /// 失败说明只在 TurnComplete 时清；重试后在跑、标完成、后台轮次结束的会话，
+    /// 库里还留着上一轮的失败说明，不能再当 `last_error` 交给调度员。
+    #[tokio::test]
+    async fn stale_turn_failure_is_hidden_unless_turn_incomplete() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/ls-stale/work", None, None, FolderKind::Regular).await;
+        let mut ids = Vec::new();
+        for (i, status) in [
+            conv_entity::ConversationStatus::InProgress,
+            conv_entity::ConversationStatus::PendingReview,
+            conv_entity::ConversationStatus::Completed,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = conv(
+                &db,
+                work,
+                "s",
+                ConversationKind::Regular,
+                None,
+                i as i64 + 1,
+            )
+            .await;
+            let row = conv_entity::Entity::find_by_id(id)
+                .one(&db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut am = row.into_active_model();
+            am.status = Set(status);
+            am.update(&db.conn).await.unwrap();
+            crate::acp::turn_failure::save(
+                &db.conn,
+                id,
+                &crate::acp::turn_failure::PersistedTurnFailure {
+                    message: "上一轮断了".to_string(),
+                    kind: Some(crate::acp::turn_failure::KIND_CONNECTION_LOST.to_string()),
+                    at: Utc::now(),
+                    prompt_started_at: None,
+                },
+            )
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        let v = serde_json::to_value(lookup(&db).list_sessions(q(), None).await).unwrap();
+        for id in &ids {
+            let row = v["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["session_id"] == *id)
+                .unwrap();
+            assert!(row.get("last_error").is_none(), "{row}");
+            let info = serde_json::to_value(lookup(&db).resolve(*id, 0).await).unwrap();
+            assert!(info.get("last_error").is_none(), "{info}");
+        }
+    }
+
+    /// `turn_state` 各个值和侧栏的口径对上；没被打断时不带 `interrupted`。
+    #[tokio::test]
+    async fn list_sessions_turn_state_maps_every_status() {
+        let db = fresh_in_memory_db().await;
+        let work = folder(&db, "/tmp/ls-ts/work", None, None, FolderKind::Regular).await;
+        let mut expect = Vec::new();
+        for (i, (status, want)) in [
+            (conv_entity::ConversationStatus::InProgress, "in_progress"),
+            (
+                conv_entity::ConversationStatus::PendingReview,
+                "completed_unread",
+            ),
+            (conv_entity::ConversationStatus::Completed, "completed"),
+            (conv_entity::ConversationStatus::Cancelled, "incomplete"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = conv(
+                &db,
+                work,
+                "s",
+                ConversationKind::Regular,
+                None,
+                i as i64 + 1,
+            )
+            .await;
+            let row = conv_entity::Entity::find_by_id(id)
+                .one(&db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut am = row.into_active_model();
+            am.status = Set(status);
+            am.update(&db.conn).await.unwrap();
+            expect.push((id, want));
+        }
+        let v = serde_json::to_value(lookup(&db).list_sessions(q(), None).await).unwrap();
+        for (id, want) in expect {
+            let row = v["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["session_id"] == id)
+                .unwrap();
+            assert_eq!(row["turn_state"], want, "{row}");
+            assert!(row.get("interrupted").is_none(), "{row}");
+            assert!(row.get("last_error").is_none(), "{row}");
+        }
     }
 
     #[tokio::test]

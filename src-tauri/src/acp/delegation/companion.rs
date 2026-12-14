@@ -5103,6 +5103,15 @@ fn render_session_summary_text(o: &Value) -> String {
     if let Some(v) = s("status") {
         meta.push(format!("status: {v}"));
     }
+    if let Some(v) = s("turn_state") {
+        meta.push(format!("turn_state: {v}"));
+    }
+    if o.get("interrupted")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        meta.push("interrupted: true".to_string());
+    }
     if let Some(v) = s("git_branch") {
         meta.push(format!("branch: {v}"));
     }
@@ -5118,6 +5127,13 @@ fn render_session_summary_text(o: &Value) -> String {
     }
     if let Some(n) = o.get("message_count").and_then(|v| v.as_u64()) {
         out.push_str(&format!("Messages: {n}\n"));
+    }
+    if let Some(err) = o.get("last_error") {
+        let message = err.get("message").and_then(|v| v.as_str()).unwrap_or("");
+        match err.get("kind").and_then(|v| v.as_str()) {
+            Some(kind) => out.push_str(&format!("Last turn failed ({kind}): {message}\n")),
+            None => out.push_str(&format!("Last turn failed: {message}\n")),
+        }
     }
     if o.get("is_delegation_child")
         .and_then(|v| v.as_bool())
@@ -6694,6 +6710,19 @@ mod tests {
             );
         }
         assert!(desc("get_session_info").contains("list_sessions"));
+        // #2966：说明要把 turn_state 换成侧栏的说法，不许说成「已取消」「没有消息」。
+        for name in ["list_sessions", "get_session_info"] {
+            let d = desc(name);
+            for needle in [
+                "turn_state",
+                "incomplete",
+                "本轮未完成",
+                "已完成，尚未查看",
+                "last_error",
+            ] {
+                assert!(d.contains(needle), "{name} description lacks {needle}");
+            }
+        }
     }
 
     const DISPATCH_ONLY: CompanionFeatures = CompanionFeatures {
@@ -7525,6 +7554,32 @@ mod tests {
         let text = rendered["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("No session matches id 9"));
         assert_eq!(rendered["structuredContent"]["found"], false);
+    }
+
+    /// #2966：被打断的会话把侧栏口径的状态和存下来的失败说明写进文字。
+    #[test]
+    fn render_session_result_shows_turn_state_and_last_error() {
+        let outcome = json!({
+            "found": true,
+            "session_id": 25,
+            "agent_type": "claude_code",
+            "status": "cancelled",
+            "turn_state": "incomplete",
+            "interrupted": true,
+            "last_error": { "message": "Agent process exited", "kind": "connection_lost", "at": "2026-12-14T00:00:00Z" },
+            "is_delegation_child": false
+        });
+        let text = render_session_result(&outcome)["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(text.contains("turn_state: incomplete"), "{text}");
+        assert!(text.contains("interrupted: true"), "{text}");
+        assert!(
+            text.contains("Last turn failed (connection_lost): Agent process exited"),
+            "{text}"
+        );
+        assert!(!text.contains("Messages:"), "{text}");
     }
 
     #[test]

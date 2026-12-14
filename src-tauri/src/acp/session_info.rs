@@ -79,6 +79,15 @@ pub struct SessionInfo {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// 按侧栏口径给的这一轮状态，见 [`turn_state_of`]。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_state: Option<String>,
+    /// 上一轮没跑完程序就停了（进程被杀、退出、崩溃）。只在为真时出现。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+    /// 上一轮以失败收尾时存下来的失败说明（刷新后还在的那条）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<SessionTurnError>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,6 +97,8 @@ pub struct SessionInfo {
     pub workspace_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_name: Option<String>,
+    /// 解析过会话记录（`max_messages > 0`）时才有：库里那一列对智能体会话一直是 0，
+    /// 不可靠（#2966）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,6 +119,46 @@ pub struct SessionInfo {
     /// full result.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// 上一轮以失败收尾时存下来的说明（`acp::turn_failure`），给 `list_sessions` /
+/// `get_session_info` 用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTurnError {
+    /// 适配器写的原话。
+    pub message: String,
+    /// `connection_lost`：智能体的进程没了、连接断了，重试会先重新连上。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    pub at: DateTime<Utc>,
+}
+
+impl From<crate::acp::turn_failure::PersistedTurnFailure> for SessionTurnError {
+    fn from(f: crate::acp::turn_failure::PersistedTurnFailure) -> Self {
+        Self {
+            message: f.message,
+            kind: f.kind,
+            at: f.at,
+        }
+    }
+}
+
+/// #2966：把库里的状态换成侧栏的口径，免得模型照字面把 `cancelled` 说成「已取消」、
+/// 把 `pending_review` 说成「待审阅」。
+/// - `in_progress` → `in_progress`
+/// - `pending_review` → `completed_unread`（侧栏「已完成，尚未查看」）
+/// - `completed` → `completed`
+/// - `cancelled` → `incomplete`（侧栏「本轮未完成」：上一轮被停止、进程被杀或连接
+///   断了，消息都还在，可以重试）
+///
+/// 不认识的值原样返回。
+pub fn turn_state_of(status: &str) -> String {
+    match status {
+        "pending_review" => "completed_unread",
+        "cancelled" => "incomplete",
+        other => other,
+    }
+    .to_string()
 }
 
 impl SessionInfo {
@@ -283,8 +334,15 @@ pub struct SessionListItem {
     pub model: Option<String>,
     /// 库里的状态（`in_progress` / `pending_review` / `completed` / `cancelled`）。
     pub status: String,
+    /// 按侧栏口径给的这一轮状态，见 [`turn_state_of`]。
+    pub turn_state: String,
+    /// 上一轮没跑完程序就停了（进程被杀、退出、崩溃）。只在为真时出现。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+    /// 上一轮以失败收尾时存下来的失败说明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<SessionTurnError>,
     pub git_branch: Option<String>,
-    pub message_count: u32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub pinned: bool,
@@ -527,8 +585,10 @@ mod tests {
             agent_type: "codex".into(),
             model: None,
             status: "completed".into(),
+            turn_state: "completed".into(),
+            interrupted: false,
+            last_error: None,
             git_branch: None,
-            message_count: 0,
             created_at: Utc::now(),
             updated_at: Utc::now(),
             pinned: false,
@@ -547,6 +607,8 @@ mod tests {
         };
         let v = serde_json::to_value(&item).unwrap();
         assert!(v.get("is_self").is_none());
+        assert!(v.get("interrupted").is_none() && v.get("last_error").is_none());
+        assert_eq!(v["turn_state"], "completed");
         assert_eq!(v["match"], "title");
         assert_eq!(v["live"], serde_json::json!({ "state": "idle" }));
         assert!(v.get("model").is_some(), "model 没有值时也带着（null）");

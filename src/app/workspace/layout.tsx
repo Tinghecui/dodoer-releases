@@ -97,7 +97,6 @@ import { FileWorkspaceHeader } from "@/components/files/file-workspace-header"
 import { FileWorkspacePanel } from "@/components/files/file-workspace-panel"
 import { ExternalConflictDialog } from "@/components/files/external-conflict-dialog"
 import { AppToaster } from "@/components/ui/app-toaster"
-import { SIDE_DRAWER_SAFE_AREA_CLASS } from "@/components/ui/drawer-safe-area"
 import {
   DeepLinkBootstrap,
   PetFocusBridge,
@@ -123,10 +122,9 @@ import {
 import { useIsIosShell } from "@/hooks/use-ios-shell"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { WorkspaceViewportRoot } from "./workspace-viewport-root"
-import { useCollapseDrawersOnMobileEntry } from "./use-mobile-drawer-entry"
+import { MobileNavDrawers } from "./mobile-nav-drawers"
 import { ConversationSeenTracker } from "@/components/conversations/conversation-seen-tracker"
 import { usePlatform } from "@/hooks/use-platform"
-import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useRightStatusCapsuleWidth } from "@/stores/right-status-capsule-store"
 import { brandTitle } from "@/lib/cowork/brand"
@@ -666,25 +664,7 @@ function MobileFolderWorkspaceShell({
 }: {
   children: React.ReactNode
 }) {
-  const {
-    isOpen: sidebarOpen,
-    restored: sidebarRestored,
-    toggle: toggleSidebar,
-  } = useSidebarContext()
-  const {
-    isOpen: auxOpen,
-    restored: auxRestored,
-    toggle: toggleAux,
-    setOpen: setAuxOpen,
-  } = useAuxPanelContext()
-  const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
-
-  // 侧栏 / 辅助面板 / 终端的开关和桌面布局共用：从桌面布局切过来时先把三个抽屉收起，
-  // 切回桌面再还原（见 useCollapseDrawersOnMobileEntry）。收起之前抽屉一律当关着。
-  const drawersReady = useCollapseDrawersOnMobileEntry()
-  const sidebarDrawerOpen = drawersReady && sidebarRestored && sidebarOpen
-  const auxDrawerOpen = drawersReady && auxRestored && auxOpen
-  const terminalDrawerOpen = drawersReady && terminalOpen
+  const { setOpen: setAuxOpen } = useAuxPanelContext()
 
   // A full-page route opened from inside the aux drawer — a work tab's "open
   // full page", a repository row's task chip — would otherwise land UNDER the
@@ -696,78 +676,14 @@ function MobileFolderWorkspaceShell({
     if (!isConversations) setAuxOpen(false)
   }, [isConversations, setAuxOpen])
 
-  // Each of these drawers is a state toggle, not a route: without a history
-  // entry behind them the back gesture falls through and unloads the whole
-  // page. One pushed entry per open drawer lets back close the topmost one
-  // (the entries stack in open order, so drawers open on top of each other
-  // unwind top-down).
-  useHistoryBackDismiss(sidebarDrawerOpen, toggleSidebar)
-  useHistoryBackDismiss(auxDrawerOpen, toggleAux)
-  useHistoryBackDismiss(terminalDrawerOpen, toggleTerminal)
-
   return (
-    <div className="flex flex-1 min-h-0 overflow-hidden">
-      {/* These three opt back into press-outside-to-close, against the app-wide
-          drawer default. They are mobile NAVIGATION: each covers most of the
-          screen and the strip of page left showing is the affordance for
-          getting back to it — tapping there to dismiss is the platform habit,
-          and there is nothing behind them a user would want to click *through*
-          to while they are open. */}
-      <Drawer
-        open={sidebarDrawerOpen}
-        onOpenChange={toggleSidebar}
-        swipeDirection="left"
-        disablePointerDismissal={false}
-      >
-        <DrawerContent
-          showCloseButton={false}
-          data-sidebar-drawer=""
-          className={cn(
-            "w-[85%] max-w-[22.5rem] p-0",
-            SIDE_DRAWER_SAFE_AREA_CLASS
-          )}
-        >
-          <DrawerTitle className="sr-only">Sidebar</DrawerTitle>
-          <Sidebar />
-        </DrawerContent>
-      </Drawer>
-
-      <main className="flex h-full min-h-0 w-full flex-col overflow-hidden">
-        <MobileWorkspaceContent>{children}</MobileWorkspaceContent>
-      </main>
-
-      <Drawer
-        open={auxDrawerOpen}
-        onOpenChange={toggleAux}
-        swipeDirection="right"
-        disablePointerDismissal={false}
-      >
-        <DrawerContent
-          showCloseButton={false}
-          className={cn(
-            "w-[85%] max-w-[22.5rem] p-0",
-            SIDE_DRAWER_SAFE_AREA_CLASS
-          )}
-        >
-          <DrawerTitle className="sr-only">Panel</DrawerTitle>
-          <AuxPanel />
-        </DrawerContent>
-      </Drawer>
-
-      <Drawer
-        open={terminalDrawerOpen}
-        onOpenChange={toggleTerminal}
-        swipeDirection="down"
-        disablePointerDismissal={false}
-      >
-        <DrawerContent showCloseButton={false} className="h-[95dvh] p-0">
-          <DrawerTitle className="sr-only">Terminal</DrawerTitle>
-          <div className="h-full min-h-0 overflow-hidden">
-            <TerminalPanel />
-          </div>
-        </DrawerContent>
-      </Drawer>
-    </div>
+    <MobileNavDrawers
+      sidebar={<Sidebar />}
+      aux={<AuxPanel />}
+      terminal={<TerminalPanel />}
+    >
+      <MobileWorkspaceContent>{children}</MobileWorkspaceContent>
+    </MobileNavDrawers>
   )
 }
 

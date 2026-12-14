@@ -10,6 +10,11 @@ const sideDrawer = readFileSync(
   "utf8"
 )
 const layout = readFileSync(join(root, "app/workspace/layout.tsx"), "utf8")
+// 手机布局的三个抽屉从 layout.tsx 挪到了这里（#2965）。
+const mobileDrawers = readFileSync(
+  join(root, "app/workspace/mobile-nav-drawers.tsx"),
+  "utf8"
+)
 
 function tsxFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -32,12 +37,14 @@ describe("手机上整屏页面不超出屏幕", () => {
   })
 
   it("终端抽屉的高度按动态视口算", () => {
-    expect(layout).not.toMatch(/h-\[95vh\]/)
-    expect(layout).toMatch(/className="h-\[95dvh\] p-0"/)
+    expect(mobileDrawers).not.toMatch(/h-\[95vh\]/)
+    expect(mobileDrawers).toMatch(/className="h-\[95dvh\] p-0"/)
   })
 
   it("会话列表和右侧面板两个抽屉都带上安全区边距", () => {
-    expect(layout.match(/SIDE_DRAWER_SAFE_AREA_CLASS\s*\)/g)).toHaveLength(2)
+    expect(
+      mobileDrawers.match(/SIDE_DRAWER_SAFE_AREA_CLASS\s*\)/g)
+    ).toHaveLength(2)
   })
 
   it("会话列表和右侧面板两个抽屉收在键盘以上", () => {

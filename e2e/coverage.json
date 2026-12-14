@@ -159,9 +159,14 @@
     {
       "id": 15,
       "feature": "分享与只读视图",
-      "status": "stories-only",
-      "web": [],
-      "stories": "Y1–Y3，各走过 1 次"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/regressions/R2452.spec.mjs",
+          "stories": ["PR2378", "explore"]
+        }
+      ],
+      "stories": "Y1–Y3，各走过 1 次；R2452 的固定用例只盖窄窗口（1024 宽开着文件标签、手机竖屏 360 宽）里只读视图的关闭按钮点得到、留言栏不被截断"
     },
     {
       "id": 16,

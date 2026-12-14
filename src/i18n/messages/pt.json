@@ -4512,6 +4512,7 @@
           "args": "argumentos",
           "result": "resultado",
           "noOutput": "Sem saída",
+          "stoppedHere": "Interrompido aqui; sem mais saída depois disso.",
           "showAll": "Mostrar todas as {count} linhas",
           "tailOnly": "Só as últimas {count} linhas"
         },
@@ -4969,7 +4970,8 @@
       "portInUse": "A porta {port} já está em uso. Feche o processo que a utiliza ou escolha outra porta.",
       "permissionDenied": "Permissão negada. Use uma porta acima de 1024 ou execute com privilégios mais altos.",
       "addressUnavailable": "O endereço não está disponível nesta máquina",
-      "bindFailed": "Falha ao vincular o endereço"
+      "bindFailed": "Falha ao vincular o endereço",
+      "needsInProcessDaemon": "O serviço web precisa rodar dentro do app: ative \"Início automático\" e reinicie o app."
     },
     "bindHost": "Escutar em",
     "bindHostAll": "Todas as interfaces (0.0.0.0)",
@@ -5723,6 +5725,8 @@
     "loadFailed": "Não foi possível carregar as conexões remotas",
     "saveFailed": "Não foi possível salvar a conexão remota",
     "duplicateBaseUrl": "Este endereço já tem a conexão \"{name}\". Edite essa conexão.",
+    "tokenInvalid": "O token de acesso está incorreto",
+    "unreachable": "Não foi possível conectar a este endereço",
     "deleteFailed": "Não foi possível excluir a conexão remota",
     "openFailed": "Não foi possível abrir o espaço de trabalho remoto",
     "restoreFailed": "Não foi possível reabrir o espaço de trabalho remoto \"{name}\"",

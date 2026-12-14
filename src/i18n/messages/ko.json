@@ -4512,6 +4512,7 @@
           "args": "인자",
           "result": "결과",
           "noOutput": "출력 없음",
+          "stoppedHere": "여기서 중지되어 이후 출력은 없습니다.",
           "showAll": "전체 {count}줄 보기",
           "tailOnly": "마지막 {count}줄만 표시"
         },
@@ -4969,7 +4970,8 @@
       "portInUse": "포트 {port}가 이미 사용 중입니다. 해당 포트를 사용 중인 프로세스를 종료하거나 다른 포트를 선택하세요",
       "permissionDenied": "권한이 부족합니다. 1024 이상의 포트를 사용하거나 더 높은 권한으로 실행하세요",
       "addressUnavailable": "이 주소는 현재 시스템에서 사용할 수 없습니다",
-      "bindFailed": "주소 바인딩에 실패했습니다"
+      "bindFailed": "주소 바인딩에 실패했습니다",
+      "needsInProcessDaemon": "웹 서비스는 앱 안에서 실행해야 합니다. \"자동 시작\"을 켠 다음 앱을 다시 시작하세요."
     },
     "bindHost": "수신 주소",
     "bindHostAll": "모든 인터페이스 (0.0.0.0)",
@@ -5723,6 +5725,8 @@
     "loadFailed": "원격 연결을 불러오지 못했습니다",
     "saveFailed": "원격 연결을 저장하지 못했습니다",
     "duplicateBaseUrl": "이 주소에는 이미 연결 \"{name}\"이(가) 있습니다. 해당 연결을 편집하세요.",
+    "tokenInvalid": "액세스 토큰이 올바르지 않습니다",
+    "unreachable": "이 주소에 연결할 수 없습니다",
     "deleteFailed": "원격 연결을 삭제하지 못했습니다",
     "openFailed": "원격 워크스페이스를 열지 못했습니다",
     "restoreFailed": "원격 워크스페이스 \"{name}\"을(를) 다시 열 수 없습니다",

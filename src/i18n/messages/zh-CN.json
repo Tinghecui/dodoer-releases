@@ -4512,6 +4512,7 @@
           "args": "参数",
           "result": "结果",
           "noOutput": "无输出",
+          "stoppedHere": "命令在这里被停止，之后没有再输出。",
           "showAll": "显示全部 {count} 行",
           "tailOnly": "只显示最后 {count} 行"
         },
@@ -4969,7 +4970,8 @@
       "portInUse": "端口 {port} 已被占用，请关闭占用该端口的程序或更换其他端口",
       "permissionDenied": "权限不足，请使用 1024 以上的端口，或以更高权限运行",
       "addressUnavailable": "该地址在本机不可用",
-      "bindFailed": "绑定地址失败"
+      "bindFailed": "绑定地址失败",
+      "needsInProcessDaemon": "Web 服务要在应用内运行：先打开「自动启动」，再重启应用。"
     },
     "bindHost": "监听地址",
     "bindHostAll": "所有网络接口（0.0.0.0）",
@@ -5743,6 +5745,8 @@
     "loadFailed": "加载远端连接失败",
     "saveFailed": "保存远端连接失败",
     "duplicateBaseUrl": "这个地址已经有连接「{name}」了，请直接编辑那一条。",
+    "tokenInvalid": "访问 Token 不对",
+    "unreachable": "连不上这个地址",
     "deleteFailed": "删除远端连接失败",
     "openFailed": "打开远端工作区失败",
     "restoreFailed": "无法重新打开远端工作区“{name}”",

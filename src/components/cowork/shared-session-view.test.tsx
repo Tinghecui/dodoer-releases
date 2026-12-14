@@ -1169,6 +1169,212 @@ describe("SharedSessionHost", () => {
     })
   })
 
+  // #2452 复测：1024 宽开着文件栏时只读视图本身就窄，头部按钮带着文字被挤出
+  // 视图、落在文件面板下面；留言栏也要一打开就确定收起，不靠辅助面板那套流程。
+  describe("窄的只读视图（#2452）", () => {
+    // 只读视图根节点量到的宽度；其余元素量成 0（不触发留言栏那一行的判断）。
+    let viewWidth = 0
+    let observers: Array<() => void> = []
+    let rectSpy: ReturnType<typeof vi.spyOn> | null = null
+    const RealResizeObserver = globalThis.ResizeObserver
+
+    beforeEach(() => {
+      viewWidth = 0
+      observers = []
+      rectSpy = vi
+        .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: HTMLElement) {
+          const w = this.hasAttribute("data-shared-session-view")
+            ? viewWidth
+            : 0
+          return {
+            width: w,
+            height: 600,
+            top: 0,
+            left: 0,
+            right: w,
+            bottom: 600,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect
+        })
+      globalThis.ResizeObserver = class {
+        private cb: () => void
+        constructor(cb: () => void) {
+          this.cb = cb
+        }
+        observe() {
+          observers.push(this.cb)
+        }
+        unobserve() {}
+        disconnect() {
+          observers = observers.filter((cb) => cb !== this.cb)
+        }
+      } as unknown as typeof ResizeObserver
+    })
+
+    afterEach(() => {
+      rectSpy?.mockRestore()
+      globalThis.ResizeObserver = RealResizeObserver
+    })
+
+    function resizeTo(width: number) {
+      viewWidth = width
+      act(() => {
+        for (const cb of [...observers]) cb()
+      })
+    }
+
+    it("宽 300：复制链接、留言、接着做只留图标和无障碍名称，关闭按钮常在、不跟着收缩", async () => {
+      viewWidth = 300
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([entry(0, "user", "a")]))
+      renderHost()
+      await open()
+      await flush()
+      const copy = screen.getByRole("button", { name: "Copy link" })
+      const comments = screen.getByRole("button", { name: "Comments" })
+      const cont = screen.getByRole("button", { name: "Let my agent continue" })
+      for (const b of [copy, comments, cont]) {
+        expect(b.textContent).toBe("")
+        expect(b.getAttribute("title")).toBeTruthy()
+      }
+      const close = screen.getByRole("button", { name: "Close" })
+      expect(close.className).toContain("shrink-0")
+      // 关闭按钮不和其他按钮放在一个能被裁掉的组里。
+      expect(close.parentElement?.className).not.toContain("overflow-hidden")
+      expect(cont.parentElement?.className).toContain("overflow-hidden")
+      // 更新时间藏起来。
+      expect(view()?.textContent).not.toContain("Last updated")
+    })
+
+    it("宽 400 打开：留言栏一开始就不画，头部按钮能再打开", async () => {
+      viewWidth = 400
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      renderHost()
+      await open()
+      expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+      const button = document.querySelector(
+        "[data-shared-comments-button]"
+      ) as HTMLButtonElement
+      expect(button.getAttribute("aria-pressed")).toBe("false")
+      fireEvent.click(button)
+      await flush()
+      expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+      // 用户自己点开过：再变窄也不收。
+      resizeTo(380)
+      await flush()
+      expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+    })
+
+    it("宽度从 900 降到 400：留言栏收起；900 时按钮带文字", async () => {
+      viewWidth = 900
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      renderHost()
+      await open()
+      await flush()
+      expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+      expect(
+        screen.getByRole("button", { name: "Let my agent continue" })
+          .textContent
+      ).toBe("Let my agent continue")
+      resizeTo(400)
+      await flush()
+      expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+      expect(
+        screen.getByRole("button", { name: "Let my agent continue" })
+          .textContent
+      ).toBe("")
+      expect(auxSetOpen).not.toHaveBeenCalled()
+    })
+
+    it("宽 400 有新留言：留言按钮只留图标，条数在无障碍名称和悬停说明里，按钮高亮", async () => {
+      viewWidth = 400
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      api.teamComments.mockResolvedValue({
+        isOwner: false,
+        ids: ["c1"],
+        comments: [
+          {
+            id: "c1",
+            seq: null,
+            parentId: null,
+            author: "member-a",
+            authorLabel: "Wang",
+            former: false,
+            body: "note c1",
+            createdAt: "2026-11-23T09:50:00Z",
+            mine: false,
+            canDelete: false,
+            anchor: null,
+            forwardedAt: null,
+          },
+        ],
+      })
+      renderHost()
+      await open()
+      await flush()
+      const button = document.querySelector(
+        "[data-shared-comments-button]"
+      ) as HTMLButtonElement
+      expect(button.getAttribute("aria-label")).toBe("Comments (1 new)")
+      expect(button.getAttribute("title")).toBe("Comments (1 new)")
+      expect(button.textContent).toBe("")
+      expect(button.className).toContain("text-primary")
+    })
+
+    // 返工（审查意见）：辅助面板开着、视图窄时，留言栏那一行先叫辅助面板收起
+    // 让位（#1820）。辅助面板刚收、还在滑，视图宽度还没跟着变宽，这时不能按旧
+    // 宽度收起留言栏、把辅助面板又弹回来。
+    it("辅助面板开着时先让辅助面板：它刚收起、视图还没变宽时不收留言栏", async () => {
+      chrome.auxOpen = true
+      viewWidth = 600
+      rectSpy?.mockImplementation(function (this: HTMLElement) {
+        let w = 0
+        if (this.hasAttribute("data-shared-session-view")) w = viewWidth
+        else if (this.querySelector(":scope > [data-comments-sidebar]"))
+          w = chrome.auxOpen ? 500 : 900
+        return {
+          width: w,
+          height: 600,
+          top: 0,
+          left: 0,
+          right: w,
+          bottom: 600,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect
+      })
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      renderHost()
+      await open()
+      expect(auxSetOpen).toHaveBeenCalledTimes(1)
+      expect(auxSetOpen).toHaveBeenLastCalledWith(false)
+      // 下一次轮询重画，看到辅助面板收起了；视图宽度还是旧的 600。
+      await act(async () => {
+        vi.advanceTimersByTime(SHARED_VIEW_POLL_MS)
+      })
+      await flush()
+      expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+      expect(chrome.auxOpen).toBe(false)
+      // 滑完以后视图变宽，留言栏照常展开，辅助面板没被弹回来。
+      resizeTo(900)
+      await act(async () => {
+        vi.advanceTimersByTime(1_000)
+      })
+      await flush()
+      expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+      expect(chrome.auxOpen).toBe(false)
+      expect(auxSetOpen).toHaveBeenCalledTimes(1)
+    })
+  })
+
   // 第 7 行：「让我的智能体接着做」只开我自己的草稿、预填输入框，不发送。
   describe("let my agent continue", () => {
     const openDraft = vi.fn()

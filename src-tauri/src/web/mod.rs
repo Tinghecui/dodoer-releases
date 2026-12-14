@@ -403,6 +403,9 @@ const ERR_PORT_IN_USE: &str = "web_server.port_in_use";
 const ERR_PERMISSION_DENIED: &str = "web_server.permission_denied";
 const ERR_ADDRESS_UNAVAILABLE: &str = "web_server.address_unavailable";
 const ERR_BIND_FAILED: &str = "web_server.bind_failed";
+/// 守护进程跑在子进程里，应用内没有能起 Web 服务的那一份（见 `start_web_server`）。
+#[cfg(feature = "tauri-runtime")]
+const ERR_NEEDS_IN_PROCESS_DAEMON: &str = "web_server.needs_in_process_daemon";
 
 fn classify_bind_error(err: std::io::Error) -> AppCommandError {
     use std::io::ErrorKind;
@@ -1126,7 +1129,7 @@ pub async fn start_web_server(
     if crate::local_daemon::registered().is_some() {
         return Err(AppCommandError::new(
             crate::app_error::AppErrorCode::InvalidInput,
-            "The web service needs the in-process daemon: turn on \"start with the app\" and restart the app",
+            ERR_NEEDS_IN_PROCESS_DAEMON,
         ));
     }
     do_start_web_server_tauri(app, &state, port, host, token).await

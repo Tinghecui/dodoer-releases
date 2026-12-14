@@ -95,6 +95,7 @@ const h = vi.hoisted(() => {
     acpGetSessionSnapshot: vi.fn(),
     acpTouchConnection: vi.fn(),
     acpCancel: vi.fn(),
+    acpPrompt: vi.fn(),
     buildDelegationSeedEnvelopes: vi.fn(() => []),
     denormalizeSnapshot: vi.fn(),
     // Stable across renders so tests can assert on what the error handler
@@ -196,7 +197,7 @@ vi.mock("@/lib/api", () => ({
   acpDisconnect: h.acpDisconnect,
   acpRestartConnection: h.acpRestartConnection,
   acpGetSessionSnapshot: h.acpGetSessionSnapshot,
-  acpPrompt: vi.fn(),
+  acpPrompt: h.acpPrompt,
   acpSetMode: vi.fn(),
   acpSetConfigOption: vi.fn(),
   acpCancel: h.acpCancel,
@@ -5134,6 +5135,154 @@ describe("out-of-turn wire guard + background activity", () => {
       vi.stubGlobal("cancelAnimationFrame", originalCancelRaf)
       resetConversationRuntimeStore()
     }
+  })
+
+  // #2940：命令跑到一半点停止，Claude 随后用一句拒绝原文（不是追加帧）补报这条
+  // 调用。已经输出的行不能被它盖掉；下一条消息给智能体附上停止前的输出。
+  it.each([
+    ["after the turn ended", true],
+    ["before the turn ended", false],
+  ])(
+    "keeps a stopped command's streamed output when Claude reports it declined %s",
+    async (_label, reportAfterStop) => {
+      const originalRaf = globalThis.requestAnimationFrame
+      const originalCancelRaf = globalThis.cancelAnimationFrame
+      const frames: FrameRequestCallback[] = []
+      vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+        frames.push(cb)
+        return frames.length
+      })
+      vi.stubGlobal("cancelAnimationFrame", () => {})
+      const runFrames = () =>
+        act(() => {
+          while (frames.length > 0) frames.shift()!(0)
+        })
+      try {
+        const handlers = await mountOwnerConnection()
+        let seq = 0
+        const emit = (event: Record<string, unknown>) =>
+          emitAcpEvent(handlers, {
+            seq: ++seq,
+            connection_id: "spawned-conn",
+            ...event,
+          } as EventEnvelope)
+        const declined =
+          "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
+        emit({ type: "session_started", session_id: "sess-1" })
+        emit({ type: "status_changed", status: "prompting" })
+        emit({
+          type: "tool_call",
+          tool_call_id: "toolu_loop",
+          title: "for i in $(seq 1 40)",
+          kind: "execute",
+          status: "in_progress",
+          content: null,
+          raw_input: JSON.stringify({
+            command: "for i in $(seq 1 40); do echo C4-$i; sleep 1; done",
+          }),
+          raw_output: null,
+        })
+        for (const line of ["C4-1\n", "C4-2\n"]) {
+          emit({
+            type: "tool_call_update",
+            tool_call_id: "toolu_loop",
+            title: null,
+            status: "in_progress",
+            content: null,
+            raw_input: null,
+            raw_output: line,
+            raw_output_append: true,
+          })
+        }
+        runFrames()
+        const report = () => {
+          emit({
+            type: "tool_call_update",
+            tool_call_id: "toolu_loop",
+            title: null,
+            status: "failed",
+            content: null,
+            raw_input: null,
+            raw_output: declined,
+          })
+          runFrames()
+        }
+        if (!reportAfterStop) report()
+        emit({
+          type: "turn_complete",
+          session_id: "sess-1",
+          stop_reason: "cancelled",
+        })
+        if (reportAfterStop) report()
+
+        const conn = h.store!.getConnection(TAB)!
+        const shown = reportAfterStop
+          ? conn.cancelledTurn!.message
+          : conn.liveMessage!
+        const call = shown.content.find((b) => b.type === "tool_call")
+        expect(call).toMatchObject({
+          info: {
+            status: "cancelled",
+            raw_output_chunks: ["C4-1\n", "C4-2\n"],
+          },
+        })
+
+        // 斜杠命令（/remote-control 要求整条只有一个文本块）不附说明。
+        h.acpPrompt.mockResolvedValue(undefined)
+        await act(async () => {
+          await h.actions!.sendPrompt(TAB, [
+            { type: "text", text: " /remote-control" },
+          ])
+        })
+        const slash = h.acpPrompt.mock.calls[h.acpPrompt.mock.calls.length - 1]
+        expect(slash[1]).toEqual([{ type: "text", text: " /remote-control" }])
+        expect(slash[5] ?? []).toEqual([])
+
+        // 下一条消息：用户写的原样发出，另附给智能体的说明。
+        await act(async () => {
+          await h.actions!.sendPrompt(TAB, [
+            { type: "text", text: "输出到第几行了？" },
+          ])
+        })
+        const call0 = h.acpPrompt.mock.calls[h.acpPrompt.mock.calls.length - 1]
+        // 用户的 blocks 原样发出；说明走只发给智能体的附加内容，不进用户消息。
+        expect(call0[1]).toEqual([{ type: "text", text: "输出到第几行了？" }])
+        const suffix = call0[5] as Array<{ type: string; text?: string }>
+        expect(suffix).toHaveLength(1)
+        expect(suffix[0].text).toContain("<system-reminder>")
+        expect(suffix[0].text).toContain(
+          "for i in $(seq 1 40); do echo C4-$i; sleep 1; done"
+        )
+        expect(suffix[0].text).toContain("C4-1\nC4-2")
+      } finally {
+        vi.stubGlobal("requestAnimationFrame", originalRaf)
+        vi.stubGlobal("cancelAnimationFrame", originalCancelRaf)
+      }
+    }
+  )
+
+  it("sends a prompt untouched when the last turn was not stopped", async () => {
+    const handlers = await mountOwnerConnection()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "turn_complete",
+      session_id: "sess-1",
+      stop_reason: "end_turn",
+    })
+    h.acpPrompt.mockResolvedValue(undefined)
+    await act(async () => {
+      await h.actions!.sendPrompt(TAB, [{ type: "text", text: "hi" }])
+    })
+    const last = h.acpPrompt.mock.calls[h.acpPrompt.mock.calls.length - 1]
+    expect(last[1]).toEqual([{ type: "text", text: "hi" }])
+    expect(last[5] ?? []).toEqual([])
   })
 })
 

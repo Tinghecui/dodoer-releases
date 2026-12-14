@@ -30,6 +30,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react"
 import { Bot, Check, Eye, Link2, MessageSquare, X } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
@@ -40,6 +41,7 @@ import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
 import { useOptionalSidebarContext } from "@/contexts/sidebar-context"
+import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useStatusCapsuleLift } from "@/hooks/use-status-capsule-lift"
 import {
@@ -66,7 +68,9 @@ import {
   CommentComposer,
   CommentOnEntryButton,
   CommentsSidebar,
+  COMMENTS_PANEL_PX,
   entryPreview,
+  MIN_CONVERSATION_PX,
   useRoomForComments,
   useSessionComments,
 } from "@/components/cowork/session-comments"
@@ -348,6 +352,29 @@ function useSharedViewReasons(target: SharedSessionTarget): SharedViewReasons {
   return reasons
 }
 
+/**
+ * #2452：只读视图窄于这个宽度时，头部的复制链接、留言、接着做只留图标（悬停
+ * 看文字），更新时间藏起来，关闭按钮才放得下（1024 宽开着文件栏时对话列只有
+ * 两三百像素）。
+ */
+export const SHARED_VIEW_COMPACT_PX = 560
+
+/** 量元素自己的宽度（挂上时先量一次，之后跟着尺寸变）；量不到是 0。 */
+function useElementWidth(ref: RefObject<HTMLElement | null>): number {
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () => setWidth(el.getBoundingClientRect().width)
+    measure()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [ref])
+  return width
+}
+
 function timeOf(raw: string): number {
   const at = Date.parse(raw)
   return Number.isFinite(at) ? at : 0
@@ -375,6 +402,13 @@ function SharedSessionView({
   const [copied, setCopied] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickToBottom = useRef(true)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  // #2452：视图自己的宽度。0 是还没排版（或量不到），当成放得下。
+  const viewWidth = useElementWidth(rootRef)
+  const compact =
+    !isMobile && viewWidth > 0 && viewWidth < SHARED_VIEW_COMPACT_PX
+  const iconOnly = isMobile || compact
+  const auxOpen = useOptionalAuxPanelContext()?.isOpen === true
 
   const { owner, id } = target
   const setViewingAgent = useCoworkTeamStore((s) => s.setViewingAgent)
@@ -397,6 +431,31 @@ function SharedSessionView({
   const newComments = commentsOpen
     ? 0
     : sharedNewCommentCount(commentList ?? [], seenCommentIds)
+  // #2452 复测：视图本身放不下对话列加留言栏、辅助面板又没开（没有可让的，
+  // 窄是文件栏或窗口本身造成的）时，打开那一下、之后变窄时都直接收起留言栏，
+  // 在画出来之前就定，不等留言栏那一行量宽度、辅助面板滑动的时机。用户自己点开
+  // 过的不收。辅助面板开着时照旧走 useRoomForComments（先让辅助面板）。
+  const noRoomForComments =
+    viewWidth > 0 && viewWidth - COMMENTS_PANEL_PX < MIN_CONVERSATION_PX
+  // 这次留言栏开着期间辅助面板开过没有。开过的（多半是 useRoomForComments 刚叫
+  // 它收起让位，还在滑、视图宽度还是旧的），这里不按宽度收，交给
+  // useRoomForComments 滑完再量（#1820），免得收了留言栏又把辅助面板弹回来。
+  const auxSeenWhileCommentsOpen = useRef(false)
+  useLayoutEffect(() => {
+    if (!commentsOpen) {
+      auxSeenWhileCommentsOpen.current = false
+      return
+    }
+    if (auxOpen) {
+      auxSeenWhileCommentsOpen.current = true
+      return
+    }
+    if (auxSeenWhileCommentsOpen.current) return
+    if (noRoomForComments && !commentsPinned) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- 量到的宽度是外部输入，画出来之前收起
+      closeComments()
+    }
+  }, [noRoomForComments, auxOpen, commentsPinned, commentsOpen, closeComments])
 
   useEffect(() => {
     let alive = true
@@ -511,6 +570,7 @@ function SharedSessionView({
 
   return (
     <div
+      ref={rootRef}
       data-shared-session-view={`${owner}/${id}`}
       role="region"
       aria-label={barText}
@@ -537,69 +597,75 @@ function SharedSessionView({
           <span className="min-w-0 flex-1 truncate text-[0.75rem] text-muted-foreground">
             {barText}
           </span>
-          {updatedAt > 0 && (
+          {updatedAt > 0 && !compact && (
             <span className="shrink-0 text-[0.6875rem] text-muted-foreground">
               {t("sharedViewUpdated", {
                 ago: formatTimeAgo(updatedAt, now, locale),
               })}
             </span>
           )}
-          {link && (
-            <button
-              type="button"
-              onClick={handleCopy}
-              aria-label={
-                isMobile
-                  ? copied
-                    ? t("sharedViewLinkCopied")
-                    : t("sharedViewCopyLink")
-                  : undefined
-              }
-              title={isMobile ? t("sharedViewCopyLink") : undefined}
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1 rounded-md text-[0.75rem] text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-                isMobile ? "h-8 w-8 justify-center" : "h-6 px-1.5"
-              )}
-            >
-              {copied ? (
-                <Check aria-hidden="true" className="h-3.5 w-3.5" />
-              ) : (
-                <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
-              )}
-              {!isMobile &&
-                (copied ? t("sharedViewLinkCopied") : t("sharedViewCopyLink"))}
-            </button>
-          )}
-          {!gone && !isMobile && (
-            <SharedCommentsButton
-              open={commentsOpen}
-              newCount={newComments}
-              onClick={() => {
-                if (commentsOpen) {
-                  closeComments()
-                } else {
-                  setCommentsPinned(true)
-                  setCommentsOpen(true)
+          {/* #2452：这几个按钮放不下时在这一组里裁掉，关闭按钮不跟着被挤出去。 */}
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+            {link && (
+              <button
+                type="button"
+                onClick={handleCopy}
+                aria-label={
+                  iconOnly
+                    ? copied
+                      ? t("sharedViewLinkCopied")
+                      : t("sharedViewCopyLink")
+                    : undefined
                 }
-              }}
-            />
-          )}
-          {!gone && (
-            <button
-              type="button"
-              onClick={handleContinue}
-              aria-label={isMobile ? t("sharedViewContinue") : undefined}
-              title={t("sharedViewContinueHint")}
-              data-shared-session-continue=""
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1 rounded-md text-[0.75rem] text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-                isMobile ? "h-8 w-8 justify-center" : "h-6 px-1.5"
-              )}
-            >
-              <Bot aria-hidden="true" className="h-3.5 w-3.5" />
-              {!isMobile && t("sharedViewContinue")}
-            </button>
-          )}
+                title={iconOnly ? t("sharedViewCopyLink") : undefined}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1 rounded-md text-[0.75rem] text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                  isMobile ? "h-8 w-8 justify-center" : "h-6 px-1.5"
+                )}
+              >
+                {copied ? (
+                  <Check aria-hidden="true" className="h-3.5 w-3.5" />
+                ) : (
+                  <Link2 aria-hidden="true" className="h-3.5 w-3.5" />
+                )}
+                {!iconOnly &&
+                  (copied
+                    ? t("sharedViewLinkCopied")
+                    : t("sharedViewCopyLink"))}
+              </button>
+            )}
+            {!gone && !isMobile && (
+              <SharedCommentsButton
+                open={commentsOpen}
+                newCount={newComments}
+                iconOnly={compact}
+                onClick={() => {
+                  if (commentsOpen) {
+                    closeComments()
+                  } else {
+                    setCommentsPinned(true)
+                    setCommentsOpen(true)
+                  }
+                }}
+              />
+            )}
+            {!gone && (
+              <button
+                type="button"
+                onClick={handleContinue}
+                aria-label={iconOnly ? t("sharedViewContinue") : undefined}
+                title={t("sharedViewContinueHint")}
+                data-shared-session-continue=""
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1 rounded-md text-[0.75rem] text-muted-foreground outline-none hover:bg-[var(--g-hover)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                  isMobile ? "h-8 w-8 justify-center" : "h-6 px-1.5"
+                )}
+              >
+                <Bot aria-hidden="true" className="h-3.5 w-3.5" />
+                {!iconOnly && t("sharedViewContinue")}
+              </button>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -741,10 +807,13 @@ export function sharedNewCommentCount(
 function SharedCommentsButton({
   open,
   newCount,
+  iconOnly = false,
   onClick,
 }: {
   open: boolean
   newCount: number
+  /** 视图窄时只留图标（#2452），新留言条数在悬停说明和颜色里。 */
+  iconOnly?: boolean
   onClick: () => void
 }) {
   const t = useTranslations("CoworkTeam")
@@ -767,7 +836,7 @@ function SharedCommentsButton({
       )}
     >
       <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
-      {newCount > 0 && <span>{label}</span>}
+      {newCount > 0 && !iconOnly && <span>{label}</span>}
     </button>
   )
 }

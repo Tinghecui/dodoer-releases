@@ -4512,6 +4512,7 @@
           "args": "參數",
           "result": "結果",
           "noOutput": "沒有輸出",
+          "stoppedHere": "命令在這裡被停止，之後沒有再輸出。",
           "showAll": "顯示全部 {count} 行",
           "tailOnly": "只顯示最後 {count} 行"
         },
@@ -4969,7 +4970,8 @@
       "portInUse": "連接埠 {port} 已被佔用，請關閉佔用的程式或改用其他連接埠",
       "permissionDenied": "權限不足，請使用 1024 以上的連接埠，或以更高權限執行",
       "addressUnavailable": "該位址在本機不可用",
-      "bindFailed": "綁定位址失敗"
+      "bindFailed": "綁定位址失敗",
+      "needsInProcessDaemon": "Web 服務要在應用程式內執行：先開啟「自動啟動」，再重新啟動應用程式。"
     },
     "bindHost": "監聽位址",
     "bindHostAll": "所有網路介面（0.0.0.0）",
@@ -5723,6 +5725,8 @@
     "loadFailed": "無法載入遠端連線",
     "saveFailed": "無法儲存遠端連線",
     "duplicateBaseUrl": "這個位址已經有連線「{name}」了，請直接編輯那一條。",
+    "tokenInvalid": "存取 Token 不對",
+    "unreachable": "連不上這個位址",
     "deleteFailed": "無法刪除遠端連線",
     "openFailed": "無法開啟遠端工作區",
     "restoreFailed": "無法重新開啟遠端工作區「{name}」",

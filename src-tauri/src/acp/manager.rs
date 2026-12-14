@@ -1955,6 +1955,37 @@ impl ConnectionManager {
         .await
     }
 
+    /// As [`send_prompt_linked_with_message_id`], plus `internal_suffix`
+    /// (see [`send_prompt_linked_with_suffix`]). #2940: the UI send path uses
+    /// it for the note telling Claude which commands the user stopped mid-run;
+    /// the user's blocks stay untouched for the stored prompt, the broadcast,
+    /// the in-flight match and slash-command parsing.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_prompt_linked_with_message_id_and_suffix(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        client_message_id: Option<String>,
+        internal_suffix: Vec<PromptInputBlock>,
+    ) -> Result<Option<i32>, AcpError> {
+        self.send_prompt_linked_full(
+            db,
+            conn_id,
+            blocks,
+            folder_id,
+            conversation_id,
+            None,
+            client_message_id,
+            internal_suffix,
+            None,
+            true,
+        )
+        .await
+    }
+
     /// As [`send_prompt_linked`], plus `internal_suffix`: Codeg-authored
     /// blocks appended after `blocks` at the final agent boundary only (the
     /// assistant brief of a delegated child's first and resume prompts). They
@@ -9297,6 +9328,62 @@ mod tests {
             panic!("expected prompt command");
         };
         assert!(internal_suffix.is_empty());
+    }
+
+    /// #2940：界面发送时附的停止说明只跟着这一条 prompt 发给智能体：用户的
+    /// blocks、广播出去的用户消息、进行中消息比对用的 pending 都不带它。
+    #[tokio::test]
+    async fn a_ui_prompt_suffix_reaches_the_agent_only() {
+        use crate::db::test_helpers;
+
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/stop-note").await;
+        let mgr = ConnectionManager::new();
+        let conn_id = "conn-stop-note";
+        let mut cmd_rx = insert_live_connection(
+            &mgr,
+            conn_id,
+            AgentType::ClaudeCode,
+            Some(PathBuf::from("/tmp/stop-note")),
+        )
+        .await;
+        let note = "<system-reminder>\n[codeg] stopped\n</system-reminder>";
+        mgr.send_prompt_linked_with_message_id_and_suffix(
+            &db,
+            conn_id,
+            vec![PromptInputBlock::Text {
+                text: "how far did it get?".into(),
+            }],
+            Some(folder_id),
+            None,
+            Some("client-msg-1".into()),
+            vec![PromptInputBlock::Text { text: note.into() }],
+        )
+        .await
+        .unwrap();
+
+        let ConnectionCommand::Prompt {
+            blocks,
+            user_message,
+            internal_suffix,
+        } = cmd_rx.try_recv().expect("one prompt command")
+        else {
+            panic!("expected prompt command");
+        };
+        assert!(matches!(
+            blocks.as_slice(),
+            [PromptInputBlock::Text { text }] if text == "how far did it get?"
+        ));
+        let (message_id, user_blocks) = user_message.expect("the UI prompt is broadcast");
+        assert_eq!(message_id, "client-msg-1");
+        assert!(matches!(
+            user_blocks.as_slice(),
+            [crate::acp::UserMessageBlock::Text { text }] if text == "how far did it get?"
+        ));
+        assert!(matches!(
+            internal_suffix.as_slice(),
+            [PromptInputBlock::Text { text }] if text == note
+        ));
     }
 
     #[tokio::test]

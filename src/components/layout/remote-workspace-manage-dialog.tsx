@@ -398,6 +398,17 @@ export function RemoteWorkspaceManageDialog({
         )
         return
       }
+      // 健康检查没过：后端回的是英文原句，按错误类型换成界面语言（#2936）
+      if (appError?.code === "authentication_failed") {
+        setFormError(`${t("saveFailed")}: ${t("tokenInvalid")}`)
+        return
+      }
+      if (appError?.code === "network_error") {
+        // detail 是连不上的具体原因（如 HTTP 502），排查用，跟在后面
+        const detail = appError.detail ? ` (${appError.detail})` : ""
+        setFormError(`${t("saveFailed")}: ${t("unreachable")}${detail}`)
+        return
+      }
       setFormError(`${t("saveFailed")}: ${toErrorMessage(err)}`)
     } finally {
       setSaving(false)

@@ -4512,6 +4512,7 @@
           "args": "args",
           "result": "result",
           "noOutput": "No output",
+          "stoppedHere": "Stopped here — no more output after this.",
           "showAll": "Show all {count} lines",
           "tailOnly": "Showing the last {count} lines"
         },
@@ -4969,7 +4970,8 @@
       "portInUse": "Port {port} is already in use. Close the process using it or choose another port.",
       "permissionDenied": "Permission denied. Try a port above 1024 or run with higher privileges.",
       "addressUnavailable": "The address is not available on this machine",
-      "bindFailed": "Failed to bind address"
+      "bindFailed": "Failed to bind address",
+      "needsInProcessDaemon": "The web service has to run inside the app: turn on \"Auto-start\", then restart the app."
     },
     "bindHost": "Listen on",
     "bindHostAll": "All interfaces (0.0.0.0)",
@@ -5743,6 +5745,8 @@
     "loadFailed": "Failed to load remote connections",
     "saveFailed": "Failed to save remote connection",
     "duplicateBaseUrl": "This address already has the connection \"{name}\". Edit that one instead.",
+    "tokenInvalid": "The access token is wrong",
+    "unreachable": "Can't reach this address",
     "deleteFailed": "Failed to delete remote connection",
     "openFailed": "Failed to open remote workspace",
     "restoreFailed": "Couldn't reopen remote workspace \"{name}\"",

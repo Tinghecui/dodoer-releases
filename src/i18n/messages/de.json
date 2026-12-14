@@ -4512,6 +4512,7 @@
           "args": "Argumente",
           "result": "Ergebnis",
           "noOutput": "Keine Ausgabe",
+          "stoppedHere": "Hier gestoppt – danach keine weitere Ausgabe.",
           "showAll": "Alle {count} Zeilen zeigen",
           "tailOnly": "Nur die letzten {count} Zeilen"
         },
@@ -4969,7 +4970,8 @@
       "portInUse": "Port {port} wird bereits verwendet. Beenden Sie den Prozess oder wählen Sie einen anderen Port.",
       "permissionDenied": "Zugriff verweigert. Verwenden Sie einen Port über 1024 oder starten Sie mit höheren Rechten.",
       "addressUnavailable": "Die Adresse ist auf diesem Computer nicht verfügbar",
-      "bindFailed": "Adresse konnte nicht gebunden werden"
+      "bindFailed": "Adresse konnte nicht gebunden werden",
+      "needsInProcessDaemon": "Der Webdienst muss in der App laufen: Aktiviere \"Automatisch starten\" und starte die App dann neu."
     },
     "bindHost": "Lauschen auf",
     "bindHostAll": "Alle Schnittstellen (0.0.0.0)",
@@ -5723,6 +5725,8 @@
     "loadFailed": "Remote-Verbindungen konnten nicht geladen werden",
     "saveFailed": "Remote-Verbindung konnte nicht gespeichert werden",
     "duplicateBaseUrl": "Für diese Adresse gibt es bereits die Verbindung \"{name}\". Bearbeite stattdessen diese.",
+    "tokenInvalid": "Das Zugriffstoken ist falsch",
+    "unreachable": "Diese Adresse ist nicht erreichbar",
     "deleteFailed": "Remote-Verbindung konnte nicht gelöscht werden",
     "openFailed": "Remote-Arbeitsbereich konnte nicht geöffnet werden",
     "restoreFailed": "Remote-Arbeitsbereich „{name}“ konnte nicht erneut geöffnet werden",

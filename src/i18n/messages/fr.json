@@ -4512,6 +4512,7 @@
           "args": "arguments",
           "result": "résultat",
           "noOutput": "Aucune sortie",
+          "stoppedHere": "Arrêtée ici ; aucune sortie après ce point.",
           "showAll": "Afficher les {count} lignes",
           "tailOnly": "Seules les {count} dernières lignes"
         },
@@ -4969,7 +4970,8 @@
       "portInUse": "Le port {port} est déjà utilisé. Fermez le processus qui l'utilise ou choisissez un autre port.",
       "permissionDenied": "Permission refusée. Utilisez un port supérieur à 1024 ou exécutez avec des privilèges plus élevés.",
       "addressUnavailable": "Cette adresse n'est pas disponible sur cette machine",
-      "bindFailed": "Échec de la liaison à l'adresse"
+      "bindFailed": "Échec de la liaison à l'adresse",
+      "needsInProcessDaemon": "Le service web doit tourner dans l'application : activez « Démarrage auto », puis redémarrez l'application."
     },
     "bindHost": "Écouter sur",
     "bindHostAll": "Toutes les interfaces (0.0.0.0)",
@@ -5723,6 +5725,8 @@
     "loadFailed": "Échec du chargement des connexions distantes",
     "saveFailed": "Échec de l’enregistrement de la connexion distante",
     "duplicateBaseUrl": "Cette adresse a déjà la connexion « {name} ». Modifiez plutôt celle-ci.",
+    "tokenInvalid": "Le jeton d'accès est incorrect",
+    "unreachable": "Impossible de joindre cette adresse",
     "deleteFailed": "Échec de la suppression de la connexion distante",
     "openFailed": "Échec de l’ouverture de l’espace de travail distant",
     "restoreFailed": "Impossible de rouvrir l’espace de travail distant « {name} »",

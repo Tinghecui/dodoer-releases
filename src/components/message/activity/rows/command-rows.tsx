@@ -20,6 +20,7 @@ import { parseCodexScriptMeta } from "@/lib/codex-code-mode"
 import { countLines } from "@/lib/activity/format"
 import type { StepStatus } from "@/lib/activity/types"
 import { describeStdinChars } from "@/lib/shell-session-tool"
+import { isClaudeDeclinedResult } from "@/lib/stopped-tool-note"
 import { cn } from "@/lib/utils"
 import { useActivityRender } from "../activity-context"
 import { ActivityMembers, ActivityRow, useGroupPlace } from "../activity-row"
@@ -90,6 +91,11 @@ function useCommandOutput(step: ToolStep): CommandOutput | null {
     }
     const source = part.output ?? part.errorText ?? null
     if (!source) return null
+    // #2940：用户停止打断的命令，Claude 写给模型的结果是一句英文拒绝原文，
+    // 不是命令的输出；卡片上不显示它，改由面板里的停止说明交代。
+    if (tool.status === "cancelled" && isClaudeDeclinedResult(source)) {
+      return null
+    }
     let text = decodeEscapedAnsi(normalizeCommandOutput(source))
     const live = tool.status === "running" || tool.status === "pending"
     if (live && text.length > LIVE_OUTPUT_CHARS) {
@@ -370,6 +376,7 @@ function CommandDetail({
   const command = tool.command
   const failed = tool.status === "failed" || tool.status === "rejected"
   const live = tool.status === "running" || tool.status === "pending"
+  const stopped = tool.status === "cancelled"
   const isScript = tool.kind === "script"
   // The command, whole, wherever the row does not show it so: under a
   // description, past its first line, or cut short.
@@ -417,11 +424,17 @@ function CommandDetail({
         <Ansi>{output.text}</Ansi>
       </pre>
     </>
-  ) : (
+  ) : stopped ? null : (
     <p className="px-4 py-3 text-xs text-muted-foreground">
       {t("detail.noOutput")}
     </p>
   )
+  // #2940：命令被中途停止：已经输出的行后面写一句停在了这里。
+  const stopNote = stopped ? (
+    <p className="px-4 pb-3 text-xs text-muted-foreground first:pt-3">
+      {t("detail.stoppedHere")}
+    </p>
+  ) : null
 
   // A script and its output each scroll on their own, one above the other
   // (the box does not), so a long script never pushes the output out of the
@@ -480,6 +493,7 @@ function CommandDetail({
       ) : (
         shownOutput
       )}
+      {stopNote}
     </DetailBox>
   )
 }
@@ -550,6 +564,8 @@ export const CommandRow = memo(function CommandRow({
     useTruncation<HTMLSpanElement>(tool.command?.display)
   const expandable =
     !!output ||
+    // #2940：被停止的命令打开能看到停止说明。
+    tool.status === "cancelled" ||
     !!tool.command?.description ||
     (tool.command?.lineCount ?? 0) > 1 ||
     commandCut ||

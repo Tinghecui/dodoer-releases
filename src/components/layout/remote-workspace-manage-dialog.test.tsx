@@ -85,6 +85,7 @@ vi.mock("motion/react", async () => {
 
 import { RemoteWorkspaceManageDialog } from "./remote-workspace-manage-dialog"
 import enMessages from "@/i18n/messages/en.json"
+import zhCNMessages from "@/i18n/messages/zh-CN.json"
 
 function connection(
   overrides: Partial<RemoteWorkspaceConnection> = {}
@@ -107,14 +108,19 @@ async function mount(
   {
     onOpenChange = () => {},
     onChanged = () => {},
+    locale = "en",
   }: {
     onOpenChange?: (open: boolean) => void
     onChanged?: () => void
+    locale?: "en" | "zh-CN"
   } = {}
 ) {
   mocks.listRemoteWorkspaceConnections.mockResolvedValue(connections)
   render(
-    <NextIntlClientProvider locale="en" messages={enMessages}>
+    <NextIntlClientProvider
+      locale={locale}
+      messages={locale === "zh-CN" ? zhCNMessages : enMessages}
+    >
       <RemoteWorkspaceManageDialog
         open
         onOpenChange={onOpenChange}
@@ -308,6 +314,38 @@ describe("RemoteWorkspaceManageDialog closing after save", () => {
     expect(onOpenChange).not.toHaveBeenCalled()
     expect(toast.success).not.toHaveBeenCalled()
     expect(screen.getByLabelText("Name")).toHaveValue("typed-name")
+  })
+
+  // #2936：后端健康检查的英文原句不直接给用户看，按错误类型说人话
+  it("says the token is wrong in the app language, not the backend's English", async () => {
+    mocks.updateRemoteWorkspaceConnection.mockRejectedValue({
+      code: "authentication_failed",
+      message: "Remote Workspace token is invalid",
+      detail: null,
+    })
+    await mount([connection()], { locale: "zh-CN" })
+
+    await userEvent.click(screen.getByRole("button", { name: "保存" }))
+
+    // 先等到保存失败的提示出来，再看它说的是什么
+    const error = await screen.findByText(/保存远端连接失败/)
+    expect(error).toHaveTextContent("保存远端连接失败: 访问 Token 不对")
+    expect(error).not.toHaveTextContent(/token is invalid/)
+  })
+
+  it("says the address can't be reached when the health check can't connect", async () => {
+    mocks.updateRemoteWorkspaceConnection.mockRejectedValue({
+      code: "network_error",
+      message: "Unable to connect to remote workspace",
+      detail: "connection refused",
+    })
+    await mount([connection()], { locale: "zh-CN" })
+
+    await userEvent.click(screen.getByRole("button", { name: "保存" }))
+
+    const error = await screen.findByText(/保存远端连接失败/)
+    expect(error).toHaveTextContent("保存远端连接失败: 连不上这个地址")
+    expect(error).not.toHaveTextContent(/Unable to connect/)
   })
 
   it("says the address already has a connection instead of the database error", async () => {

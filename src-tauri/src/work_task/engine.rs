@@ -67,6 +67,8 @@ use crate::web::event_bridge::{
 use crate::work_task::compact;
 use crate::work_task::git as task_git;
 
+mod background_hold;
+use background_hold::with_background_note;
 mod resume_hold;
 
 /// Reconcile sweep cadence.
@@ -280,6 +282,8 @@ pub struct TaskEngine {
     turn_signals: Arc<Mutex<HashMap<String, TurnSignal>>>,
     /// Runs held while auto-resume continues their turn (#1192).
     resume_holds: resume_hold::Holds,
+    /// #2935：这一轮说完了、但后台命令还在跑的任务连接，等后台跑完再结算。
+    background_holds: background_hold::BackgroundHolds,
     /// Tasks whose merge/delivery is executing in THIS process — the reconcile
     /// tick must not run crash recovery against them. A merge only needs it
     /// for the dispatch window (a live agent connection covers the rest); a
@@ -354,6 +358,7 @@ pub fn build_task_engine(
         compaction_turns: Arc::new(Mutex::new(HashMap::new())),
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
         resume_holds: Default::default(),
+        background_holds: Default::default(),
         merging: Arc::new(Mutex::new(HashMap::new())),
         in_flight_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         forge: Arc::new(crate::forge::deliver::ForgeDelivery),
@@ -417,6 +422,7 @@ fn test_engine_full(
         compaction_turns: Arc::new(Mutex::new(HashMap::new())),
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
         resume_holds: Default::default(),
+        background_holds: Default::default(),
         merging: Arc::new(Mutex::new(HashMap::new())),
         in_flight_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         forge,
@@ -2935,6 +2941,11 @@ impl TaskEngine {
                 }
                 self.on_turn_complete(&env.connection_id, stop_reason).await;
             }
+            // #2935：在等后台任务的任务连接，看醒来的一轮结束没有。
+            AcpEvent::BackgroundTurn { .. } | AcpEvent::BackgroundActivity { .. } => {
+                self.on_background_event(&env.connection_id, &env.payload)
+                    .await;
+            }
             AcpEvent::QuestionRequest { question_id, .. } => {
                 self.track_request(&env.connection_id, format!("q:{question_id}"), true)
                     .await;
@@ -3290,7 +3301,19 @@ impl TaskEngine {
             return;
         }
 
-        let summary = self.capture_summary(conn_id).await;
+        // #2935：后台命令还在跑就先不结算，等它跑完、智能体接着干完。
+        let (held_summary, background_note) = if stop_reason == "end_turn" {
+            match self.background_turn_end(conn_id, task_id, run_seq).await {
+                background_hold::BackgroundTurnEnd::Hold => return,
+                background_hold::BackgroundTurnEnd::Settle { summary, note } => (summary, note),
+            }
+        } else {
+            (None, None)
+        };
+        let summary = match held_summary {
+            Some(text) => Some(text),
+            None => self.capture_summary(conn_id).await,
+        };
         // Taken before retire, which drops the same entry.
         let signal = self.turn_signals.lock().await.remove(conn_id);
         self.retire_connection(conn_id, task_id).await;
@@ -3385,7 +3408,7 @@ impl TaskEngine {
                             &self.db.conn,
                             task_id,
                             run_seq,
-                            own_summary.or(summary),
+                            with_background_note(own_summary.or(summary), background_note),
                             stats,
                             measured.map(|(_, binary)| binary),
                         )
@@ -6560,6 +6583,7 @@ impl TaskEngine {
 
     async fn reconcile_once(self: &Arc<Self>) {
         self.sweep_resume_holds().await;
+        self.sweep_background_holds().await;
         // running / awaiting_input whose worker died without a TurnComplete.
         let active = work_task_service::list_by_status(
             &self.db.conn,

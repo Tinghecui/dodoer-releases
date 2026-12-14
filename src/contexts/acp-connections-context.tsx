@@ -158,6 +158,10 @@ import {
   appendLiveToolRawOutput,
   replaceLiveToolRawOutput,
 } from "@/lib/live-tool-output"
+import {
+  buildStoppedToolNote,
+  isClaudeDeclinedResult,
+} from "@/lib/stopped-tool-note"
 import { getAgentLabel } from "@/lib/custom-agents"
 import {
   localizeConfigOptionLabel,
@@ -2034,16 +2038,24 @@ function mergeToolCallUpdate(
   info: ToolCallInfo,
   update: ToolCallUpdateAction
 ): ToolCallInfo {
+  // #2940：命令已经输出了一些行，Claude 又用「The user doesn't want to
+  // proceed…」把它报成 failed：这是用户点停止打断的（真被拒绝的调用不会先有
+  // 输出）。已经输出的行留着，不让这句拒绝原文盖掉；调用记成被打断。
+  const stoppedMidRun =
+    update.status === "failed" &&
+    info.raw_output_chunks.length > 0 &&
+    !update.raw_output_append &&
+    isClaudeDeclinedResult(update.raw_output ?? update.content)
   const output =
-    update.raw_output === null || update.raw_output_append
-      ? appendLiveToolRawOutput(info, update.raw_output)
+    stoppedMidRun || update.raw_output === null || update.raw_output_append
+      ? appendLiveToolRawOutput(info, stoppedMidRun ? null : update.raw_output)
       : replaceLiveToolRawOutput(update.raw_output)
 
   const oauth = readKimiMcpOAuth(info.meta)
   return {
     ...info,
     title: oauth?.toolName ?? update.title ?? info.title,
-    status: update.status ?? info.status,
+    status: stoppedMidRun ? "cancelled" : (update.status ?? info.status),
     content: update.content ?? info.content,
     raw_input: update.raw_input ?? info.raw_input,
     ...output,
@@ -2085,6 +2097,38 @@ function cancelUnsettledToolCalls(message: LiveMessage): LiveMessage {
     }
   })
   return changed ? { ...message, content } : message
+}
+
+/** #2940：上一轮被停止打断的调用，给智能体的说明（`buildStoppedToolNote`）；
+ *  没有就是 `null`。只给 Claude Code：它把被停止的调用报成「用户拒绝」，模型
+ *  以为命令没执行；说明会被 Claude 写进它的会话记录，包在 `<system-reminder>`
+ *  里，也只有 Claude 的解析器读历史时会把它去掉。上一轮的消息留到下一轮开始，
+ *  下一轮开始时换掉，所以说明只附一次（发送失败重发时再附）。
+ *  斜杠命令不附：`/remote-control` 要求整条 prompt 只有一个文本块，适配器
+ *  对别的斜杠命令也按原文解析。 */
+function stoppedToolNoteOf(
+  conn: ConnectionState,
+  blocks: PromptInputBlock[]
+): string | null {
+  if (conn.agentType !== "claude_code" || conn.status === "prompting") {
+    return null
+  }
+  const first = blocks[0]
+  if (first?.type === "text" && first.text.trimStart().startsWith("/")) {
+    return null
+  }
+  const live = conn.liveMessage
+  if (!live) return null
+  // 停止以后补报进来的终态记在 cancelledTurn 里（`foldCancelledTurnReport`）。
+  const message =
+    conn.cancelledTurn?.message.id === live.id
+      ? conn.cancelledTurn.message
+      : live
+  return buildStoppedToolNote(
+    message.content.flatMap((block) =>
+      block.type === "tool_call" ? [block.info] : []
+    )
+  )
 }
 
 /** Fold an out-of-turn report into a stopped turn's record when it revises one
@@ -9292,13 +9336,18 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       const conn = storeRef.current.connections.get(contextKey)
       if (!conn) return
       lastActivityRef.current.set(contextKey, Date.now())
+      // #2940：上一轮被停止打断的调用，给智能体附上停止前的输出。走只发给
+      // 智能体的附加内容，用户的 blocks 原样发出（用户消息、广播、进行中的
+      // 消息比对、斜杠命令识别都只看用户的 blocks）。
+      const note = stoppedToolNoteOf(conn, blocks)
       try {
         await acpPrompt(
           conn.connectionId,
           blocks,
           opts?.folderId ?? null,
           opts?.conversationId ?? null,
-          opts?.clientMessageId ?? null
+          opts?.clientMessageId ?? null,
+          note ? [{ type: "text", text: note }] : []
         )
       } catch (e) {
         // Same reasoning as `cancel`: the backend disowning this id proves the

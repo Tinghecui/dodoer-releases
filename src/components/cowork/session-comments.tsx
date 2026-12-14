@@ -900,9 +900,9 @@ export function OwnSessionComments({
 }
 
 /** 留言栏的宽度（`w-72`），和对话列并排时从这一行里分走这么多。 */
-const COMMENTS_PANEL_PX = 288
+export const COMMENTS_PANEL_PX = 288
 /** 对话列至少留这么宽，标题、消息、输入框才放得下；不够就先收起辅助面板。 */
-const MIN_CONVERSATION_PX = 420
+export const MIN_CONVERSATION_PX = 420
 /** 辅助面板收起要滑一阵（布局里的 PANEL_SLIDE_MS 240ms 加收尾），等这么久再量。 */
 const AUX_SLIDE_SETTLE_MS = 400
 

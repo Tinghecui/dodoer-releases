@@ -1,6 +1,7 @@
 // Localized text for a failed web-service start. The backend reports a bind
-// failure as a stable key in `message` (`web_server.*`, Rust `ERR_*` in
-// `src-tauri/src/web/mod.rs`); anything else falls through as-is. Shared by
+// failure, and a daemon running in a child process, as a stable key in
+// `message` (`web_server.*`, Rust `ERR_*` in `src-tauri/src/web/mod.rs`);
+// anything else falls through as-is. Shared by
 // the Settings page and the status-bar toggle so both say the same thing.
 
 import { useCallback } from "react"
@@ -13,6 +14,7 @@ const START_ERROR_KEYS: Record<string, string> = {
   "web_server.permission_denied": "errors.permissionDenied",
   "web_server.address_unavailable": "errors.addressUnavailable",
   "web_server.bind_failed": "errors.bindFailed",
+  "web_server.needs_in_process_daemon": "errors.needsInProcessDaemon",
 }
 
 /** The raw backend message of a failed call, or `""`. */

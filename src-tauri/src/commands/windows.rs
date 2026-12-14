@@ -3237,12 +3237,17 @@ pub fn refresh_tray_menu(
 /// Push the current effective UI locale to the system tray. Called by
 /// the i18n provider whenever the resolved app locale changes — covers
 /// both manual selection and OS-driven changes in system mode.
+/// macOS 的菜单栏也在这里跟着换语言（#2936）。
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn set_tray_locale(
     app: AppHandle,
     locale: crate::models::system::AppLocale,
 ) -> Result<(), AppCommandError> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::app_menu::rebuild(&app, locale);
+    }
     refresh_tray_menu(&app, locale)
         .map_err(|e| AppCommandError::window("Failed to refresh tray menu", e.to_string()))
 }

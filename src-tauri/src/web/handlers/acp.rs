@@ -210,6 +210,10 @@ pub struct AcpPromptParams {
     pub conversation_id: Option<i32>,
     #[serde(default)]
     pub client_message_id: Option<String>,
+    /// #2940：只发给智能体的附加内容（停止说明），见
+    /// `send_prompt_linked_with_message_id_and_suffix`。
+    #[serde(default)]
+    pub internal_suffix: Vec<crate::acp::types::PromptInputBlock>,
 }
 
 pub async fn acp_prompt(
@@ -220,14 +224,14 @@ pub async fn acp_prompt(
     let named = params.conversation_id;
     let linked = state
         .connection_manager
-        .send_prompt_linked_with_message_id(
+        .send_prompt_linked_with_message_id_and_suffix(
             &state.db,
             &params.connection_id,
             params.blocks,
             params.folder_id,
             params.conversation_id,
-            None,
             params.client_message_id,
+            params.internal_suffix,
         )
         .await
         // 轮次进行中是 409、对话已移走和图片太大是 400，都由 `From<AcpError>` 给出。

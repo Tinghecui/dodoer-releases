@@ -53,6 +53,43 @@ pub async fn detect_package_manager(name: String) -> PackageManagerInfo {
 }
 
 // ---------------------------------------------------------------------------
+// npm 的包运行器
+// ---------------------------------------------------------------------------
+
+/// 选 npm 这一路用哪个命令去「下载并运行」一个包。
+///
+/// 有的服务器只把 npm 链进了 PATH、没链 npx（npm 显示已安装，一建项目却报
+/// 找不到命令行工具）。npm 7 起 `npx` 就是 `npm exec` 的别名，所以 npx 找不到
+/// 但 npm 在时退回 `npm exec --yes --`；两个都没有才报 dependency_missing。
+/// `npx_prefix` 是走 npx 时原来就带的参数（比如 `--yes`），保持原来的行为。
+fn npm_runner(
+    npx_found: bool,
+    npm_found: bool,
+    npx_prefix: &[&'static str],
+) -> Result<(&'static str, Vec<&'static str>), AppCommandError> {
+    if npx_found {
+        return Ok(("npx", npx_prefix.to_vec()));
+    }
+    if npm_found {
+        return Ok(("npm", vec!["exec", "--yes", "--"]));
+    }
+    Err(AppCommandError::dependency_missing(
+        "npx is not installed. Please install Node.js first.",
+    ))
+}
+
+/// 按当前进程的 PATH（和 spawn 时用的是同一个）查 npx、npm，再交给 [`npm_runner`]。
+fn resolve_npm_runner(
+    npx_prefix: &[&'static str],
+) -> Result<(&'static str, Vec<&'static str>), AppCommandError> {
+    npm_runner(
+        which::which("npx").is_ok(),
+        which::which("npm").is_ok(),
+        npx_prefix,
+    )
+}
+
+// ---------------------------------------------------------------------------
 // Project creation
 // ---------------------------------------------------------------------------
 
@@ -133,7 +170,50 @@ fn ensure_save_dir_exists(target_dir: &str) -> Result<(), AppCommandError> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_project_name;
+    use super::{npm_runner, validate_project_name};
+
+    #[test]
+    fn npm_runner_prefers_npx_when_present() {
+        let (program, prefix) = npm_runner(true, true, &["--yes"]).unwrap();
+        assert_eq!(program, "npx");
+        assert_eq!(prefix, vec!["--yes"]);
+        let (program, prefix) = npm_runner(true, false, &[]).unwrap();
+        assert_eq!(program, "npx");
+        assert!(prefix.is_empty());
+    }
+
+    // 只有 npm、没有 npx 的服务器：退回 npm exec，argv 和 npx 等价。
+    #[test]
+    fn npm_runner_falls_back_to_npm_exec_without_npx() {
+        let (program, prefix) = npm_runner(false, true, &[]).unwrap();
+        let mut argv = vec![program];
+        argv.extend(prefix);
+        argv.extend(["shadcn@latest", "init", "-n", "demo", "-y"]);
+        assert_eq!(
+            argv,
+            vec![
+                "npm",
+                "exec",
+                "--yes",
+                "--",
+                "shadcn@latest",
+                "init",
+                "-n",
+                "demo",
+                "-y"
+            ]
+        );
+        // npx 原来带的 --yes 不能重复塞进 npm exec 的参数里。
+        let (program, prefix) = npm_runner(false, true, &["--yes"]).unwrap();
+        assert_eq!(program, "npm");
+        assert_eq!(prefix, vec!["exec", "--yes", "--"]);
+    }
+
+    #[test]
+    fn npm_runner_reports_dependency_missing_without_npx_and_npm() {
+        let err = npm_runner(false, false, &["--yes"]).unwrap_err();
+        assert_eq!(err.code, crate::app_error::AppErrorCode::DependencyMissing);
+    }
 
     #[test]
     fn accepts_plain_folder_names() {
@@ -368,7 +448,7 @@ pub async fn create_shadcn_project(
         "pnpm" => ("pnpm", vec!["dlx"]),
         "yarn" => ("yarn", vec!["dlx"]),
         "bun" => ("bunx", vec![]),
-        _ => ("npx", vec![]),
+        _ => resolve_npm_runner(&[])?,
     };
 
     let mut cmd = crate::process::tokio_command(program);
@@ -596,10 +676,12 @@ pub async fn install_hyperframes_skills(agents: Vec<String>) -> Result<(), AppCo
     // others; agents that succeed stay installed and re-detection reflects that.
     let mut failures: Vec<String> = Vec::new();
     let mut ran_ok: Vec<&str> = Vec::new();
+    // 没有 npx、只有 npm 时退回 npm exec（见 npm_runner）。
+    let (runner, runner_prefix) = resolve_npm_runner(&["--yes"])?;
     for &agent in &selected {
-        let mut cmd = crate::process::tokio_command("npx");
+        let mut cmd = crate::process::tokio_command(runner);
+        cmd.args(&runner_prefix);
         cmd.args([
-            "--yes",
             "skills@latest",
             "add",
             "heygen-com/hyperframes",
@@ -613,14 +695,15 @@ pub async fn install_hyperframes_skills(agents: Vec<String>) -> Result<(), AppCo
         cmd.env("GIT_CLONE_PROTECTION_ACTIVE", "0");
 
         tracing::info!(
-            "[ProjectBoot] executing: npx --yes skills@latest add heygen-com/hyperframes --skill * -g -y --agent {agent}"
+            "[ProjectBoot] executing: {runner} {} skills@latest add heygen-com/hyperframes --skill * -g -y --agent {agent}",
+            runner_prefix.join(" ")
         );
 
         let output = cmd.output().await.map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                AppCommandError::dependency_missing(
-                    "npx is not installed. Please install Node.js first.",
-                )
+                AppCommandError::dependency_missing(format!(
+                    "{runner} is not installed. Please install Node.js first."
+                ))
             } else {
                 AppCommandError::external_command("Failed to run skills install", e.to_string())
             }
@@ -722,7 +805,7 @@ pub async fn create_hyperframes_project(
         "pnpm" => ("pnpm", vec!["dlx"]),
         "yarn" => ("yarn", vec!["dlx"]),
         "bun" => ("bunx", vec![]),
-        _ => ("npx", vec!["--yes"]),
+        _ => resolve_npm_runner(&["--yes"])?,
     };
 
     // `--example` defaults to "blank" (works offline). `--non-interactive`

@@ -32,6 +32,10 @@ pub use network::proxy::init_proxy_from_db;
 mod app_error;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod app_menu;
+// 菜单栏的文字表：菜单只在 macOS 上搭，测试在哪个平台都跑
+#[cfg(any(all(feature = "tauri-runtime", target_os = "macos"), test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod app_menu_labels;
 pub mod app_state;
 pub mod appimage_env;
 pub mod auto_resume;
@@ -829,8 +833,11 @@ mod tauri_app {
 
         // The default menu minus its ⌘W "Close Window", which closed the
         // workspace whenever ⌘W was pressed inside a page (see `app_menu`).
+        // 这时数据库还没开、读不到应用语言，先按英文搭；setup 里读到语言后重搭，
+        // 之后每次换语言由 `set_tray_locale` 重搭。
         #[cfg(target_os = "macos")]
-        let builder = builder.menu(crate::app_menu::build);
+        let builder = builder
+            .menu(|app| crate::app_menu::build(app, crate::models::system::AppLocale::default()));
 
         // Must be the first plugin: it short-circuits second launches by
         // signalling the running instance and exiting before any other
@@ -1213,6 +1220,16 @@ mod tauri_app {
                 .unwrap_or_default();
                 if let Err(err) = windows::install_tray_icon(app.handle(), tray_locale) {
                     tracing::error!("[Tray] failed to install tray icon: {err}");
+                }
+                // 菜单栏也按存着的语言重搭（启动时先按英文搭的）。setup 在主线程上跑。
+                #[cfg(target_os = "macos")]
+                {
+                    let handle = app.handle();
+                    if let Err(err) = crate::app_menu::build(handle, tray_locale)
+                        .and_then(|menu| handle.set_menu(menu))
+                    {
+                        tracing::warn!("[menu] failed to localize the menu bar: {err}");
+                    }
                 }
 
                 // Cowork fork (`local_daemon`): the daemon runs as a

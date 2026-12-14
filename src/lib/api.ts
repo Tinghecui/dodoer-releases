@@ -409,7 +409,10 @@ export async function acpPrompt(
   blocks: PromptInputBlock[],
   folderId: number | null = null,
   conversationId: number | null = null,
-  clientMessageId: string | null = null
+  clientMessageId: string | null = null,
+  /** #2940：只发给智能体的附加内容，接在用户的 blocks 后面；不进用户消息、
+   *  广播、存档和标题（后端的 `internal_suffix`）。 */
+  internalSuffix: PromptInputBlock[] = []
 ): Promise<void> {
   try {
     await getTransport().call(
@@ -425,6 +428,7 @@ export async function acpPrompt(
         folderId,
         conversationId,
         clientMessageId,
+        ...(internalSuffix.length > 0 ? { internalSuffix } : {}),
       },
       // Cowork fork (#984): 服务器收下消息前可能要等一会儿（等上一条的锁、
       // 读回上传的图片），远程窗口默认 30 秒就放弃，常常是服务器其实收下了、

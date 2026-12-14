@@ -12576,24 +12576,27 @@ pub async fn acp_connect(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn acp_prompt(
     connection_id: String,
     blocks: Vec<PromptInputBlock>,
     folder_id: Option<i32>,
     conversation_id: Option<i32>,
     client_message_id: Option<String>,
+    // #2940：只发给智能体的附加内容（停止说明）。
+    internal_suffix: Option<Vec<PromptInputBlock>>,
     db: State<'_, crate::db::AppDatabase>,
     manager: State<'_, ConnectionManager>,
 ) -> Result<(), AcpError> {
     manager
-        .send_prompt_linked_with_message_id(
+        .send_prompt_linked_with_message_id_and_suffix(
             &db,
             &connection_id,
             blocks,
             folder_id,
             conversation_id,
-            None,
             client_message_id,
+            internal_suffix.unwrap_or_default(),
         )
         .await
         .map(|_| ())

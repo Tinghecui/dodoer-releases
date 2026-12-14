@@ -1,5 +1,5 @@
 //! The macOS application menu: Tauri's default one, except that ⌘W is not
-//! "Close Window".
+//! "Close Window". Its text follows the app language (`app_menu_labels`).
 //!
 //! A key equivalent reaches the menu whenever the view holding keyboard focus
 //! did not claim the keystroke. The workspace claims ⌘W itself — its keydown
@@ -40,6 +40,9 @@ use tauri::menu::{
 };
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
+use crate::app_menu_labels::{app_menu_labels_for, with_app_name};
+use crate::models::system::AppLocale;
+
 /// The File menu's "Close", bound to ⌘W.
 const CLOSE_ID: &str = "app-menu:close";
 /// The Window menu's "Close Window", without a shortcut.
@@ -66,8 +69,16 @@ struct CloseShortcutPayload {
 
 /// Tauri's default macOS menu (`tauri::menu::Menu::default`), item for item,
 /// except for the close items and the local workspace entry.
-pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+///
+/// 文字按 `locale` 取（`app_menu_labels`）；系统自带的项也传上文字，
+/// 不然菜单库给的是英文。换语言时 `rebuild` 重搭一份换上去。
+pub fn build(app: &AppHandle, locale: AppLocale) -> tauri::Result<Menu<Wry>> {
+    let labels = app_menu_labels_for(locale);
     let pkg_info = app.package_info();
+    let app_name = pkg_info.name.clone();
+    let about = with_app_name(labels.about, &app_name);
+    let hide = with_app_name(labels.hide, &app_name);
+    let quit = with_app_name(labels.quit, &app_name);
     let config = app.config();
     let about_metadata = AboutMetadata {
         name: Some(pkg_info.name.clone()),
@@ -76,12 +87,18 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         authors: config.bundle.publisher.clone().map(|p| vec![p]),
         ..Default::default()
     };
-    let close = MenuItem::with_id(app, CLOSE_ID, "Close", true, Some("CmdOrCtrl+W"))?;
-    let close_window = MenuItem::with_id(app, CLOSE_WINDOW_ID, "Close Window", true, None::<&str>)?;
+    let close = MenuItem::with_id(app, CLOSE_ID, labels.close, true, Some("CmdOrCtrl+W"))?;
+    let close_window = MenuItem::with_id(
+        app,
+        CLOSE_WINDOW_ID,
+        labels.close_window,
+        true,
+        None::<&str>,
+    )?;
     let open_local_workspace = MenuItem::with_id(
         app,
         OPEN_LOCAL_WORKSPACE_ID,
-        "Open Local Workspace",
+        labels.open_local_workspace,
         true,
         None::<&str>,
     )?;
@@ -90,57 +107,74 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &[
             &Submenu::with_items(
                 app,
-                pkg_info.name.clone(),
+                app_name,
                 true,
                 &[
-                    &PredefinedMenuItem::about(app, None, Some(about_metadata))?,
+                    &PredefinedMenuItem::about(app, Some(about.as_str()), Some(about_metadata))?,
                     &PredefinedMenuItem::separator(app)?,
-                    &PredefinedMenuItem::services(app, None)?,
+                    &PredefinedMenuItem::services(app, Some(labels.services))?,
                     &PredefinedMenuItem::separator(app)?,
-                    &PredefinedMenuItem::hide(app, None)?,
-                    &PredefinedMenuItem::hide_others(app, None)?,
+                    &PredefinedMenuItem::hide(app, Some(hide.as_str()))?,
+                    &PredefinedMenuItem::hide_others(app, Some(labels.hide_others))?,
                     &PredefinedMenuItem::separator(app)?,
-                    &PredefinedMenuItem::quit(app, None)?,
+                    &PredefinedMenuItem::quit(app, Some(quit.as_str()))?,
                 ],
             )?,
-            &Submenu::with_items(app, "File", true, &[&close])?,
+            &Submenu::with_items(app, labels.file, true, &[&close])?,
             &Submenu::with_items(
                 app,
-                "Edit",
+                labels.edit,
                 true,
                 &[
-                    &PredefinedMenuItem::undo(app, None)?,
-                    &PredefinedMenuItem::redo(app, None)?,
+                    &PredefinedMenuItem::undo(app, Some(labels.undo))?,
+                    &PredefinedMenuItem::redo(app, Some(labels.redo))?,
                     &PredefinedMenuItem::separator(app)?,
-                    &PredefinedMenuItem::cut(app, None)?,
-                    &PredefinedMenuItem::copy(app, None)?,
-                    &PredefinedMenuItem::paste(app, None)?,
-                    &PredefinedMenuItem::select_all(app, None)?,
+                    &PredefinedMenuItem::cut(app, Some(labels.cut))?,
+                    &PredefinedMenuItem::copy(app, Some(labels.copy))?,
+                    &PredefinedMenuItem::paste(app, Some(labels.paste))?,
+                    &PredefinedMenuItem::select_all(app, Some(labels.select_all))?,
                 ],
             )?,
             &Submenu::with_items(
                 app,
-                "View",
+                labels.view,
                 true,
-                &[&PredefinedMenuItem::fullscreen(app, None)?],
+                &[&PredefinedMenuItem::fullscreen(
+                    app,
+                    Some(labels.fullscreen),
+                )?],
             )?,
             &Submenu::with_id_and_items(
                 app,
                 WINDOW_SUBMENU_ID,
-                "Window",
+                labels.window,
                 true,
                 &[
                     &open_local_workspace,
                     &PredefinedMenuItem::separator(app)?,
-                    &PredefinedMenuItem::minimize(app, None)?,
-                    &PredefinedMenuItem::maximize(app, None)?,
+                    &PredefinedMenuItem::minimize(app, Some(labels.minimize))?,
+                    &PredefinedMenuItem::maximize(app, Some(labels.zoom))?,
                     &PredefinedMenuItem::separator(app)?,
                     &close_window,
                 ],
             )?,
-            &Submenu::with_id_and_items(app, HELP_SUBMENU_ID, "Help", true, &[])?,
+            &Submenu::with_id_and_items(app, HELP_SUBMENU_ID, labels.help, true, &[])?,
         ],
     )
+}
+
+/// 按 `locale` 重搭菜单栏换上去：切换应用语言时由 `set_tray_locale` 调。
+/// 菜单要在主线程上搭、上换。
+pub fn rebuild(app: &AppHandle, locale: AppLocale) {
+    let handle = app.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        if let Err(err) = build(&handle, locale).and_then(|menu| handle.set_menu(menu)) {
+            tracing::warn!("[menu] could not rebuild the menu bar: {err}");
+        }
+    });
+    if let Err(err) = scheduled {
+        tracing::warn!("[menu] could not schedule the menu bar rebuild: {err}");
+    }
 }
 
 /// Act on one of this menu's items; `false` for any other id. Menu events

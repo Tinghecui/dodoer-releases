@@ -941,7 +941,10 @@ describe("SharedSessionHost", () => {
       return vi
         .spyOn(HTMLElement.prototype, "getBoundingClientRect")
         .mockImplementation(function (this: HTMLElement) {
-          const aside = this.querySelector(":scope > [data-comments-sidebar]")
+          // 留言栏那一行和只读视图本身量成同一个宽度（这一行占满视图的宽）。
+          const aside =
+            this.querySelector(":scope > [data-comments-sidebar]") ||
+            this.hasAttribute("data-shared-session-view")
           const w = aside ? (typeof width === "function" ? width() : width) : 0
           return {
             width: w,
@@ -1090,7 +1093,8 @@ describe("SharedSessionHost", () => {
         ) as HTMLButtonElement | null
         expect(button?.getAttribute("aria-pressed")).toBe("false")
         expect(screen.getByRole("button", { name: "Close" })).toBeTruthy()
-        // 用户自己点开：不再被自动收起，对话列让出保底宽度，留言栏整栏看得到。
+        // 用户自己点开：不再被自动收起，留言栏整栏盖在对话右侧（浮层），
+        // 对话列保住保底宽度（#2961）。
         act(() => {
           button?.click()
         })
@@ -1098,9 +1102,12 @@ describe("SharedSessionHost", () => {
         const aside = document.querySelector("[data-comments-sidebar]")
         expect(aside).not.toBeNull()
         expect(button?.getAttribute("aria-pressed")).toBe("true")
+        expect(
+          aside?.parentElement?.hasAttribute("data-comments-overlay")
+        ).toBe(true)
         const conversation = aside?.previousElementSibling
-        expect(conversation?.className).toContain("min-w-0")
-        expect(conversation?.className).not.toContain("min-w-[300px]")
+        expect(conversation?.className).toContain("min-w-[300px]")
+        expect(conversation?.className).not.toContain("min-w-0")
         expect(auxSetOpen).not.toHaveBeenCalled()
       } finally {
         spy.mockRestore()
@@ -1151,7 +1158,12 @@ describe("SharedSessionHost", () => {
         await flush()
         const aside = document.querySelector("[data-comments-sidebar]")
         expect(aside).not.toBeNull()
-        expect(aside?.previousElementSibling?.className).toContain("min-w-0")
+        expect(
+          aside?.parentElement?.hasAttribute("data-comments-overlay")
+        ).toBe(true)
+        expect(aside?.previousElementSibling?.className).toContain(
+          "min-w-[300px]"
+        )
       } finally {
         spy.mockRestore()
       }
@@ -1308,6 +1320,53 @@ describe("SharedSessionHost", () => {
       resizeTo(380)
       await flush()
       expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+    })
+
+    // #2961：放不下时用户点开的留言栏盖在对话右侧（浮层），对话列保住阅读宽度，
+    // 不再被挤成一字一行；放得下时照旧并排。
+    it("#2961：宽 500 点开留言：留言栏是浮层，对话列不让出保底宽度", async () => {
+      viewWidth = 500
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([entry(0, "user", "a")]))
+      renderHost()
+      await open()
+      await flush()
+      expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+      fireEvent.click(
+        document.querySelector("[data-shared-comments-button]") as HTMLElement
+      )
+      await flush()
+      const aside = document.querySelector("[data-comments-sidebar]")
+      expect(aside).not.toBeNull()
+      const row = aside?.parentElement
+      expect(row?.hasAttribute("data-comments-overlay")).toBe(true)
+      expect(aside?.className).toContain("absolute")
+      const conversation = aside?.previousElementSibling
+      expect(conversation?.className).toContain("min-w-[300px]")
+      expect(conversation?.className).not.toContain("min-w-0")
+      // 浮层里的关闭按钮能收起。
+      fireEvent.click(screen.getByRole("button", { name: "Close comments" }))
+      expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+    })
+
+    it("#2961：点开以后窗口变宽到放得下：浮层变回并排", async () => {
+      viewWidth = 400
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      renderHost()
+      await open()
+      await flush()
+      fireEvent.click(
+        document.querySelector("[data-shared-comments-button]") as HTMLElement
+      )
+      await flush()
+      expect(document.querySelector("[data-comments-overlay]")).not.toBeNull()
+      resizeTo(1200)
+      await flush()
+      const aside = document.querySelector("[data-comments-sidebar]")
+      expect(aside).not.toBeNull()
+      expect(document.querySelector("[data-comments-overlay]")).toBeNull()
+      expect(aside?.className).not.toContain("absolute")
     })
 
     it("宽度从 900 降到 400：留言栏收起；900 时按钮带文字", async () => {

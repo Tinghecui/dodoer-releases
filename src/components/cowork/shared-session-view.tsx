@@ -463,6 +463,9 @@ function SharedSessionView({
       closeComments()
     }
   }, [noRoomForComments, auxOpen, commentsPinned, commentsOpen, closeComments])
+  // #2961：用户自己点开、视图又放不下对话列加留言栏时，留言栏盖在对话右侧
+  // （浮层），对话列照旧按保底宽度排版，不再被挤成一字一行；放得下时照旧并排。
+  const commentsOverlay = commentsPinned && commentsOpen && noRoomForComments
 
   useEffect(() => {
     let alive = true
@@ -728,16 +731,15 @@ function SharedSessionView({
           </p>
         )}
       </header>
-      {/* #2452：这一行溢出时裁在自己里面，不把整个视图（连同头部的关闭按钮）撑宽。 */}
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      {/* #2452：这一行溢出时裁在自己里面，不把整个视图（连同头部的关闭按钮）撑宽。
+          relative：放不下时留言栏以浮层盖在这一行右侧（#2961）。 */}
+      <div
+        data-comments-overlay={commentsOverlay ? "" : undefined}
+        className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
+      >
         {/* 保底宽度：这一行实在排不下时宁可溢出，也不把对话挤成一窄条（#1820）。
-            用户自己点开的留言栏除外（#2452）：对话列让出来，留言栏不被裁掉。 */}
-        <div
-          className={cn(
-            "flex flex-1 flex-col",
-            commentsPinned && commentsOpen ? "min-w-0" : "min-w-[300px]"
-          )}
-        >
+            用户自己点开、放不下的留言栏改成浮层（#2961），不占这一行的宽度。 */}
+        <div className="flex min-w-[300px] flex-1 flex-col">
           <div
             ref={scrollRef}
             onScroll={handleScroll}
@@ -809,6 +811,7 @@ function SharedSessionView({
             api={comments}
             onClose={closeComments}
             onNoRoom={commentsPinned ? undefined : closeComments}
+            overlay={commentsOverlay}
           />
         )}
       </div>
@@ -875,15 +878,32 @@ function SharedCommentsSidebar({
   api,
   onClose,
   onNoRoom,
+  overlay = false,
 }: {
   api: ReturnType<typeof useSessionComments>
   onClose: () => void
   /** 辅助面板没开、这一行还是放不下时收起留言栏；用户自己点开过就不给（#2452）。 */
   onNoRoom?: () => void
+  /**
+   * #2961：盖在对话右侧（浮层），不和对话列并排。仍是这一行的直接子元素，
+   * 量的还是这一行的宽度，并排和浮层之间切换时留言栏不重新挂载。
+   */
+  overlay?: boolean
 }) {
   const asideRef = useRef<HTMLElement>(null)
   useRoomForComments(asideRef, onClose, onNoRoom)
-  return <CommentsSidebar api={api} asideRef={asideRef} onClose={onClose} />
+  return (
+    <CommentsSidebar
+      api={api}
+      asideRef={asideRef}
+      onClose={onClose}
+      className={
+        overlay
+          ? "absolute inset-y-0 end-0 z-10 max-w-[calc(100%-3rem)] shadow-lg"
+          : undefined
+      }
+    />
+  )
 }
 
 /**

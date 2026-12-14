@@ -3305,6 +3305,11 @@ impl TaskEngine {
         let (held_summary, background_note) = if stop_reason == "end_turn" {
             match self.background_turn_end(conn_id, task_id, run_seq).await {
                 background_hold::BackgroundTurnEnd::Hold => return,
+                background_hold::BackgroundTurnEnd::Lost => {
+                    self.fail_lost_background_hold(conn_id, task_id, run_seq)
+                        .await;
+                    return;
+                }
                 background_hold::BackgroundTurnEnd::Settle { summary, note } => (summary, note),
             }
         } else {

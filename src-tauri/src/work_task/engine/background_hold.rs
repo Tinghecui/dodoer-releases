@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 use super::TaskEngine;
-use crate::acp::types::{AcpEvent, ConnectionStatus};
+use crate::acp::types::{AcpEvent, BackgroundUncertainReason, ConnectionStatus};
 use crate::db::entities::work_task::WorkTaskStatus;
 use crate::db::service::work_task_service;
 use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
@@ -58,6 +58,9 @@ pub(super) enum BackgroundTurnEnd {
         summary: Option<String>,
         note: Option<String>,
     },
+    /// 在等后台的时候连接没了、或智能体进程退出了：调用方记失败
+    /// （[`TaskEngine::fail_lost_background_hold`]），不结算。
+    Lost,
 }
 
 /// 一条连接上现在的后台情况：还在跑几个、叫什么、codeg 发的一轮或醒来的一轮在不在跑。
@@ -106,10 +109,15 @@ pub(super) fn with_background_note(
 }
 
 impl TaskEngine {
+    /// 连接没了，或者智能体进程已经退出，都返回 `None`。#2960：杀掉的是 Claude 本体时
+    /// 转接进程还活着，连接一直是 Connected；进程巡检只记下「智能体进程已经退出」，
+    /// 后台计数跟着归零，不当成连接没了就会被当成后台跑完、照常进待验收。
     async fn live_background(&self, conn_id: &str) -> Option<Live> {
         let state = self.manager.get_state(conn_id).await?;
         let s = state.read().await;
-        if s.status == ConnectionStatus::Disconnected {
+        if s.status == ConnectionStatus::Disconnected
+            || s.process_watch.uncertain == Some(BackgroundUncertainReason::AgentExited)
+        {
             return None;
         }
         let (pending, names) = s.background_pending();
@@ -148,6 +156,10 @@ impl TaskEngine {
             };
         }
         let Some(live) = self.live_background(conn_id).await else {
+            if previous.is_some() {
+                // 本来在等后台，结算这一刻连接没了或智能体退出了：后台命令跟着死了。
+                return BackgroundTurnEnd::Lost;
+            }
             return BackgroundTurnEnd::Settle {
                 summary,
                 note: None,
@@ -306,7 +318,7 @@ impl TaskEngine {
     }
 
     /// 等后台的时候智能体连接没了：后台命令跟着死了，活没做完，记失败。
-    async fn fail_lost_background_hold(
+    pub(super) async fn fail_lost_background_hold(
         self: &Arc<Self>,
         conn_id: &str,
         task_id: i32,

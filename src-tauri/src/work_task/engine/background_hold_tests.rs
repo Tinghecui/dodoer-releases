@@ -284,6 +284,63 @@ async fn losing_the_connection_while_waiting_fails_the_task() {
     assert!(engine.index.lock().await.is_empty());
 }
 
+/// 进程巡检发现转接进程下面的 Claude 进程没了：连接还是 Connected，后台计数跟着归零，
+/// 只留下「智能体进程已经退出」的结论。
+async fn agent_process_killed(engine: &TaskEngine, conn: &str) {
+    let state = engine.manager.get_state(conn).await.unwrap();
+    let mut s = state.write().await;
+    s.process_watch.uncertain = Some(crate::acp::types::BackgroundUncertainReason::AgentExited);
+    s.background_outstanding = 0;
+    s.background_outstanding_tasks.clear();
+}
+
+#[tokio::test]
+async fn the_agent_process_exiting_while_waiting_fails_the_task() {
+    // #2960：杀掉的是 claude 本体，转接进程还活着，连接一直是 Connected。
+    let conn = "task-bg-agent-exited";
+    let (engine, task_id) = task_waiting_on_background(conn).await;
+    engine.on_turn_complete(conn, "end_turn").await;
+
+    agent_process_killed(&engine, conn).await;
+    engine
+        .background_holds
+        .lock()
+        .await
+        .get_mut(conn)
+        .unwrap()
+        .last_activity = Instant::now() - QUIET_GRACE - Duration::from_secs(1);
+    engine.sweep_background_holds().await;
+
+    let row = task_row(&engine, task_id).await;
+    assert_eq!(
+        row.status,
+        WorkTaskStatus::Failed,
+        "智能体进程没了，后台命令跟着死了，不能进待验收"
+    );
+    assert!(
+        row.last_error.unwrap_or_default().contains("连接断了"),
+        "说明写智能体的连接断了"
+    );
+    assert!(engine.background_holds.lock().await.is_empty());
+    assert!(engine.index.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_agent_process_exiting_before_the_held_turn_ends_fails_the_task() {
+    // 醒来那一轮的结束和巡检的结论前后脚到：结算那一刻智能体已经退出，同样算失败。
+    let conn = "task-bg-agent-exited-turn";
+    let (engine, task_id) = task_waiting_on_background(conn).await;
+    engine.on_turn_complete(conn, "end_turn").await;
+
+    agent_process_killed(&engine, conn).await;
+    engine.on_turn_complete(conn, "end_turn").await;
+
+    let row = task_row(&engine, task_id).await;
+    assert_eq!(row.status, WorkTaskStatus::Failed);
+    assert!(row.last_error.unwrap_or_default().contains("连接断了"));
+    assert!(engine.background_holds.lock().await.is_empty());
+}
+
 #[tokio::test]
 async fn a_turn_without_background_work_still_settles_at_once() {
     let conn = "task-bg-none";

@@ -96,6 +96,14 @@ const h = vi.hoisted(() => {
     acpTouchConnection: vi.fn(),
     acpCancel: vi.fn(),
     acpPrompt: vi.fn(),
+    // 默认不是 git 仓库：不附工作区变动说明（#2963）。
+    getGitHead: vi.fn(async () => ({
+      is_repo: false,
+      branch: null as string | null,
+      detached: false,
+      short_sha: null as string | null,
+      head_sha: null as string | null,
+    })),
     buildDelegationSeedEnvelopes: vi.fn(() => []),
     denormalizeSnapshot: vi.fn(),
     // Stable across renders so tests can assert on what the error handler
@@ -203,6 +211,7 @@ vi.mock("@/lib/api", () => ({
   acpCancel: h.acpCancel,
   acpRespondPermission: vi.fn(),
   acpTouchConnection: h.acpTouchConnection,
+  getGitHead: h.getGitHead,
   openSettingsWindow: h.openSettingsWindow,
   // Imported by the conversation runtime store (a real dependency of the
   // provider via the background-activity bridge). The settled path no longer
@@ -5283,6 +5292,140 @@ describe("out-of-turn wire guard + background activity", () => {
     const last = h.acpPrompt.mock.calls[h.acpPrompt.mock.calls.length - 1]
     expect(last[1]).toEqual([{ type: "text", text: "hi" }])
     expect(last[5] ?? []).toEqual([])
+  })
+
+  // #2963：dodoer 给工作树分支改了名、用户在界面里提交了，下一条消息给智能体
+  // 附上说明，免得它对着会话开始时的快照以为工作区被外人动过。
+  it("tells Claude the branch and HEAD changed since its last message", async () => {
+    const repo = (branch: string, head: string) => ({
+      is_repo: true,
+      branch,
+      detached: false,
+      short_sha: null,
+      head_sha: head,
+    })
+    h.getGitHead.mockResolvedValue(
+      repo("cv/quiet-heron", "f1495d5000000000000000000000000000000000")
+    )
+    try {
+      const handlers = await mountOwnerConnection()
+      emitAcpEvent(handlers, {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "prompting",
+      })
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "turn_complete",
+        session_id: "sess-1",
+        stop_reason: "end_turn",
+      })
+      h.acpPrompt.mockResolvedValue(undefined)
+      const send = async (text: string) => {
+        await act(async () => {
+          await h.actions!.sendPrompt(TAB, [{ type: "text", text }])
+        })
+        return h.acpPrompt.mock.calls[h.acpPrompt.mock.calls.length - 1]
+      }
+
+      // 第一条：没有变化，不附说明。
+      expect((await send("写个 farewell 模块"))[5] ?? []).toEqual([])
+
+      // 后台改名、用户在界面里提交以后：附说明，用户的 blocks 原样发出。
+      h.getGitHead.mockResolvedValue(
+        repo(
+          "cv/add-farewell-ts-module",
+          "abc1234000000000000000000000000000000000"
+        )
+      )
+      const changed = await send("跑一下 git status -sb")
+      expect(changed[1]).toEqual([
+        { type: "text", text: "跑一下 git status -sb" },
+      ])
+      const suffix = changed[5] as Array<{ type: string; text?: string }>
+      expect(suffix).toHaveLength(1)
+      expect(suffix[0].text).toContain("<system-reminder>")
+      expect(suffix[0].text).toContain(
+        "分支从 cv/quiet-heron 变成了 cv/add-farewell-ts-module"
+      )
+      expect(suffix[0].text).toContain("HEAD 从 f1495d5 变成了 abc1234")
+
+      // 已经告诉过了：再下一条不再附。
+      expect((await send("好的"))[5] ?? []).toEqual([])
+    } finally {
+      h.getGitHead.mockReset()
+      h.getGitHead.mockResolvedValue({
+        is_repo: false,
+        branch: null,
+        detached: false,
+        short_sha: null,
+        head_sha: null,
+      })
+    }
+  })
+
+  // #2963 返工：刷新页面、多标签打开同一会话时是挂到已有连接上（viewer），
+  // 也要记下基线，挂上以后的改名和提交下一条消息照样告诉智能体。
+  it("tells Claude about workspace changes after attaching as a viewer", async () => {
+    const repo = (branch: string, head: string) => ({
+      is_repo: true,
+      branch,
+      detached: false,
+      short_sha: null,
+      head_sha: head,
+    })
+    h.getGitHead.mockResolvedValue(
+      repo("cv/quiet-heron", "f1495d5000000000000000000000000000000000")
+    )
+    try {
+      h.acpFindConnectionForConversation.mockResolvedValue({
+        connection_id: "owner-conn",
+        event_seq: 5,
+      })
+      await mountProvider()
+      await act(async () => {
+        await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+      })
+      expect(h.acpConnect).not.toHaveBeenCalled()
+      const handlers = latestAttachHandlers()
+      emitAcpEvent(handlers, {
+        seq: 6,
+        connection_id: "owner-conn",
+        type: "status_changed",
+        status: "connected",
+      })
+
+      h.getGitHead.mockResolvedValue(
+        repo(
+          "cv/add-farewell-ts-module",
+          "abc1234000000000000000000000000000000000"
+        )
+      )
+      h.acpPrompt.mockResolvedValue(undefined)
+      await act(async () => {
+        await h.actions!.sendPrompt(TAB, [
+          { type: "text", text: "跑一下 git status -sb" },
+        ])
+      })
+      const last = h.acpPrompt.mock.calls[h.acpPrompt.mock.calls.length - 1]
+      expect(last[0]).toBe("owner-conn")
+      const suffix = (last[5] ?? []) as Array<{ type: string; text?: string }>
+      expect(suffix).toHaveLength(1)
+      expect(suffix[0].text).toContain(
+        "分支从 cv/quiet-heron 变成了 cv/add-farewell-ts-module"
+      )
+    } finally {
+      h.getGitHead.mockReset()
+      h.getGitHead.mockResolvedValue({
+        is_repo: false,
+        branch: null,
+        detached: false,
+        short_sha: null,
+        head_sha: null,
+      })
+    }
   })
 })
 

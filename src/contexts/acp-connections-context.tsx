@@ -55,8 +55,13 @@ import {
   acpGetSessionSnapshot,
   acpFindConnectionForConversation,
   acpRestartConnection,
+  getGitHead,
   openSettingsWindow,
 } from "@/lib/api"
+import {
+  buildWorkspaceChangeNote,
+  type WorkspaceGitState,
+} from "@/lib/workspace-change-note"
 import { denormalizeSnapshot } from "@/lib/snapshot-denormalize"
 import { buildDelegationSeedEnvelopes } from "@/lib/delegation-seed"
 import {
@@ -2129,6 +2134,61 @@ function stoppedToolNoteOf(
       block.type === "tool_call" ? [block.info] : []
     )
   )
+}
+
+/** #2963：读工作区现在的分支和 HEAD。读不到（不是仓库、后端慢、出错）时
+ *  返回 `null`，不挡发送。 */
+const WORKSPACE_STATE_TIMEOUT_MS = 2_000
+async function readWorkspaceGitState(
+  workingDir: string
+): Promise<WorkspaceGitState | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const info = await Promise.race([
+      getGitHead(workingDir),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), WORKSPACE_STATE_TIMEOUT_MS)
+      }),
+    ])
+    if (!info || !info.is_repo) return null
+    return {
+      branch: info.detached ? null : info.branch,
+      head: info.head_sha ?? info.short_sha ?? null,
+    }
+  } catch {
+    return null
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/** #2963：记下智能体在这条连接上看到的分支和 HEAD。只管 Claude Code；
+ *  这条连接已经记过的不覆盖（第一条消息发出去以后记的才是它最后看到的）。 */
+function rememberWorkspaceBaseline(
+  seen: Map<string, WorkspaceGitState>,
+  connectionId: string,
+  agentType: AgentType,
+  workingDir: string | null | undefined
+): void {
+  if (agentType !== "claude_code" || !workingDir) return
+  void readWorkspaceGitState(workingDir).then((state) => {
+    if (state && !seen.has(connectionId)) seen.set(connectionId, state)
+  })
+}
+
+/** #2963：这条消息要不要比工作区的分支和 HEAD。和停止说明（`stoppedToolNoteOf`）
+ *  一样只给 Claude Code、不给斜杠命令；智能体正在跑（插话）时也不比，留到
+ *  下一条普通消息。 */
+function wantsWorkspaceChangeNote(
+  conn: ConnectionState,
+  blocks: PromptInputBlock[]
+): conn is ConnectionState & { workingDir: string } {
+  if (conn.agentType !== "claude_code" || conn.status === "prompting") {
+    return false
+  }
+  if (!conn.workingDir) return false
+  const first = blocks[0]
+  return !(first?.type === "text" && first.text.trimStart().startsWith("/"))
 }
 
 /** Fold an out-of-turn report into a stopped turn's record when it revises one
@@ -4683,6 +4743,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
 
   // Activity tracking (no re-renders)
   const lastActivityRef = useRef(new Map<string, number>())
+  // #2963：每条连接上智能体最后看到的分支和 HEAD（按 connectionId）。连接
+  // 建立时记一次（Claude Code 的 gitStatus 快照就是那时拍的），之后每条消息
+  // 发出去时更新；发消息时和现在的不一样，就给智能体附上说明。
+  const workspaceSeenRef = useRef(new Map<string, WorkspaceGitState>())
   // Streaming coalescing queue + its window, PER CONNECTION (see
   // `flushStreamingQueue`). Entries are created on the first delta after a
   // flush and removed by the flush that drains them, so both maps hold only
@@ -7971,6 +8035,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         isViewer: true,
       })
       lastActivityRef.current.set(contextKey, Date.now())
+      // #2963：挂到已有连接上（刷新、多标签、另一窗口重启后切过来）也记下
+      // 基线，不然挂上以后的改名和提交不会告诉智能体。已经记过的不覆盖。
+      rememberWorkspaceBaseline(
+        workspaceSeenRef.current,
+        connectionId,
+        agentType,
+        workingDir
+      )
 
       const stream = getEventStream()
       if (stream) {
@@ -8532,6 +8604,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           workingDir: nextWorkingDir,
           isViewer: !spawnedHere,
         })
+        // #2963：记下智能体起来时看到的分支和 HEAD（Claude Code 的 gitStatus
+        // 快照）。第一条消息发出去之前已经记过的不覆盖。
+        rememberWorkspaceBaseline(
+          workspaceSeenRef.current,
+          connectionId,
+          agentType,
+          nextWorkingDir
+        )
 
         // Subscribe-with-Snapshot path. When the active transport supports
         // the attach protocol (currently web mode), the per-connection WS
@@ -9294,6 +9374,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     // didn't visit.
     reverseMapRef.current.clear()
     lastActivityRef.current.clear()
+    workspaceSeenRef.current.clear()
     // Same reuse hazard as the caches below, on a clock: a delta queued just
     // before this would otherwise dispatch up to STREAM_FLUSH_MAX_MS later,
     // into whatever now holds its contextKey. `dispatch` repeats this for
@@ -9340,6 +9421,20 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // 智能体的附加内容，用户的 blocks 原样发出（用户消息、广播、进行中的
       // 消息比对、斜杠命令识别都只看用户的 blocks）。
       const note = stoppedToolNoteOf(conn, blocks)
+      // #2963：上一条消息之后 dodoer 给分支改了名、用户在界面里提交推送了，
+      // 智能体不知道，会以为工作区被外人动过。比一下它最后看到的分支和
+      // HEAD，有变化就一起附上说明。
+      const workspaceNow = wantsWorkspaceChangeNote(conn, blocks)
+        ? await readWorkspaceGitState(conn.workingDir)
+        : null
+      const workspaceSeen = workspaceSeenRef.current.get(conn.connectionId)
+      const workspaceNote =
+        workspaceNow && workspaceSeen
+          ? buildWorkspaceChangeNote(workspaceSeen, workspaceNow)
+          : null
+      const suffix = [note, workspaceNote].flatMap((text) =>
+        text ? [{ type: "text" as const, text }] : []
+      )
       try {
         await acpPrompt(
           conn.connectionId,
@@ -9347,8 +9442,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           opts?.folderId ?? null,
           opts?.conversationId ?? null,
           opts?.clientMessageId ?? null,
-          note ? [{ type: "text", text: note }] : []
+          suffix
         )
+        // 送到了才算智能体看到了；发送失败重发时再比、再附。
+        if (workspaceNow) {
+          workspaceSeenRef.current.set(conn.connectionId, workspaceNow)
+        }
       } catch (e) {
         // Same reasoning as `cancel`: the backend disowning this id proves the
         // local state is stale. Settle it (the caller still gets the error and

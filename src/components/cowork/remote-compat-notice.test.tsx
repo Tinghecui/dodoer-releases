@@ -116,4 +116,39 @@ describe("RemoteCompatNotice", () => {
     unmount()
     expect(env.serverInfo.size).toBe(0)
   })
+
+  it("drops the update button when the verdict flips to server too old", async () => {
+    // 跟 sonner 一样：同一个 id 再弹是把新选项合并进旧 toast（{...旧, ...新}）；
+    // dismiss 要等下一帧才生效，这之前又弹同一个 id 会撤销 dismiss、照样合并。
+    const shown = new Map<string, Record<string, unknown>>()
+    const pending = new Map<string, ReturnType<typeof setTimeout>>()
+    toast.warning.mockImplementation(
+      (title: string, opts: Record<string, unknown>) => {
+        const id = opts.id as string
+        clearTimeout(pending.get(id))
+        pending.delete(id)
+        shown.set(id, { ...shown.get(id), ...opts, title })
+      }
+    )
+    toast.dismiss.mockImplementation((id: string) => {
+      clearTimeout(pending.get(id))
+      pending.set(
+        id,
+        setTimeout(() => shown.delete(id), 16)
+      )
+    })
+
+    env.health = { api_version: 2, min_desktop_version: "1.3.0" }
+    renderNotice()
+    await waitFor(() => expect(shown.get("cowork-compat")?.action).toBeTruthy())
+
+    // 服务端换成了更老的版本，重连带来新的 hello。
+    for (const cb of env.serverInfo) {
+      cb({ apiVersion: 1, minDesktopVersion: "1.2.0", features: [] })
+    }
+    await waitFor(() =>
+      expect(shown.get("cowork-compat")?.title).toMatch(/server is too old/i)
+    )
+    expect(shown.get("cowork-compat")?.action).toBeUndefined()
+  })
 })

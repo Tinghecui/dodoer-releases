@@ -63,10 +63,14 @@ export function RemoteCompatNotice() {
           },
         })
       } else {
+        // 同一个 id 再弹时 sonner 把新选项合并进旧 toast，没写的字段沿用旧值：
+        // 前面若是「桌面版太旧」，不显式清掉 action，「检查更新」按钮会留在这里。
+        // 先 dismiss 也不行：紧接着弹同一个 id 会撤销还没生效的 dismiss。
         toast.warning(tr("serverTooOld"), {
           id: TOAST_ID,
           duration: Infinity,
           description: tr("serverTooOldHint"),
+          action: undefined,
         })
       }
     }

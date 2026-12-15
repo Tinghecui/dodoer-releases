@@ -447,7 +447,7 @@ const zhCN: Record<CoworkTextKey, string> = {
   startIntro:
     "在这台电脑上，或者在服务器上。每台服务器在自己的窗口里打开，本机工作区可以和它们同时开着。",
   startLocalTitle: "在这台电脑上工作",
-  startLocalHint: "这台电脑上的文件夹、对话和 agent，由 {product} 自己运行。",
+  startLocalHint: "这台电脑上的文件夹、对话和智能体，由 {product} 自己运行。",
   startLocalOpen: "打开本机工作区",
   startSaved: "服务器",
   startEmpty: "还没有添加服务器。",
@@ -471,7 +471,7 @@ const zhCN: Record<CoworkTextKey, string> = {
   resourcesDisk: "磁盘",
   resourcesFree: "剩余 {value}",
   resourcesWorkspace: "本工作区",
-  resourcesWorkspaceHint: "它自己的进程：agent、终端、编译",
+  resourcesWorkspaceHint: "它自己的进程：智能体、终端、编译",
   resourcesLimit: "内存上限",
   resourcesPressureNormal: "正常",
   resourcesPressureWarning: "偏紧",
@@ -486,21 +486,21 @@ const zhCN: Record<CoworkTextKey, string> = {
   rateLimited: "请求太频繁，稍后自动重试。",
   accessForbidden:
     "服务器拒绝了这个请求。可能是这个网络地址因为请求太频繁被暂时封禁，到时间会自动解除；一直这样请联系团队管理员。",
-  agentListLoading: "正在加载 Agent 列表…",
+  agentListLoading: "正在加载智能体列表…",
   agentListLoadFailed: "读取智能体列表失败。",
   agentListRetry: "重试",
   newOrOpenProject: "新建或打开项目",
   gettingStartedTitle: "从这里开始",
   gettingStartedAccount: "先在门户配好 AI 账户",
   gettingStartedAccountHint:
-    "agent 要用你的 AI 账户才能干活。到门户「我的账户 → AI 账户」添加一个，再回到这里。",
+    "智能体要用你的 AI 账户才能干活。到门户「我的账户 → AI 账户」添加一个，再回到这里。",
   gettingStartedProject: "新建或打开一个项目",
   gettingStartedProjectHint:
     "起个名字，就在 {root} 下建好；也可以打开那里已有的文件夹。",
   gettingStartedProjectHintOpen: "一个项目就是一个文件夹，打开你要干活的那个。",
-  gettingStartedAgent: "选一个 agent",
+  gettingStartedAgent: "选一个智能体",
   gettingStartedAgentHint:
-    "在项目里开一个新对话，从输入框上方的列表里选一个 agent。",
+    "在项目里开一个新对话，从输入框上方的列表里选一个智能体。",
   gettingStartedMessage: "发出第一条消息",
   gettingStartedMessageHint: "写下要它做的事，按 {key} 发送。",
   signInViaPortal: "去门户配置 AI 账户",
@@ -510,7 +510,7 @@ const zhCN: Record<CoworkTextKey, string> = {
   agentInstallBroken:
     "{agent} 没装完整（缺少本机平台的程序包），请到智能体设置里重装。",
   agentInstallBrokenPortal:
-    "{agent} 没装完整（缺少本机平台的程序包），请管理员在门户 Agent 页重装。",
+    "{agent} 没装完整（缺少本机平台的程序包），请管理员在门户智能体页重装。",
   agentNotInstalledPortal:
     "这台服务器上还没装 {agent}，请管理员安装 · 点击复制说明发给管理员",
   agentInstallCopyForAdmin: "复制给管理员",
@@ -671,9 +671,9 @@ const zhCN: Record<CoworkTextKey, string> = {
   modelSwitchAfterTurnHint: "这轮回复继续用 {from}，下一条消息起用 {to}",
   modelSwitchApplied: "已切换模型：{from} → {to}（从下一条消息起）",
   modelSwitchFailed: "切换到 {to} 失败：{reason}，仍在用 {current}",
-  modelSwitchNoAnswer: "agent 10 秒内没有回应",
-  modelSwitchAgentError: "agent 报错（{detail}）",
-  modelSwitchNotAdopted: "agent 没有采用",
+  modelSwitchNoAnswer: "智能体 10 秒内没有回应",
+  modelSwitchAgentError: "智能体报错（{detail}）",
+  modelSwitchNotAdopted: "智能体没有采用",
   modelSwitchNextMark: "下一条起用",
   modelSwitchPendingMark: "正在切换",
   accountDescription: "你在这台服务器上的 CoTeam 账户。",
@@ -763,7 +763,7 @@ const zhTW: Record<CoworkTextKey, string> = {
   startIntro:
     "在這台電腦上，或者在伺服器上。每台伺服器在自己的視窗裡開啟，本機工作區可以和它們同時開著。",
   startLocalTitle: "在這台電腦上工作",
-  startLocalHint: "這台電腦上的資料夾、對話和 agent，由 {product} 自己執行。",
+  startLocalHint: "這台電腦上的資料夾、對話和智慧體，由 {product} 自己執行。",
   startLocalOpen: "開啟本機工作區",
   startSaved: "伺服器",
   startEmpty: "還沒有新增伺服器。",
@@ -787,7 +787,7 @@ const zhTW: Record<CoworkTextKey, string> = {
   resourcesDisk: "磁碟",
   resourcesFree: "剩餘 {value}",
   resourcesWorkspace: "本工作區",
-  resourcesWorkspaceHint: "它自己的行程：agent、終端機、編譯",
+  resourcesWorkspaceHint: "它自己的行程：智慧體、終端機、編譯",
   resourcesLimit: "記憶體上限",
   resourcesPressureNormal: "正常",
   resourcesPressureWarning: "偏緊",
@@ -803,21 +803,21 @@ const zhTW: Record<CoworkTextKey, string> = {
   rateLimited: "請求太頻繁，稍後自動重試。",
   accessForbidden:
     "伺服器拒絕了這個請求。可能是這個網路位址因為請求太頻繁被暫時封鎖，時間到了會自動解除；一直這樣請聯絡團隊管理員。",
-  agentListLoading: "正在載入 Agent 列表…",
+  agentListLoading: "正在載入智慧體列表…",
   agentListLoadFailed: "讀取智慧體列表失敗。",
   agentListRetry: "重試",
   newOrOpenProject: "新增或開啟專案",
   gettingStartedTitle: "從這裡開始",
   gettingStartedAccount: "先在入口網站設定好 AI 帳戶",
   gettingStartedAccountHint:
-    "agent 要用你的 AI 帳戶才能工作。到入口網站「我的帳戶 → AI 帳戶」新增一個，再回到這裡。",
+    "智慧體要用你的 AI 帳戶才能工作。到入口網站「我的帳戶 → AI 帳戶」新增一個，再回到這裡。",
   gettingStartedProject: "新增或開啟一個專案",
   gettingStartedProjectHint:
     "取個名字，就在 {root} 下建立；也可以開啟那裡現有的資料夾。",
   gettingStartedProjectHintOpen: "一個專案就是一個資料夾，開啟你要工作的那個。",
-  gettingStartedAgent: "選一個 agent",
+  gettingStartedAgent: "選一個智慧體",
   gettingStartedAgentHint:
-    "在專案裡開一個新對話，從輸入框上方的清單裡選一個 agent。",
+    "在專案裡開一個新對話，從輸入框上方的清單裡選一個智慧體。",
   gettingStartedMessage: "送出第一則訊息",
   gettingStartedMessageHint: "寫下要它做的事，按 {key} 送出。",
   signInViaPortal: "到入口網站設定 AI 帳戶",
@@ -827,7 +827,7 @@ const zhTW: Record<CoworkTextKey, string> = {
   agentInstallBroken:
     "{agent} 沒裝完整（缺少本機平台的程式包），請到智慧體設定裡重新安裝。",
   agentInstallBrokenPortal:
-    "{agent} 沒裝完整（缺少本機平台的程式包），請管理員在入口網站 Agent 頁重新安裝。",
+    "{agent} 沒裝完整（缺少本機平台的程式包），請管理員在入口網站智慧體頁重新安裝。",
   agentNotInstalledPortal:
     "這台伺服器上還沒裝 {agent}，請管理員安裝 · 點擊複製說明傳給管理員",
   agentInstallCopyForAdmin: "複製給管理員",
@@ -988,9 +988,9 @@ const zhTW: Record<CoworkTextKey, string> = {
   modelSwitchAfterTurnHint: "這輪回覆繼續用 {from}，下一則訊息起用 {to}",
   modelSwitchApplied: "已切換模型：{from} → {to}（從下一則訊息起）",
   modelSwitchFailed: "切換到 {to} 失敗：{reason}，仍在用 {current}",
-  modelSwitchNoAnswer: "agent 10 秒內沒有回應",
-  modelSwitchAgentError: "agent 報錯（{detail}）",
-  modelSwitchNotAdopted: "agent 沒有採用",
+  modelSwitchNoAnswer: "智慧體 10 秒內沒有回應",
+  modelSwitchAgentError: "智慧體報錯（{detail}）",
+  modelSwitchNotAdopted: "智慧體沒有採用",
   modelSwitchNextMark: "下一則起用",
   modelSwitchPendingMark: "正在切換",
   accountDescription: "你在這台伺服器上的 CoTeam 帳戶。",

@@ -51,7 +51,7 @@ describe("what a model switch says", () => {
   it("says why a failed one failed and which model is still in use", () => {
     const failed = sw({ phase: "failed", failure: "no_answer" })
     expect(modelSwitchSentence(zh, failed)).toBe(
-      "切换到 Fable 失败：agent 10 秒内没有回应，仍在用 Opus"
+      "切换到 Fable 失败：智能体 10 秒内没有回应，仍在用 Opus"
     )
     const refused = sw({
       phase: "failed",
@@ -59,7 +59,7 @@ describe("what a model switch says", () => {
       detail: "unknown model",
     })
     expect(modelSwitchSentence(zh, refused)).toBe(
-      "切换到 Fable 失败：agent 报错（unknown model），仍在用 Opus"
+      "切换到 Fable 失败：智能体报错（unknown model），仍在用 Opus"
     )
     // Not taken: the model the agent still reports is the one named.
     const kept = sw({
@@ -68,7 +68,7 @@ describe("what a model switch says", () => {
       detail: "Sonnet",
     })
     expect(modelSwitchSentence(zh, kept)).toBe(
-      "切换到 Fable 失败：agent 没有采用，仍在用 Sonnet"
+      "切换到 Fable 失败：智能体没有采用，仍在用 Sonnet"
     )
   })
 

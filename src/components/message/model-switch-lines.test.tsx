@@ -41,7 +41,7 @@ describe("ModelSwitchLines", () => {
     )
     expect(applied).toHaveAttribute("data-phase", "applied")
     expect(failure).toHaveTextContent(
-      "切换到 Fable 失败：agent 10 秒内没有回应，仍在用 Opus"
+      "切换到 Fable 失败：智能体 10 秒内没有回应，仍在用 Opus"
     )
     expect(failure.querySelector(".text-destructive")).not.toBeNull()
   })

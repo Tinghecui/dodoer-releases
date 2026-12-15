@@ -80,7 +80,7 @@ describe("GettingStartedCard (AI QA #93)", () => {
     expect(steps).toHaveLength(3)
     expect(steps[0].textContent).toContain("新建或打开一个项目")
     expect(steps[0].textContent).toContain("/home/bob/projects")
-    expect(steps[1].textContent).toContain("选一个 agent")
+    expect(steps[1].textContent).toContain("选一个智能体")
     expect(steps[2].textContent).toContain("发出第一条消息")
     // The send key comes from the shortcut settings (Enter by default).
     expect(steps[2].textContent).toContain("Enter")

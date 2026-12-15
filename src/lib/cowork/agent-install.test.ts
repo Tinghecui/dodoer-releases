@@ -38,7 +38,7 @@ const text = (locale: string, info: CoworkInfo | null) =>
 describe("agentInstallBrokenTextKey", () => {
   it("behind the portal, sends the employee to an administrator (#1111)", () => {
     expect(text("zh-CN", PORTAL)).toBe(
-      "Codex 没装完整（缺少本机平台的程序包），请管理员在门户 Agent 页重装。"
+      "Codex 没装完整（缺少本机平台的程序包），请管理员在门户智能体页重装。"
     )
     expect(text("en", PORTAL)).toContain(
       "Ask an administrator to reinstall it on the portal's Agents page"

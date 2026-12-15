@@ -175,9 +175,14 @@
     {
       "id": 16,
       "feature": "留言、交给智能体",
-      "status": "stories-only",
-      "web": [],
-      "stories": "Y4 Y5，各走过 1 次"
+      "status": "partial",
+      "web": [
+        {
+          "file": "e2e/web/team-comments.spec.mjs",
+          "stories": ["Y6", "Y7"]
+        }
+      ],
+      "stories": "Y4 Y5，各走过 1 次；team-comments 的固定用例只盖 Y6（留言栏标已读只算到显示出来的那条，刚来的留言收件箱里仍算新的）和 Y7（交给智能体后登记失败显示「登记没成功 · 重试」、重试后消失、刷新后仍是「已交给智能体」），不看智能体有没有真的回话"
     },
     {
       "id": 17,

@@ -651,7 +651,7 @@ pub const WATCH_MARK: &str = watch_mark!();
 pub const WATCH_HEADER: &str = concat!(watch_mark!(), "codeg 后端自动发的提醒，不是用户说的话。");
 /// 巡检消息的最后一行。
 pub const WATCH_FOOTER: &str =
-    "按内置规矩处理：看清楚、写结论、告诉用户；插话、打断、代答照旧要用户授权。";
+    "按内置规矩处理：看清楚、写结论、告诉用户；跑完的先把结果和会话链接告诉用户再移出名单，只说「已移出」不算汇报；等人回答的把原话转告用户；插话、打断、代答照旧要用户授权。";
 /// 汇总那一段的标题。
 pub const WATCH_HEARTBEAT_HEADER: &str = "每小时汇总（名单里还在跑的会话）：";
 
@@ -1989,6 +1989,18 @@ mod tests {
     fn the_watch_header_starts_with_the_watch_mark() {
         assert_eq!(WATCH_MARK, "〔巡检〕");
         assert!(WATCH_HEADER.starts_with(WATCH_MARK));
+    }
+
+    /// #3028：巡检消息的最后一行写明先把结果和链接告诉用户再移出名单，
+    /// 等人回答的把原话转告用户；不能只回一句「已移出」。
+    #[test]
+    fn the_watch_footer_asks_to_report_results_before_removing() {
+        for point in ["结果", "链接", "再移出", "原话", "已移出", "授权"] {
+            assert!(
+                WATCH_FOOTER.contains(point),
+                "watch footer must mention `{point}`"
+            );
+        }
     }
 }
 

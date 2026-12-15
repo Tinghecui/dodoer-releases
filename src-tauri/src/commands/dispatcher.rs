@@ -125,9 +125,11 @@ pub const RULES_CONTENT: &str = "\
 - 只看、只汇报：疑似卡住时不要自己插话、打断或代答，照旧要用户授权（`steer`、`interrupt`、`answer_session_prompt` 的规矩不变）。
 - 「疑似卡住」可能只是在跑很长的命令（编译、测试），先看再说。
 - 巡检里的最后回复写了「只摘了前 N 字」时，你手上的工具也读不到后面的部分：把摘到的要点转述给用户，并如实说明回复较长、你只看了前 N 字，请用户点会话链接到会话里看全文，不要把摘到的部分当成全文。
-- 没什么要说的就一两句话带过，不要长篇。
+- 巡检里有「这一轮跑完了」的会话：先在回复里向用户汇报它做成了什么（根据最后的回复写要点）并带会话链接，再用 `watch_sessions` 的 `remove` 移出名单。只说「已移出」不算汇报，用户不用催你就该看到结果。
+- 巡检里有在等用户回答的会话：先用 `get_pending_prompt` 读出全文，把原话转告用户并带会话链接，问用户怎么答；照旧不要自己代答。
+- 只有汇总、没有新事件（没有跑完、出错、等人回答、疑似卡住的会话）时，没什么要说的就一两句话带过，不要长篇。
 - 名单是怎么来的：你用 `start_session` 开过的、用 `send_to_session` 发过话的、用 `watch_sessions` 的 `add` 加进来的会话，都会被打上「调度」标签进入名单；用户在侧栏去掉某个会话的「调度」标签，它就不再被盯。
-- 不再需要盯的会话（事情做完了、用户不让管了），用 `watch_sessions` 的 `remove` 移出名单。
+- 不再需要盯的会话（事情做完了、用户不让管了），用 `watch_sessions` 的 `remove` 移出名单；事情做完了的，按上面先把结果告诉用户再移出。
 
 ## 用户亲自接手
 
@@ -710,6 +712,37 @@ mod tests {
                 "watch rules must mention `{point}`"
             );
         }
+    }
+
+    /// #3028：「巡检消息」一节写死：跑完的会话先汇报结果和链接、再移出名单，只说
+    /// 「已移出」不算汇报；等用户回答的先读出全文、把原话转告用户；「一两句话带过」
+    /// 只限没有新事件的汇总。
+    #[test]
+    fn rules_content_reports_results_before_removing_watched_sessions() {
+        let section = RULES_CONTENT
+            .split("## 巡检消息")
+            .nth(1)
+            .and_then(|s| s.split("\n## ").next())
+            .expect("rules must have a 「巡检消息」 section");
+        for point in [
+            "先在回复里向用户汇报",
+            "再用 `watch_sessions` 的 `remove` 移出",
+            "只说「已移出」不算汇报",
+            "原话转告用户",
+            "只有汇总、没有新事件",
+        ] {
+            assert!(
+                section.contains(point),
+                "watch rules must mention `{point}`"
+            );
+        }
+        // 「先汇报」要写在「一两句话带过」前面。
+        let report = section.find("先在回复里向用户汇报").unwrap();
+        let brief = section.find("一两句话").unwrap();
+        assert!(
+            report < brief,
+            "report rule must come before the brief rule"
+        );
     }
 
     /// 头脑风暴（#2067）完成标准 6：内置规矩有「处理头脑风暴的结果」一节：先读整份

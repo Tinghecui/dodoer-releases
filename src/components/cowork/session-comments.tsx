@@ -89,22 +89,38 @@ interface OwnCommentsState {
    * 留言列表里给的 `forwardedAt`。
    */
   forwarded: Record<string, true>
+  /**
+   * 已经放进排队区、但服务器登记（`comment_forwarded`）最近一次没成功的留言：
+   * `<会话号>/<留言 id>`（#2986）。留言旁边显示「登记没成功 · 重试」。
+   */
+  unrecorded: Record<string, true>
   open: (id: string) => void
   close: () => void
   markForwarded: (id: string, commentId: string) => void
+  setUnrecorded: (id: string, commentId: string, on: boolean) => void
   reset: () => void
 }
 
 export const useOwnCommentsStore = create<OwnCommentsState>((set) => ({
   openFor: null,
   forwarded: {},
+  unrecorded: {},
   open: (id) => set({ openFor: id }),
   close: () => set((s) => (s.openFor ? { openFor: null } : {})),
   markForwarded: (id, commentId) =>
     set((s) => ({
       forwarded: { ...s.forwarded, [`${id}/${commentId}`]: true },
     })),
-  reset: () => set({ openFor: null, forwarded: {} }),
+  setUnrecorded: (id, commentId, on) =>
+    set((s) => {
+      const key = `${id}/${commentId}`
+      if (on === (s.unrecorded[key] === true)) return {}
+      const unrecorded = { ...s.unrecorded }
+      if (on) unrecorded[key] = true
+      else delete unrecorded[key]
+      return { unrecorded }
+    }),
+  reset: () => set({ openFor: null, forwarded: {}, unrecorded: {} }),
 }))
 
 /** 收件箱等处用：打开自己某个会话的留言栏（会话本身由调用方切过去）。 */
@@ -206,6 +222,85 @@ export function commentDraftKey(
 ): string {
   const account = `${encodeURIComponent(viewer.portalUrl ?? "")}|${encodeURIComponent(viewer.name)}`
   return `comment:${account}:${owner}/${id}`
+}
+
+/**
+ * 交给了智能体、服务器还没登记上（`comment_forwarded` 没成功）的留言存在哪
+ * （#2986）：写法照 `commentDraftKey`，带上当前团队账号，换了账号看不到、
+ * 也不会替别的账号补登。值是留言 id 的 JSON 数组。
+ */
+export function commentForwardPendingKey(
+  viewer: CommentDraftViewer,
+  owner: string,
+  id: string
+): string {
+  const account = `${encodeURIComponent(viewer.portalUrl ?? "")}|${encodeURIComponent(viewer.name)}`
+  return `comment-forward:${account}:${owner}/${id}`
+}
+
+function readForwardPending(key: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(key)
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === "string")
+      : []
+  } catch {
+    return []
+  }
+}
+
+function writeForwardPending(key: string, ids: string[]): void {
+  try {
+    if (ids.length > 0) window.localStorage.setItem(key, JSON.stringify(ids))
+    else window.localStorage.removeItem(key)
+  } catch {
+    // 存不下（隐私模式、满了）：这次打开期间内存里的「已交」照样挡住重复入队。
+  }
+}
+
+function addForwardPending(key: string, commentId: string): void {
+  const ids = readForwardPending(key)
+  if (!ids.includes(commentId)) writeForwardPending(key, [...ids, commentId])
+}
+
+function removeForwardPending(key: string, commentId: string): void {
+  const ids = readForwardPending(key)
+  if (ids.includes(commentId)) {
+    writeForwardPending(
+      key,
+      ids.filter((x) => x !== commentId)
+    )
+  }
+}
+
+/**
+ * 告诉服务器这条留言交给了智能体（#2986）。成功了清掉本地的待登记记录；
+ * 留言已经不在了（not_found）也清掉，没什么可登记的；别的失败留着记录，
+ * 留言旁边显示「登记没成功 · 重试」，下次打开留言栏再补。服务器重复登记
+ * 只记第一次（#2984），补登多一次没关系。
+ */
+function registerForward(
+  pendingKey: string,
+  id: string,
+  commentId: string
+): void {
+  const store = useOwnCommentsStore.getState()
+  store.setUnrecorded(id, commentId, false)
+  teamCommentForwarded(id, commentId).then(
+    () => {
+      removeForwardPending(pendingKey, commentId)
+      useOwnCommentsStore.getState().setUnrecorded(id, commentId, false)
+    },
+    (err: unknown) => {
+      const e = toCoworkTeamError(err)
+      if (e.code === "not_found") {
+        removeForwardPending(pendingKey, commentId)
+        return
+      }
+      useOwnCommentsStore.getState().setUnrecorded(id, commentId, true)
+    }
+  )
 }
 
 /**
@@ -1049,47 +1144,88 @@ function OwnSessionCommentsPanel({
   const t = useTranslations("CoworkTeam")
   const api = useSessionComments(owner, id, true)
   const forwarded = useOwnCommentsStore((s) => s.forwarded)
+  const unrecorded = useOwnCommentsStore((s) => s.unrecorded)
   const isOwner = api.page?.isOwner === true
   const asideRef = useRef<HTMLElement>(null)
   useRoomForComments(asideRef)
+  const viewerPortal = useCoworkTeamStore((s) => s.status?.portalUrl ?? null)
+  const pendingKey = commentForwardPendingKey(
+    { name: owner, portalUrl: viewerPortal },
+    owner,
+    id
+  )
+
+  // 打开留言栏时补登上次没登记上的转交（#2986）：先记成「已交」，补登期间
+  // 按钮点不了，不会再放进排队区。
+  useEffect(() => {
+    const store = useOwnCommentsStore.getState()
+    for (const commentId of readForwardPending(pendingKey)) {
+      store.markForwarded(id, commentId)
+      registerForward(pendingKey, id, commentId)
+    }
+  }, [pendingKey, id])
 
   const forward = useCallback(
     (comment: TeamComment) => {
       const store = useOwnCommentsStore.getState()
       if (comment.forwardedAt || store.forwarded[`${id}/${comment.id}`]) return
-      // 先记下来再入队：连点两下也只进一次排队区。
+      // 先记下来再入队：连点两下也只进一次排队区。本地也存一份待登记的，
+      // 登记没成功、刷新了也知道它已经交过（#2986）。
       store.markForwarded(id, comment.id)
+      addForwardPending(pendingKey, comment.id)
       onForward(forwardedCommentText(comment.authorLabel, comment.body))
-      void teamCommentForwarded(id, comment.id).catch(() => {})
+      registerForward(pendingKey, id, comment.id)
     },
-    [id, onForward]
+    [id, onForward, pendingKey]
   )
 
   const renderForward = useCallback(
     (comment: TeamComment) => {
       if (!isOwner) return null
-      // 服务器记下的转交（刷新、换浏览器后还在）或这次刚点的，都算已交。
+      // 服务器记下的转交（刷新、换浏览器后还在）、这次刚点的、本地还等着
+      // 登记的，都算已交。
       const done =
         comment.forwardedAt !== null ||
         forwarded[`${id}/${comment.id}`] === true
+      const failed = unrecorded[`${id}/${comment.id}`] === true
       return (
-        <button
-          type="button"
-          data-comment-forward=""
-          disabled={done}
-          onClick={() => forward(comment)}
-          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[0.6875rem] text-muted-foreground hover:bg-[var(--g-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-60"
-        >
-          {done ? (
-            <Check aria-hidden="true" className="h-3 w-3" />
-          ) : (
-            <Bot aria-hidden="true" className="h-3 w-3" />
+        <>
+          <button
+            type="button"
+            data-comment-forward=""
+            disabled={done}
+            onClick={() => forward(comment)}
+            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[0.6875rem] text-muted-foreground hover:bg-[var(--g-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-60"
+          >
+            {done ? (
+              <Check aria-hidden="true" className="h-3 w-3" />
+            ) : (
+              <Bot aria-hidden="true" className="h-3 w-3" />
+            )}
+            {done ? t("commentForwarded") : t("commentForward")}
+          </button>
+          {failed && (
+            <span
+              role="status"
+              data-comment-forward-unrecorded=""
+              className="inline-flex items-center gap-1 text-[0.6875rem] text-destructive"
+            >
+              {t("commentForwardUnrecorded")}
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                aria-label={t("commentForwardRetryLabel")}
+                onClick={() => registerForward(pendingKey, id, comment.id)}
+                className="rounded-md px-1 underline underline-offset-2 hover:bg-[var(--g-hover)]"
+              >
+                {t("commentForwardRetry")}
+              </button>
+            </span>
           )}
-          {done ? t("commentForwarded") : t("commentForward")}
-        </button>
+        </>
       )
     },
-    [isOwner, forwarded, id, forward, t]
+    [isOwner, forwarded, unrecorded, id, forward, pendingKey, t]
   )
 
   return (

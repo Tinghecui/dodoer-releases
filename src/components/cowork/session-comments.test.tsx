@@ -25,6 +25,7 @@ import {
   SessionCommentsButton,
   forwardedCommentText,
   commentDraftKey,
+  commentForwardPendingKey,
   useOwnCommentsStore,
 } from "./session-comments"
 
@@ -1268,6 +1269,106 @@ describe("own conversation comments", () => {
     expect(
       screen.getAllByRole("button", { name: "Give to my agent" })
     ).toHaveLength(1)
+  })
+
+  // #2986 第 2 行：转交登记（comment_forwarded）失败看得见、能重试、刷新后补登。
+  const PENDING_KEY = commentForwardPendingKey(
+    { name: "member-c", portalUrl: "https://portal.example.com" },
+    "member-c",
+    "7"
+  )
+
+  it("#2986：登记失败时这条留言旁边显示「已放进排队区，登记没成功」和重试，点重试成功后提示消失", async () => {
+    makeAvailable()
+    api.teamComments.mockResolvedValue(
+      commentsPage([comment({ id: "c5" })], true)
+    )
+    api.teamCommentForwarded.mockRejectedValueOnce(new Error("offline"))
+    wrap(<OwnConversation conversationId={7} />)
+    act(() => useOwnCommentsStore.getState().open("7"))
+    await flush()
+    fireEvent.click(screen.getByRole("button", { name: "Give to my agent" }))
+    await flush()
+
+    // 留言照样进了排队区，按钮是「已交」，旁边写明登记没成功。
+    expect(queueItems()).toHaveLength(1)
+    const done = screen.getByRole("button", { name: "Given to agent" })
+    expect((done as HTMLButtonElement).disabled).toBe(true)
+    const item = document.querySelector('[data-comment-id="c5"]')!
+    expect(item.textContent).toContain("Added to the queue, but not recorded")
+    expect(window.localStorage.getItem(PENDING_KEY)).toBe('["c5"]')
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry recording" }))
+    await flush()
+    expect(api.teamCommentForwarded).toHaveBeenCalledTimes(2)
+    expect(api.teamCommentForwarded).toHaveBeenLastCalledWith("7", "c5")
+    expect(item.textContent).not.toContain("not recorded")
+    expect(screen.queryByRole("button", { name: "Retry recording" })).toBeNull()
+    expect(window.localStorage.getItem(PENDING_KEY)).toBeNull()
+    // 重试只补登记，不会再放进排队区。
+    expect(queueItems()).toHaveLength(1)
+  })
+
+  it("#2986：刷新（重新挂载）后打开留言栏自动补登一次，期间按钮保持「已交」、不会再入队，成功后清掉本地记录", async () => {
+    makeAvailable()
+    api.teamComments.mockResolvedValue(
+      commentsPage([comment({ id: "c5" })], true)
+    )
+    api.teamCommentForwarded.mockRejectedValueOnce(new Error("offline"))
+    const first = wrap(<OwnConversation conversationId={7} />)
+    act(() => useOwnCommentsStore.getState().open("7"))
+    await flush()
+    fireEvent.click(screen.getByRole("button", { name: "Give to my agent" }))
+    await flush()
+    expect(api.teamCommentForwarded).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    // 刷新：内存里的记录都没了，服务器也还没记下转交时间。
+    act(() => useOwnCommentsStore.getState().reset())
+    let finish: () => void = () => {}
+    api.teamCommentForwarded.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finish = resolve))
+    )
+    wrap(<OwnConversation conversationId={7} />)
+    act(() => useOwnCommentsStore.getState().open("7"))
+    await flush()
+
+    expect(api.teamCommentForwarded).toHaveBeenCalledTimes(2)
+    expect(api.teamCommentForwarded).toHaveBeenLastCalledWith("7", "c5")
+    // 补登还没回来：按钮是「已交」、点不了，排队区里没有新的。
+    const done = screen.getByRole("button", { name: "Given to agent" })
+    expect((done as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(done)
+    expect(queueItems()).toEqual([])
+    expect(
+      screen.queryByRole("button", { name: "Give to my agent" })
+    ).toBeNull()
+
+    await act(async () => finish())
+    await flush()
+    expect(window.localStorage.getItem(PENDING_KEY)).toBeNull()
+    expect(api.teamCommentForwarded).toHaveBeenCalledTimes(2)
+    expect(
+      document.querySelector('[data-comment-id="c5"]')!.textContent
+    ).not.toContain("not recorded")
+  })
+
+  it("#2986：补登时留言已经删了（not_found），本地记录清掉、不再显示登记失败", async () => {
+    makeAvailable()
+    window.localStorage.setItem(PENDING_KEY, '["c9"]')
+    api.teamComments.mockResolvedValue(
+      commentsPage([comment({ id: "c5" })], true)
+    )
+    api.teamCommentForwarded.mockRejectedValueOnce({
+      code: "not_found",
+      message: "没有这条留言",
+    })
+    wrap(<OwnConversation conversationId={7} />)
+    act(() => useOwnCommentsStore.getState().open("7"))
+    await flush()
+    expect(api.teamCommentForwarded).toHaveBeenCalledWith("7", "c9")
+    expect(window.localStorage.getItem(PENDING_KEY)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Retry recording" })).toBeNull()
   })
 
   it("a polled new comment only updates the hint and thread; the queue stays as it was", async () => {

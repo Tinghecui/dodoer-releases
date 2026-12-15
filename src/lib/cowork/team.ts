@@ -990,6 +990,55 @@ export async function teamGroupNoticeDismiss(noticeId: string): Promise<void> {
   })
 }
 
+/** 收件箱「全部标已读」一次要标的东西（#2986 第 6 行）。进组邀请不在里面。 */
+export interface TeamInboxSeenRequest {
+  /** `upTo`：卡片上最新那条的 id，服务器只标到它；老控制面没给时不带。 */
+  comments: { owner: string; id: string; upTo?: number }[]
+  shares: { owner: string; id: string }[]
+  /** 进组提示的编号（界面里是文字，发成数字）。 */
+  notices: string[]
+}
+
+export interface TeamInboxSeen {
+  skipped: number
+  /** 标完以后服务器的 summary；没回（或格式不对）时是 null。 */
+  summary: CoworkTeamSummary | null
+}
+
+/**
+ * 收件箱「全部标已读」一次做完（`inbox_seen`）：留言、分享、进组提示放在一个
+ * 请求里，服务器回标完以后的 summary。老控制面没有这个操作，回 400「不认识的
+ * 操作」，用 `isUnknownTeamOpError` 认出来以后调用方退回一条一条标。
+ */
+export async function teamInboxSeen(
+  req: TeamInboxSeenRequest
+): Promise<TeamInboxSeen> {
+  const comments = req.comments.map((c) => {
+    const x: Record<string, unknown> = { owner: c.owner, id: c.id }
+    if (c.upTo !== undefined) x.upTo = c.upTo
+    return x
+  })
+  const shares = req.shares.map((x) => ({ owner: x.owner, id: x.id }))
+  const notices = req.notices.map(teamNumericId)
+  const r = obj(
+    await callCoworkTeam("inbox_seen", { comments, shares, notices })
+  )
+  const summary =
+    r.summary && typeof r.summary === "object" && !Array.isArray(r.summary)
+      ? normalizeTeamSummary(r.summary)
+      : null
+  return { skipped: count(r.skipped), summary }
+}
+
+/**
+ * 控制面不认识这个操作（老版本，回 400 `invalid`「不认识的操作：…」，
+ * control/src/core/service/team.ts 的 workspaceTeam）。
+ */
+export function isUnknownTeamOpError(err: unknown): boolean {
+  if (!(err instanceof CoworkTeamError)) return false
+  return err.code === "invalid" && err.message.startsWith("不认识的操作")
+}
+
 /**
  * 接受 / 拒绝进组邀请（#2591）。组的编号 `group` 和 `id` 两个名字都给：
  * 本仓库这时拉到的控制面还没有这两个操作，两种写法都认得。

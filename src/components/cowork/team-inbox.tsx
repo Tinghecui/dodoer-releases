@@ -12,8 +12,8 @@
 //
 // 点一条：分享 → 主区域只读打开并调 `shared_seen`；自己会话的留言 → 切到那个
 // 会话、打开留言栏并调 `comments_seen`；别人会话里的回复 → 只读打开那个会话并调
-// `comments_seen`。每条可以单独标已读，也可以全部标已读；进组提示是「知道了」，
-// 调 `group_notice_dismiss`。标完先在本地把 `summary` 的数字减掉，下一次轮询
+// `comments_seen`。每条可以单独标已读，也可以全部标已读（一次 `inbox_seen`，
+// 老控制面不认时退回逐条）；进组提示是「知道了」，调 `group_notice_dismiss`。标完先在本地把 `summary` 的数字减掉，下一次轮询
 // 再以服务端为准。别人写的字（名字、标题、说明）一律按纯文字画。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -33,6 +33,8 @@ import {
   teamGroupInviteAccept,
   teamGroupInviteDecline,
   teamGroupNoticeDismiss,
+  teamInboxSeen,
+  isUnknownTeamOpError,
   teamShared,
   teamSharedSeen,
   teamView,
@@ -279,6 +281,24 @@ export function TeamInbox({
   )
 }
 
+/** 「全部标已读」里的留言会话：找不出是谁的会话的跳过；有卡片上那条的 id 就带上。 */
+function compactComments(
+  sessions: readonly TeamCommentUnreadSession[],
+  ownerOf: (s: TeamCommentUnreadSession) => string
+): { owner: string; id: string; upTo?: number }[] {
+  const out: { owner: string; id: string; upTo?: number }[] = []
+  for (const s of sessions) {
+    const owner = ownerOf(s)
+    if (!owner) continue
+    out.push(
+      s.lastId === undefined
+        ? { owner, id: s.id }
+        : { owner, id: s.id, upTo: s.lastId }
+    )
+  }
+  return out
+}
+
 function TeamInboxButton({
   onOpenOwnSession,
   onOpenEntry,
@@ -379,27 +399,48 @@ function TeamInboxButton({
     []
   )
 
-  const markShareSeen = useCallback(
-    (item: TeamSharedItem) => {
+  // 标已读分两步：本地先拿掉（数字减掉、列表里去掉），再发请求。「全部标已读」
+  // 先把每条在本地拿掉，再一次发 inbox_seen；老控制面不认时只补发请求，本地
+  // 不再减第二次。
+  // 分享在本地拿掉；已经在标了（shared_seen 还没回来）返回 false。
+  const hideShare = useCallback(
+    (item: TeamSharedItem): boolean => {
       const key = sessionKey(item)
-      if (pendingSeen.current.has(key)) return
+      if (pendingSeen.current.has(key)) return false
       pendingSeen.current.add(key)
       setShared((prev) =>
         prev ? prev.filter((x) => sessionKey(x) !== key) : prev
       )
       patch(withoutShares(1))
-      const done = () => {
-        pendingSeen.current.delete(key)
-      }
-      teamSharedSeen(item.owner, item.id).then(done, done)
+      return true
     },
     [patch]
   )
 
-  const markCommentsSeen = useCallback(
+  const sendShareSeen = useCallback((item: TeamSharedItem) => {
+    const key = sessionKey(item)
+    const done = () => {
+      pendingSeen.current.delete(key)
+    }
+    teamSharedSeen(item.owner, item.id).then(done, done)
+  }, [])
+
+  const markShareSeen = useCallback(
+    (item: TeamSharedItem) => {
+      if (hideShare(item)) sendShareSeen(item)
+    },
+    [hideShare, sendShareSeen]
+  )
+
+  const commentOwner = useCallback(
+    (session: TeamCommentUnreadSession) =>
+      session.owner || (session.mine ? me : ""),
+    [me]
+  )
+
+  const sendCommentsSeen = useCallback(
     (session: TeamCommentUnreadSession) => {
-      patch(withoutCommentSession(session))
-      const owner = session.owner || (session.mine ? me : "")
+      const owner = commentOwner(session)
       if (!owner) return
       // 卡片上那条的 id 带上，服务器只标到它：卡片画出来以后别人刚写的还算新的
       // （#2986）；老控制面不给 lastId，照旧不带。
@@ -409,15 +450,27 @@ function TeamInboxButton({
           : teamCommentsSeen(owner, session.id, session.lastId)
       void seen.catch(() => {})
     },
-    [patch, me]
+    [commentOwner]
   )
+
+  const markCommentsSeen = useCallback(
+    (session: TeamCommentUnreadSession) => {
+      patch(withoutCommentSession(session))
+      sendCommentsSeen(session)
+    },
+    [patch, sendCommentsSeen]
+  )
+
+  const sendNoticeDismiss = useCallback((notice: TeamGroupNotice) => {
+    void teamGroupNoticeDismiss(notice.id).catch(() => {})
+  }, [])
 
   const dismissNotice = useCallback(
     (notice: TeamGroupNotice) => {
       patch(withoutNotice(notice.id))
-      void teamGroupNoticeDismiss(notice.id).catch(() => {})
+      sendNoticeDismiss(notice)
     },
-    [patch]
+    [patch, sendNoticeDismiss]
   )
 
   // 接受或拒绝一份进组邀请：成功了才从收件箱拿掉（再马上重拉一次 summary）；
@@ -547,13 +600,84 @@ function TeamInboxButton({
     // 分享，标它们会先把数字减到零，再取就会以为没有新分享、跳过现拉。
     const sharedNew = useCoworkTeamStore.getState().summary?.sharedNew ?? 0
     const stale = shared === null || error !== null || sharedPending.current
-    for (const entry of entries) markEntry(entry)
-    if (stale && sharedNew > 0) {
+    // 手上显示的条目先在本地拿掉，再一次发 inbox_seen（#2986 第 6 行）。
+    // 进组邀请只能本人点接受或拒绝，不在里面。
+    const shares: TeamSharedItem[] = []
+    const comments: TeamCommentUnreadSession[] = []
+    const notices: TeamGroupNotice[] = []
+    for (const entry of entries) {
+      if (entry.kind === "share") {
+        if (hideShare(entry.item)) shares.push(entry.item)
+      } else if (entry.kind === "group") {
+        patch(withoutNotice(entry.notice.id))
+        notices.push(entry.notice)
+      } else if (entry.kind === "comment" || entry.kind === "reply") {
+        patch(withoutCommentSession(entry.session))
+        comments.push(entry.session)
+      }
+    }
+    const refetching = stale && sharedNew > 0
+    if (refetching) {
       fetchShared((list) => {
         for (const x of list) if (x.isNew) markShareSeen(x)
       })
     }
-  }, [entries, markEntry, shared, error, fetchShared, markShareSeen])
+    const wireComments = compactComments(comments, commentOwner)
+    if (
+      wireComments.length === 0 &&
+      shares.length === 0 &&
+      notices.length === 0
+    )
+      return
+    const release = () => {
+      for (const x of shares) pendingSeen.current.delete(sessionKey(x))
+    }
+    teamInboxSeen({
+      comments: wireComments,
+      shares: shares.map((x) => ({ owner: x.owner, id: x.id })),
+      notices: notices.map((n) => n.id),
+    }).then(
+      (r) => {
+        release()
+        // 用服务器标完以后的 summary 刷新：标的时候别人刚写的那条还算新的。
+        const next = r.summary
+        if (!next) return
+        // 分享这边还有逐条标的在路上（上面现拉后的补标、之前单条点的
+        // shared_seen）时，这份 summary 的新分享数可能还数着它们：新分享数
+        // 用本地的，也不重拉分享列表（重拉会顶掉现拉的那次，补标就不做了）。
+        const sharesSettling = refetching || pendingSeen.current.size > 0
+        patch((cur) =>
+          sharesSettling ? { ...next, sharedNew: cur.sharedNew } : next
+        )
+        if (!sharesSettling && mounted.current && next.sharedNew > 0)
+          loadShared()
+      },
+      (err: unknown) => {
+        // 老控制面不认 inbox_seen：退回一条一条标（本地已经减过，只补发请求）。
+        // 别的失败照旧不提示，下一次轮询以服务器为准。
+        if (!isUnknownTeamOpError(toCoworkTeamError(err))) {
+          release()
+          return
+        }
+        for (const x of shares) sendShareSeen(x)
+        for (const s of comments) sendCommentsSeen(s)
+        for (const n of notices) sendNoticeDismiss(n)
+      }
+    )
+  }, [
+    entries,
+    shared,
+    error,
+    fetchShared,
+    markShareSeen,
+    hideShare,
+    patch,
+    commentOwner,
+    sendShareSeen,
+    sendCommentsSeen,
+    sendNoticeDismiss,
+    loadShared,
+  ])
 
   // 几个组长的名字连起来：中日文用顿号，阿拉伯文用阿拉伯逗号，其余用逗号。
   const leadersOf = useCallback(

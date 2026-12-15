@@ -33,6 +33,8 @@ import {
   teamGroupInviteAccept,
   teamGroupInviteDecline,
   teamGroupNoticeDismiss,
+  teamInboxSeen,
+  isUnknownTeamOpError,
   teamSearch,
   teamSessionId,
   teamStateLabelKey,
@@ -1006,6 +1008,65 @@ describe("编号按契约发成数字（#1390）", () => {
     expect(target).toEqual({ type: "group", id: 1 })
     await teamUnshare("75", { type: "user", name: "bob" })
     expect(lastArgs().target).toEqual({ type: "user", name: "bob" })
+  })
+})
+
+describe("收件箱全部标已读一次请求（#2986 第 6 行）", () => {
+  beforeEach(() => {
+    env.call.mockReset()
+  })
+
+  it("inbox_seen：留言带 upTo（没给就不带）、分享、进组提示编号是数字；返回的 summary 读进来", async () => {
+    env.call.mockResolvedValue({
+      skipped: 1,
+      summary: { sharedNew: 0, commentUnread: { total: 1, sessions: [] } },
+    })
+    const r = await teamInboxSeen({
+      comments: [
+        { owner: "member-a", id: "7", upTo: 15 },
+        { owner: "member-c", id: "42" },
+      ],
+      shares: [{ owner: "member-b", id: "11" }],
+      notices: ["3"],
+    })
+    expect(env.call).toHaveBeenCalledTimes(1)
+    expect(lastArgs()).toEqual({
+      op: "inbox_seen",
+      comments: [
+        { owner: "member-a", id: "7", upTo: 15 },
+        { owner: "member-c", id: "42" },
+      ],
+      shares: [{ owner: "member-b", id: "11" }],
+      notices: [3],
+    })
+    expect(r.skipped).toBe(1)
+    expect(r.summary?.commentUnread.total).toBe(1)
+    expect(r.summary?.sharedNew).toBe(0)
+  })
+
+  it("没回 summary 时是 null", async () => {
+    env.call.mockResolvedValue({})
+    const r = await teamInboxSeen({ comments: [], shares: [], notices: [] })
+    expect(r).toEqual({ skipped: 0, summary: null })
+  })
+
+  it("老控制面回 400「不认识的操作」认得出来，别的错误不算", async () => {
+    env.call.mockRejectedValue({
+      error: { code: "invalid", message: "不认识的操作：inbox_seen" },
+    })
+    const err = await teamInboxSeen({
+      comments: [],
+      shares: [],
+      notices: [],
+    }).catch((e: unknown) => e)
+    expect(isUnknownTeamOpError(err)).toBe(true)
+    expect(
+      isUnknownTeamOpError(new CoworkTeamError("invalid", "upTo 要是整数"))
+    ).toBe(false)
+    expect(isUnknownTeamOpError(new CoworkTeamError("unknown", "boom"))).toBe(
+      false
+    )
+    expect(isUnknownTeamOpError(new Error("不认识的操作：x"))).toBe(false)
   })
 })
 

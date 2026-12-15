@@ -26,6 +26,7 @@ const api = vi.hoisted(() => ({
   teamGroupInviteDecline: vi.fn<(id: string) => Promise<void>>(),
   refreshCoworkTeamSummary: vi.fn<() => Promise<boolean>>(),
   teamView: vi.fn(),
+  teamInboxSeen: vi.fn(),
   call: vi.fn(),
 }))
 vi.mock("@/lib/cowork/team", async (importOriginal) => {
@@ -40,6 +41,7 @@ vi.mock("@/lib/cowork/team", async (importOriginal) => {
     teamGroupInviteDecline: api.teamGroupInviteDecline,
     refreshCoworkTeamSummary: api.refreshCoworkTeamSummary,
     teamView: api.teamView,
+    teamInboxSeen: api.teamInboxSeen,
   }
 })
 // 团队功能不可用时一个请求都不能发：命令层也盯着。
@@ -167,6 +169,7 @@ beforeEach(() => {
   api.teamGroupInviteDecline.mockReset().mockResolvedValue(undefined)
   api.refreshCoworkTeamSummary.mockReset().mockResolvedValue(true)
   api.teamView.mockReset().mockRejectedValue(new Error("not called"))
+  api.teamInboxSeen.mockReset().mockResolvedValue({ skipped: 0, summary: null })
   api.call.mockReset().mockResolvedValue({})
 })
 
@@ -468,13 +471,92 @@ describe("TeamInbox", () => {
     // 标已读不打开会话。
     expect(useCoworkTeamStore.getState().viewing).toBeNull()
 
+    api.teamSharedSeen.mockClear()
+    api.teamCommentsSeen.mockClear()
     fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
-    expect(api.teamSharedSeen).toHaveBeenCalledWith("member-b", "11")
-    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-c", "42")
-    expect(api.teamGroupNoticeDismiss).toHaveBeenCalledWith("n1")
+    // 全部标已读只发一个 inbox_seen（#2986 第 6 行），不再一条一条发。
+    expect(api.teamInboxSeen).toHaveBeenCalledTimes(1)
+    expect(api.teamInboxSeen).toHaveBeenCalledWith({
+      comments: [{ owner: "member-c", id: "42" }],
+      shares: [{ owner: "member-b", id: "11" }],
+      notices: ["n1"],
+    })
+    expect(api.teamSharedSeen).not.toHaveBeenCalled()
+    expect(api.teamCommentsSeen).not.toHaveBeenCalled()
+    expect(api.teamGroupNoticeDismiss).not.toHaveBeenCalled()
     await waitFor(() => expect(itemKeys()).toEqual([]))
     expect(teamInboxUnread(useCoworkTeamStore.getState().summary)).toBe(0)
     expect(useOwnCommentsStore.getState().openFor).toBeNull()
+  })
+
+  it("全部标已读用 inbox_seen 回来的 summary 刷新收件箱（标的时候别人刚写的那条还在）", async () => {
+    const after: CoworkTeamSummary = {
+      sharedNew: 0,
+      commentUnread: {
+        total: 1,
+        sessions: [
+          {
+            owner: "member-a",
+            ownerLabel: "小王",
+            id: "7",
+            title: "Their session",
+            mine: false,
+            count: 1,
+          },
+        ],
+      },
+      groupNotices: [],
+    }
+    api.teamInboxSeen.mockResolvedValue({ skipped: 0, summary: after })
+    makeAvailable()
+    renderInbox()
+    await openInbox()
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
+    await waitFor(() =>
+      expect(useCoworkTeamStore.getState().summary).toEqual(after)
+    )
+    await waitFor(() => expect(itemKeys()).toEqual(["reply:member-a/7"]))
+    expect(teamInboxUnread(useCoworkTeamStore.getState().summary)).toBe(1)
+    // 这是自己标完拿回来的，不再重拉分享列表。
+    expect(api.teamShared).toHaveBeenCalledTimes(1)
+  })
+
+  it("老控制面不认 inbox_seen（400 不认识的操作）：退回一条一条标", async () => {
+    api.teamInboxSeen.mockRejectedValue({
+      error: { code: "invalid", message: "不认识的操作：inbox_seen" },
+    })
+    makeAvailable()
+    renderInbox()
+    await openInbox()
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
+    expect(api.teamInboxSeen).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(api.teamGroupNoticeDismiss).toHaveBeenCalledWith("n1")
+    )
+    expect(api.teamSharedSeen).toHaveBeenCalledTimes(1)
+    expect(api.teamSharedSeen).toHaveBeenCalledWith("member-b", "11")
+    expect(api.teamCommentsSeen).toHaveBeenCalledTimes(2)
+    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-c", "42")
+    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "7")
+    expect(api.teamGroupNoticeDismiss).toHaveBeenCalledTimes(1)
+    // 本地的数字只减一次，不会减成负的。
+    expect(useCoworkTeamStore.getState().summary?.sharedNew).toBe(0)
+    expect(teamInboxUnread(useCoworkTeamStore.getState().summary)).toBe(0)
+    expect(itemKeys()).toEqual([])
+  })
+
+  it("inbox_seen 别的失败（比如断网）不退回逐条做", async () => {
+    api.teamInboxSeen.mockRejectedValue(new Error("network down"))
+    makeAvailable()
+    renderInbox()
+    await openInbox()
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(api.teamSharedSeen).not.toHaveBeenCalled()
+    expect(api.teamCommentsSeen).not.toHaveBeenCalled()
+    expect(api.teamGroupNoticeDismiss).not.toHaveBeenCalled()
   })
 
   it("分享列表还在加载时，全部标已读也把新分享标掉", async () => {
@@ -513,13 +595,102 @@ describe("TeamInbox", () => {
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
     )
     fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
-    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-c", "42")
-    expect(api.teamGroupNoticeDismiss).toHaveBeenCalledWith("n1")
+    // 手上没有分享列表：留言和进组提示先一次标掉，分享现拉回来再标。
+    expect(api.teamInboxSeen).toHaveBeenCalledWith({
+      comments: [
+        { owner: "member-c", id: "42" },
+        { owner: "member-a", id: "7" },
+      ],
+      shares: [],
+      notices: ["n1"],
+    })
     await waitFor(() =>
       expect(api.teamSharedSeen).toHaveBeenCalledWith("member-b", "11")
     )
     await waitFor(() => expect(itemKeys()).toEqual([]))
     expect(teamInboxUnread(useCoworkTeamStore.getState().summary)).toBe(0)
+  })
+
+  // 分享列表没拉到时全部标已读：现拉分享和 inbox_seen 同时在路上。服务器回来的
+  // summary 还数着没标的新分享（inbox_seen 里没有它们），不能拿它顶掉现拉的补标，
+  // 也不能把本地减掉的新分享数盖回去。
+  const AFTER_WITH_SHARE: CoworkTeamSummary = {
+    sharedNew: 1,
+    commentUnread: { total: 0, sessions: [] },
+    groupNotices: [],
+  }
+
+  it("分享列表加载失败时全部标已读：inbox_seen 先回来（还数着新分享），现拉的补标照样做完", async () => {
+    makeAvailable()
+    let resolveList: (list: TeamSharedItem[]) => void = () => {}
+    api.teamShared
+      .mockReset()
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockReturnValueOnce(
+        new Promise<TeamSharedItem[]>((r) => {
+          resolveList = r
+        })
+      )
+      .mockResolvedValue(SHARED)
+    api.teamInboxSeen.mockResolvedValue({
+      skipped: 0,
+      summary: AFTER_WITH_SHARE,
+    })
+    renderInbox()
+    fireEvent.click(inboxButton())
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
+    await waitFor(() => expect(api.teamInboxSeen).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    // 现拉的那次还在路上，不再拉第三次把它顶掉。
+    expect(api.teamShared).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      resolveList(SHARED)
+    })
+    await waitFor(() =>
+      expect(api.teamSharedSeen).toHaveBeenCalledWith("member-b", "11")
+    )
+    expect(useCoworkTeamStore.getState().summary?.sharedNew).toBe(0)
+    expect(itemKeys()).toEqual([])
+  })
+
+  it("分享列表加载失败时全部标已读：现拉的补标先做完，晚回来的 summary 不把新分享数盖回去", async () => {
+    makeAvailable()
+    let resolveSeen: (r: {
+      skipped: number
+      summary: CoworkTeamSummary | null
+    }) => void = () => {}
+    api.teamShared
+      .mockReset()
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValue(SHARED)
+    api.teamInboxSeen.mockReturnValue(
+      new Promise((r) => {
+        resolveSeen = r
+      })
+    )
+    renderInbox()
+    fireEvent.click(inboxButton())
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy()
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
+    await waitFor(() =>
+      expect(api.teamSharedSeen).toHaveBeenCalledWith("member-b", "11")
+    )
+    expect(useCoworkTeamStore.getState().summary?.sharedNew).toBe(0)
+    await act(async () => {
+      resolveSeen({ skipped: 0, summary: AFTER_WITH_SHARE })
+    })
+    expect(useCoworkTeamStore.getState().summary?.sharedNew).toBe(0)
+    expect(teamInboxUnread(useCoworkTeamStore.getState().summary)).toBe(0)
+    expect(itemKeys()).toEqual([])
+    expect(api.teamShared).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -556,6 +727,20 @@ describe("留言卡片显示谁说了什么（#2986 第 5 行）", () => {
     expect(card.querySelector("strong")).toBeNull()
     fireEvent.click(card.querySelector<HTMLElement>("[data-inbox-mark-read]")!)
     expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "7", 15)
+  })
+
+  it("全部标已读：留言带上卡片上那条的 id", async () => {
+    makeAvailable(WITH_LAST)
+    renderInbox()
+    fireEvent.click(inboxButton())
+    await waitFor(() => expect(itemKeys()).toContain("share:member-b/11"))
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }))
+    expect(api.teamInboxSeen).toHaveBeenCalledTimes(1)
+    expect(api.teamInboxSeen).toHaveBeenCalledWith({
+      comments: [{ owner: "member-a", id: "7", upTo: 15 }],
+      shares: [{ owner: "member-b", id: "11" }],
+      notices: [],
+    })
   })
 
   it("中文用全角冒号", async () => {

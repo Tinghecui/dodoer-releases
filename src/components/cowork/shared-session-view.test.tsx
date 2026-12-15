@@ -51,6 +51,7 @@ const api = vi.hoisted(() => ({
   copy: vi.fn<(text: string) => Promise<boolean>>(),
   teamComments: vi.fn(),
   teamCommentsSeen: vi.fn(),
+  teamCommentAdd: vi.fn(),
   teamShared: vi.fn<() => Promise<TeamSharedItem[]>>(),
   teamView: vi.fn<(group: string) => Promise<TeamView>>(),
   openConversations: vi.fn(),
@@ -106,6 +107,7 @@ vi.mock("@/lib/cowork/team", async (importOriginal) => {
     teamEntries: api.teamEntries,
     teamComments: api.teamComments,
     teamCommentsSeen: api.teamCommentsSeen,
+    teamCommentAdd: api.teamCommentAdd,
     teamShared: api.teamShared,
     teamView: api.teamView,
   }
@@ -217,6 +219,8 @@ beforeEach(() => {
   api.teamComments.mockResolvedValue({ isOwner: false, ids: [], comments: [] })
   api.teamCommentsSeen.mockReset()
   api.teamCommentsSeen.mockResolvedValue({ owner: "", id: "", seenId: null })
+  api.teamCommentAdd.mockReset()
+  api.teamCommentAdd.mockResolvedValue(undefined)
   api.teamShared.mockReset()
   api.teamShared.mockResolvedValue([])
   api.teamView.mockReset()
@@ -1446,6 +1450,72 @@ describe("SharedSessionHost", () => {
       // 浮层里的关闭按钮能收起。
       fireEvent.click(screen.getByRole("button", { name: "Close comments" }))
       expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+    })
+
+    // #3024：浮层盖住了对话列底部的留言输入框和「发送」：浮层自己带输入框，
+    // 对话列底部那个不画，点「回复」后在浮层里写、能发出去。
+    it("#3024：浮层带自己的留言输入框，回复能在浮层里发出", async () => {
+      viewWidth = 500
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([entry(0, "user", "a")]))
+      api.teamComments.mockResolvedValue({
+        isOwner: false,
+        ids: ["7"],
+        comments: [
+          {
+            id: "7",
+            seq: null,
+            parentId: null,
+            author: "member-a",
+            authorLabel: "Wang",
+            former: false,
+            body: "note 7",
+            createdAt: "2026-11-23T09:50:00Z",
+            mine: false,
+            canDelete: false,
+            anchor: null,
+            forwardedAt: null,
+          },
+        ],
+      })
+      renderHost()
+      await open()
+      await flush()
+      fireEvent.click(
+        document.querySelector("[data-shared-comments-button]") as HTMLElement
+      )
+      await flush()
+      const overlay = document.querySelector("[data-comments-overlay]")
+      expect(overlay).not.toBeNull()
+      const aside = document.querySelector("[data-comments-sidebar]")
+      const composers = document.querySelectorAll("[data-comment-composer]")
+      expect(composers).toHaveLength(1)
+      expect(aside?.contains(composers[0])).toBe(true)
+      fireEvent.click(screen.getByRole("button", { name: "Reply" }))
+      const input = composers[0].querySelector("textarea") as HTMLElement
+      fireEvent.change(input, { target: { value: "looks fine" } })
+      fireEvent.click(screen.getByRole("button", { name: "Send" }))
+      await flush()
+      expect(api.teamCommentAdd).toHaveBeenCalledTimes(1)
+      expect(api.teamCommentAdd.mock.calls[0][2]).toBe("looks fine")
+      expect(api.teamCommentAdd.mock.calls[0][3]).toMatchObject({
+        replyTo: "7",
+      })
+    })
+
+    it("#3024：并排时留言输入框仍在对话列底部，留言栏里不另画一个", async () => {
+      viewWidth = 1200
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      renderHost()
+      await open()
+      await flush()
+      const aside = document.querySelector("[data-comments-sidebar]")
+      expect(aside).not.toBeNull()
+      expect(document.querySelector("[data-comments-overlay]")).toBeNull()
+      const composers = document.querySelectorAll("[data-comment-composer]")
+      expect(composers).toHaveLength(1)
+      expect(aside?.contains(composers[0])).toBe(false)
     })
 
     it("#2961：点开以后窗口变宽到放得下：浮层变回并排", async () => {

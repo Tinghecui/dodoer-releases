@@ -803,8 +803,10 @@ function SharedSessionView({
             </div>
           </div>
           {/* 手机上不画右侧留言栏（下面判断 isMobile，#2452），输入框一起
-              藏起来，免得只能发、看不到线程（#2171）。 */}
-          {!gone && !isMobile && (
+              藏起来，免得只能发、看不到线程（#2171）。留言栏是浮层时它会盖住
+              这里的输入框和「发送」，输入框改画在浮层里（#3024）。草稿按会话
+              存，两处切换时字还在。 */}
+          {!gone && !isMobile && !commentsOverlay && (
             <SharedCommentFooter>
               <CommentComposer
                 api={comments}
@@ -819,6 +821,11 @@ function SharedSessionView({
             onClose={closeComments}
             onNoRoom={commentsPinned ? undefined : closeComments}
             overlay={commentsOverlay}
+            placeholder={
+              commentsOverlay
+                ? t("commentPlaceholder", { owner: ownerLabel })
+                : undefined
+            }
           />
         )}
       </div>
@@ -886,6 +893,7 @@ function SharedCommentsSidebar({
   onClose,
   onNoRoom,
   overlay = false,
+  placeholder,
 }: {
   api: ReturnType<typeof useSessionComments>
   onClose: () => void
@@ -896,6 +904,8 @@ function SharedCommentsSidebar({
    * 量的还是这一行的宽度，并排和浮层之间切换时留言栏不重新挂载。
    */
   overlay?: boolean
+  /** 给了就在留言栏底部画输入框：浮层时对话列底部的输入框被盖住，改画这里（#3024）。 */
+  placeholder?: string
 }) {
   const asideRef = useRef<HTMLElement>(null)
   useRoomForComments(asideRef, onClose, onNoRoom)
@@ -904,6 +914,7 @@ function SharedCommentsSidebar({
       api={api}
       asideRef={asideRef}
       onClose={onClose}
+      placeholder={placeholder}
       className={
         overlay
           ? "absolute inset-y-0 end-0 z-10 max-w-[calc(100%-3rem)] shadow-lg"

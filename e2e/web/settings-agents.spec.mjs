@@ -1,4 +1,4 @@
-// 智能体设置：J2 启用 / 禁用智能体、J3 自定义智能体（stories.md 的 J 节）。只用 alice，只在现搭的真 Cowork 上走。
+// 智能体设置：J2 启用 / 禁用智能体、J3 自定义智能体（stories.md 的 J 节）、Q18 智能体页顶上的 AI 账户说明（#2993）。只用 alice，只在现搭的真 Cowork 上走。
 // J2 在智能体页把一个内置智能体（不碰 Claude Code 和自定义的）禁用再启用，结束时按开始前的状态兜底改回去；
 // J3 手动添加一个命令是假的自定义智能体（不需要能跑起来），看它出现在智能体列表和新会话的选择器里，再移除；
 // 只删自己加的那一个（按注册表 ID 找），不清空列表（假智能体那边也会加自定义智能体）。
@@ -330,4 +330,50 @@ test("J3 自定义智能体", async ({ page }) => {
         deleteTranscripts: false,
       }).catch(() => {})
   }
+})
+
+// Q18（#2993）：门户模式下设置 → 智能体页顶上写明 Claude Code、Codex、Grok 的 AI 账户由 CoTeam 管，
+// 点 Codex 的按钮，新开的门户页地址带着 Codex 那一栏的锚点。只读，不改任何设置；新开的页面用完关掉。
+test("Q18 智能体页写明 AI 账户由 CoTeam 管、一键去对应那一栏", async ({
+  page,
+}) => {
+  test.skip(!COWORK, "只在现搭的真 Cowork 上走（要有门户）")
+  watchPageErrors(page)
+  await enterWorkspace(page)
+  await openAgentSettings(page)
+  const notice = page.getByTestId("cowork-agent-accounts-notice")
+
+  await point(
+    "智能体页顶上有「Claude Code、Codex、Grok 的 AI 账户由 CoTeam 管理」的说明，带 Claude Code、Codex、Grok 三个按钮",
+    "门户模式下智能体页顶上没有说明 AI 账户由 CoTeam 管",
+    async () => {
+      await expect(notice).toBeVisible({ timeout: 20_000 })
+      await expect(notice).toContainText(
+        "Claude Code、Codex、Grok 的 AI 账户由 CoTeam 管理"
+      )
+      for (const name of ["Claude Code", "Codex", "Grok"])
+        await expect(
+          notice.getByRole("button", { name, exact: true })
+        ).toBeVisible()
+    }
+  )
+  await shot(page, "Q18", "agent-accounts-notice")
+
+  await point(
+    "点说明里的 Codex，新打开的页面地址以 #ai-accounts-codex 结尾",
+    "智能体页点 Codex 去门户时没落到 Codex 那一栏",
+    async () => {
+      const [w] = await Promise.all([
+        page.context().waitForEvent("page", { timeout: 15_000 }),
+        notice.getByRole("button", { name: "Codex", exact: true }).click(),
+      ])
+      try {
+        await expect
+          .poll(() => w.url(), { timeout: 20_000 })
+          .toMatch(/#ai-accounts-codex$/)
+      } finally {
+        await w.close().catch(() => {})
+      }
+    }
+  )
 })

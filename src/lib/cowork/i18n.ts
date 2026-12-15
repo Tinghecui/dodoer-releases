@@ -130,6 +130,11 @@ const en = {
   // Behind the portal, "Sign in" for an agent whose credentials the portal
   // manages opens its AI accounts (`sign-in.ts`, #158).
   signInViaPortal: "Set up AI accounts in the portal",
+  // Top of Settings → Agents behind the portal (`agent-accounts-portal-notice.tsx`,
+  // #2993): the credentials below are read-only copies of the portal's.
+  agentAccountsManaged:
+    "The AI accounts of Claude Code, Codex and Grok are managed by CoTeam. Their keys below come from the portal; change them there. New conversations pick up the change.",
+  agentAccountsManagedOpen: "Set up in the portal:",
   // An agent that is installed but not completely, so it exits on launch
   // (`agent-install.ts`, #1111). Behind the portal agents are installed by an
   // administrator, so the employee cannot fix it in settings.
@@ -499,6 +504,9 @@ const zhCN: Record<CoworkTextKey, string> = {
   gettingStartedMessage: "发出第一条消息",
   gettingStartedMessageHint: "写下要它做的事，按 {key} 发送。",
   signInViaPortal: "去门户配置 AI 账户",
+  agentAccountsManaged:
+    "Claude Code、Codex、Grok 的 AI 账户由 CoTeam 管理。下面这几家的密钥来自门户，要改请到门户改，新会话生效。",
+  agentAccountsManagedOpen: "去门户配置：",
   agentInstallBroken:
     "{agent} 没装完整（缺少本机平台的程序包），请到智能体设置里重装。",
   agentInstallBrokenPortal:
@@ -813,6 +821,9 @@ const zhTW: Record<CoworkTextKey, string> = {
   gettingStartedMessage: "送出第一則訊息",
   gettingStartedMessageHint: "寫下要它做的事，按 {key} 送出。",
   signInViaPortal: "到入口網站設定 AI 帳戶",
+  agentAccountsManaged:
+    "Claude Code、Codex、Grok 的 AI 帳戶由 CoTeam 管理。下面這幾家的金鑰來自入口網站，要改請到入口網站改，新對話生效。",
+  agentAccountsManagedOpen: "到入口網站設定：",
   agentInstallBroken:
     "{agent} 沒裝完整（缺少本機平台的程式包），請到智慧體設定裡重新安裝。",
   agentInstallBrokenPortal:

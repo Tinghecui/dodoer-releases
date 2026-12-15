@@ -8904,7 +8904,7 @@
     "inboxEmpty": "Nothing new",
     "inboxShareFrom": "{owner} shared a session with you",
     "inboxNewComments": "{count, plural, one {# new comment on your session} other {# new comments on your session}}",
-    "inboxReplies": "{count, plural, one {# reply to you in {owner}'s session} other {# replies to you in {owner}'s session}}",
+    "inboxReplies": "{count, plural, one {# new reply in a comment thread you're in on {owner}'s session} other {# new replies in comment threads you're in on {owner}'s session}}",
     "inboxGroupAdded": "You were added to {group}. {leaders} (group leader) can see all your sessions",
     "inboxGroupAddedNoLeader": "You were added to {group}. The group leader can see all your sessions",
     "inboxGroupInvite": "You're invited to {group}. Once you accept, {leaders} (group leader) can see all your sessions, including ones from before you join",

@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import zhCNMessages from "@/i18n/messages/zh-CN.json"
 import type { CoworkTeamSummary, TeamSharedItem } from "@/lib/cowork/team"
 import type { DbConversationSummary } from "@/lib/types"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -230,6 +231,30 @@ describe("TeamInbox", () => {
     expect(inboxItem("reply:member-a/7").textContent).toContain("Their session")
     expect(inboxItem("group:n1").textContent).toContain("Backend")
     expect(inboxItem("group:n1").textContent).toContain("Chen")
+  })
+
+  it("别人会话上的新回复说成「你参与的留言」，回复你的和你参与讨论的都适用", async () => {
+    makeAvailable()
+    renderInbox()
+    await openInbox()
+    const reply = inboxItem("reply:member-a/7").textContent ?? ""
+    expect(reply).toContain(
+      "2 new replies in comment threads you're in on 小王's session"
+    )
+    expect(reply).not.toContain("to you")
+  })
+
+  it("中文的新回复说法：你参与的留言有几条新回复", async () => {
+    makeAvailable()
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        <TeamInbox />
+      </NextIntlClientProvider>
+    )
+    await openInbox()
+    expect(inboxItem("reply:member-a/7").textContent).toContain(
+      "小王的会话里，你参与的留言有 2 条新回复"
+    )
   })
 
   it("筛选只看对应类型", async () => {

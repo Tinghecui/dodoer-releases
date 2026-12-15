@@ -8904,7 +8904,7 @@
     "inboxEmpty": "新着はありません",
     "inboxShareFrom": "{owner}さんがセッションを共有しました",
     "inboxNewComments": "あなたのセッションに新しいコメントが {count} 件",
-    "inboxReplies": "{owner}さんのセッションであなたへの返信が {count} 件",
+    "inboxReplies": "{owner}さんのセッションで、あなたが参加したコメントに新しい返信が {count} 件",
     "inboxGroupAdded": "{group}に追加されました。グループリーダーの{leaders}さんはあなたのすべてのセッションを見られます",
     "inboxGroupAddedNoLeader": "{group}に追加されました。グループリーダーはあなたのすべてのセッションを見られます",
     "inboxGroupInvite": "{group}に招待されています。承認すると、グループリーダーの{leaders}さんがあなたのすべてのセッション（参加前のものも含む）を見られます",

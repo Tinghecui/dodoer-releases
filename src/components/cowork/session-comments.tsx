@@ -46,6 +46,7 @@ import {
   teamCommentForwarded,
   teamComments,
   teamCommentsSeen,
+  teamMaxCommentId,
   teamSessionId,
   toCoworkTeamError,
   type TeamComment,
@@ -210,12 +211,16 @@ export function commentDraftKey(
 /**
  * 一个会话的留言：挂上时拉一次、之后每次 `summary` 轮询回来这个会话还有未读
  * 就再拉一次，页面在前台时还每 `COMMENTS_POLL_MS` 拉一次；拉到新内容后调
- * `comments_seen`。`mine` = 这是我自己的会话。
+ * `comments_seen`，只标到这一页显示的最大 id（#2986）。`mine` = 这是我自己
+ * 的会话。`visible` = 留言这会儿用户看得见（手机上不画、留言栏收起时是
+ * false）：看不见时照样拉（数新留言要用），但不标已读；变成看得见时重拉一次
+ * 再标。
  */
 export function useSessionComments(
   owner: string,
   id: string,
-  mine: boolean
+  mine: boolean,
+  visible = true
 ): SessionCommentsApi {
   const [page, setPage] = useState<TeamCommentsPage | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -238,6 +243,19 @@ export function useSessionComments(
   const lastSig = useRef<{ key: string; sig: string } | null>(null)
   // summary 说这个会话还有未读：下一次拉到时哪怕内容没变也要再标一次已读。
   const forceSeen = useRef(false)
+  // 页面上显示着的这一页的最大留言 id（哪个会话的）：发留言时告诉服务器
+  // 「发之前看到这里」，别人刚写的还算新的（#2986）。
+  const shown = useRef<{ key: string; maxId: number } | null>(null)
+  // 留言看不看得见：看不见时拉到也不标已读；变成看得见时重拉、再标一次。
+  const visibleRef = useRef(visible)
+  useEffect(() => {
+    if (visibleRef.current === visible) return
+    visibleRef.current = visible
+    if (visible) {
+      forceSeen.current = true
+      setReloadKey((k) => k + 1)
+    }
+  }, [visible])
 
   // 轮询到这个会话还有未读（新的一次 summary）就重拉；挂上时那一次不算，
   // 下面的 effect 本来就会拉。
@@ -280,7 +298,13 @@ export function useSessionComments(
         ) {
           setTarget(null)
         }
-        teamCommentsSeen(owner, id).then(
+        // 看不见（手机上、留言栏收起）不标，也不算「显示到这里」：收起时底部
+        // 输入框还能发，发留言只能算看到收起前显示的那条。变成看得见时上面会
+        // 重拉再标。
+        if (!visibleRef.current) return
+        const maxId = teamMaxCommentId(next.comments)
+        shown.current = { key, maxId }
+        teamCommentsSeen(owner, id, maxId).then(
           () => {
             if (mine) clearOwnUnread(id)
           },
@@ -307,9 +331,12 @@ export function useSessionComments(
       setSending(true)
       setAddError(null)
       const sentTarget = target
-      const options: { seq?: number; replyTo?: string } = {}
+      const options: { seq?: number; replyTo?: string; seenUpTo?: number } = {}
       if (sentTarget?.kind === "entry") options.seq = sentTarget.seq
       if (sentTarget?.kind === "reply") options.replyTo = sentTarget.commentId
+      // 发之前显示到的那条；这个会话还没拉到过就是什么都没看到（0）。
+      const seen = shown.current
+      options.seenUpTo = seen?.key === `${owner}/${id}` ? seen.maxId : 0
       try {
         await teamCommentAdd(owner, id, text, options)
         if (!alive.current) return true

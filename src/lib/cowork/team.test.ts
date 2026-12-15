@@ -28,6 +28,7 @@ import {
   teamCommentAdd,
   teamCommentDelete,
   teamCommentForwarded,
+  teamCommentsSeen,
   teamEntries,
   teamGroupInviteAccept,
   teamGroupInviteDecline,
@@ -957,6 +958,36 @@ describe("编号按契约发成数字（#1390）", () => {
     expect(lastArgs().replyTo).toBe(9)
     expect(typeof lastArgs().id).toBe("string")
     expect(typeof lastArgs().owner).toBe("string")
+  })
+
+  it("#2986：comments_seen 带 upTo、comment_add 带 seenUpTo，都是数字；不给就不带", async () => {
+    await teamCommentsSeen("alice", "75", 12)
+    expect(lastArgs()).toEqual({
+      op: "comments_seen",
+      owner: "alice",
+      id: "75",
+      upTo: 12,
+    })
+    await teamCommentsSeen("alice", "75")
+    expect(lastArgs()).toEqual({
+      op: "comments_seen",
+      owner: "alice",
+      id: "75",
+    })
+    env.call.mockImplementation(async () => ({ id: 10, body: "好" }))
+    await teamCommentAdd("alice", "75", "好", { seenUpTo: 0 })
+    expect(lastArgs().seenUpTo).toBe(0)
+    await teamCommentAdd("alice", "75", "好", { replyTo: "9", seenUpTo: 9 })
+    expect(lastArgs().seenUpTo).toBe(9)
+  })
+
+  it("#2986：老控制面不认 upTo、不回 seenId 时不报错，seenId 是 null", async () => {
+    env.call.mockImplementation(async () => ({}))
+    await expect(teamCommentsSeen("alice", "75", 3)).resolves.toEqual({
+      owner: "",
+      id: "",
+      seenId: null,
+    })
   })
 
   it("share、unshare 里组对象的 id 是数字，个人对象原样", async () => {

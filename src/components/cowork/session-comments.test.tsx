@@ -257,20 +257,98 @@ describe("comments in the read-only view", () => {
     api.teamCommentAdd.mockResolvedValue(comment({ id: "c9", body: "nice" }))
     await openView()
     expect(api.teamComments).toHaveBeenCalledWith("member-a", "42", 0)
-    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "42")
+    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "42", 0)
 
     fireEvent.change(composer(), { target: { value: "  nice  " } })
     fireEvent.click(screen.getByRole("button", { name: "Send" }))
     await flush()
 
-    expect(api.teamCommentAdd).toHaveBeenCalledWith(
-      "member-a",
-      "42",
-      "nice",
-      {}
-    )
+    expect(api.teamCommentAdd).toHaveBeenCalledWith("member-a", "42", "nice", {
+      seenUpTo: 0,
+    })
     expect(api.teamComments).toHaveBeenCalledTimes(2)
     expect(composer().value).toBe("")
+  })
+
+  it("#2986：拉到 [1] 后标已读传 upTo=1；发留言带上发之前显示到的 id", async () => {
+    api.teamComments.mockResolvedValue(
+      commentsPage([
+        comment({ id: "1" }),
+        comment({ id: "3", parentId: "1" }),
+        comment({ id: "2" }),
+      ])
+    )
+    api.teamCommentAdd.mockResolvedValue(comment({ id: "9" }))
+    await openView()
+    expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "42", 3)
+
+    // 显示的还是 1、2、3，服务器那边别人刚写了 4：发留言只算看到 3。
+    api.teamComments.mockResolvedValue(
+      commentsPage([
+        comment({ id: "1" }),
+        comment({ id: "3", parentId: "1" }),
+        comment({ id: "2" }),
+        comment({ id: "4" }),
+      ])
+    )
+    fireEvent.change(composer(), { target: { value: "ok" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    await flush()
+    expect(api.teamCommentAdd).toHaveBeenCalledWith("member-a", "42", "ok", {
+      seenUpTo: 3,
+    })
+    // 发完重拉到 4、显示出来，才标到 4。
+    expect(api.teamCommentsSeen).toHaveBeenLastCalledWith("member-a", "42", 4)
+  })
+
+  it("#2986：留言栏收起时拉到的新留言不算显示过，从底部输入框发留言只算看到收起前的那条", async () => {
+    api.teamComments.mockResolvedValue(commentsPage([comment({ id: "1" })]))
+    api.teamCommentAdd.mockResolvedValue(comment({ id: "9" }))
+    await openView()
+    expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+    expect(api.teamCommentsSeen).toHaveBeenLastCalledWith("member-a", "42", 1)
+    fireEvent.click(screen.getByRole("button", { name: "Close comments" }))
+    await flush()
+    expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+
+    // 收起期间别人写了 2，轮询拉到了：不标已读，也不算「显示到 2」。
+    api.teamComments.mockResolvedValue(
+      commentsPage([comment({ id: "1" }), comment({ id: "2" })])
+    )
+    setSummary([{ id: "42", count: 1, mine: false }])
+    await flush()
+    expect(api.teamComments).toHaveBeenCalledTimes(2)
+    expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(composer(), { target: { value: "ok" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    await flush()
+    expect(api.teamCommentAdd).toHaveBeenCalledWith("member-a", "42", "ok", {
+      seenUpTo: 1,
+    })
+    expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+  })
+
+  it("#2986：老控制面不认 upTo、标已读不回 seenId 时界面照常，不报错", async () => {
+    api.teamComments.mockResolvedValue(
+      commentsPage([comment({ id: "1", body: "old portal" })])
+    )
+    api.teamCommentsSeen.mockResolvedValue({})
+    await openView()
+    const sidebar = document.querySelector("[data-comments-sidebar]")!
+    expect(sidebar.textContent).toContain("old portal")
+    expect(
+      Array.from(sidebar.querySelectorAll("button")).some(
+        (b) => b.textContent === "Retry"
+      )
+    ).toBe(false)
+  })
+
+  it("#2986：只拉到第 1 条时 upTo=1，不是服务器上的最新一条", async () => {
+    api.teamComments.mockResolvedValue(commentsPage([comment({ id: "1" })]))
+    await openView()
+    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "42", 1)
   })
 
   it("draws the thread in the right column as plain text, replies under their parent", async () => {
@@ -324,6 +402,7 @@ describe("comments in the read-only view", () => {
     await flush()
     expect(api.teamCommentAdd).toHaveBeenCalledWith("member-a", "42", "why?", {
       seq: 3,
+      seenUpTo: 0,
     })
     expect(document.querySelector("[data-comment-target]")).toBeNull()
   })
@@ -343,7 +422,7 @@ describe("comments in the read-only view", () => {
       "member-a",
       "42",
       "thanks",
-      { replyTo: "c1" }
+      { replyTo: "c1", seenUpTo: 0 }
     )
   })
 
@@ -415,12 +494,9 @@ describe("comments in the read-only view", () => {
     expect(composer().value).toBe("draft")
     fireEvent.click(screen.getByRole("button", { name: "Send" }))
     await flush()
-    expect(api.teamCommentAdd).toHaveBeenCalledWith(
-      "member-a",
-      "42",
-      "draft",
-      {}
-    )
+    expect(api.teamCommentAdd).toHaveBeenCalledWith("member-a", "42", "draft", {
+      seenUpTo: 0,
+    })
   })
 
   it("#1669：删的是别的留言，回复目标留着", async () => {
@@ -477,7 +553,7 @@ describe("comments in the read-only view", () => {
       "member-a",
       "42",
       "thanks",
-      { replyTo: "c1" }
+      { replyTo: "c1", seenUpTo: 0 }
     )
     expect(
       screen.getByText(
@@ -492,7 +568,7 @@ describe("comments in the read-only view", () => {
       "member-a",
       "42",
       "thanks",
-      {}
+      { seenUpTo: 0 }
     )
     warn.mockRestore()
   })
@@ -985,7 +1061,7 @@ describe("comments in the read-only view", () => {
       "member-a",
       "42",
       "second",
-      { replyTo: "c1" }
+      { replyTo: "c1", seenUpTo: 0 }
     )
   })
 
@@ -1064,7 +1140,7 @@ describe("own conversation comments", () => {
     await flush()
     expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
     expect(api.teamComments).toHaveBeenCalledWith("member-c", "7", 0)
-    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-c", "7")
+    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-c", "7", 0)
   })
 
   it("#1390：留言栏拉到留言、comments_seen 成功后，顶栏马上变回「留言」，store 里这个会话清零", async () => {
@@ -1086,7 +1162,7 @@ describe("own conversation comments", () => {
       expect(button().getAttribute("aria-label")).toBe("Comments (2 new)")
       act(() => useOwnCommentsStore.getState().open("7"))
       await flush()
-      expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-c", "7")
+      expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-c", "7", 0)
       // 没推进任何定时器（没有新一次轮询），提示已经消失。
       expect(button().getAttribute("aria-label")).toBe("Comments")
       const unread = useCoworkTeamStore.getState().summary!.commentUnread
@@ -1117,7 +1193,7 @@ describe("own conversation comments", () => {
     act(() => useCoworkTeamStore.getState().openSharedSession(TARGET))
     wrap(<SharedSessionHost>{null}</SharedSessionHost>)
     await flush()
-    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "42")
+    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "42", 0)
     expect(
       useCoworkTeamStore.getState().summary!.commentUnread.sessions
     ).toHaveLength(1)

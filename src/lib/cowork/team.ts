@@ -794,6 +794,19 @@ export function teamNumericId(raw: string): number {
   return n
 }
 
+/**
+ * 这一页留言里最大的 id（回复也算），标已读时告诉服务器「显示到这里」。
+ * 不是数字的 id 不算；一条都没有给 0（什么都没看到）。
+ */
+export function teamMaxCommentId(comments: readonly { id: string }[]): number {
+  let max = 0
+  for (const c of comments) {
+    const n = /^[1-9][0-9]*$/.test(c.id) ? Number(c.id) : NaN
+    if (Number.isSafeInteger(n) && n > max) max = n
+  }
+  return max
+}
+
 /** 分享对象里组的 `id` 换成数字，个人对象原样。 */
 function wireShareTarget(target: TeamShareTarget): Record<string, unknown> {
   return target.type === "group"
@@ -881,12 +894,14 @@ export async function teamCommentAdd(
   owner: string,
   id: string,
   body: string,
-  options: { seq?: number; replyTo?: string } = {}
+  options: { seq?: number; replyTo?: string; seenUpTo?: number } = {}
 ): Promise<TeamComment> {
   const args: Record<string, unknown> = { owner, id, body }
   if (options.seq !== undefined) args.seq = options.seq
   if (options.replyTo !== undefined)
     args.replyTo = teamNumericId(options.replyTo)
+  // 发之前页面上显示到的最大留言 id：服务器只把它之前的算看过（#2986）。
+  if (options.seenUpTo !== undefined) args.seenUpTo = options.seenUpTo
   const comment = normalizeTeamComment(
     await callCoworkTeam("comment_add", args)
   )
@@ -909,11 +924,18 @@ export async function teamCommentDelete(
   return { id: str(r.id) || commentId, replies: count(r.replies) }
 }
 
+/**
+ * 标已读。`upTo`：页面上显示到的最大留言 id，给了服务器只标到它（拉到以后
+ * 别人刚写的还算新的，#2986）；老控制面不认这个字段，照旧标到最新一条。
+ */
 export async function teamCommentsSeen(
   owner: string,
-  id: string
+  id: string,
+  upTo?: number
 ): Promise<TeamCommentsSeen> {
-  const r = obj(await callCoworkTeam("comments_seen", { owner, id }))
+  const args: Record<string, unknown> = { owner, id }
+  if (upTo !== undefined) args.upTo = upTo
+  const r = obj(await callCoworkTeam("comments_seen", args))
   return { owner: str(r.owner), id: str(r.id), seenId: strOrNull(r.seenId) }
 }
 

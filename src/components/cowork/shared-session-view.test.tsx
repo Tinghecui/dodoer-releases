@@ -631,6 +631,56 @@ describe("SharedSessionHost", () => {
     expect(api.teamEntries).toHaveBeenLastCalledWith("member-a", "42", 1)
   })
 
+  it("#2986：分享取消（留言栏不画）期间轮询拉到的新留言不标已读", async () => {
+    makeAvailable()
+    api.teamEntries
+      .mockResolvedValueOnce(page([entry(0, "assistant", "first")]))
+      .mockRejectedValue(new CoworkTeamError("not_found", "not found"))
+    const comment = (id: string) => ({
+      id,
+      seq: null,
+      parentId: null,
+      author: "member-a",
+      authorLabel: "Wang",
+      former: false,
+      body: `note ${id}`,
+      createdAt: "2026-11-23T09:50:00Z",
+      mine: false,
+      canDelete: false,
+      anchor: null,
+      forwardedAt: null,
+    })
+    api.teamComments.mockResolvedValue({
+      isOwner: false,
+      ids: ["1"],
+      comments: [comment("1")],
+    })
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    renderHost()
+    await open()
+    await flush()
+    expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000)
+    })
+    expect(document.querySelector("[data-shared-session-gone]")).not.toBeNull()
+    expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+
+    api.teamComments.mockResolvedValue({
+      isOwner: false,
+      ids: ["1", "2"],
+      comments: [comment("1"), comment("2")],
+    })
+    const before = api.teamComments.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(COMMENTS_POLL_MS)
+    })
+    await flush()
+    warn.mockRestore()
+    expect(api.teamComments.mock.calls.length).toBeGreaterThan(before)
+    expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+  })
+
   it("中文界面：读取失败只说「出了点问题，稍后再试」，查不到服务端原文", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     makeAvailable()
@@ -1073,6 +1123,55 @@ describe("SharedSessionHost", () => {
       fireEvent.click(button)
       expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
       expect(button.getAttribute("aria-label")).toBe("Comments")
+    })
+
+    it("#2986：留言栏收起时拉到的新留言不标已读，再打开才标到显示的那条", async () => {
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([]))
+      const comment = (id: string) => ({
+        id,
+        seq: null,
+        parentId: null,
+        author: "member-a",
+        authorLabel: "Wang",
+        former: false,
+        body: `note ${id}`,
+        createdAt: "2026-11-23T09:50:00Z",
+        mine: false,
+        canDelete: false,
+        anchor: null,
+        forwardedAt: null,
+      })
+      api.teamComments.mockResolvedValue({
+        isOwner: false,
+        ids: ["1"],
+        comments: [comment("1")],
+      })
+      renderHost()
+      await open()
+      await flush()
+      expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+      expect(api.teamCommentsSeen).toHaveBeenLastCalledWith("member-a", "42", 1)
+      fireEvent.click(screen.getByRole("button", { name: "Close comments" }))
+      api.teamComments.mockResolvedValue({
+        isOwner: false,
+        ids: ["1", "2"],
+        comments: [comment("1"), comment("2")],
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(COMMENTS_POLL_MS)
+      })
+      await flush()
+      const button = document.querySelector(
+        "[data-shared-comments-button]"
+      ) as HTMLElement
+      expect(button.getAttribute("aria-label")).toBe("Comments (1 new)")
+      expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+      fireEvent.click(button)
+      await flush()
+      await flush()
+      expect(api.teamCommentsSeen).toHaveBeenCalledTimes(2)
+      expect(api.teamCommentsSeen).toHaveBeenLastCalledWith("member-a", "42", 2)
     })
 
     // #2452：1024 宽开着文件栏时，挤占宽度的是文件栏、辅助面板本来就没开，
@@ -1806,6 +1905,51 @@ describe("SharedSessionHost", () => {
           "Leave a comment for Wang — it won't be sent to their agent"
         )
       ).not.toBeNull()
+    })
+
+    it("#2986：手机上打开同事的会话不标留言已读；换回宽屏、留言栏露出来才标", async () => {
+      chrome.mobile = true
+      makeAvailable()
+      api.teamEntries.mockResolvedValue(page([entry(0, "user", "a")]))
+      api.teamComments.mockResolvedValue({
+        isOwner: false,
+        ids: ["5"],
+        comments: [
+          {
+            id: "5",
+            seq: null,
+            parentId: null,
+            author: "member-a",
+            authorLabel: "Wang",
+            former: false,
+            body: "reply to you",
+            createdAt: "2026-11-23T09:50:00Z",
+            mine: false,
+            canDelete: false,
+            anchor: null,
+            forwardedAt: null,
+          },
+        ],
+      })
+      const { rerender } = renderHost()
+      await open()
+      await flush()
+      expect(api.teamComments).toHaveBeenCalled()
+      expect(api.teamCommentsSeen).not.toHaveBeenCalled()
+
+      chrome.mobile = false
+      rerender(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <SharedSessionHost>
+            <div data-testid="conversation-below">own conversation</div>
+          </SharedSessionHost>
+        </NextIntlClientProvider>
+      )
+      await flush()
+      await flush()
+      expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+      expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+      expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "42", 5)
     })
 
     it("手机上点关闭：收起视图并重新打开侧栏抽屉", async () => {

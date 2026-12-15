@@ -24,7 +24,8 @@ const api = vi.hoisted(() => ({
     vi.fn<
       (owner: string, id: string, after: number) => Promise<TeamCommentsPage>
     >(),
-  teamCommentsSeen: vi.fn<(owner: string, id: string) => Promise<void>>(),
+  teamCommentsSeen:
+    vi.fn<(owner: string, id: string, upTo?: number) => Promise<void>>(),
 }))
 // 顶栏给窗口角上的浮层留位置要读侧栏、辅助面板这些布局状态，这里不测它。
 vi.mock("@/components/layout/conversation-corner-reserve", () => ({
@@ -136,7 +137,7 @@ describe("SharedSessionHost markdown (real renderer)", () => {
     // 留言走的是上面的假函数，没有落到真的 transport 上。
     expect(api.teamComments).toHaveBeenCalledWith("member-a", "42", 0)
     await waitFor(() =>
-      expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "42")
+      expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "42", 0)
     )
   })
 

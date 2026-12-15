@@ -418,12 +418,19 @@ function SharedSessionView({
 
   const { owner, id } = target
   const setViewingAgent = useCoworkTeamStore((s) => s.setViewingAgent)
-  const comments = useSessionComments(owner, id, false)
-  const setCommentTarget = comments.setTarget
-  const retryComments = comments.retry
   // #1820：右侧留言栏能收起（头部的「留言」按钮再打开）。收起时记下当时已有的
   // 留言，按钮上写之后别人新写了几条。
   const [commentsOpen, setCommentsOpen] = useState(true)
+  // #2986：分享取消了、手机上不画留言栏、留言栏收起时，留言用户看不见，不标
+  // 已读（和下面画留言栏的条件一致）。
+  const comments = useSessionComments(
+    owner,
+    id,
+    false,
+    !gone && !isMobile && commentsOpen
+  )
+  const setCommentTarget = comments.setTarget
+  const retryComments = comments.retry
   // #2452：用户自己点头部按钮打开过留言栏。之后放不下也不自动收起（不然一挂上
   // 就又被收起），对话列让出保底宽度，留言栏整栏（连同关闭按钮）看得到。
   const [commentsPinned, setCommentsPinned] = useState(false)

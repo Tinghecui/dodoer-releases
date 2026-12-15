@@ -9,6 +9,7 @@ import {
   formatShortcutLabel,
   type ShortcutSettings,
 } from "@/lib/keyboard-shortcuts"
+import { useCachedCoworkInfo } from "@/lib/cowork/info"
 
 type TipKey =
   | "tileTabs"
@@ -102,6 +103,29 @@ const TIPS: TipDef[] = [
   { key: "workspaceBackground" },
 ]
 
+// 门户模式下不提的两条：模型供应商（门户里配 AI 账户，和发消息失败时的指引相反）、
+// 网页服务（网页版这一页是隐藏的）。
+const PORTAL_HIDDEN_TIPS: ReadonlySet<TipKey> = new Set<TipKey>([
+  "webService",
+  "modelProviders",
+])
+
+const PORTAL_TIPS = TIPS.filter((tip) => !PORTAL_HIDDEN_TIPS.has(tip.key))
+
+/** 这次可以轮播的提示；门户信息读到之前按「不在门户后面」处理。 */
+export function welcomeTipsFor(portal: boolean): TipDef[] {
+  return portal ? PORTAL_TIPS : TIPS
+}
+
+/**
+ * 随机数（0 到 1 的小数）换成下标。存的是随机数不是下标，门户信息读到后
+ * 列表变短也不会越界。
+ */
+export function tipIndexFor(roll: number, length: number): number {
+  if (length <= 0) return 0
+  return Math.min(length - 1, Math.max(0, Math.floor(roll * length)))
+}
+
 const highlightTitle = (chunks: ReactNode) => (
   <span className="bg-gradient-to-br from-primary via-primary/85 to-chart-3 bg-clip-text text-transparent">
     {chunks}
@@ -127,8 +151,10 @@ export function WelcomeTip() {
   const { shortcuts } = useShortcutSettings()
   const isMac = useIsMac()
 
-  const [tipIndex] = useState(() => Math.floor(Math.random() * TIPS.length))
-  const tip = TIPS[tipIndex]
+  const portal = useCachedCoworkInfo()?.portal === true
+  const tips = welcomeTipsFor(portal)
+  const [tipRoll] = useState(() => Math.random())
+  const tip = tips[tipIndexFor(tipRoll, tips.length)]
 
   const kbd = (chunks: ReactNode) => (
     <kbd className="mx-0.5 inline-flex items-center rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[0.65625rem] font-medium text-foreground/80">

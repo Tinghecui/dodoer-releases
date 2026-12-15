@@ -8905,6 +8905,7 @@
     "inboxShareFrom": "{owner}分享了一個會話給你",
     "inboxNewComments": "你的會話有 {count} 則新留言",
     "inboxReplies": "{owner}的會話裡，你參與的留言有 {count} 則新回覆",
+    "inboxCommentExcerpt": "{author}：{excerpt}",
     "inboxGroupAdded": "你被加入{group}，組長{leaders}可以看到你的全部會話",
     "inboxGroupAddedNoLeader": "你被加入{group}，組長可以看到你的全部會話",
     "inboxGroupInvite": "邀請你加入{group}。接受後，組長{leaders}能看到你的全部會話（包括加入之前的）",

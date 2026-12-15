@@ -400,7 +400,14 @@ function TeamInboxButton({
     (session: TeamCommentUnreadSession) => {
       patch(withoutCommentSession(session))
       const owner = session.owner || (session.mine ? me : "")
-      if (owner) void teamCommentsSeen(owner, session.id).catch(() => {})
+      if (!owner) return
+      // 卡片上那条的 id 带上，服务器只标到它：卡片画出来以后别人刚写的还算新的
+      // （#2986）；老控制面不给 lastId，照旧不带。
+      const seen =
+        session.lastId === undefined
+          ? teamCommentsSeen(owner, session.id)
+          : teamCommentsSeen(owner, session.id, session.lastId)
+      void seen.catch(() => {})
     },
     [patch, me]
   )
@@ -791,6 +798,20 @@ function InboxEntryText({
       <span dir="auto" className="w-full truncate text-[0.8125rem]">
         {session.title || t("untitled")}
       </span>
+      {session.excerpt && (
+        <span
+          data-inbox-excerpt
+          dir="auto"
+          className="w-full truncate text-[0.75rem] text-muted-foreground"
+        >
+          {session.lastAuthorLabel
+            ? t("inboxCommentExcerpt", {
+                author: session.lastAuthorLabel,
+                excerpt: session.excerpt,
+              })
+            : session.excerpt}
+        </span>
+      )}
     </>
   )
 }

@@ -523,6 +523,67 @@ describe("TeamInbox", () => {
   })
 })
 
+describe("留言卡片显示谁说了什么（#2986 第 5 行）", () => {
+  const WITH_LAST: CoworkTeamSummary = {
+    sharedNew: 0,
+    commentUnread: {
+      total: 2,
+      sessions: [
+        {
+          owner: "member-a",
+          ownerLabel: "小王",
+          id: "7",
+          title: "Their session",
+          mine: false,
+          count: 2,
+          lastId: 15,
+          lastAuthorLabel: "Eve",
+          excerpt: "see <b>this</b> **now**",
+        },
+      ],
+    },
+    groupNotices: [],
+  }
+
+  it("有最新一条时卡片显示「谁：开头一句」（纯文字），单条标已读带上它的 id", async () => {
+    makeAvailable(WITH_LAST)
+    renderInbox()
+    fireEvent.click(inboxButton())
+    await waitFor(() => expect(itemKeys()).toContain("reply:member-a/7"))
+    const card = inboxItem("reply:member-a/7")
+    expect(card.textContent).toContain("Eve: see <b>this</b> **now**")
+    expect(card.querySelector("b")).toBeNull()
+    expect(card.querySelector("strong")).toBeNull()
+    fireEvent.click(card.querySelector<HTMLElement>("[data-inbox-mark-read]")!)
+    expect(api.teamCommentsSeen).toHaveBeenCalledWith("member-a", "7", 15)
+  })
+
+  it("中文用全角冒号", async () => {
+    makeAvailable(WITH_LAST)
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhCNMessages}>
+        <TeamInbox />
+      </NextIntlClientProvider>
+    )
+    fireEvent.click(inboxButton())
+    await waitFor(() => expect(itemKeys()).toContain("reply:member-a/7"))
+    expect(inboxItem("reply:member-a/7").textContent).toContain(
+      "Eve：see <b>this</b> **now**"
+    )
+  })
+
+  it("老控制面没有这些字段：照旧只显示条数，标已读不带 upTo", async () => {
+    makeAvailable()
+    renderInbox()
+    await openInbox()
+    const card = inboxItem("reply:member-a/7")
+    expect(card.querySelector("[data-inbox-excerpt]")).toBeNull()
+    fireEvent.click(card.querySelector<HTMLElement>("[data-inbox-mark-read]")!)
+    expect(api.teamCommentsSeen).toHaveBeenCalledTimes(1)
+    expect(api.teamCommentsSeen.mock.calls[0]).toEqual(["member-a", "7"])
+  })
+})
+
 describe("回复条目和访问来源（第 3 次返工）", () => {
   it("查访问来源期间切到了自己的会话：回来后不再盖上只读视图", async () => {
     const resolvers: ((v: unknown) => void)[] = []

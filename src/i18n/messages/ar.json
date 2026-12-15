@@ -8905,6 +8905,7 @@
     "inboxShareFrom": "شارك {owner} جلسة معك",
     "inboxNewComments": "تعليقات جديدة على جلستك: {count}",
     "inboxReplies": "ردود جديدة في تعليقات تشارك فيها في جلسة {owner}: {count}",
+    "inboxCommentExcerpt": "{author}: {excerpt}",
     "inboxGroupAdded": "تمت إضافتك إلى {group}. يمكن لقائد المجموعة {leaders} رؤية جميع جلساتك",
     "inboxGroupAddedNoLeader": "تمت إضافتك إلى {group}. يمكن لقائد المجموعة رؤية جميع جلساتك",
     "inboxGroupInvite": "أنت مدعو إلى {group}. بعد القبول، يمكن لقائد المجموعة {leaders} رؤية جميع جلساتك، بما فيها السابقة لانضمامك",

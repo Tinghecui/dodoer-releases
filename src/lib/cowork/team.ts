@@ -86,6 +86,13 @@ export interface TeamCommentUnreadSession {
   title: string
   mine: boolean
   count: number
+  /**
+   * 其中最新那一条的 id、写的人、开头一句（服务器已打码、截过，#2986）；
+   * 老控制面没有这些字段，读进来就不带。标已读时带上 lastId 只标到它。
+   */
+  lastId?: number
+  lastAuthorLabel?: string
+  excerpt?: string
 }
 
 export interface TeamGroupNotice {
@@ -427,7 +434,7 @@ export function normalizeTeamSummary(raw: unknown): CoworkTeamSummary {
       const id = str(s.id)
       if (!id) return null
       const owner = str(s.owner)
-      return {
+      const out: TeamCommentUnreadSession = {
         owner,
         ownerLabel: str(s.ownerLabel) || owner,
         id,
@@ -435,6 +442,14 @@ export function normalizeTeamSummary(raw: unknown): CoworkTeamSummary {
         mine: s.mine === true,
         count: count(s.count),
       }
+      const lastId = numOrNull(s.lastId)
+      if (lastId !== null && lastId > 0 && Number.isSafeInteger(lastId))
+        out.lastId = lastId
+      const author = str(s.lastAuthorLabel)
+      if (author) out.lastAuthorLabel = author
+      const excerpt = str(s.excerpt)
+      if (excerpt) out.excerpt = excerpt
+      return out
     })
   )
   return {

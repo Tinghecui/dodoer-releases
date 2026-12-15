@@ -8905,6 +8905,7 @@
     "inboxShareFrom": "{owner} a partagé une session avec vous",
     "inboxNewComments": "{count, plural, one {# nouveau commentaire sur votre session} other {# nouveaux commentaires sur votre session}}",
     "inboxReplies": "{count, plural, one {# nouvelle réponse dans un fil de commentaires auquel vous participez, dans la session de {owner}} other {# nouvelles réponses dans des fils de commentaires auxquels vous participez, dans la session de {owner}}}",
+    "inboxCommentExcerpt": "{author} : {excerpt}",
     "inboxGroupAdded": "Vous avez été ajouté à {group}. {leaders} (responsable du groupe) peut voir toutes vos sessions",
     "inboxGroupAddedNoLeader": "Vous avez été ajouté à {group}. Le responsable du groupe peut voir toutes vos sessions",
     "inboxGroupInvite": "Vous êtes invité à rejoindre {group}. Si vous acceptez, {leaders} (responsable du groupe) pourra voir toutes vos sessions, y compris celles d'avant votre arrivée",

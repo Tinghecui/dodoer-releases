@@ -1154,6 +1154,44 @@ describe("契约样例：读进来的编号原样发回去还是同一个数字�
   })
 })
 
+describe("收件箱留言卡片的最新一条（#2986 第 5 行）", () => {
+  it("summary 的留言会话读出 lastId、写的人和开头一句；老控制面没有时不带", () => {
+    const s = normalizeTeamSummary({
+      commentUnread: {
+        total: 3,
+        sessions: [
+          {
+            owner: "member-a",
+            id: "7",
+            count: 2,
+            lastId: 15,
+            lastAuthorLabel: "小王",
+            excerpt: "看一下 <b>这里</b>",
+          },
+          { owner: "member-b", id: "8", count: 1 },
+          {
+            owner: "member-b",
+            id: "9",
+            count: 1,
+            lastId: "x",
+            lastAuthorLabel: null,
+            excerpt: null,
+          },
+        ],
+      },
+    })
+    const [a, b, c] = s.commentUnread.sessions
+    expect(a.lastId).toBe(15)
+    expect(a.lastAuthorLabel).toBe("小王")
+    expect(a.excerpt).toBe("看一下 <b>这里</b>")
+    for (const x of [b, c]) {
+      expect(x.lastId).toBeUndefined()
+      expect(x.lastAuthorLabel).toBeUndefined()
+      expect(x.excerpt).toBeUndefined()
+    }
+  })
+})
+
 describe("待接受的进组邀请（#2591）", () => {
   beforeEach(() => {
     env.call.mockReset().mockResolvedValue({})

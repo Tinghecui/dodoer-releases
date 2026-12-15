@@ -8905,6 +8905,7 @@
     "inboxShareFrom": "{owner} hat eine Sitzung mit dir geteilt",
     "inboxNewComments": "{count, plural, one {# neuer Kommentar zu deiner Sitzung} other {# neue Kommentare zu deiner Sitzung}}",
     "inboxReplies": "{count, plural, one {# neue Antwort in einem Kommentarverlauf, an dem du beteiligt bist, in der Sitzung von {owner}} other {# neue Antworten in Kommentarverläufen, an denen du beteiligt bist, in der Sitzung von {owner}}}",
+    "inboxCommentExcerpt": "{author}: {excerpt}",
     "inboxGroupAdded": "Du wurdest zu {group} hinzugefügt. {leaders} (Gruppenleitung) kann alle deine Sitzungen sehen",
     "inboxGroupAddedNoLeader": "Du wurdest zu {group} hinzugefügt. Die Gruppenleitung kann alle deine Sitzungen sehen",
     "inboxGroupInvite": "Du wurdest zu {group} eingeladen. Wenn du annimmst, kann {leaders} (Gruppenleitung) alle deine Sitzungen sehen, auch die von vor deinem Beitritt",

@@ -48,6 +48,7 @@
     "generateToken": "토큰 생성"
   },
   "SettingsShell": {
+    "backToWorkspace": "작업 공간으로 돌아가기",
     "title": "설정",
     "titleWithServer": "설정 — {server}",
     "nav": {

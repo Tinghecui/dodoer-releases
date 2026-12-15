@@ -48,6 +48,7 @@
     "generateToken": "إنشاء رمز"
   },
   "SettingsShell": {
+    "backToWorkspace": "العودة إلى مساحة العمل",
     "title": "الإعدادات",
     "titleWithServer": "الإعدادات — {server}",
     "nav": {

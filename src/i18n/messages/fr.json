@@ -48,6 +48,7 @@
     "generateToken": "Générer un jeton"
   },
   "SettingsShell": {
+    "backToWorkspace": "Retour à l'espace de travail",
     "title": "Paramètres",
     "titleWithServer": "Réglages — {server}",
     "nav": {

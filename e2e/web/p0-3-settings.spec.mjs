@@ -1,4 +1,4 @@
-// P0 固定脚本：设置和敏感信息（stories.md 的 J1 J4 Q10 O9），加上手机上设置页的返回（W14）。改了的设置测完改回原样；J4 建的假供应商 O9 查完删掉。
+// P0 固定脚本：设置和敏感信息（stories.md 的 J1 J4 Q10 O9），加上手机上设置页的返回（W14）、宽屏网页版设置一键回到工作区（J14）。改了的设置测完改回原样；J4 建的假供应商 O9 查完删掉。
 import {
   test,
   expect,
@@ -396,4 +396,74 @@ test("W14 手机上返回一下就出设置", async ({ page }) => {
   await shot(page, "W14", "settings-back")
   // 收拾：回到工作区
   await back.click().catch(() => {})
+})
+
+// J14（#2985）：宽屏网页版点设置另开一个窗口，左上角有「返回工作区」；点了关掉设置窗口、回到原来的工作区，
+// 输入框里打了没发的字还在。只打字不发送，最后把字清掉。
+test("J14 网页版设置一键回到工作区", async ({ page }) => {
+  test.skip(!COWORK && !VERIFY && !BARE, "只在真 Cowork、验收机和 PR 快测上走")
+  await enterWorkspace(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${ME.url}/workspace`)
+  const draft = `J14 没发的字 ${SEED}`
+  const box = page.getByRole("textbox").last()
+  await point(
+    "工作区的输入框里打几个字（不发）",
+    "宽屏工作区里找不到能打字的输入框",
+    async () => {
+      // 侧栏 demo 项目上右键「新建会话」，开一个空会话
+      await page
+        .locator("aside")
+        .first()
+        .getByText("demo", { exact: true })
+        .first()
+        .click({ button: "right" })
+      await page.getByRole("menuitem", { name: "新建会话" }).first().click()
+      await expect(box).toBeVisible({ timeout: 20_000 })
+      await box.fill(draft)
+      await expect(box).toContainText(draft, { timeout: 5_000 })
+    }
+  )
+  const workspaceUrl = page.url()
+  let settings = null
+  try {
+    await point(
+      "点设置另开一个设置窗口，左上角有「返回工作区」",
+      "宽屏网页版的设置窗口里没有「返回工作区」",
+      async () => {
+        ;[settings] = await Promise.all([
+          page.context().waitForEvent("page", { timeout: 15_000 }),
+          page
+            .getByRole("button", { name: /^(打开设置|Open Settings)$/ })
+            .first()
+            .click(),
+        ])
+        await settings.waitForURL(/\/settings\//, { timeout: 20_000 })
+        await expect(
+          settings.getByRole("button", {
+            name: /^(返回工作区|Back to workspace)$/,
+          })
+        ).toBeVisible({ timeout: 20_000 })
+      }
+    )
+    await point(
+      "点「返回工作区」，设置窗口关掉，回到原来的工作区，输入框里的字还在",
+      "网页版设置里点「返回工作区」回不到原来的工作区，或者输入框里没发的字丢了",
+      async () => {
+        const closed = settings.waitForEvent("close", { timeout: 15_000 })
+        await settings
+          .getByRole("button", { name: /^(返回工作区|Back to workspace)$/ })
+          .click()
+        await closed
+        await page.bringToFront()
+        expect(page.url()).toBe(workspaceUrl)
+        await expect(box).toContainText(draft, { timeout: 10_000 })
+      }
+    )
+    await shot(page, "J14", "settings-back-to-workspace")
+  } finally {
+    // 收拾：没关掉的设置窗口关掉，输入框清空
+    if (settings && !settings.isClosed()) await settings.close().catch(() => {})
+    await box.fill("").catch(() => {})
+  }
 })

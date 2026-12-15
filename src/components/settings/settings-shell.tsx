@@ -46,6 +46,7 @@ import {
 } from "@/lib/transport/detect"
 import { AppTitleBar } from "@/components/layout/app-title-bar"
 import { MobileBackButton } from "@/components/layout/mobile-back-button"
+import { BackToWorkspaceButton } from "@/components/settings/back-to-workspace-button"
 import { DesktopOnlyNotice } from "@/components/layout/desktop-only-notice"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useHideDesktopOnly } from "@/hooks/use-hide-desktop-only"
@@ -245,19 +246,24 @@ interface SettingsShellProps {
  *
  * `account`：门户模式或在 iOS 壳里（#1986，和账户菜单 `CoworkAccountMenu`
  * 显示的条件一样）；不是时没有「账户」这一项。
+ *
+ * `hideComputerUse`：门户模式的网页版（#2985，见 {@link hidesComputerUse}）；
+ * 是时没有「电脑操作」这一项。
  */
 export function settingsNavItemsFor(
   env: TransportEnvironment,
   target: SettingsTarget = settingsTargetFor(env, null, null),
   mobile = false,
   teamAdmin = false,
-  account = false
+  account = false,
+  hideComputerUse = false
 ): SettingsNavItem[] {
   return SETTINGS_NAV_ITEMS.filter(
     (item) =>
       !(item.labelKey === "web_service" && env === "web") &&
       !(item.labelKey === "team_admin" && !teamAdmin) &&
       !(item.labelKey === "account" && !account) &&
+      !(item.labelKey === "computer_use" && hideComputerUse) &&
       !(mobile && DESKTOP_ONLY_SETTINGS.has(item.labelKey)) &&
       // An app running without a local daemon (`CODEG_DESKTOP_DAEMON=
       // client`): only the app's own pages are anyone's settings there.
@@ -283,15 +289,34 @@ export function isSettingsPageHidden(
   target: SettingsTarget = settingsTargetFor(env, null, null),
   mobile = false,
   teamAdmin = false,
-  account = false
+  account = false,
+  hideComputerUse = false
 ): boolean {
   const path = normalizePath(pathname)
   return (
     SETTINGS_NAV_ITEMS.some((item) => isNavPage(path, item.href)) &&
-    !settingsNavItemsFor(env, target, mobile, teamAdmin, account).some((item) =>
-      isNavPage(path, item.href)
-    )
+    !settingsNavItemsFor(
+      env,
+      target,
+      mobile,
+      teamAdmin,
+      account,
+      hideComputerUse
+    ).some((item) => isNavPage(path, item.href))
   )
+}
+
+/**
+ * 「电脑操作」藏不藏（#2985）：只在门户模式的网页版藏，桌面 app、没有门户的
+ * 网页（上游的服务器共享屏幕）照旧有。网页版门户信息还没读到时先藏着，
+ * 免得读到是门户后再消失（读到不是门户时再出现）。
+ */
+export function hidesComputerUse(
+  env: TransportEnvironment,
+  portal: boolean,
+  infoLoaded: boolean
+): boolean {
+  return env === "web" && (portal || !infoLoaded)
 }
 
 function isNavPage(path: string, href: string): boolean {
@@ -300,6 +325,7 @@ function isNavPage(path: string, href: string): boolean {
 
 const TEAM_ADMIN_HREF = "/settings/team-admin"
 const ACCOUNT_HREF = "/settings/account"
+const COMPUTER_USE_HREF = "/settings/computer-use"
 
 function isWindowsRuntime(): boolean {
   if (typeof navigator === "undefined") return false
@@ -416,12 +442,18 @@ export function SettingsShell({ children }: SettingsShellProps) {
   )
 
   const env = detectEnvironment()
+  const hideComputerUse = hidesComputerUse(
+    env,
+    coworkInfo?.portal === true,
+    coworkInfoLoaded
+  )
   const filteredNavItems = settingsNavItemsFor(
     env,
     target,
     hideDesktopOnly,
     teamAdmin,
-    account
+    account,
+    hideComputerUse
   )
   // 打开设置后把导航里的每一页预取一次（#2740），切分类时不再等下载；
   // 导航里后来多出来的（团队管理、账户）出现时补上，已经预取过的不再取
@@ -440,7 +472,8 @@ export function SettingsShell({ children }: SettingsShellProps) {
     target,
     hideDesktopOnly,
     teamAdmin,
-    account
+    account,
+    hideComputerUse
   )
   // 直接打开团队管理、status 还没探回来：先什么都不画，不闪「不可用」。
   // 「账户」同理：服务器信息还没回来、又不在 iOS 壳里时还不知道是不是门户。
@@ -449,11 +482,23 @@ export function SettingsShell({ children }: SettingsShellProps) {
       isNavPage(normalizedPathname, TEAM_ADMIN_HREF)) ||
     (!account &&
       !coworkInfoLoaded &&
-      isNavPage(normalizedPathname, ACCOUNT_HREF))
+      isNavPage(normalizedPathname, ACCOUNT_HREF)) ||
+    // 「电脑操作」同理：网页版还不知道是不是门户时不画（#2985）
+    (env === "web" &&
+      !coworkInfoLoaded &&
+      isNavPage(normalizedPathname, COMPUTER_USE_HREF))
   // 只因为是手机才藏的页：说「请在电脑上使用」，不说「这里不可用」
   const pageDesktopOnly =
     pageHidden &&
-    !isSettingsPageHidden(pathname, env, target, false, teamAdmin, account)
+    !isSettingsPageHidden(
+      pathname,
+      env,
+      target,
+      false,
+      teamAdmin,
+      account,
+      hideComputerUse
+    )
   const navGroups: { scope: SettingsScope; label: string }[] = [
     { scope: "app", label: appLabel },
     { scope: "server", label: serverLabel },
@@ -540,8 +585,12 @@ export function SettingsShell({ children }: SettingsShellProps) {
               </Button>
             </div>
           ) : (
-            // iOS 壳里宽屏也要能回去；其它宽屏情况它自己不显示
-            <MobileBackButton />
+            // iOS 壳里宽屏也要能回去；宽屏网页另开的设置窗口用「返回工作区」
+            // （#2985）。两个按钮互补，同一时间最多显示一个
+            <>
+              <MobileBackButton />
+              <BackToWorkspaceButton />
+            </>
           )
         }
         center={

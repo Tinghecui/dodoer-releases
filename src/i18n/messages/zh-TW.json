@@ -48,6 +48,7 @@
     "generateToken": "產生權杖"
   },
   "SettingsShell": {
+    "backToWorkspace": "返回工作區",
     "title": "設定",
     "titleWithServer": "設定 — {server}",
     "nav": {

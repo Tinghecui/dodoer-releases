@@ -43,6 +43,7 @@ vi.mock("@/components/ui/app-toaster", () => ({ AppToaster: () => null }))
 import { resetTeamAdminAccessForTests } from "@/lib/cowork/admin"
 import {
   SettingsShell,
+  hidesComputerUse,
   isSettingsPageHidden,
   settingsNavItemsFor,
 } from "./settings-shell"
@@ -157,5 +158,68 @@ describe("SettingsShell — 账户（#1986）", () => {
         .account
       expect(typeof label === "string" && label.length > 0).toBe(true)
     }
+  })
+})
+
+// #2985：门户模式的网页版没有「电脑操作」；桌面 app 和非门户的网页照旧有
+describe("电脑操作 — 门户模式的网页版（#2985）", () => {
+  const computerUseLabel = (en.SettingsShell.nav as Record<string, string>)
+    .computer_use
+  const computerUseButton = () =>
+    screen.queryByRole("button", { name: computerUseLabel })
+
+  it("settingsNavItemsFor：只在要藏时去掉；只有门户模式的网页版要藏", () => {
+    expect(hidesComputerUse("web", true, true)).toBe(true)
+    expect(hidesComputerUse("web", false, true)).toBe(false)
+    expect(hidesComputerUse("web", false, false)).toBe(true)
+    expect(hidesComputerUse("tauri", true, true)).toBe(false)
+    expect(hidesComputerUse("tauri", false, false)).toBe(false)
+    const labels = (hideComputerUse: boolean): string[] =>
+      settingsNavItemsFor(
+        "web",
+        undefined,
+        false,
+        false,
+        false,
+        hideComputerUse
+      ).map((item) => item.labelKey)
+    expect(labels(false)).toContain("computer_use")
+    expect(labels(true)).not.toContain("computer_use")
+    expect(
+      isSettingsPageHidden(
+        "/settings/computer-use",
+        "web",
+        undefined,
+        false,
+        false,
+        false,
+        true
+      )
+    ).toBe(true)
+  })
+
+  it("门户模式：导航里没有，直接开地址显示「这一页不可用」", () => {
+    info.value = portalInfo
+    renderShell("/settings/computer-use")
+    expect(computerUseButton()).toBeNull()
+    expect(screen.getByRole("status")).toHaveTextContent(
+      coworkText("en", "settingsPageUnavailable")
+    )
+    expect(screen.queryByTestId("page")).toBeNull()
+  })
+
+  it("不是门户：导航里有，页面照常打开", () => {
+    info.value = { ...portalInfo, portal: false }
+    renderShell("/settings/computer-use")
+    expect(computerUseButton()).toBeInTheDocument()
+    expect(screen.getByTestId("page")).toBeInTheDocument()
+  })
+
+  it("门户信息还没读到时不闪出这一项，也不先画页面", () => {
+    info.loaded = false
+    renderShell("/settings/computer-use")
+    expect(computerUseButton()).toBeNull()
+    expect(screen.queryByTestId("page")).toBeNull()
+    expect(screen.queryByRole("status")).toBeNull()
   })
 })

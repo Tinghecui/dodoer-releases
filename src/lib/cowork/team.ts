@@ -10,7 +10,9 @@
 // 缺字段当空、多字段忽略（服务端和前端谁先发版都不能坏）。
 //
 // 轮询：启动后探一次 `status`；不可用（调用失败、signedOut、applicable 或
-// enabled 为假）就每 10 分钟再探一次。可用时每 30 秒调一次 `summary`，页面
+// enabled 为假）就每 10 分钟再探一次。调用本身暂时失败（网络断了等，不含
+// 服务器没有这条命令的 not_implemented）时改为 15 秒起退避重试，网络恢复
+// （online）、切回窗口时也马上再探，入口自己回来（#3026）。可用时每 30 秒调一次 `summary`，页面
 // 不可见时不调，切回标签页或窗口时马上补一次。收到 signedOut 立刻停掉 `summary`，等下一次探测（登录过期
 // 后继续轮询会被服务器的防猜密码规则当成攻击）。
 
@@ -25,6 +27,13 @@ import {
 export const COWORK_TEAM_COMMAND = "cowork_team"
 /** 不可用时多久再探一次 `status`。 */
 export const TEAM_PROBE_MS = 10 * 60_000
+/**
+ * 探测因为暂时的原因失败（网络断了、超时、5xx，#3026）时的退避间隔：
+ * 15 秒起逐次翻倍，封顶 TEAM_PROBE_MS；探测成功后从头算。
+ */
+export const TEAM_PROBE_RETRY_MS = 15_000
+/** 网络恢复、切回窗口时提前再探的最小间隔：离上次探测不到这么久就不探。 */
+export const TEAM_PROBE_REFOCUS_MS = 5_000
 /** 可用时多久调一次 `summary`（新留言数、新分享数最多落后这么久，#2095）。 */
 export const TEAM_SUMMARY_MS = 30_000
 /** 切回窗口时补拉 `summary` 的最小间隔：离上次拉不到这么久就不补，免得来回切窗口刷请求。 */
@@ -1178,6 +1187,15 @@ function pageVisible(): boolean {
   )
 }
 
+/**
+ * 上次探测失败是不是暂时的（#3026）：调用本身失败且不是服务器没有这条命令
+ * （not_implemented）。signedOut、个人模式、开关关着都不算。
+ */
+function transientProbeFailure(): boolean {
+  const failure = useCoworkTeamStore.getState().probeFailure
+  return failure?.reason === "call_failed" && failure.code !== "not_implemented"
+}
+
 let pollers = 0
 let stopPoller: (() => void) | null = null
 
@@ -1191,6 +1209,9 @@ function runPoller(): () => void {
   // 上次发 `summary` 的时间，切回窗口补拉时按它防抖。
   let summaryAt = 0
   let busy = false
+  // 上次开始探测的时间、连着暂时失败了几次（退避用）。
+  let probeAt = 0
+  let transientFailures = 0
 
   const clear = () => {
     if (timer !== undefined) clearTimeout(timer)
@@ -1205,14 +1226,24 @@ function runPoller(): () => void {
     timer = undefined
     if (stopped) return
     busy = true
+    probeAt = Date.now()
     const ok = await probeCoworkTeam()
     busy = false
     if (stopped) return
     if (ok) {
+      transientFailures = 0
       probeDueAt = Date.now() + TEAM_PROBE_MS
       summaryDueAt = 0
       void summaryTick()
+    } else if (transientProbeFailure()) {
+      const wait = Math.min(
+        TEAM_PROBE_MS,
+        TEAM_PROBE_RETRY_MS * 2 ** Math.min(transientFailures, 10)
+      )
+      transientFailures += 1
+      after(wait, () => void probe())
     } else {
+      transientFailures = 0
       after(TEAM_PROBE_MS, () => void probe())
     }
   }
@@ -1246,7 +1277,7 @@ function runPoller(): () => void {
   // 数字要靠再问服务器才对，#2095）；离上次拉不到 5 秒的不补。
   const onVisible = () => {
     if (stopped || busy || !pageVisible()) return
-    if (!useCoworkTeamStore.getState().available) return
+    if (!useCoworkTeamStore.getState().available) return retryProbeNow()
     const now = Date.now()
     if (
       timer !== undefined &&
@@ -1260,6 +1291,18 @@ function runPoller(): () => void {
     void summaryTick()
   }
 
+  // 上次探测是暂时失败（网络断了等）时，网络恢复、切回窗口就马上再探，
+  // 不等退避的定时器（#3026）；离上次探测不到 5 秒的不探。
+  const retryProbeNow = () => {
+    if (stopped || busy || !pageVisible()) return
+    if (useCoworkTeamStore.getState().available) return
+    if (!transientProbeFailure()) return
+    if (Date.now() - probeAt < TEAM_PROBE_REFOCUS_MS) return
+    clear()
+    void probe()
+  }
+  const onOnline = () => retryProbeNow()
+
   // 别的命令收到 signedOut 会收起入口：立刻取消排着的 summary，10 分钟后
   // 才再探。自己的 probe、summary 在途中时由它们回来后自己排下一次。
   const unsubscribe = useCoworkTeamStore.subscribe((state, prev) => {
@@ -1269,7 +1312,10 @@ function runPoller(): () => void {
 
   if (typeof document !== "undefined")
     document.addEventListener("visibilitychange", onVisible)
-  if (typeof window !== "undefined") window.addEventListener("focus", onVisible)
+  if (typeof window !== "undefined") {
+    window.addEventListener("focus", onVisible)
+    window.addEventListener("online", onOnline)
+  }
   void probe()
 
   return () => {
@@ -1278,8 +1324,10 @@ function runPoller(): () => void {
     unsubscribe()
     if (typeof document !== "undefined")
       document.removeEventListener("visibilitychange", onVisible)
-    if (typeof window !== "undefined")
+    if (typeof window !== "undefined") {
       window.removeEventListener("focus", onVisible)
+      window.removeEventListener("online", onOnline)
+    }
   }
 }
 

@@ -634,6 +634,101 @@ describe("探测和 summary 轮询", () => {
     expect(ops()).toEqual(["status"])
   })
 
+  it("探测因网络失败（#3026）：很快退避重试，恢复后入口自己回来", async () => {
+    vi.useFakeTimers()
+    let offline = true
+    answer({
+      status: () => {
+        if (offline) throw new TypeError("Failed to fetch")
+        return STATUS
+      },
+      summary: SUMMARY,
+    })
+    startCoworkTeamPolling()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useCoworkTeamStore.getState().available).toBe(false)
+    offline = false
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(useCoworkTeamStore.getState().available).toBe(true)
+    expect(ops().slice(-1)).toEqual(["summary"])
+  })
+
+  it("探测因网络失败：退避间隔逐次加长，封顶 10 分钟", async () => {
+    vi.useFakeTimers()
+    env.call.mockRejectedValue(new TypeError("Failed to fetch"))
+    startCoworkTeamPolling()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ops()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(ops()).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(ops()).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(ops()).toHaveLength(4)
+    // 一小时里最多探十几次，不会一直密集重试。
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(ops().length).toBeLessThan(20)
+    const n = ops().length
+    await vi.advanceTimersByTimeAsync(TEAM_PROBE_MS - 1)
+    expect(ops().length).toBeLessThanOrEqual(n + 1)
+  })
+
+  it("探测因网络失败后网络恢复（online）：马上再探一次", async () => {
+    vi.useFakeTimers()
+    let offline = true
+    answer({
+      status: () => {
+        if (offline) throw new TypeError("Failed to fetch")
+        return STATUS
+      },
+      summary: SUMMARY,
+    })
+    startCoworkTeamPolling()
+    await vi.advanceTimersByTimeAsync(6_000)
+    offline = false
+    window.dispatchEvent(new Event("online"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ops()).toEqual(["status", "status", "summary"])
+    expect(useCoworkTeamStore.getState().available).toBe(true)
+  })
+
+  it("探测因网络失败后切回窗口：马上再探一次", async () => {
+    vi.useFakeTimers()
+    let offline = true
+    answer({
+      status: () => {
+        if (offline) throw new TypeError("Failed to fetch")
+        return STATUS
+      },
+      summary: SUMMARY,
+    })
+    startCoworkTeamPolling()
+    await vi.advanceTimersByTimeAsync(6_000)
+    offline = false
+    window.dispatchEvent(new Event("focus"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ops()).toEqual(["status", "status", "summary"])
+  })
+
+  it("signedOut、命令不存在（not_implemented）：照旧 10 分钟再探，online 也不提前探", async () => {
+    vi.useFakeTimers()
+    answer({ status: { signedOut: true } })
+    startCoworkTeamPolling()
+    await vi.advanceTimersByTimeAsync(10_000)
+    window.dispatchEvent(new Event("online"))
+    window.dispatchEvent(new Event("focus"))
+    await vi.advanceTimersByTimeAsync(TEAM_PROBE_MS - 10_001)
+    expect(ops()).toEqual(["status"])
+    resetCoworkTeamForTests()
+    env.call.mockReset()
+    env.call.mockRejectedValue({ code: "not_implemented", message: "" })
+    startCoworkTeamPolling()
+    await vi.advanceTimersByTimeAsync(10_000)
+    window.dispatchEvent(new Event("online"))
+    await vi.advanceTimersByTimeAsync(TEAM_PROBE_MS - 10_001)
+    expect(ops()).toEqual(["status"])
+  })
+
   it("几处同时挂着只跑一份；全部退订后停下", async () => {
     vi.useFakeTimers()
     answer({ status: STATUS, summary: SUMMARY })

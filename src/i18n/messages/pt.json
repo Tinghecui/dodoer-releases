@@ -48,6 +48,7 @@
     "generateToken": "Gerar token"
   },
   "SettingsShell": {
+    "backToWorkspace": "Voltar ao espaço de trabalho",
     "title": "Configurações",
     "titleWithServer": "Configurações — {server}",
     "nav": {

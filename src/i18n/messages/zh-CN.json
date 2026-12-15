@@ -48,6 +48,7 @@
     "generateToken": "生成令牌"
   },
   "SettingsShell": {
+    "backToWorkspace": "返回工作区",
     "title": "设置",
     "titleWithServer": "设置 — {server}",
     "nav": {

@@ -75,7 +75,9 @@ describe("TurnErrorPart sign-in failures", () => {
       "Claude Code 还没有可用的 AI 账户（或登录已失效）。请到门户「我的账户 → AI 账户」配好，再回来重新发送这条消息。"
     )
     fireEvent.click(screen.getByText("去门户配置 AI 账户"))
-    expect(h.openUrl).toHaveBeenCalledWith("/_cowork/account#ai-accounts")
+    expect(h.openUrl).toHaveBeenCalledWith(
+      "/_cowork/account#ai-accounts-claude"
+    )
     expect(h.openSettingsWindow).not.toHaveBeenCalled()
   })
 

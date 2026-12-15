@@ -68,7 +68,8 @@ function GettingStartedSteps({ onOpenProject }: { onOpenProject: () => void }) {
               size="sm"
               variant="outline"
               className="mt-1.5"
-              onClick={openCoworkAiAccounts}
+              // 不知道是哪个智能体，落在 AI 账户顶上；别把点击事件当成智能体传进去。
+              onClick={() => openCoworkAiAccounts()}
             >
               <KeyRound className="h-3.5 w-3.5" />
               {t("signInViaPortal")}

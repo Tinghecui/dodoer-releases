@@ -26,6 +26,20 @@ export const PORTAL_SIGN_IN_AGENTS: ReadonlySet<AgentType> = new Set<AgentType>(
  *  fragment over the redirect. */
 export const COWORK_AI_ACCOUNTS_URL = `${COWORK_ACCOUNT_URL}#ai-accounts`
 
+/** 门户 AI 账户里每个智能体那一栏的锚点后缀（门户认 `#ai-accounts-<命令行>`，
+ *  #2991 / #2993）。不在这里的智能体落在 AI 账户顶上。 */
+const PORTAL_AI_ACCOUNT_CLI: Partial<Record<AgentType, string>> = {
+  claude_code: "claude",
+  codex: "codex",
+  grok: "grok",
+}
+
+/** 门户 AI 账户的地址：知道是哪个智能体就停在它那一栏，否则是 AI 账户顶上。 */
+export function coworkAiAccountsUrl(agentType?: AgentType | null): string {
+  const cli = agentType ? PORTAL_AI_ACCOUNT_CLI[agentType] : undefined
+  return cli ? `${COWORK_AI_ACCOUNTS_URL}-${cli}` : COWORK_AI_ACCOUNTS_URL
+}
+
 /** Whether signing `agentType` in is the portal's job here. `info` defaults to
  *  the cached Cowork info; unknown (not loaded yet) reads as "not portal". */
 export function signInViaPortal(
@@ -40,11 +54,11 @@ export function signInViaPortal(
 }
 
 /** Open the portal's AI accounts in a new tab (the system browser from a
- *  desktop window bound to a remote workspace, on that workspace's domain). */
-export function openCoworkAiAccounts(): void {
-  const url = isRemoteDesktopWindow()
-    ? `${getServerBaseUrl()}${COWORK_AI_ACCOUNTS_URL}`
-    : COWORK_AI_ACCOUNTS_URL
+ *  desktop window bound to a remote workspace, on that workspace's domain),
+ *  on `agentType`'s own section when the portal has one (#2993). */
+export function openCoworkAiAccounts(agentType?: AgentType | null): void {
+  const path = coworkAiAccountsUrl(agentType)
+  const url = isRemoteDesktopWindow() ? `${getServerBaseUrl()}${path}` : path
   void openUrl(url).catch((err) => {
     console.error("[cowork] open AI accounts:", err)
   })
@@ -54,7 +68,7 @@ export function openCoworkAiAccounts(): void {
  *  (see {@link signInViaPortal}), otherwise the agent's settings page. */
 export function openAgentSignIn(agentType: AgentType | null | undefined): void {
   if (signInViaPortal(agentType)) {
-    openCoworkAiAccounts()
+    openCoworkAiAccounts(agentType)
     return
   }
   openSettingsWindow("agents", { agentType: agentType ?? null }).catch(

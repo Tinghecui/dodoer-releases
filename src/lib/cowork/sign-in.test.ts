@@ -25,6 +25,7 @@ import {
   COWORK_AI_ACCOUNTS_URL,
   isSignInFailureText,
   openAgentSignIn,
+  openCoworkAiAccounts,
   signInViaPortal,
 } from "./sign-in"
 
@@ -71,8 +72,26 @@ describe("openAgentSignIn", () => {
     resetCoworkInfoForTests(PORTAL)
     openAgentSignIn("claude_code")
     expect(COWORK_AI_ACCOUNTS_URL).toBe("/_cowork/account#ai-accounts")
-    expect(h.openUrl).toHaveBeenCalledWith("/_cowork/account#ai-accounts")
+    expect(h.openUrl).toHaveBeenCalledWith(
+      "/_cowork/account#ai-accounts-claude"
+    )
     expect(h.openSettingsWindow).not.toHaveBeenCalled()
+  })
+
+  it("lands on the agent's own section of the portal's AI accounts (#2993)", () => {
+    resetCoworkInfoForTests(PORTAL)
+    openAgentSignIn("claude_code")
+    expect(h.openUrl).toHaveBeenLastCalledWith(
+      "/_cowork/account#ai-accounts-claude"
+    )
+    openAgentSignIn("codex")
+    expect(h.openUrl).toHaveBeenLastCalledWith(
+      "/_cowork/account#ai-accounts-codex"
+    )
+    openAgentSignIn("grok")
+    expect(h.openUrl).toHaveBeenLastCalledWith(
+      "/_cowork/account#ai-accounts-grok"
+    )
   })
 
   it("opens it on the workspace's domain from a remote desktop window", () => {
@@ -80,7 +99,7 @@ describe("openAgentSignIn", () => {
     h.remote = true
     openAgentSignIn("codex")
     expect(h.openUrl).toHaveBeenCalledWith(
-      "https://james.example.com/_cowork/account#ai-accounts"
+      "https://james.example.com/_cowork/account#ai-accounts-codex"
     )
   })
 
@@ -95,6 +114,41 @@ describe("openAgentSignIn", () => {
       agentType: "gemini",
     })
     expect(h.openUrl).not.toHaveBeenCalled()
+  })
+})
+
+describe("openCoworkAiAccounts (#2993)", () => {
+  it("opens the agent's section, or the AI accounts top when unknown", () => {
+    openCoworkAiAccounts("claude_code")
+    expect(h.openUrl).toHaveBeenLastCalledWith(
+      "/_cowork/account#ai-accounts-claude"
+    )
+    openCoworkAiAccounts("codex")
+    expect(h.openUrl).toHaveBeenLastCalledWith(
+      "/_cowork/account#ai-accounts-codex"
+    )
+    openCoworkAiAccounts("grok")
+    expect(h.openUrl).toHaveBeenLastCalledWith(
+      "/_cowork/account#ai-accounts-grok"
+    )
+    openCoworkAiAccounts("gemini")
+    expect(h.openUrl).toHaveBeenLastCalledWith("/_cowork/account#ai-accounts")
+    openCoworkAiAccounts(null)
+    expect(h.openUrl).toHaveBeenLastCalledWith("/_cowork/account#ai-accounts")
+    openCoworkAiAccounts()
+    expect(h.openUrl).toHaveBeenLastCalledWith("/_cowork/account#ai-accounts")
+  })
+
+  it("prefixes the workspace's domain from a remote desktop window", () => {
+    h.remote = true
+    openCoworkAiAccounts("grok")
+    expect(h.openUrl).toHaveBeenLastCalledWith(
+      "https://james.example.com/_cowork/account#ai-accounts-grok"
+    )
+    openCoworkAiAccounts()
+    expect(h.openUrl).toHaveBeenLastCalledWith(
+      "https://james.example.com/_cowork/account#ai-accounts"
+    )
   })
 })
 

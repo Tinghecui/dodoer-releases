@@ -14,7 +14,7 @@ const env = vi.hoisted(() => ({
   projectsRoot: "/home/bob/projects" as string | null,
   portal: false,
   dialog: [] as boolean[],
-  openedAccounts: 0,
+  opened: [] as string[],
 }))
 
 vi.mock("@/lib/cowork/brand", async (importOriginal) => {
@@ -33,10 +33,13 @@ vi.mock("@/lib/cowork/info", async (importOriginal) => ({
       ? { projectsRoot: env.projectsRoot, portal: env.portal }
       : null,
 }))
-vi.mock("@/lib/cowork/sign-in", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/cowork/sign-in")>()),
-  openCoworkAiAccounts: () => {
-    env.openedAccounts += 1
+// 不替换 openCoworkAiAccounts，只截住最后打开的地址：按钮点下去的点击事件
+// 不能被当成智能体参数，地址要是不带智能体的 #ai-accounts（#2993）。
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  isRemoteDesktopWindow: () => false,
+  openUrl: async (url: string) => {
+    env.opened.push(url)
   },
 }))
 vi.mock("@/components/layout/workspace-folder-dialog", () => ({
@@ -67,7 +70,7 @@ describe("GettingStartedCard (AI QA #93)", () => {
     env.projectsRoot = "/home/bob/projects"
     env.portal = false
     env.dialog = []
-    env.openedAccounts = 0
+    env.opened = []
   })
 
   it("shows the three first steps while there is no project", () => {
@@ -94,7 +97,7 @@ describe("GettingStartedCard (AI QA #93)", () => {
     expect(steps[0].textContent).toContain("我的账户 → AI 账户")
     expect(steps[1].textContent).toContain("新建或打开一个项目")
     fireEvent.click(view.getByRole("button", { name: "去门户配置 AI 账户" }))
-    expect(env.openedAccounts).toBe(1)
+    expect(env.opened).toEqual(["/_cowork/account#ai-accounts"])
   })
 
   it("without the portal, has no AI account step (#2862)", () => {

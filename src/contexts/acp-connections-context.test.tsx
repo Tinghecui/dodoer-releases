@@ -11290,7 +11290,9 @@ describe("AIR session failures are told as notifications", () => {
     const options = toastOptions(h.toastError.mock.calls[0])
     expect(options.action?.label).toBe("Set up AI accounts in the portal")
     act(() => options.action!.onClick())
-    expect(h.openUrl).toHaveBeenCalledWith("/_cowork/account#ai-accounts")
+    expect(h.openUrl).toHaveBeenCalledWith(
+      "/_cowork/account#ai-accounts-claude"
+    )
     expect(h.openSettingsWindow).not.toHaveBeenCalled()
   })
 
@@ -11308,7 +11310,9 @@ describe("AIR session failures are told as notifications", () => {
     const options = toastOptions(h.toastError.mock.calls[0])
     expect(options.action?.label).toBe("Set up AI accounts in the portal")
     act(() => options.action!.onClick())
-    expect(h.openUrl).toHaveBeenCalledWith("/_cowork/account#ai-accounts")
+    expect(h.openUrl).toHaveBeenCalledWith(
+      "/_cowork/account#ai-accounts-claude"
+    )
     expect(h.openSettingsWindow).not.toHaveBeenCalled()
   })
 

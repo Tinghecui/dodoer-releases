@@ -44,6 +44,9 @@ export interface AcpErrorRoute {
   /** The fix lives in the agent's own settings panel (install, update,
    *  configure), so the notification offers to open it. */
   opensAgentSettings?: boolean
+  /** Cowork 加的（#2985）：要重装智能体才修得好。门户模式下智能体是管理员
+   *  全机装的，员工侧的按钮换成「复制给管理员」，不打开智能体设置。 */
+  adminReinstalls?: boolean
 }
 
 const DEFAULT_ROUTE: AcpErrorRoute = {
@@ -71,6 +74,7 @@ const ROUTES: Readonly<Record<string, AcpErrorRoute>> = {
     rawAsDetail: false,
     rawAsEvidence: true,
     opensAgentSettings: true,
+    adminReinstalls: true,
   },
   // The session could not be restored and the agent started a new one. It is
   // the session's state from here on — the agent no longer has the earlier

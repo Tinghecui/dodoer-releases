@@ -115,6 +115,8 @@ const h = vi.hoisted(() => {
     toastError: vi.fn(),
     toastInfo: vi.fn(),
     toastDismiss: vi.fn(),
+    // #2985：门户模式下「复制给管理员」复制好了的提示。
+    toastSuccess: vi.fn(),
     // The status-bar alert list — where every notified warning/error is kept.
     recordAlert: vi.fn(),
     // …and where an entry leaves it once what it reported is over.
@@ -176,6 +178,7 @@ vi.mock("sonner", () => ({
     error: h.toastError,
     info: h.toastInfo,
     dismiss: h.toastDismiss,
+    success: h.toastSuccess,
   },
 }))
 
@@ -6922,6 +6925,47 @@ describe("empty-turn error diagnostics", () => {
     )
   })
 
+  // #2985：门户后面智能体是管理员全机装的，员工在设置里修不好：按钮换成
+  // 「复制给管理员」，复制一段写明服务器和智能体的说明。
+  it("behind the portal, a broken install offers to copy a note for the administrator (#2985)", async () => {
+    resetCoworkInfoForTests({
+      product: "Cowork",
+      projectsRoot: null,
+      portal: true,
+      updateDisabled: false,
+    })
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    })
+    const handlers = await connectOwner()
+    h.toastSuccess.mockClear()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "error",
+      message: "Codex process has exited with code 1",
+      agent_type: "codex",
+      code: "agent_install_broken",
+      details: null,
+    })
+
+    const [title, options] = h.toastError.mock.calls[0]! as [
+      string,
+      { action?: { label: string; onClick: () => void } },
+    ]
+    expect(title).toContain("Ask an administrator")
+    expect(options.action?.label).not.toBe("actions.openAgentsSettings")
+    expect(options.action?.label).toBe("Copy for administrator")
+    act(() => options.action!.onClick())
+    await vi.waitFor(() => expect(h.toastSuccess).toHaveBeenCalled())
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining("needs to be installed or reinstalled")
+    )
+    expect(h.openSettingsWindow).not.toHaveBeenCalled()
+  })
+
   // #1393：底下的 CLI 被杀，后端没给 code，消息是英文原文加几十行日志。
   // 定了：弹窗只一句中文、带重试，原文收进警报的折叠区。
   const killedLog = [
@@ -10757,6 +10801,72 @@ describe("connect failures land on the surface that asked", () => {
     expect(
       alert.actions.map((action: { label: string }) => action.label)
     ).toEqual(["actions.openAgentsSettings"])
+  })
+
+  // #2985：门户模式下没装（适配器、程序）的，员工侧是「复制给管理员」；
+  // 已禁用的员工自己能去设置里启用，照旧打开智能体设置。
+  describe("behind the portal (#2985)", () => {
+    beforeEach(() => {
+      resetCoworkInfoForTests({
+        product: "Cowork",
+        projectsRoot: null,
+        portal: true,
+        updateDisabled: false,
+      })
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: vi.fn(async () => {}) },
+        configurable: true,
+      })
+    })
+
+    async function failWith(status: Record<string, unknown>) {
+      h.acpGetAgentStatus.mockResolvedValue({
+        agent_type: "claude_code",
+        enabled: true,
+        available: true,
+        installed_version: null,
+        host_tools_agent_mode: false,
+        is_acp_adapter: true,
+        ...status,
+      })
+      await mountProvider()
+      await act(async () => {
+        await expect(
+          h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+        ).rejects.toThrow()
+      })
+      return toastOptions(h.toastError.mock.calls[0])
+    }
+
+    it("a missing adapter offers to copy a note for the administrator", async () => {
+      const options = await failWith({})
+      expect(options.action?.label).toBe("Copy for administrator")
+      expect(options.cancel?.label).toBe("actions.retry")
+      act(() => options.action!.onClick())
+      await vi.waitFor(() => expect(h.toastSuccess).toHaveBeenCalled())
+      expect(h.openSettingsWindow).not.toHaveBeenCalled()
+      const alert = h.recordAlert.mock.calls[0][0]
+      expect(
+        alert.actions.map((action: { label: string }) => action.label)
+      ).toEqual(["Copy for administrator"])
+    })
+
+    it("a program that went missing after the preflight does too", async () => {
+      h.acpConnect.mockRejectedValueOnce(
+        new Error("Claude Code is not installed")
+      )
+      const options = await failWith({ installed_version: "1.0.0" })
+      expect(h.toastError.mock.calls[0][0]).toBe("blocked.adapterMissing")
+      expect(options.action?.label).toBe("Copy for administrator")
+    })
+
+    it("a disabled agent still opens its settings: the employee can enable it", async () => {
+      const options = await failWith({
+        enabled: false,
+        installed_version: "1.0.0",
+      })
+      expect(options.action?.label).toBe("actions.openAgentsSettings")
+    })
   })
 
   // #872: 门户限流（429）时 transport 抛的是 `{ code, message }` 普通对象。

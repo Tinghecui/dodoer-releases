@@ -86,6 +86,8 @@ describe("routeAcpError", () => {
       rawAsDetail: false,
       rawAsEvidence: true,
       opensAgentSettings: true,
+      // #2985：门户模式下换成「复制给管理员」。
+      adminReinstalls: true,
     })
   })
 

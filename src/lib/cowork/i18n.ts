@@ -137,6 +137,15 @@ const en = {
     "{agent} is not fully installed (the package for this machine's platform is missing). Reinstall it in the agent's settings.",
   agentInstallBrokenPortal:
     "{agent} is not fully installed (the package for this machine's platform is missing). Ask an administrator to reinstall it on the portal's Agents page.",
+  // 门户模式下没装、装坏时「复制给管理员」那个按钮和复制的说明（#2985）。
+  agentNotInstalledPortal:
+    "{agent} is not installed on this server. Ask an administrator to install it · click to copy a note for them",
+  agentInstallCopyForAdmin: "Copy for administrator",
+  agentInstallAdminNote:
+    "{agent} needs to be installed or reinstalled on the server {server} (both the command-line tool and its adapter). Please install it from the portal's Agents page.",
+  agentInstallAdminNoteThisServer: "this server",
+  agentInstallAdminNoteCopied: "Copied. Send it to your administrator.",
+  agentInstallAdminNoteCopyFailed: "Couldn't copy to the clipboard.",
   turnFailedAuthRequiredPortal:
     "{agent} has no AI account it can use yet (or its sign-in has expired). Set one up in the portal under My account → AI accounts, then come back and send this message again.",
   // A turn whose agent process died under the adapter (#1120): what the line
@@ -494,6 +503,14 @@ const zhCN: Record<CoworkTextKey, string> = {
     "{agent} 没装完整（缺少本机平台的程序包），请到智能体设置里重装。",
   agentInstallBrokenPortal:
     "{agent} 没装完整（缺少本机平台的程序包），请管理员在门户 Agent 页重装。",
+  agentNotInstalledPortal:
+    "这台服务器上还没装 {agent}，请管理员安装 · 点击复制说明发给管理员",
+  agentInstallCopyForAdmin: "复制给管理员",
+  agentInstallAdminNote:
+    "服务器 {server} 上的 {agent} 要安装或重装（命令行和适配器都要装完整），请在门户的智能体页处理。",
+  agentInstallAdminNoteThisServer: "这台服务器",
+  agentInstallAdminNoteCopied: "已复制，发给管理员就行。",
+  agentInstallAdminNoteCopyFailed: "没能复制到剪贴板。",
   turnFailedAuthRequiredPortal:
     "{agent} 还没有可用的 AI 账户（或登录已失效）。请到门户「我的账户 → AI 账户」配好，再回来重新发送这条消息。",
   turnFailedConnectionLost: "与 {agent} 的连接断了，这一轮没有完成。",
@@ -800,6 +817,14 @@ const zhTW: Record<CoworkTextKey, string> = {
     "{agent} 沒裝完整（缺少本機平台的程式包），請到智慧體設定裡重新安裝。",
   agentInstallBrokenPortal:
     "{agent} 沒裝完整（缺少本機平台的程式包），請管理員在入口網站 Agent 頁重新安裝。",
+  agentNotInstalledPortal:
+    "這台伺服器上還沒裝 {agent}，請管理員安裝 · 點擊複製說明傳給管理員",
+  agentInstallCopyForAdmin: "複製給管理員",
+  agentInstallAdminNote:
+    "伺服器 {server} 上的 {agent} 要安裝或重新安裝（命令列和轉接器都要裝完整），請在入口網站的智慧體頁處理。",
+  agentInstallAdminNoteThisServer: "這台伺服器",
+  agentInstallAdminNoteCopied: "已複製，傳給管理員就行。",
+  agentInstallAdminNoteCopyFailed: "沒能複製到剪貼簿。",
   turnFailedAuthRequiredPortal:
     "{agent} 還沒有可用的 AI 帳戶（或登入已失效）。請到入口網站「我的帳戶 → AI 帳戶」設定好，再回來重新傳送這則訊息。",
   turnFailedConnectionLost: "與 {agent} 的連線斷了，這一輪沒有完成。",

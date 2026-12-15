@@ -172,6 +172,7 @@ import {
 import { useCoworkText } from "@/lib/cowork/i18n"
 import { ModelSwitchContext } from "@/lib/cowork/model-switch"
 import { useCachedCoworkInfo } from "@/lib/cowork/info"
+import { agentInstallFixAction, isPortalMode } from "@/lib/cowork/agent-install"
 import { openAgentSignIn, signInViaPortal } from "@/lib/cowork/sign-in"
 import { forwardAsPrompt } from "@/lib/cowork/forward-connect"
 import {
@@ -1091,13 +1092,20 @@ const ConversationTabView = memo(function ConversationTabView({
   // actionable one and, unlike the connect-time toast, it's deterministic — it
   // appears the moment a not-installed agent is selected, independent of whether
   // a (deduped/superseded) connect attempt ever reached the preflight.
+  //
+  // #2985：门户模式下智能体是管理员全机装的，红条不说「去设置里装」，说找管理员，
+  // 点了复制说明（见 `agentFixAction`）。
   const composerBlockedMessage = selectedAgentNotInstalled
-    ? tWelcome(
-        selectedAgentIsAcpAdapter
-          ? "agentAdapterNotInstalled"
-          : "agentNotInstalled",
-        { agent: getAgentLabel(selectedAgent) }
-      )
+    ? isPortalMode(coworkInfo)
+      ? coworkT("agentNotInstalledPortal", {
+          agent: getAgentLabel(selectedAgent),
+        })
+      : tWelcome(
+          selectedAgentIsAcpAdapter
+            ? "agentAdapterNotInstalled"
+            : "agentNotInstalled",
+          { agent: getAgentLabel(selectedAgent) }
+        )
     : (autoConnectError ?? agentConnectError)
 
   // Cowork fork: "no usable agent" as a settled fact rather than a wait.
@@ -3754,6 +3762,27 @@ const ConversationTabView = memo(function ConversationTabView({
     if (target === "all") mqRetryAll()
     else if (target != null) mqRetry(target)
   }, [agentUnavailable, retryAfterReconnect, mqRetry, mqRetryAll])
+  // #2985：智能体用不了时红条、排队区那个按钮做什么。门户模式下没装的是
+  // 「复制给管理员」；已禁用、连不上、不在门户后面的照旧打开智能体设置。
+  const agentFixAction = useMemo(
+    () =>
+      agentInstallFixAction({
+        portal: isPortalMode(coworkInfo),
+        notInstalled: selectedAgentNotInstalled,
+        coworkT,
+        agent: getAgentLabel(selectedAgent),
+        openSettingsLabel: tAgentSelector("openAgentsSettings"),
+        openSettings: handleOpenAgentsSettings,
+      }),
+    [
+      coworkInfo,
+      selectedAgentNotInstalled,
+      coworkT,
+      selectedAgent,
+      tAgentSelector,
+      handleOpenAgentsSettings,
+    ]
+  )
   const handleQueueRetry = useCallback(
     (id: string) => {
       if (agentUnavailableReason == null) {
@@ -3771,10 +3800,7 @@ const ConversationTabView = memo(function ConversationTabView({
       handleFocus()
       toast.error(agentUnavailableReason, {
         id: `queue-agent-unavailable:${tabId}`,
-        action: {
-          label: tAgentSelector("openAgentsSettings"),
-          onClick: handleOpenAgentsSettings,
-        },
+        action: agentFixAction,
       })
     },
     [
@@ -3784,8 +3810,7 @@ const ConversationTabView = memo(function ConversationTabView({
       mqRetry,
       handleFocus,
       tabId,
-      tAgentSelector,
-      handleOpenAgentsSettings,
+      agentFixAction,
     ]
   )
 
@@ -3850,10 +3875,7 @@ const ConversationTabView = memo(function ConversationTabView({
     handleFocus()
     toast.error(agentUnavailableReason, {
       id: `queue-agent-unavailable:${tabId}`,
-      action: {
-        label: tAgentSelector("openAgentsSettings"),
-        onClick: handleOpenAgentsSettings,
-      },
+      action: agentFixAction,
     })
   }, [
     agentUnavailableReason,
@@ -3862,8 +3884,7 @@ const ConversationTabView = memo(function ConversationTabView({
     mqRetryAll,
     handleFocus,
     tabId,
-    tAgentSelector,
-    handleOpenAgentsSettings,
+    agentFixAction,
   ])
 
   // Cowork fork: what the queue's hint adds while its head is failed (the
@@ -3923,10 +3944,7 @@ const ConversationTabView = memo(function ConversationTabView({
     if (agentUnavailableReason != null) {
       return {
         reason: agentUnavailableReason,
-        action: {
-          label: tAgentSelector("openAgentsSettings"),
-          onClick: handleOpenAgentsSettings,
-        },
+        action: agentFixAction,
       }
     }
     if (queueHeadFailure === "auth") {
@@ -3996,9 +4014,8 @@ const ConversationTabView = memo(function ConversationTabView({
     handleStuckReconnect,
     handleStuckSendInNew,
     agentUnavailableReason,
-    tAgentSelector,
+    agentFixAction,
     tSessionFailure,
-    handleOpenAgentsSettings,
     selectedAgent,
     coworkInfo,
     coworkT,
@@ -4235,7 +4252,7 @@ const ConversationTabView = memo(function ConversationTabView({
                 <div className="flex w-full items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
                   <button
                     type="button"
-                    onClick={handleOpenAgentsSettings}
+                    onClick={agentFixAction.onClick}
                     title={composerBlockedMessage}
                     className="min-w-0 flex-1 cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap text-left transition-colors hover:text-destructive/80"
                   >

@@ -199,7 +199,11 @@ import {
 import { rememberAdvertisedCommands } from "@/lib/advertised-commands-store"
 import { rememberModelLabels } from "@/lib/model-label-store"
 import { useActiveFolder } from "@/contexts/active-folder-context"
-import { agentInstallBrokenTextKey } from "@/lib/cowork/agent-install"
+import {
+  agentInstallBrokenTextKey,
+  copyForAdminAction,
+  isPortalMode,
+} from "@/lib/cowork/agent-install"
 import { useCoworkText } from "@/lib/cowork/i18n"
 import {
   appendModelSwitch,
@@ -3749,6 +3753,10 @@ export interface ConnectErrorInfo {
   detail: string | null
   /** The fix lives in Settings → Agents (install, enable, configure). */
   opensAgentSettings: boolean
+  /** Cowork 加的（#2985）：门户模式下智能体没装（适配器、程序），员工修不了，
+   *  通知给「复制给管理员」。只在门户模式下有这一项（那时 `opensAgentSettings`
+   *  是 false）。 */
+  adminInstalls?: boolean
   /** Set when the preflight refused to connect because of the agent's own
    *  state (disabled, not installed…): a change in Agents settings can lift
    *  it, and the failure is then retired with no new attempt (#141). */
@@ -4210,6 +4218,20 @@ function getAffectedKey(action: Action): string | null {
   if (action.type === "STREAM_BATCH") return null
   if ("contextKey" in action) return action.contextKey
   return null
+}
+
+/**
+ * 智能体没装（适配器、程序）时连接失败的那条怎么修（#2985）：门户模式下是
+ * 管理员全机装的，给「复制给管理员」、不打开智能体设置；别的部署照旧打开设置。
+ * 不在门户后面时不带 `adminInstalls`，记下的失败和原来一样。
+ */
+function installMissingFix(): Pick<
+  ConnectErrorInfo,
+  "opensAgentSettings" | "adminInstalls"
+> {
+  return isPortalMode()
+    ? { opensAgentSettings: false, adminInstalls: true }
+    : { opensAgentSettings: true }
 }
 
 type AlertedError = Error & { alerted: true }
@@ -4841,7 +4863,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   const notifyConnectError = useCallback(
     (contextKey: string, info: ConnectErrorInfo) => {
       const actions: NotifyAction[] = []
-      if (info.opensAgentSettings) {
+      if (info.adminInstalls) {
+        actions.push(copyForAdminAction(coworkT, getAgentLabel(info.agentType)))
+      } else if (info.opensAgentSettings) {
         actions.push({
           label: t("actions.openAgentsSettings"),
           onClick: () => {
@@ -4894,7 +4918,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         actions,
       })
     },
-    [t]
+    [t, coworkT]
   )
 
   // ── Dispatch (replaces useReducer dispatch) ──
@@ -7030,7 +7054,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           }
           const errorAgentType = nc?.agentType
           const actions: NotifyAction[] = []
-          if (route.opensAgentSettings && errorAgentType) {
+          if (route.adminReinstalls && errorAgentType && isPortalMode()) {
+            // #2985：门户后面智能体是管理员装的，员工在设置里修不好。
+            actions.push(
+              copyForAdminAction(coworkT, getAgentLabel(errorAgentType))
+            )
+          } else if (route.opensAgentSettings && errorAgentType) {
             actions.push({
               label: t("actions.openAgentsSettings"),
               onClick: () => {
@@ -8242,7 +8271,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                   agentType,
                   title: blocked.reason,
                   detail: null,
-                  opensAgentSettings: true,
+                  ...installMissingFix(),
                   blockKind: blocked.kind,
                 }
               : {
@@ -8736,7 +8765,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                 ? t("blocked.adapterMissing", { agent: agentLabel })
                 : t("blocked.sdkMissing", { agent: agentLabel }),
               detail: null,
-              opensAgentSettings: true,
+              ...installMissingFix(),
               // No `blockKind`: the preflight let this agent through, so a
               // re-read status cannot tell that the binary is back.
             })

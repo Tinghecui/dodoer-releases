@@ -104,7 +104,9 @@ describe("no usable agent fails the waiting message", () => {
     expect(retry.indexOf("mqRetry(id)")).toBeLessThan(
       retry.indexOf("handleFocus()")
     )
-    expect(retry).toContain("onClick: handleOpenAgentsSettings")
+    // #2985：按钮由 `agentFixAction` 定（门户模式下没装的是「复制给管理员」，
+    // 别的照旧打开智能体设置）。
+    expect(retry).toContain("action: agentFixAction")
   })
 
   it("reconnects a dropped connection when a usable agent's message is retried (#200)", () => {
@@ -184,7 +186,7 @@ describe("no usable agent fails the waiting message", () => {
     expect(retryAll).toContain("agentUnavailableReason")
     expect(retryAll).toContain("toast.error")
     expect(retryAll).toContain("`queue-agent-unavailable:${tabId}`")
-    expect(retryAll).toContain("onClick: handleOpenAgentsSettings")
+    expect(retryAll).toContain("action: agentFixAction")
     const usable = retryAll.slice(
       retryAll.indexOf("if (agentUnavailableReason == null) {"),
       retryAll.indexOf("return\n")

@@ -1002,6 +1002,8 @@ export function SessionCommentsButton({
 
 /**
  * 自己会话右侧的留言栏：只在这个会话是当前会话、留言栏对它开着时画。
+ * 手机宽度不画（#3029）：和顶栏的「留言」按钮、只读视图一样手机上不留言；
+ * 开着的状态不清，拉回桌面宽度时留言栏照原样回来。
  * `onForward` 是这个会话的排队区入队（和实时反馈重发用同一个）。
  */
 export function OwnSessionComments({
@@ -1017,7 +1019,9 @@ export function OwnSessionComments({
   const me = useCoworkTeamStore((s) => s.status?.me.name ?? "")
   const id = teamSessionId(conversationId)
   const openFor = useOwnCommentsStore((s) => s.openFor)
-  if (!available || !id || !me || !isActive || openFor !== id) return null
+  const isMobile = useIsMobile()
+  if (!available || !id || !me || !isActive || isMobile || openFor !== id)
+    return null
   return <OwnSessionCommentsPanel owner={me} id={id} onForward={onForward} />
 }
 

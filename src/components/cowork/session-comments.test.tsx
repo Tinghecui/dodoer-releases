@@ -82,7 +82,9 @@ vi.mock("@/components/ai-elements/message", () => ({
     <div data-md="">{children}</div>
   ),
 }))
-vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
+// 手机宽度：默认是桌面，个别用例改成 true（#3029）。
+const mobile = vi.hoisted(() => ({ value: false }))
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => mobile.value }))
 // 右侧辅助面板：留言栏窄屏时会把它先收起来（#1649），这里用一个能看的替身。
 const aux = vi.hoisted(() => ({
   isOpen: false,
@@ -230,6 +232,7 @@ beforeEach(() => {
 afterEach(() => {
   useCoworkTeamStore.getState().reset()
   useOwnCommentsStore.getState().reset()
+  mobile.value = false
 })
 
 // ─── 完成标准 6：只读视图的留言 ─────────────────────────────────────────────
@@ -1126,6 +1129,36 @@ describe("own conversation comments", () => {
     expect(document.querySelector("[data-session-comments-button]")).toBeNull()
     expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
     expect(api.teamComments).not.toHaveBeenCalled()
+  })
+
+  it("#3029：留言栏开着时缩到手机宽度，不画留言栏；拉回桌面宽度照原样回来", async () => {
+    makeAvailable()
+    const view = wrap(<OwnConversation conversationId={7} />)
+    act(() => {
+      useOwnCommentsStore.getState().open("7")
+    })
+    await flush()
+    expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
+
+    mobile.value = true
+    view.rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <OwnConversation conversationId={7} />
+      </NextIntlClientProvider>
+    )
+    await flush()
+    expect(document.querySelector("[data-comments-sidebar]")).toBeNull()
+    // 只是不画，开着的状态还记着。
+    expect(useOwnCommentsStore.getState().openFor).toBe("7")
+
+    mobile.value = false
+    view.rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <OwnConversation conversationId={7} />
+      </NextIntlClientProvider>
+    )
+    await flush()
+    expect(document.querySelector("[data-comments-sidebar]")).not.toBeNull()
   })
 
   it("the header entry reads Comments (N new) from summary and opens the panel", async () => {

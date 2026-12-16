@@ -37,16 +37,19 @@ const LARGE_DIFF_CHARS = 80_000
 const PREVIEW_ROWS = 240
 
 /** `agent/src/hvac_agent/query_tasks.py`, in the label's light ink like a
- *  command line; the directory is what truncates, the name stays whole. */
+ *  command line; only the directory shrinks, the name stays whole until it
+ *  alone is wider than the box, then max-w-full caps it and it truncates
+ *  (#3067：没有 overflow-hidden 和 max-w-full 时文件名溢出这块，压在后面的行号上；
+ *  文件名不能参与收缩，否则目录还没截完它就被分摊掉零点几像素、提前出省略号）。 */
 function PathLabel({ path }: { path: string }) {
   const { dir, name } = splitPathForDisplay(path)
   return (
     <span
-      className="flex min-w-0 items-baseline font-mono text-[0.8125rem] text-activity-secondary"
+      className="flex min-w-0 items-baseline overflow-hidden font-mono text-[0.8125rem] text-activity-secondary"
       dir="ltr"
     >
       {dir ? <span className="min-w-0 truncate">{dir}</span> : null}
-      <span className="shrink-0">{name}</span>
+      <span className="max-w-full min-w-0 shrink-0 truncate">{name}</span>
     </span>
   )
 }

@@ -1,11 +1,12 @@
 import { beforeEach, describe, it, expect } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 import {
+  conversationConfirmedEmpty,
   deliveredClientMessageIds,
   firstUserTurnText,
   useMessageQueue,
 } from "./use-message-queue"
-import type { PromptDraft } from "@/lib/types"
+import type { MessageTurn, PromptDraft } from "@/lib/types"
 import {
   CLAIM_SETTLE_MS,
   draftMessageQueueStorageKey,
@@ -1317,5 +1318,44 @@ describe("useMessageQueue: a queue handed over while mounted (#1042)", () => {
     expect(texts(result.current.queue)).toEqual(["new"])
     expect(draftQueueFullyStored("tab-edit")).toBe(false)
     unmount()
+  })
+})
+
+describe("conversationConfirmedEmpty（#2823）", () => {
+  const userTurn = {
+    id: "turn-0",
+    role: "user",
+    blocks: [{ type: "text", text: "跑一个长任务" }],
+    timestamp: "2026-12-16T00:00:00Z",
+  } as MessageTurn
+  const empty = {
+    turns: [] as MessageTurn[],
+    turns_offset: 0,
+    summary: { external_id: null as string | null },
+  }
+
+  it("详情读到了、没有用户轮次、没绑智能体会话、没有进行中的消息才算空", () => {
+    expect(conversationConfirmedEmpty(empty, null)).toBe(true)
+    expect(
+      conversationConfirmedEmpty({ ...empty, turns_offset: undefined }, null)
+    ).toBe(true)
+  })
+
+  it("拿不准的都不算空", () => {
+    expect(conversationConfirmedEmpty(null, null)).toBe(false)
+    expect(conversationConfirmedEmpty(undefined, null)).toBe(false)
+    expect(conversationConfirmedEmpty(empty, "optimistic-1")).toBe(false)
+    expect(
+      conversationConfirmedEmpty(
+        { ...empty, summary: { external_id: "session-1" } },
+        null
+      )
+    ).toBe(false)
+    expect(
+      conversationConfirmedEmpty({ ...empty, turns_offset: 3 }, null)
+    ).toBe(false)
+    expect(
+      conversationConfirmedEmpty({ ...empty, turns: [userTurn] }, null)
+    ).toBe(false)
   })
 })

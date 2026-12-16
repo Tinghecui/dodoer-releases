@@ -244,11 +244,16 @@ export interface UseMessageQueueReturn {
    * 里第一条用户消息的文字，见 `firstUserTurnText`）和它的文字一样也拿掉。
    * #2745：`checked` 为 true 表示会话详情已经读到了、这次比对算数：剩下的
    * 不确定条目（已保存的会话）这才以失败交给服务端。
+   * #2823：`confirmedEmpty` 为 true（和 `checked` 一起给）表示会话确定一条
+   * 消息都没收到（见 `conversationConfirmedEmpty`）：新会话第一条
+   * （`firstOfConversation`）那条不确定的条目就是确定没发出去，去掉失败和
+   * 不确定、放回队首，照普通排队发出去（已保存的会话交给服务端由它发）。
    */
   dropDelivered: (
     delivered: ReadonlySet<string>,
     firstUserText?: string | null,
-    checked?: boolean
+    checked?: boolean,
+    confirmedEmpty?: boolean
   ) => void
   remove: (id: string) => void
   /**
@@ -327,6 +332,30 @@ export function firstUserTurnText(
     .join("\n")
     .trim()
   return text || null
+}
+
+/**
+ * #2823：会话确定一条消息都没收到：详情读到了、历史从头加载、里面没有用户
+ * 轮次、快照里没有进行中的用户消息、也没绑上智能体会话（智能体会话建好以后
+ * 才会发消息）。这时退出前正在发的新会话第一条就是确定没发出去。
+ */
+export function conversationConfirmedEmpty(
+  detail:
+    | {
+        turns: readonly MessageTurn[]
+        turns_offset?: number | null
+        summary: { external_id: string | null }
+      }
+    | null
+    | undefined,
+  pendingUserMessageId: string | null | undefined
+): boolean {
+  if (!detail) return false
+  if (pendingUserMessageId) return false
+  if (detail.summary.external_id != null && detail.summary.external_id !== "")
+    return false
+  if ((detail.turns_offset ?? 0) !== 0) return false
+  return !detail.turns.some((turn) => turn.role === "user")
 }
 
 /** #970 返工：草稿的文字，和 `firstUserTurnText` 同样拼法。 */
@@ -797,14 +826,40 @@ function useLocalMessageQueue(
   // （已保存的会话这才把它们以失败交给服务端）
   const checkedRef = useRef<Set<string>>(new Set())
   const [checkedVersion, setCheckedVersion] = useState(0)
+  // #2823：已经按「确定没发出去」放回去发的那条（只放一次）
+  const resentFirstRef = useRef(false)
   const dropDelivered = useCallback(
     (
       delivered: ReadonlySet<string>,
       firstUserText?: string | null,
-      checked?: boolean
+      checked?: boolean,
+      confirmedEmpty?: boolean
     ) => {
       dropDeliveredItems(delivered, firstUserText)
       if (!checked) return
+      // #2823：会话确定是空的，新会话第一条那条不确定的就是确定没发出去：
+      // 去掉失败、不确定，放回队首照常发（服务端按 id 去重，最多发一次）
+      // 第一条只认一份（同一段话读回了两条时只发最前面那条，这个标签也只放
+      // 一次）；正在编辑的不动
+      if (confirmedEmpty && !resentFirstRef.current) {
+        let undelivered = false
+        const next = queueRef.current.map((item) => {
+          if (
+            undelivered ||
+            !item.failed ||
+            !item.uncertain ||
+            item.firstOfConversation !== true ||
+            item.id === editingItemIdRef.current
+          )
+            return item
+          undelivered = true
+          return { ...item, ...RETRY_CLEARS, serverPlacement: "head" as const }
+        })
+        if (undelivered) {
+          resentFirstRef.current = true
+          commit(next)
+        }
+      }
       let added = false
       for (const item of queueRef.current) {
         if (!item.uncertain || checkedRef.current.has(item.id)) continue
@@ -813,7 +868,7 @@ function useLocalMessageQueue(
       }
       if (added) setCheckedVersion((v) => v + 1)
     },
-    [dropDeliveredItems]
+    [dropDeliveredItems, commit]
   )
   const deliveryChecked = useCallback(
     (id: string) => checkedRef.current.has(id),

@@ -841,8 +841,12 @@ describe("a send that reached the backend before a quit", () => {
       /firstUserTurnText\(\s*detail\?\.turns,\s*detail\?\.turns_offset,\s*pendingUserMessageId\s*\)/
     )
     // #2745：第三个参数说详情读到了没有（比对过才把不确定的交给服务端）
+    // #2823：第四个参数说会话确定是空的（确定没发出去的第一条放回去发）
     expect(effect).toMatch(
-      /mqDropDelivered\(\s*deliveredUserTurnIds,\s*deliveredFirstUserText,\s*deliveryCheckReady\s*\)/
+      /mqDropDelivered\(\s*deliveredUserTurnIds,\s*deliveredFirstUserText,\s*deliveryCheckReady,\s*deliveryConfirmedEmpty\s*\)/
+    )
+    expect(effect).toMatch(
+      /conversationConfirmedEmpty\(\s*detail,\s*pendingUserMessageId\s*\)/
     )
   })
 })
@@ -1083,7 +1087,6 @@ describe("a reopened draft that finds its started conversation", () => {
     expect(block).toContain(
       "setExternalId(effectiveConversationId, started.externalId)"
     )
-    expect(block).toContain("refetchDetail(effectiveConversationId)")
     // 会话号要在读内容之前绑好，读的才是那条会话
     expect(
       b.indexOf("setDbConversationId(effectiveConversationId")
@@ -1092,6 +1095,21 @@ describe("a reopened draft that finds its started conversation", () => {
     expect(b).toContain(
       "if (!started) setExternalId(effectiveConversationId, keptSessionId)"
     )
+  })
+
+  // #2823 第 1 次返工（PR 返工）：认回的是没收过消息的会话、或者当场补建的，
+  // 也要读它的内容：标签挂载时用的是虚拟 id，不会自己去读，详情一直是空的，
+  // 排队区就判断不了「会话确定是空的」，退出前那条第一句不会自动发出。
+  it("loads the recovered conversation whether or not it had started", () => {
+    const b = recovery()
+    const bound = b.indexOf("setDbConversationId(effectiveConversationId")
+    const started = b.indexOf("if (started) {")
+    const startedEnd = b.indexOf("}", started)
+    const refetch = b.indexOf("refetchDetail(effectiveConversationId)")
+    expect(refetch).toBeGreaterThan(bound)
+    // 不只写在 started 那一支里
+    expect(refetch < started || refetch > startedEnd).toBe(true)
+    expect(refetch).toBeLessThan(b.indexOf("bindConversationTab("))
   })
 
   it("reconnects onto it when the connection's folder did not change", () => {

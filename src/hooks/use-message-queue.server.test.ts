@@ -716,3 +716,82 @@ describe("交过去的条目先被事件发掉、请求才返回（#2856）", ()
     expect(texts(result.current.queue)).toEqual(["新消息"])
   })
 })
+
+// #2823：新会话发出第一条后马上退出，消息没到服务端。重开后会话确定是空的
+// （详情读到了、一条用户消息都没有、没有进行中的消息、没绑智能体会话），读回的
+// 那条就是确定没发出去：当成普通排队交给服务端，由服务端发出去，不再挂「不确定」。
+describe("确定没发出去的新会话第一条（#2823）", () => {
+  const KEY = () => messageQueueStorageKey(CONV)
+  function storeInFlightFirst(first = true) {
+    localStorage.setItem(
+      KEY(),
+      JSON.stringify([
+        {
+          id: "s-first",
+          draft: draft("跑一个长任务"),
+          modeId: null,
+          clientMessageId: "optimistic-first",
+          ...(first ? { firstOfConversation: true } : {}),
+          inFlight: true,
+        },
+      ])
+    )
+  }
+
+  it("会话确定是空的：去掉失败和不确定，按普通排队交给服务端", async () => {
+    const rows = fakeServer()
+    storeInFlightFirst()
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), {
+        serverConversationId: CONV,
+        checksDelivered: true,
+      })
+    )
+    await settleClaim()
+    expect(result.current.queue[0]).toMatchObject({
+      id: "s-first",
+      uncertain: true,
+      failed: true,
+    })
+    act(() => result.current.dropDelivered(new Set(), null, true, true))
+    await waitFor(() => expect(rows.size).toBe(1))
+    const call = mockEnqueue.mock.calls.find(([p]) => p.id === "s-first")![0]
+    expect(call.failure).toBeUndefined()
+    expect(call.placement).toBe("head")
+  })
+
+  it("会话不是空的（或不知道）：照旧以「不确定」的失败交过去", async () => {
+    const rows = fakeServer()
+    storeInFlightFirst()
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), {
+        serverConversationId: CONV,
+        checksDelivered: true,
+      })
+    )
+    await settleClaim()
+    act(() =>
+      result.current.dropDelivered(new Set(["turn-0"]), "别的话", true, false)
+    )
+    await waitFor(() => expect(rows.size).toBe(1))
+    const call = mockEnqueue.mock.calls.find(([p]) => p.id === "s-first")![0]
+    expect(call.failure?.kind).toBe("send_failed")
+    expect(call.failure?.message).toBe(LEGACY_UNCERTAIN_SEND_MESSAGE)
+  })
+
+  it("不是会话第一条的，空会话也不自动发", async () => {
+    const rows = fakeServer()
+    storeInFlightFirst(false)
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), {
+        serverConversationId: CONV,
+        checksDelivered: true,
+      })
+    )
+    await settleClaim()
+    act(() => result.current.dropDelivered(new Set(), null, true, true))
+    await waitFor(() => expect(rows.size).toBe(1))
+    const call = mockEnqueue.mock.calls.find(([p]) => p.id === "s-first")![0]
+    expect(call.failure?.kind).toBe("send_failed")
+  })
+})

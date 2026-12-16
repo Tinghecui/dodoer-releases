@@ -85,6 +85,7 @@ import {
   draftMessageQueueStorageKey,
   messageQueueStorageKey,
   useMessageQueue,
+  conversationConfirmedEmpty,
   deliveredClientMessageIds,
   firstUserTurnText,
   type QueuedMessage,
@@ -974,17 +975,25 @@ const ConversationTabView = memo(function ConversationTabView({
   )
   // #2745：详情读到了，这次比对才算数（没认出送到的才以失败交给服务端）
   const deliveryCheckReady = detail != null
+  // #2823：会话确定一条消息都没收到（没绑智能体会话、没有用户轮次），退出前
+  // 正在发的新会话第一条就是确定没发出去，放回去照常发
+  const deliveryConfirmedEmpty = conversationConfirmedEmpty(
+    detail,
+    pendingUserMessageId
+  )
   useEffect(() => {
     mqDropDelivered(
       deliveredUserTurnIds,
       deliveredFirstUserText,
-      deliveryCheckReady
+      deliveryCheckReady,
+      deliveryConfirmedEmpty
     )
   }, [
     msgQueue,
     deliveredUserTurnIds,
     deliveredFirstUserText,
     deliveryCheckReady,
+    deliveryConfirmedEmpty,
     mqDropDelivered,
   ])
   const connStatusRef = useRef(connStatus)
@@ -2699,11 +2708,14 @@ const ConversationTabView = memo(function ConversationTabView({
         if (started) {
           sessionIdRef.current = null
           setExternalId(effectiveConversationId, started.externalId)
-          refetchDetail(effectiveConversationId)
           reattachRecoveredRef.current =
             res.folder == null ||
             res.folder.path === workingDirForConnectionRef.current
         }
+        // #2823 第 1 次返工（PR 返工）：认回没收过消息的、当场补建的也要读：
+        // 虚拟 id 不会自己去读，读不到详情，排队区就认不出「会话确定是空的」，
+        // 退出前那条确定没发出去的第一句不会自动发出（见 deliveryConfirmedEmpty）。
+        refetchDetail(effectiveConversationId)
         if (res.folder != null && res.folderId != null) {
           // 第 11 次返工：刷新后草稿换了临时目录、连上了新会话，找回的会话在
           // 刷新前的目录里：绑上后连接换目录重连，不留新目录里的会话号。

@@ -10,14 +10,17 @@
 //!
 //! The agent's MCP config (injected by codeg via `load_mcp_servers_for_agent`)
 //! spawns this binary with two required flags and the per-launch token in
-//! the environment:
+//! a file only the user can read:
 //!
-//!   CODEG_MCP_TOKEN=<ephemeral secret> codeg-mcp \
+//!   codeg-mcp \
 //!     --parent-connection-id <uuid> \
-//!     --socket-path <abs path>
+//!     --socket-path <abs path> \
+//!     --token-file <abs path>
 //!
-//! 令牌放环境变量而不放命令行：命令行同一台机器上谁都能用 ps 看到（#2581）。
-//! 旧父进程传的 `--token <secret>` 仍然认，环境变量优先。缺了任何一样就退出。
+//! 令牌放文件，命令行和环境变量里都不放：命令行同一台机器上谁都能用 ps 看到，
+//! 而 Claude 的适配器会把 MCP 配置的 env 也写进 claude 的命令行（#2581）。
+//! 旧父进程传的 `CODEG_MCP_TOKEN` 环境变量和 `--token <secret>` 仍然认，
+//! 环境变量优先。缺了任何一样就退出。
 //! `--custom-agents` optionally carries the `custom:<id>` slugs registered
 //! in the parent, so `delegate_to_agent`'s schema can offer them as targets;
 //! `--disabled-agents` optionally names the built-ins to drop from that
@@ -83,8 +86,8 @@ fn parse_args() -> Result<Args, String> {
     parse_args_from(std::env::args().skip(1), env_token)
 }
 
-/// 解析启动参数。`env_token` 是环境变量里带来的令牌，优先用它；
-/// 没有时退回 `--token`（兼容还在用命令行传的旧父进程）。
+/// 解析启动参数。令牌按顺序取：环境变量 `env_token`（上一版父进程这样传）、
+/// `--token-file` 指的文件（现在的父进程这样传，#2581）、`--token`（更早的父进程）。
 fn parse_args_from(
     argv: impl IntoIterator<Item = String>,
     env_token: Option<String>,
@@ -92,6 +95,7 @@ fn parse_args_from(
     let mut parent_connection_id = None;
     let mut socket_path = None;
     let mut token = None;
+    let mut token_file = None;
     let mut parent_pid = None;
     let mut features = None;
     let mut custom_agents = None;
@@ -116,6 +120,12 @@ fn parse_args_from(
                 token = Some(
                     iter.next()
                         .ok_or_else(|| "--token requires a value".to_string())?,
+                );
+            }
+            "--token-file" => {
+                token_file = Some(
+                    iter.next()
+                        .ok_or_else(|| "--token-file requires a value".to_string())?,
                 );
             }
             "--parent-pid" => {
@@ -147,21 +157,37 @@ fn parse_args_from(
             }
             "--help" | "-h" => {
                 println!(
-                    "codeg-mcp --parent-connection-id <uuid> --socket-path <path> [--token <secret>] [--parent-pid <pid>] [--features delegation,feedback,ask,sessions,tasks,result] [--custom-agents custom:<id>,...] [--disabled-agents <agent>,...]"
+                    "codeg-mcp --parent-connection-id <uuid> --socket-path <path> [--token-file <path>] [--parent-pid <pid>] [--features delegation,feedback,ask,sessions,tasks,result] [--custom-agents custom:<id>,...] [--disabled-agents <agent>,...]"
                 );
                 std::process::exit(0);
             }
             other => return Err(format!("unknown arg: {other}")),
         }
     }
+    // 令牌文件读完不删：claude 可能重启 MCP 再读一遍，连接结束时由父进程删。
+    let file_token = match token_file {
+        Some(path) => {
+            let raw =
+                std::fs::read_to_string(&path).map_err(|e| format!("--token-file {path}: {e}"))?;
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(format!("--token-file {path} is empty"));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
     Ok(Args {
         parent_connection_id: parent_connection_id
             .ok_or_else(|| "missing --parent-connection-id".to_string())?,
         socket_path: socket_path.ok_or_else(|| "missing --socket-path".to_string())?,
         token: env_token
             .filter(|t| !t.is_empty())
+            .or(file_token)
             .or(token)
-            .ok_or_else(|| format!("missing token (set {TOKEN_ENV} or pass --token)"))?,
+            .ok_or_else(|| {
+                format!("missing token (pass --token-file, set {TOKEN_ENV} or pass --token)")
+            })?,
         parent_pid,
         features,
         custom_agents,
@@ -363,6 +389,39 @@ mod tests {
         let args = parse_args_from(argv(&["--token", "tok-from-flag"]), None)
             .expect("--token still accepted");
         assert_eq!(args.token, "tok-from-flag");
+    }
+
+    /// 新父进程只给 `--token-file`（#2581：令牌放 env 也会被 claude 写进命令行），
+    /// 令牌从文件里读，读完不删（claude 可能重启 MCP，再读一遍）。
+    #[test]
+    fn the_token_comes_from_the_token_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("codeg-mcp-made-up.token");
+        std::fs::write(&path, "tok-from-file\n").expect("write token file");
+        let path_arg = path.to_string_lossy().to_string();
+        let args = parse_args_from(argv(&["--token-file", &path_arg]), None)
+            .expect("token file is enough");
+        assert_eq!(args.token, "tok-from-file");
+        assert!(
+            path.exists(),
+            "the token file stays for a restarted companion"
+        );
+    }
+
+    /// 令牌文件读不到或是空的，报错并说出是哪个文件。
+    #[test]
+    fn an_unreadable_or_empty_token_file_is_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("gone.token");
+        let missing_arg = missing.to_string_lossy().to_string();
+        let err = parse_args_from(argv(&["--token-file", &missing_arg]), None)
+            .err()
+            .expect("missing file");
+        assert!(err.contains("--token-file"), "{err}");
+        let empty = dir.path().join("empty.token");
+        std::fs::write(&empty, "").expect("write empty file");
+        let empty_arg = empty.to_string_lossy().to_string();
+        assert!(parse_args_from(argv(&["--token-file", &empty_arg]), None).is_err());
     }
 
     /// 两边都没有就报缺令牌。

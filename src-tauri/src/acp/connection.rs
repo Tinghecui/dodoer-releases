@@ -3189,6 +3189,7 @@ where
                     };
                     if let Some(tok) = token {
                         inj.tokens.revoke(&tok).await;
+                        remove_codeg_mcp_token_file(&inj.socket_path, &tok);
                     }
                     inj.broker.cancel_by_parent(&conn_id).await;
                     // Reclaim a parked `ask_user_question` instead of waiting for the
@@ -8915,13 +8916,29 @@ where
         args.push("--disabled-agents".to_string());
         args.push(disabled_builtins.join(","));
     }
+    // 委派令牌既不放命令行，也不放 MCP 配置的 env（#2581）：Claude 的适配器会把
+    // 整份 MCP 配置写进 claude 的命令行，同一台机器上谁都能用 ps 看到，智能体列
+    // 进程就会把令牌带进会话记录。令牌写进只有本人能读的文件，配置里只给路径。
+    // 文件写不成时退回环境变量，委派等工具照样能用。
+    let token_file = codeg_mcp_token_file(&injection.socket_path, &token);
+    match write_codeg_mcp_token_file(&token_file, &token) {
+        Ok(()) => {
+            args.push("--token-file".to_string());
+            args.push(token_file.to_string_lossy().to_string());
+        }
+        Err(e) => {
+            tracing::warn!(
+                "[delegation][WARN] could not write the codeg-mcp token file {}: {e}; \
+                 passing the token through the environment instead",
+                token_file.display()
+            );
+            server = server.env(vec![agent_client_protocol::schema::v1::EnvVariable::new(
+                CODEG_MCP_TOKEN_ENV,
+                token.clone(),
+            )]);
+        }
+    }
     server = server.args(args);
-    // 委派令牌走环境变量，不放进命令行（#2581）：命令行同一台机器上谁都能用
-    // ps 看到，智能体列进程就会把令牌带进会话记录。
-    server = server.env(vec![agent_client_protocol::schema::v1::EnvVariable::new(
-        CODEG_MCP_TOKEN_ENV,
-        token.clone(),
-    )]);
     servers.push(McpServer::Stdio(server));
     Some(CompanionInjection {
         token,
@@ -8933,6 +8950,54 @@ where
 
 /// codeg-mcp 读委派令牌的环境变量名，和 `bin/codeg_mcp.rs` 里的一致。
 const CODEG_MCP_TOKEN_ENV: &str = "CODEG_MCP_TOKEN";
+
+/// 这次启动的委派令牌文件放在哪（#2581）。Claude 的适配器会把整份 MCP 配置
+/// （命令行和 env 一起）写进 claude 自己的启动参数，令牌放哪一处都会被 ps 看到，
+/// 所以配置里只给文件路径。文件名取令牌的哈希，不带令牌本身；连接结束收回令牌时
+/// 按同一个算法找回文件删掉，交接给新进程的连接也能找到。
+/// Unix 上和委派 socket 放同一个目录（可能是大家共用的 /tmp，文件本身只有本人能读）；
+/// Windows 的 socket 是命名管道，放当前用户的临时目录。
+fn codeg_mcp_token_file(socket_path: &Path, token: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(token.as_bytes());
+    let mut name = String::from("codeg-mcp-");
+    for b in digest.iter().take(12) {
+        let _ = write!(name, "{b:02x}");
+    }
+    name.push_str(".token");
+    #[cfg(unix)]
+    let dir = socket_path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(unix))]
+    let dir = {
+        let _ = socket_path;
+        std::env::temp_dir()
+    };
+    dir.join(name)
+}
+
+/// 把令牌写进只有本人能读写的新文件（Unix 上 0600；新建、不跟随已有的文件）。
+fn write_codeg_mcp_token_file(path: &Path, token: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(token.as_bytes())
+}
+
+/// 连接结束收回令牌时删掉它的令牌文件。文件不在（没写成、已经删过）不算错。
+fn remove_codeg_mcp_token_file(socket_path: &Path, token: &str) {
+    let _ = std::fs::remove_file(codeg_mcp_token_file(socket_path, token));
+}
 
 /// Split the delegate-target adjustments into the two companion flags:
 /// custom agents to APPEND to `delegate_to_agent`'s enum (the registered set
@@ -48343,13 +48408,19 @@ mod tests {
         assert!(injection.tokens.lookup(&injected.token).await.is_some());
     }
 
-    /// 委派令牌不能出现在 codeg-mcp 的启动参数里（#2581）：同一台机器上谁都能
-    /// 用 ps 看到命令行，智能体列进程就把它带进了会话记录。改从环境变量传。
+    /// 委派令牌不能出现在 codeg-mcp 的启动参数里，也不能放进 MCP 配置的 env
+    /// （#2581）：Claude 的适配器会把整份 MCP 配置（连同 env）写进 claude 自己的
+    /// 命令行，ps 照样看得到。只给一个 `--token-file`，令牌写在只有本人能读的文件里。
     #[tokio::test]
-    async fn the_delegation_token_rides_the_env_not_the_command_line() {
+    async fn the_delegation_token_rides_a_private_file_not_the_mcp_config() {
         let injection = test_delegation_injection(
             Arc::new(TestAllAgentsAvailable) as Arc<dyn AgentAvailabilityLookup>
         );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let injection = DelegationInjection {
+            socket_path: dir.path().join("codeg-delegation-1.sock"),
+            ..injection
+        };
         let mut servers: Vec<McpServer> = Vec::new();
         let injected = inject_codeg_mcp_with_binary_locator(
             &mut servers,
@@ -48378,12 +48449,42 @@ mod tests {
             "the token itself must not be on the command line: {:?}",
             server.args
         );
-        let env_token = server
-            .env
+        assert!(
+            !server.env.iter().any(|e| e.value.contains(&injected.token)),
+            "the token must not ride the MCP config's env either: {:?}",
+            server.env
+        );
+        let token_file = server
+            .args
             .iter()
-            .find(|e| e.name == "CODEG_MCP_TOKEN")
-            .map(|e| e.value.clone());
-        assert_eq!(env_token.as_deref(), Some(injected.token.as_str()));
+            .position(|a| a == "--token-file")
+            .map(|i| PathBuf::from(&server.args[i + 1]))
+            .expect("a --token-file flag");
+        // Unix 上放在 socket 同一个运行目录；Windows 上没有 socket 目录，放在用户临时目录。
+        #[cfg(unix)]
+        assert_eq!(token_file.parent(), Some(dir.path()));
+        #[cfg(not(unix))]
+        assert_eq!(token_file.parent(), Some(std::env::temp_dir().as_path()));
+        assert_eq!(
+            std::fs::read_to_string(&token_file).expect("token file readable"),
+            injected.token
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&token_file)
+                .expect("token file metadata")
+                .permissions()
+                .mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "only the owner may read the token file"
+            );
+        }
+        // 连接结束收回令牌时文件一起删掉。
+        remove_codeg_mcp_token_file(&injection.socket_path, &injected.token);
+        assert!(!token_file.exists(), "token file removed on revoke");
     }
 
     /// Cowork fork: the browser group follows `is_served`, not the build. The

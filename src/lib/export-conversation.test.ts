@@ -266,3 +266,79 @@ describe("a failed turn", () => {
 // already shipped in production. Re-asserting that contract here would
 // require mocking the entire iframe pipeline for marginal additional
 // regression coverage.
+
+// 导出时遮掉密钥（#2581）：智能体列进程时工具输出里带出了内部令牌，导出的文件
+// 常被转发，内部令牌和常见的密码、密钥写法都换成 <redacted>。
+describe("secrets in an exported conversation", () => {
+  const TOKEN = "3b1bc30f-6b6c-4d1d-afe2-2e92f54ba95c"
+  const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJtYWRlLXVwIn0.c2lnbmF0dXJl"
+
+  function dataWithSecrets(): ExportConversationData {
+    const data = makeData()
+    data.turns[0].blocks = [
+      { type: "text", text: "my password=hunter2-made-up please keep it" },
+    ]
+    data.turns.push({
+      id: "t2",
+      role: "assistant",
+      blocks: [
+        {
+          type: "tool_use",
+          tool_use_id: "call-1",
+          tool_name: "bash",
+          input_preview: JSON.stringify({ command: "ps -eo pid,user,args" }),
+        },
+        {
+          type: "tool_result",
+          tool_use_id: "call-1",
+          output_preview: [
+            `4242 devuser claude --mcp-config {"mcpServers":{"codeg-mcp":{"env":{"CODEG_MCP_TOKEN":"${TOKEN}"}}}}`,
+            `4243 devuser codeg-mcp --parent-connection-id conn-1 --token ${TOKEN}`,
+            `curl -H "Authorization: Bearer ${JWT}" localhost`,
+            "api_key: sk-made-up-0123456789",
+          ].join("\n"),
+          is_error: false,
+        },
+        {
+          type: "text",
+          text: "Done. Output tokens: 1234, see the token file next door.",
+        },
+      ],
+      timestamp: "2026-05-27T00:00:01Z",
+    })
+    return data
+  }
+
+  async function exported(
+    run: (data: ExportConversationData) => Promise<unknown>
+  ): Promise<string> {
+    mockIsDesktop.mockReturnValue(true)
+    mockSave.mockResolvedValue("/Users/me/out")
+    mockInvoke.mockResolvedValue(undefined)
+    await run(dataWithSecrets())
+    return (mockInvoke.mock.calls[0][1] as { contents: string }).contents
+  }
+
+  for (const [format, run] of [
+    ["Markdown", exportAsMarkdown],
+    ["HTML", exportAsHtml],
+  ] as const) {
+    it(`hides tokens, passwords and keys in ${format}`, async () => {
+      const contents = await exported(run)
+      expect(contents).not.toContain(TOKEN)
+      expect(contents).not.toContain("hunter2-made-up")
+      expect(contents).not.toContain(JWT)
+      expect(contents).not.toContain("sk-made-up-0123456789")
+      expect(contents).toContain("--token ")
+      expect(contents).toContain("password=")
+    })
+
+    it(`keeps ordinary text intact in ${format}`, async () => {
+      const contents = await exported(run)
+      expect(contents).toContain("ps -eo pid,user,args")
+      expect(contents).toContain("--parent-connection-id conn-1")
+      expect(contents).toContain("Output tokens: 1234")
+      expect(contents).toContain("see the token file next door")
+    })
+  }
+})

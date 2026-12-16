@@ -10,6 +10,7 @@ import { downloadImage } from "@/lib/image-download"
 import { saveTextFile, type SaveFileResult } from "@/lib/save-file"
 import { toPng } from "html-to-image"
 import { PRODUCT_NAME } from "@/lib/cowork/brand"
+import { redactSecrets } from "@/lib/redact-secrets"
 
 /** Outcome of an export operation — see {@link SaveFileResult}. */
 export type ExportResult = SaveFileResult
@@ -128,6 +129,47 @@ function localizeRole(role: string, labels: ExportLabels): string {
     default:
       return role
   }
+}
+
+/** 导出前把消息里的密钥遮掉（#2581）：文字、思考、工具的输入和输出、失败说明、
+ *  生成图片的提示词都过一遍；图片数据不动。 */
+function redactBlock(block: ContentBlock): ContentBlock {
+  switch (block.type) {
+    case "text":
+    case "thinking":
+      return { ...block, text: redactSecrets(block.text) }
+    case "tool_use":
+      return {
+        ...block,
+        input_preview:
+          block.input_preview == null
+            ? block.input_preview
+            : redactSecrets(block.input_preview),
+      }
+    case "tool_result":
+      return {
+        ...block,
+        output_preview:
+          block.output_preview == null
+            ? block.output_preview
+            : redactSecrets(block.output_preview),
+      }
+    case "turn_error":
+      return { ...block, message: redactSecrets(block.message) }
+    case "image_generation":
+      return block.revised_prompt
+        ? { ...block, revised_prompt: redactSecrets(block.revised_prompt) }
+        : block
+    default:
+      return block
+  }
+}
+
+function redactTurns(turns: MessageTurn[]): MessageTurn[] {
+  return turns.map((turn) => ({
+    ...turn,
+    blocks: turn.blocks.map(redactBlock),
+  }))
 }
 
 // ---------------------------------------------------------------------------
@@ -393,7 +435,7 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:0.8125rem}
 function buildHtmlDocument(data: ExportConversationData): string {
   const { summary, turns, sessionStats, labels } = data
   const header = metadataHtml(summary, labels, sessionStats)
-  const messages = turns
+  const messages = redactTurns(turns)
     .map((turn) => {
       const turnMeta: string[] = []
       turnMeta.push(formatTimestamp(turn.timestamp))
@@ -440,7 +482,7 @@ export async function exportAsMarkdown(
   parts.push(metadataMarkdown(summary, labels, sessionStats))
   parts.push("\n\n---\n")
 
-  for (const turn of turns) {
+  for (const turn of redactTurns(turns)) {
     parts.push(`## ${localizeRole(turn.role, labels)}`)
     const meta: string[] = []
     meta.push(formatTimestamp(turn.timestamp))

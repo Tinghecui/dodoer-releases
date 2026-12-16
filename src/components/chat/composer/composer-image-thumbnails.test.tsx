@@ -156,6 +156,15 @@ describe("ComposerImageThumbnails", () => {
     expect(screen.queryByRole("dialog")).not.toBeNull()
   })
 
+  // 内置浏览器选中的大标题截出来是一张很扁的长条图；小图按「裁满」显示时
+  // 只剩中间一小块，看不出附的是什么。小图一律完整显示，比例不合的留空白
+  it("shows the whole image in the tile instead of cropping it", () => {
+    renderStrip()
+    const image = screen.getByAltText(ATTACHMENT.name)
+    expect(image).toHaveClass("h-14", "w-14", "object-contain")
+    expect(image).not.toHaveClass("object-cover")
+  })
+
   it("keeps the tile out of our menu when the clipboard cannot take images", () => {
     mocks.canCopyImageToClipboard.mockReturnValue(false)
     renderStrip()

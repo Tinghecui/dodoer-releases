@@ -76,7 +76,9 @@ export function ComposerImageThumbnails({
               width={56}
               height={56}
               unoptimized
-              className="h-14 w-14 object-cover"
+              // 完整显示整张图，比例不合的两边露出底色：内置浏览器选中的
+              // 大标题截图是很扁的长条，按裁满显示只剩中间一两个字母
+              className="h-14 w-14 object-contain"
             />
           </button>
           {attachment.uploading ? (

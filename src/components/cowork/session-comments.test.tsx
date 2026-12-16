@@ -1519,6 +1519,44 @@ describe("own conversation comments panel layout (#1649)", () => {
     expect(aux.setOpen).toHaveBeenCalledTimes(2)
   })
 
+  it("#3069 no room and the aux panel closed: overlays the conversation instead of squeezing it", async () => {
+    aux.isOpen = false
+    rowWidth = 600
+    const aside = await openPanel()
+    expect(aside.className).toMatch(/(^|\s)absolute(\s|$)/)
+    expect(aside.className).toMatch(/(^|\s)end-0(\s|$)/)
+    // 浮层也从顶栏下面开始。
+    expect(aside.className).toMatch(/mt-\[var\(--glass-top-inset/)
+    expect(aside.hasAttribute("data-comments-overlay")).toBe(true)
+    // 地方不够时留言栏照旧开着（用户自己点开的），辅助面板不动。
+    expect(aux.setOpen).not.toHaveBeenCalled()
+  })
+
+  it("#3069 enough room: stays a column beside the conversation", async () => {
+    aux.isOpen = false
+    rowWidth = 900
+    const aside = await openPanel()
+    expect(aside.className).not.toMatch(/(^|\s)absolute(\s|$)/)
+    expect(aside.hasAttribute("data-comments-overlay")).toBe(false)
+  })
+
+  it("#3069 aux panel open and too narrow: still collapses the aux panel first, then overlays", async () => {
+    aux.isOpen = true
+    rowWidth = 600
+    await openPanel()
+    expect(aux.setOpen).toHaveBeenCalledWith(false)
+    // 辅助面板收起后（测试里宽度不变，相当于文件栏还占着地方），改成浮层。
+    act(() => {
+      useOwnCommentsStore.getState().close()
+      useOwnCommentsStore.getState().open("7")
+    })
+    await flush()
+    const aside = document.querySelector<HTMLElement>(
+      "[data-comments-sidebar]"
+    )!
+    expect(aside.className).toMatch(/(^|\s)absolute(\s|$)/)
+  })
+
   it("too narrow but the aux panel was already closed: nothing to reopen", async () => {
     aux.isOpen = false
     rowWidth = 600

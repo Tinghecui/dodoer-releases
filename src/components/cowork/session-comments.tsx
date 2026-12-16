@@ -17,6 +17,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1136,6 +1137,25 @@ export function useRoomForComments(
   }, [auxOpen])
 }
 
+/**
+ * 量留言栏父元素（和对话列同一行）的宽度：挂上时先量一次，之后跟着尺寸变；
+ * 量不到是 0（#3069）。留言栏变浮层时仍是这一行的子元素，量的还是这一行。
+ */
+function useParentWidth(ref: RefObject<HTMLElement | null>): number {
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => {
+    const row = ref.current?.parentElement
+    if (!row) return
+    const measure = () => setWidth(row.getBoundingClientRect().width)
+    measure()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(measure)
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [ref])
+  return width
+}
+
 function OwnSessionCommentsPanel({
   owner,
   id,
@@ -1152,6 +1172,16 @@ function OwnSessionCommentsPanel({
   const isOwner = api.page?.isOwner === true
   const asideRef = useRef<HTMLElement>(null)
   useRoomForComments(asideRef)
+  // #3069：这一行放不下对话列加留言栏、辅助面板又没开（窄是文件栏或窗口本身
+  // 造成的，没有可让的）时，留言栏盖在对话右侧（浮层），对话列照旧占满这一行，
+  // 不再被挤成一字一行；和同事的只读视图一样（#2961）。辅助面板开着时照旧先
+  // 让辅助面板收起（#1649），收起后还放不下再变浮层。
+  const rowWidth = useParentWidth(asideRef)
+  const auxOpen = useOptionalAuxPanelContext()?.isOpen === true
+  const overlay =
+    !auxOpen &&
+    rowWidth > 0 &&
+    rowWidth - COMMENTS_PANEL_PX < MIN_CONVERSATION_PX
   const viewerPortal = useCoworkTeamStore((s) => s.status?.portalUrl ?? null)
   const pendingKey = commentForwardPendingKey(
     { name: owner, portalUrl: viewerPortal },
@@ -1239,9 +1269,15 @@ function OwnSessionCommentsPanel({
       renderForward={renderForward}
       onClose={() => useOwnCommentsStore.getState().close()}
       asideRef={asideRef}
+      overlay={overlay}
       // 和对话列并排（#1649），从顶栏下面开始：用外边距不用内边距，顶栏那一段
-      // 不画留言栏的底色，顶栏的「分享」等按钮不被挡住。
-      className="mt-[var(--glass-top-inset,3.25rem)]"
+      // 不画留言栏的底色，顶栏的「分享」等按钮不被挡住。放不下时是浮层（#3069），
+      // 以这一行定位（这一行带 relative），同样从顶栏下面开始。
+      className={cn(
+        "mt-[var(--glass-top-inset,3.25rem)]",
+        overlay &&
+          "absolute inset-y-0 end-0 z-10 max-w-[calc(100%-3rem)] shadow-lg"
+      )}
     />
   )
 }
@@ -1254,6 +1290,7 @@ export function CommentsSidebar({
   onClose,
   className,
   asideRef,
+  overlay,
 }: {
   api: SessionCommentsApi
   placeholder?: string
@@ -1261,12 +1298,15 @@ export function CommentsSidebar({
   onClose?: () => void
   className?: string
   asideRef?: RefObject<HTMLElement | null>
+  /** 盖在对话上（浮层）时标一下 `data-comments-overlay`（#3069）。 */
+  overlay?: boolean
 }) {
   const t = useTranslations("CoworkTeam")
   return (
     <aside
       ref={asideRef}
       data-comments-sidebar=""
+      data-comments-overlay={overlay ? "" : undefined}
       aria-label={t("commentsTitle")}
       className={cn(
         "flex w-72 shrink-0 flex-col border-s border-border bg-background",

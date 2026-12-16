@@ -467,8 +467,11 @@ export function ConversationShell({
       {sidePanel === undefined ? (
         shell
       ) : (
-        <div data-conversation-row="" className="flex h-full min-h-0">
-          <div className="h-full min-h-0 min-w-0 flex-1">{shell}</div>
+        // relative：自己会话的留言栏放不下时以浮层盖在这一行右侧（#3069）。
+        // 对话列 isolate 自成层叠上下文：列里 z-20 的输入坞、顶栏只在列里比高低，
+        // z-10 的留言浮层盖在整个对话列上，主输入框不会压住浮层里的留言输入框。
+        <div data-conversation-row="" className="relative flex h-full min-h-0">
+          <div className="isolate h-full min-h-0 min-w-0 flex-1">{shell}</div>
           {sidePanel}
         </div>
       )}

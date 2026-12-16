@@ -242,6 +242,15 @@ describe("ConversationShell side panel (#1649)", () => {
     expect(side.parentElement).toBe(row)
   })
 
+  it("#3069 isolates the conversation column so its z-20 dock stays under a side-panel overlay", () => {
+    renderShell({ sidePanel: <aside data-testid="side" /> })
+    const column = shellRoot().parentElement!
+    // 对话列自成层叠上下文：里面 z-20 的输入坞、顶栏只在列里比高低，
+    // 留言栏变成 z-10 的浮层时盖在整个对话列（含主输入框）上面。
+    expect(column).toHaveClass("isolate")
+    expect(column.parentElement).toHaveClass("relative")
+  })
+
   it("has no row wrapper without a side panel", () => {
     const { container } = renderShell()
     expect(container.querySelector("[data-conversation-row]")).toBeNull()

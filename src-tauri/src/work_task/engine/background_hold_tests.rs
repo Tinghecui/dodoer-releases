@@ -325,6 +325,52 @@ async fn the_agent_process_exiting_while_waiting_fails_the_task() {
     assert!(engine.index.lock().await.is_empty());
 }
 
+/// #3070：等后台时智能体进程被杀，任务记了失败，它的会话也要跟着变成「本轮未完成」，
+/// 并存下中文的中断说明，刷新后对话里还补得出来。之前会话停在「已完成」。
+#[tokio::test]
+async fn the_agent_process_exiting_while_waiting_marks_the_conversation_unfinished() {
+    let conn = "task-bg-agent-exited-conv";
+    let (engine, task_id) = task_waiting_on_background(conn).await;
+    let conv_id = task_row(&engine, task_id)
+        .await
+        .conversation_id
+        .expect("conversation");
+    // 这一轮以 end_turn 说完了「等它跑完」，会话已经记成已完成。
+    conversation_service::update_status(
+        &engine.db.conn,
+        conv_id,
+        crate::db::entities::conversation::ConversationStatus::Completed,
+    )
+    .await
+    .unwrap();
+    engine.on_turn_complete(conn, "end_turn").await;
+
+    agent_process_killed(&engine, conn).await;
+    engine.sweep_background_holds().await;
+
+    assert_eq!(
+        task_row(&engine, task_id).await.status,
+        WorkTaskStatus::Failed
+    );
+    assert_eq!(
+        engine.conversation_status(conv_id).await,
+        Some(crate::db::entities::conversation::ConversationStatus::Cancelled),
+        "任务中断了，会话要显示本轮未完成"
+    );
+    let failure = crate::acp::turn_failure::load(&engine.db.conn, conv_id)
+        .await
+        .expect("存下了本轮失败说明");
+    assert_eq!(
+        failure.kind.as_deref(),
+        Some(crate::acp::turn_failure::KIND_CONNECTION_LOST)
+    );
+    assert!(
+        failure.message.contains("后台任务没有跑完"),
+        "{}",
+        failure.message
+    );
+}
+
 #[tokio::test]
 async fn the_agent_process_exiting_before_the_held_turn_ends_fails_the_task() {
     // 醒来那一轮的结束和巡检的结论前后脚到：结算那一刻智能体已经退出，同样算失败。

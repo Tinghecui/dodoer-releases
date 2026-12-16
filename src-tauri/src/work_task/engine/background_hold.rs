@@ -84,6 +84,9 @@ fn last_assistant_text(turns: &[MessageTurn]) -> Option<String> {
         })
 }
 
+/// 等后台的时候连接断了：任务的失败原因和会话里补的中断说明都用这一句。
+const LOST_WHILE_WAITING: &str = "等后台任务跑完的时候，智能体的连接断了，后台任务没有跑完";
+
 /// 等到点、或者没看到后台跑完就不等了时写进结果的说明。
 fn timed_out_note(since: Instant, names: &[String]) -> String {
     let mut note = format!(
@@ -332,16 +335,48 @@ impl TaskEngine {
             &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
             Some(run_seq),
             "interrupted",
-            Some("等后台任务跑完的时候，智能体的连接断了，后台任务没有跑完".to_string()),
+            Some(LOST_WHILE_WAITING.to_string()),
         )
         .await
         .unwrap_or(false);
+        let task = work_task_service::get_model(&self.db.conn, task_id)
+            .await
+            .ok();
         if changed {
+            if let Some(conv_id) = task.as_ref().and_then(|t| t.conversation_id) {
+                self.mark_conversation_interrupted(
+                    conv_id,
+                    task.as_ref().and_then(|t| t.started_at),
+                )
+                .await;
+            }
             self.emit_upsert(task_id);
         }
-        if let Ok(task) = work_task_service::get_model(&self.db.conn, task_id).await {
+        if let Some(task) = task {
             self.pump_folder(task.folder_id).await;
         }
+    }
+
+    /// #3070：那一轮早就以 `end_turn` 说完了「等它跑完」，会话记的是已完成。任务
+    /// 中断了，会话也要跟着显示「本轮未完成」，对话里留一句中断说明（刷新后由
+    /// `turn_failure` 补回最后一轮后面，带「重试」）。先存说明再改状态，前端收到
+    /// 会话更新时说明已经在了。存不下只少一行说明，不挡状态。
+    async fn mark_conversation_interrupted(
+        &self,
+        conv_id: i32,
+        started_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) {
+        let failure = crate::acp::turn_failure::PersistedTurnFailure {
+            message: LOST_WHILE_WAITING.to_string(),
+            kind: Some(crate::acp::turn_failure::KIND_CONNECTION_LOST.to_string()),
+            at: chrono::Utc::now(),
+            // 这一代开跑的时间：这一轮的用户消息不会比它早，补说明时不会挂到之前的轮次下面。
+            prompt_started_at: started_at,
+        };
+        if let Err(e) = crate::acp::turn_failure::save(&self.db.conn, conv_id, &failure).await {
+            tracing::warn!(conversation_id = conv_id, error = %e, "[work_task] turn failure not kept");
+        }
+        self.cancel_conversation(conv_id).await;
     }
 }
 

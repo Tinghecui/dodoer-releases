@@ -29,6 +29,18 @@ describe("redactSecrets", () => {
     ],
     ["password: hunter2", "password: <redacted>"],
     ["Authorization: Bearer abc.def", "Authorization: Bearer <redacted>"],
+    // 中文标点和汉字不算值的一部分（#3105）：顿号连着的下一段不能被一起吞掉
+    [
+      `password=abc123、--token "abc"、api_key: sk-test-123、Authorization: Bearer abc.def.ghi、我的网站是 https://example.test/path`,
+      `password=<redacted>、--token "<redacted>"、api_key: <redacted>、Authorization: Bearer <redacted>、我的网站是 https://example.test/path`,
+    ],
+    ["token=abc，下一句", "token=<redacted>，下一句"],
+    ["--token abc。然后", "--token <redacted>。然后"],
+    ["api_key: “sk-made-up”", "api_key: “<redacted>”"],
+    ["password=「hunter2」", "password=「<redacted>」"],
+    ["--token “abc”", "--token “<redacted>”"],
+    // 汉字仍算值的一部分：中文写的密码照样遮掉
+    ["password=中文密码", "password=<redacted>"],
   ])("hides the secret in %s", (input, expected) => {
     expect(redactSecrets(input)).toBe(expected)
   })

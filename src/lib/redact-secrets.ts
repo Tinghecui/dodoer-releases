@@ -9,12 +9,17 @@ const SECRET_WORDS =
   "token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization"
 
 // 值：到空白、引号、反斜杠（JSON 里转义的引号）、分隔符或已经遮过的 `<` 为止。
-const VALUE = String.raw`[^\s"'\\&,;<]+`
+// 中文标点（顿号、全角逗号句号、中文引号省略号这些）也算结尾，不然用「、」连着写的
+// 下一段会被一起吞掉（#3105）。汉字本身仍算值：中文写的密码照样要遮。
+const VALUE = String.raw`[^\s"'\\&,;<\u2018\u2019\u201C\u201D\u2026\u3000-\u303F\uFF00-\uFFEF]+`
+// 值前面可以带的开引号：英文引号，以及中文的“ ‘ 「 『 和全角引号。
+// 中文引号算值的结尾，所以开引号要在这里先吃掉，否则值是空的、整段不遮。
+const OPEN_QUOTE = String.raw`["'\u2018\u201C\u300C\u300E\uFF02\uFF07]`
 
 /** `--token <值>`、`--token=<值>`、`--api-key …`、`--token-file …` 这类命令行参数。
  *  值外面可以带引号（`--token "…"`、`--password '…'`），JSON 里转义过的 `\"` 也认。 */
 const SECRET_FLAG_RE = new RegExp(
-  String.raw`(--(?:[a-z0-9]+-)*(?:token|secret|password|passwd|api-?key|access-?key)(?:-file)?)((?:\s+|=)\\?["']?)(${VALUE})`,
+  String.raw`(--(?:[a-z0-9]+-)*(?:token|secret|password|passwd|api-?key|access-?key)(?:-file)?)((?:\s+|=)\\?${OPEN_QUOTE}?)(${VALUE})`,
   "gi"
 )
 
@@ -22,7 +27,7 @@ const SECRET_FLAG_RE = new RegExp(
  *  名字以这些词结尾、紧跟 `=` 或 `:` 的值。JSON 字符串里转义过的引号也认。
  *  值是 `Bearer`/`Basic` 时留给 {@link AUTH_SCHEME_RE} 处理。 */
 const SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`\b([A-Za-z0-9_.-]*?(?:${SECRET_WORDS}))(\\?["']?\s*[:=]\s*\\?["']?)(?!(?:bearer|basic)\s)(${VALUE})`,
+  String.raw`\b([A-Za-z0-9_.-]*?(?:${SECRET_WORDS}))(\\?["']?\s*[:=]\s*\\?${OPEN_QUOTE}?)(?!(?:bearer|basic)\s)(${VALUE})`,
   "gi"
 )
 

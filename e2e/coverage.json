@@ -79,6 +79,10 @@
         {
           "file": "e2e/web/files.spec.mjs",
           "stories": ["B4"]
+        },
+        {
+          "file": "e2e/web/regressions/R3104.spec.mjs",
+          "stories": ["explore"]
         }
       ],
       "stories": "B3、B5–B13 只有故事；B4 的固定用例盖了展开目录、代码高亮、Markdown 预览、图片"

@@ -128,6 +128,7 @@ import { usePlatform } from "@/hooks/use-platform"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useRightStatusCapsuleWidth } from "@/stores/right-status-capsule-store"
 import { brandTitle } from "@/lib/cowork/brand"
+import { useRoomForConversation } from "./use-room-for-conversation"
 import { resolvePanelSizeProps, resolvePanelSizeRange } from "./panel-size"
 
 function WorkspaceDocumentTitle() {
@@ -362,7 +363,18 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
   const { isConversations } = useWorkbenchRoute()
   const hasRouteStrip = useHasWorkbenchRouteStrip()
   const { isOpen: sidebarOpen } = useSidebarContext()
-  const { isOpen: auxOpenRequested } = useAuxPanelContext()
+  const { isOpen: auxOpenRequested, setOpen: setAuxOpen } = useAuxPanelContext()
+  // Cowork（#3104）：文件标签开着、对话列不到 420px 时先收辅助面板，还不够再让
+  // 文件列让出宽度；文件标签都关掉后把收起的辅助面板打开回来。
+  const workspaceAreaRef = useRef<HTMLDivElement | null>(null)
+  const conversationColumnRef = useRef<HTMLElement | null>(null)
+  const conversationMinSize = useRoomForConversation({
+    fusion: mode === "fusion",
+    active: isConversations && !filesMaximized && !conversationMaximized,
+    aux: { isOpen: auxOpenRequested, setOpen: setAuxOpen },
+    conversationRef: conversationColumnRef,
+    areaRef: workspaceAreaRef,
+  })
   // A full-page route folds the aux panel away (see FolderWorkspaceShell), so
   // the corner's capsule sits over the route's strip even with the panel "open".
   const auxOpen = auxOpenRequested && isConversations
@@ -401,7 +413,10 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
   const fileHoldsLeft = filesMaximized
 
   return (
-    <div className="relative h-full min-h-0 overflow-hidden">
+    <div
+      ref={workspaceAreaRef}
+      className="relative h-full min-h-0 overflow-hidden"
+    >
       <KeptMountedSurface hidden={!isConversations}>
         <ResizablePanelGroup
           id={WORKSPACE_PANEL_GROUP_ID}
@@ -413,13 +428,14 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
             id={WORKSPACE_CONVERSATION_PANEL_ID}
             order={1}
             defaultSize={56}
-            minSize={mode === "fusion" ? 25 : 0}
+            minSize={mode === "fusion" ? conversationMinSize : 0}
           >
             {/* Conversations live in here, so a session viewer opened from one
                 portals to the body and escapes the hiding below — same reason
                 `KeptMountedSurface` carries this flag. */}
             <OverlayHostHiddenProvider hidden={filesMaximized}>
               <section
+                ref={conversationColumnRef}
                 className={cn(
                   "flex h-full min-h-0 flex-col overflow-hidden",
                   // Over the whole area — the same overlay for conversation

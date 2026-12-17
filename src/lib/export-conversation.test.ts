@@ -293,6 +293,7 @@ describe("secrets in an exported conversation", () => {
           tool_use_id: "call-1",
           output_preview: [
             `4242 devuser claude --mcp-config {"mcpServers":{"codeg-mcp":{"env":{"CODEG_MCP_TOKEN":"${TOKEN}"}}}}`,
+            `4244 devuser claude --mcp-config {"mcpServers":{"codeg":{"args":["--token-file","/tmp/codeg-mcp-made-up.token"]}}}`,
             `4243 devuser codeg-mcp --parent-connection-id conn-1 --token ${TOKEN}`,
             `curl -H "Authorization: Bearer ${JWT}" localhost`,
             "api_key: sk-made-up-0123456789",
@@ -329,6 +330,7 @@ describe("secrets in an exported conversation", () => {
       expect(contents).not.toContain("hunter2-made-up")
       expect(contents).not.toContain(JWT)
       expect(contents).not.toContain("sk-made-up-0123456789")
+      expect(contents).not.toContain("/tmp/codeg-mcp-made-up.token")
       expect(contents).toContain("--token ")
       expect(contents).toContain("password=")
     })

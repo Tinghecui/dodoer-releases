@@ -54,6 +54,37 @@ describe("redactSecrets", () => {
   })
 
   it.each([
+    [
+      `{"args":["--token-file","/tmp/codeg-mcp-abc.token"]}`,
+      `{"args":["--token-file","<redacted>"]}`,
+    ],
+    [
+      `[\\"--token-file\\",\\"/tmp/codeg-mcp-abc.token\\"]`,
+      `[\\"--token-file\\",\\"<redacted>\\"]`,
+    ],
+    [`["--token", "${TOKEN}", "--x"]`, `["--token", "<redacted>", "--x"]`],
+    [`['--api-key','sk-made-up']`, `['--api-key','<redacted>']`],
+  ])("hides the flag value in a JSON array: %s", (input, expected) => {
+    expect(redactSecrets(input)).toBe(expected)
+  })
+
+  it("hides the token file in a ps line with --mcp-config JSON", () => {
+    const line =
+      `1234 devuser claude --mcp-config {"mcpServers":{"codeg":` +
+      `{"command":"/opt/x/codeg-mcp","args":["--token-file",` +
+      `"/tmp/codeg-mcp-7b1079e9.token","--features","x"]}}}`
+    const out = redactSecrets(line)
+    expect(out).not.toContain("/tmp/codeg-mcp-7b1079e9.token")
+    const json = JSON.parse(out.slice(out.indexOf("{")))
+    expect(json.mcpServers.codeg.args).toEqual([
+      "--token-file",
+      "<redacted>",
+      "--features",
+      "x",
+    ])
+  })
+
+  it.each([
     "Output tokens: 1234",
     "see the token file next door",
     "max_tokens = 4096",

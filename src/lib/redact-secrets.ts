@@ -17,9 +17,11 @@ const VALUE = String.raw`[^\s"'\\&,;<\u2018\u2019\u201C\u201D\u2026\u3000-\u303F
 const OPEN_QUOTE = String.raw`["'\u2018\u201C\u300C\u300E\uFF02\uFF07]`
 
 /** `--token <值>`、`--token=<值>`、`--api-key …`、`--token-file …` 这类命令行参数。
- *  值外面可以带引号（`--token "…"`、`--password '…'`），JSON 里转义过的 `\"` 也认。 */
+ *  值外面可以带引号（`--token "…"`、`--password '…'`），JSON 里转义过的 `\"` 也认。
+ *  JSON 数组里的写法（`"--token-file","/tmp/…"`，如 `--mcp-config` 的 args）也认：
+ *  参数名的收尾引号、逗号、值的开头引号一起算分隔符，替换后 JSON 仍能解析。 */
 const SECRET_FLAG_RE = new RegExp(
-  String.raw`(--(?:[a-z0-9]+-)*(?:token|secret|password|passwd|api-?key|access-?key)(?:-file)?)((?:\s+|=)\\?${OPEN_QUOTE}?)(${VALUE})`,
+  String.raw`(--(?:[a-z0-9]+-)*(?:token|secret|password|passwd|api-?key|access-?key)(?:-file)?)((?:\s+|=)\\?${OPEN_QUOTE}?|\\?["']\s*,\s*\\?["'])(${VALUE})`,
   "gi"
 )
 

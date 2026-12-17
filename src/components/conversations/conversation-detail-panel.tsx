@@ -975,7 +975,7 @@ const ConversationTabView = memo(function ConversationTabView({
   )
   // #2745：详情读到了，这次比对才算数（没认出送到的才以失败交给服务端）
   const deliveryCheckReady = detail != null
-  // #2823：会话确定一条消息都没收到（没绑智能体会话、没有用户轮次），退出前
+  // #2823：会话确定一条消息都没收到（没有用户轮次、没有进行中的消息），退出前
   // 正在发的新会话第一条就是确定没发出去，放回去照常发
   const deliveryConfirmedEmpty = conversationConfirmedEmpty(
     detail,

@@ -336,15 +336,19 @@ export function firstUserTurnText(
 
 /**
  * #2823：会话确定一条消息都没收到：详情读到了、历史从头加载、里面没有用户
- * 轮次、快照里没有进行中的用户消息、也没绑上智能体会话（智能体会话建好以后
- * 才会发消息）。这时退出前正在发的新会话第一条就是确定没发出去。
+ * 轮次、快照里没有进行中的用户消息、后端也没认出进行中的用户轮次。这时退出前
+ * 正在发的新会话第一条就是确定没发出去。
+ * #3103：不再拿「绑上了智能体会话」（external_id）当收到过消息的证据：刷新
+ * 回来页面自己先连上智能体，Claude Code 一连上就建会话、写上 external_id，
+ * 这时一条消息都还没收到。剩下拿不准的只有消息刚到后端、快照和详情都还没
+ * 显示出来的那一小段：这时放回去会再发一次，按产品原则宁可重复也不丢。
  */
 export function conversationConfirmedEmpty(
   detail:
     | {
         turns: readonly MessageTurn[]
         turns_offset?: number | null
-        summary: { external_id: string | null }
+        in_flight_user_turn_id?: string | null
       }
     | null
     | undefined,
@@ -352,8 +356,7 @@ export function conversationConfirmedEmpty(
 ): boolean {
   if (!detail) return false
   if (pendingUserMessageId) return false
-  if (detail.summary.external_id != null && detail.summary.external_id !== "")
-    return false
+  if (detail.in_flight_user_turn_id) return false
   if ((detail.turns_offset ?? 0) !== 0) return false
   return !detail.turns.some((turn) => turn.role === "user")
 }

@@ -1334,20 +1334,30 @@ describe("conversationConfirmedEmpty（#2823）", () => {
     summary: { external_id: null as string | null },
   }
 
-  it("详情读到了、没有用户轮次、没绑智能体会话、没有进行中的消息才算空", () => {
+  it("详情读到了、没有用户轮次、没有进行中的消息才算空", () => {
     expect(conversationConfirmedEmpty(empty, null)).toBe(true)
     expect(
       conversationConfirmedEmpty({ ...empty, turns_offset: undefined }, null)
     ).toBe(true)
   })
 
+  it("#3103：刷新后页面自己连上、绑上了智能体会话，但没有用户轮次的还算空", () => {
+    // 新会话第一句没发出去就刷新，页面回来先连上智能体（Claude Code 一连上
+    // 就建会话、写上 external_id），再读详情：这句确定没发出去
+    const bound = { ...empty, summary: { external_id: "session-1" } }
+    expect(conversationConfirmedEmpty(bound, null)).toBe(true)
+    const boundNoInFlight = { ...bound, in_flight_user_turn_id: null }
+    expect(conversationConfirmedEmpty(boundNoInFlight, null)).toBe(true)
+  })
+
   it("拿不准的都不算空", () => {
     expect(conversationConfirmedEmpty(null, null)).toBe(false)
     expect(conversationConfirmedEmpty(undefined, null)).toBe(false)
     expect(conversationConfirmedEmpty(empty, "optimistic-1")).toBe(false)
+    // 后端认出了进行中的用户轮次
     expect(
       conversationConfirmedEmpty(
-        { ...empty, summary: { external_id: "session-1" } },
+        { ...empty, in_flight_user_turn_id: "client-1" },
         null
       )
     ).toBe(false)

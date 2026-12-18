@@ -99,8 +99,22 @@ async function auxTab(page, name) {
   return aux
 }
 
+// 窄窗口（1280 宽、侧栏和辅助面板都开着）打开文件标签后，对话列不到 420px，
+// 让位规则（#3104）会自动收起辅助面板。等它滑完（240ms 加收尾）再看：收起了就点「切换辅助面板」
+// 打开（用户自己打开过，这次进入文件标签不会再自动收），再接着点树里的下一个文件（#3141）
+async function ensureAuxOpen(page, aux) {
+  await page.waitForTimeout(600)
+  const filesTab = aux.getByRole("tab", { name: "文件" }).first()
+  if (await filesTab.isVisible().catch(() => false)) return
+  await page.getByRole("button", { name: "切换辅助面板" }).first().click()
+  await expect(filesTab).toBeVisible({ timeout: 15_000 })
+  if ((await filesTab.getAttribute("aria-selected")) !== "true")
+    await filesTab.click()
+}
+
 // 文件树里点一个文件，文件栏的标签条里出现它、成为当前标签
 async function openFromTree(page, aux, name) {
+  await ensureAuxOpen(page, aux)
   await aux.getByRole("treeitem", { name, exact: true }).first().click()
   await expect(
     page.getByRole("tab", { selected: true }).filter({ hasText: name }).first()

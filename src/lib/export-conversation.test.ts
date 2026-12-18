@@ -373,3 +373,77 @@ describe("secrets in an exported conversation", () => {
     expect(contents).not.toContain("<redacted>: Extract token")
   })
 })
+
+// 导出 HTML 时，智能体回复里的 Markdown 要渲染成格式（行内代码、代码块、标题），
+// 不能把反引号和井号原样留在页面上；没有能显示的内容的一轮不出空卡片（#3143）。
+describe("Markdown in an exported HTML reply", () => {
+  function dataWithMarkdown(): ExportConversationData {
+    const data = makeData()
+    data.turns[0].blocks = [
+      { type: "text", text: "看看 `状态` 和 ## 不是标题" },
+    ]
+    data.turns.push(
+      {
+        id: "t2",
+        role: "assistant",
+        blocks: [
+          {
+            type: "text",
+            text: [
+              "运行 `git status -sb` 看看：",
+              "",
+              "```bash",
+              "git status -sb",
+              "```",
+              "",
+              "## 分支情况",
+              "",
+              "<script>alert(1)</script>",
+            ].join("\n"),
+          },
+        ],
+        timestamp: "2026-05-27T00:00:01Z",
+      },
+      {
+        id: "t3",
+        role: "assistant",
+        blocks: [{ type: "thinking", text: "  " }],
+        timestamp: "2026-05-27T00:00:02Z",
+      }
+    )
+    return data
+  }
+
+  async function exportedHtml(): Promise<string> {
+    mockIsDesktop.mockReturnValue(true)
+    mockSave.mockResolvedValue("/Users/me/out.html")
+    mockInvoke.mockResolvedValue(undefined)
+    await exportAsHtml(dataWithMarkdown())
+    return (mockInvoke.mock.calls[0][1] as { contents: string }).contents
+  }
+
+  it("renders inline code, code blocks and headings", async () => {
+    const contents = await exportedHtml()
+    expect(contents).toContain("<code>git status -sb</code>")
+    expect(contents).toMatch(/<pre><code[^>]*>git status -sb/)
+    expect(contents).toContain("<h2>分支情况</h2>")
+    expect(contents).not.toContain("```")
+    expect(contents).not.toContain("## 分支情况")
+    expect(contents).not.toContain("`git status -sb`")
+  })
+
+  it("still escapes raw HTML in a reply", async () => {
+    const contents = await exportedHtml()
+    expect(contents).not.toContain("<script>alert(1)</script>")
+  })
+
+  it("keeps the user's own text as typed", async () => {
+    const contents = await exportedHtml()
+    expect(contents).toContain("看看 `状态` 和 ## 不是标题")
+  })
+
+  it("skips a turn with nothing to show", async () => {
+    const contents = await exportedHtml()
+    expect(contents.match(/class="message assistant"/g)).toHaveLength(1)
+  })
+})

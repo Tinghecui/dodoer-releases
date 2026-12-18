@@ -274,11 +274,38 @@ function blocksToMarkdown(
     .join("\n\n")
 }
 
-function blocksToHtml(blocks: ContentBlock[], labels: ExportLabels): string {
+/** 把一段 Markdown 渲染成 HTML 串；不开 rehype-raw，原文里的 HTML 照样转义。 */
+type MarkdownRenderer = (text: string) => string
+
+// 只有导出时才用得到，按需加载，不进页面的首屏包。
+async function loadMarkdownRenderer(): Promise<MarkdownRenderer> {
+  const [{ createElement }, { renderToStaticMarkup }, md, gfm] =
+    await Promise.all([
+      import("react"),
+      import("react-dom/server"),
+      import("react-markdown"),
+      import("remark-gfm"),
+    ])
+  return (text) =>
+    renderToStaticMarkup(
+      createElement(md.default, { remarkPlugins: [gfm.default] }, text)
+    )
+}
+
+function blocksToHtml(
+  blocks: ContentBlock[],
+  labels: ExportLabels,
+  renderMarkdown: MarkdownRenderer | null
+): string {
   return blocks
     .map((block) => {
       switch (block.type) {
         case "text":
+          // 智能体的回复按 Markdown 渲染；用户自己打的字和界面上一样原样显示。
+          if (renderMarkdown) {
+            if (block.text.trim().length === 0) return ""
+            return `<div class="markdown">${renderMarkdown(block.text)}</div>`
+          }
           return `<div class="text-block">${escapeHtml(block.text).replace(/\n/g, "<br>")}</div>`
         case "thinking":
           if (block.text.trim().length === 0) return ""
@@ -428,15 +455,45 @@ details[open]>.tool-summary::before{transform:rotate(90deg)}
 .turn-error{color:#6b7280;font-size:0.8125rem;white-space:pre-wrap;word-break:break-word}
 .turn-error strong{color:#dc2626}
 pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:0.8125rem}
+.markdown{word-break:break-word}
+.markdown>:first-child{margin-top:0}
+.markdown>:last-child{margin-bottom:0}
+.markdown p,.markdown ul,.markdown ol,.markdown blockquote,.markdown table,.markdown pre{margin:8px 0}
+.markdown h1,.markdown h2,.markdown h3,.markdown h4,.markdown h5,.markdown h6{margin:16px 0 8px;line-height:1.3}
+.markdown h1{font-size:1.375rem}
+.markdown h2{font-size:1.25rem}
+.markdown h3{font-size:1.125rem}
+.markdown h4,.markdown h5,.markdown h6{font-size:1rem}
+.markdown ul,.markdown ol{padding-left:24px}
+.markdown code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:0.8125rem;background:#f3f4f6;border-radius:4px;padding:1px 4px}
+.markdown pre{background:#f3f4f6;border:1px solid #e5e7eb;border-radius:8px;padding:8px 12px;overflow-x:auto;white-space:pre;word-break:normal}
+.markdown pre code{background:none;padding:0;border-radius:0}
+.markdown blockquote{border-left:3px solid #d1d5db;padding:0 12px;color:#4b5563}
+.markdown table{border-collapse:collapse;display:block;overflow-x:auto}
+.markdown th,.markdown td{border:1px solid #e5e7eb;padding:4px 8px}
+.markdown th{background:#f3f4f6}
+.markdown a{color:#2563eb}
+.markdown img{max-width:100%}
 .image-block{margin:8px 0}
 .footer{margin-top:24px;padding-top:12px;font-size:0.75rem;color:#9ca3af;text-align:center}
 `
 
-function buildHtmlDocument(data: ExportConversationData): string {
+function buildHtmlDocument(
+  data: ExportConversationData,
+  renderMarkdown: MarkdownRenderer
+): string {
   const { summary, turns, sessionStats, labels } = data
   const header = metadataHtml(summary, labels, sessionStats)
   const messages = redactTurns(turns)
     .map((turn) => {
+      const body = blocksToHtml(
+        turn.blocks,
+        labels,
+        turn.role === "user" ? null : renderMarkdown
+      )
+      // 一轮里没有能显示的内容（比如只有空的思考），不出只有角色名的空卡片。
+      if (body.trim().length === 0) return ""
+
       const turnMeta: string[] = []
       turnMeta.push(formatTimestamp(turn.timestamp))
       if (turn.model) turnMeta.push(turn.model)
@@ -446,9 +503,10 @@ function buildHtmlDocument(data: ExportConversationData): string {
       return `<div class="message ${turn.role}">
 <div class="role">${escapeHtml(localizeRole(turn.role, labels))}</div>
 <div class="turn-meta">${escapeHtml(turnMeta.join(" · "))}</div>
-${blocksToHtml(turn.blocks, labels)}
+${body}
 </div>`
     })
+    .filter(Boolean)
     .join("\n")
 
   return `<!DOCTYPE html>
@@ -483,6 +541,9 @@ export async function exportAsMarkdown(
   parts.push("\n\n---\n")
 
   for (const turn of redactTurns(turns)) {
+    const body = blocksToMarkdown(turn.blocks, labels)
+    // 和 HTML 一样，没有能显示的内容的一轮不写空标题。
+    if (body.trim().length === 0) continue
     parts.push(`## ${localizeRole(turn.role, labels)}`)
     const meta: string[] = []
     meta.push(formatTimestamp(turn.timestamp))
@@ -491,7 +552,7 @@ export async function exportAsMarkdown(
     if (turn.duration_ms) meta.push(formatDuration(turn.duration_ms))
     if (meta.length > 0) parts.push(`*${meta.join(" · ")}*`)
     parts.push("")
-    parts.push(blocksToMarkdown(turn.blocks, labels))
+    parts.push(body)
     parts.push("")
   }
 
@@ -511,7 +572,7 @@ export async function exportAsHtml(
   data: ExportConversationData
 ): Promise<ExportResult> {
   return saveTextFile({
-    content: buildHtmlDocument(data),
+    content: buildHtmlDocument(data, await loadMarkdownRenderer()),
     suggestedName: makeExportFilename(data.summary.title, "html"),
     mimeType: "text/html",
     filterName: "HTML",
@@ -532,7 +593,7 @@ export class ExportTooLongError extends Error {
 export async function exportAsImage(
   data: ExportConversationData
 ): Promise<ExportResult> {
-  const html = buildHtmlDocument(data)
+  const html = buildHtmlDocument(data, await loadMarkdownRenderer())
 
   const iframe = document.createElement("iframe")
   iframe.style.cssText =

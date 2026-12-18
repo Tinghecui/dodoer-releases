@@ -343,4 +343,33 @@ describe("secrets in an exported conversation", () => {
       expect(contents).toContain("see the token file next door")
     })
   }
+
+  // 命令以 --token 结尾时，下一行的 description 字段名不能被当成令牌值遮掉（#3138）。
+  it("keeps the description key after a command ending with --token in Markdown", async () => {
+    mockIsDesktop.mockReturnValue(true)
+    mockSave.mockResolvedValue("/Users/me/out")
+    mockInvoke.mockResolvedValue(undefined)
+    const data = makeData()
+    data.turns.push({
+      id: "t2",
+      role: "assistant",
+      blocks: [
+        {
+          type: "tool_use",
+          tool_use_id: "call-1",
+          tool_name: "bash",
+          input_preview: JSON.stringify({
+            command: "ps -eo args | grep -A1 -- --token",
+            description: "Extract token",
+          }),
+        },
+      ],
+      timestamp: "2026-05-27T00:00:01Z",
+    })
+    await exportAsMarkdown(data)
+    const contents = (mockInvoke.mock.calls[0][1] as { contents: string })
+      .contents
+    expect(contents).toContain("description: Extract token")
+    expect(contents).not.toContain("<redacted>: Extract token")
+  })
 })

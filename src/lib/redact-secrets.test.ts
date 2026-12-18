@@ -68,6 +68,23 @@ describe("redactSecrets", () => {
     expect(redactSecrets(input)).toBe(expected)
   })
 
+  // 命令以 --token 结尾时，紧跟着的是下一个对象键，不是参数值（#3138）。
+  it("keeps the next JSON key when a command ends with a secret flag", () => {
+    const json = JSON.stringify({
+      command: "ps -eo args | grep -A1 -- --token",
+      description: "Extract token",
+    })
+    const out = redactSecrets(json)
+    expect(JSON.parse(out)).toEqual({
+      command: "ps -eo args | grep -A1 -- --token",
+      description: "Extract token",
+    })
+    const escaped = JSON.stringify(json)
+    expect(JSON.parse(JSON.parse(redactSecrets(escaped)))).toEqual(
+      JSON.parse(json)
+    )
+  })
+
   it("hides the token file in a ps line with --mcp-config JSON", () => {
     const line =
       `1234 devuser claude --mcp-config {"mcpServers":{"codeg":` +

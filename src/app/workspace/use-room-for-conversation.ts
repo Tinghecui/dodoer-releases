@@ -12,6 +12,29 @@ const AUX_SLIDE_SETTLE_MS = 400
 type Phase = "idle" | "collapsing" | "collapsed"
 
 /**
+ * #3142：「辅助面板是自动收起的、用户没动过」存在 sessionStorage 里（同一个
+ * 窗口刷新还在，关掉窗口就没了），刷新后关文件标签照样能把辅助面板打开回来。
+ */
+export const AUTO_COLLAPSED_STORAGE_KEY = "workspace:aux-auto-collapsed"
+
+function readAutoCollapsed(): boolean {
+  try {
+    return sessionStorage.getItem(AUTO_COLLAPSED_STORAGE_KEY) === "1"
+  } catch {
+    return false
+  }
+}
+
+function writeAutoCollapsed(on: boolean) {
+  try {
+    if (on) sessionStorage.setItem(AUTO_COLLAPSED_STORAGE_KEY, "1")
+    else sessionStorage.removeItem(AUTO_COLLAPSED_STORAGE_KEY)
+  } catch {
+    // 存不了（隐私模式等）就只记在内存里，和原来一样
+  }
+}
+
+/**
  * #3104：打开文件标签（fusion）以后，对话列和文件列平分中间那一块，窄窗口
  * （1024 宽、侧栏和辅助面板都开着）对话列只剩两百来像素，回复一字一行。
  * 照留言栏的让位（useRoomForComments，#1649）：
@@ -51,11 +74,17 @@ export function useRoomForConversation({
 
   // 收过的辅助面板：看到它真的收起来、或用户又打开了。
   useEffect(() => {
+    // 辅助面板开着、这一轮也没收过：存着的「自动收起」已经不作数了。
+    if (aux.isOpen && phaseRef.current === "idle") writeAutoCollapsed(false)
     if (!fusion) return
-    if (!aux.isOpen && phaseRef.current === "collapsing") {
+    if (!aux.isOpen && phaseRef.current === "idle" && readAutoCollapsed()) {
+      // 刷新前自动收起过、用户没动过（#3142）：接着当成收过的。
+      phaseRef.current = "collapsed"
+    } else if (!aux.isOpen && phaseRef.current === "collapsing") {
       phaseRef.current = "collapsed"
     } else if (aux.isOpen && phaseRef.current !== "idle") {
       touchedRef.current = true
+      writeAutoCollapsed(false)
     }
   }, [fusion, aux.isOpen])
 
@@ -71,6 +100,7 @@ export function useRoomForConversation({
       // 0 是还没排版（或量不到），不当成窄屏。
       if (width > 0 && width < CONVERSATION_MIN_PX) {
         phaseRef.current = "collapsing"
+        writeAutoCollapsed(true)
         current.setOpen(false)
       }
     }
@@ -90,6 +120,7 @@ export function useRoomForConversation({
       }
       phaseRef.current = "idle"
       touchedRef.current = false
+      writeAutoCollapsed(false)
     }
     prevFusionRef.current = fusion
   }, [fusion])

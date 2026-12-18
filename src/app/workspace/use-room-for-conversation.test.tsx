@@ -71,6 +71,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   observers.length = 0
+  sessionStorage.clear()
 })
 
 describe("useRoomForConversation（#3104）", () => {
@@ -146,6 +147,64 @@ describe("useRoomForConversation（#3104）", () => {
     )
     hook.rerender({ fusion: false, active: true, auxOpen: false })
     expect(setOpen).not.toHaveBeenCalled()
+  })
+
+  it("自动收起后刷新，再关文件标签：辅助面板照样打开回来（#3142）", () => {
+    const first = setup({ fusion: true, active: true, auxOpen: true }, 234, 525)
+    first.hook.rerender({ fusion: true, active: true, auxOpen: false })
+    // 刷新：hook 卸掉重挂，文件标签和辅助面板（收着）都恢复回来
+    first.hook.unmount()
+    const second = setup(
+      { fusion: false, active: true, auxOpen: false },
+      234,
+      525
+    )
+    second.hook.rerender({ fusion: true, active: true, auxOpen: false })
+    second.hook.rerender({ fusion: false, active: true, auxOpen: false })
+    expect(second.setOpen).toHaveBeenCalledWith(true)
+  })
+
+  it("刷新后文件标签一开始就恢复好了：关标签也打开回来（#3142）", () => {
+    const first = setup({ fusion: true, active: true, auxOpen: true }, 234, 525)
+    first.hook.rerender({ fusion: true, active: true, auxOpen: false })
+    first.hook.unmount()
+    const second = setup(
+      { fusion: true, active: true, auxOpen: false },
+      234,
+      525
+    )
+    second.hook.rerender({ fusion: false, active: true, auxOpen: false })
+    expect(second.setOpen).toHaveBeenCalledWith(true)
+  })
+
+  it("收起后用户自己开过、关过辅助面板，刷新后关标签不自动打开（#3142）", () => {
+    const first = setup({ fusion: true, active: true, auxOpen: true }, 234, 525)
+    first.hook.rerender({ fusion: true, active: true, auxOpen: false })
+    first.hook.rerender({ fusion: true, active: true, auxOpen: true })
+    first.hook.rerender({ fusion: true, active: true, auxOpen: false })
+    first.hook.unmount()
+    const second = setup(
+      { fusion: true, active: true, auxOpen: false },
+      234,
+      525
+    )
+    second.hook.rerender({ fusion: false, active: true, auxOpen: false })
+    expect(second.setOpen).not.toHaveBeenCalled()
+  })
+
+  it("关完标签打开回来以后，刷新再开、关标签不再误开（#3142）", () => {
+    const first = setup({ fusion: true, active: true, auxOpen: true }, 234, 525)
+    first.hook.rerender({ fusion: true, active: true, auxOpen: false })
+    first.hook.rerender({ fusion: false, active: true, auxOpen: false })
+    first.hook.unmount()
+    // 刷新后用户自己关着辅助面板打开文件、再关掉
+    const second = setup(
+      { fusion: true, active: true, auxOpen: false },
+      234,
+      525
+    )
+    second.hook.rerender({ fusion: false, active: true, auxOpen: false })
+    expect(second.setOpen).not.toHaveBeenCalled()
   })
 
   it("辅助面板收起后仍不够宽：对话列最小宽度按 420px 折算", () => {

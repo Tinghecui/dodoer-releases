@@ -185,13 +185,17 @@ import {
 import { createUncertainSendWatch } from "@/lib/cowork/uncertain-send"
 import { createRetryAfterReconnect } from "@/lib/cowork/retry-after-reconnect"
 import {
+  clearInFlightSend,
   failedTurnRequeueKind,
+  inFlightSendToRestore,
   isLostConnectionLine,
   lostTurnRequeueKind,
   lostTurnRetryPlan,
   withRetryTurnImages,
   readFailedTurnSend,
+  readInFlightSend,
   writeFailedTurnSend,
+  writeInFlightSend,
   type FailedTurnSend,
 } from "@/lib/cowork/failed-turn"
 import { readStoredQueue } from "@/lib/cowork/message-queue-storage"
@@ -403,6 +407,9 @@ const DRAFT_CREATE_DEPS: DraftCreateDeps = {
 }
 
 /** #2450：首屏的输入框（`el` 包着它）这会儿拿着焦点没有。 */
+// #3139：刷新后认回的那一轮不再计时（刷新前那个页面开过了）。
+const RESTORED_TURN: Turn = { noteEvent: () => {}, end: () => {} }
+
 function holdsFocus(el: HTMLElement | null): boolean {
   return (
     el != null &&
@@ -1279,8 +1286,11 @@ const ConversationTabView = memo(function ConversationTabView({
         : null
     // 第 3 次返工：会话号先进 ref（建好行的那一刻）、后进 state，用先到的那个。
     const failedTurnConvId = dbConvIdRef.current ?? dbConversationId
-    if (failedTurnConvId != null)
+    if (failedTurnConvId != null) {
       writeFailedTurnSend(failedTurnConvId, failedTurnDraftRef.current)
+      // #3139：这一轮结束了（不管成败），刷新后不用再认回它。
+      writeInFlightSend(failedTurnConvId, null)
+    }
     sent?.turn.end(failed ? "error" : "complete", { connStatus })
 
     // Turn completed — promote liveMessage + optimisticTurns to localTurns.
@@ -1369,6 +1379,33 @@ const ConversationTabView = memo(function ConversationTabView({
       lastSentRef.current.watch.sawPrompting = true
     }
   }, [connStatus])
+  // #3139：刷新回来时这一轮还在跑，本标签内存里没有「这一轮发的是哪条」。
+  // 发出去时存过一份（见 handleSend 的 `noteInFlight`），后端说正在跑的正是
+  // 这条，就认回来：之后这一轮失败、智能体什么都没回时，照样放回排队区、
+  // 带中文说明和「重试」，不让这句话跟着消失。
+  useEffect(() => {
+    if (lastSentRef.current) return
+    const convId = dbConvIdRef.current ?? dbConversationId
+    if (convId == null) return
+    const restored = inFlightSendToRestore(
+      readInFlightSend(convId),
+      connStatus,
+      pendingUserMessageId
+    )
+    if (!restored) return
+    lastSentRef.current = {
+      draft: restored.draft,
+      modeId: restored.modeId,
+      watch: {
+        summaryUpdatedAt: rowUpdatedAtRef.current,
+        sawPrompting: true,
+      },
+      // 计时在刷新前那个页面上开的，这里不再算一轮。
+      turn: RESTORED_TURN,
+      // 后端补回对话里的那条用户消息用的就是这个 id。
+      optimisticTurnId: restored.messageId,
+    }
+  }, [connStatus, dbConversationId, pendingUserMessageId])
   useEffect(() => {
     const row =
       rowStatus != null && rowUpdatedAt != null
@@ -2352,7 +2389,21 @@ const ConversationTabView = memo(function ConversationTabView({
       }
       turnAuthFailedRef.current = false
       turnSessionLostRef.current = false
+      // #3139：这条发出去的同时按会话存一份，刷新以后还认得出这一轮发的是它；
+      // 没送出去（被拒、失败）时删掉，这一轮结束时由回合结束的 effect 删。
+      const noteInFlight = (conversationId: number) =>
+        writeInFlightSend(conversationId, {
+          draft,
+          modeId: selectedModeIdArg ?? null,
+          messageId: optimisticTurn.id,
+        })
+      const forgetInFlight = () => {
+        const conversationId = dbConvIdRef.current
+        if (conversationId != null)
+          clearInFlightSend(conversationId, optimisticTurn.id)
+      }
       const onTurnInProgress = () => {
+        forgetInFlight()
         lastSentRef.current?.turn.end("busy")
         lastSentRef.current = null
         lastFlushBounceAtRef.current = Date.now()
@@ -2397,6 +2448,7 @@ const ConversationTabView = memo(function ConversationTabView({
           settleQueued()
           return "delivered"
         }
+        forgetInFlight()
         lastSentRef.current?.turn.end("send_failed")
         lastSentRef.current = null
         removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
@@ -2428,6 +2480,7 @@ const ConversationTabView = memo(function ConversationTabView({
         // Existing-tab path: row already exists, send immediately with the
         // conversation_id pinned so the backend reuses our row instead of
         // creating a duplicate.
+        noteInFlight(persistedId)
         lifecycleSend(draft, selectedModeIdArg, {
           folderId,
           conversationId: persistedId,
@@ -2588,6 +2641,7 @@ const ConversationTabView = memo(function ConversationTabView({
           // Now that the row exists, kick off the actual prompt with the
           // conversation_id pinned so the backend adopts our row instead of
           // creating a duplicate one.
+          noteInFlight(newConversationId)
           lifecycleSend(draft, selectedModeIdArg, {
             folderId: sendFolderId,
             conversationId: newConversationId,
@@ -2609,6 +2663,7 @@ const ConversationTabView = memo(function ConversationTabView({
           //      marked failed (attachments included), ahead of anything
           //      queued meanwhile, with a retry button,
           //   5. surface the error on the welcome banner so it isn't silent.
+          forgetInFlight()
           lastSentRef.current?.turn.end("send_failed")
           lastSentRef.current = null
           removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)

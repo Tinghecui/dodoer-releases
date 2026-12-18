@@ -285,17 +285,24 @@ export function writeFailedTurnSend(
 ): void {
   const store = localStore()
   if (!store) return
-  const key = failedTurnKey(conversationId)
+  // 存不下（满了、不可用）：只留在内存里，同上。上一轮存着的旧记录也删掉，
+  // 不然刷新后「重试」会重发上一轮的消息（第 2 次返工）。
+  writeRecord(
+    store,
+    failedTurnKey(conversationId),
+    rec ? JSON.stringify(rec) : null
+  )
+}
+
+/** 存下 JSON 记录；太大、存不下的连同旧的一起删掉（理由见 `writeFailedTurnSend`）。 */
+function writeRecord(store: Storage, key: string, raw: string | null): void {
   try {
-    const raw = rec ? JSON.stringify(rec) : null
     if (raw == null || raw.length > MAX_FAILED_TURN_CHARS) {
       store.removeItem(key)
       return
     }
     store.setItem(key, raw)
   } catch {
-    // 存不下（满了、不可用）：只留在内存里，同上。上一轮存着的旧记录也删掉，
-    // 不然刷新后「重试」会重发上一轮的消息（第 2 次返工）。
     try {
       store.removeItem(key)
     } catch {
@@ -304,20 +311,22 @@ export function writeFailedTurnSend(
   }
 }
 
-/** 读回会话 `conversationId` 存着的失败那一轮；没有、读不懂的给 null。 */
-export function readFailedTurnSend(
-  conversationId: number
-): FailedTurnSend | null {
+/** 读回一条 JSON 记录；没有、读不懂的给 null。 */
+function readRecord(key: string): Record<string, unknown> | null {
   const store = localStore()
   if (!store) return null
   let parsed: unknown
   try {
-    parsed = JSON.parse(store.getItem(failedTurnKey(conversationId)) ?? "null")
+    parsed = JSON.parse(store.getItem(key) ?? "null")
   } catch {
     return null
   }
   if (!parsed || typeof parsed !== "object") return null
-  const { draft, modeId, queueItemId } = parsed as Record<string, unknown>
+  return parsed as Record<string, unknown>
+}
+
+/** 存着的草稿读回来；形状不对的给 null。 */
+function parseDraft(draft: unknown): PromptDraft | null {
   if (!draft || typeof draft !== "object") return null
   const d = draft as Record<string, unknown>
   if (
@@ -331,14 +340,110 @@ export function readFailedTurnSend(
     typeof d.displayText !== "string"
   )
     return null
+  return {
+    blocks: d.blocks as PromptInputBlock[],
+    displayText: d.displayText,
+  }
+}
+
+/** 读回会话 `conversationId` 存着的失败那一轮；没有、读不懂的给 null。 */
+export function readFailedTurnSend(
+  conversationId: number
+): FailedTurnSend | null {
+  const parsed = readRecord(failedTurnKey(conversationId))
+  if (!parsed) return null
+  const { modeId, queueItemId } = parsed
+  const draft = parseDraft(parsed.draft)
+  if (!draft) return null
   if (modeId !== null && typeof modeId !== "string") return null
   if (queueItemId !== null && typeof queueItemId !== "string") return null
-  return {
-    draft: {
-      blocks: d.blocks as PromptInputBlock[],
-      displayText: d.displayText,
-    },
-    modeId,
-    queueItemId,
+  return { draft, modeId, queueItemId }
+}
+
+/**
+ * 正在跑的这一轮是本机发出去的哪一条（#3139）：草稿、当时的模式，和发送时的
+ * clientMessageId（后端回传的 `pending_user_message` 带的就是它）。
+ *
+ * 面板只在内存里记着这一轮发出去的是哪条，回合失败时靠它把消息放回排队区。
+ * 等回复的时候刷新了，内存里那份就没了；智能体这时退出、什么都没回，消息
+ * 既不在对话记录里，也不在排队区里，就这么消失了。所以发出去的同时按会话
+ * 存一份，刷新回来、连接还在跑同一条时认回来；这一轮结束（不管成败）就删掉。
+ */
+export interface InFlightSend {
+  draft: PromptDraft
+  modeId: string | null
+  messageId: string
+}
+
+const IN_FLIGHT_PREFIX = "cowork:in-flight-send:v1"
+
+function inFlightKey(conversationId: number): string {
+  const remoteId = getActiveRemoteConnectionId()
+  const scope = remoteId == null ? "local" : `remote-${remoteId}`
+  return `${IN_FLIGHT_PREFIX}:${scope}:${conversationId}`
+}
+
+/**
+ * 存下（`rec` 为 null 时删掉）会话 `conversationId` 正在跑的这一轮发出去的那条。
+ * 太大的（贴了大图）去掉图片和附件只存文字：刷新后失败时至少字还在；
+ * 只有字也存不下的不存。
+ */
+export function writeInFlightSend(
+  conversationId: number,
+  rec: InFlightSend | null
+): void {
+  const store = localStore()
+  if (!store) return
+  const key = inFlightKey(conversationId)
+  if (!rec) {
+    writeRecord(store, key, null)
+    return
   }
+  let raw = JSON.stringify(rec)
+  if (raw.length > MAX_FAILED_TURN_CHARS) {
+    const blocks = rec.draft.blocks.filter((block) => block.type === "text")
+    raw = JSON.stringify({ ...rec, draft: { ...rec.draft, blocks } })
+  }
+  writeRecord(store, key, raw)
+}
+
+/**
+ * 删掉会话 `conversationId` 存着的那一条，但只删 clientMessageId 是
+ * `messageId` 的（发送被拒、没送出去时用，免得删了后来那一条的）。
+ */
+export function clearInFlightSend(
+  conversationId: number,
+  messageId: string
+): void {
+  if (readInFlightSend(conversationId)?.messageId !== messageId) return
+  writeInFlightSend(conversationId, null)
+}
+
+/** 读回会话 `conversationId` 存着的正在跑的那一条；没有、读不懂的给 null。 */
+export function readInFlightSend(conversationId: number): InFlightSend | null {
+  const parsed = readRecord(inFlightKey(conversationId))
+  if (!parsed) return null
+  const { modeId, messageId } = parsed
+  const draft = parseDraft(parsed.draft)
+  if (!draft || draft.blocks.length === 0) return null
+  if (modeId !== null && typeof modeId !== "string") return null
+  if (typeof messageId !== "string" || !messageId) return null
+  return { draft, modeId, messageId }
+}
+
+/**
+ * 刷新回来、本标签还不知道这一轮发的是哪条时，能不能认回存着的那条（#3139）：
+ * 连接正在跑，而且后端说正在跑的就是这条（`pending_user_message` 的 id 对得上）。
+ * 对不上的（上一轮留下的旧记录、别的设备发的这一轮）不认，免得失败时把
+ * 别的消息放回排队区。
+ */
+export function inFlightSendToRestore(
+  stored: InFlightSend | null,
+  connStatus: string | null | undefined,
+  pendingMessageId: string | null | undefined
+): InFlightSend | null {
+  if (!stored || connStatus !== "prompting") return null
+  return pendingMessageId != null && pendingMessageId === stored.messageId
+    ? stored
+    : null
 }

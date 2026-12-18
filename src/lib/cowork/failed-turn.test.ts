@@ -4,13 +4,17 @@ import type { LiveContentBlock } from "@/contexts/acp-connections-context"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
 import type { MessageTurn, PromptDraft } from "@/lib/types"
 import {
+  clearInFlightSend,
   draftFromUserTurn,
   failedTurnRequeueKind,
+  inFlightSendToRestore,
   lostConnectionRetryTurn,
   lostTurnRequeueKind,
   lostTurnRetryPlan,
   readFailedTurnSend,
+  readInFlightSend,
   writeFailedTurnSend,
+  writeInFlightSend,
   turnErrorKindOf,
   turnHadAgentOutput,
 } from "./failed-turn"
@@ -428,5 +432,75 @@ describe("failed turn send across a reload", () => {
       "{bad"
     )
     expect(readFailedTurnSend(7)).toBeNull()
+  })
+})
+
+// #3139：新会话发出第一句、等回复时刷新，之后智能体退出、什么都没回：
+// 刷新前发出去的那条要认得回来，回合失败时照样放回排队区。
+describe("in-flight send across a reload", () => {
+  afterEach(() => localStorage.clear())
+
+  const sent = {
+    draft: {
+      blocks: [{ type: "text" as const, text: "只回复 OK" }],
+      displayText: "只回复 OK",
+    },
+    modeId: "default",
+    messageId: "user-msg-1",
+  }
+
+  it("发出去时存下，刷新后连接还在跑同一条，认回来；失败时放回排队区", () => {
+    writeInFlightSend(42, sent)
+    // 刷新：内存里的都没了，只剩存储。连接接回来时还在跑这条。
+    const restored = inFlightSendToRestore(
+      readInFlightSend(42),
+      "prompting",
+      "user-msg-1"
+    )
+    expect(restored).toEqual(sent)
+    // 之后智能体进程退出、什么都没回：这条放回排队区，标成本轮失败。
+    expect(lostTurnRequeueKind([], "error")).toBe("turn_failed")
+  })
+
+  it("连接没在跑、或者正在跑的不是这条，不认", () => {
+    writeInFlightSend(42, sent)
+    const stored = readInFlightSend(42)
+    expect(inFlightSendToRestore(stored, "connected", "user-msg-1")).toBeNull()
+    expect(inFlightSendToRestore(stored, "prompting", "user-msg-2")).toBeNull()
+    expect(inFlightSendToRestore(stored, "prompting", null)).toBeNull()
+    expect(inFlightSendToRestore(null, "prompting", "user-msg-1")).toBeNull()
+  })
+
+  it("这一轮结束就删掉；只删同一条", () => {
+    writeInFlightSend(42, sent)
+    clearInFlightSend(42, "user-msg-2")
+    expect(readInFlightSend(42)).toEqual(sent)
+    clearInFlightSend(42, "user-msg-1")
+    expect(readInFlightSend(42)).toBeNull()
+    writeInFlightSend(42, sent)
+    writeInFlightSend(42, null)
+    expect(readInFlightSend(42)).toBeNull()
+    expect(readInFlightSend(43)).toBeNull()
+  })
+
+  it("太大的去掉图片只存文字", () => {
+    const big = {
+      ...sent,
+      draft: {
+        blocks: [
+          { type: "text" as const, text: "看这张图" },
+          {
+            type: "image" as const,
+            data: "x".repeat(600 * 1024),
+            mime_type: "image/png",
+          },
+        ],
+        displayText: "看这张图",
+      },
+    }
+    writeInFlightSend(42, big)
+    expect(readInFlightSend(42)?.draft.blocks).toEqual([
+      { type: "text", text: "看这张图" },
+    ])
   })
 })

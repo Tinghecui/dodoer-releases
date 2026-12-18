@@ -613,6 +613,20 @@ fn prune_reaped(draining: &mut DrainingChildren) {
     });
 }
 
+/// [`ConnectionManager::wait_first_turn`] 的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstTurn {
+    /// 消息交给了智能体，这一轮开跑了（或者已经跑完）。
+    Started,
+    /// 连接在拿到会话之前就结束了，消息没送到；带着连接最后报的错（有的话）。
+    NotStarted(Option<String>),
+    /// 等到上限还没开跑、连接也还在：消息还排在通道里，没有丢。
+    TimedOut,
+}
+
+/// 等第一轮开跑的上限：握手（Initialize 最多 60 秒）加建会话。
+pub const FIRST_TURN_TIMEOUT: Duration = Duration::from_secs(120);
+
 pub struct ConnectionManager {
     pub(crate) connections: Arc<Mutex<HashMap<String, AgentConnection>>>,
     /// Connections whose teardown was requested but whose child process has
@@ -4977,6 +4991,50 @@ impl ConnectionManager {
         }
     }
 
+    /// 新连接上发出第一条消息以后，等它真的交给了智能体（这一轮开跑），或者连接
+    /// 先没了。
+    ///
+    /// `send_prompt_linked` 只是把消息放进连接的命令通道就返回，那时握手可能还没
+    /// 完：`session/new` 失败时连接直接结束，通道连同这条消息一起丢掉，发送方却拿到
+    /// 了成功。代后端开会话、没有输入框兜底的调用方（调度员的 `start_session`、
+    /// 自动化）用它确认送达。`state` 在发送之前取（[`Self::get_state`]）：连接结束后
+    /// 就从表里摘掉了，事后取不到。
+    pub async fn wait_first_turn(
+        state: &std::sync::Arc<tokio::sync::RwLock<crate::acp::SessionState>>,
+        timeout: Duration,
+    ) -> FirstTurn {
+        let start = std::time::Instant::now();
+        loop {
+            {
+                let s = state.read().await;
+                if matches!(s.status, ConnectionStatus::Prompting) {
+                    return FirstTurn::Started;
+                }
+                let ended = matches!(
+                    s.status,
+                    ConnectionStatus::Disconnected | ConnectionStatus::Error
+                );
+                if ended {
+                    // 拿到了会话、连接才没的：消息可能已经交出去了，不当成没送到
+                    // （重发会让智能体再做一遍）。没拿到会话的一定没送到。
+                    return if s.external_id.is_some() {
+                        FirstTurn::Started
+                    } else {
+                        FirstTurn::NotStarted(s.last_error.as_ref().map(|e| e.message.clone()))
+                    };
+                }
+                // 两次查看之间这一轮已经跑完了。
+                if s.external_id.is_some() && !s.turn_in_flight {
+                    return FirstTurn::Started;
+                }
+            }
+            if start.elapsed() >= timeout {
+                return FirstTurn::TimedOut;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// Append a live-feedback note to a connection's session and broadcast it.
     ///
     /// Validation: the text is trimmed and rejected when empty
@@ -9019,6 +9077,54 @@ mod tests {
             conversation_status_of(&db, cid).await,
             ConversationStatus::Cancelled
         );
+    }
+
+    /// 第一条消息放进通道以后：连接在拿到会话之前没了是没送到（带上连接报的错），
+    /// 开跑了、或者两次查看之间已经跑完了是送到了，还在握手就等到上限。
+    #[tokio::test]
+    async fn wait_first_turn_tells_a_lost_first_message_from_a_delivered_one() {
+        use crate::acp::session_state::{SessionLastError, SessionState};
+        let fresh = || {
+            let mut s =
+                SessionState::new("c".into(), AgentType::ClaudeCode, None, "main".into(), None);
+            s.status = ConnectionStatus::Connected;
+            s.turn_in_flight = true;
+            s
+        };
+        let wait = |s: SessionState| async move {
+            let state = std::sync::Arc::new(tokio::sync::RwLock::new(s));
+            ConnectionManager::wait_first_turn(&state, Duration::from_millis(120)).await
+        };
+
+        let mut died = fresh();
+        died.status = ConnectionStatus::Disconnected;
+        died.last_error = Some(SessionLastError {
+            message: "Claude Code process exited with code 143".to_string(),
+            code: None,
+            details: None,
+        });
+        assert_eq!(
+            wait(died).await,
+            FirstTurn::NotStarted(Some("Claude Code process exited with code 143".to_string()))
+        );
+
+        let mut prompting = fresh();
+        prompting.external_id = Some("s-1".to_string());
+        prompting.status = ConnectionStatus::Prompting;
+        assert_eq!(wait(prompting).await, FirstTurn::Started);
+
+        let mut finished = fresh();
+        finished.external_id = Some("s-1".to_string());
+        finished.turn_in_flight = false;
+        assert_eq!(wait(finished).await, FirstTurn::Started);
+
+        // 拿到会话以后连接才没的：消息可能已经交出去了，不当成没送到。
+        let mut died_late = fresh();
+        died_late.external_id = Some("s-1".to_string());
+        died_late.status = ConnectionStatus::Error;
+        assert_eq!(wait(died_late).await, FirstTurn::Started);
+
+        assert_eq!(wait(fresh()).await, FirstTurn::TimedOut);
     }
 
     #[test]

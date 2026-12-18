@@ -22,7 +22,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::acp::delegation::transport::DispatchOp;
-use crate::acp::manager::ConnectionManager;
+use crate::acp::manager::{ConnectionManager, FirstTurn, FIRST_TURN_TIMEOUT};
 use crate::acp::types::PromptInputBlock;
 use crate::db::entities::folder::{self, FolderKind};
 use crate::db::service::{
@@ -118,14 +118,16 @@ pub trait SessionLauncher: Send + Sync {
     ) -> Result<String, String>;
     /// 让侧栏认得这个文件夹和这个会话（会话行已经建好、标签已经打上）。
     async fn announce(&self, folder_id: i32, conversation_id: i32);
-    /// 把第一条消息发给 `conn_id`，并把连接认到 `conversation_id` 上。
+    /// 把第一条消息发给 `conn_id`，并把连接认到 `conversation_id` 上，再等它真的
+    /// 交给了智能体（[`FirstTurn`]）：放进连接的通道不算送到，握手失败时通道连同
+    /// 消息一起丢掉。
     async fn send(
         &self,
         conn_id: &str,
         folder_id: i32,
         conversation_id: i32,
         text: String,
-    ) -> Result<(), String>;
+    ) -> Result<FirstTurn, String>;
     /// 没开成时收尾：断开连接；会话行已经建了的，标成已取消，别一直显示「进行中」。
     async fn abandon(&self, conn_id: &str, conversation_id: Option<i32>);
 }
@@ -201,7 +203,9 @@ impl SessionLauncher for ManagerLauncher {
         folder_id: i32,
         conversation_id: i32,
         text: String,
-    ) -> Result<(), String> {
+    ) -> Result<FirstTurn, String> {
+        // 发之前取：连接结束后就从表里摘掉了。
+        let state = self.manager.get_state(conn_id).await;
         self.manager
             .send_prompt_linked(
                 &self.db,
@@ -212,8 +216,12 @@ impl SessionLauncher for ManagerLauncher {
                 None,
             )
             .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        Ok(match state {
+            Some(state) => ConnectionManager::wait_first_turn(&state, FIRST_TURN_TIMEOUT).await,
+            // 发送成功说明连接当时还在，取状态时不在只可能是刚刚没了。
+            None => FirstTurn::NotStarted(None),
+        })
     }
 
     async fn abandon(&self, conn_id: &str, conversation_id: Option<i32>) {
@@ -816,14 +824,61 @@ pub async fn start_session_core(
     launcher.announce(folder.id, conversation_id).await;
 
     let text = format!("{FROM_DISPATCHER}\n{prompt}");
-    if let Err(e) = launcher
-        .send(&conn_id, folder.id, conversation_id, text)
-        .await
-    {
-        launcher.abandon(&conn_id, Some(conversation_id)).await;
-        return Err(format!(
-            "Session {conversation_id} was created but its first message could not be sent: {e}"
-        ));
+    let mut conn_id = conn_id;
+    let mut retried = false;
+    loop {
+        match launcher
+            .send(&conn_id, folder.id, conversation_id, text.clone())
+            .await
+        {
+            Err(e) => {
+                launcher.abandon(&conn_id, Some(conversation_id)).await;
+                return Err(format!(
+                    "Session {conversation_id} was created but its first message could not be sent: {e}"
+                ));
+            }
+            Ok(FirstTurn::Started) => break,
+            Ok(FirstTurn::TimedOut) => {
+                // 连接还在、消息还排在通道里，没有丢：照常回会话，它开起来就会跑。
+                tracing::warn!(
+                    conversation_id,
+                    "[dispatcher] the first message is still waiting for the agent's session"
+                );
+                break;
+            }
+            // 连接在拿到会话之前就没了，消息跟着丢了。这类失败多半是偶发的（智能体
+            // 起来时被打断）：换一条新连接重发一次，还不行就如实告诉调度员。
+            Ok(FirstTurn::NotStarted(reason)) => {
+                let reason = reason.unwrap_or_else(|| "no error was reported".to_string());
+                tracing::warn!(
+                    conversation_id,
+                    retried,
+                    "[dispatcher] the agent's connection ended before the first message reached it: {reason}"
+                );
+                if retried {
+                    launcher.abandon(&conn_id, Some(conversation_id)).await;
+                    return Err(format!(
+                        "Session {conversation_id} was created, but its first message never reached \
+                         the agent: the agent's connection ended before its session started, twice \
+                         ({reason}). Nothing is running in it. Try `start_session` again, or \
+                         `send_to_session` to session {conversation_id}."
+                    ));
+                }
+                retried = true;
+                launcher.abandon(&conn_id, None).await;
+                conn_id = match launcher.spawn(agent, &folder.path, model.as_deref()).await {
+                    Ok(id) => id,
+                    Err(e) => {
+                        launcher.abandon(&conn_id, Some(conversation_id)).await;
+                        return Err(format!(
+                            "Session {conversation_id} was created, but its first message never \
+                             reached the agent ({reason}), and the agent could not be started \
+                             again: {e}"
+                        ));
+                    }
+                };
+            }
+        }
     }
     let agent_type = serde_json::to_value(agent)
         .ok()
@@ -1468,7 +1523,8 @@ mod tests {
     use serde_json::json;
     use tokio::sync::Mutex;
 
-    /// 记下每一步的桩。`fail_send` 为真时第一条消息发不出去。
+    /// 记下每一步的桩。`fail_send` 为真时第一条消息发不出去；前 `lost_sends` 次
+    /// 发出去了，但连接在拿到会话之前就没了（消息没送到）。
     #[derive(Default)]
     struct StubLauncher {
         spawns: Mutex<Vec<(AgentType, String, Option<String>)>>,
@@ -1476,6 +1532,7 @@ mod tests {
         announced: Mutex<Vec<(i32, i32)>>,
         abandoned: Mutex<Vec<(String, Option<i32>)>>,
         fail_send: bool,
+        lost_sends: usize,
     }
 
     #[async_trait]
@@ -1502,16 +1559,19 @@ mod tests {
             folder_id: i32,
             conversation_id: i32,
             text: String,
-        ) -> Result<(), String> {
-            self.sends
-                .lock()
-                .await
-                .push((conn_id.to_string(), folder_id, conversation_id, text));
+        ) -> Result<FirstTurn, String> {
+            let mut sends = self.sends.lock().await;
+            sends.push((conn_id.to_string(), folder_id, conversation_id, text));
             if self.fail_send {
-                Err("agent went away".to_string())
-            } else {
-                Ok(())
+                return Err("agent went away".to_string());
             }
+            // 前 `lost_sends` 次：连接在拿到会话前没了。
+            if sends.len() <= self.lost_sends {
+                return Ok(FirstTurn::NotStarted(Some(
+                    "process exited with code 143".to_string(),
+                )));
+            }
+            Ok(FirstTurn::Started)
         }
         async fn abandon(&self, conn_id: &str, conversation_id: Option<i32>) {
             self.abandoned
@@ -2008,6 +2068,66 @@ mod tests {
         assert_eq!(abandoned.len(), 1);
         assert_eq!(abandoned[0].0, "conn-1");
         assert!(abandoned[0].1.is_some(), "the created row is settled too");
+    }
+
+    /// 第一条消息放进了通道，可连接在拿到会话之前就没了（消息跟着丢了）：换一条
+    /// 新连接把同一条消息重发到同一个会话，成了就照常回会话。
+    #[tokio::test]
+    async fn start_session_resends_the_first_message_once_when_the_connection_dies_early() {
+        let db = fresh_in_memory_db().await;
+        seed_folder(&db, "/tmp/proj-retry").await;
+        let launcher = StubLauncher {
+            lost_sends: 1,
+            ..Default::default()
+        };
+        let started = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            params("proj-retry", "hi"),
+        )
+        .await
+        .expect("the resend reached the agent");
+
+        assert_eq!(launcher.spawns.lock().await.len(), 2, "a fresh connection");
+        let sends = launcher.sends.lock().await;
+        assert_eq!(sends.len(), 2);
+        assert_eq!(sends[0].0, "conn-1");
+        assert_eq!(sends[1].0, "conn-2");
+        assert_eq!(sends[0].2, started.session_id);
+        assert_eq!(sends[1].2, started.session_id, "the same session row");
+        assert_eq!(sends[0].3, sends[1].3, "the same message");
+        assert_eq!(
+            *launcher.abandoned.lock().await,
+            vec![("conn-1".to_string(), None)],
+            "only the dead connection is dropped; the row is kept"
+        );
+    }
+
+    /// 重发一次还是没送到：不回会话链接，把原因回给调度员，会话行收尾成已取消。
+    #[tokio::test]
+    async fn start_session_reports_a_first_message_that_never_reached_the_agent() {
+        let db = fresh_in_memory_db().await;
+        seed_folder(&db, "/tmp/proj-lost").await;
+        let launcher = StubLauncher {
+            lost_sends: 2,
+            ..Default::default()
+        };
+        let error = start_session_core(
+            &db,
+            &EventEmitter::Noop,
+            &launcher,
+            params("proj-lost", "hi"),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("never reached the agent"), "{error}");
+        assert!(error.contains("exited with code 143"), "{error}");
+        assert_eq!(launcher.spawns.lock().await.len(), 2, "resent only once");
+        let abandoned = launcher.abandoned.lock().await;
+        assert_eq!(abandoned.len(), 2);
+        assert_eq!(abandoned[1].0, "conn-2");
+        assert!(abandoned[1].1.is_some(), "the created row is settled too");
     }
 
     // -------- get_project_memory ---------------------------------------------

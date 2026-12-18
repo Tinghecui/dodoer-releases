@@ -3206,6 +3206,15 @@ where
                 if let Err(e) = result {
                     let code = e.code().map(String::from);
                     let details = terminal_error_details(&e, &report_stderr_tail);
+                    // 连接从表里摘掉以后就没有状态可读了，还没连上来的客户端也收不到
+                    // 下面的事件：日志是唯一留得下终止原因的地方（握手、建会话失败时
+                    // 以前只看得到 `Connected -> Error`，原因只能去库里反查）。
+                    tracing::warn!(
+                        connection_id = %conn_id,
+                        agent_type = %agent_type,
+                        code = ?code,
+                        "[ACP] connection ended with an error: {e}"
+                    );
                     emit_with_state(
                         &state_clone,
                         &emitter_clone,

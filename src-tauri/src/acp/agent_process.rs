@@ -783,6 +783,14 @@ fn own_process_group(pid: u32) -> Option<u32> {
     }
 }
 
+/// `pid` 现在在不在 `pgid` 这一组里。读不到（进程已经不在了）算不在。
+#[cfg(target_os = "linux")]
+fn in_process_group(pid: u32, pgid: u32) -> bool {
+    // SAFETY: `getpgid` 只读进程表，不碰我们的内存。
+    let group = unsafe { libc::getpgid(pid as libc::pid_t) };
+    group > 0 && group as u32 == pgid
+}
+
 /// 给整组发信号。组里已经没有进程（ESRCH）返回 `false`。
 pub(crate) fn signal_process_group(pgid: u32, signal: ProcessGroupSignal) -> bool {
     #[cfg(unix)]
@@ -964,7 +972,8 @@ impl RunMarker {
     /// CLI 在两次记树之间才起的命令、又跟着 CLI 一起没了主人的，上一次的树里
     /// 没有，这一次成了智能体新冒出来的直接子进程：跑的程序和智能体自己、
     /// 死掉的 CLI 都不一样的，算 CLI 留下的，连它下面的一起收。和它们跑同一个
-    /// 程序的新直接子进程当成智能体新起的 CLI，不碰。
+    /// 程序的新直接子进程当成智能体新起的 CLI，不碰；还在智能体进程组里的也不碰
+    /// （智能体自己起的，见 `refresh_tree` 里的说明）。
     ///
     /// 智能体有自己的 cgroup 时，还把还直接待在里面的直接子进程各挪进一个子
     /// cgroup：它死了，子 cgroup 里剩下的（它起的、在记树间隙里起来的、早就
@@ -982,8 +991,14 @@ impl RunMarker {
                 .map(|(_, _, exe)| exe.clone())
                 .collect();
             known.extend(program(root));
+            // 还在智能体进程组里的，是智能体自己刚起的子进程（适配器起 CLI、
+            // 探针都不另开组），不是残留：CLI 经由 bash 之类的包装脚本启动时，
+            // 同一个进程 exec 前后程序会变，光看程序会把刚起的 CLI 当成残留
+            // 杀掉，`session/new` 跟着失败。要收的是 `setsid` 离了组的命令。
+            let agent_group = own_process_group(root);
             for entry in adopted_in_the_gap(root, &self.tree, &now, |pid| {
                 program(pid).is_some_and(|exe| !known.contains(&exe))
+                    && !agent_group.is_some_and(|pgid| in_process_group(pid, pgid))
             }) {
                 if !orphaned.contains(&entry) {
                     orphaned.push(entry);
@@ -3392,6 +3407,54 @@ read -r _"#;
             !still_running,
             "CLI 起了命令随即被杀，4 秒后命令还在跑：{}",
             sleeper.0
+        );
+    }
+
+    /// 智能体先起一个短命的子进程（像 claude-agent-acp 的 `auth status` 探针），
+    /// 它一退出，智能体紧接着起真正的 CLI；CLI 经由包装脚本启动，开头几秒跑的是
+    /// bash，之后才 exec 成别的程序。探针死了、CLI 又是记树间隙里新冒出来、程序
+    /// 和探针不一样的直接子进程，以前会被当成残留杀掉（SIGTERM，bash 退出码 143）。
+    /// 它还在智能体的进程组里，是智能体自己起的，不能碰。
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_cli_started_right_after_a_short_lived_child_is_not_reaped() {
+        use tokio::io::AsyncBufReadExt;
+
+        let program = |path: &str| std::fs::canonicalize(path).ok();
+        if program("/bin/bash").is_none() || program("/bin/bash") == program("/bin/sh") {
+            eprintln!("跳过：/bin/bash 不存在或和 /bin/sh 是同一个程序");
+            return;
+        }
+        let agent = AcpAgent::from_args([
+            "/bin/sh",
+            "-c",
+            "/bin/sleep 1.5; /bin/bash -c 'echo $$; /bin/sleep 3; exec /bin/sleep 300' & wait",
+        ])
+        .unwrap();
+        let (_stdin, stdout, stderr, child) = agent.spawn_process().expect("spawn agent");
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+
+        let stderr = spawn_stderr_reader(stderr, None);
+        let monitor = tokio::spawn(monitor_child(child, stderr, STDERR_DRAIN_LIMIT, None));
+        // 探针（sleep）进过记下的树、1.5 秒退出，CLI（bash）接着起来。
+        let cli = HardKillOnDrop(
+            lines
+                .next_line()
+                .await
+                .expect("read")
+                .expect("cli pid")
+                .trim()
+                .to_string(),
+        );
+        // CLI 还在 bash 阶段时至少再记两次树。
+        tokio::time::sleep(TREE_SNAPSHOT_INTERVAL * 5 / 2).await;
+        let still_running = process_is_running(&cli.0);
+        monitor.abort();
+        let _ = monitor.await;
+        assert!(
+            still_running,
+            "短命的子进程退出后，智能体紧接着起的 CLI 被当成残留收掉了：{}",
+            cli.0
         );
     }
 

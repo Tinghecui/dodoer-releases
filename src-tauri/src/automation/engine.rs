@@ -11,7 +11,7 @@
 //! - The idle sweep is NOT a hazard: an in-flight turn sits in `Prompting`, which
 //!   `sweep_idle` already skips (it only reaps `Connected`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -22,7 +22,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::Mutex;
 use tokio::time::MissedTickBehavior;
 
-use crate::acp::manager::ConnectionManager;
+use crate::acp::manager::{ConnectionManager, FirstTurn, FIRST_TURN_TIMEOUT};
 use crate::acp::types::{AcpEvent, EventEnvelope};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
@@ -99,6 +99,10 @@ pub struct AutomationEngine {
     root_locks: Arc<Mutex<HashMap<i32, Arc<Mutex<()>>>>>,
     /// Runs held while auto-resume continues their turn (#1192).
     resume_holds: resume_hold::Holds,
+    /// 正在发第一条消息、等它真的交给智能体的运行（见 `launch`）。连接在拿到会话
+    /// 之前没了时 `launch` 要换一条新连接重发，中间旧连接已经不在、会话行可能已经
+    /// 被标成已取消：对账（`reconcile_once`）这时不能拿它结算这一次运行。
+    launching: Arc<std::sync::Mutex<HashSet<i32>>>,
     /// Held for the engine's lifetime: an exclusive advisory lock on the DB's
     /// sidecar lock file. The engine is only ever built while holding this lock
     /// (see [`build_engine`]), so its mere existence proves this process is the
@@ -107,6 +111,32 @@ pub struct AutomationEngine {
     /// the OS releases the lock on exit/crash, so the next boot reconciles
     /// correctly.
     _engine_lock: std::fs::File,
+}
+
+/// 把一次运行记进 `launching`，离开作用域（不管从哪条路返回）时划掉。
+struct LaunchingGuard {
+    set: Arc<std::sync::Mutex<HashSet<i32>>>,
+    run_id: i32,
+}
+
+impl LaunchingGuard {
+    fn new(set: &Arc<std::sync::Mutex<HashSet<i32>>>, run_id: i32) -> Self {
+        if let Ok(mut runs) = set.lock() {
+            runs.insert(run_id);
+        }
+        Self {
+            set: set.clone(),
+            run_id,
+        }
+    }
+}
+
+impl Drop for LaunchingGuard {
+    fn drop(&mut self) {
+        if let Ok(mut runs) = self.set.lock() {
+            runs.remove(&self.run_id);
+        }
+    }
 }
 
 struct ResolvedCwd {
@@ -163,6 +193,7 @@ pub fn build_engine(
         automation_locks: Arc::new(Mutex::new(HashMap::new())),
         root_locks: Arc::new(Mutex::new(HashMap::new())),
         resume_holds: Default::default(),
+        launching: Default::default(),
         _engine_lock: engine_lock,
     });
     let _ = ENGINE.set(engine.clone());
@@ -589,21 +620,26 @@ impl AutomationEngine {
             return Ok(());
         }
 
-        match self
-            .manager
-            .send_prompt_linked_with_message_id(
-                &self.db,
-                &conn_id,
-                blocks,
-                Some(cwd.folder_id),
-                Some(conversation_id),
-                None,
-                None,
-            )
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(e) => {
+        // 从发出第一条消息到确认它交给了智能体，对账不碰这次运行（见 `launching`）。
+        let _launching = LaunchingGuard::new(&self.launching, run_id);
+        let mut conn_id = conn_id;
+        let mut retried = false;
+        loop {
+            // 发之前取：连接结束后就从表里摘掉了。
+            let state = self.manager.get_state(&conn_id).await;
+            if let Err(e) = self
+                .manager
+                .send_prompt_linked_with_message_id(
+                    &self.db,
+                    &conn_id,
+                    blocks.clone(),
+                    Some(cwd.folder_id),
+                    Some(conversation_id),
+                    None,
+                    None,
+                )
+                .await
+            {
                 self.index.lock().await.remove(&conn_id);
                 let _ = self.manager.disconnect(&conn_id).await;
                 // The conversation row was created `InProgress`; with the prompt
@@ -611,9 +647,86 @@ impl AutomationEngine {
                 // and reconcile won't revisit a Failed run — so flip it terminal
                 // here to avoid stranding a stuck-in-progress conversation.
                 self.cancel_conversation(conversation_id).await;
-                Err(e.to_string())
+                return Err(e.to_string());
             }
+            // 放进连接的通道不算送到：握手失败时通道连同消息一起丢掉。
+            let outcome = match &state {
+                Some(state) => ConnectionManager::wait_first_turn(state, FIRST_TURN_TIMEOUT).await,
+                None => FirstTurn::NotStarted(None),
+            };
+            let reason = match outcome {
+                // 等到上限还没开跑：连接还在、消息还排着，照常交给 TurnComplete。
+                FirstTurn::Started | FirstTurn::TimedOut => return Ok(()),
+                FirstTurn::NotStarted(reason) => {
+                    reason.unwrap_or_else(|| "no error was reported".to_string())
+                }
+            };
+            self.index.lock().await.remove(&conn_id);
+            tracing::warn!(
+                "[automation] run {run_id}: the agent's connection ended before the first \
+                 message reached it (retried={retried}): {reason}"
+            );
+            if retried || run_no_longer_running(&self.db.conn, run_id).await {
+                self.cancel_conversation(conversation_id).await;
+                return Err(format!(
+                    "the agent's connection ended before its session started, so the prompt \
+                     never reached it: {reason}"
+                ));
+            }
+            // 多半是偶发的（智能体起来时被打断）：换一条新连接，把同一条消息重发到
+            // 同一个会话一次。
+            retried = true;
+            let respawned = async {
+                let runtime_env =
+                    build_session_runtime_env(&self.db, agent_type, None, &self.data_dir)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                self.manager
+                    .spawn_agent(
+                        agent_type,
+                        Some(cwd.working_dir.clone()),
+                        None,
+                        runtime_env,
+                        "automation".to_string(),
+                        self.emitter.clone(),
+                        cfg.mode_id.clone(),
+                        cfg.config_values.clone(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+            .await;
+            conn_id = match respawned {
+                Ok(id) => id,
+                Err(e) => {
+                    self.cancel_conversation(conversation_id).await;
+                    return Err(format!(
+                        "the prompt never reached the agent ({reason}), and the agent could not \
+                         be started again: {e}"
+                    ));
+                }
+            };
+            self.index
+                .lock()
+                .await
+                .insert(conn_id.clone(), (run_id, auto.id));
+            let _ = automation_service::attach_run_runtime(
+                &self.db.conn,
+                run_id,
+                Some(conversation_id),
+                Some(conn_id.clone()),
+                cwd.worktree_folder_id,
+            )
+            .await;
         }
+    }
+
+    /// `run_id` 是不是正在发第一条消息（见 `launching`）。
+    fn is_launching(&self, run_id: i32) -> bool {
+        self.launching
+            .lock()
+            .map(|set| set.contains(&run_id))
+            .unwrap_or(false)
     }
 
     /// Resolve the working directory for a run from `(root_folder_id, isolation,
@@ -828,6 +941,10 @@ impl AutomationEngine {
         let now = Utc::now();
 
         for run in active {
+            // `launch` 还在等第一条消息送到（可能正在换连接重发），由它自己收尾。
+            if self.is_launching(run.id) {
+                continue;
+            }
             if let Some(conn_id) = owned.get(&run.id) {
                 // Held for auto-resume (#1192), or failed here once it gave up.
                 if self

@@ -101,6 +101,29 @@ describe("redactSecrets", () => {
     ])
   })
 
+  // 值不跨行、反引号算值的结尾（#3162）：Markdown 代码块的结束符、行内代码收尾的
+  // 反引号不能被当成密钥遮掉
+  it.each([
+    ["echo hello -- --token\n```", "echo hello -- --token\n```"],
+    ["```\nhello -- --token\n```\n", "```\nhello -- --token\n```\n"],
+    [
+      "`echo --token abcdEFGH12345678wxyz`，输出为：",
+      "`echo --token <redacted>`，输出为：",
+    ],
+    ["password:\n```", "password:\n```"],
+    ["api_key =\r\nnext line", "api_key =\r\nnext line"],
+    ["`password=hunter2` 是示例", "`password=<redacted>` 是示例"],
+  ])("keeps markdown fences and backticks in %j", (input, expected) => {
+    expect(redactSecrets(input)).toBe(expected)
+  })
+
+  it("still hides a flag value split across lines in a pretty JSON array", () => {
+    const json = JSON.stringify({ args: ["--token", TOKEN] }, null, 2)
+    expect(JSON.parse(redactSecrets(json))).toEqual({
+      args: ["--token", "<redacted>"],
+    })
+  })
+
   it.each([
     "Output tokens: 1234",
     "see the token file next door",

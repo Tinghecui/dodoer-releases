@@ -372,6 +372,34 @@ describe("secrets in an exported conversation", () => {
     expect(contents).toContain("description: Extract token")
     expect(contents).not.toContain("<redacted>: Extract token")
   })
+
+  // 回复里的代码块以 --token 结尾时，结束的 ``` 不能被当成令牌值遮掉；行内代码收尾的
+  // 反引号也要留着（#3162）。
+  it("keeps code fences and inline backticks after --token in Markdown", async () => {
+    mockIsDesktop.mockReturnValue(true)
+    mockSave.mockResolvedValue("/Users/me/out")
+    mockInvoke.mockResolvedValue(undefined)
+    const data = makeData()
+    data.turns.push({
+      id: "t2",
+      role: "assistant",
+      blocks: [
+        {
+          type: "text",
+          text:
+            "输出：\n\n```\nhello -- --token\n```\n\n" +
+            "`echo --token abcdEFGH12345678wxyz`，输出为：",
+        },
+      ],
+      timestamp: "2026-05-27T00:00:01Z",
+    })
+    await exportAsMarkdown(data)
+    const contents = (mockInvoke.mock.calls[0][1] as { contents: string })
+      .contents
+    expect(contents).toContain("hello -- --token\n```")
+    expect(contents).toContain("`echo --token <redacted>`，输出为：")
+    expect(contents).not.toContain("abcdEFGH12345678wxyz")
+  })
 })
 
 // 导出 HTML 时，智能体回复里的 Markdown 要渲染成格式（行内代码、代码块、标题），

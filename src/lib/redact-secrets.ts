@@ -11,7 +11,8 @@ const SECRET_WORDS =
 // 值：到空白、引号、反斜杠（JSON 里转义的引号）、分隔符或已经遮过的 `<` 为止。
 // 中文标点（顿号、全角逗号句号、中文引号省略号这些）也算结尾，不然用「、」连着写的
 // 下一段会被一起吞掉（#3105）。汉字本身仍算值：中文写的密码照样要遮。
-const VALUE = String.raw`[^\s"'\\&,;<\u2018\u2019\u201C\u201D\u2026\u3000-\u303F\uFF00-\uFFEF]+`
+// 反引号（\x60）也算结尾：行内代码 `--token abc` 收尾的反引号不能被一起遮掉（#3162）。
+const VALUE = String.raw`[^\s"'\\&,;<\x60\u2018\u2019\u201C\u201D\u2026\u3000-\u303F\uFF00-\uFFEF]+`
 // 值前面可以带的开引号：英文引号，以及中文的“ ‘ 「 『 和全角引号。
 // 中文引号算值的结尾，所以开引号要在这里先吃掉，否则值是空的、整段不遮。
 const OPEN_QUOTE = String.raw`["'\u2018\u201C\u300C\u300E\uFF02\uFF07]`
@@ -22,17 +23,21 @@ const OPEN_QUOTE = String.raw`["'\u2018\u201C\u300C\u300E\uFF02\uFF07]`
  *  参数名的收尾引号、逗号、值的开头引号一起算分隔符，替换后 JSON 仍能解析。
  *  但分隔符后面是对象键（值后紧跟引号再跟冒号）时不算：那是命令以 `--token`
  *  结尾、下一个字段名（如 `"description":`），不是参数值（#3138）。
- *  前瞻放在值之前，放在后面会回溯成更短的值而照样匹配。 */
+ *  前瞻放在值之前，放在后面会回溯成更短的值而照样匹配。
+ *  参数名和值之间只认同一行的空格、制表符：`--token` 在行尾时，下一行（比如代码块
+ *  结束的 ```）不是它的值（#3162）。JSON 数组那支照旧允许换行：两边都有引号，
+ *  格式化过的 JSON 里参数名和值本来就分两行。 */
 const SECRET_FLAG_RE = new RegExp(
-  String.raw`(--(?:[a-z0-9]+-)*(?:token|secret|password|passwd|api-?key|access-?key)(?:-file)?)((?:\s+|=)\\?${OPEN_QUOTE}?|\\?["']\s*,\s*\\?["'](?!${VALUE}\\?["']\s*:))(${VALUE})`,
+  String.raw`(--(?:[a-z0-9]+-)*(?:token|secret|password|passwd|api-?key|access-?key)(?:-file)?)((?:[ \t]+|=)\\?${OPEN_QUOTE}?|\\?["']\s*,\s*\\?["'](?!${VALUE}\\?["']\s*:))(${VALUE})`,
   "gi"
 )
 
 /** `CODEG_MCP_TOKEN=…`、`"CODEG_MCP_TOKEN":"…"`、`password: …`、`api_key=…`：
  *  名字以这些词结尾、紧跟 `=` 或 `:` 的值。JSON 字符串里转义过的引号也认。
- *  值是 `Bearer`/`Basic` 时留给 {@link AUTH_SCHEME_RE} 处理。 */
+ *  值是 `Bearer`/`Basic` 时留给 {@link AUTH_SCHEME_RE} 处理。
+ *  `=`、`:` 前后只认同一行的空格、制表符，`password:` 在行尾时下一行不算值（#3162）。 */
 const SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`\b([A-Za-z0-9_.-]*?(?:${SECRET_WORDS}))(\\?["']?\s*[:=]\s*\\?${OPEN_QUOTE}?)(?!(?:bearer|basic)\s)(${VALUE})`,
+  String.raw`\b([A-Za-z0-9_.-]*?(?:${SECRET_WORDS}))(\\?["']?[ \t]*[:=][ \t]*\\?${OPEN_QUOTE}?)(?!(?:bearer|basic)\s)(${VALUE})`,
   "gi"
 )
 

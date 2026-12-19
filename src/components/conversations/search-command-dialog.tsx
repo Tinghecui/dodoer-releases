@@ -300,10 +300,13 @@ export function SearchCommandDialog({
       if (entry.kind === "dir") {
         revealInFileTree(entry.relativePath)
       } else {
-        // Reveal parent directory in file tree, then open the file
+        // 在文件树里定位到它的上级目录，再打开文件。用户关着的辅助面板不替他
+        // 打开：等他自己打开面板时再定位（#3163）。
         const lastSlash = entry.relativePath.lastIndexOf("/")
         if (lastSlash > 0) {
-          revealInFileTree(entry.relativePath.slice(0, lastSlash))
+          revealInFileTree(entry.relativePath.slice(0, lastSlash), {
+            open: false,
+          })
         }
         void openFilePreview(entry.relativePath)
       }

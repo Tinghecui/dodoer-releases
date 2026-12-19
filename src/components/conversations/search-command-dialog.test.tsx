@@ -52,8 +52,14 @@ vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceActions: () => ({ openFilePreview: vi.fn() }),
 }))
 
+const aux = vi.hoisted(() => ({ revealInFileTree: vi.fn() }))
 vi.mock("@/contexts/aux-panel-context", () => ({
-  useAuxPanelContext: () => ({ revealInFileTree: vi.fn() }),
+  useAuxPanelContext: () => ({ revealInFileTree: aux.revealInFileTree }),
+}))
+
+const preview = vi.hoisted(() => ({ open: vi.fn() }))
+vi.mock("@/hooks/use-open-file-preview-target", () => ({
+  useOpenFilePreviewTarget: () => preview.open,
 }))
 
 vi.mock("@/contexts/active-folder-context", () => ({
@@ -72,11 +78,18 @@ const fileTree = vi.hoisted(() => ({
   reset: vi.fn(),
   retry: vi.fn(),
   error: null as string | null,
+  allFiles: [] as {
+    name: string
+    relativePath: string
+    kind: "file" | "dir"
+    lowerPath: string
+    lowerName: string
+  }[],
 }))
 
 vi.mock("@/hooks/use-file-tree", () => ({
   useFileTree: () => ({
-    allFiles: [],
+    allFiles: fileTree.allFiles,
     loading: false,
     error: fileTree.error,
     reset: fileTree.reset,
@@ -525,5 +538,58 @@ describe("SearchCommandDialog offline (#2161)", () => {
       enMessages.Folder.search.placeholder
     )
     expect(input).not.toBeDisabled()
+  })
+})
+
+// #3163：用户关着辅助面板时，搜索里选文件不能把面板打开（关标签后它会被当成
+// 「自动收起的」再弹出来）；选文件夹照旧打开面板去定位。
+describe("SearchCommandDialog picking a file (#3163)", () => {
+  const msgs = enMessages.Folder.search
+
+  function entry(relativePath: string, kind: "file" | "dir") {
+    const name = relativePath.slice(relativePath.lastIndexOf("/") + 1)
+    return {
+      name,
+      relativePath,
+      kind,
+      lowerPath: relativePath.toLowerCase(),
+      lowerName: name.toLowerCase(),
+    }
+  }
+
+  beforeEach(() => {
+    workspace.activeFolderId = 1
+    workspace.activeFolder = { id: 1, name: "docs-site", path: "/p/docs" }
+    workspace.conversations = []
+    fileTree.error = null
+    fileTree.allFiles = [
+      entry("src/version.ts", "file"),
+      entry("src/widgets", "dir"),
+    ]
+    aux.revealInFileTree.mockReset()
+    preview.open.mockReset()
+  })
+
+  it("marks the file's folder without opening the aux panel", async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByRole("button", { name: msgs.tabFiles }))
+    await user.keyboard("version")
+    await user.click(await screen.findByText("src/version.ts"))
+
+    expect(aux.revealInFileTree).toHaveBeenCalledExactlyOnceWith("src", {
+      open: false,
+    })
+    expect(preview.open).toHaveBeenCalledWith("src/version.ts")
+  })
+
+  it("still opens the aux panel to show a picked folder", async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByRole("button", { name: msgs.tabFiles }))
+    await user.keyboard("widgets")
+    await user.click(await screen.findByText("src/widgets"))
+
+    expect(aux.revealInFileTree).toHaveBeenCalledExactlyOnceWith("src/widgets")
   })
 })

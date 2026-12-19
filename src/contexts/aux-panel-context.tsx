@@ -58,7 +58,9 @@ interface AuxPanelContextValue {
   setActiveTab: (tab: AuxPanelTab) => void
   openTab: (tab: AuxPanelTab) => void
   pendingRevealPath: string | null
-  revealInFileTree: (path: string) => void
+  /** 在文件树里定位到 `path`。默认顺手把面板打开；`open: false` 时面板关着就
+   *  不动它，只记下要定位的路径，等用户自己打开面板时再定位（#3163）。 */
+  revealInFileTree: (path: string, options?: { open?: boolean }) => void
   consumePendingRevealPath: () => void
 }
 
@@ -115,11 +117,14 @@ export function AuxPanelProvider({ children }: AuxPanelProviderProps) {
     setIsOpen(true)
   }, [])
 
-  const revealInFileTree = useCallback((path: string) => {
-    setPendingRevealPath(path)
-    setActiveTab("file_tree")
-    setIsOpen(true)
-  }, [])
+  const revealInFileTree = useCallback(
+    (path: string, options?: { open?: boolean }) => {
+      setPendingRevealPath(path)
+      setActiveTab("file_tree")
+      if (options?.open !== false) setIsOpen(true)
+    },
+    []
+  )
 
   const consumePendingRevealPath = useCallback(() => {
     setPendingRevealPath(null)

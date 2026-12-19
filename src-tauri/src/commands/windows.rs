@@ -368,6 +368,19 @@ pub(crate) fn clamp_window_to_monitor<R: tauri::Runtime>(window: &tauri::Webview
     let Some((x, y, w, h)) = clamp_rect_into_area(area, pos, size) else {
         return;
     };
+    tracing::info!(
+        "[windows] {} 有一截在屏幕外，挪回来：({:.0}, {:.0}, {:.0}x{:.0}) -> ({:.0}, {:.0}, {:.0}x{:.0})，可用区域 {:?}",
+        window.label(),
+        pos.0,
+        pos.1,
+        size.0,
+        size.1,
+        x,
+        y,
+        w,
+        h,
+        area
+    );
     if w < size.0 || h < size.1 {
         // set_size 设的是内容区，减掉外框比内容区多出来的那一圈
         let frame_w = (outer_size.width as f64 - inner_size.width as f64).max(0.0) / sf;
@@ -3030,6 +3043,11 @@ pub(crate) fn show_window_quietly(app: &AppHandle, label: &str) {
 /// [`show_and_focus_window`], or [`show_window_quietly`] when this launch
 /// was reopened in the background.
 pub(crate) fn show_window_at_launch(app: &AppHandle, label: &str) {
+    // 启动时恢复的窗口可能被 window-state 放回旧版存下的屏幕外位置（#3160），
+    // 拿到前面之前再按所在显示器挪回来。
+    if let Some(window) = app.get_webview_window(label) {
+        clamp_window_to_monitor(&window);
+    }
     if crate::update::idle::relaunched_in_background() {
         show_window_quietly(app, label);
     } else {
@@ -3841,6 +3859,50 @@ mod fit_window_rect_tests {
             .find("clamp_window_to_monitor(")
             .expect("建完远端窗口没有把它挪回屏幕里");
         assert!(clamp > built, "要在 build() 之后挪");
+    }
+
+    /// 1024×768 上从 1.4.0 升级：window-state 恢复出 x=-118、1260 宽的远端窗口（#3160）
+    #[test]
+    fn restored_full_width_remote_window_is_pulled_back() {
+        let area = (0.0, 25.0, 1024.0, 743.0);
+        let r = clamp_rect_into_area(area, (-118.0, 25.0), (1260.0, 700.0)).expect("要挪");
+        assert_eq!(r, (0.0, 25.0, 1024.0, 700.0));
+    }
+
+    fn fn_body<'a>(src: &'a str, head: &str) -> &'a str {
+        let start = src.find(head).unwrap_or_else(|| panic!("找不到 {head}"));
+        let rest = &src[start..];
+        &rest[..rest.find("\n}\n").expect("函数没结束")]
+    }
+
+    /// window-state 的恢复可能在 build() 后那一次挪动之后才落地（#3160），
+    /// 建完要在主线程上再排一次挪动。
+    #[test]
+    fn remote_workspace_window_clamps_again_on_main_thread() {
+        let body = fn_body(
+            include_str!("remote_workspace.rs"),
+            "pub(crate) fn build_remote_workspace_window(",
+        );
+        let built = body.find(".build()").expect("没有 build()");
+        let deferred = body
+            .find("run_on_main_thread(")
+            .expect("建完远端窗口没有在主线程上再挪一次");
+        assert!(deferred > built, "要在 build() 之后排");
+        assert!(
+            body[deferred..].contains("clamp_window_to_monitor("),
+            "主线程上排的那一次要把窗口挪回屏幕里"
+        );
+    }
+
+    /// 启动时把恢复的窗口拿到前面之前，再按屏幕挪一次（#3160）。
+    #[test]
+    fn launch_show_clamps_window_into_monitor() {
+        let src = include_str!("windows.rs");
+        let body = fn_body(src, "pub(crate) fn show_window_at_launch(");
+        assert!(
+            body.contains("clamp_window_to_monitor("),
+            "启动时显示窗口前没有把它挪回屏幕里"
+        );
     }
 
     #[test]

@@ -267,6 +267,14 @@ pub(crate) fn build_remote_workspace_window(
         .map_err(|e| AppCommandError::window("Failed to open remote workspace", e.to_string()))?;
     // window-state 建好窗口时会恢复上次存下的位置，旧版存的可能在屏幕外（#1561）。
     crate::commands::windows::clamp_window_to_monitor(&built);
+    // 恢复可能比上面这一次挪动晚落地（升级后首启后台恢复时复测仍是 x=-118，
+    // #3160），在主线程上排到窗口建好的事件之后再量一次、挪一次。
+    {
+        let deferred = built.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::commands::windows::clamp_window_to_monitor(&deferred);
+        });
+    }
     if let Some(proxy) =
         app.try_state::<std::sync::Arc<crate::commands::remote_proxy::RemoteProxyState>>()
     {

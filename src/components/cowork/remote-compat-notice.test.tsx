@@ -1,4 +1,4 @@
-import { render, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -22,6 +22,7 @@ vi.mock("@/lib/transport", () => ({
 }))
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => env.version }))
 
+// #3161：提示不再走右下角 toast（会被内置浏览器的原生网页盖住）。
 const toast = vi.hoisted(() => ({ warning: vi.fn(), dismiss: vi.fn() }))
 vi.mock("sonner", () => ({ toast }))
 
@@ -30,17 +31,28 @@ vi.mock("@/components/providers/update-provider", () => ({
   useAppUpdate: () => update,
 }))
 
-import { RemoteCompatNotice } from "./remote-compat-notice"
+import {
+  RemoteCompatBanner,
+  RemoteCompatNotice,
+  resetRemoteCompatForTests,
+} from "./remote-compat-notice"
 
 function renderNotice() {
   return render(
     <NextIntlClientProvider locale="en" messages={{}}>
       <RemoteCompatNotice />
+      <RemoteCompatBanner />
     </NextIntlClientProvider>
   )
 }
 
-describe("RemoteCompatNotice", () => {
+function emitServerInfo(info: unknown) {
+  act(() => {
+    for (const cb of env.serverInfo) cb(info)
+  })
+}
+
+describe("RemoteCompatNotice + RemoteCompatBanner", () => {
   beforeEach(() => {
     env.remote = true
     env.version = "1.2.0"
@@ -50,36 +62,71 @@ describe("RemoteCompatNotice", () => {
     toast.dismiss.mockReset()
     update.checkNow.mockReset()
     env.serverInfo.clear()
+    resetRemoteCompatForTests()
   })
 
   it("stays quiet when the app and the server match", async () => {
     env.health = { api_version: 2, min_desktop_version: "1.2.0" }
     renderNotice()
-    await waitFor(() => expect(toast.dismiss).toHaveBeenCalled())
-    expect(env.call).toHaveBeenCalledWith("health", {}, { timeoutMs: 8000 })
+    await waitFor(() =>
+      expect(env.call).toHaveBeenCalledWith("health", {}, { timeoutMs: 8000 })
+    )
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByTestId("remote-compat-banner")).toBeNull()
     expect(toast.warning).not.toHaveBeenCalled()
   })
 
-  it("asks to update an app older than the server's minimum", async () => {
+  it("asks to update an app older than the server's minimum, in a pinned banner", async () => {
     env.health = { api_version: 2, min_desktop_version: "1.3.0" }
     renderNotice()
-    await waitFor(() => expect(toast.warning).toHaveBeenCalled())
-    const [title, opts] = toast.warning.mock.calls[0]
-    expect(title).toMatch(/too old/)
-    expect(opts.description).toContain("1.3.0")
-    expect(opts.duration).toBe(Infinity)
-    opts.action.onClick()
+    const banner = await screen.findByTestId("remote-compat-banner")
+    expect(banner.textContent).toMatch(/too old/)
+    expect(banner.textContent).toContain("1.3.0")
+    expect(banner.textContent).toContain("1.2.0")
+    // 不再弹右下角 toast：那里会被浏览器面板盖住。
+    expect(toast.warning).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Check for update" }))
     expect(update.checkNow).toHaveBeenCalledWith({ silent: false })
   })
 
   it("asks for a server upgrade when the server is from before the 0.43 base", async () => {
     env.health = { api_version: 1, min_desktop_version: "1.2.0" }
     renderNotice()
-    await waitFor(() => expect(toast.warning).toHaveBeenCalled())
-    const [, opts] = toast.warning.mock.calls[0]
-    expect(opts.duration).toBe(Infinity)
+    const banner = await screen.findByTestId("remote-compat-banner")
+    expect(banner.textContent).toMatch(/server is too old/i)
     // Updating the app would not help, so there is no update button.
-    expect(opts.action).toBeUndefined()
+    expect(
+      screen.queryByRole("button", { name: "Check for update" })
+    ).toBeNull()
+    expect(toast.warning).not.toHaveBeenCalled()
+  })
+
+  it("stays closed after the close button until a different verdict comes", async () => {
+    env.health = { api_version: 2, min_desktop_version: "1.3.0" }
+    renderNotice()
+    await screen.findByTestId("remote-compat-banner")
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    expect(screen.queryByTestId("remote-compat-banner")).toBeNull()
+
+    // 重连带来同样的判断：不再出来。
+    emitServerInfo({ apiVersion: 2, minDesktopVersion: "1.3.0", features: [] })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByTestId("remote-compat-banner")).toBeNull()
+
+    // 服务端又升级了，要求更高的版本：重新出来。
+    emitServerInfo({ apiVersion: 2, minDesktopVersion: "1.4.0", features: [] })
+    const banner = await screen.findByTestId("remote-compat-banner")
+    expect(banner.textContent).toContain("1.4.0")
+  })
+
+  it("goes away when the verdict turns ok", async () => {
+    env.health = { api_version: 2, min_desktop_version: "1.3.0" }
+    renderNotice()
+    await screen.findByTestId("remote-compat-banner")
+    emitServerInfo({ apiVersion: 2, minDesktopVersion: "1.2.0", features: [] })
+    await waitFor(() =>
+      expect(screen.queryByTestId("remote-compat-banner")).toBeNull()
+    )
   })
 
   it("does nothing outside a remote-desktop window", async () => {
@@ -88,7 +135,7 @@ describe("RemoteCompatNotice", () => {
     renderNotice()
     await new Promise((r) => setTimeout(r, 20))
     expect(env.call).not.toHaveBeenCalled()
-    expect(toast.warning).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("remote-compat-banner")).toBeNull()
   })
 
   it("says nothing when the server can't be reached", async () => {
@@ -96,59 +143,39 @@ describe("RemoteCompatNotice", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
     renderNotice()
     await waitFor(() => expect(warn).toHaveBeenCalled())
-    expect(toast.warning).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("remote-compat-banner")).toBeNull()
     warn.mockRestore()
   })
 
   it("judges again on the server_info a reconnect brings", async () => {
     env.health = { api_version: 2, min_desktop_version: "1.2.0" }
     const { unmount } = renderNotice()
-    await waitFor(() => expect(toast.dismiss).toHaveBeenCalled())
-    expect(toast.warning).not.toHaveBeenCalled()
+    await waitFor(() => expect(env.call).toHaveBeenCalled())
+    expect(screen.queryByTestId("remote-compat-banner")).toBeNull()
 
     // Cowork upgraded the server; the socket came back with a new minimum.
-    for (const cb of env.serverInfo) {
-      cb({ apiVersion: 2, minDesktopVersion: "1.3.0", features: [] })
-    }
-    await waitFor(() => expect(toast.warning).toHaveBeenCalled())
-    expect(toast.warning.mock.calls[0][1].description).toContain("1.3.0")
+    emitServerInfo({ apiVersion: 2, minDesktopVersion: "1.3.0", features: [] })
+    const banner = await screen.findByTestId("remote-compat-banner")
+    expect(banner.textContent).toContain("1.3.0")
 
     unmount()
     expect(env.serverInfo.size).toBe(0)
   })
 
   it("drops the update button when the verdict flips to server too old", async () => {
-    // 跟 sonner 一样：同一个 id 再弹是把新选项合并进旧 toast（{...旧, ...新}）；
-    // dismiss 要等下一帧才生效，这之前又弹同一个 id 会撤销 dismiss、照样合并。
-    const shown = new Map<string, Record<string, unknown>>()
-    const pending = new Map<string, ReturnType<typeof setTimeout>>()
-    toast.warning.mockImplementation(
-      (title: string, opts: Record<string, unknown>) => {
-        const id = opts.id as string
-        clearTimeout(pending.get(id))
-        pending.delete(id)
-        shown.set(id, { ...shown.get(id), ...opts, title })
-      }
-    )
-    toast.dismiss.mockImplementation((id: string) => {
-      clearTimeout(pending.get(id))
-      pending.set(
-        id,
-        setTimeout(() => shown.delete(id), 16)
-      )
-    })
-
     env.health = { api_version: 2, min_desktop_version: "1.3.0" }
     renderNotice()
-    await waitFor(() => expect(shown.get("cowork-compat")?.action).toBeTruthy())
+    await screen.findByRole("button", { name: "Check for update" })
 
     // 服务端换成了更老的版本，重连带来新的 hello。
-    for (const cb of env.serverInfo) {
-      cb({ apiVersion: 1, minDesktopVersion: "1.2.0", features: [] })
-    }
+    emitServerInfo({ apiVersion: 1, minDesktopVersion: "1.2.0", features: [] })
     await waitFor(() =>
-      expect(shown.get("cowork-compat")?.title).toMatch(/server is too old/i)
+      expect(screen.getByTestId("remote-compat-banner").textContent).toMatch(
+        /server is too old/i
+      )
     )
-    expect(shown.get("cowork-compat")?.action).toBeUndefined()
+    expect(
+      screen.queryByRole("button", { name: "Check for update" })
+    ).toBeNull()
   })
 })

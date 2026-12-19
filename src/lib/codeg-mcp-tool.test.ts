@@ -183,3 +183,102 @@ describe("parseCodegMcpToolCall: create_work_task attachments", () => {
     ).toEqual([])
   })
 })
+
+describe("parseCodegMcpToolCall: 代答和查看待回答的结果（#3164）", () => {
+  const answered = {
+    status: "answered",
+    session_id: 7,
+    prompt_session_id: 7,
+    prompt_id: "permission:c1:r1",
+    kind: "permission",
+    answer: "Allow (3f2b1c9e-1a2b-4c3d-8e9f-0a1b2c3d4e5f)",
+    link: "codeg://session/7",
+  }
+  const outcome = {
+    ok: true,
+    text: "Answered permission permission:c1:r1 in session 7 on the user's behalf (Allow (3f2b1c9e-1a2b-4c3d-8e9f-0a1b2c3d4e5f)): codeg://session/7. Tell the user what you answered, with this link.",
+    result: answered,
+  }
+  const full = {
+    content: [
+      { type: "text", text: `${outcome.text}\n${JSON.stringify(answered)}` },
+    ],
+    isError: false,
+    structuredContent: outcome,
+  }
+  const answer = (output: string, extra = {}) =>
+    parseCodegMcpToolCall({
+      tool: "answer_session_prompt",
+      input: JSON.stringify({
+        session_id: 7,
+        prompt_id: "permission:c1:r1",
+        answer: "allow",
+        user_authorization: "替我批准这一次",
+      }),
+      output,
+      state: "output-available",
+      ...extra,
+    })
+
+  it("reads the answered prompt off every host shape and drops the English text", () => {
+    const outputs = [
+      JSON.stringify(full),
+      JSON.stringify(outcome),
+      full.content[0].text,
+      `Wall time: 0.1 seconds\nOutput:\n${JSON.stringify(full)}`,
+    ]
+    for (const output of outputs) {
+      const model = answer(output)
+      expect(model.answered, output).toEqual({
+        kind: "permission",
+        answer: "Allow",
+        sessionId: "7",
+        promptSessionId: "7",
+      })
+      expect(model.resultText, output).toBeNull()
+    }
+  })
+
+  it("keeps the error text on a refusal", () => {
+    const model = answer("", {
+      errorText: "Prompt p1 is no longer what session 7 is waiting on",
+      state: "output-error",
+    })
+    expect(model.answered).toBeNull()
+    expect(model.resultText).toContain("no longer")
+  })
+
+  it("reads get_pending_prompt's report and drops the English text", () => {
+    const report = {
+      session_id: 12,
+      status: "waiting",
+      prompt_session_id: 13,
+      via_child: true,
+      answer_allowed: true,
+      prompt_id: "permission:c1:r2",
+      since: "2026-12-19T00:00:00Z",
+      kind: "permission",
+      plan_approval: false,
+      options: [],
+    }
+    const text = `Session 12 waits on the user: its sub-session 13 shows a permission card (permission:c1:r2). Pass the full text on.\n${JSON.stringify(report)}`
+    const model = parseCodegMcpToolCall({
+      tool: "get_pending_prompt",
+      input: JSON.stringify({ session_id: 12 }),
+      output: JSON.stringify({
+        content: [{ type: "text", text }],
+        isError: false,
+        structuredContent: { ok: true, text, result: report },
+      }),
+      state: "output-available",
+    })
+    expect(model.pending).toEqual({
+      waiting: true,
+      kind: "permission",
+      sessionId: "12",
+      promptSessionId: "13",
+      answerAllowed: true,
+    })
+    expect(model.resultText).toBeNull()
+  })
+})

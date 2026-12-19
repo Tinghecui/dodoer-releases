@@ -123,6 +123,7 @@ import { AgentSelector } from "@/components/chat/agent-selector"
 import { ChatInput } from "@/components/chat/chat-input"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { GettingStartedCard } from "@/components/cowork/getting-started-card"
+import { RemoteCompatBanner } from "@/components/cowork/remote-compat-notice"
 import { QuickActions } from "@/components/chat/quick-actions"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { TileScrollContainer } from "@/components/conversations/tile-scroll-container"
@@ -4161,6 +4162,9 @@ const ConversationTabView = memo(function ConversationTabView({
       getSentHistory={getSentHistory}
       topBanner={
         <>
+          {/* Cowork（#3161）：版本不兼容的提示放在对话区顶部，内置浏览器
+              的原生网页盖不住这里。 */}
+          <RemoteCompatBanner />
           <InterruptedTurnBar
             interrupted={showInterruptedTurn}
             onContinue={handleContinueInterrupted}

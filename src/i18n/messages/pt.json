@@ -4624,6 +4624,22 @@
         "resumeDelegationNoId": "Retomando uma tarefa delegada",
         "promptLabel": "Instrução",
         "authorizationLabel": "Autorização do usuário",
+        "answeredResult": "Respondida a {kind} da sessão {session}: {answer}",
+        "answeredResultViaChild": "Respondida a {kind} da sessão {session} (subsessão {child}): {answer}",
+        "pendingWaiting": "A sessão {session} aguarda resposta a uma {kind}",
+        "pendingWaitingViaChild": "A subsessão {child} da sessão {session} aguarda resposta a uma {kind}",
+        "pendingNone": "A sessão {session} não está aguardando o usuário",
+        "pendingAnswerOff": "Responder pelo usuário está desativado; o usuário responde nessa sessão",
+        "promptKind": {
+          "permission": "solicitação de permissão",
+          "question": "pergunta",
+          "plan": "aprovação do plano"
+        },
+        "planDecision": {
+          "approve": "Aprovar",
+          "request_changes": "Pedir alterações",
+          "abandon": "Abandonar"
+        },
         "attachmentsLabel": "Anexos",
         "ackRecorded": "Registrado na tarefa de trabalho",
         "ackNotRecorded": "Não registrado na tarefa de trabalho",

@@ -734,3 +734,68 @@ describe("CodegMcpToolCard", () => {
     expect(screen.getByText("Reporting task progress")).toBeInTheDocument()
   })
 })
+
+describe("CodegMcpToolCard: 代答和查看待回答的中文结果（#3164）", () => {
+  it("shows the answer in Chinese without the English text or JSON", () => {
+    const result = {
+      status: "answered",
+      session_id: 7,
+      prompt_session_id: 7,
+      prompt_id: "permission:c1:r1",
+      kind: "permission",
+      answer: "Allow (3f2b1c9e-1a2b-4c3d-8e9f-0a1b2c3d4e5f)",
+      link: "codeg://session/7",
+    }
+    const text = `Answered permission permission:c1:r1 in session 7 on the user's behalf (Allow (3f2b1c9e-1a2b-4c3d-8e9f-0a1b2c3d4e5f)): codeg://session/7. Tell the user what you answered, with this link.\n${JSON.stringify(result)}`
+    const { container } = renderZh(
+      <CodegMcpToolCard
+        tool="answer_session_prompt"
+        input={JSON.stringify({
+          session_id: 7,
+          prompt_id: "permission:c1:r1",
+          answer: "allow",
+          user_authorization: "替我批准这一次",
+        })}
+        output={envelope(text, { ok: true, text, result })}
+        state="output-available"
+      />
+    )
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.getByText("替我批准这一次")).toBeInTheDocument()
+    expect(
+      screen.getByText("已代答会话 #7 的权限请求：Allow")
+    ).toBeInTheDocument()
+    const shown = container.textContent ?? ""
+    expect(shown).not.toContain("Answered")
+    expect(shown).not.toContain('{"')
+    expect(shown).not.toContain("3f2b1c9e")
+  })
+
+  it("shows what get_pending_prompt found in Chinese", () => {
+    const result = {
+      session_id: 12,
+      status: "waiting",
+      via_child: false,
+      prompt_session_id: 12,
+      answer_allowed: true,
+      prompt_id: "question:q1",
+      since: "2026-12-19T00:00:00Z",
+      kind: "question",
+      questions: [],
+    }
+    const text = `Session 12 waits on the user: it shows a question card (question:q1). Pass the full text on to the user.\n${JSON.stringify(result)}`
+    const { container } = renderZh(
+      <CodegMcpToolCard
+        tool="get_pending_prompt"
+        input={JSON.stringify({ session_id: 12 })}
+        output={envelope(text, { ok: true, text, result })}
+        state="output-available"
+      />
+    )
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.getByText("会话 #12 在等用户回答提问")).toBeInTheDocument()
+    const shown = container.textContent ?? ""
+    expect(shown).not.toContain("waits on the user")
+    expect(shown).not.toContain('{"')
+  })
+})

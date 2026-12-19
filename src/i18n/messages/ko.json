@@ -4624,6 +4624,22 @@
         "resumeDelegationNoId": "위임 작업 재개 중",
         "promptLabel": "프롬프트",
         "authorizationLabel": "사용자 승인 원문",
+        "answeredResult": "세션 {session}의 {kind}에 대신 응답함: {answer}",
+        "answeredResultViaChild": "세션 {session}(하위 세션 {child})의 {kind}에 대신 응답함: {answer}",
+        "pendingWaiting": "세션 {session}이(가) {kind} 응답을 기다리는 중",
+        "pendingWaitingViaChild": "세션 {session}의 하위 세션 {child}이(가) {kind} 응답을 기다리는 중",
+        "pendingNone": "세션 {session}은(는) 사용자 응답을 기다리고 있지 않음",
+        "pendingAnswerOff": "설정에서 대리 응답이 꺼져 있어 사용자가 해당 세션에서 직접 응답합니다",
+        "promptKind": {
+          "permission": "권한 요청",
+          "question": "질문",
+          "plan": "계획 승인"
+        },
+        "planDecision": {
+          "approve": "승인",
+          "request_changes": "수정 요청",
+          "abandon": "중단"
+        },
         "attachmentsLabel": "첨부 파일",
         "ackRecorded": "작업 항목에 기록됨",
         "ackNotRecorded": "작업 항목에 기록되지 않음",

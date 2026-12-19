@@ -48,6 +48,7 @@ const en = {
   serverTooOldHint:
     "Ask an administrator to upgrade CoTeam in the portal. Some features may not work until then.",
   checkForUpdate: "Check for update",
+  dismissCompatNotice: "Dismiss",
   // The main window's start page (`start-home.tsx`).
   startTitle: "Where do you want to work?",
   startIntro:
@@ -443,6 +444,7 @@ const zhCN: Record<CoworkTextKey, string> = {
   serverTooOld: "服务器版本太旧，和这个桌面 app 不匹配",
   serverTooOldHint: "请管理员在门户里升级 CoTeam。升级之前有些功能可能用不了。",
   checkForUpdate: "检查更新",
+  dismissCompatNotice: "关闭",
   startTitle: "在哪里工作？",
   startIntro:
     "在这台电脑上，或者在服务器上。每台服务器在自己的窗口里打开，本机工作区可以和它们同时开着。",
@@ -759,6 +761,7 @@ const zhTW: Record<CoworkTextKey, string> = {
   serverTooOldHint:
     "請管理員在入口網站升級 CoTeam。升級之前有些功能可能無法使用。",
   checkForUpdate: "檢查更新",
+  dismissCompatNotice: "關閉",
   startTitle: "在哪裡工作？",
   startIntro:
     "在這台電腦上，或者在伺服器上。每台伺服器在自己的視窗裡開啟，本機工作區可以和它們同時開著。",

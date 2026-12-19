@@ -4624,6 +4624,22 @@
         "resumeDelegationNoId": "恢复委派任务",
         "promptLabel": "指令",
         "authorizationLabel": "用户授权原话",
+        "answeredResult": "已代答会话 {session} 的{kind}：{answer}",
+        "answeredResultViaChild": "已代答会话 {session}（子会话 {child}）的{kind}：{answer}",
+        "pendingWaiting": "会话 {session} 在等用户回答{kind}",
+        "pendingWaitingViaChild": "会话 {session} 的子会话 {child} 在等用户回答{kind}",
+        "pendingNone": "会话 {session} 没有在等用户回答",
+        "pendingAnswerOff": "设置里关了调度员代答，要用户自己去那个会话回答",
+        "promptKind": {
+          "permission": "权限请求",
+          "question": "提问",
+          "plan": "计划审批"
+        },
+        "planDecision": {
+          "approve": "批准",
+          "request_changes": "要求修改",
+          "abandon": "放弃"
+        },
         "attachmentsLabel": "附件",
         "ackRecorded": "已记录到待办任务",
         "ackNotRecorded": "未记录到待办任务",

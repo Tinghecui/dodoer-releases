@@ -157,6 +157,16 @@ export interface CodegMcpToolModel {
    */
   watchCounts: { added: number; removed: number } | null
   /**
+   * `answer_session_prompt` 答成了时，从结构化结果里读出来的那一次代答（#3164）。
+   * 读到了 `resultText` 就是 `null`：伴生进程的文字是写给智能体看的英文加一段
+   * JSON，卡片上改由它拼一句中文。别的工具、还在跑、失败、读不出来时是 `null`。
+   */
+  answered: DispatchAnswered | null
+  /**
+   * `get_pending_prompt` 查到的结果（#3164），用法同 `answered`。
+   */
+  pending: DispatchPending | null
+  /**
    * `task_progress` / `task_complete` only: the ack, read from whichever half
    * of the result the host kept. `null` for every other tool, while the call is
    * in flight, for a failed call, and when the result is not an ack at all —
@@ -170,6 +180,36 @@ export interface CodegMcpToolModel {
    */
   resultText: string | null
   status: "running" | "ok" | "err"
+}
+
+/** 调度员代答、查看待回答时卡着的是哪种卡。 */
+export type DispatchPromptKind = "permission" | "question" | "plan"
+
+/** `answer_session_prompt` 答成了（`AnsweredPrompt`，dispatch_answer.rs）。 */
+export interface DispatchAnswered {
+  kind: DispatchPromptKind
+  /**
+   * 答了什么。权限请求只留选项名：后端给的是「选项名 (option_id)」，
+   * Claude Code 的 option_id 是一串 UUID，给人看没有意义。
+   */
+  answer: string
+  /** 调度员问的那个会话。 */
+  sessionId: string
+  /** 卡真正在的会话（子会话卡着时是子会话）。 */
+  promptSessionId: string
+}
+
+/** `get_pending_prompt` 的结果（`PendingReport`，dispatch_answer.rs）。 */
+export interface DispatchPending {
+  /** `false`：会话没在等用户。 */
+  waiting: boolean
+  /** 卡着的是哪种卡；没在等时是 `null`。 */
+  kind: DispatchPromptKind | null
+  sessionId: string
+  /** 卡真正在的会话；没在等时是 `null`。 */
+  promptSessionId: string | null
+  /** 「允许调度员代答」开没开。 */
+  answerAllowed: boolean
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -539,6 +579,136 @@ function readTaskAck(value: unknown, depth = 0): TaskReportAck | null {
     : null
 }
 
+/**
+ * 在工具结果里找调度员工具的结构化结果，不管宿主把它包成什么样：完整的
+ * `CallToolResult`（`structuredContent` 是 `{ok, text, result}`）、只剩
+ * `structuredContent`、宿主的 `{result, error}` 信封、Codex 的
+ * `"Wall time:…\nOutput:\n<json>"`、JSON 套 JSON、内容块数组，或者只剩
+ * `content` 文字（OpenCode）——那段文字是英文说明后面换行接结果的 JSON。
+ *
+ * `accept` 认出要找的那个对象，认不出时返回 `null`，交给 `resultText` 原样显示。
+ */
+function findDispatchResult(
+  value: unknown,
+  accept: (obj: Record<string, unknown>) => boolean,
+  depth = 0
+): Record<string, unknown> | null {
+  if (depth > 6 || value === null || value === undefined) return null
+  if (typeof value === "string") {
+    const text = value.trim()
+    if (!text) return null
+    try {
+      return findDispatchResult(JSON.parse(text), accept, depth + 1)
+    } catch {
+      // 不是整段 JSON：结果的 JSON 接在某一行的开头（伴生进程的说明文字后面，
+      // 或者 Codex 的 "Output:" 后面）。说明文字里也可能有「{」，所以只试行首的。
+      for (let i = text.indexOf("{"); i >= 0; i = text.indexOf("{", i + 1)) {
+        if (i > 0 && text[i - 1] !== "\n") continue
+        const embedded = extractEmbeddedJsonObject(text.slice(i))
+        const found = embedded
+          ? findDispatchResult(embedded, accept, depth + 1)
+          : null
+        if (found) return found
+      }
+      return null
+    }
+  }
+  if (Array.isArray(value)) {
+    const first = asRecord(value[0])
+    return first ? findDispatchResult(first.text, accept, depth + 1) : null
+  }
+  const obj = asRecord(value)
+  if (!obj) return null
+  if (accept(obj)) return obj
+  // `{ok, text, result}`（伴生进程的 structuredContent）或宿主的 `{result, error}`。
+  const inner = asRecord(obj.result)
+  if (inner) {
+    const found = findDispatchResult(inner, accept, depth + 1)
+    if (found) return found
+  }
+  const structured = asRecord(obj.structuredContent)
+  if (structured) {
+    const found = findDispatchResult(structured, accept, depth + 1)
+    if (found) return found
+  }
+  if (typeof obj.Ok === "object") {
+    const found = findDispatchResult(obj.Ok, accept, depth + 1)
+    if (found) return found
+  }
+  return Array.isArray(obj.content)
+    ? findDispatchResult(obj.content, accept, depth + 1)
+    : null
+}
+
+/** 结果里的会话编号：数字或数字字符串。 */
+function idOf(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value)
+  if (typeof value === "string" && value.trim()) return value.trim()
+  return null
+}
+
+function promptKindOf(value: unknown): DispatchPromptKind | null {
+  return value === "permission" || value === "question" || value === "plan"
+    ? value
+    : null
+}
+
+/** `answer_session_prompt` 的结构化结果。 */
+function readAnswered(
+  output: string | null | undefined
+): DispatchAnswered | null {
+  const obj = findDispatchResult(
+    output,
+    (o) => o.status === "answered" && promptKindOf(o.kind) !== null
+  )
+  if (!obj) return null
+  const kind = promptKindOf(obj.kind)
+  const sessionId = idOf(obj.session_id)
+  const raw = typeof obj.answer === "string" ? obj.answer.trim() : ""
+  if (!kind || !sessionId || !raw) return null
+  // 权限请求的摘要是「选项名 (option_id)」，去掉后面的编号。
+  const answer =
+    kind === "permission" ? raw.replace(/\s*\([^()]*\)$/, "") || raw : raw
+  return {
+    kind,
+    answer,
+    sessionId,
+    promptSessionId: idOf(obj.prompt_session_id) ?? sessionId,
+  }
+}
+
+/** `get_pending_prompt` 的结构化结果。 */
+function readPending(
+  output: string | null | undefined
+): DispatchPending | null {
+  const obj = findDispatchResult(
+    output,
+    (o) =>
+      (o.status === "waiting" || o.status === "none") &&
+      idOf(o.session_id) !== null &&
+      typeof o.answer_allowed === "boolean"
+  )
+  if (!obj) return null
+  const sessionId = idOf(obj.session_id)
+  if (!sessionId) return null
+  const waiting = obj.status === "waiting"
+  // 计划审批有时是一张权限卡（Claude Code 的 ExitPlanMode），按计划说。
+  const kind = !waiting
+    ? null
+    : obj.kind === "permission" && obj.plan_approval === true
+      ? "plan"
+      : promptKindOf(obj.kind)
+  return {
+    waiting,
+    kind,
+    sessionId,
+    promptSessionId: waiting
+      ? (idOf(obj.prompt_session_id) ?? sessionId)
+      : null,
+    answerAllowed: obj.answer_allowed === true,
+  }
+}
+
 /** `send_to_session` 的 `mode`，不认识的取值当作没有。 */
 function sendModeOf(args: Record<string, unknown>): DispatchSendMode | null {
   const mode = str(args, "mode")?.toLowerCase()
@@ -572,7 +742,16 @@ export function parseCodegMcpToolCall(params: {
   const reporting =
     params.tool === "task_progress" || params.tool === "task_complete"
   const ack = reporting && !isError ? readTaskAck(params.output) : null
-  const resultText = ack ? null : parseResultText(params.output)
+  const answered =
+    params.tool === "answer_session_prompt" && !isError
+      ? readAnswered(params.output)
+      : null
+  const pending =
+    params.tool === "get_pending_prompt" && !isError
+      ? readPending(params.output)
+      : null
+  const resultText =
+    ack || answered || pending ? null : parseResultText(params.output)
 
   return {
     detail: args ? spec.detail(args) : null,
@@ -601,6 +780,8 @@ export function parseCodegMcpToolCall(params: {
             removed: sessionIdList(args.remove).length,
           }
         : null,
+    answered,
+    pending,
     ack,
     resultText: isError ? (params.errorText?.trim() ?? resultText) : resultText,
     status: isError

@@ -48,6 +48,8 @@ import { cn } from "@/lib/utils"
 import {
   parseCodegMcpToolCall,
   type CodegMcpWorkbenchTool,
+  type DispatchAnswered,
+  type DispatchPending,
   type TaskReportAck,
 } from "@/lib/codeg-mcp-tool"
 import type { ToolCallState } from "@/lib/adapters/ai-elements-adapter"
@@ -130,6 +132,74 @@ function TaskAckLine({ ack }: { ack: TaskReportAck }) {
           ? t("ackNotRecordedWithReason", { reason: ack.note })
           : t("ackNotRecorded")}
       </span>
+    </div>
+  )
+}
+
+const PLAN_DECISIONS = ["approve", "request_changes", "abandon"] as const
+
+/**
+ * 代答的结果，一句给人看的话（#3164）。伴生进程回的是写给智能体的英文说明加
+ * 一段 JSON，卡片上不再原样摊开。计划审批的决定（`approve` 这类）换成当前语言，
+ * 后面跟着的修改意见照原样。
+ */
+function DispatchAnsweredLine({ answered }: { answered: DispatchAnswered }) {
+  const t = useTranslations("Folder.chat.codegMcpTool")
+  let answer = answered.answer
+  if (answered.kind === "plan") {
+    const decision = PLAN_DECISIONS.find(
+      (d) => answer === d || answer.startsWith(`${d}: `)
+    )
+    if (decision) {
+      const feedback = answer.slice(decision.length).replace(/^:\s*/, "")
+      const word = t(`planDecision.${decision}`)
+      answer = feedback ? `${word}：${feedback}` : word
+    }
+  }
+  const values = {
+    session: `#${answered.sessionId}`,
+    child: `#${answered.promptSessionId}`,
+    kind: t(`promptKind.${answered.kind}`),
+    answer,
+  }
+  return (
+    <div className="flex items-start gap-1.5 text-foreground/90">
+      <Check className="mt-px h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 whitespace-pre-wrap break-words">
+        {answered.promptSessionId === answered.sessionId
+          ? t("answeredResult", values)
+          : t("answeredResultViaChild", values)}
+      </span>
+    </div>
+  )
+}
+
+/** 查看待回答的结果，一句给人看的话（#3164）；关了代答时再补一句。 */
+function DispatchPendingLine({ pending }: { pending: DispatchPending }) {
+  const t = useTranslations("Folder.chat.codegMcpTool")
+  const session = `#${pending.sessionId}`
+  let line: string
+  if (!pending.waiting) {
+    line = t("pendingNone", { session })
+  } else {
+    const kind = t(`promptKind.${pending.kind ?? "permission"}`)
+    line =
+      pending.promptSessionId && pending.promptSessionId !== pending.sessionId
+        ? t("pendingWaitingViaChild", {
+            session,
+            child: `#${pending.promptSessionId}`,
+            kind,
+          })
+        : t("pendingWaiting", { session, kind })
+  }
+  return (
+    <div className="flex flex-col gap-0.5 text-foreground/90">
+      <span className="break-words">{line}</span>
+      {pending.waiting && !pending.answerAllowed && (
+        <span className="break-words text-muted-foreground">
+          {t("pendingAnswerOff")}
+        </span>
+      )}
     </div>
   )
 }
@@ -247,6 +317,8 @@ export function CodegMcpToolCard({
       ? (model.detail ?? "")
       : ""
   const ack = model.ack
+  const answered = model.answered
+  const pending = model.pending
   // A still-running call has nothing to reveal yet, except what it was sent:
   // an authoring call's prompt is worth auditing and a work-task report is
   // worth reading in full, and both arrive with the arguments, long before any
@@ -257,7 +329,9 @@ export function CodegMcpToolCard({
     authorization !== "" ||
     attachments.length > 0 ||
     report !== "" ||
-    ack !== null
+    ack !== null ||
+    answered !== null ||
+    pending !== null
 
   // `title` restores the full text on hover: a long progress message or task
   // summary is CSS-truncated here, and the panel below has to be opened to
@@ -414,6 +488,8 @@ export function CodegMcpToolCard({
               writes anything else — `code`, bullets, bold. */}
           {report !== "" && <MarkdownBlock>{report}</MarkdownBlock>}
           {ack && <TaskAckLine ack={ack} />}
+          {answered && <DispatchAnsweredLine answered={answered} />}
+          {pending && <DispatchPendingLine pending={pending} />}
           {resultText !== "" && <MarkdownBlock>{resultText}</MarkdownBlock>}
         </div>
       )}

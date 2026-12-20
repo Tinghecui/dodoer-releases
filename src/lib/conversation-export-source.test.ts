@@ -94,3 +94,53 @@ describe("loadConversationExportDetail", () => {
     expect(result).toBe(full)
   })
 })
+
+describe("loadConversationExportDetail：打开会话后又聊过", () => {
+  it("本地 detail 完整但这次打开后有新完成的轮次时，从服务端整份取", async () => {
+    const local = makeDetail("local")
+    const full = makeDetail("full")
+    const fetchDetail = vi.fn().mockResolvedValue(full)
+    const session = {
+      detail: local,
+      localTurns: [{ id: "t-new" }],
+      backgroundTurns: [],
+    } as unknown as ExportRuntimeSession
+    const result = await loadConversationExportDetail(
+      { conversationId: DB_ID },
+      (key) => (key === DB_ID ? session : null),
+      fetchDetail
+    )
+    expect(fetchDetail).toHaveBeenCalledWith(DB_ID, { imagesByRef: false })
+    expect(result).toBe(full)
+  })
+
+  it("后台活动叠加层里有新轮次时，也从服务端整份取", async () => {
+    const local = makeDetail("local")
+    const full = makeDetail("full")
+    const fetchDetail = vi.fn().mockResolvedValue(full)
+    const session = {
+      detail: local,
+      localTurns: [],
+      backgroundTurns: [{ turn: { id: "bg-1" } }],
+    } as unknown as ExportRuntimeSession
+    const result = await loadConversationExportDetail(
+      { conversationId: DB_ID },
+      () => session,
+      fetchDetail
+    )
+    expect(fetchDetail).toHaveBeenCalledWith(DB_ID, { imagesByRef: false })
+    expect(result).toBe(full)
+  })
+
+  it("没有新轮次时仍用本地那份", async () => {
+    const local = makeDetail("local")
+    const fetchDetail = vi.fn()
+    const result = await loadConversationExportDetail(
+      { conversationId: DB_ID },
+      () => ({ detail: local, localTurns: [], backgroundTurns: [] }),
+      fetchDetail
+    )
+    expect(fetchDetail).not.toHaveBeenCalled()
+    expect(result).toBe(local)
+  })
+})

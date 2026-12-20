@@ -1370,6 +1370,17 @@ export function FileTreeTab() {
     return activeTab.id
   }, [tabs, activeTabId])
 
+  // 按后端快照加上当前还有效的懒加载覆盖重算渲染用的树。清掉覆盖缓存的
+  // 地方都要调它：只删缓存不重算，界面会一直显示被删掉的那份旧覆盖。
+  const rebuildNodesFromBackend = useCallback(() => {
+    setNodes(
+      applyLazyTreeOverrides(
+        workspaceTreeRef.current,
+        lazyLoadedChildrenByPathRef.current
+      )
+    )
+  }, [])
+
   const fetchTree = useCallback(
     async (options?: {
       skipTree?: boolean
@@ -1401,12 +1412,14 @@ export function FileTreeTab() {
       // that are still expanded — the backend snapshot does not include them.
       const loader = loadDirectoryChildrenRef.current
       if (loader) {
-        for (const path of pathsToReload) {
-          void loader(path)
-        }
+        await Promise.all(pathsToReload.map((path) => loader(path)))
       }
+      // 缓存清掉以后要按后端快照重画一次：resync 没带来新的 tree（watcher
+      // 已经先更新过）时，tree 的 effect 不会再跑，渲染里还留着旧的懒加载
+      // 覆盖（例如删空目录时记下的空列表），恢复的文件就一直不出现。
+      rebuildNodesFromBackend()
     },
-    [folder?.path, workspaceState]
+    [folder?.path, workspaceState, rebuildNodesFromBackend]
   )
 
   // Tree updates are the only source that should cause a full setNodes.
@@ -1557,16 +1570,23 @@ export function FileTreeTab() {
       for (const path of invalidated) {
         cache.delete(path)
       }
-      if (!loader) return
       // Skip refetching directories that are no longer expanded — their
       // cleared cache will be re-hydrated on the next expansion via the
       // expandedPaths effect. This avoids spurious getFileTree traffic
       // for collapsed branches under bursty FS activity.
       const expanded = expandedPathsRef.current
-      for (const path of invalidated) {
-        if (!expanded.has(path)) continue
-        void loader(path)
-      }
+      const reloads = loader
+        ? Array.from(invalidated)
+            .filter((path) => expanded.has(path))
+            .map((path) => loader(path))
+        : []
+      // 删掉的覆盖还留在渲染的树里：等展开着的目录重新读完，再按后端快照
+      // 重算一次。快照里已经有子项的目录 loader 会直接返回、不会 setNodes，
+      // 不重算的话它会一直显示旧的（比如空的）列表。
+      void Promise.all(reloads).then(() => {
+        if (disposed) return
+        rebuildNodesFromBackend()
+      })
     }
 
     const unsubscribe = subscribeWorkspaceEnvelopes(({ changed_paths }) => {
@@ -1584,7 +1604,7 @@ export function FileTreeTab() {
       unsubscribe()
       pendingPaths.clear()
     }
-  }, [subscribeWorkspaceEnvelopes])
+  }, [subscribeWorkspaceEnvelopes, rebuildNodesFromBackend])
 
   useEffect(() => {
     const previousExpanded = previousExpandedPathsRef.current

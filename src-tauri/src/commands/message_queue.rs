@@ -933,6 +933,38 @@ impl QueueSessionDriver {
     pub fn new(inner: ManagerDriver, bus: Arc<crate::acp::InternalEventBus>) -> Self {
         Self { inner, bus }
     }
+
+    /// #3188：已经接着这个会话原来的智能体会话、但还没认回会话的活连接。连接要发过
+    /// 第一条消息才认回会话（`ConversationLinked`），页面刷新后重新接上的那条在用户
+    /// 发消息之前就是这样，[`UserQueueDriver::now`] 看不到它。和页面找连接同一个口径
+    /// （`acp_find_connection_for_conversation_core`：先按会话、再按智能体会话 id），
+    /// 已经认给别的会话的不算。
+    async fn same_session_connection(
+        &self,
+        conversation: &DbConversationSummary,
+    ) -> Option<String> {
+        let session_id = conversation
+            .external_id
+            .as_deref()
+            .filter(|sid| !sid.is_empty())?;
+        let manager = self.inner.manager();
+        let found = crate::commands::acp::acp_find_connection_for_conversation_core(
+            manager,
+            &self.inner.db().conn,
+            conversation.id,
+            Some(session_id),
+            conversation.agent_type,
+        )
+        .await
+        .ok()
+        .flatten()?;
+        let state = manager.get_state(&found.connection_id).await?;
+        let linked = state.read().await.conversation_id;
+        if linked.is_some_and(|id| id != conversation.id) {
+            return None;
+        }
+        Some(found.connection_id)
+    }
 }
 
 #[async_trait]
@@ -951,11 +983,16 @@ impl UserQueueDriver for QueueSessionDriver {
     async fn resume(&self, conversation: &DbConversationSummary) -> Result<String, QueueFailure> {
         // 起连接之前订阅：握手失败的那条错误事件不能错过。
         let mut events = self.bus.subscribe();
-        let conn_id = self
-            .inner
-            .resume_as(conversation, PUMP_OWNER_LABEL)
-            .await
-            .map_err(|e| QueueFailure::from_acp("接不上会话", &e))?;
+        // #3188：页面自己连着这个智能体会话（刷新后接上、还没发过消息）就发到它上面：
+        // 页面收得到这一轮的事件（要批准、停止按钮），也不会同一个会话起两个智能体。
+        let conn_id = match self.same_session_connection(conversation).await {
+            Some(conn_id) => conn_id,
+            None => self
+                .inner
+                .resume_as(conversation, PUMP_OWNER_LABEL)
+                .await
+                .map_err(|e| QueueFailure::from_acp("接不上会话", &e))?,
+        };
         wait_session_ready(self.inner.manager(), &mut events, &conn_id, READY_TIMEOUT).await?;
         Ok(conn_id)
     }
@@ -2844,6 +2881,79 @@ mod tests {
         let failure = r.unwrap_err();
         assert_eq!(failure.kind, SEND_FAILURE_KIND);
         assert!(failure.message.contains("没有就绪"), "{}", failure.message);
+    }
+
+    /// #3188：页面刷新后自己接上了这个会话（同一个智能体会话），还没发过消息，连接
+    /// 没认回会话。排队区重试时自动发送要发到这条连接上（页面收得到要批准的事件），
+    /// 不能另起一条页面不知道的连接。
+    #[tokio::test]
+    async fn resume_reuses_the_pages_connection_on_the_same_session() {
+        use crate::acp::manager::ConnectionManager;
+        use std::path::PathBuf;
+        let db = fresh_in_memory_db().await;
+        let dir = "/tmp/codeg-message-queue-r3188";
+        let folder = seed_folder(&db, dir).await;
+        let cid = seed_conversation(&db, folder, AgentType::Codex).await;
+        conversation_service::bind_external_id(&db.conn, cid, "sess-r3188", &[])
+            .await
+            .unwrap();
+
+        let manager = ConnectionManager::new();
+        // 别的会话的连接：同一个智能体，不同的智能体会话，不能拿来用。
+        manager
+            .insert_test_connection(
+                "other-conn",
+                AgentType::Codex,
+                Some(PathBuf::from(dir)),
+                EventEmitter::Noop,
+            )
+            .await;
+        manager
+            .get_state("other-conn")
+            .await
+            .unwrap()
+            .write()
+            .await
+            .external_id = Some("sess-other".into());
+        // 页面那条：智能体会话起好了，没有认回会话（conversation_id 还是空的）。
+        manager
+            .insert_test_connection(
+                "page-conn",
+                AgentType::Codex,
+                Some(PathBuf::from(dir)),
+                EventEmitter::Noop,
+            )
+            .await;
+        manager
+            .get_state("page-conn")
+            .await
+            .unwrap()
+            .write()
+            .await
+            .external_id = Some("sess-r3188".into());
+
+        let bus = Arc::new(crate::acp::InternalEventBus::new(Arc::new(
+            crate::acp::EventBusMetrics::default(),
+        )));
+        let driver = QueueSessionDriver::new(
+            crate::commands::dispatch_send::ManagerDriver::new(
+                AppDatabase {
+                    conn: db.conn.clone(),
+                },
+                EventEmitter::Noop,
+                manager.clone_ref(),
+                std::env::temp_dir(),
+                &bus,
+            ),
+            bus.clone(),
+        );
+        let conversation = conversation_service::get_by_id(&db.conn, cid)
+            .await
+            .unwrap();
+        // 自动发送先看会话这一刻的样子：页面那条没认回会话，看不到。
+        assert_eq!(driver.now(cid).await.conn_id, None);
+        let r = driver.resume(&conversation).await;
+        assert_eq!(r, Ok("page-conn".to_string()));
     }
 
     /// 连接层的错误分类：没登录的是 auth，别的是 send_failed（原文前加中文）。

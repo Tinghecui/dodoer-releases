@@ -124,6 +124,45 @@ describe("redactSecrets", () => {
     })
   })
 
+  // 带厂商固定前缀、裸写的密钥（#3186）：前后的文字照常保留。
+  // 假密钥分几段拼出来，整串字面量会被公开同步的扫描当成真密钥拦下
+  const ANT_KEY =
+    "sk-" + "ant-api03-QAFAKE1220abcdefghijklmnopqrstuvwxyz0123456789"
+  const GH_KEY = "ghp" + "_QAFAKE1220abcdefghijklmnopqrstuvwxyz12"
+  const OLD_SK_KEY = "sk" + "-Abcdefghij1234567890xyzW"
+  const GH_PAT = "github" + "_pat_11AAAAAAA0abcdefghijklmnopqrstuvwxyz"
+  const AWS_KEY_ID = "AKIA" + "ABCDEFGHIJKLMNOP"
+  it.each([
+    [`fake key ${ANT_KEY} and ${GH_KEY}`, "fake key <redacted> and <redacted>"],
+    [
+      "api_key=QAFAKE1220assignmentform999 and Authorization: Bearer QAFAKE1220bearertoken12345",
+      "api_key=<redacted> and Authorization: Bearer <redacted>",
+    ],
+    ["openai sk-proj-Abcdefghij1234567890xyz", "openai <redacted>"],
+    [`old ${OLD_SK_KEY}`, "old <redacted>"],
+    [`pat ${GH_PAT}`, "pat <redacted>"],
+    ["gitlab glpat-abcdefghij0123456789xy.", "gitlab <redacted>."],
+    ["slack xoxb-1234567890-abcdefghij", "slack <redacted>"],
+    [`aws ${AWS_KEY_ID} done`, "aws <redacted> done"],
+    ["google AIzaSyAbcdefghijklmnopqrstuvwxyz0123456", "google <redacted>"],
+    ["`" + ANT_KEY + "`，然后", "`<redacted>`，然后"],
+    [`{"text":"key ${GH_KEY}"}`, `{"text":"key <redacted>"}`],
+  ])("hides bare vendor-prefixed key in %j", (input, expected) => {
+    expect(redactSecrets(input)).toBe(expected)
+  })
+
+  it.each([
+    "pip install sk-learn scikit-learn",
+    "task-123 and ghp is a word",
+    "use the sk-ant- prefix for Anthropic keys",
+    "my-task-ant-abcdefghijklmnopqrstuvwxyz0123",
+    "risk-management-and-compliance-strategy-review",
+    "AKIA is the prefix of AWS key ids",
+    "npm i sk-some-long-package-name-here",
+  ])("leaves lookalike %s alone", (input) => {
+    expect(redactSecrets(input)).toBe(input)
+  })
+
   it.each([
     "Output tokens: 1234",
     "see the token file next door",

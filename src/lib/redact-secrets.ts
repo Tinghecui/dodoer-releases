@@ -1,5 +1,7 @@
 // 导出会话前遮掉密钥（#2581）：内部令牌（`CODEG_MCP_TOKEN`、`--token`）和常见的
 // 密码、密钥写法（password=…、api_key: …、Bearer …、JWT）都换成 <redacted>。
+// 带厂商固定前缀、单独出现的密钥（sk-ant-…、ghp_…、AKIA… 这些）也整段遮掉（#3186），
+// 前缀表照控制面分享对话时用的遮挡挑常见的抄一份。
 // 和遥测的 scrubText 不同，这里只遮密钥本身，路径、网址、邮箱照常保留。
 // 宁可多遮一点：偶尔把只是长得像的文字也遮掉，可以接受。
 
@@ -41,9 +43,47 @@ const SECRET_ASSIGNMENT_RE = new RegExp(
   "gi"
 )
 
+// 前缀前面不能紧挨着字母、数字、`_`、`-`：不然是从更长的词中间截出来的（如 risk-…）。
+const WORD_EDGE = String.raw`(?<![A-Za-z0-9_-])`
+// AWS、Google 的前缀是大写字母开头，可能夹在一段 base64 里，前面再多排除 + / =。
+const B64_EDGE = String.raw`(?<![A-Za-z0-9+/=_-])`
+
+/** 带厂商固定前缀的密钥，整段换成 <redacted>。只取前缀加够长的主体，前后文字不动。 */
+const KNOWN_TOKEN_RE = new RegExp(
+  [
+    // Anthropic、OpenAI（新旧两种）、OpenRouter，和照着 sk- 起名的各种中转
+    String.raw`${WORD_EDGE}sk-(?:ant|proj|or)-[A-Za-z0-9_-]{16,}`,
+    String.raw`${WORD_EDGE}sk-[A-Za-z0-9_-]{16,}`,
+    // Stripe、xAI、Groq、Hugging Face、npm
+    String.raw`${WORD_EDGE}(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`,
+    String.raw`${WORD_EDGE}xai-[A-Za-z0-9]{20,}`,
+    String.raw`${WORD_EDGE}gsk_[A-Za-z0-9]{30,}`,
+    String.raw`${WORD_EDGE}hf_[A-Za-z0-9]{30,}`,
+    String.raw`${WORD_EDGE}npm_[A-Za-z0-9]{36,}`,
+    // GitHub、GitLab、Slack
+    String.raw`${WORD_EDGE}gh[pousr]_[A-Za-z0-9]{30,}`,
+    String.raw`${WORD_EDGE}github_pat_[A-Za-z0-9_]{30,}`,
+    String.raw`${WORD_EDGE}gl(?:pat|dt|rt|cbt|ptt|ft|soat)-[A-Za-z0-9_-]{20,}`,
+    String.raw`${WORD_EDGE}(?:xox[abeors]|xapp)-[A-Za-z0-9-]{10,}`,
+    // Google API key、AWS access key id
+    String.raw`${B64_EDGE}AIza[A-Za-z0-9_-]{30,}`,
+    String.raw`${B64_EDGE}(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])`,
+  ].join("|"),
+  "g"
+)
+
+/** 光是 `sk-` 开头太宽：全小写、没有数字的（如 sk-some-long-package-name）不算密钥。 */
+function redactKnownToken(match: string): string {
+  if (/^sk-(?!(?:ant|proj|or)-)/.test(match) && !/[0-9A-Z]/.test(match)) {
+    return match
+  }
+  return REDACTED
+}
+
 /** 遮掉一段文字里的密钥，其余原样保留。 */
 export function redactSecrets(text: string): string {
   return text
+    .replace(KNOWN_TOKEN_RE, redactKnownToken)
     .replace(JWT_RE, REDACTED)
     .replace(AUTH_SCHEME_RE, `$1 ${REDACTED}`)
     .replace(SECRET_FLAG_RE, `$1$2${REDACTED}`)

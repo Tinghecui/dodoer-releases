@@ -92,6 +92,14 @@ import {
   buildVisibleTreeRows,
   resolveTreeKeyboardAction,
 } from "@/lib/file-tree-keyboard"
+import {
+  FILE_TREE_CHILD_PAGE_SIZE,
+  childLimitFor,
+  limitChildren,
+  revealChildLimits,
+  showMoreChildren,
+  type FileTreeChildLimits,
+} from "@/lib/file-tree-child-limit"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -607,6 +615,46 @@ interface RenderNodeProps {
   onRequestDownloadFile: (target: FileActionTarget) => void
   onRequestDownloadDir: (target: FileActionTarget) => void
   onRefresh: () => void
+  /** 每个目录最多显示几个子项（见 file-tree-child-limit.ts）。 */
+  childLimits: FileTreeChildLimits
+  onShowMoreChildren: (dirPath: string, total: number) => void
+}
+
+/**
+ * 目录子项超过上限时，列表末尾的「再显示 N 个（共 M 个）」那一行（#3210）。
+ * 缩进和同层的文件行对齐。
+ */
+function ShowMoreChildrenRow({
+  dirPath,
+  depth,
+  shown,
+  total,
+  onShowMore,
+}: {
+  dirPath: string
+  depth: number
+  shown: number
+  total: number
+  onShowMore: (dirPath: string, total: number) => void
+}) {
+  const t = useTranslations("Folder.fileTreeTab")
+  if (shown >= total) return null
+  const count = Math.min(total - shown, FILE_TREE_CHILD_PAGE_SIZE)
+  return (
+    <button
+      type="button"
+      data-testid="file-tree-show-more"
+      className="flex w-max min-w-full items-center rounded py-1 pr-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+      style={{ paddingLeft: `calc(${depth} * 1rem + 0.5rem + 1.25rem)` }}
+      onClick={(event) => {
+        // 别让点击冒泡到外层目录行，触发收起或选中。
+        event.stopPropagation()
+        onShowMore(dirPath, total)
+      }}
+    >
+      {t("showMoreChildren", { count, total })}
+    </button>
+  )
 }
 
 function RenderNode({
@@ -640,6 +688,8 @@ function RenderNode({
   onRequestDownloadFile,
   onRequestDownloadDir,
   onRefresh,
+  childLimits,
+  onShowMoreChildren,
 }: RenderNodeProps) {
   const t = useTranslations("Folder.fileTreeTab")
   const tCommon = useTranslations("Folder.common")
@@ -981,7 +1031,10 @@ function RenderNode({
           }}
         >
           {shouldRenderChildren
-            ? node.children.map((child) => (
+            ? limitChildren(
+                node.children,
+                childLimitFor(childLimits, node.path)
+              ).map((child) => (
                 <RenderNode
                   key={child.path}
                   node={child}
@@ -1014,9 +1067,20 @@ function RenderNode({
                   onRequestDownloadFile={onRequestDownloadFile}
                   onRequestDownloadDir={onRequestDownloadDir}
                   onRefresh={onRefresh}
+                  childLimits={childLimits}
+                  onShowMoreChildren={onShowMoreChildren}
                 />
               ))
             : null}
+          {shouldRenderChildren ? (
+            <ShowMoreChildrenRow
+              dirPath={node.path}
+              depth={depth + 1}
+              shown={childLimitFor(childLimits, node.path)}
+              total={node.children.length}
+              onShowMore={onShowMoreChildren}
+            />
+          ) : null}
         </FileTreeFolder>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -1182,6 +1246,20 @@ export function FileTreeTab() {
   const [focusedTreePath, setFocusedTreePath] = useState<string | undefined>(
     undefined
   )
+  // 每个目录显示到第几个子项（#3210：几千个文件的目录一次全挂进 DOM 会把页面
+  // 卡住好几秒，先只显示一页，点「再显示」再加）。键是目录的相对路径，根是
+  // FILE_TREE_ROOT_PATH。
+  const [childLimits, setChildLimits] = useState<FileTreeChildLimits>(
+    () => new Map()
+  )
+  // 最近一次「在文件树里定位」的路径：子项懒加载回来以后还要据此把上限调大。
+  const [lastRevealPath, setLastRevealPath] = useState<string | null>(null)
+  const handleShowMoreChildren = useCallback(
+    (dirPath: string, total: number) => {
+      setChildLimits((prev) => showMoreChildren(prev, dirPath, total))
+    },
+    []
+  )
   // The tree's single roving-focus host. Keyboard navigation keeps DOM focus
   // here — not on individual rows, which unmount on lazy-load / git refresh and
   // would strand focus — and drives the active row via `focusedTreePath` +
@@ -1340,6 +1418,12 @@ export function FileTreeTab() {
     setFocusedTreePath(selectedTreePath)
   }, [selectedTreePath, folder?.path])
 
+  // 换了文件夹，分批显示的上限和定位记录都从头算（路径是相对当前文件夹的）。
+  useEffect(() => {
+    setChildLimits(new Map())
+    setLastRevealPath(null)
+  }, [folder?.path])
+
   // Handle pending reveal path: expand all ancestor directories once tree is loaded
   const hasNodes = nodes.length > 0
   useEffect(() => {
@@ -1348,6 +1432,7 @@ export function FileTreeTab() {
     // drops the request). Re-runs once folderStale clears on the settled tree.
     if (!pendingRevealPath || !hasNodes || folderStale) return
     consumePendingRevealPath()
+    setLastRevealPath(pendingRevealPath)
     setExpandedPaths((prev) => {
       const next = new Set(prev)
       next.add(FILE_TREE_ROOT_PATH)
@@ -1360,6 +1445,23 @@ export function FileTreeTab() {
       return next
     })
   }, [pendingRevealPath, consumePendingRevealPath, hasNodes, folderStale])
+
+  // 当前打开的文件、选中的行（键盘或点击）和要定位的路径排在某层目录
+  // 的上限之外时，把那一层的上限调大，保证它被渲染出来。子项是懒加载的，所以
+  // nodes 变了也要重算；不用改时 revealChildLimits 返回原表，不会多渲染。
+  useEffect(() => {
+    const targets = [selectedTreePath, focusedTreePath, lastRevealPath].filter(
+      (path): path is string => !!path
+    )
+    if (targets.length === 0) return
+    setChildLimits((prev) =>
+      targets.reduce(
+        (limits, target) =>
+          revealChildLimits(nodes, limits, target, FILE_TREE_ROOT_PATH),
+        prev
+      )
+    )
+  }, [selectedTreePath, focusedTreePath, lastRevealPath, nodes])
 
   const activeSessionTabId = useMemo(() => {
     const activeTab = tabs.find((tab) => tab.id === activeTabId)
@@ -1785,8 +1887,14 @@ export function FileTreeTab() {
   // Flatten what is actually on screen (root + descendants of expanded dirs) so
   // arrow keys can move by visible row.
   const visibleTreeRows = useMemo(
-    () => buildVisibleTreeRows(nodes, expandedPaths, FILE_TREE_ROOT_PATH),
-    [nodes, expandedPaths]
+    () =>
+      buildVisibleTreeRows(
+        nodes,
+        expandedPaths,
+        FILE_TREE_ROOT_PATH,
+        childLimits
+      ),
+    [nodes, expandedPaths, childLimits]
   )
 
   const expandTreePath = useCallback((path: string) => {
@@ -2997,7 +3105,10 @@ export function FileTreeTab() {
                     */}
                       <ContextMenuTrigger asChild>
                         <RootDropFolder name={rootNodeName} dnd={treeDndValue}>
-                          {nodes.map((node) => (
+                          {limitChildren(
+                            nodes,
+                            childLimitFor(childLimits, FILE_TREE_ROOT_PATH)
+                          ).map((node) => (
                             <RenderNode
                               key={node.path}
                               node={node}
@@ -3044,8 +3155,20 @@ export function FileTreeTab() {
                                 void handleRequestDownloadDir(target)
                               }
                               onRefresh={fetchTree}
+                              childLimits={childLimits}
+                              onShowMoreChildren={handleShowMoreChildren}
                             />
                           ))}
+                          <ShowMoreChildrenRow
+                            dirPath={FILE_TREE_ROOT_PATH}
+                            depth={1}
+                            shown={childLimitFor(
+                              childLimits,
+                              FILE_TREE_ROOT_PATH
+                            )}
+                            total={nodes.length}
+                            onShowMore={handleShowMoreChildren}
+                          />
                         </RootDropFolder>
                       </ContextMenuTrigger>
                       <ContextMenuContent>

@@ -3499,6 +3499,7 @@
       "attachToCurrentSession": "Add to session",
       "compareWithBranch": "Compare with branch...",
       "reloadFromDisk": "Reload from disk",
+      "showMoreChildren": "Show {count} more ({total} total)",
       "new": "New",
       "newFile": "File",
       "newDirectory": "Directory",

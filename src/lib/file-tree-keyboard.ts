@@ -1,4 +1,9 @@
 import type { FileTreeNode } from "@/lib/types"
+import {
+  childLimitFor,
+  limitChildren,
+  type FileTreeChildLimits,
+} from "@/lib/file-tree-child-limit"
 
 /**
  * Keyboard navigation model for the workspace file tree.
@@ -23,11 +28,15 @@ export interface VisibleTreeRow {
  * Flatten the tree into the exact order rows are rendered, including the
  * synthetic root row (`rootPath`) that wraps the top-level nodes. Only expanded
  * directories are descended into, mirroring what is actually mounted.
+ *
+ * 传了 childLimits 时，每个目录只算前「上限」个子项，和分批显示的渲染一致
+ * （见 file-tree-child-limit.ts）；不传就不截。
  */
 export function buildVisibleTreeRows(
   nodes: readonly FileTreeNode[],
   expandedPaths: ReadonlySet<string>,
-  rootPath: string
+  rootPath: string,
+  childLimits?: FileTreeChildLimits
 ): VisibleTreeRow[] {
   const rows: VisibleTreeRow[] = []
   const rootExpanded = expandedPaths.has(rootPath)
@@ -38,7 +47,10 @@ export function buildVisibleTreeRows(
     isExpanded: rootExpanded,
   })
 
-  const walk = (items: readonly FileTreeNode[], parentPath: string) => {
+  const walk = (all: readonly FileTreeNode[], parentPath: string) => {
+    const items = childLimits
+      ? limitChildren(all, childLimitFor(childLimits, parentPath))
+      : all
     for (const item of items) {
       if (item.kind === "file") {
         rows.push({

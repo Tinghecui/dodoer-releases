@@ -3499,6 +3499,7 @@
       "attachToCurrentSession": "Zur Sitzung hinzufügen",
       "compareWithBranch": "Mit Branch vergleichen...",
       "reloadFromDisk": "Von Datenträger neu laden",
+      "showMoreChildren": "{count} weitere anzeigen ({total} insgesamt)",
       "new": "Neu",
       "newFile": "Datei",
       "newDirectory": "Verzeichnis",

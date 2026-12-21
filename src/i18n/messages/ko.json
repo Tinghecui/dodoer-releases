@@ -3499,6 +3499,7 @@
       "attachToCurrentSession": "세션에 추가",
       "compareWithBranch": "브랜치와 비교...",
       "reloadFromDisk": "디스크에서 다시 불러오기",
+      "showMoreChildren": "{count}개 더 보기 (총 {total}개)",
       "new": "새로 만들기",
       "newFile": "파일",
       "newDirectory": "디렉터리",

@@ -3499,6 +3499,7 @@
       "attachToCurrentSession": "添加到會話",
       "compareWithBranch": "與分支比較...",
       "reloadFromDisk": "從磁碟重新載入",
+      "showMoreChildren": "再顯示 {count} 個（共 {total} 個）",
       "new": "新建",
       "newFile": "檔案",
       "newDirectory": "目錄",

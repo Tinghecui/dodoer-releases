@@ -3499,6 +3499,7 @@
       "attachToCurrentSession": "セッションに追加",
       "compareWithBranch": "ブランチと比較...",
       "reloadFromDisk": "ディスクから再読み込み",
+      "showMoreChildren": "さらに {count} 件を表示（全 {total} 件）",
       "new": "新規作成",
       "newFile": "ファイル",
       "newDirectory": "ディレクトリ",

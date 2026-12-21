@@ -3499,6 +3499,7 @@
       "attachToCurrentSession": "إضافة إلى الجلسة",
       "compareWithBranch": "المقارنة مع الفرع...",
       "reloadFromDisk": "إعادة التحميل من القرص",
+      "showMoreChildren": "عرض {count} أخرى (من أصل {total})",
       "new": "جديد",
       "newFile": "ملف",
       "newDirectory": "مجلد",

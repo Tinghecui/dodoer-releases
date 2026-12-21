@@ -5273,6 +5273,107 @@ describe("out-of-turn wire guard + background activity", () => {
     }
   )
 
+  // #2940：Claude Code 的命令跑的时候不往卡片里送输出，停止时卡片里什么都
+  // 没有。用户点过停止，这条调用随后报的拒绝原文照样算被停止：记成 cancelled，
+  // 下一条消息告诉智能体是被中途停止的。
+  it.each([
+    ["after the turn ended", true],
+    ["before the turn ended", false],
+  ])(
+    "marks a stopped command with no streamed output as stopped when Claude reports it declined %s",
+    async (_label, reportAfterStop) => {
+      const originalRaf = globalThis.requestAnimationFrame
+      const originalCancelRaf = globalThis.cancelAnimationFrame
+      const frames: FrameRequestCallback[] = []
+      vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+        frames.push(cb)
+        return frames.length
+      })
+      vi.stubGlobal("cancelAnimationFrame", () => {})
+      const runFrames = () =>
+        act(() => {
+          while (frames.length > 0) frames.shift()!(0)
+        })
+      try {
+        const handlers = await mountOwnerConnection()
+        let seq = 0
+        const emit = (event: Record<string, unknown>) =>
+          emitAcpEvent(handlers, {
+            seq: ++seq,
+            connection_id: "spawned-conn",
+            ...event,
+          } as EventEnvelope)
+        const declined =
+          "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
+        emit({ type: "session_started", session_id: "sess-1" })
+        emit({ type: "status_changed", status: "prompting" })
+        emit({
+          type: "tool_call",
+          tool_call_id: "toolu_loop",
+          title: "for i in $(seq 1 40)",
+          kind: "execute",
+          status: "in_progress",
+          content: null,
+          raw_input: JSON.stringify({
+            command: "for i in $(seq 1 40); do echo C4-$i; sleep 1; done",
+          }),
+          raw_output: null,
+        })
+        runFrames()
+        // 用户点停止。
+        h.acpCancel.mockResolvedValue(undefined)
+        await act(async () => {
+          await h.actions!.cancel(TAB)
+        })
+        const report = () => {
+          emit({
+            type: "tool_call_update",
+            tool_call_id: "toolu_loop",
+            title: null,
+            status: "failed",
+            content: null,
+            raw_input: null,
+            raw_output: declined,
+          })
+          runFrames()
+        }
+        if (!reportAfterStop) report()
+        emit({
+          type: "turn_complete",
+          session_id: "sess-1",
+          stop_reason: "cancelled",
+        })
+        if (reportAfterStop) report()
+
+        const conn = h.store!.getConnection(TAB)!
+        const shown = reportAfterStop
+          ? conn.cancelledTurn!.message
+          : conn.liveMessage!
+        const call = shown.content.find((b) => b.type === "tool_call")
+        expect(call).toMatchObject({ info: { status: "cancelled" } })
+
+        h.acpPrompt.mockResolvedValue(undefined)
+        await act(async () => {
+          await h.actions!.sendPrompt(TAB, [
+            { type: "text", text: "输出到第几行了？" },
+          ])
+        })
+        const call0 = h.acpPrompt.mock.calls[h.acpPrompt.mock.calls.length - 1]
+        expect(call0[1]).toEqual([{ type: "text", text: "输出到第几行了？" }])
+        const suffix = call0[5] as Array<{ type: string; text?: string }>
+        expect(suffix).toHaveLength(1)
+        expect(suffix[0].text).toContain("被用户中途停止")
+        expect(suffix[0].text).toContain(
+          "for i in $(seq 1 40); do echo C4-$i; sleep 1; done"
+        )
+        expect(suffix[0].text).toContain("拿不到停止前的输出")
+      } finally {
+        vi.stubGlobal("requestAnimationFrame", originalRaf)
+        vi.stubGlobal("cancelAnimationFrame", originalCancelRaf)
+      }
+    }
+  )
+
   it("sends a prompt untouched when the last turn was not stopped", async () => {
     const handlers = await mountOwnerConnection()
     emitAcpEvent(handlers, {

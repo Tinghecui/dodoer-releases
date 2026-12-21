@@ -84,7 +84,9 @@ export function buildStoppedToolNote(
       `命令：${escapeTags(commandOf(call))}`,
       output
         ? `停止前已经输出（最多保留最后 ${STOPPED_TOOL_NOTE_OUTPUT_CHARS} 字）：\n${output}`
-        : "停止前没有输出。",
+        : // Claude Code 的命令跑的时候不送输出，停止时一行都没收到不等于
+          // 命令没输出过；说拿不到，免得模型以为命令没执行。
+          "拿不到停止前的输出（命令跑的时候没有把输出传过来），命令可能已经输出了一部分，不是没有执行。",
     ].join("\n")
   })
   return (

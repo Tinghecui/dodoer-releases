@@ -655,6 +655,13 @@ export interface ConnectionState {
    */
   cancelledTurn: CancelledTurnReports | null
   /**
+   * #2940：用户点停止那一刻这一轮还没跑完的调用。Claude Code 的命令跑的时候
+   * 不往卡片里送输出，停止时卡片里可能什么都没有；这些调用随后报的 `failed`
+   * 加拒绝原文照样算被停止（`mergeToolCallUpdate`）。新一轮开始时清掉；没有
+   * 这个字段读作没点过停止。
+   */
+  stopRequestedCalls?: ReadonlySet<string> | null
+  /**
    * Client-local: the user dismissed (X) the stale banner for the CURRENT
    * drift. Hides the banner without touching the underlying `configStale`
    * state. Reset to `false` whenever a fresh `session_config_stale` arrives (a
@@ -874,6 +881,7 @@ type Action =
       pendingQuestion: PendingQuestion
     }
   | { type: "CLEAR_PENDING_QUESTION"; contextKey: string }
+  | { type: "STOP_REQUESTED"; contextKey: string }
   | {
       type: "SET_ASK_QUESTION"
       contextKey: string
@@ -2045,14 +2053,17 @@ type ToolCallUpdateAction = Extract<Action, { type: "TOOL_CALL_UPDATE" }>
  *  so a report lands the same way on either side of the turn's end. */
 function mergeToolCallUpdate(
   info: ToolCallInfo,
-  update: ToolCallUpdateAction
+  update: ToolCallUpdateAction,
+  stopRequested = false
 ): ToolCallInfo {
-  // #2940：命令已经输出了一些行，Claude 又用「The user doesn't want to
-  // proceed…」把它报成 failed：这是用户点停止打断的（真被拒绝的调用不会先有
-  // 输出）。已经输出的行留着，不让这句拒绝原文盖掉；调用记成被打断。
+  // #2940：命令已经输出了一些行，或者用户点停止时它还在跑（`stopRequested`，
+  // Claude Code 的命令跑的时候不送输出，卡片里可能什么都没有），Claude 又用
+  // 「The user doesn't want to proceed…」把它报成 failed：这是用户点停止打断
+  // 的（真被拒绝的调用不会先有输出，也不会在用户点停止后才报）。已经输出的行
+  // 留着，不让这句拒绝原文盖掉；调用记成被打断。
   const stoppedMidRun =
     update.status === "failed" &&
-    info.raw_output_chunks.length > 0 &&
+    (info.raw_output_chunks.length > 0 || stopRequested) &&
     !update.raw_output_append &&
     isClaudeDeclinedResult(update.raw_output ?? update.content)
   const output =
@@ -2651,6 +2662,7 @@ function connectionsReducer(
         updated.outOfTurnToolCalls = null
         // A new turn ends the window in which a stopped one's reports land.
         updated.cancelledTurn = null
+        updated.stopRequestedCalls = null
         // The predicted prompt was for this prompt's place, so it is spent
         // whatever the user sent (the backend clears its copy the same way).
         updated.promptSuggestion = null
@@ -2955,7 +2967,11 @@ function connectionsReducer(
           ...prev.content.slice(0, existingIndex),
           {
             type: "tool_call" as const,
-            info: mergeToolCallUpdate(block.info, action),
+            info: mergeToolCallUpdate(
+              block.info,
+              action,
+              conn.stopRequestedCalls?.has(action.tool_call_id) ?? false
+            ),
           },
           ...prev.content.slice(existingIndex + 1),
         ]
@@ -3136,6 +3152,27 @@ function connectionsReducer(
         ...conn,
         pendingQuestion: action.pendingQuestion,
       })
+      return next
+    }
+
+    case "STOP_REQUESTED": {
+      // #2940：记下用户点停止时这一轮还没跑完的调用。
+      const conn = state.get(action.contextKey)
+      if (!conn || conn.status !== "prompting" || !conn.liveMessage) {
+        return state
+      }
+      const open = new Set<string>()
+      for (const block of conn.liveMessage.content) {
+        if (
+          block.type === "tool_call" &&
+          toolStatusUnsettled(block.info.status)
+        ) {
+          open.add(block.info.tool_call_id)
+        }
+      }
+      if (open.size === 0) return state
+      const next = new Map(state)
+      next.set(action.contextKey, { ...conn, stopRequestedCalls: open })
       return next
     }
 
@@ -9537,6 +9574,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     async (contextKey: string) => {
       const conn = storeRef.current.connections.get(contextKey)
       if (!conn) return
+      // #2940：先记下还在跑的调用，Claude 随后把它们报成「拒绝」时认得出是
+      // 被停止的。
+      dispatch({ type: "STOP_REQUESTED", contextKey })
       try {
         await acpCancel(conn.connectionId)
       } catch (e) {
@@ -9553,7 +9593,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         throw e
       }
     },
-    [markConnectionGone]
+    [dispatch, markConnectionGone]
   )
 
   const goalControl = useCallback(

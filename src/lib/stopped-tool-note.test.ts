@@ -35,7 +35,7 @@ describe("buildStoppedToolNote", () => {
     expect(note).not.toContain("x".repeat(STOPPED_TOOL_NOTE_OUTPUT_CHARS + 1))
   })
 
-  it("says there was no output rather than quoting the decline sentence", () => {
+  it("says the output is unavailable rather than quoting the decline sentence", () => {
     const note = buildStoppedToolNote([
       call({
         raw_output_chunks: [
@@ -43,7 +43,17 @@ describe("buildStoppedToolNote", () => {
         ],
       }),
     ])!
-    expect(note).toContain("停止前没有输出。")
+    expect(note).toContain("拿不到停止前的输出")
+  })
+
+  // #2940：Claude Code 的命令跑的时候不送输出，停止时一行都没收到：照样说明
+  // 是被中途停止的，不说「没有输出」（命令可能已经输出了一部分）。
+  it("still explains a stopped call when no output was received", () => {
+    const note = buildStoppedToolNote([call({ raw_output_chunks: [] })])!
+    expect(note).toContain("被用户中途停止")
+    expect(note).toContain("命令：seq 1 40")
+    expect(note).toContain("拿不到停止前的输出")
+    expect(note).not.toContain("停止前没有输出")
   })
 
   it("cannot be closed early by a tag inside the command or its output", () => {

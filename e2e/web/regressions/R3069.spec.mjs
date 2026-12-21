@@ -92,14 +92,20 @@ async function commentInputOnTop(page) {
   })
 }
 
-// 留言栏所在那一行的宽度
-async function rowWidth(page) {
+// 留言栏所在那一行和对话列的宽度差：在同一次 evaluate 里一起量（同一时刻的布局）。
+// 分两次量时，刚收起的辅助面板还在滑（约 240ms），这一行还在变宽，
+// 两次量到的是不同时刻的宽度，会差出十来像素（#3208）。量不到返回一个很大的数（算没过）。
+async function rowColumnGap(page) {
   return page.evaluate(() => {
     const aside = Array.from(
       document.querySelectorAll("[data-comments-sidebar]")
     ).find((el) => el.getBoundingClientRect().width > 0)
     const row = aside?.closest("[data-conversation-row]")
-    return row ? row.getBoundingClientRect().width : -1
+    const column = row?.firstElementChild ?? null
+    if (!row || !column) return 1e9
+    return Math.abs(
+      row.getBoundingClientRect().width - column.getBoundingClientRect().width
+    )
   })
 }
 
@@ -150,11 +156,13 @@ test("R3069 开着文件标签时自己会话的留言栏把对话挤成窄条",
         await expect
           .poll(() => conversationWidth(page), { timeout: 10_000 })
           .toBeGreaterThanOrEqual(300)
-        const row = await rowWidth(page)
-        expect(
-          Math.abs((await conversationWidth(page)) - row),
-          "对话列没占满整行（还在被留言栏挤）"
-        ).toBeLessThanOrEqual(2)
+        // 同一时刻量行宽和列宽，并等布局稳定（辅助面板滑完）再判
+        await expect
+          .poll(() => rowColumnGap(page), {
+            timeout: 10_000,
+            message: "对话列没占满整行（还在被留言栏挤）",
+          })
+          .toBeLessThanOrEqual(2)
         await expect
           .poll(() => commentInputOnTop(page), { timeout: 10_000 })
           .toBe(true)

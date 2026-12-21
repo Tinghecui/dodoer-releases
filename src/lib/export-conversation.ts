@@ -92,6 +92,12 @@ function formatTokens(usage: TurnUsage, labels: ExportLabels): string {
   return parts.join(" | ")
 }
 
+/** Markdown 表格的一个格子：竖线转义成 \|、换行换成空格，不然 GFM 会把它拆成
+ *  好几格或断开这一行（#3211）。 */
+function mdCell(text: string): string {
+  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ")
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -362,26 +368,27 @@ function metadataMarkdown(
   lines.push(`| | |`)
   lines.push(`|---|---|`)
   lines.push(
-    `| **${labels.agent}** | ${getAgentLabel(summary.agent_type) ?? summary.agent_type} |`
+    `| **${labels.agent}** | ${mdCell(getAgentLabel(summary.agent_type) ?? summary.agent_type)} |`
   )
-  if (summary.model) lines.push(`| **${labels.model}** | ${summary.model} |`)
+  if (summary.model)
+    lines.push(`| **${labels.model}** | ${mdCell(summary.model)} |`)
   lines.push(
-    `| **${labels.status}** | ${localizeStatus(summary.status, labels)} |`
+    `| **${labels.status}** | ${mdCell(localizeStatus(summary.status, labels))} |`
   )
   lines.push(
-    `| **${labels.started}** | ${formatTimestamp(summary.created_at)} |`
+    `| **${labels.started}** | ${mdCell(formatTimestamp(summary.created_at))} |`
   )
   if (summary.updated_at)
     lines.push(
-      `| **${labels.updated}** | ${formatTimestamp(summary.updated_at)} |`
+      `| **${labels.updated}** | ${mdCell(formatTimestamp(summary.updated_at))} |`
     )
   if (stats?.total_usage)
     lines.push(
-      `| **${labels.tokens}** | ${formatTokens(stats.total_usage, labels)} |`
+      `| **${labels.tokens}** | ${mdCell(formatTokens(stats.total_usage, labels))} |`
     )
   if (stats?.total_duration_ms)
     lines.push(
-      `| **${labels.duration}** | ${formatDuration(stats.total_duration_ms)} |`
+      `| **${labels.duration}** | ${mdCell(formatDuration(stats.total_duration_ms))} |`
     )
   return lines.join("\n")
 }

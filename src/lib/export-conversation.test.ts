@@ -475,3 +475,59 @@ describe("Markdown in an exported HTML reply", () => {
     expect(contents.match(/class="message assistant"/g)).toHaveLength(1)
   })
 })
+
+// 导出 Markdown 时，元数据表格的单元格里的竖线要转义，不然令牌统计会被拆成好几格，
+// 表头只有两列，多出来的格子被丢掉（#3211）。
+describe("the metadata table in an exported Markdown file", () => {
+  async function exportedMarkdown(
+    data: ExportConversationData
+  ): Promise<string> {
+    mockIsDesktop.mockReturnValue(true)
+    mockSave.mockResolvedValue("/Users/me/out.md")
+    mockInvoke.mockResolvedValue(undefined)
+    await exportAsMarkdown(data)
+    return (mockInvoke.mock.calls[0][1] as { contents: string }).contents
+  }
+
+  // 去掉转义过的 \| 以后数剩下的竖线：两列的一行正好 3 个。
+  function cellSeparators(line: string): number {
+    return line.replace(/\\\|/g, "").split("|").length - 1
+  }
+
+  function rowOf(contents: string, label: string): string {
+    const row = contents.split("\n").find((l) => l.startsWith(`| **${label}**`))
+    expect(row).toBeDefined()
+    return row!
+  }
+
+  it("keeps all token counts in one cell", async () => {
+    const data = makeData()
+    data.sessionStats = {
+      total_usage: {
+        input_tokens: 8,
+        output_tokens: 356,
+        cache_read_input_tokens: 60262,
+        cache_creation_input_tokens: 20418,
+      },
+      total_tokens: null,
+      total_duration_ms: 0,
+      context_window_used_tokens: null,
+      context_window_max_tokens: null,
+      context_window_usage_percent: null,
+    }
+    const row = rowOf(await exportedMarkdown(data), "Tokens")
+    expect(cellSeparators(row)).toBe(3)
+    expect(row).toContain("Input: 8")
+    expect(row).toContain("Output: 356")
+    expect(row).toContain(`Cache read: ${(60262).toLocaleString()}`)
+    expect(row).toContain(`Cache write: ${(20418).toLocaleString()}`)
+  })
+
+  it("escapes a pipe in the model name", async () => {
+    const data = makeData()
+    data.summary.model = "made-up|model"
+    const row = rowOf(await exportedMarkdown(data), "Model")
+    expect(cellSeparators(row)).toBe(3)
+    expect(row).toContain("made-up\\|model")
+  })
+})

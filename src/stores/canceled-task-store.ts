@@ -67,14 +67,34 @@ export function publishCanceledTasks(tasks: Iterable<WorkTask>): void {
 /** Whether conversation `conversationId` is the session of a canceled task.
  *  `persisted` 是会话摘要里的 `task_canceled`：列表里没有哪个任务用这个会话
  *  （任务已删除，或列表还没加载）时用它。 */
+function isCanceledTaskIn(
+  s: CanceledTaskState,
+  conversationId: number | null | undefined,
+  persisted?: boolean
+): boolean {
+  if (conversationId == null) return false
+  if (s.conversationIds.has(conversationId)) return true
+  if (s.taskConversationIds.has(conversationId)) return false
+  return persisted === true
+}
+
 export function useIsCanceledTaskConversation(
   conversationId: number | null | undefined,
   persisted?: boolean
 ): boolean {
-  return useCanceledTaskStore((s) => {
-    if (conversationId == null) return false
-    if (s.conversationIds.has(conversationId)) return true
-    if (s.taskConversationIds.has(conversationId)) return false
-    return persisted === true
-  })
+  return useCanceledTaskStore((s) =>
+    isCanceledTaskIn(s, conversationId, persisted)
+  )
+}
+
+/** 同 {@link useIsCanceledTaskConversation}，不订阅，给导出这类一次性读用。 */
+export function isCanceledTaskConversationNow(
+  conversationId: number | null | undefined,
+  persisted?: boolean
+): boolean {
+  return isCanceledTaskIn(
+    useCanceledTaskStore.getState(),
+    conversationId,
+    persisted
+  )
 }

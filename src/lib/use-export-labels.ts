@@ -13,6 +13,7 @@ import type { ExportLabels } from "@/lib/export-conversation"
 export function useExportLabels(): ExportLabels {
   const tExport = useTranslations("Folder.conversation.exportLabels")
   const tStatus = useTranslations("Folder.statusLabels")
+  const tSidebar = useTranslations("Folder.sidebar")
   return useMemo<ExportLabels>(
     () => ({
       untitledConversation: tExport("untitledConversation"),
@@ -33,13 +34,20 @@ export function useExportLabels(): ExportLabels {
       toolResult: tExport("toolResult"),
       toolError: tExport("toolError"),
       turnFailed: tExport("turnFailed"),
+      unsent: tExport("unsent"),
       statusLabels: {
         in_progress: tStatus("in_progress"),
         pending_review: tStatus("pending_review"),
         completed: tStatus("completed"),
         cancelled: tStatus("cancelled"),
       },
+      // 侧栏的状态说法，导出表头和侧栏一致（#3212）。
+      sidebarStatusLabels: {
+        statusCancelledBadge: tSidebar("statusCancelledBadge"),
+        statusInterruptedBadge: tSidebar("statusInterruptedBadge"),
+        statusTaskDeletedBadge: tSidebar("statusTaskDeletedBadge"),
+      },
     }),
-    [tExport, tStatus]
+    [tExport, tStatus, tSidebar]
   )
 }

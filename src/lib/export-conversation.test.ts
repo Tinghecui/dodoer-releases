@@ -72,7 +72,9 @@ function makeLabels(): ExportLabels {
     toolResult: "Tool result",
     toolError: "Tool error",
     turnFailed: "Turn failed",
+    unsent: "Not sent",
     statusLabels: {},
+    sidebarStatusLabels: {},
   }
 }
 
@@ -473,6 +475,73 @@ describe("Markdown in an exported HTML reply", () => {
   it("skips a turn with nothing to show", async () => {
     const contents = await exportedHtml()
     expect(contents.match(/class="message assistant"/g)).toHaveLength(1)
+  })
+})
+
+// 第一句没发出去的会话（#3212）：状态照侧栏写，排队区里没发出的话写进正文。
+describe("a conversation whose message was never sent", () => {
+  function unsentData(): ExportConversationData {
+    const data = makeData()
+    data.summary.status = "cancelled"
+    data.turns = []
+    data.statusText = "Turn incomplete"
+    data.unsentMessages = [
+      {
+        text: "first line <b>B</b>\nplease reply",
+        failureMessage: "unsure whether it was sent",
+      },
+      { text: "still queued", failureMessage: null },
+    ]
+    return data
+  }
+
+  async function exported(
+    run: (data: ExportConversationData) => Promise<unknown>
+  ): Promise<string> {
+    mockIsDesktop.mockReturnValue(true)
+    mockSave.mockResolvedValue("/Users/me/out")
+    mockInvoke.mockResolvedValue(undefined)
+    await run(unsentData())
+    return (mockInvoke.mock.calls[0][1] as { contents: string }).contents
+  }
+
+  it("Markdown uses the sidebar status and lists the unsent message", async () => {
+    const contents = await exported(exportAsMarkdown)
+    expect(contents).toContain("| **Status** | Turn incomplete |")
+    expect(contents).not.toContain("| **Status** | cancelled |")
+    expect(contents).toContain("## User · Not sent")
+    expect(contents).toContain("first line <b>B</b>\nplease reply")
+    expect(contents).toContain("> unsure whether it was sent")
+    expect(contents).toContain("still queued")
+  })
+
+  it("HTML uses the sidebar status and lists the unsent message", async () => {
+    const contents = await exported(exportAsHtml)
+    expect(contents).toContain(
+      "<tr><td>Status</td><td>Turn incomplete</td></tr>"
+    )
+    expect(contents).toContain('<div class="message user unsent">')
+    expect(contents).toContain("User · Not sent")
+    expect(contents).toContain(
+      "first line &lt;b&gt;B&lt;/b&gt;<br>please reply"
+    )
+    expect(contents).toContain(
+      '<div class="unsent-reason">unsure whether it was sent</div>'
+    )
+    expect(contents).toContain("still queued")
+  })
+
+  it("without statusText falls back to the status label", async () => {
+    mockIsDesktop.mockReturnValue(true)
+    mockSave.mockResolvedValue("/Users/me/out")
+    mockInvoke.mockResolvedValue(undefined)
+    const data = makeData()
+    data.labels.statusLabels = { completed: "Done" }
+    await exportAsMarkdown(data)
+    const contents = (mockInvoke.mock.calls[0][1] as { contents: string })
+      .contents
+    expect(contents).toContain("| **Status** | Done |")
+    expect(contents).not.toContain("Not sent")
   })
 })
 

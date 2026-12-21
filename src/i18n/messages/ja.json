@@ -2583,7 +2583,8 @@
         "system": "システム",
         "toolResult": "結果",
         "toolError": "エラー",
-        "turnFailed": "ターン失敗"
+        "turnFailed": "ターン失敗",
+        "unsent": "未送信"
       },
       "moreActions": "その他の操作"
     },

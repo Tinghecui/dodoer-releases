@@ -2,10 +2,17 @@ import { describe, expect, it, vi } from "vitest"
 
 import {
   canExportConversationTab,
+  exportStatusText,
   loadConversationExportDetail,
+  loadUnsentMessages,
   type ExportRuntimeSession,
 } from "@/lib/conversation-export-source"
-import type { DbConversationDetail } from "@/lib/types"
+import type { ExportLabels } from "@/lib/export-conversation"
+import type {
+  DbConversationDetail,
+  DbConversationSummary,
+  ServerQueuedMessage,
+} from "@/lib/types"
 
 const DB_ID = 42
 const VIRTUAL_KEY = -7
@@ -142,5 +149,93 @@ describe("loadConversationExportDetail：打开会话后又聊过", () => {
     )
     expect(fetchDetail).not.toHaveBeenCalled()
     expect(result).toBe(local)
+  })
+})
+
+// 第一句没发出去的会话（#3212）：导出的状态照侧栏写，排队区里没发出的话要带上。
+describe("exportStatusText", () => {
+  const labels = {
+    statusLabels: { cancelled: "已取消", completed: "已完成" },
+    sidebarStatusLabels: {
+      statusCancelledBadge: "本轮未完成",
+      statusInterruptedBadge: "被打断",
+      statusTaskDeletedBadge: "任务已删除",
+    },
+  } as unknown as ExportLabels
+
+  function summary(
+    patch: Partial<DbConversationSummary>
+  ): DbConversationSummary {
+    return {
+      id: DB_ID,
+      status: "cancelled",
+      interrupted_at: null,
+      task_canceled: false,
+      task_deleted: false,
+      ...patch,
+    } as DbConversationSummary
+  }
+
+  it("没被打断、也不是取消了的任务的 cancelled 写「本轮未完成」", () => {
+    expect(exportStatusText(summary({}), labels, false)).toBe("本轮未完成")
+  })
+
+  it("被打断的写「被打断」，取消了的任务写「已取消」", () => {
+    expect(
+      exportStatusText(
+        summary({ interrupted_at: "2026-12-01T00:00:00Z" }),
+        labels,
+        false
+      )
+    ).toBe("被打断")
+    expect(exportStatusText(summary({}), labels, true)).toBe("已取消")
+  })
+
+  it("别的状态照旧用状态标签", () => {
+    expect(
+      exportStatusText(summary({ status: "completed" }), labels, false)
+    ).toBe("已完成")
+  })
+})
+
+describe("loadUnsentMessages", () => {
+  function item(patch: Partial<ServerQueuedMessage>): ServerQueuedMessage {
+    return {
+      id: "q1",
+      conversationId: DB_ID,
+      blocks: [{ type: "text", text: "第一句：请只回复 OK" }],
+      modeId: null,
+      status: "failed",
+      failureKind: "send_failed",
+      failureMessage: "不确定发出去没有",
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-01T00:00:00Z",
+      ...patch,
+    }
+  }
+
+  it("发送失败的和还在排队的都带上，已发出的不带", async () => {
+    const listQueue = vi.fn().mockResolvedValue([
+      item({}),
+      item({
+        id: "q2",
+        status: "queued",
+        failureKind: null,
+        failureMessage: null,
+        blocks: [{ type: "text", text: "第二句" }],
+      }),
+      item({ id: "q3", status: "sent", failureMessage: null }),
+    ])
+    const result = await loadUnsentMessages(DB_ID, listQueue)
+    expect(listQueue).toHaveBeenCalledWith(DB_ID)
+    expect(result).toEqual([
+      { text: "第一句：请只回复 OK", failureMessage: "不确定发出去没有" },
+      { text: "第二句", failureMessage: null },
+    ])
+  })
+
+  it("排队区取不到时返回空，不让导出失败", async () => {
+    const listQueue = vi.fn().mockRejectedValue(new Error("offline"))
+    await expect(loadUnsentMessages(DB_ID, listQueue)).resolves.toEqual([])
   })
 })

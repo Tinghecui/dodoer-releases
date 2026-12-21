@@ -2583,7 +2583,8 @@
         "system": "系統",
         "toolResult": "結果",
         "toolError": "錯誤",
-        "turnFailed": "本輪失敗"
+        "turnFailed": "本輪失敗",
+        "unsent": "未送出"
       },
       "moreActions": "更多操作"
     },

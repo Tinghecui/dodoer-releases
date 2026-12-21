@@ -2583,7 +2583,8 @@
         "system": "시스템",
         "toolResult": "결과",
         "toolError": "오류",
-        "turnFailed": "턴 실패"
+        "turnFailed": "턴 실패",
+        "unsent": "전송되지 않음"
       },
       "moreActions": "추가 작업"
     },

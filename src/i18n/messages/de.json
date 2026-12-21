@@ -2583,7 +2583,8 @@
         "system": "System",
         "toolResult": "Ergebnis",
         "toolError": "Fehler",
-        "turnFailed": "Runde fehlgeschlagen"
+        "turnFailed": "Runde fehlgeschlagen",
+        "unsent": "Nicht gesendet"
       },
       "moreActions": "Weitere Aktionen"
     },

@@ -1,6 +1,19 @@
+import { conversationStatusLabelKey } from "@/components/conversations/conversation-status-label"
+import { isInterruptedTurn } from "@/components/conversations/interrupted-turn-bar"
+import type {
+  ExportLabels,
+  ExportUnsentMessage,
+} from "@/lib/export-conversation"
 import { hasImageRefs } from "@/lib/image-ref"
 import { isWindowedDetail } from "@/lib/turn-window"
-import type { DbConversationDetail, MessageTurn } from "@/lib/types"
+import { STATUS_ORDER } from "@/lib/types"
+import type {
+  ConversationStatus,
+  DbConversationDetail,
+  DbConversationSummary,
+  MessageTurn,
+  ServerQueuedMessage,
+} from "@/lib/types"
 
 /** 导出要用的标签信息：正式会话号，和运行时用的 key（草稿开的标签是负数）。 */
 export interface ExportTabIds {
@@ -67,4 +80,75 @@ export async function loadConversationExportDetail(
   return fetchDetail(session?.dbConversationId ?? conversationId, {
     imagesByRef: false,
   })
+}
+
+/**
+ * 导出表头里的状态文字，和侧栏同一套说法（#3212）：`cancelled` 没被打断、
+ * 也不是取消了的任务时写「本轮未完成」，不写「已取消」。
+ * `taskCanceled` 由调用方按任务列表算（同 `useIsCanceledTaskConversation`）。
+ */
+export function exportStatusText(
+  summary: Pick<
+    DbConversationSummary,
+    "status" | "interrupted_at" | "task_deleted"
+  >,
+  labels: Pick<ExportLabels, "statusLabels" | "sidebarStatusLabels">,
+  taskCanceled: boolean
+): string {
+  const status = summary.status
+  if (!(STATUS_ORDER as string[]).includes(status)) return status
+  const label = conversationStatusLabelKey({
+    status: status as ConversationStatus,
+    interrupted: isInterruptedTurn(summary),
+    taskCanceled,
+    taskDeleted: summary.task_deleted === true,
+  })
+  const table =
+    label.scope === "sidebar" ? labels.sidebarStatusLabels : labels.statusLabels
+  return table[label.key] ?? status
+}
+
+/** 一条排队消息里能写进导出的文字：文字块原样，附件写名字。 */
+function queuedMessageText(item: ServerQueuedMessage): string {
+  return item.blocks
+    .map((block) => {
+      switch (block.type) {
+        case "text":
+          return block.text
+        case "resource_link":
+          return block.name
+        case "resource":
+          return block.uri
+        default:
+          return ""
+      }
+    })
+    .filter((text) => text.trim().length > 0)
+    .join("\n\n")
+}
+
+/**
+ * 排队区里没发出的用户消息（#3212）：第一句就没发出去的会话，那句话不在
+ * 会话记录里，只在排队区。发送失败的、还在排队的、正在发的都带上（已发出的
+ * 已经在会话记录里），发送失败的附上失败原文。排队区取不到时返回空，导出照常。
+ */
+export async function loadUnsentMessages(
+  conversationId: number,
+  listQueue: (conversationId: number) => Promise<ServerQueuedMessage[]>
+): Promise<ExportUnsentMessage[]> {
+  let items: ServerQueuedMessage[]
+  try {
+    items = await listQueue(conversationId)
+  } catch (err) {
+    console.warn("[export] 读排队区失败，导出不带没发出的消息：", err)
+    return []
+  }
+  return items
+    .filter((item) => item.status !== "sent")
+    .map((item) => ({
+      text: queuedMessageText(item),
+      failureMessage:
+        item.status === "failed" ? (item.failureMessage ?? null) : null,
+    }))
+    .filter((m) => m.text.trim().length > 0)
 }

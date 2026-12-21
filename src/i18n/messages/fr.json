@@ -2583,7 +2583,8 @@
         "system": "Système",
         "toolResult": "Résultat",
         "toolError": "Erreur",
-        "turnFailed": "Échec du tour"
+        "turnFailed": "Échec du tour",
+        "unsent": "Non envoyé"
       },
       "moreActions": "Plus d’actions"
     },

@@ -2583,7 +2583,8 @@
         "system": "System",
         "toolResult": "Result",
         "toolError": "Error",
-        "turnFailed": "Turn failed"
+        "turnFailed": "Turn failed",
+        "unsent": "Not sent"
       },
       "moreActions": "More actions"
     },

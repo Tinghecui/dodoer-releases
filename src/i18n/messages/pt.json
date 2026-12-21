@@ -2583,7 +2583,8 @@
         "system": "Sistema",
         "toolResult": "Resultado",
         "toolError": "Erro",
-        "turnFailed": "Turno com falha"
+        "turnFailed": "Turno com falha",
+        "unsent": "Não enviado"
       },
       "moreActions": "Mais ações"
     },

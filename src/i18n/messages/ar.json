@@ -2583,7 +2583,8 @@
         "system": "النظام",
         "toolResult": "النتيجة",
         "toolError": "خطأ",
-        "turnFailed": "فشلت الجولة"
+        "turnFailed": "فشلت الجولة",
+        "unsent": "لم يُرسَل"
       },
       "moreActions": "إجراءات إضافية"
     },

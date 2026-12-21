@@ -34,7 +34,17 @@ export interface ExportLabels {
   toolResult: string
   toolError: string
   turnFailed: string
+  /** 排队区里没发出的用户消息的标记（#3212）。 */
+  unsent: string
   statusLabels: Record<string, string>
+  /** 侧栏的状态说法（本轮未完成、被打断、任务已删除），见 `conversationStatusLabelKey`。 */
+  sidebarStatusLabels: Record<string, string>
+}
+
+/** 排队区里还没发出的一条用户消息（发送失败的带失败原文）。 */
+export interface ExportUnsentMessage {
+  text: string
+  failureMessage: string | null
 }
 
 export interface ExportConversationData {
@@ -42,6 +52,10 @@ export interface ExportConversationData {
   turns: MessageTurn[]
   sessionStats?: SessionStats | null
   labels: ExportLabels
+  /** 和侧栏一致的状态文字（#3212）；没有时退回按 `statusLabels` 翻译。 */
+  statusText?: string
+  /** 排队区里没发出的用户消息，写在正文末尾，标「未发出」（#3212）。 */
+  unsentMessages?: ExportUnsentMessage[]
 }
 
 // ---------------------------------------------------------------------------
@@ -120,8 +134,30 @@ function sanitizeMimeType(mime: string): string {
   return ALLOWED_IMAGE_MIMES.has(lower) ? lower : "image/png"
 }
 
-function localizeStatus(status: string, labels: ExportLabels): string {
+function localizeStatus(
+  status: string,
+  labels: ExportLabels,
+  statusText?: string
+): string {
+  if (statusText) return statusText
   return labels.statusLabels[status] ?? status
+}
+
+/** 没发出的消息先遮掉密钥，空的不写。 */
+function redactUnsent(
+  messages: ExportUnsentMessage[] | undefined
+): ExportUnsentMessage[] {
+  return (messages ?? [])
+    .map((m) => ({
+      text: redactSecrets(m.text),
+      failureMessage:
+        m.failureMessage == null ? null : redactSecrets(m.failureMessage),
+    }))
+    .filter((m) => m.text.trim().length > 0)
+}
+
+function unsentRoleLabel(labels: ExportLabels): string {
+  return `${labels.user} · ${labels.unsent}`
 }
 
 function localizeRole(role: string, labels: ExportLabels): string {
@@ -360,7 +396,8 @@ function blocksToHtml(
 function metadataMarkdown(
   summary: DbConversationSummary,
   labels: ExportLabels,
-  stats?: SessionStats | null
+  stats?: SessionStats | null,
+  statusText?: string
 ): string {
   const lines: string[] = []
   lines.push(`# ${summary.title ?? labels.untitledConversation}`)
@@ -373,7 +410,7 @@ function metadataMarkdown(
   if (summary.model)
     lines.push(`| **${labels.model}** | ${mdCell(summary.model)} |`)
   lines.push(
-    `| **${labels.status}** | ${mdCell(localizeStatus(summary.status, labels))} |`
+    `| **${labels.status}** | ${mdCell(localizeStatus(summary.status, labels, statusText))} |`
   )
   lines.push(
     `| **${labels.started}** | ${mdCell(formatTimestamp(summary.created_at))} |`
@@ -396,7 +433,8 @@ function metadataMarkdown(
 function metadataHtml(
   summary: DbConversationSummary,
   labels: ExportLabels,
-  stats?: SessionStats | null
+  stats?: SessionStats | null,
+  statusText?: string
 ): string {
   const rows: string[] = []
   rows.push(
@@ -407,7 +445,7 @@ function metadataHtml(
       `<tr><td>${escapeHtml(labels.model)}</td><td>${escapeHtml(summary.model)}</td></tr>`
     )
   rows.push(
-    `<tr><td>${escapeHtml(labels.status)}</td><td>${escapeHtml(localizeStatus(summary.status, labels))}</td></tr>`
+    `<tr><td>${escapeHtml(labels.status)}</td><td>${escapeHtml(localizeStatus(summary.status, labels, statusText))}</td></tr>`
   )
   rows.push(
     `<tr><td>${escapeHtml(labels.started)}</td><td>${escapeHtml(formatTimestamp(summary.created_at))}</td></tr>`
@@ -461,6 +499,8 @@ details[open]>.tool-summary::before{transform:rotate(90deg)}
 .tool-result.error .tool-summary{color:#dc2626}
 .turn-error{color:#6b7280;font-size:0.8125rem;white-space:pre-wrap;word-break:break-word}
 .turn-error strong{color:#dc2626}
+.message.unsent{border-style:dashed;border-color:#fca5a5}
+.unsent-reason{margin-top:8px;color:#dc2626;font-size:0.8125rem;white-space:pre-wrap;word-break:break-word}
 pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:0.8125rem}
 .markdown{word-break:break-word}
 .markdown>:first-child{margin-top:0}
@@ -490,7 +530,7 @@ function buildHtmlDocument(
   renderMarkdown: MarkdownRenderer
 ): string {
   const { summary, turns, sessionStats, labels } = data
-  const header = metadataHtml(summary, labels, sessionStats)
+  const header = metadataHtml(summary, labels, sessionStats, data.statusText)
   const messages = redactTurns(turns)
     .map((turn) => {
       const body = blocksToHtml(
@@ -515,6 +555,20 @@ ${body}
     })
     .filter(Boolean)
     .join("\n")
+  // 没发出的话写在最后，标「未发出」；发送失败的附上失败说明（#3212）。
+  const unsent = redactUnsent(data.unsentMessages)
+    .map(
+      (m) => `<div class="message user unsent">
+<div class="role">${escapeHtml(unsentRoleLabel(labels))}</div>
+<div class="text-block">${escapeHtml(m.text).replace(/\n/g, "<br>")}</div>${
+        m.failureMessage
+          ? `\n<div class="unsent-reason">${escapeHtml(m.failureMessage).replace(/\n/g, "<br>")}</div>`
+          : ""
+      }
+</div>`
+    )
+    .join("\n")
+  const body = [messages, unsent].filter(Boolean).join("\n")
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -527,7 +581,7 @@ ${body}
 <body>
 <div class="container">
 ${header}
-<main>${messages}</main>
+<main>${body}</main>
 <div class="footer">${PRODUCT_NAME}</div>
 </div>
 </body>
@@ -544,7 +598,7 @@ export async function exportAsMarkdown(
   const { summary, turns, sessionStats, labels } = data
   const parts: string[] = []
 
-  parts.push(metadataMarkdown(summary, labels, sessionStats))
+  parts.push(metadataMarkdown(summary, labels, sessionStats, data.statusText))
   parts.push("\n\n---\n")
 
   for (const turn of redactTurns(turns)) {
@@ -561,6 +615,23 @@ export async function exportAsMarkdown(
     parts.push("")
     parts.push(body)
     parts.push("")
+  }
+
+  // 没发出的话写在最后，标「未发出」；发送失败的附上失败说明（#3212）。
+  for (const m of redactUnsent(data.unsentMessages)) {
+    parts.push(`## ${unsentRoleLabel(labels)}`)
+    parts.push("")
+    parts.push(m.text)
+    parts.push("")
+    if (m.failureMessage) {
+      parts.push(
+        m.failureMessage
+          .split("\n")
+          .map((line) => `> ${line}`)
+          .join("\n")
+      )
+      parts.push("")
+    }
   }
 
   parts.push("---")

@@ -35,8 +35,11 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   canExportConversationTab,
+  exportStatusText,
   loadConversationExportDetail,
+  loadUnsentMessages,
 } from "@/lib/conversation-export-source"
+import { isCanceledTaskConversationNow } from "@/stores/canceled-task-store"
 import {
   extractPermissionToolCallId,
   useAcpActions,
@@ -150,6 +153,7 @@ import {
   getFolder,
   getFolderConversation,
   listAllConversations,
+  listMessageQueue,
   openSettingsWindow,
   updateConversationStatus,
 } from "@/lib/api"
@@ -4728,11 +4732,25 @@ export function ConversationDetailPanel() {
       getFolderConversation
     )
     if (!detail) return null
+    // 状态照侧栏写；排队区里没发出的话也带上，标「未发出」（#3212）。
+    const unsentMessages = await loadUnsentMessages(
+      detail.summary.id,
+      listMessageQueue
+    )
     return {
       summary: detail.summary,
       turns: detail.turns,
       sessionStats: detail.session_stats,
       labels: exportLabels,
+      statusText: exportStatusText(
+        detail.summary,
+        exportLabels,
+        isCanceledTaskConversationNow(
+          detail.summary.id,
+          detail.summary.task_canceled
+        )
+      ),
+      unsentMessages,
     }
   }, [activeConversationTab, exportLabels])
 

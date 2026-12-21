@@ -5,7 +5,7 @@
 // 和遥测的 scrubText 不同，这里只遮密钥本身，路径、网址、邮箱照常保留。
 // 宁可多遮一点：偶尔把只是长得像的文字也遮掉，可以接受。
 
-import { AUTH_SCHEME_RE, JWT_RE, REDACTED } from "@/lib/telemetry/scrub"
+import { JWT_RE, REDACTED } from "@/lib/telemetry/scrub"
 
 const SECRET_WORDS =
   "token|secret|password|passwd|api[_-]?key|access[_-]?key|authorization"
@@ -36,12 +36,35 @@ const SECRET_FLAG_RE = new RegExp(
 
 /** `CODEG_MCP_TOKEN=…`、`"CODEG_MCP_TOKEN":"…"`、`password: …`、`api_key=…`：
  *  名字以这些词结尾、紧跟 `=` 或 `:` 的值。JSON 字符串里转义过的引号也认。
- *  值是 `Bearer`/`Basic` 时留给 {@link AUTH_SCHEME_RE} 处理。
+ *  值是 `Bearer`/`Basic` 这个整词时不遮：后面跟令牌的留给 {@link AUTH_SCHEME_RE} 处理，
+ *  后面跟反引号、行尾的是讲解里提到的写法（「`Authorization: Bearer` header」，#3207）。
  *  `=`、`:` 前后只认同一行的空格、制表符，`password:` 在行尾时下一行不算值（#3162）。 */
 const SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`\b([A-Za-z0-9_.-]*?(?:${SECRET_WORDS}))(\\?["']?[ \t]*[:=][ \t]*\\?${OPEN_QUOTE}?)(?!(?:bearer|basic)\s)(${VALUE})`,
+  String.raw`\b([A-Za-z0-9_.-]*?(?:${SECRET_WORDS}))(\\?["']?[ \t]*[:=][ \t]*\\?${OPEN_QUOTE}?)(?!(?:bearer|basic)(?![A-Za-z0-9_-]))(${VALUE})`,
   "gi"
 )
+
+/** `Bearer …`、`Basic …` 后面的令牌。和遥测那条不同（#3207）：scheme 和值之间只认
+ *  同一行的空格、制表符；值是普通英文单词时不遮（见 {@link redactAuthScheme}）。 */
+const AUTH_SCHEME_RE = /\b(bearer|basic)([ \t]+)([A-Za-z0-9._~+/=-]+)/gi
+
+// 普通单词：首字母可大写、其余全小写，或者全大写。真正的令牌带数字、符号或大小写混排。
+const PLAIN_WORD_RE = /^(?:[A-Z]?[a-z]+|[A-Z]+)$/
+
+/** 值末尾的句点是句子的标点，不算令牌，留在原处；去掉以后是不到 16 个字符的普通单词
+ *  （「the Bearer header.」「Bearer token」）就是讲解文字，原样保留。 */
+function redactAuthScheme(
+  match: string,
+  scheme: string,
+  gap: string,
+  value: string
+): string {
+  const core = value.replace(/\.+$/, "")
+  if (core === "" || (core.length < 16 && PLAIN_WORD_RE.test(core))) {
+    return match
+  }
+  return `${scheme}${gap}${REDACTED}${value.slice(core.length)}`
+}
 
 // 前缀前面不能紧挨着字母、数字、`_`、`-`：不然是从更长的词中间截出来的（如 risk-…）。
 const WORD_EDGE = String.raw`(?<![A-Za-z0-9_-])`
@@ -85,7 +108,7 @@ export function redactSecrets(text: string): string {
   return text
     .replace(KNOWN_TOKEN_RE, redactKnownToken)
     .replace(JWT_RE, REDACTED)
-    .replace(AUTH_SCHEME_RE, `$1 ${REDACTED}`)
+    .replace(AUTH_SCHEME_RE, redactAuthScheme)
     .replace(SECRET_FLAG_RE, `$1$2${REDACTED}`)
     .replace(SECRET_ASSIGNMENT_RE, `$1$2${REDACTED}`)
 }

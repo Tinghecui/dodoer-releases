@@ -163,6 +163,29 @@ describe("redactSecrets", () => {
     expect(redactSecrets(input)).toBe(input)
   })
 
+  // 讲解里提到 Bearer、Basic 这个词时，它本身和后面的普通单词都不是令牌（#3207）
+  it.each([
+    "Send the `Authorization: Bearer` header with each request.",
+    "Authorization: Bearer",
+    "It goes in the Bearer header. Pattern-based checks catch it.",
+    "Use a Bearer token, or Basic auth.",
+    "Bearer tokens expire; the BEARER scheme is case-insensitive.",
+  ])("leaves explanatory text %j alone", (input) => {
+    expect(redactSecrets(input)).toBe(input)
+  })
+
+  it.each([
+    [
+      "Authorization: Bearer QAFAKE1220bearertoken12345",
+      "Authorization: Bearer <redacted>",
+    ],
+    ["Basic dXNlcjpwYXNz", "Basic <redacted>"],
+    ["header: Bearer abc123.", "header: Bearer <redacted>."],
+    ["Bearer abcdefghijklmnopqrst", "Bearer <redacted>"],
+  ])("still hides auth scheme value in %j", (input, expected) => {
+    expect(redactSecrets(input)).toBe(expected)
+  })
+
   it.each([
     "Output tokens: 1234",
     "see the token file next door",

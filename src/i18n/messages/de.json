@@ -81,6 +81,7 @@
       "localServer": "Lokaler Dienst",
       "both": "App und {server}",
       "bothHint": "App und lokaler Dienst speichern je eine Kopie; eine Änderung hier gilt für beide.",
+      "appServerHint": "Die App auf diesem Computer und {server} speichern je eine Kopie; eine Änderung hier gilt für beide.",
       "serverHint": "Auf diesem Server ({url}) gespeichert, nicht auf diesem Computer"
     }
   },

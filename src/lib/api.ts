@@ -1,5 +1,6 @@
 import {
   getActiveRemoteConnectionId,
+  getLocalTransport,
   getShellTransport,
   getTransport,
   isDesktop,
@@ -2146,6 +2147,14 @@ export async function getSystemLanguageSettings(): Promise<SystemLanguageSetting
 export async function updateSystemLanguageSettings(
   settings: SystemLanguageSettings
 ): Promise<SystemLanguageSettings> {
+  // 界面语言是这台电脑上 app 的设置：开机时按本机存的那份显示（见
+  // `AppI18nProvider`）。远端窗口里改语言时先存本机、再照旧发给远端服务器，
+  // 两边各存一份；本机存失败就报错，免得重启后又变回原来的语言。
+  if (isRemoteDesktopMode()) {
+    await getLocalTransport().call("update_system_language_settings", {
+      settings,
+    })
+  }
   return getTransport().call("update_system_language_settings", { settings })
 }
 

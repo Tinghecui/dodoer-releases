@@ -94,7 +94,9 @@ function createLocalDaemonTransport(connectionId: number): Transport {
   return new LocalDaemonTransport(shell, daemon)
 }
 
-function getLocalTransport(): Transport {
+/// 这台电脑自己的 transport（本机窗口用的那个），远端窗口里也指向本机。
+/// 远端窗口要把 app 级的设置（界面语言）也存到本机时用它。
+export function getLocalTransport(): Transport {
   if (detectEnvironment() === "tauri") {
     const info = localDaemonInfo()
     if (info?.mode === "child") {

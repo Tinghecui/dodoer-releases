@@ -983,7 +983,7 @@ export function SystemNetworkSettings() {
           <div className="flex items-center gap-2">
             <Languages className="h-4 w-4 text-muted-foreground" />
             <h2 className="text-sm font-semibold">{t("languageTitle")}</h2>
-            <SettingScopeBadge scope="both" />
+            <SettingScopeBadge scope="app-everywhere" />
           </div>
 
           <p className="text-xs text-muted-foreground leading-5">

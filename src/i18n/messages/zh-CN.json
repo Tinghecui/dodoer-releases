@@ -81,6 +81,7 @@
       "localServer": "本机服务",
       "both": "app 和{server}",
       "bothHint": "app 和本机服务各存一份，在这里改会两边一起改。",
+      "appServerHint": "这台电脑上的 app 和{server}各存一份，在这里改会两边一起改。",
       "serverHint": "存在这台服务器上（{url}），不在这台电脑上"
     }
   },

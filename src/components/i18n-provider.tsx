@@ -216,6 +216,10 @@ export function AppI18nProvider({
     }
     const bootTimer = bootSettled ? null : setTimeout(settleBoot, BOOT_WAIT_MS)
 
+    // 界面语言是这台电脑上 app 的设置，以本机库里存的为准：这里开机取的时候
+    // 远端窗口的 transport 还没配好，取的就是本机那份。远端窗口里改语言时
+    // 本机和远端服务器各存一份（`updateSystemLanguageSettings`），重启后不会
+    // 变回去。
     const load = () => {
       if (cancelled || fetched) return
       if (inFlight) {

@@ -81,6 +81,7 @@
       "localServer": "Local service",
       "both": "App and {server}",
       "bothHint": "The app and its local service each keep a copy; changing it here updates both.",
+      "appServerHint": "The app on this computer and {server} each keep a copy; changing it here updates both.",
       "serverHint": "Kept on this server ({url}), not on this computer"
     }
   },

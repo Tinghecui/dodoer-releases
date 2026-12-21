@@ -12,7 +12,11 @@ import { useRemoteConnection } from "@/contexts/remote-connection-context"
 import { cn } from "@/lib/utils"
 import { detectEnvironment } from "@/lib/transport/detect"
 import { localDaemonInfo } from "@/lib/transport/local-daemon"
-import { settingsTargetFor, type SettingsTarget } from "@/lib/settings-scope"
+import {
+  scopeBadgeKind,
+  settingsTargetFor,
+  type SettingsTarget,
+} from "@/lib/settings-scope"
 
 export function useSettingsTarget(): SettingsTarget {
   const remote = useRemoteConnection()?.connection ?? null
@@ -44,28 +48,35 @@ export function useAppLabel(target: SettingsTarget): string {
  * - `both`: the app and the daemon each keep a copy. Only the local child
  *   setup has two copies to speak of; a remote window sends these to its
  *   server and the embedded daemon is the app, so there it reads as one.
+ * - `app-everywhere`: an app-wide setting (the interface language). Like
+ *   `both`, and a remote window also keeps it on this computer, so there it
+ *   reads as "this app and the server".
  */
 export function SettingScopeBadge({
   scope,
   className,
 }: {
-  scope: "server" | "both"
+  scope: "server" | "both" | "app-everywhere"
   className?: string
 }) {
   const t = useTranslations("SettingsShell.scope")
   const target = useSettingsTarget()
   const serverLabel = useServerLabel(target)
 
-  if (target.kind === "embedded" || target.kind === "client") return null
+  const kind = scopeBadgeKind(target, scope)
+  if (kind === "hidden") return null
 
-  const both = scope === "both" && target.kind === "child"
-  const label = both ? t("both", { server: serverLabel }) : serverLabel
+  const label =
+    kind === "server" ? serverLabel : t("both", { server: serverLabel })
   const Icon = target.kind === "remote" ? MonitorCloud : MonitorSmartphone
-  const hint = both
-    ? t("bothHint")
-    : target.kind === "remote"
-      ? t("serverHint", { url: target.serverUrl ?? "" })
-      : undefined
+  const hint =
+    kind === "both"
+      ? t("bothHint")
+      : kind === "app-server"
+        ? t("appServerHint", { server: serverLabel })
+        : target.kind === "remote"
+          ? t("serverHint", { url: target.serverUrl ?? "" })
+          : undefined
 
   return (
     <span

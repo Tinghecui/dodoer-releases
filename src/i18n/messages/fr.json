@@ -81,6 +81,7 @@
       "localServer": "Service local",
       "both": "App et {server}",
       "bothHint": "L’app et son service local en gardent chacun une copie ; la modifier ici met les deux à jour.",
+      "appServerHint": "L’app de cet ordinateur et {server} en gardent chacun une copie ; la modifier ici met les deux à jour.",
       "serverHint": "Enregistré sur ce serveur ({url}), pas sur cet ordinateur"
     }
   },

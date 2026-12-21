@@ -61,6 +61,31 @@ export function settingsTargetFor(
 export type SettingsScope = "app" | "server"
 
 /**
+ * 一节设置旁边的标签怎么写：
+ * - `server`：只存在窗口连着的服务那边；
+ * - `both`：app 和本机服务子进程各存一份（只有子进程模式有两份）；
+ * - `app-server`：这台电脑上的 app 和远端服务器各存一份。
+ *
+ * 传进来的 `scope`：`server` 只存服务那边；`both` 是 app 和本机服务子进程
+ * 各存一份，远端窗口里只发给服务器（代理）；`app-everywhere` 是 app 级的
+ * 设置（界面语言），远端窗口里也会存到这台电脑上。
+ */
+export type ScopeBadgeKind = "hidden" | "server" | "both" | "app-server"
+
+export function scopeBadgeKind(
+  target: SettingsTarget,
+  scope: "server" | "both" | "app-everywhere"
+): ScopeBadgeKind {
+  if (target.kind === "embedded" || target.kind === "client") return "hidden"
+  if (scope === "server") return "server"
+  if (target.kind === "child") return "both"
+  if (scope === "app-everywhere" && target.kind === "remote") {
+    return "app-server"
+  }
+  return "server"
+}
+
+/**
  * Whether the window has a daemon whose settings it can edit. An app running
  * without a local daemon (`CODEG_DESKTOP_DAEMON=client`) has none for its own
  * windows: its app-side commands would answer the server pages, but against a

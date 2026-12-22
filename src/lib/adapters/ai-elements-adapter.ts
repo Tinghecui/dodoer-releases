@@ -109,6 +109,10 @@ export type AdaptedToolCallPart = {
   /** The command's exit code, when the transcript keeps it as a field
    *  (`ContentBlock.tool_result.exit_code`). */
   exitCode?: number | null
+  /** 在跑的调用开始的时刻（本机时钟的毫秒），`ContentBlock.tool_use.
+   *  started_at_ms` 转来，命令卡的计时从这里算（#3245）。只有中途打开会话、
+   *  调用还在跑时才有。 */
+  startedAtMs?: number
 }
 
 /**
@@ -2497,6 +2501,9 @@ export function adaptMessageTurn(
           ...(toolStatusCancelled(block.status)
             ? { toolStatus: block.status }
             : {}),
+          ...(isToolStillRunning && block.started_at_ms !== undefined
+            ? { startedAtMs: block.started_at_ms }
+            : {}),
           // The settled card keeps its interleaved view from whichever source
           // survives: the live transcript while localTurns still holds it, the
           // parsed child transcript once history reloads from disk.
@@ -2579,6 +2586,10 @@ export function adaptMessageTurn(
             // output-available. See dropEmptyInFlightToolCalls.
             toolStatus: block.status ?? null,
             meta: block.meta ?? null,
+            ...((isStreaming || isToolStillRunning) &&
+            block.started_at_ms !== undefined
+              ? { startedAtMs: block.started_at_ms }
+              : {}),
           })
         }
       }

@@ -268,6 +268,9 @@ export type ContentBlock =
        * child_conversation_id, error_code? }` here.
        */
       meta?: Record<string, unknown> | null
+      /** 在跑的调用开始的时刻（本机时钟的毫秒），中途打开会话时从快照得到
+       *  （`ToolCallInfo.started_at_ms`）；只在实时的轮次里有（#3245）。 */
+      started_at_ms?: number
     }
   | {
       type: "tool_result"
@@ -4320,6 +4323,11 @@ export interface ToolCallState {
    * refresh sees the same image. May be absent on older snapshots.
    */
   images?: ToolCallImageWire[]
+  /** 服务器第一次收到这个调用的时间（RFC 3339）。旧版本没有。 */
+  started_at?: string | null
+  /** 只在快照里、只给没结束的调用：出快照那一刻已经跑了多久（毫秒）。
+   *  用本机时钟减去它当计时起点，不拿两台机器的时钟比（#3245）。 */
+  elapsed_ms?: number | null
 }
 
 export type LiveContentBlock =

@@ -209,7 +209,11 @@ function DelegationStepRow({
   const taskLine = model.task?.replace(/\s+/g, " ").trim() || null
   const { ref: taskRef, truncated: taskCut } =
     useTruncation<HTMLSpanElement>(taskLine)
-  const elapsed = useLiveElapsed(step.key, status === "running")
+  const elapsed = useLiveElapsed(
+    step.key,
+    status === "running",
+    step.part.startedAtMs
+  )
 
   if (pinnedOnly && status !== "running" && status !== "awaiting") return null
 

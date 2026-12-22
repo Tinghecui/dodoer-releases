@@ -112,6 +112,15 @@ pub struct ToolCallState {
     /// surviving page refresh without re-fetching from JSONL.
     #[serde(default)]
     pub images: Vec<ToolCallImageInfo>,
+    /// 服务器第一次收到这个调用（`ToolCall` 或先到的 `ToolCallUpdate`）的时间，
+    /// 之后的更新不改它。旧版本交出的快照里没有，读成 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<DateTime<Utc>>,
+    /// 只在快照里填：出快照那一刻这个还没结束的调用已经跑了多久（毫秒）。
+    /// 中途打开会话的设备（#3245）用本机时钟减去它，得到命令卡计时的起点，
+    /// 不用拿两台机器的时钟比；结束了的调用、不知道开始时间的调用不填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
     /// 流式拼接的 input chunks（serde 不输出，仅运行时用）
     #[serde(skip)]
     pub raw_input_chunks: Vec<String>,
@@ -2882,6 +2891,8 @@ impl SessionState {
                 locations: None,
                 meta: None,
                 images: Vec::new(),
+                started_at: Some(Utc::now()),
+                elapsed_ms: None,
                 raw_input_chunks: Vec::new(),
             });
         if let Some(k) = kind {
@@ -2998,6 +3009,29 @@ impl SessionState {
     /// (`kimiTodoWriteEntries`). Cosmetic and self-healing — the conversation
     /// renders from the transcript on reload.
     fn snapshot_tool_calls(&self) -> Vec<ToolCallState> {
+        self.snapshot_tool_calls_at(Utc::now())
+    }
+
+    /// [`Self::snapshot_tool_calls`] 出快照的时刻取 `now`：给每个还没结束的调用
+    /// 填上已经跑了多久（`elapsed_ms`），结束了的清掉（#3245）。
+    fn snapshot_tool_calls_at(&self, now: DateTime<Utc>) -> Vec<ToolCallState> {
+        let mut calls = self.snapshot_tool_call_payloads();
+        for tc in &mut calls {
+            let running = matches!(
+                tc.status,
+                ToolCallStatus::Pending | ToolCallStatus::InProgress
+            );
+            tc.elapsed_ms = match tc.started_at {
+                Some(started) if running => {
+                    Some(u64::try_from((now - started).num_milliseconds()).unwrap_or(0))
+                }
+                _ => None,
+            };
+        }
+        calls
+    }
+
+    fn snapshot_tool_call_payloads(&self) -> Vec<ToolCallState> {
         // Arrival order comes from the live message: `push_tool_call_ref_if_absent`
         // anchors exactly one `ToolCallRef` per call, in the order the agent
         // opened them. `active_tool_calls` itself is keyed by id, which says
@@ -3090,6 +3124,10 @@ impl SessionState {
                     // whose status is terminal renders as a FAILED generation,
                     // so dropping these would report a success as a failure.
                     images: tc.images.clone(),
+                    // Kept: identity, not payload — a few bytes that start
+                    // the command card's clock on a mid-turn attach (#3245).
+                    started_at: tc.started_at,
+                    elapsed_ms: tc.elapsed_ms,
                     // `#[serde(skip)]` — never on the wire either way.
                     raw_input_chunks: Vec::new(),
                 }
@@ -5737,6 +5775,57 @@ mod tests {
         assert_eq!(ids, vec!["tc-a", "tc-m", "tc-z"]);
     }
 
+    /// #3245：中途打开会话的设备要知道在跑的命令已经跑了多久。服务器记下第一次
+    /// 收到调用的时间，之后的更新不改它；快照给还没结束的调用带上已跑的毫秒数，
+    /// 结束了的不带。
+    #[test]
+    fn snapshot_carries_elapsed_time_of_running_tool_calls() {
+        let mut s = fresh_state();
+        run_tool_call(&mut s, "tc-run", 16, false);
+        run_tool_call(&mut s, "tc-done", 16, true);
+        let started = |s: &SessionState| {
+            serde_json::to_value(&s.active_tool_calls["tc-run"]).unwrap()["started_at"].clone()
+        };
+        let first = started(&s);
+        assert!(first.is_string(), "started_at recorded: {first}");
+        s.apply_event(&AcpEvent::ToolCallUpdate {
+            tool_call_id: "tc-run".into(),
+            title: Some("Read again".into()),
+            status: Some("in_progress".to_string()),
+            content: None,
+            raw_input: None,
+            raw_output: None,
+            raw_output_append: None,
+            locations: None,
+            meta: None,
+            images: None,
+        });
+        assert_eq!(started(&s), first, "an update keeps the start time");
+
+        let snap = serde_json::to_value(s.to_snapshot()).unwrap();
+        let calls = snap["active_tool_calls"].as_array().unwrap();
+        let by_id = |id: &str| calls.iter().find(|tc| tc["id"] == id).unwrap().clone();
+        assert!(
+            by_id("tc-run")["elapsed_ms"].is_u64(),
+            "running call carries elapsed_ms: {}",
+            by_id("tc-run")
+        );
+        assert!(by_id("tc-done").get("elapsed_ms").is_none());
+    }
+
+    /// 快照里的已跑时长按出快照的时刻算：开始 30 秒后出快照就是 30000。
+    #[test]
+    fn snapshot_elapsed_time_counts_from_the_server_start() {
+        let mut s = fresh_state();
+        run_tool_call(&mut s, "tc-run", 16, false);
+        let started = s.active_tool_calls["tc-run"].started_at.unwrap();
+        let calls = s.snapshot_tool_calls_at(started + chrono::Duration::seconds(30));
+        assert_eq!(calls[0].elapsed_ms, Some(30_000));
+        // 交还认领的连接时快照里的值不会留成旧的：下一次出快照重新算。
+        let later = s.snapshot_tool_calls_at(started + chrono::Duration::seconds(45));
+        assert_eq!(later[0].elapsed_ms, Some(45_000));
+    }
+
     /// Open a tool call and finish it, with `output_bytes` of tool output.
     /// `settled` false leaves it in progress (still streaming its output).
     fn run_tool_call(s: &mut SessionState, id: &str, output_bytes: usize, settled: bool) {
@@ -6899,6 +6988,18 @@ mod tests {
             if let Some(obj) = lm.as_object_mut() {
                 obj.remove("id");
                 obj.remove("started_at");
+            }
+        }
+        // 两条路径收到同一个调用的时刻不同，开始时间和已跑时长对不上是应该的。
+        if let Some(calls) = v
+            .get_mut("active_tool_calls")
+            .and_then(|c| c.as_array_mut())
+        {
+            for call in calls {
+                if let Some(obj) = call.as_object_mut() {
+                    obj.remove("started_at");
+                    obj.remove("elapsed_ms");
+                }
             }
         }
         v

@@ -256,6 +256,12 @@ export interface ToolCallInfo {
    * frontend reconnecting mid-turn or after refresh sees the same image.
    */
   images: ToolCallImage[]
+  /**
+   * 调用开始的时刻（本机时钟的毫秒）。只有中途打开会话、从快照恢复的调用有
+   * （快照里的已跑时长换算来的）；这一页亲眼看着开始的调用不带，命令卡从第一次
+   * 看到它算，两者一样（#3245）。更新时原样保留。
+   */
+  started_at_ms?: number
 }
 
 type PermissionToolContext = Pick<

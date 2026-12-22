@@ -512,6 +512,8 @@ mod tests {
                     locations: None,
                     meta: None,
                     images: Vec::new(),
+                    started_at: None,
+                    elapsed_ms: None,
                     raw_input_chunks: Vec::new(),
                 },
             );

@@ -571,7 +571,7 @@ export const CommandRow = memo(function CommandRow({
     commandCut ||
     !!scriptMeta?.outputMissing ||
     !!scriptMeta?.sharedWith.length
-  const elapsed = useLiveElapsed(step.key, live)
+  const elapsed = useLiveElapsed(step.key, live, step.part.startedAtMs)
   // How long the running command has had output to show, counted like its
   // clock: per step, so a row the virtual list brings back shows its tail as
   // it stands instead of opening it again.

@@ -49,6 +49,7 @@
   },
   "SettingsShell": {
     "title": "设置",
+    "backToWorkspace": "返回工作区",
     "titleWithServer": "设置 — {server}",
     "nav": {
       "general": "常规",

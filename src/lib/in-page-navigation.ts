@@ -446,6 +446,38 @@ export function leaveProjectBootToWorkspace(): void {
 }
 
 /**
+ * 宽屏网页版设置页的「返回工作区」（#3244）：工作区另开的、打开它的工作区
+ * 标签页还开着、还停在工作区，就切回那个标签页、关掉自己（工作区里没发的
+ * 草稿原样在）；浏览器不让关，或者没有活着的工作区（直接用地址打开的、工作区
+ * 已经关了或跳去别的页面），就在这一页回到工作区。
+ */
+export function leaveSettingsToWorkspace(): void {
+  if (openerIsLiveWorkspace()) {
+    try {
+      ;(window.opener as Window).focus()
+    } catch {
+      // 切不过去也照样关
+    }
+    try {
+      window.close()
+    } catch {
+      // 关不掉就走下面在当前页回去
+    }
+    // 浏览器同意关的话这里马上就是 true；不让关（不是脚本开的标签页）还是 false
+    if (window.closed) return
+  }
+  // 在这一页回工作区：清掉另开设置时起的窗口名（`settings-<分区>`）。不清的话
+  // 这个标签页变成工作区以后再点「打开设置」，`window.open` 会找到同名的自己、
+  // 把工作区整页换成设置，而不是另开一个（和 forgetProjectBootPopup 同理）
+  try {
+    if (window.name.startsWith("settings-")) window.name = ""
+  } catch {
+    // 改不了就算了
+  }
+  navigateInPage(IN_PAGE_HOME_PATH)
+}
+
+/**
  * 新建项目页在当前页里打开时，建好项目那一刻工作区没挂着，后端广播的
  * 「在工作区打开这个文件夹」没人收。先把文件夹记下来，工作区回来挂上
  * 监听时取走，照收到广播那样打开（#1332）。和上面的记录一样放在

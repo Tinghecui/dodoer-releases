@@ -12,6 +12,7 @@ import {
   Bot,
   BookOpenText,
   Boxes,
+  ChevronLeft,
   Bubbles,
   Compass,
   FileSpreadsheet,
@@ -38,7 +39,11 @@ import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { cn } from "@/lib/utils"
-import { isMobileLayout } from "@/lib/in-page-navigation"
+import {
+  isMobileLayout,
+  leaveSettingsToWorkspace,
+  wasOpenedInPage,
+} from "@/lib/in-page-navigation"
 import {
   detectEnvironment,
   isIosShell,
@@ -539,8 +544,20 @@ export function SettingsShell({ children }: SettingsShellProps) {
                 <Menu className="h-4 w-4" />
               </Button>
             </div>
+          ) : env === "web" && !iosShell && !wasOpenedInPage() ? (
+            // 宽屏网页版（工作区另开的、直接用地址打开的）：返回按钮不显示，
+            // 放一个带字的「返回工作区」（#3244）
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 gap-1 px-2"
+              onClick={leaveSettingsToWorkspace}
+            >
+              <ChevronLeft className="h-4 w-4" />
+              {t("backToWorkspace")}
+            </Button>
           ) : (
-            // iOS 壳里宽屏也要能回去；其它宽屏情况它自己不显示
+            // iOS 壳里、在当前页打开过的宽屏也要能回去；桌面版它自己不显示
             <MobileBackButton />
           )
         }

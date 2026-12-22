@@ -49,6 +49,7 @@
   },
   "SettingsShell": {
     "title": "Settings",
+    "backToWorkspace": "Back to workspace",
     "titleWithServer": "Settings — {server}",
     "nav": {
       "general": "General",

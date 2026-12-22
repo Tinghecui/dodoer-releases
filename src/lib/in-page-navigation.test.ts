@@ -377,3 +377,106 @@ describe("新建项目页另开的标记（#1633）", () => {
     expect(window.name).toBe("")
   })
 })
+
+describe("宽屏设置页的「返回工作区」（#3244）", () => {
+  function stubOpener(opener: unknown) {
+    Object.defineProperty(window, "opener", {
+      configurable: true,
+      value: opener,
+    })
+  }
+  function stubClose(closes: boolean) {
+    let closed = false
+    // jsdom 的 closed 不在原型上，没法 spy：直接换成 getter，用完删掉
+    Object.defineProperty(window, "closed", {
+      configurable: true,
+      get: () => closed,
+    })
+    return vi.spyOn(window, "close").mockImplementation(() => {
+      if (closes) closed = true
+    })
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, "opener")
+    Reflect.deleteProperty(window, "closed")
+  })
+
+  it("工作区另开的、工作区还开着：先切回工作区，再关掉自己，不跳转", () => {
+    const focus = vi.fn()
+    stubOpener({ closed: false, location: { pathname: "/workspace" }, focus })
+    const close = stubClose(true)
+    const push = vi.fn()
+    nav.setInPageRouter({ push, back: vi.fn() })
+    window.history.replaceState({}, "", "/settings/system")
+    nav.leaveSettingsToWorkspace()
+    expect(focus).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it("直接打开的（没有 opener）：在当前页回到工作区，不关窗口", () => {
+    const close = stubClose(true)
+    const push = vi.fn()
+    nav.setInPageRouter({ push, back: vi.fn() })
+    window.history.replaceState({}, "", "/settings/system")
+    nav.leaveSettingsToWorkspace()
+    expect(close).not.toHaveBeenCalled()
+    expect(push).toHaveBeenCalledWith("/workspace")
+  })
+
+  it("打开它的标签页已经不在工作区：在当前页回到工作区", () => {
+    stubOpener({ closed: false, location: { pathname: "/settings/general" } })
+    const close = stubClose(true)
+    const push = vi.fn()
+    nav.setInPageRouter({ push, back: vi.fn() })
+    nav.leaveSettingsToWorkspace()
+    expect(close).not.toHaveBeenCalled()
+    expect(push).toHaveBeenCalledWith("/workspace")
+  })
+
+  it("浏览器不让关：退回在当前页回到工作区", () => {
+    stubOpener({
+      closed: false,
+      location: { pathname: "/workspace" },
+      focus: vi.fn(),
+    })
+    const close = stubClose(false)
+    const push = vi.fn()
+    nav.setInPageRouter({ push, back: vi.fn() })
+    nav.leaveSettingsToWorkspace()
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(push).toHaveBeenCalledWith("/workspace")
+  })
+
+  it("在当前页回到工作区时清掉另开设置时起的窗口名，以后再打开设置还是另开", () => {
+    stubOpener({ closed: false, location: { pathname: "/settings/general" } })
+    stubClose(false)
+    nav.setInPageRouter({ push: vi.fn(), back: vi.fn() })
+    window.name = "settings-general"
+    nav.leaveSettingsToWorkspace()
+    expect(window.name).toBe("")
+  })
+
+  it("浏览器不让关、退回在当前页回去时，也清掉设置的窗口名", () => {
+    stubOpener({
+      closed: false,
+      location: { pathname: "/workspace" },
+      focus: vi.fn(),
+    })
+    stubClose(false)
+    nav.setInPageRouter({ push: vi.fn(), back: vi.fn() })
+    window.name = "settings-system"
+    nav.leaveSettingsToWorkspace()
+    expect(window.name).toBe("")
+  })
+
+  it("不是设置起的窗口名不动", () => {
+    stubClose(false)
+    nav.setInPageRouter({ push: vi.fn(), back: vi.fn() })
+    window.name = "merge-3"
+    nav.leaveSettingsToWorkspace()
+    expect(window.name).toBe("merge-3")
+    window.name = ""
+  })
+})

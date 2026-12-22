@@ -49,6 +49,7 @@
   },
   "SettingsShell": {
     "title": "設定",
+    "backToWorkspace": "ワークスペースに戻る",
     "titleWithServer": "設定 — {server}",
     "nav": {
       "general": "一般",

@@ -141,6 +141,7 @@ import {
 import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import { presentSessionNotice, splitHeadline } from "@/lib/session-notices"
 import { presentPluginLoadFailures } from "@/lib/plugin-load-failures"
+import { stripLeadingResponseChannelMarker } from "@/lib/response-channel-marker"
 import {
   acpErrorNotificationKey,
   acpErrorNotifiesDesktop,
@@ -1911,7 +1912,9 @@ function applyStreamingAction(
         ...prev.content.slice(0, -1),
         {
           type: "text",
-          text: lastBlock.text + action.text,
+          // 回复开头漏出来的通道标记（#3243）拼好以后再去：流式时它可能被
+          // 拆成几段，凑齐那一刻才认得出来。规则和后端快照一致。
+          text: stripLeadingResponseChannelMarker(lastBlock.text + action.text),
           parentToolUseId: action.parentToolUseId,
         },
       ]
@@ -1920,7 +1923,7 @@ function applyStreamingAction(
         ...prev.content,
         {
           type: "text",
-          text: action.text,
+          text: stripLeadingResponseChannelMarker(action.text),
           parentToolUseId: action.parentToolUseId,
         },
       ]

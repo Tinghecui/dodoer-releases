@@ -5594,6 +5594,35 @@ describe("streaming flush window widens with the run it re-renders", () => {
     return { a, b }
   }
 
+  // 智能体偶尔把内部的通道标记漏在回复开头（#3243），流式时还可能被拆成几段。
+  it("strips a leaked <response_channel> marker from the start of the reply", async () => {
+    const handlers = await mountStreamingOwner()
+    vi.useFakeTimers()
+    try {
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: "<response_chan",
+      })
+      act(() => {
+        vi.advanceTimersByTime(STREAM_FLUSH_MAX_MS)
+      })
+      emitAcpEvent(handlers, {
+        seq: 3,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: "nel>final_output>你好",
+      })
+      act(() => {
+        vi.advanceTimersByTime(STREAM_FLUSH_MAX_MS)
+      })
+      expect(liveText()).toBe("你好")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("holds a long run for more frames, and delivers exactly what arrived", async () => {
     const handlers = await mountStreamingOwner()
     // Mount and connect on real timers (they await the transport); only the

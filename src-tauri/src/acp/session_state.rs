@@ -26,6 +26,7 @@ use crate::acp::types::{
 };
 use crate::models::agent::AgentType;
 use crate::models::message::MessageRole;
+use crate::parsers::claude::strip_leading_response_channel_marker;
 
 mod tool_output_append;
 
@@ -2792,13 +2793,22 @@ impl SessionState {
         // identical predicate over the same seq-ordered stream, so a client
         // hydrated from a snapshot converges on the same block boundaries as
         // one that streamed live.
+        //
+        // 回复开头漏出来的通道标记（#3243）在拼好以后去掉：流式时它可能被
+        // 拆成几段，凑齐那一刻才认得出来。规则和前端 reducer 相同。
         match live.content.last_mut() {
             Some(LiveContentBlock::Text {
                 text: existing,
                 parent_tool_use_id: p,
-            }) if p.as_deref() == parent_tool_use_id => existing.push_str(text),
+            }) if p.as_deref() == parent_tool_use_id => {
+                existing.push_str(text);
+                let stripped = strip_leading_response_channel_marker(existing);
+                if stripped.len() != existing.len() {
+                    *existing = stripped.to_string();
+                }
+            }
             _ => live.content.push(LiveContentBlock::Text {
-                text: text.to_string(),
+                text: strip_leading_response_channel_marker(text).to_string(),
                 parent_tool_use_id: parent_tool_use_id.map(str::to_owned),
             }),
         }
@@ -5515,6 +5525,26 @@ mod tests {
             parent_tool_use_id: None,
         });
         assert!(s.live_message.is_none());
+    }
+
+    /// 和前端 reducer 一样去掉回复开头漏出来的通道标记（#3243），
+    /// 快照水合的客户端和流式的看到同一份正文。
+    #[test]
+    fn leading_response_channel_marker_is_stripped_across_deltas() {
+        let mut s = fresh_state();
+        s.status = ConnectionStatus::Prompting;
+        for chunk in ["<response_chan", "nel>final_output>你好"] {
+            s.apply_event(&AcpEvent::ContentDelta {
+                text: chunk.into(),
+                parent_tool_use_id: None,
+            });
+        }
+        let live = s.live_message.as_ref().expect("live message");
+        assert!(
+            matches!(&live.content[..], [LiveContentBlock::Text { text, .. }] if text == "你好"),
+            "got {:?}",
+            live.content
+        );
     }
 
     #[test]

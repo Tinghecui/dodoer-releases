@@ -219,6 +219,22 @@ pub(crate) fn capture_tag(re: &Regex, text: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// 智能体（模型或中转服务）偶尔把内部的输出通道标记漏在回复正文最开头，
+/// 形如 `<response_channel>final_output>`（#3243）。只认开头这一种完整形态，
+/// 只去一次；正文中间出现的原样保留。前端 reducer 和实时快照用同一条规则。
+fn response_channel_marker_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\s*<response_channel>[a-z_]+>").unwrap())
+}
+
+/// 去掉 `text` 开头漏出来的通道标记；没有就原样返回。
+pub(crate) fn strip_leading_response_channel_marker(text: &str) -> &str {
+    match response_channel_marker_regex().find(text) {
+        Some(m) => &text[m.end()..],
+        None => text,
+    }
+}
+
 /// Strip system-injected XML tags from text content.
 /// Returns None if the text becomes empty after stripping.
 fn strip_system_tags(text: &str) -> Option<String> {
@@ -3694,7 +3710,7 @@ pub(crate) fn extract_assistant_content(value: &serde_json::Value) -> Vec<Conten
                 "text" => {
                     if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
                         blocks.push(ContentBlock::Text {
-                            text: text.to_string(),
+                            text: strip_leading_response_channel_marker(text).to_string(),
                         });
                     }
                 }
@@ -4863,6 +4879,34 @@ mod tests {
                 &json!({"command": "ls", "command_description": "List files"})
             ),
             None
+        );
+    }
+
+    /// 智能体偶尔把内部的通道标记漏在回复开头（#3243）：历史和导出里不带它，
+    /// 正文中间出现的原样保留。
+    #[test]
+    fn a_history_reply_drops_a_leading_response_channel_marker() {
+        let record = json!({
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "<response_channel>final_output>你好！"},
+                    {"type": "text", "text": "说明：<response_channel>final_output> 是标记"},
+                ],
+            },
+        });
+        let blocks = extract_assistant_content(&record);
+        let texts: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["你好！", "说明：<response_channel>final_output> 是标记"]
         );
     }
 

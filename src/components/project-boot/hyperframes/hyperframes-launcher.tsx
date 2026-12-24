@@ -236,6 +236,11 @@ export function HyperframesLauncher() {
                 onChange={(e) => setProjectName(e.target.value)}
                 placeholder={t("createDialog.projectNamePlaceholder")}
                 disabled={creating}
+                // 项目名就是包名和目录名：别让 macOS 替用户改大写、改拼写（#3259）
+                spellCheck={false}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
               />
             </div>
 

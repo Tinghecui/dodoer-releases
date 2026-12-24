@@ -212,7 +212,8 @@ function DelegationStepRow({
   const elapsed = useLiveElapsed(
     step.key,
     status === "running",
-    step.part.startedAtMs
+    // 委托调用拿到 task_id 就结束了，刷新后只有快照补出来的委托开始时刻（#3261）。
+    step.part.startedAtMs ?? model.startedAtMs
   )
 
   if (pinnedOnly && status !== "running" && status !== "awaiting") return null

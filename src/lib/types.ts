@@ -4129,6 +4129,9 @@ export type AcpEvent =
        *  Absent for a plain agent delegation. */
       assistant_id?: number | null
       assistant_name?: string | null
+      /** 只在从快照补出来的事件上有：委托开始的时刻（本机时钟的毫秒），由快照的
+       *  已跑时长换算（#3261）。服务器实时发的事件不带。 */
+      started_at_ms?: number
     }
   /**
    * The child sub-session has finished (or errored / timed out / been
@@ -4384,6 +4387,11 @@ export interface ActiveDelegationState {
   /** The assistant the child runs as, mirrored for the same reason. */
   assistant_id?: number | null
   assistant_name?: string | null
+  /** 服务器第一次收到这个委托的时间（RFC 3339）。旧版本没有。 */
+  started_at?: string | null
+  /** 只在快照里：出快照那一刻委托已经跑了多久（毫秒）。用本机时钟减去它当
+   *  委托卡计时的起点，不拿两台机器的时钟比（#3261）。 */
+  elapsed_ms?: number | null
 }
 
 /** Lifecycle of a live-feedback note (mirror of Rust `FeedbackStatus`). */

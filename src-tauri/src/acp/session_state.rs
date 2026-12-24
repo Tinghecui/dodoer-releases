@@ -248,6 +248,15 @@ pub struct ActiveDelegationState {
     pub assistant_id: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_name: Option<String>,
+    /// 服务器第一次收到 `DelegationStarted` 的时间，重放同一个委托不改它。
+    /// 旧版本交出的快照里没有，读成 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<DateTime<Utc>>,
+    /// 只在快照里填：出快照那一刻这个委托已经跑了多久（毫秒）。刷新、中途打开
+    /// 会话的设备用本机时钟减去它，得到委托卡计时的起点（#3261），
+    /// 不拿两台机器的时钟比；不知道开始时间的不填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
 }
 
 /// The in-flight user prompt for the current turn. Captured from
@@ -1944,6 +1953,12 @@ impl SessionState {
                 // a REAL (non-synthetic) parent_tool_use_id, so synthetic-fallback
                 // cards never create a phantom entry here — they rely on the
                 // parent tool output (see DelegatedSubThread's ack fallback).
+                // 重放的同一个委托保留第一次的开始时间（#3261）。
+                let started_at = self
+                    .active_delegations
+                    .get(parent_tool_use_id)
+                    .and_then(|d| d.started_at)
+                    .unwrap_or_else(Utc::now);
                 self.active_delegations.insert(
                     parent_tool_use_id.clone(),
                     ActiveDelegationState {
@@ -1955,6 +1970,8 @@ impl SessionState {
                         task_id: task_id.clone(),
                         assistant_id: *assistant_id,
                         assistant_name: assistant_name.clone(),
+                        started_at: Some(started_at),
+                        elapsed_ms: None,
                     },
                 );
             }
@@ -3031,6 +3048,21 @@ impl SessionState {
         calls
     }
 
+    /// 快照里的在跑委托，出快照的时刻取 `now`：给每个知道开始时间的委托填上
+    /// 已经跑了多久（`elapsed_ms`），刷新后委托卡接着从真正开始的时候算（#3261）。
+    fn snapshot_delegations_at(&self, now: DateTime<Utc>) -> Vec<ActiveDelegationState> {
+        self.active_delegations
+            .values()
+            .map(|d| {
+                let mut d = d.clone();
+                d.elapsed_ms = d
+                    .started_at
+                    .map(|started| u64::try_from((now - started).num_milliseconds()).unwrap_or(0));
+                d
+            })
+            .collect()
+    }
+
     fn snapshot_tool_call_payloads(&self) -> Vec<ToolCallState> {
         // Arrival order comes from the live message: `push_tool_call_ref_if_absent`
         // anchors exactly one `ToolCallRef` per call, in the order the agent
@@ -3149,7 +3181,7 @@ impl SessionState {
             pending_question: self.pending_question.clone(),
             pending_plan_approval: self.pending_plan_approval.clone(),
             pending_user_message: self.pending_user_message.clone(),
-            active_delegations: self.active_delegations.values().cloned().collect(),
+            active_delegations: self.snapshot_delegations_at(Utc::now()),
             delegated_children: self.delegated_children.iter().cloned().collect(),
             feedback: self.feedback.clone(),
             tool_approvals: self.tool_approvals.clone(),
@@ -6252,6 +6284,35 @@ mod tests {
         assert_eq!(back.active_delegations[0].child_conversation_id, 99);
     }
 
+    /// #3261：刷新后委托卡要知道委托已经跑了多久。服务器记下第一次收到
+    /// `DelegationStarted` 的时间，重放不改它；快照按出快照的时刻带上已跑毫秒数。
+    #[test]
+    fn snapshot_carries_elapsed_time_of_running_delegations() {
+        let mut s = fresh_state();
+        s.apply_event(&delegation_started("pt-1", 99));
+        let started = s.active_delegations["pt-1"]
+            .started_at
+            .expect("started_at recorded");
+        s.apply_event(&delegation_started("pt-1", 99));
+        assert_eq!(
+            s.active_delegations["pt-1"].started_at,
+            Some(started),
+            "a replayed start keeps the first start time"
+        );
+
+        let ds = s.snapshot_delegations_at(started + chrono::Duration::seconds(30));
+        assert_eq!(ds[0].elapsed_ms, Some(30_000));
+        let later = s.snapshot_delegations_at(started + chrono::Duration::seconds(45));
+        assert_eq!(later[0].elapsed_ms, Some(45_000));
+
+        let snap = serde_json::to_value(s.to_snapshot()).unwrap();
+        assert!(
+            snap["active_delegations"][0]["elapsed_ms"].is_u64(),
+            "snapshot carries elapsed_ms: {}",
+            snap["active_delegations"][0]
+        );
+    }
+
     /// Lifecycle accounting for every delegation, card or not: running children
     /// are tracked by connection id, outlive the parent's turn, reach the
     /// snapshot, and a replayed frame changes nothing.
@@ -6997,6 +7058,18 @@ mod tests {
         {
             for call in calls {
                 if let Some(obj) = call.as_object_mut() {
+                    obj.remove("started_at");
+                    obj.remove("elapsed_ms");
+                }
+            }
+        }
+        // 委托同理：两条路径收到 `DelegationStarted` 的时刻不同（#3261）。
+        if let Some(ds) = v
+            .get_mut("active_delegations")
+            .and_then(|c| c.as_array_mut())
+        {
+            for d in ds {
+                if let Some(obj) = d.as_object_mut() {
                     obj.remove("started_at");
                     obj.remove("elapsed_ms");
                 }

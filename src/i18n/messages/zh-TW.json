@@ -2184,13 +2184,16 @@
       "select": "選擇",
       "selectDescription": "勾選的檔案會在按 Enter 提交時與已追蹤的變更一起提交；未勾選的留在本機，不提交。",
       "selectConfirm": "完成",
-      "stagedMeanwhile": "部分取消勾選的檔案在此期間已被暫存，會隨已追蹤變更一起提交"
+      "stagedMeanwhile": "部分取消勾選的檔案在此期間已被暫存，會隨已追蹤變更一起提交",
+      "nothingSelected": "沒有要提交的變更：另有 {count} 個新檔案沒勾選，點「選擇」勾上"
     },
     "toasts": {
       "failed": "無法產生提交訊息",
       "openSettings": "設定",
       "autoCommitSkipped": "未自動提交：產生期間變更有變化，請檢查提交訊息後再提交。",
-      "autoCommitSkippedLoadFailed": "未自動提交：變更讀取失敗。請重試讀取、確認清單後再提交。"
+      "autoCommitSkippedLoadFailed": "未自動提交：變更讀取失敗。請重試讀取、確認清單後再提交。",
+      "nothingToCommit": "沒有要提交的變更",
+      "commitSkippedLoadFailed": "未提交：變更讀取失敗。請重試讀取、確認列表後再提交。"
     },
     "errors": {
       "noChanges": "沒有可描述的變更。",

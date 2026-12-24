@@ -2184,13 +2184,16 @@
       "select": "Escolher",
       "selectDescription": "Os arquivos marcados são incluídos com as alterações rastreadas ao pressionar Enter. Os desmarcados continuam não rastreados.",
       "selectConfirm": "Concluído",
-      "stagedMeanwhile": "Alguns arquivos desmarcados foram preparados nesse meio-tempo e entram no commit com as alterações rastreadas"
+      "stagedMeanwhile": "Alguns arquivos desmarcados foram preparados nesse meio-tempo e entram no commit com as alterações rastreadas",
+      "nothingSelected": "{count, plural, one {Nada para commitar: # arquivo novo não está selecionado. Clique em Escolher para incluí-lo.} other {Nada para commitar: # arquivos novos não estão selecionados. Clique em Escolher para incluí-los.}}"
     },
     "toasts": {
       "failed": "Não foi possível gerar a mensagem de commit",
       "openSettings": "Configurações",
       "autoCommitSkipped": "Commit automático não feito: as alterações mudaram enquanto a mensagem era escrita. Confira-a e faça o commit.",
-      "autoCommitSkippedLoadFailed": "Commit automático não feito: não foi possível carregar as alterações. Carregue de novo, confira a lista e faça o commit."
+      "autoCommitSkippedLoadFailed": "Commit automático não feito: não foi possível carregar as alterações. Carregue de novo, confira a lista e faça o commit.",
+      "nothingToCommit": "Nada para commitar: não há alterações.",
+      "commitSkippedLoadFailed": "Não commitado: falha ao carregar as alterações. Recarregue e confira a lista antes de commitar."
     },
     "errors": {
       "noChanges": "Não há alterações para descrever.",

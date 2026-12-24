@@ -2184,13 +2184,16 @@
       "select": "Auswählen",
       "selectDescription": "Markierte Dateien werden beim Drücken der Eingabetaste mit den verfolgten Änderungen committet. Nicht markierte Dateien bleiben unverfolgt.",
       "selectConfirm": "Fertig",
-      "stagedMeanwhile": "Einige abgewählte Dateien wurden inzwischen gestaget und werden mit den verfolgten Änderungen committet"
+      "stagedMeanwhile": "Einige abgewählte Dateien wurden inzwischen gestaget und werden mit den verfolgten Änderungen committet",
+      "nothingSelected": "{count, plural, one {Nichts zu committen: # neue Datei ist nicht ausgewählt. Klicke auf Auswählen, um sie aufzunehmen.} other {Nichts zu committen: # neue Dateien sind nicht ausgewählt. Klicke auf Auswählen, um sie aufzunehmen.}}"
     },
     "toasts": {
       "failed": "Commit-Nachricht konnte nicht generiert werden",
       "openSettings": "Einstellungen",
       "autoCommitSkipped": "Nicht automatisch committet: Die Änderungen haben sich verschoben, während die Nachricht geschrieben wurde. Prüfe sie und committe dann.",
-      "autoCommitSkippedLoadFailed": "Nicht automatisch committet: Die Änderungen konnten nicht geladen werden. Lade sie erneut, prüfe die Liste und committe dann."
+      "autoCommitSkippedLoadFailed": "Nicht automatisch committet: Die Änderungen konnten nicht geladen werden. Lade sie erneut, prüfe die Liste und committe dann.",
+      "nothingToCommit": "Nichts zu committen: keine Änderungen.",
+      "commitSkippedLoadFailed": "Nicht committet: Die Änderungen konnten nicht geladen werden. Lade sie neu und prüfe die Liste vor dem Commit."
     },
     "errors": {
       "noChanges": "Es gibt keine Änderungen zu beschreiben.",

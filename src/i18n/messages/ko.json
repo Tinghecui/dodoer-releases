@@ -2184,13 +2184,16 @@
       "select": "선택",
       "selectDescription": "선택한 파일은 Enter로 커밋할 때 추적 중인 변경 사항과 함께 커밋됩니다. 선택하지 않은 파일은 추적되지 않은 상태로 남습니다.",
       "selectConfirm": "완료",
-      "stagedMeanwhile": "선택 해제한 파일 일부가 그 사이 스테이지되어 추적된 변경과 함께 커밋됩니다"
+      "stagedMeanwhile": "선택 해제한 파일 일부가 그 사이 스테이지되어 추적된 변경과 함께 커밋됩니다",
+      "nothingSelected": "커밋할 변경이 없습니다: 새 파일 {count}개가 선택되지 않았습니다. '선택'을 눌러 포함하세요"
     },
     "toasts": {
       "failed": "커밋 메시지를 생성하지 못했습니다",
       "openSettings": "설정",
       "autoCommitSkipped": "자동으로 커밋하지 않았습니다: 메시지를 작성하는 동안 변경 사항이 바뀌었습니다. 확인한 뒤 커밋하세요.",
-      "autoCommitSkippedLoadFailed": "자동으로 커밋하지 않았습니다: 변경 사항을 불러오지 못했습니다. 다시 불러와 목록을 확인한 뒤 커밋하세요."
+      "autoCommitSkippedLoadFailed": "자동으로 커밋하지 않았습니다: 변경 사항을 불러오지 못했습니다. 다시 불러와 목록을 확인한 뒤 커밋하세요.",
+      "nothingToCommit": "커밋할 변경이 없습니다",
+      "commitSkippedLoadFailed": "커밋하지 않았습니다: 변경을 불러오지 못했습니다. 다시 불러와 목록을 확인한 뒤 커밋하세요."
     },
     "errors": {
       "noChanges": "설명할 변경 사항이 없습니다.",

@@ -2184,13 +2184,16 @@
       "select": "Choose",
       "selectDescription": "Checked files are committed with the tracked changes when you press Enter. Unchecked files stay untracked.",
       "selectConfirm": "Done",
-      "stagedMeanwhile": "Some files you unchecked were staged in the meantime, so they're committed with the tracked changes"
+      "stagedMeanwhile": "Some files you unchecked were staged in the meantime, so they're committed with the tracked changes",
+      "nothingSelected": "{count, plural, one {Nothing to commit: # new file isn't selected. Click Choose to include it.} other {Nothing to commit: # new files aren't selected. Click Choose to include them.}}"
     },
     "toasts": {
       "failed": "Couldn't generate a commit message",
       "openSettings": "Settings",
       "autoCommitSkipped": "Not committed automatically: the changes moved while the message was being written. Check it, then commit.",
-      "autoCommitSkippedLoadFailed": "Not committed automatically: the changes couldn't be loaded. Retry loading, check the list, then commit."
+      "autoCommitSkippedLoadFailed": "Not committed automatically: the changes couldn't be loaded. Retry loading, check the list, then commit.",
+      "nothingToCommit": "Nothing to commit: there are no changes.",
+      "commitSkippedLoadFailed": "Not committed: the changes failed to load. Retry loading and check the list before committing."
     },
     "errors": {
       "noChanges": "There are no changes to describe.",

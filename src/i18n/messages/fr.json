@@ -2184,13 +2184,16 @@
       "select": "Choisir",
       "selectDescription": "Les fichiers cochés sont inclus avec les modifications suivies quand vous appuyez sur Entrée. Les autres restent non suivis.",
       "selectConfirm": "Terminé",
-      "stagedMeanwhile": "Certains fichiers décochés ont été indexés entre-temps : ils sont inclus dans le commit avec les changements suivis"
+      "stagedMeanwhile": "Certains fichiers décochés ont été indexés entre-temps : ils sont inclus dans le commit avec les changements suivis",
+      "nothingSelected": "{count, plural, one {Rien à valider : # nouveau fichier n'est pas sélectionné. Cliquez sur Choisir pour l'inclure.} other {Rien à valider : # nouveaux fichiers ne sont pas sélectionnés. Cliquez sur Choisir pour les inclure.}}"
     },
     "toasts": {
       "failed": "Impossible de générer un message de commit",
       "openSettings": "Paramètres",
       "autoCommitSkipped": "Pas de commit automatique : les modifications ont bougé pendant l'écriture du message. Vérifiez-le, puis faites le commit.",
-      "autoCommitSkippedLoadFailed": "Pas de commit automatique : impossible de charger les modifications. Rechargez-les, vérifiez la liste, puis faites le commit."
+      "autoCommitSkippedLoadFailed": "Pas de commit automatique : impossible de charger les modifications. Rechargez-les, vérifiez la liste, puis faites le commit.",
+      "nothingToCommit": "Rien à valider : aucun changement.",
+      "commitSkippedLoadFailed": "Non validé : le chargement des changements a échoué. Rechargez et vérifiez la liste avant de valider."
     },
     "errors": {
       "noChanges": "Il n'y a aucune modification à décrire.",

@@ -2668,6 +2668,10 @@ const ConversationTabView = memo(function ConversationTabView({
           //      marked failed (attachments included), ahead of anything
           //      queued meanwhile, with a retry button,
           //   5. surface the error on the welcome banner so it isn't silent.
+          // #3273：建会话的请求根本没到服务器（断网、代理裸 502/503），和已有
+          // 会话的 onSendFailed 一样标成 offline：排队区显示「等待联网」，
+          // 联网后自动重发一次（useOfflineSendAutoRetry），不弹「无法创建会话」。
+          // 已经是那次自动重发的，照普通失败处理，免得一直重发。
           forgetInFlight()
           lastSentRef.current?.turn.end("send_failed")
           lastSentRef.current = null
@@ -2675,9 +2679,16 @@ const ConversationTabView = memo(function ConversationTabView({
           setSyncState(effectiveConversationId, "idle")
           setHasSentMessage(false)
           setComposerFocusHandoff(false)
-          mqRequeueFailed(draft, selectedModeIdArg ?? null)
+          const autoResend =
+            isServerUnreachableError(e) &&
+            !wasOfflineAutoRetried(sentQueueItemId)
+          mqRequeueFailed(
+            draft,
+            selectedModeIdArg ?? null,
+            autoResend ? "offline" : undefined
+          )
           settleQueued()
-          if (mountedRef.current) {
+          if (!autoResend && mountedRef.current) {
             setAgentConnectError(tWelcome("createConversationFailed"))
           }
         } finally {

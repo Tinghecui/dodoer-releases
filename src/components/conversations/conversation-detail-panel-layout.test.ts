@@ -568,10 +568,13 @@ describe("ConversationDetailPanel send-path hardening", () => {
       '"[ConversationTabView] create conversation:"'
     )
     expect(catchIdx).toBeGreaterThan(-1)
-    const catchBlock = source.slice(catchIdx, catchIdx + 1500)
+    const catchBlock = source.slice(
+      catchIdx,
+      source.indexOf("} finally {", catchIdx)
+    )
     expect(catchBlock).toContain("removeOptimisticTurn(")
     expect(catchBlock).toContain("setHasSentMessage(false)")
-    expect(catchBlock).toContain("mqRequeueFailed(draft")
+    expect(catchBlock).toMatch(/mqRequeueFailed\(\s*draft/)
     expect(catchBlock).toContain(
       'setAgentConnectError(tWelcome("createConversationFailed"))'
     )

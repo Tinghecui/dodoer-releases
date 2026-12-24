@@ -6803,6 +6803,60 @@ mod tests {
         }
     }
 
+    /// #3260：「做完以后再…」的带话要排队，插话只用来纠正正在做的事，并写明对
+    /// Claude Code 插话会把正在跑的前台命令转到后台。send_to_session 的说明、
+    /// mode 参数和每个工具末尾的 Dispatcher rules 都要这样写。
+    #[test]
+    fn dispatcher_descriptions_queue_follow_ups_and_warn_steer_backgrounds() {
+        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        let send = tools
+            .iter()
+            .find(|t| t["name"] == "send_to_session")
+            .expect("send_to_session missing from tool_schema.json");
+        let desc = send["description"].as_str().unwrap();
+        let mode = send["inputSchema"]["properties"]["mode"]["description"]
+            .as_str()
+            .unwrap();
+        for (what, text) in [("send_to_session", desc), ("mode", mode)] {
+            assert!(
+                text.contains("after the current work"),
+                "{what} must route follow-ups to queue: {text}"
+            );
+            assert!(
+                text.contains("moves a running foreground command to the background"),
+                "{what} must warn about steer on Claude Code: {text}"
+            );
+            assert!(
+                !text.contains("add to"),
+                "{what} still invites steer to add: {text}"
+            );
+        }
+        let mut with_rules = 0;
+        for t in &tools {
+            let d = t["description"].as_str().unwrap();
+            let Some((_, rules)) = d.split_once("Dispatcher rules:") else {
+                continue;
+            };
+            with_rules += 1;
+            assert!(
+                rules.contains("anything to be done after the current work"),
+                "{}: rules must route follow-ups to queue",
+                t["name"]
+            );
+            assert!(
+                rules.contains("`steer` only to correct what it is doing right now"),
+                "{}: rules still let steer add work",
+                t["name"]
+            );
+            assert!(
+                rules.contains("moves a running foreground command to the background"),
+                "{}: rules must warn about steer on Claude Code",
+                t["name"]
+            );
+        }
+        assert_eq!(with_rules, 7, "every dispatcher tool carries the rules");
+    }
+
     /// 调度员（#1730 第 3 行）：`send_to_session` 要 `session_id`、非空的 `text` 和
     /// 三个值之一的 `mode`，缺了或不对当场拒绝。
     #[tokio::test]

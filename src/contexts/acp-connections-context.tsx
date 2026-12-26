@@ -141,7 +141,6 @@ import {
 import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import { presentSessionNotice, splitHeadline } from "@/lib/session-notices"
 import { presentPluginLoadFailures } from "@/lib/plugin-load-failures"
-import { stripLeadingResponseChannelMarker } from "@/lib/response-channel-marker"
 import {
   acpErrorNotificationKey,
   acpErrorNotifiesDesktop,
@@ -208,7 +207,7 @@ import {
 import { useCoworkText } from "@/lib/cowork/i18n"
 import {
   appendModelSwitch,
-  isTimelineSwitch,
+  isKeptSwitch,
   modelSwitchSentence,
 } from "@/lib/cowork/model-switch"
 import { openAgentSignIn, signInViaPortal } from "@/lib/cowork/sign-in"
@@ -256,12 +255,6 @@ export interface ToolCallInfo {
    * frontend reconnecting mid-turn or after refresh sees the same image.
    */
   images: ToolCallImage[]
-  /**
-   * 调用开始的时刻（本机时钟的毫秒）。只有中途打开会话、从快照恢复的调用有
-   * （快照里的已跑时长换算来的）；这一页亲眼看着开始的调用不带，命令卡从第一次
-   * 看到它算，两者一样（#3245）。更新时原样保留。
-   */
-  started_at_ms?: number
 }
 
 type PermissionToolContext = Pick<
@@ -1918,9 +1911,7 @@ function applyStreamingAction(
         ...prev.content.slice(0, -1),
         {
           type: "text",
-          // 回复开头漏出来的通道标记（#3243）拼好以后再去：流式时它可能被
-          // 拆成几段，凑齐那一刻才认得出来。规则和后端快照一致。
-          text: stripLeadingResponseChannelMarker(lastBlock.text + action.text),
+          text: lastBlock.text + action.text,
           parentToolUseId: action.parentToolUseId,
         },
       ]
@@ -1929,7 +1920,7 @@ function applyStreamingAction(
         ...prev.content,
         {
           type: "text",
-          text: stripLeadingResponseChannelMarker(action.text),
+          text: action.text,
           parentToolUseId: action.parentToolUseId,
         },
       ]
@@ -3405,8 +3396,7 @@ function connectionsReducer(
       const conn = state.get(action.contextKey)
       if (!conn) return state
       const s = action.switch
-      const settled =
-        s.phase === "applied" || s.phase === "failed" || s.phase === "cancelled"
+      const settled = s.phase !== "pending" && s.phase !== "after_turn"
       // Like the backend: a settled phase only ends the switch it belongs to,
       // a newer pick may already be under way.
       const modelSwitch = !settled
@@ -5990,8 +5980,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // still has to catch up, but a toast for a notice from ten minutes ago
       // is noise, and it already fired once if this client was watching.
       const quiet = echo || envelopeEffectsMutedRef.current > 0
-      // Audible cue for the events the user opted into (Settings → General →
-      // notification sounds). One call for the whole catalogue rather than a
+      // Audible cue for the events the user opted into (Settings →
+      // Notifications, the Sound column). One call for the whole catalogue rather than a
       // line per case: the mapping — including which events are cues at all —
       // lives in `soundEventIdForEnvelope`, alongside the preference schema it
       // mirrors. Off unless configured, and self-throttling, so this is a
@@ -6511,7 +6501,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         case "model_switch": {
           flushStreamingQueue(contextKey)
           dispatch({ type: "MODEL_SWITCH", contextKey, switch: e.switch })
-          if (!isTimelineSwitch(e.switch)) break
+          if (!isKeptSwitch(e.switch)) break
           // The conversation's timeline line. A connection not bound to its
           // conversation yet (a resumed session before its first prompt)
           // finds it by session id; a new draft with no row has no timeline.

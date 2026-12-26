@@ -16,7 +16,6 @@ vi.mock("@/lib/transport", () => ({
 
 import {
   COWORK_ACCOUNT_URL,
-  COWORK_DESKTOP_LINK_URL,
   COWORK_LOGOUT_URL,
   COWORK_SHELL_LAUNCHER_URL,
   coworkCanOpenInDesktop,
@@ -309,53 +308,12 @@ describe("cowork account navigation", () => {
     expect(coworkCanOpenInDesktop()).toBe(false)
   })
 
-  it("asks the portal for a one-time desktop link and follows it", async () => {
-    const link =
-      "codeg://cowork/connect?url=https%3A%2F%2Fjames.example.com&code=abc"
-    const fetch = vi
-      .fn()
-      .mockResolvedValue(
-        new Response(JSON.stringify({ link }), { status: 200 })
-      )
+  it("opens the portal's Desktop card in a new tab and asks for no link itself", () => {
+    const fetch = vi.fn()
     vi.stubGlobal("fetch", fetch)
-    await openCoworkInDesktop()
-    expect(fetch).toHaveBeenCalledWith(
-      COWORK_DESKTOP_LINK_URL,
-      expect.objectContaining({ method: "POST", credentials: "same-origin" })
-    )
-    expect(COWORK_DESKTOP_LINK_URL).toBe("/_cowork/desktop-link")
-    expect(assign).toHaveBeenCalledWith(link)
-  })
-
-  it("rejects with the portal's message, and never follows a foreign link", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            error: { code: "invalid", message: "你的工作环境是 Paseo" },
-          }),
-          { status: 400 }
-        )
-      )
-    )
-    await expect(openCoworkInDesktop()).rejects.toThrow("你的工作环境是 Paseo")
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(new Response("<html>", { status: 404 }))
-    )
-    await expect(openCoworkInDesktop()).rejects.toThrow("HTTP 404")
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ link: "https://evil.example/" }), {
-          status: 200,
-        })
-      )
-    )
-    await expect(openCoworkInDesktop()).rejects.toThrow()
+    openCoworkInDesktop()
+    expect(desktop.openUrl.mock.calls).toEqual([["/_cowork/account#desktop"]])
+    expect(fetch).not.toHaveBeenCalled()
     expect(assign).not.toHaveBeenCalled()
   })
 

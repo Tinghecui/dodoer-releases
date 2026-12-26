@@ -11,7 +11,6 @@ import {
   MAX_VISIBLE_ROWS,
 } from "./aux-panel-git-changes-tab"
 import enMessages from "@/i18n/messages/en.json"
-import { resetUntrackedCommitSelectionStore } from "@/stores/untracked-commit-selection-store"
 
 // ---------------------------------------------------------------------------
 // Pure helpers — the cap algorithm, tested without React.
@@ -647,8 +646,6 @@ describe("GitChangesTab untracked files and the ✨", () => {
     store.git = git
     gitCommitMock.mockClear()
     generateMock.mockReset()
-    // 勾选按文件夹记在 store 里（#3272），每条用例从空的开始。
-    resetUntrackedCommitSelectionStore()
     const view = renderTab()
     const box = screen.getByPlaceholderText(PLACEHOLDER) as HTMLTextAreaElement
     return { view, box }
@@ -898,51 +895,6 @@ describe("GitChangesTab untracked files and the ✨", () => {
       ["f0001", "new/a.ts"],
       "f1"
     )
-  })
-
-  // #3272：收起辅助面板（组件卸载）再打开，「选择」勾上的文件还在。
-  it("keeps the picked untracked files when the panel is closed and reopened (#3272)", async () => {
-    const { view } = setup([untracked("src/farewell.ts")])
-    fireEvent.click(screen.getByRole("button", { name: "Choose" }))
-    fireEvent.click(screen.getByRole("button", { name: "Done" }))
-    expect(
-      screen.getByText("Also commits 1 untracked file")
-    ).toBeInTheDocument()
-
-    view.unmount()
-    renderTab()
-
-    expect(
-      screen.getByText("Also commits 1 untracked file")
-    ).toBeInTheDocument()
-    expect(screen.queryByText(/won't be committed/)).not.toBeInTheDocument()
-    const box = screen.getByPlaceholderText(PLACEHOLDER)
-    fireEvent.change(box, { target: { value: "feat: add farewell" } })
-    await act(async () => {
-      fireEvent.keyDown(box, { key: "Enter" })
-    })
-    expect(gitCommitMock).toHaveBeenCalledWith(
-      "/repo",
-      "feat: add farewell",
-      ["src/farewell.ts"],
-      "f1"
-    )
-  })
-
-  // #3272：没有能提交的（新文件没勾），回车要说为什么没提交。
-  it("says why Enter commits nothing when only unpicked new files changed (#3272)", async () => {
-    const info = vi.spyOn(toast, "info")
-    const { box } = setup([untracked("src/farewell.ts")])
-    fireEvent.change(box, { target: { value: "feat: add farewell" } })
-    await act(async () => {
-      fireEvent.keyDown(box, { key: "Enter" })
-    })
-    expect(gitCommitMock).not.toHaveBeenCalled()
-    expect(info).toHaveBeenCalledWith(
-      "Nothing to commit: 1 new file isn't selected. Click Choose to include it."
-    )
-    expect(box.value).toBe("feat: add farewell")
-    info.mockRestore()
   })
 
   it("has no left-out line without untracked files (#2590)", () => {

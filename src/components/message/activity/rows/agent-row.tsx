@@ -73,7 +73,7 @@ export const AgentRow = memo(function AgentRow({ step }: { step: ToolStep }) {
     force: failed,
   })
   const foldRow = useFoldRow()
-  const elapsed = useLiveElapsed(step.key, live, step.part.startedAtMs)
+  const elapsed = useLiveElapsed(step.key, live)
   const clock =
     elapsed !== null && elapsed >= LIVE_CLOCK_AFTER_MS
       ? formatClock(elapsed)

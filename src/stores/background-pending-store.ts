@@ -474,7 +474,7 @@ export function isConversationActive(
   return conv.status === "in_progress" || holdsBackUnread(state, conv)
 }
 
-/** Cowork fork (#435): counts in「N sessions running」(the bell, folder and
+/** Cowork fork (#435): counts in「N sessions running」(the Working tab, folder and
  *  group badges) — its turn runs, or it waits on background work. A「?」is
  *  left out: no live process moves it. #2355：只剩定时任务的守候（「定时守候中」）
  *  也不算：没有东西在跑，只是等下一次触发；它照旧排在前面、不冒未读。 */

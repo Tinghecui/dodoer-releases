@@ -49,6 +49,7 @@
  * Returns null (no layout impact) when there's nothing to decide.
  */
 
+import { useSettingsPathLinks } from "@/components/settings/settings-path-links"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { AlertTriangle, Loader2, ShieldCheck, X } from "lucide-react"
@@ -106,6 +107,7 @@ export function PiProjectTrustBanner({
   const t = useTranslations("Folder.chat.piProjectTrust")
   // 忙时确认的文案和连接状态弹窗里的「重新连接」共用。
   const tConn = useTranslations("Folder.statusBar.connection")
+  const linkSettings = useSettingsPathLinks()
   const connection = useConnection(contextKey)
   const { status, isDelegationChild, reapplyConfig, connect } = connection
 
@@ -391,7 +393,9 @@ export function PiProjectTrustBanner({
                   : t("executionWarning")}
               </p>
             )}
-            <p className="text-xs text-muted-foreground">{t("scopeNote")}</p>
+            <p className="text-xs text-muted-foreground">
+              {linkSettings(t("scopeNote"), "pi")}
+            </p>
           </div>
 
           <DialogFooter className="gap-2 sm:gap-2">

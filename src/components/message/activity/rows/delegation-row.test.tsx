@@ -183,26 +183,6 @@ describe("delegation row: who and how it stands", () => {
     expect(within(row()).getByText("running")).toBeInTheDocument()
   })
 
-  // #3261：刷新时委托调用本身早就结束了（拿到 task_id 就返回），卡上的计时
-  // 要从快照补出来的委托开始时刻算，第一帧就是真正跑了的时长。
-  it("counts its clock from the delegation's known start after a refresh", () => {
-    bind(
-      bindingOf({
-        parentToolUseId: "pt-refresh",
-        status: "running",
-        startedAtMs: Date.now() - 25_000,
-      })
-    )
-    renderRow(
-      delegation({
-        id: "pt-refresh",
-        state: "output-available",
-        output: "Delegated to codex (task_id=t-1). Running in the background.",
-      })
-    )
-    expect(within(row()).getByText(/^0:2[5-6]$/)).toBeInTheDocument()
-  })
-
   it("shows the task straight from the call's input", () => {
     renderRow(
       delegation({

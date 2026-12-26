@@ -1599,10 +1599,6 @@ export function buildStreamingTurnsFromLiveMessage(
           // delegation row. Opaque pass-through — adapter layer
           // does not interpret.
           meta: block.info.meta,
-          // #3245：中途打开会话时，命令卡的计时从调用真正开始时算。
-          ...(block.info.started_at_ms !== undefined
-            ? { started_at_ms: block.info.started_at_ms }
-            : {}),
         })
         // `cancelled`：一轮中途连接断了，reducer 把没跑完的调用标成被打断
         // （#1555）。它不会再有结果，按结束了画，界面据此显示中断。

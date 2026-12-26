@@ -22,6 +22,7 @@ import { useTranslations } from "next-intl"
 import { Chrome, ClipboardPaste } from "lucide-react"
 import { toast } from "sonner"
 
+import { ScopeMark } from "@/components/settings/scope-mark"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -131,6 +132,7 @@ export function ChromeConnectSettings() {
         icon={Chrome}
         title={t("title")}
         description={t("description")}
+        mark={<ScopeMark kind="device" />}
         control={
           state === "connected" ? (
             <Button

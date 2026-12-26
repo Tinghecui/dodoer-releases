@@ -9,14 +9,22 @@ import {
   type ReactNode,
 } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { toast } from "sonner"
-import { ChevronLeft, ChevronRight, Lock, type LucideIcon } from "lucide-react"
+import {
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Lock,
+  type LucideIcon,
+} from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { openSettingsWindow, type SettingsSection } from "@/lib/api"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useBuiltInExperts } from "@/hooks/use-built-in-experts"
 import { useEnabledSkillIds } from "@/hooks/use-enabled-skill-ids"
+import {
+  useSkillQuickEnable,
+  type QuickSkillPack,
+} from "@/hooks/use-skill-quick-enable"
 import { useWelcomeQuickActions } from "@/hooks/use-appearance"
 import { getExpertIcon, pickLocalized } from "@/lib/expert-presentation"
 import {
@@ -36,7 +44,6 @@ import {
 } from "@/lib/quick-actions-tab-storage"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { type AgentType, type ExpertListItem } from "@/lib/types"
-import { getAgentLabel } from "@/lib/custom-agents"
 
 // Three primary office categories — prominent fixed cards (keep their color).
 const OFFICE_FIXED: (OfficeAction & { accent: string })[] =
@@ -127,35 +134,51 @@ function BigCard({
   title,
   description,
   onClick,
+  skillId,
   locked,
-  lockHint,
+  lockedLabel,
+  pending,
 }: {
   icon: LucideIcon
   accent: string
   title: string
   description: string
   onClick: () => void
+  skillId: string
   /** Skill not enabled for the current agent — shows a lock badge; the card
-   *  keeps its normal look and stays clickable (the click surfaces a hint). */
+   *  keeps its normal look and the click enables it, then uses it. */
   locked?: boolean
-  lockHint?: string
+  /** Screen-reader name while locked ("…, not enabled, press to enable"). */
+  lockedLabel?: string
+  /** Being enabled right now — the lock turns into a spinner. */
+  pending?: boolean
 }) {
   const a = ACCENTS[accent] ?? ACCENTS.green
   return (
     <button
       type="button"
       onClick={onClick}
-      title={locked ? lockHint : undefined}
+      data-skill-id={skillId}
+      data-locked={locked ? "true" : undefined}
+      aria-label={locked ? lockedLabel : undefined}
+      aria-busy={pending || undefined}
       className={cn(
         "group relative flex flex-col items-start gap-1.5 rounded-lg border bg-card/50 px-3 py-2.5 text-left transition-colors",
         a.surface
       )}
     >
-      {locked && (
-        <Lock
+      {pending ? (
+        <Loader2
           aria-hidden
-          className="absolute right-2 top-2 h-3.5 w-3.5 text-muted-foreground/70"
+          className="absolute right-2 top-2 h-3.5 w-3.5 animate-spin text-muted-foreground/70"
         />
+      ) : (
+        locked && (
+          <Lock
+            aria-hidden
+            className="absolute right-2 top-2 h-3.5 w-3.5 text-muted-foreground/70"
+          />
+        )
       )}
       <Icon aria-hidden className={cn("h-4 w-4 transition-colors", a.icon)} />
       <div className="text-sm font-medium text-foreground">{title}</div>
@@ -172,23 +195,31 @@ function SkillBar({
   label,
   title,
   onClick,
+  skillId,
   locked,
-  lockHint,
+  lockedLabel,
+  pending,
 }: {
   icon: LucideIcon
   label: string
   title?: string
   onClick: () => void
+  skillId: string
   /** Skill not enabled for the current agent — appends a small lock glyph; the
-   *  bar keeps its look and stays clickable (the click surfaces a hint). */
+   *  bar keeps its look and the click enables it, then uses it. */
   locked?: boolean
-  lockHint?: string
+  lockedLabel?: string
+  pending?: boolean
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      title={locked ? lockHint : title}
+      title={title}
+      data-skill-id={skillId}
+      data-locked={locked ? "true" : undefined}
+      aria-label={locked ? lockedLabel : undefined}
+      aria-busy={pending || undefined}
       className="group flex shrink-0 items-center gap-2 rounded-lg border border-border bg-card/50 px-3 py-2 transition-colors hover:border-foreground/20 hover:bg-accent/40"
     >
       <Icon
@@ -198,11 +229,18 @@ function SkillBar({
       <span className="whitespace-nowrap text-xs font-medium text-foreground/90">
         {label}
       </span>
-      {locked && (
-        <Lock
+      {pending ? (
+        <Loader2
           aria-hidden
-          className="h-3 w-3 shrink-0 text-muted-foreground/60"
+          className="h-3 w-3 shrink-0 animate-spin text-muted-foreground/60"
         />
+      ) : (
+        locked && (
+          <Lock
+            aria-hidden
+            className="h-3 w-3 shrink-0 text-muted-foreground/60"
+          />
+        )
       )}
     </button>
   )
@@ -367,7 +405,7 @@ interface QuickActionsProps {
   onSelect: (payload: ComposerInjectContent) => void
   /** The agent the new conversation will use. Drives per-agent skill-enabled
    *  detection: a card whose skill isn't linked to this agent is locked, and
-   *  clicking it shows a hint instead of injecting an unusable badge. */
+   *  clicking it enables the skill first, then injects it. */
   agentType: AgentType | null
 }
 
@@ -377,7 +415,10 @@ export function QuickActions({ onSelect, agentType }: QuickActionsProps) {
   const experts = useBuiltInExperts()
   const { enabledIds, ready, supported } = useEnabledSkillIds(agentType)
   const { showWelcomeQuickActions } = useWelcomeQuickActions()
-  const lockHint = t("notEnabled.hint")
+  const { pendingId, enableThenUse } = useSkillQuickEnable(
+    agentType,
+    "QuickActions"
+  )
 
   // A skill card is locked when we know which agent will run (welcome mode
   // always does) and — after the status snapshot has loaded — that skill is not
@@ -387,30 +428,30 @@ export function QuickActions({ onSelect, agentType }: QuickActionsProps) {
     (id: string) => !!agentType && ready && !enabledIds.has(id),
     [agentType, ready, enabledIds]
   )
+  const lockedLabel = useCallback(
+    (label: string) => t("enable.locked", { skill: label }),
+    [t]
+  )
 
-  // Clicking a locked card: warn (with the agent's name) and offer a one-click
-  // jump to the settings page that manages this skill family — coding cards
-  // open Experts, office cards open Office Tools — rather than injecting a
-  // badge the agent can't act on.
-  const notifyNotEnabled = useCallback(
-    (skillLabel: string, section: SettingsSection) => {
-      const agentLabel = agentType ? getAgentLabel(agentType) : ""
-      toast.warning(
-        t("notEnabled.title", { skill: skillLabel, agent: agentLabel }),
-        {
-          description: t("notEnabled.description"),
-          action: {
-            label: t("notEnabled.action"),
-            onClick: () => {
-              void openSettingsWindow(section).catch((err) =>
-                console.error("[QuickActions] failed to open settings:", err)
-              )
-            },
-          },
-        }
-      )
+  // Use a skill; a locked one is enabled first (for every agent in use), and
+  // only lands in the composer once that worked.
+  const pick = useCallback(
+    (pack: QuickSkillPack, skillId: string, label: string, text: string) => {
+      const skill = { id: skillId, label }
+      if (isLocked(skillId)) {
+        // Enabling takes a while: what is typed meanwhile must stay.
+        const since = performance.now()
+        void enableThenUse(
+          pack,
+          skill,
+          () => onSelect({ text, skill, since }),
+          () => onSelect({ dropSkill: skillId })
+        )
+        return
+      }
+      onSelect({ text, skill })
     },
-    [agentType, t]
+    [onSelect, isLocked, enableThenUse]
   )
 
   // Restore the last-picked tab; persist on change. The lazy initializer reads
@@ -430,49 +471,39 @@ export function QuickActions({ onSelect, agentType }: QuickActionsProps) {
   }, [])
 
   const handleOffice = useCallback(
-    (action: OfficeAction) => {
-      const label = t(action.id as Parameters<typeof t>[0])
-      if (isLocked(action.skillId)) {
-        notifyNotEnabled(label, "office-tools")
-        return
-      }
-      onSelect({
-        text: t(action.promptKey as Parameters<typeof t>[0]),
-        skill: { id: action.skillId, label },
-      })
-    },
-    [onSelect, t, isLocked, notifyNotEnabled]
+    (action: OfficeAction) =>
+      pick(
+        "office",
+        action.skillId,
+        t(action.id as Parameters<typeof t>[0]),
+        t(action.promptKey as Parameters<typeof t>[0])
+      ),
+    [pick, t]
   )
 
   const handleResearch = useCallback(
-    (action: ResearchAction) => {
-      const label = t(action.id as Parameters<typeof t>[0])
-      if (isLocked(action.skillId)) {
-        notifyNotEnabled(label, "science")
-        return
-      }
-      onSelect({
-        text: t(action.promptKey as Parameters<typeof t>[0]),
-        skill: { id: action.skillId, label },
-      })
-    },
-    [onSelect, t, isLocked, notifyNotEnabled]
+    (action: ResearchAction) =>
+      pick(
+        "science",
+        action.skillId,
+        t(action.id as Parameters<typeof t>[0]),
+        t(action.promptKey as Parameters<typeof t>[0])
+      ),
+    [pick, t]
   )
 
+  // Experts are open-ended coding skills: inject just the leading invocation
+  // badge (`$id` on Codex, `/id` elsewhere) and let the user describe the task
+  // (no canned template like office docs).
   const handleExpert = useCallback(
-    (item: ExpertListItem) => {
-      const label =
-        pickLocalized(item.metadata.display_name, locale) || item.metadata.id
-      if (isLocked(item.metadata.id)) {
-        notifyNotEnabled(label, "experts")
-        return
-      }
-      // Experts are open-ended coding skills: inject just the leading
-      // invocation badge (`$id` on Codex, `/id` elsewhere) and let the user
-      // describe the task (no canned template like office docs).
-      onSelect({ text: "", skill: { id: item.metadata.id, label } })
-    },
-    [onSelect, locale, isLocked, notifyNotEnabled]
+    (item: ExpertListItem) =>
+      pick(
+        "experts",
+        item.metadata.id,
+        pickLocalized(item.metadata.display_name, locale) || item.metadata.id,
+        ""
+      ),
+    [pick, locale]
   )
 
   const { codingFeatured, codingRest } = useMemo(() => {
@@ -563,8 +594,12 @@ export function QuickActions({ onSelect, agentType }: QuickActionsProps) {
                 }
                 description={t(f.descKey as Parameters<typeof t>[0])}
                 onClick={() => handleExpert(f.item)}
+                skillId={f.item.metadata.id}
                 locked={isLocked(f.item.metadata.id)}
-                lockHint={lockHint}
+                lockedLabel={lockedLabel(
+                  pickLocalized(f.item.metadata.display_name, locale) || f.id
+                )}
+                pending={pendingId === f.item.metadata.id}
               />
             ))}
           </div>
@@ -581,8 +616,10 @@ export function QuickActions({ onSelect, agentType }: QuickActionsProps) {
                 label={label}
                 title={pickLocalized(item.metadata.description, locale)}
                 onClick={() => handleExpert(item)}
+                skillId={item.metadata.id}
                 locked={isLocked(item.metadata.id)}
-                lockHint={lockHint}
+                lockedLabel={lockedLabel(label)}
+                pending={pendingId === item.metadata.id}
               />
             )
           })}
@@ -599,8 +636,10 @@ export function QuickActions({ onSelect, agentType }: QuickActionsProps) {
               title={t(action.id as Parameters<typeof t>[0])}
               description={t(`${action.id}Desc` as Parameters<typeof t>[0])}
               onClick={() => handleOffice(action)}
+              skillId={action.skillId}
               locked={isLocked(action.skillId)}
-              lockHint={lockHint}
+              lockedLabel={lockedLabel(t(action.id as Parameters<typeof t>[0]))}
+              pending={pendingId === action.skillId}
             />
           ))}
         </div>
@@ -612,8 +651,10 @@ export function QuickActions({ onSelect, agentType }: QuickActionsProps) {
               label={t(action.id as Parameters<typeof t>[0])}
               title={t(`${action.id}Desc` as Parameters<typeof t>[0])}
               onClick={() => handleOffice(action)}
+              skillId={action.skillId}
               locked={isLocked(action.skillId)}
-              lockHint={lockHint}
+              lockedLabel={lockedLabel(t(action.id as Parameters<typeof t>[0]))}
+              pending={pendingId === action.skillId}
             />
           ))}
         </SkillRail>
@@ -629,8 +670,10 @@ export function QuickActions({ onSelect, agentType }: QuickActionsProps) {
               title={t(action.id as Parameters<typeof t>[0])}
               description={t(`${action.id}Desc` as Parameters<typeof t>[0])}
               onClick={() => handleResearch(action)}
+              skillId={action.skillId}
               locked={isLocked(action.skillId)}
-              lockHint={lockHint}
+              lockedLabel={lockedLabel(t(action.id as Parameters<typeof t>[0]))}
+              pending={pendingId === action.skillId}
             />
           ))}
         </div>
@@ -642,8 +685,10 @@ export function QuickActions({ onSelect, agentType }: QuickActionsProps) {
               label={t(action.id as Parameters<typeof t>[0])}
               title={t(`${action.id}Desc` as Parameters<typeof t>[0])}
               onClick={() => handleResearch(action)}
+              skillId={action.skillId}
               locked={isLocked(action.skillId)}
-              lockHint={lockHint}
+              lockedLabel={lockedLabel(t(action.id as Parameters<typeof t>[0]))}
+              pending={pendingId === action.skillId}
             />
           ))}
         </SkillRail>

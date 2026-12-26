@@ -14,7 +14,6 @@
 
 import { useSyncExternalStore } from "react"
 
-import { COWORK_DESKTOP_LINK_URL } from "./account"
 import {
   hasShellCredentials,
   listShellServers,
@@ -23,6 +22,12 @@ import {
 } from "./shell-servers"
 import { COWORK_SSO_TOKEN } from "./sso"
 
+/**
+ * 现在只有这里（iOS 壳）用它，别再加新的调用方：电脑上的「在桌面 app 里打开」去门户的
+ * 「桌面版」卡片上点。改从门户记住登录的新版应用发出去、旧版没人用了以后，这条和控制面
+ * 的 `/api/_desktop_link` 一起去掉。
+ */
+export const COWORK_DESKTOP_LINK_URL = "/_cowork/desktop-link"
 export const COWORK_DESKTOP_TOKEN_URL = "/_cowork/desktop-token"
 
 /** 换令牌时报给门户的设备名，在门户「我的设备」里显示。 */

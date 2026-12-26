@@ -128,11 +128,18 @@ import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { GettingStartedCard } from "@/components/cowork/getting-started-card"
 import { RemoteCompatBanner } from "@/components/cowork/remote-compat-notice"
 import { QuickActions } from "@/components/chat/quick-actions"
+import {
+  SkillSessionProvider,
+  type SkillSessionControl,
+} from "@/hooks/use-skill-quick-enable"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { TileScrollContainer } from "@/components/conversations/tile-scroll-container"
 import { stableTabViewOrder } from "@/lib/tab-view-order"
 import { GroupSplitHandle } from "@/components/conversations/group-split-handle"
-import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
+import {
+  OverlayHostHiddenProvider,
+  useOverlayHostHidden,
+} from "@/components/ui/overlay-host-hidden"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { TabDragGhost } from "@/components/tabs/tab-drag-ghost"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
@@ -513,6 +520,15 @@ const ConversationTabView = memo(function ConversationTabView({
     setSyncState,
   } = useConversationRuntimeActions()
   const acpActions = useAcpActions()
+  // Cowork 加的：真的显示在屏幕上（选中的或平铺出来的，而且没被整页或放大的文件
+  // 盖住）。保活只给看着的和刚看过的续命。
+  const hostHidden = useOverlayHostHidden()
+  const isOnScreen = isVisible && !hostHidden
+  const { registerOnScreenKey } = acpActions
+  useEffect(() => {
+    if (!isOnScreen) return
+    return registerOnScreenKey(tabId)
+  }, [isOnScreen, tabId, registerOnScreenKey])
 
   // Stable runtime session key — set once at mount, never changes.
   // For new conversations this is a virtual (negative) ID; for existing
@@ -899,6 +915,7 @@ const ConversationTabView = memo(function ConversationTabView({
     // a short debounce keeps rapid clicks from spawning a process per click.
     agentType: connectAgent,
     isActive: isActive && canAutoConnect,
+    isOnScreen,
     workingDir: workingDirForConnection,
     sessionId:
       dbConversationId != null && selectedAgent !== "cline"
@@ -2668,10 +2685,6 @@ const ConversationTabView = memo(function ConversationTabView({
           //      marked failed (attachments included), ahead of anything
           //      queued meanwhile, with a retry button,
           //   5. surface the error on the welcome banner so it isn't silent.
-          // #3273：建会话的请求根本没到服务器（断网、代理裸 502/503），和已有
-          // 会话的 onSendFailed 一样标成 offline：排队区显示「等待联网」，
-          // 联网后自动重发一次（useOfflineSendAutoRetry），不弹「无法创建会话」。
-          // 已经是那次自动重发的，照普通失败处理，免得一直重发。
           forgetInFlight()
           lastSentRef.current?.turn.end("send_failed")
           lastSentRef.current = null
@@ -2679,16 +2692,9 @@ const ConversationTabView = memo(function ConversationTabView({
           setSyncState(effectiveConversationId, "idle")
           setHasSentMessage(false)
           setComposerFocusHandoff(false)
-          const autoResend =
-            isServerUnreachableError(e) &&
-            !wasOfflineAutoRetried(sentQueueItemId)
-          mqRequeueFailed(
-            draft,
-            selectedModeIdArg ?? null,
-            autoResend ? "offline" : undefined
-          )
+          mqRequeueFailed(draft, selectedModeIdArg ?? null)
           settleQueued()
-          if (!autoResend && mountedRef.current) {
+          if (mountedRef.current) {
             setAgentConnectError(tWelcome("createConversationFailed"))
           }
         } finally {
@@ -4159,6 +4165,13 @@ const ConversationTabView = memo(function ConversationTabView({
   // Cowork fork: the composer's settings picker shows a model switch under
   // way (`model-switch.ts`).
   const modelSwitch = connIsForOtherAgent ? null : conn.modelSwitch
+  // 带锁的技能在这个会话里一键启用以后（use-skill-quick-enable）：只有还没发过
+  // 消息的会话才重连，让智能体重新读技能目录；草稿在输入框里，重连不动它。
+  const skillSession = useMemo<SkillSessionControl>(
+    () => ({ fresh: isWelcomeMode, reconnect: forceReconnect }),
+    [isWelcomeMode, forceReconnect]
+  )
+
   const shell = (
     <ConversationShell
       resizableWidth
@@ -4482,7 +4495,7 @@ const ConversationTabView = memo(function ConversationTabView({
   )
   return (
     <ModelSwitchContext.Provider value={modelSwitch}>
-      {shell}
+      <SkillSessionProvider value={skillSession}>{shell}</SkillSessionProvider>
     </ModelSwitchContext.Provider>
   )
 })

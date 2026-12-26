@@ -141,7 +141,6 @@ import {
 import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import { presentSessionNotice, splitHeadline } from "@/lib/session-notices"
 import { presentPluginLoadFailures } from "@/lib/plugin-load-failures"
-import { stripLeadingResponseChannelMarker } from "@/lib/response-channel-marker"
 import {
   acpErrorNotificationKey,
   acpErrorNotifiesDesktop,
@@ -176,6 +175,7 @@ import {
 import {
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
+  CONNECTION_RECENTLY_SEEN_MS,
   IDLE_SWEEP_INTERVAL_MS,
 } from "@/lib/constants"
 import {
@@ -256,12 +256,6 @@ export interface ToolCallInfo {
    * frontend reconnecting mid-turn or after refresh sees the same image.
    */
   images: ToolCallImage[]
-  /**
-   * 调用开始的时刻（本机时钟的毫秒）。只有中途打开会话、从快照恢复的调用有
-   * （快照里的已跑时长换算来的）；这一页亲眼看着开始的调用不带，命令卡从第一次
-   * 看到它算，两者一样（#3245）。更新时原样保留。
-   */
-  started_at_ms?: number
 }
 
 type PermissionToolContext = Pick<
@@ -1918,9 +1912,7 @@ function applyStreamingAction(
         ...prev.content.slice(0, -1),
         {
           type: "text",
-          // 回复开头漏出来的通道标记（#3243）拼好以后再去：流式时它可能被
-          // 拆成几段，凑齐那一刻才认得出来。规则和后端快照一致。
-          text: stripLeadingResponseChannelMarker(lastBlock.text + action.text),
+          text: lastBlock.text + action.text,
           parentToolUseId: action.parentToolUseId,
         },
       ]
@@ -1929,7 +1921,7 @@ function applyStreamingAction(
         ...prev.content,
         {
           type: "text",
-          text: stripLeadingResponseChannelMarker(action.text),
+          text: action.text,
           parentToolUseId: action.parentToolUseId,
         },
       ]
@@ -4043,6 +4035,12 @@ export interface AcpActionsValue {
    */
   registerLiveSurfaceKeys(source: string, keys: Set<string>): void
   /**
+   * Cowork 加的：这个标签页现在显示在屏幕上。保活只给显示着的和刚看过不久的
+   * （`CONNECTION_RECENTLY_SEEN_MS`）续命，别的打开着的标签只探测。返回注销用的
+   * 函数。不是标签页的界面登记了 `registerLiveSurfaceKeys` 就算显示着。
+   */
+  registerOnScreenKey(contextKey: string): () => void
+  /**
    * Register a sink that mirrors this contextKey's `liveMessage` into the
    * conversation-runtime store from `dispatch` (outside React), replacing the
    * panel's per-token mirror effect. Returns an unregister fn (idempotent —
@@ -4510,6 +4508,23 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // CONNECTION_IDLE_TIMEOUT_MS while the card is still on screen. Keyed by
   // source so two registrars never clobber each other's set.
   const extraLiveKeysRef = useRef(new Map<string, Set<string>>())
+
+  // Cowork 加的：现在显示在屏幕上的标签页。一次登记一个对象，不按 key 记：同一个
+  // 标签换分栏时会先挂上新的、再卸掉旧的，旧的那次注销不能把新的也带走。
+  const onScreenTabsRef = useRef(new Set<{ contextKey: string }>())
+  // 每个会话最后一次显示在看得见的页面上的时刻，保活按它决定续不续命。
+  const lastSeenAtRef = useRef(new Map<string, number>())
+
+  const noteSeen = useCallback(() => {
+    if (document.visibilityState === "hidden") return
+    const now = Date.now()
+    for (const { contextKey } of onScreenTabsRef.current) {
+      lastSeenAtRef.current.set(contextKey, now)
+    }
+    for (const keys of extraLiveKeysRef.current.values()) {
+      for (const key of keys) lastSeenAtRef.current.set(key, now)
+    }
+  }, [])
 
   /** Every contextKey a visible surface is currently holding open. */
   const heldOpenKeys = useCallback((): Set<string> => {
@@ -5232,8 +5247,22 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     (source: string, keys: Set<string>) => {
       if (keys.size === 0) extraLiveKeysRef.current.delete(source)
       else extraLiveKeysRef.current.set(source, keys)
+      noteSeen()
     },
-    []
+    [noteSeen]
+  )
+
+  const registerOnScreenKey = useCallback(
+    (contextKey: string) => {
+      const entry = { contextKey }
+      onScreenTabsRef.current.add(entry)
+      noteSeen()
+      return () => {
+        noteSeen()
+        onScreenTabsRef.current.delete(entry)
+      }
+    },
+    [noteSeen]
   )
 
   const registerLiveMessageSink = useCallback(
@@ -5990,8 +6019,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // still has to catch up, but a toast for a notice from ten minutes ago
       // is noise, and it already fired once if this client was watching.
       const quiet = echo || envelopeEffectsMutedRef.current > 0
-      // Audible cue for the events the user opted into (Settings → General →
-      // notification sounds). One call for the whole catalogue rather than a
+      // Audible cue for the events the user opted into (Settings →
+      // Notifications, the Sound column). One call for the whole catalogue rather than a
       // line per case: the mapping — including which events are cues at all —
       // lives in `soundEventIdForEnvelope`, alongside the preference schema it
       // mirrors. Off unless configured, and self-throttling, so this is a
@@ -7783,9 +7812,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
    * healthy streaming session.
    */
   const isConnectionLiveOnBackend = useCallback(
-    async (connectionId: string): Promise<boolean> => {
+    async (connectionId: string, renew = true): Promise<boolean> => {
       try {
-        return await acpTouchConnection(connectionId)
+        return await acpTouchConnection(connectionId, renew)
       } catch {
         return true
       }
@@ -7855,10 +7884,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // `connect()` treats it as already connected, so the tab sits on
   // "responding" with a dead Stop button. `false` means the backend has no
   // live connection under that id, which is exactly the condition to settle.
+  // Cowork 加的：探测照旧对每个打开着的标签做，续命只给看着的和刚看过不久的
+  // （`lastSeenAtRef`）。以前打开着就一直续，窗口不关，做完的会话永远收不掉。
   useEffect(() => {
     const pending = new Map<string, Set<string>>()
     let disposed = false
-    const timer = setInterval(() => {
+    const tick = () => {
+      noteSeen()
+      const now = Date.now()
       const currentActiveKey = storeRef.current.activeKey
       const currentOpenTabKeys = heldOpenKeys()
       const seen = new Set<string>()
@@ -7877,13 +7910,20 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
       if (currentActiveKey) consider(currentActiveKey)
       for (const contextKey of currentOpenTabKeys) consider(contextKey)
+      for (const contextKey of lastSeenAtRef.current.keys()) {
+        if (!seen.has(contextKey)) lastSeenAtRef.current.delete(contextKey)
+      }
       for (const { contextKey, connectionId } of toTouch) {
         // A slow IPC must not leave another unresolved probe on every tick.
         const contexts = pending.get(connectionId) ?? new Set<string>()
         if (contexts.has(contextKey)) continue
         contexts.add(contextKey)
         pending.set(connectionId, contexts)
-        void isConnectionLiveOnBackend(connectionId)
+        const lastSeenAt = lastSeenAtRef.current.get(contextKey)
+        const renew =
+          lastSeenAt !== undefined &&
+          now - lastSeenAt < CONNECTION_RECENTLY_SEEN_MS
+        void isConnectionLiveOnBackend(connectionId, renew)
           .then((live) => {
             if (!disposed && !live) markConnectionGone(contextKey, connectionId)
           })
@@ -7892,13 +7932,21 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             if (contexts.size === 0) pending.delete(connectionId)
           })
       }
-    }, CONNECTION_KEEPALIVE_INTERVAL_MS)
+    }
+    const timer = setInterval(tick, CONNECTION_KEEPALIVE_INTERVAL_MS)
+    // 页面回到前台就马上走一次：看着的立刻续上，隐藏期间没了的立刻发现，不用再等
+    // 半分钟。
+    const onVisible = () => {
+      if (document.visibilityState !== "hidden") tick()
+    }
+    document.addEventListener("visibilitychange", onVisible)
 
     return () => {
       disposed = true
       clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
     }
-  }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone])
+  }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone, noteSeen])
 
   // ── Idle sweep timer ──
   // Complements the backend keepalive: this sweep targets connections
@@ -9867,6 +9915,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       touchActivity,
       registerOpenTabKeys,
       registerLiveSurfaceKeys,
+      registerOnScreenKey,
       registerLiveMessageSink,
       clearAcpLoadError,
       attachDelegationChild,
@@ -9897,6 +9946,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       touchActivity,
       registerOpenTabKeys,
       registerLiveSurfaceKeys,
+      registerOnScreenKey,
       registerLiveMessageSink,
       clearAcpLoadError,
       attachDelegationChild,

@@ -87,9 +87,6 @@ export interface DelegationCardModel {
   errorCode: string | undefined
   childConversationId: number | null
   childConnectionId: string | null
-  /** 委托开始的时刻（本机时钟的毫秒），来自从快照补出来的 binding；刷新时委托
-   *  调用本身早已结束，委托卡的计时靠它接着算（#3261）。 */
-  startedAtMs?: number
   /** False when there's no live binding and the input parsed to neither an
    *  agent type nor a task — nothing useful to draw. Callers render null. */
   hasModel: boolean
@@ -285,7 +282,6 @@ export function useDelegationCardModel(
     errorCode,
     childConversationId,
     childConnectionId,
-    startedAtMs: binding?.startedAtMs,
     // Broker-stamped meta alone is proof enough of a delegation — the
     // persisted Cursor shape has empty raw_input and no live binding. So is a
     // report that named the child: a persisted `resume_delegation` result has

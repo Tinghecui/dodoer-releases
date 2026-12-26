@@ -31,7 +31,7 @@ import {
   useAwaitingUserStore,
   type AwaitingUserKind,
 } from "@/stores/awaiting-user-store"
-import { useConversationSeenStore } from "@/stores/conversation-seen-store"
+import { useChangelogStore } from "@/stores/cowork-changelog-store"
 import { useCoworkTeamStore } from "@/stores/cowork-team-store"
 import type { DbConversationSummary, FolderDetail, WorkTask } from "@/lib/types"
 
@@ -56,6 +56,7 @@ const spies = vi.hoisted(() => ({
   // assert what the sidebar threads down (e.g. showWorktrees / showCompleted).
   listProps: null as {
     sessionActivity?: boolean
+    working?: boolean
     showWorktrees?: boolean
     showCompleted?: boolean
     showRecent?: boolean
@@ -240,115 +241,108 @@ describe("Sidebar — fixed nav region", () => {
     mockState.activeFolder = { id: 7, path: "/x" }
   })
 
-  it("toggles the session activity list with the bell", () => {
-    const { container } = renderSidebar()
-    const bell = container.querySelector("[data-sidebar-bell]")!
-    expect(bell).toHaveAttribute("aria-pressed", "false")
-    fireEvent.click(bell)
-    expect(bell).toHaveAttribute("aria-pressed", "true")
-    expect(spies.listProps?.sessionActivity).toBe(true)
-    fireEvent.click(bell)
-    expect(bell).toHaveAttribute("aria-pressed", "false")
-    expect(spies.listProps?.sessionActivity).toBe(false)
+  // 更新日志的提示在列表下面、状态栏上面；没有时一点都不占
+  it("shows what's new at the foot of the pane, only when there is something", () => {
+    const hint = () => document.querySelector("[data-changelog-hint]")
+    const view = renderSidebar()
+    expect(hint()).toBeNull()
+    act(() => useChangelogStore.setState({ hint: { batch: 3, unseen: 2 } }))
+    expect(hint()).toHaveTextContent("What's new: 2")
+    const list = document.querySelector("[data-sidebar-list-slot]")
+    expect(list?.compareDocumentPosition(hint()!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    )
+    act(() => useChangelogStore.getState().reset())
+    expect(hint()).toBeNull()
+    view.unmount()
   })
 
-  it("remembers the bell across remounts (#1879)", () => {
+  // Cowork: the bell is gone. What it switched — the list by time instead of
+  // by folder — is a choice in the View options menu, under the same storage
+  // key, so whoever had the bell pressed keeps the list by time.
+  const SESSION_ACTIVITY_KEY = "workspace:sidebar-session-activity"
+
+  it("has no bell, and switches the list by folder / by time from View options", async () => {
     localStorage.clear()
+    const user = userEvent.setup()
+    const { container } = renderSidebar()
+    expect(container.querySelector("[data-sidebar-bell]")).toBeNull()
+    expect(spies.listProps?.sessionActivity).toBe(false)
+
+    await user.click(screen.getByRole("button", { name: "View options" }))
+    const byFolder = () =>
+      screen.getByRole("menuitemradio", { name: "By folder" })
+    const byTime = () => screen.getByRole("menuitemradio", { name: "By time" })
+    expect(byFolder()).toHaveAttribute("aria-checked", "true")
+    expect(byTime()).toHaveAttribute("aria-checked", "false")
+
+    await user.click(byTime())
+    expect(spies.listProps?.sessionActivity).toBe(true)
+    expect(localStorage.getItem(SESSION_ACTIVITY_KEY)).toBe("true")
+    // The menu stays open, like its other choices.
+    expect(byTime()).toHaveAttribute("aria-checked", "true")
+
+    await user.click(byFolder())
+    expect(spies.listProps?.sessionActivity).toBe(false)
+    expect(localStorage.getItem(SESSION_ACTIVITY_KEY)).toBe("false")
+    await user.keyboard("{Escape}")
+    localStorage.clear()
+  })
+
+  it("keeps the list by time for someone who had the bell pressed (#1879)", async () => {
+    localStorage.clear()
+    localStorage.setItem(SESSION_ACTIVITY_KEY, "true")
+    const user = userEvent.setup()
+    // 手机上关掉抽屉再打开 = 卸载再挂载：每次都读回来。
     const first = renderSidebar()
-    const bell = first.container.querySelector("[data-sidebar-bell]")!
-    expect(bell).toHaveAttribute("aria-pressed", "false")
-    fireEvent.click(bell)
-    expect(localStorage.getItem("workspace:sidebar-session-activity")).toBe(
-      "true"
-    )
-    first.unmount()
-
-    // 手机上关掉抽屉再打开 = 卸载再挂载：铃铛还是按下的，列表是按活动排的
-    const second = renderSidebar()
-    const bell2 = second.container.querySelector("[data-sidebar-bell]")!
-    expect(bell2).toHaveAttribute("aria-pressed", "true")
     expect(spies.listProps?.sessionActivity).toBe(true)
-    fireEvent.click(bell2)
-    expect(bell2).toHaveAttribute("aria-pressed", "false")
-    expect(spies.listProps?.sessionActivity).toBe(false)
-    expect(localStorage.getItem("workspace:sidebar-session-activity")).toBe(
-      "false"
-    )
-    second.unmount()
+    first.unmount()
+    renderSidebar()
+    expect(spies.listProps?.sessionActivity).toBe(true)
+    await user.click(screen.getByRole("button", { name: "View options" }))
+    expect(
+      screen.getByRole("menuitemradio", { name: "By time" })
+    ).toHaveAttribute("aria-checked", "true")
+    await user.keyboard("{Escape}")
     localStorage.clear()
   })
 
-  it("starts on the grouped view when nothing is stored (#1879)", () => {
+  // The Working scope is always by folder: a choice that does nothing there
+  // is not offered there.
+  it("does not offer by folder / by time in the Working scope", async () => {
     localStorage.clear()
-    const { container } = renderSidebar()
-    expect(container.querySelector("[data-sidebar-bell]")).toHaveAttribute(
-      "aria-pressed",
-      "false"
-    )
+    const user = userEvent.setup()
+    renderSidebar()
+    fireEvent.click(document.querySelector('[data-team-scope="working"]')!)
+    await user.click(screen.getByRole("button", { name: "View options" }))
+    // Control: the menu is open.
+    expect(screen.getAllByRole("menuitemradio").length).toBeGreaterThan(0)
+    expect(screen.queryByRole("menuitemradio", { name: "By time" })).toBeNull()
+    expect(
+      screen.queryByRole("menuitemradio", { name: "By folder" })
+    ).toBeNull()
+    expect(screen.queryByText("List")).toBeNull()
+    await user.keyboard("{Escape}")
+
+    fireEvent.click(document.querySelector('[data-team-scope="mine"]')!)
+    await user.click(screen.getByRole("button", { name: "View options" }))
+    expect(screen.getByRole("menuitemradio", { name: "By time" })).toBeTruthy()
+    await user.keyboard("{Escape}")
+    localStorage.clear()
+  })
+
+  it("starts by folder when nothing is stored (#1879)", () => {
+    localStorage.clear()
+    renderSidebar()
     expect(spies.listProps?.sessionActivity).toBe(false)
   })
 
-  it("counts all projects and chats and reacts to read/status changes", () => {
-    const summaries: Partial<DbConversationSummary>[] = [
-      { id: 1, folder_id: 10, status: "in_progress" },
-      { id: 2, folder_id: 20, status: "in_progress", pinned_at: "2026-01-01" },
-      { id: 3, folder_id: 30, status: "pending_review", kind: "chat" },
-      { id: 4, folder_id: 40, status: "cancelled" },
-      { id: 5, folder_id: 40, status: "completed" },
-      { id: 6, folder_id: 40, status: "pending_review", parent_id: 4 },
-      // A folder closed from the workspace: no row shows it, so it is not
-      // counted (jenny fork).
-      { id: 7, folder_id: 50, status: "in_progress" },
-      { id: 8, folder_id: 50, status: "pending_review" },
-    ]
-    const conversations: DbConversationSummary[] = summaries.map((c) => ({
-      id: 0,
-      folder_id: 0,
-      title: "session",
-      title_locked: false,
-      agent_type: "claude_code",
-      status: "pending",
-      kind: "regular",
-      model: null,
-      git_branch: null,
-      external_id: null,
-      message_count: 0,
-      child_count: 0,
-      created_at: "2026-01-01",
-      pinned_at: null,
-      updated_at: "2026-01-02",
-      ...c,
-    }))
-    useAppWorkspaceStore.setState({
-      conversations,
-      folders: [{ id: 10 }, { id: 40 }] as FolderDetail[],
-    })
-    useConversationSeenStore.setState({
-      baselineAt: 0,
-      seen: { "4": Date.parse("2026-01-03") },
-      markedUnread: { "5": 1 },
-    })
-    const { container, unmount } = renderSidebar()
-    const bell = container.querySelector("[data-sidebar-bell]")!
-    expect(bell.querySelector('[data-global-running-count="2"]')).not.toBeNull()
-    expect(bell.querySelector('[data-global-unread-count="2"]')).not.toBeNull()
-    act(() => {
-      useConversationSeenStore.setState({
-        seen: { "3": Date.parse("2026-01-03"), "4": Date.parse("2026-01-03") },
-        markedUnread: {},
-      })
-      useAppWorkspaceStore.setState({
-        conversations: conversations.map((c) => ({
-          ...c,
-          status: "completed",
-        })),
-      })
-    })
-    expect(bell.querySelector("[data-global-running-count]")).toBeNull()
-    expect(bell.querySelector("[data-global-unread-count]")).toBeNull()
-    unmount()
-    useAppWorkspaceStore.setState({ conversations: [], folders: [] })
-  })
+  // What the bell's yellow count said, the Working tab says now: how many
+  // sessions wait on the user. Same sources, same rows.
+  const awaitingOnTab = () =>
+    document
+      .querySelector('[data-team-scope="working"] [data-team-scope-count]')
+      ?.getAttribute("data-awaiting-count") ?? null
 
   it("counts the sessions waiting on the user, a sub-agent under its parent", () => {
     const row = (c: Partial<DbConversationSummary>) =>
@@ -381,9 +375,8 @@ describe("Sidebar — fixed nav region", () => {
       ],
       folders: [{ id: 10 }] as FolderDetail[],
     })
-    const { container, unmount } = renderSidebar()
-    const bell = container.querySelector("[data-sidebar-bell]")!
-    expect(bell.querySelector("[data-global-awaiting-count]")).toBeNull()
+    const { unmount } = renderSidebar()
+    expect(awaitingOnTab()).toBeNull()
     act(() => {
       useAwaitingUserStore.setState({
         bySession: new Map<string, AwaitingUserKind>([
@@ -393,13 +386,11 @@ describe("Sidebar — fixed nav region", () => {
         ]),
       })
     })
-    expect(
-      bell.querySelector('[data-global-awaiting-count="1"]')
-    ).not.toBeNull()
+    expect(awaitingOnTab()).toBe("1")
     act(() => {
       useAwaitingUserStore.setState({ bySession: new Map() })
     })
-    expect(bell.querySelector("[data-global-awaiting-count]")).toBeNull()
+    expect(awaitingOnTab()).toBeNull()
     unmount()
     useAppWorkspaceStore.setState({ conversations: [], folders: [] })
   })
@@ -448,11 +439,8 @@ describe("Sidebar — fixed nav region", () => {
         byTaskConversation: new Set([4]),
       })
     })
-    const { container, unmount } = renderSidebar()
-    const bell = container.querySelector("[data-sidebar-bell]")!
-    expect(
-      bell.querySelector('[data-global-awaiting-count="3"]')
-    ).not.toBeNull()
+    const { unmount } = renderSidebar()
+    expect(awaitingOnTab()).toBe("3")
     // The list is told to hide completed rows; it still keeps these three.
     expect(spies.listProps?.showCompleted).toBe(false)
     act(() => {
@@ -461,7 +449,7 @@ describe("Sidebar — fixed nav region", () => {
         byTaskConversation: new Set(),
       })
     })
-    expect(bell.querySelector("[data-global-awaiting-count]")).toBeNull()
+    expect(awaitingOnTab()).toBeNull()
     unmount()
     useAppWorkspaceStore.setState({ conversations: [], folders: [] })
   })
@@ -497,30 +485,25 @@ describe("Sidebar — fixed nav region", () => {
       ],
       folders: [{ id: 10 }] as FolderDetail[],
     })
-    const { container, unmount } = renderSidebar()
-    const bell = container.querySelector("[data-sidebar-bell]")!
+    const { unmount } = renderSidebar()
     act(() => {
       useAwaitingUserStore.setState({ byTaskConversation: new Set([1, 4]) })
     })
-    expect(
-      bell.querySelector('[data-global-awaiting-count="1"]')
-    ).not.toBeNull()
+    expect(awaitingOnTab()).toBe("1")
     // Opened: its connection reports the same wait — still one session.
     act(() => {
       useAwaitingUserStore.setState({
         bySession: new Map<string, AwaitingUserKind>([["merge", "permission"]]),
       })
     })
-    expect(
-      bell.querySelector('[data-global-awaiting-count="1"]')
-    ).not.toBeNull()
+    expect(awaitingOnTab()).toBe("1")
     act(() => {
       useAwaitingUserStore.setState({
         bySession: new Map(),
         byTaskConversation: new Set(),
       })
     })
-    expect(bell.querySelector("[data-global-awaiting-count]")).toBeNull()
+    expect(awaitingOnTab()).toBeNull()
     unmount()
     useAppWorkspaceStore.setState({ conversations: [], folders: [] })
   })
@@ -568,12 +551,8 @@ describe("Sidebar — fixed nav region", () => {
       ],
       folders: [{ id: 10 }] as FolderDetail[],
     })
-    const { container, unmount } = renderSidebar()
-    const bell = container.querySelector("[data-sidebar-bell]")!
-    const count = () =>
-      bell
-        .querySelector("[data-global-awaiting-count]")
-        ?.getAttribute("data-global-awaiting-count") ?? null
+    const { unmount } = renderSidebar()
+    const count = awaitingOnTab
     act(() => {
       publishTaskAwaiting([
         task(1, "awaiting_input"),
@@ -642,18 +621,15 @@ describe("Sidebar — fixed nav region", () => {
     expect(spies.listProps).not.toBeNull()
   })
 
-  it("puts the bell right after the window chrome, apart from the list tools", () => {
+  it("leads its header with the window chrome's reserve, then the list tools", () => {
     const { container } = renderSidebar()
-    const bell = container.querySelector("[data-sidebar-bell]")!
     const tools = container.querySelector<HTMLElement>(
       "[data-sidebar-header-controls]"
     )!
-    // The counts continue the toggle + search row instead of sitting with the
-    // list tools on the far side of the header.
-    expect(tools.contains(bell)).toBe(false)
-    // The reserve in front of it ends where the overlay's buttons end (66px
-    // in the browser), less the 8px the glass pane sits in from the window.
-    expect((bell.previousElementSibling as HTMLElement).style.width).toBe(
+    // The reserve ends where the overlay's buttons end (66px in the browser),
+    // less the 8px the glass pane sits in from the window; with the bell gone
+    // the tools follow it directly.
+    expect((tools.previousElementSibling as HTMLElement).style.width).toBe(
       "58px"
     )
     expect(
@@ -665,52 +641,6 @@ describe("Sidebar — fixed nav region", () => {
       "Collapse All Groups",
       "View options",
     ])
-  })
-
-  it("shows 99+ past 99 while the chip label keeps the exact count", () => {
-    const conversations = Array.from(
-      { length: 199 },
-      (_, i): DbConversationSummary => ({
-        id: i + 1,
-        folder_id: 10,
-        title: "session",
-        title_locked: false,
-        agent_type: "claude_code",
-        // 99 running (the last count shown as is), 100 unread (the first one
-        // that is not).
-        status: i < 99 ? "in_progress" : "pending_review",
-        kind: "regular",
-        model: null,
-        git_branch: null,
-        external_id: null,
-        message_count: 0,
-        child_count: 0,
-        created_at: "2026-01-01",
-        pinned_at: null,
-        updated_at: "2026-01-02",
-      })
-    )
-    useAppWorkspaceStore.setState({
-      conversations,
-      folders: [{ id: 10 }] as FolderDetail[],
-    })
-    useConversationSeenStore.setState({
-      baselineAt: 0,
-      seen: {},
-      markedUnread: {},
-    })
-    const { container, unmount } = renderSidebar()
-    const bell = container.querySelector("[data-sidebar-bell]")!
-    const running = bell.querySelector('[data-global-running-count="99"]')!
-    const unread = bell.querySelector('[data-global-unread-count="100"]')!
-    expect(running.querySelector("[aria-hidden]")).toHaveTextContent(/^99$/)
-    expect(unread.querySelector("[aria-hidden]")).toHaveTextContent(/^99\+$/)
-    expect(unread).toHaveAttribute("title", "100 unread sessions")
-    expect(
-      within(unread as HTMLElement).getByText("100 unread sessions")
-    ).toBeInTheDocument()
-    unmount()
-    useAppWorkspaceStore.setState({ conversations: [] })
   })
 
   it("Automations navigates to the automations route", () => {
@@ -935,6 +865,22 @@ describe("Sidebar — Tag filter inside View options", () => {
         screen.getByRole("menuitem", { name: "Filter by tags" })
       ).getByText("1")
     ).toBeTruthy()
+  })
+
+  // 「工作中」不跟标签筛选走，筛选条也不画；回到「我的」筛选还在。
+  it("draws no filter bar in the Working scope", async () => {
+    renderSidebar()
+    await openViewOptionsGroup("Filter by tags")
+    const panel = await screen.findByRole("dialog", { name: "Filter by tags" })
+    await userEvent.click(within(panel).getByText("bug"))
+    await userEvent.keyboard("{Escape}{Escape}")
+    const bar = () => screen.queryByRole("status", { name: "Filtered by tags" })
+    expect(bar()).not.toBeNull()
+
+    fireEvent.click(document.querySelector('[data-team-scope="working"]')!)
+    expect(bar()).toBeNull()
+    fireEvent.click(document.querySelector('[data-team-scope="mine"]')!)
+    expect(bar()).not.toBeNull()
   })
 
   it("closes the whole menu on the way to the tag manager", async () => {
@@ -1581,22 +1527,81 @@ describe("Sidebar — CoTeam scope switch", () => {
   }
 
   const scopeSwitch = () => document.querySelector("[data-team-scope-switch]")
+  const scopeOrder = () =>
+    Array.from(document.querySelectorAll("[data-team-scope]")).map((el) =>
+      el.getAttribute("data-team-scope")
+    )
   const sharedList = () => document.querySelector("[data-shared-with-me-list]")
 
-  it("starts the team probe from the sidebar", () => {
+  // 「工作中」：还是同一个会话列表，只是告诉它只列手上的活；选了以后刷新还在。
+  it("shows the same list in its Working scope, and remembers the choice", async () => {
+    const first = renderSidebar()
+    await act(async () => {})
+    expect(spies.listProps?.working).toBe(false)
+    fireEvent.click(document.querySelector('[data-team-scope="working"]')!)
+    expect(spies.listProps?.working).toBe(true)
+    // 列表没有被藏起来，也没有换成「分享给我」的列表。
+    expect(document.querySelector("[data-sidebar-list-slot]")).not.toHaveClass(
+      "hidden"
+    )
+    expect(sharedList()).toBeNull()
+    expect(localStorage.getItem("cowork.team.scope")).toBe("working")
+    first.unmount()
     renderSidebar()
-    expect(teamApi.polling).toHaveBeenCalled()
+    await act(async () => {})
+    expect(spies.listProps?.working).toBe(true)
+    // 回到「我的」：还是全部会话。
+    fireEvent.click(document.querySelector('[data-team-scope="mine"]')!)
+    expect(spies.listProps?.working).toBe(false)
   })
 
-  it("draws no switch and requests nothing while the team feature is unavailable", async () => {
-    // 记着「分享给我」也不行：不可用时一律是原来的会话列表。
+  // U1：探测和轮询挂在一直在的左上角按钮（手机是标题栏）上，侧栏自己不再起一份。
+  it("leaves the team probe and polling to the window chrome", () => {
+    renderSidebar()
+    expect(teamApi.polling).not.toHaveBeenCalled()
+  })
+
+  // U1：收件箱是「新建会话」下面的一行，在「收起功能入口」上面，收起后还在；
+  // 顶上那排小图标里不再有它。
+  it("puts the inbox row right under New chat, above the quick-links fold", async () => {
+    makeAvailable()
+    act(() => {
+      useCoworkTeamStore.getState().setSummary({
+        sharedNew: 1,
+        commentUnread: { total: 1, sessions: [] },
+        groupNotices: [],
+      })
+    })
+    renderSidebar()
+    await act(async () => {})
+    const row = document.querySelector("[data-team-inbox-button]")
+    const newChat = screen.getByRole("button", { name: /New chat/ })
+    expect(newChat.nextElementSibling).toBe(row)
+    expect(
+      row?.nextElementSibling?.hasAttribute("data-sidebar-nav-fold-toggle")
+    ).toBe(true)
+    expect(row?.textContent).toBe("Inbox2")
+    expect(
+      document
+        .querySelector("[data-sidebar-header-controls]")
+        ?.parentElement?.querySelector("[data-team-inbox-button]")
+    ).toBeNull()
+
+    fireEvent.click(
+      document.querySelector("[data-sidebar-nav-fold-toggle]") as HTMLElement
+    )
+    expect(screen.queryByRole("button", { name: "Automations" })).toBeNull()
+    expect(document.querySelector("[data-team-inbox-button]")).toBe(row)
+  })
+
+  it("draws only Mine and Working, and requests nothing, while the team feature is unavailable", async () => {
+    // 记着「分享给我」也不行：不可用时是原来的会话列表。
     localStorage.setItem("cowork.team.scope", "shared")
     renderSidebar()
     await act(async () => {})
-    expect(scopeSwitch()).toBeNull()
-    expect(screen.queryByRole("group", { name: "Conversation scope" })).toBe(
-      null
-    )
+    // 「工作中」不靠团队功能，所以切换还在，只有两档。
+    expect(scopeOrder()).toEqual(["mine", "working"])
+    expect(spies.listProps?.working).toBe(false)
     expect(sharedList()).toBeNull()
     expect(teamApi.teamShared).not.toHaveBeenCalled()
     expect(spies.listProps).not.toBeNull()
@@ -1627,45 +1632,37 @@ describe("Sidebar — CoTeam scope switch", () => {
       via: [{ type: "user" as const }],
     }
 
-    it("starts the team probe and polling like the wide layout", () => {
+    // U1：抽屉一关侧栏就卸掉，挂在这里的轮询会跟着停；改由标题栏起。
+    it("does not poll from the drawer: the title bar does", () => {
       renderSidebar()
-      expect(teamApi.polling).toHaveBeenCalled()
-      expect(teamApi.polling).not.toHaveBeenCalledWith(false)
+      expect(teamApi.polling).not.toHaveBeenCalled()
     })
 
-    it("draws nothing extra while the team feature is unavailable", async () => {
+    it("draws only Mine and Working while the team feature is unavailable", async () => {
       localStorage.setItem("cowork.team.scope", "shared")
       renderSidebar()
       await act(async () => {})
-      expect(scopeSwitch()).toBeNull()
+      expect(scopeOrder()).toEqual(["mine", "working"])
       expect(sharedList()).toBeNull()
       expect(teamApi.teamShared).not.toHaveBeenCalled()
       expect(spies.listProps).not.toBeNull()
       expect(document.querySelector("[data-team-inbox-button]")).toBeNull()
     })
 
-    it("shows two scopes in the drawer for a member", async () => {
+    it("shows three scopes in the drawer for a member", async () => {
       makeAvailable()
       renderSidebar()
       await act(async () => {})
       expect(scopeSwitch()).toBeTruthy()
-      expect(
-        Array.from(document.querySelectorAll("[data-team-scope]")).map((el) =>
-          el.getAttribute("data-team-scope")
-        )
-      ).toEqual(["mine", "shared"])
+      expect(scopeOrder()).toEqual(["mine", "working", "shared"])
     })
 
-    it("shows three scopes for a leader and keeps the remembered scope", async () => {
+    it("shows four scopes for a leader and keeps the remembered scope", async () => {
       localStorage.setItem("cowork.team.scope", "shared")
       makeAvailable([{ id: "g1", name: "后端组" }])
       renderSidebar()
       await act(async () => {})
-      expect(
-        Array.from(document.querySelectorAll("[data-team-scope]")).map((el) =>
-          el.getAttribute("data-team-scope")
-        )
-      ).toEqual(["mine", "shared", "team"])
+      expect(scopeOrder()).toEqual(["mine", "working", "shared", "team"])
       // 记着的「分享给我」在手机上也生效，不再强制回「我的」。
       expect(sharedList()).toBeTruthy()
       expect(teamApi.teamShared).toHaveBeenCalledTimes(1)
@@ -1743,7 +1740,7 @@ describe("Sidebar — CoTeam scope switch", () => {
       })
     })
 
-    it("puts the inbox next to the bell and closes the drawer when a share is opened", async () => {
+    it("puts the inbox under New chat and closes the drawer when a share is opened", async () => {
       makeAvailable()
       teamApi.teamShared.mockResolvedValue([sharedRow])
       act(() => {
@@ -1755,9 +1752,9 @@ describe("Sidebar — CoTeam scope switch", () => {
       })
       renderSidebar()
       await act(async () => {})
-      const bell = document.querySelector("[data-sidebar-bell]")
+      const newChat = screen.getByRole("button", { name: /New chat/ })
       expect(
-        bell?.nextElementSibling?.hasAttribute("data-team-inbox-button")
+        newChat.nextElementSibling?.hasAttribute("data-team-inbox-button")
       ).toBe(true)
       expect(
         document.querySelector("[data-team-inbox-count]")?.textContent
@@ -1826,11 +1823,12 @@ describe("Sidebar — CoTeam scope switch", () => {
     // 「我的」：原来的会话列表照旧，不拉「分享给我」。
     expect(sharedList()).toBeNull()
     expect(teamApi.teamShared).not.toHaveBeenCalled()
-    // 收件箱按钮紧跟在铃铛右边（#1235 第 6 行），没打开不拉分享列表。
-    const bell = document.querySelector("[data-sidebar-bell]")
+    // 收件箱那一行在「新建会话」下面（U1），也在切换上面；没打开不拉分享列表。
+    const inbox = document.querySelector("[data-team-inbox-button]")
+    expect(newChat.nextElementSibling).toBe(inbox)
     expect(
-      bell?.nextElementSibling?.hasAttribute("data-team-inbox-button")
-    ).toBe(true)
+      inbox!.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
   })
 
   it("opens the own session from an inbox comment once the list has loaded", async () => {

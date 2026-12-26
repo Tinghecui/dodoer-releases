@@ -1,14 +1,5 @@
-"use client"
-
-import { useEffect } from "react"
-import { useRouter } from "next/navigation"
+import { SettingsRedirect } from "@/components/settings/settings-redirect"
 
 export default function SettingsPage() {
-  const router = useRouter()
-
-  useEffect(() => {
-    router.replace("/settings/appearance")
-  }, [router])
-
-  return null
+  return <SettingsRedirect to="/settings/appearance" />
 }

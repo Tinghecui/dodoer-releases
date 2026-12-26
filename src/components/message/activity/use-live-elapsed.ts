@@ -10,9 +10,6 @@ import { useEffect, useSyncExternalStore } from "react"
  *
  * One shared one-second ticker drives every running row; it only runs while
  * some row is live.
- *
- * `knownStartMs`：步骤真正开始的时刻（本机时钟），中途打开会话时从快照得到
- * （#3245）。比这一页第一次看到它早，就从它算，和一直开着的那台设备对得上。
  */
 const MAX_TRACKED = 512
 const startedAt = new Map<string, number>()
@@ -41,41 +38,22 @@ function subscribeTick(listener: () => void): () => void {
 
 const noSubscription = () => () => {}
 
-export function useLiveElapsed(
-  key: string,
-  live: boolean,
-  knownStartMs?: number
-): number | null {
+export function useLiveElapsed(key: string, live: boolean): number | null {
   useEffect(() => {
-    if (!live) return
-    const seen = startedAt.get(key)
-    if (
-      knownStartMs !== undefined &&
-      (seen === undefined || knownStartMs < seen)
-    ) {
-      startedAt.set(key, knownStartMs)
-    } else if (seen === undefined) {
-      startedAt.set(key, Date.now())
-    } else {
-      return
-    }
+    if (!live || startedAt.has(key)) return
+    startedAt.set(key, Date.now())
     if (startedAt.size > MAX_TRACKED) {
       const oldest = startedAt.keys().next().value
       if (oldest !== undefined) startedAt.delete(oldest)
     }
-  }, [key, live, knownStartMs])
+  }, [key, live])
   const current = useSyncExternalStore(
     live ? subscribeTick : noSubscription,
     () => now,
     () => 0
   )
   if (!live) return null
-  const seen = startedAt.get(key)
-  // 第一帧（effect 还没记下）就用已知的开始时刻，不等下一秒。
-  const start =
-    knownStartMs !== undefined && (seen === undefined || knownStartMs < seen)
-      ? knownStartMs
-      : seen
+  const start = startedAt.get(key)
   return start !== undefined && current >= start ? current - start : null
 }
 

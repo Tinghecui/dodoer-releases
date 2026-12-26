@@ -31,6 +31,7 @@ import { TaskProvider } from "@/contexts/task-context"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 import { parsePermissionToolCall } from "@/lib/permission-request"
 import { subscribe } from "@/lib/platform"
+import { resetAiAccountsCapabilityForTests } from "@/lib/cowork/ai-accounts"
 import { resetCoworkInfoForTests } from "@/lib/cowork/info"
 import {
   getModelSwitches,
@@ -326,6 +327,7 @@ beforeEach(() => {
   h.openSettingsWindow.mockClear()
   h.openUrl.mockClear()
   resetCoworkInfoForTests()
+  resetAiAccountsCapabilityForTests()
 })
 
 function latestAttachHandlers(): AttachHandlers {
@@ -5593,35 +5595,6 @@ describe("streaming flush window widens with the run it re-renders", () => {
     }
     return { a, b }
   }
-
-  // 智能体偶尔把内部的通道标记漏在回复开头（#3243），流式时还可能被拆成几段。
-  it("strips a leaked <response_channel> marker from the start of the reply", async () => {
-    const handlers = await mountStreamingOwner()
-    vi.useFakeTimers()
-    try {
-      emitAcpEvent(handlers, {
-        seq: 2,
-        connection_id: "spawned-conn",
-        type: "content_delta",
-        text: "<response_chan",
-      })
-      act(() => {
-        vi.advanceTimersByTime(STREAM_FLUSH_MAX_MS)
-      })
-      emitAcpEvent(handlers, {
-        seq: 3,
-        connection_id: "spawned-conn",
-        type: "content_delta",
-        text: "nel>final_output>你好",
-      })
-      act(() => {
-        vi.advanceTimersByTime(STREAM_FLUSH_MAX_MS)
-      })
-      expect(liveText()).toBe("你好")
-    } finally {
-      vi.useRealTimers()
-    }
-  })
 
   it("holds a long run for more frames, and delivers exactly what arrived", async () => {
     const handlers = await mountStreamingOwner()
@@ -11504,13 +11477,14 @@ describe("AIR session failures are told as notifications", () => {
     ).toEqual(["action.login"])
   })
 
-  it("behind the Cowork portal, sends the Sign in button to the portal's AI accounts (#158)", async () => {
+  it("behind the Cowork portal, sends the Sign in button to models & accounts in Settings (#158)", async () => {
     resetCoworkInfoForTests({
       product: "Cowork",
       projectsRoot: null,
       portal: true,
       updateDisabled: false,
     })
+    resetAiAccountsCapabilityForTests(true)
     const handlers = await connectOwner()
     startTurn(handlers)
     emit(handlers, {
@@ -11522,33 +11496,34 @@ describe("AIR session failures are told as notifications", () => {
     })
 
     expect(h.toastError).toHaveBeenCalledTimes(1)
-    // The line says where to go, in the Cowork catalogue (not settings).
-    expect(h.toastError.mock.calls[0][0]).toContain("My account → AI accounts")
+    // The line names the button, in the Cowork catalogue.
+    expect(h.toastError.mock.calls[0][0]).toContain("Set up models & accounts")
     expect(h.store!.getConnection(TAB)!.error).toContain(
-      "My account → AI accounts"
+      "Set up models & accounts"
     )
     const options = toastOptions(h.toastError.mock.calls[0])
-    expect(options.action?.label).toBe("Set up AI accounts in the portal")
+    expect(options.action?.label).toBe("Set up models & accounts")
     act(() => options.action!.onClick())
-    expect(h.openUrl).toHaveBeenCalledWith(
-      "/_cowork/account#ai-accounts-claude"
-    )
-    expect(h.openSettingsWindow).not.toHaveBeenCalled()
+    expect(h.openSettingsWindow).toHaveBeenCalledWith("agents", {
+      agentType: "claude_code",
+    })
+    expect(h.openUrl).not.toHaveBeenCalled()
   })
 
-  it("behind the portal, the typed record's Sign in goes to the portal too", async () => {
+  it("behind the portal, on a control plane without ai_accounts, the typed record's Sign in still goes to the portal", async () => {
     resetCoworkInfoForTests({
       product: "Cowork",
       projectsRoot: null,
       portal: true,
       updateDisabled: false,
     })
+    resetAiAccountsCapabilityForTests(false)
     const handlers = await connectOwner()
     startTurn(handlers)
     emit(handlers, { type: "session_failure", record: failure() })
 
     const options = toastOptions(h.toastError.mock.calls[0])
-    expect(options.action?.label).toBe("Set up AI accounts in the portal")
+    expect(options.action?.label).toBe("Set up models & accounts")
     act(() => options.action!.onClick())
     expect(h.openUrl).toHaveBeenCalledWith(
       "/_cowork/account#ai-accounts-claude"

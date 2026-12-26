@@ -81,6 +81,9 @@ pub const FEATURES: &[&str] = &[
     // `restart-intent.json` 写了再重启的，起来以后自己接上被打断的对话
     // （`restart_resume`）：Cowork 据此决定敢不敢到点强制重启。
     "resume_after_restart",
+    // `/api/claude_settings_view` and `_save`: Claude Code's variables as rows,
+    // and the settings file its sessions really read.
+    crate::commands::claude_settings::FEATURE,
 ];
 
 /// 服务端原地换程序、agent 不断（`POST /api/handoff`，#1982）。不在 [`FEATURES`] 里：
@@ -154,17 +157,18 @@ mod tests {
             serde_json::json!(MIN_DESKTOP_VERSION)
         );
         let mut expected = serde_json::json!([
-                "cowork_info",
-                "host_bridge_ws",
-                "system_resources",
-                "host_ssh",
-                "host_devices",
-                "conversation_device",
-                "stop_host_device",
-                "conversation_device_pick",
-                "conversation_device_split",
-                "reload_web",
-                "resume_after_restart"
+            "cowork_info",
+            "host_bridge_ws",
+            "system_resources",
+            "host_ssh",
+            "host_devices",
+            "conversation_device",
+            "stop_host_device",
+            "conversation_device_pick",
+            "conversation_device_split",
+            "reload_web",
+            "resume_after_restart",
+            "claude_settings"
         ]);
         if crate::handoff::unsupported_reason(
             std::env::var(crate::runtime_lock::EXIT_ON_STDIN_EOF_ENV)

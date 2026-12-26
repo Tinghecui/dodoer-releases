@@ -29,8 +29,11 @@ test("O8 控制台干净", async ({ page }) => {
       const pages = [
         "/workspace",
         "/settings/appearance",
-        "/settings/system",
+        "/settings/terminal",
+        "/settings/data",
         "/settings/agents",
+        "/settings/agents?tab=providers",
+        // 模型供应商的旧地址，跳到上面那一页
         "/settings/model-providers",
         "/settings/logs",
         "/settings/web-service",

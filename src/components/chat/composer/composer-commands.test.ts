@@ -5,6 +5,7 @@ import type { PromptInputBlock } from "@/lib/types"
 
 import {
   applyExpertReference,
+  removeExpertReference,
   isComposerChromeClick,
   isComposerEmpty,
   restampSkillPrefixes,
@@ -146,6 +147,30 @@ describe("applyExpertReference", () => {
     editor.commands.setContent("ship it")
     applyExpertReference(editor, expertAttrs("deploy", "$"))
     expect(serialized(editor).trimStart()).toMatch(/^\$deploy ship it/)
+  })
+})
+
+describe("removeExpertReference", () => {
+  let editor: Editor
+
+  beforeEach(() => {
+    editor = new Editor({ extensions: buildComposerExtensions() })
+  })
+  afterEach(() => editor?.destroy())
+
+  it("takes the badge and its space out, the prose stays", () => {
+    editor.commands.setContent("look at this")
+    applyExpertReference(editor, expertAttrs("reviewer"))
+    removeExpertReference(editor, "reviewer")
+    expect(serialized(editor)).toBe("look at this")
+  })
+
+  it("leaves another skill picked since, and an empty document, alone", () => {
+    removeExpertReference(editor, "reviewer")
+    expect(isComposerEmpty(editor)).toBe(true)
+    applyExpertReference(editor, expertAttrs("other"))
+    removeExpertReference(editor, "reviewer")
+    expect(serialized(editor).trimStart()).toMatch(/^\/other\b/)
   })
 })
 

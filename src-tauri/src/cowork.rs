@@ -56,7 +56,7 @@
 //! pipe ([`HandoffSecrets`]), never on disk, in the environment or on the
 //! command line.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -600,6 +600,8 @@ async fn stop_agents_for_exit(state: &Arc<AppState>) {
                 0
             })
     };
+    // 设置页里等授权码的 ccr 登录子进程：整棵树收掉
+    crate::acp::ccr_login::shutdown().await;
     let n = cm.disconnect_all().await;
     tracing::info!(
         "[cowork] stop: cancelled {} turn(s), closed {terminals} terminal(s), disconnected {n} agent connection(s)",
@@ -1200,7 +1202,61 @@ pub const REDACTED: &str = "********";
 
 /// Whether API responses must not carry secrets (cowork portal mode).
 pub fn redact_enabled() -> bool {
+    #[cfg(test)]
+    if test_portal::on() {
+        return true;
+    }
     settings().portal
+}
+
+/// A test thread run behind the portal, with CoTeam managing one agent's
+/// names (or with a record that cannot be read), as [`redact_enabled`] and
+/// [`managed_env_names`] see it. The guard puts the thread back.
+#[cfg(test)]
+pub(crate) mod test_portal {
+    use crate::models::agent::AgentType;
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
+    enum Portal {
+        Managing(AgentType, BTreeSet<String>),
+        BrokenRecord,
+    }
+
+    thread_local! {
+        static PORTAL: RefCell<Option<Portal>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PORTAL.with(|p| *p.borrow_mut() = None);
+        }
+    }
+
+    pub(crate) fn managing(agent: AgentType, names: &[&str]) -> Guard {
+        let names = names.iter().map(|n| n.to_string()).collect();
+        PORTAL.with(|p| *p.borrow_mut() = Some(Portal::Managing(agent, names)));
+        Guard
+    }
+
+    pub(crate) fn broken_record() -> Guard {
+        PORTAL.with(|p| *p.borrow_mut() = Some(Portal::BrokenRecord));
+        Guard
+    }
+
+    pub(super) fn on() -> bool {
+        PORTAL.with(|p| p.borrow().is_some())
+    }
+
+    pub(super) fn names(agent: AgentType) -> Option<Result<BTreeSet<String>, String>> {
+        PORTAL.with(|p| match p.borrow().as_ref()? {
+            Portal::Managing(managed, names) if *managed == agent => Some(Ok(names.clone())),
+            Portal::Managing(..) => Some(Ok(BTreeSet::new())),
+            Portal::BrokenRecord => Some(Err("expected value at line 1 column 1".to_string())),
+        })
+    }
 }
 
 /// Name fragments that mark a secret, the same list upstream's own
@@ -1215,11 +1271,52 @@ const SECRET_NEEDLES: &[&str] = &[
     "credential",
 ];
 
+/// A number whose (lowercase) name only sounds like a secret: a cap on tokens
+/// (`MAX_THINKING_TOKENS`), a lifetime (`…_API_KEY_HELPER_TTL_MS`).
+/// `API_TOKENS` is a list of them.
+fn is_plain_number(lower: &str) -> bool {
+    lower.ends_with("_ttl_ms")
+        || (lower.ends_with("_tokens") && lower.split('_').any(|word| word == "max"))
+}
+
+/// What a secret's name ends in when none of [`SECRET_NEEDLES`] is in it:
+/// `GITHUB_PAT`, `DB_PASS`, `MYSQL_PWD`, `SSH_PASSPHRASE`, `JWT`,
+/// `SESSION_COOKIE`, `ANTHROPIC_CUSTOM_HEADERS` (an `Authorization` line, more
+/// often than not). Only as the last word: `PATH`, `BYPASS_PROXY`,
+/// `JWT_ISSUER` and `COOKIE_DOMAIN` hold no secret.
+const SECRET_LAST_WORDS: &[&str] = &[
+    "pat",
+    "pass",
+    "pwd",
+    "passphrase",
+    "jwt",
+    "cookie",
+    "cookies",
+    "header",
+    "headers",
+];
+
+/// Whether the last word of a (lowercase) name, its words being what `_`, `-`,
+/// `.` and the like part, is one of [`SECRET_LAST_WORDS`]. `PWD` by itself is
+/// the directory a program runs in.
+fn ends_in_secret_word(lower: &str) -> bool {
+    let mut words = lower
+        .rsplit(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty());
+    let Some(last) = words.next() else {
+        return false;
+    };
+    SECRET_LAST_WORDS.contains(&last) && (last != "pwd" || words.next().is_some())
+}
+
 /// Env-style names that hold a secret: contains one of [`SECRET_NEEDLES`]
-/// (any case).
+/// (any case) or ends in one of [`SECRET_LAST_WORDS`], and is not a plain
+/// number's. The settings page has the same rule
+/// (`src/lib/claude-settings-draft.ts`); `secret-names.json` holds both to it.
 pub fn is_secret_key(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    SECRET_NEEDLES.iter().any(|w| lower.contains(w))
+    (SECRET_NEEDLES.iter().any(|w| lower.contains(w)) || ends_in_secret_word(&lower))
+        && !is_plain_number(&lower)
 }
 
 /// Config-file (TOML / JSON) keys that hold a secret: as [`is_secret_key`],
@@ -1483,8 +1580,16 @@ pub fn redact_json(text: &str) -> String {
     let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(text) else {
         return text.to_string();
     };
+    if !mask_json(&mut doc) {
+        return text.to_string();
+    }
+    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| text.to_string())
+}
+
+/// Masks the secrets of `doc`; whether there were any.
+fn mask_json(doc: &mut serde_json::Value) -> bool {
     let mut changed = false;
-    walk_json(&mut doc, &mut Vec::new(), &mut |path, value| {
+    walk_json(doc, &mut Vec::new(), &mut |path, value| {
         let secret = path
             .last()
             .is_some_and(|k| k.parse::<usize>().is_err() && is_secret_toml_key(k));
@@ -1493,10 +1598,7 @@ pub fn redact_json(text: &str) -> String {
             changed = true;
         }
     });
-    if !changed {
-        return text.to_string();
-    }
-    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| text.to_string())
+    changed
 }
 
 /// [`restore_toml`] for Codex's config.toml. A provider table's
@@ -1517,7 +1619,9 @@ pub fn restore_codex_config_toml(
     })
 }
 
-/// Inverse of [`redact_json`], with the same rules as [`restore_toml`].
+/// Inverse of [`redact_json`], with the same rules as [`restore_toml`]. An
+/// array item gets the secrets of the stored item it is ([`same_items`]), not
+/// of the one that has its number now; one that cannot be told is refused.
 pub fn restore_json(
     incoming: &str,
     current: Option<&str>,
@@ -1533,39 +1637,207 @@ pub fn restore_json(
         }
         return Ok(incoming.to_string());
     };
-    let mut stored: HashMap<Vec<String>, String> = HashMap::new();
-    if let Some(Ok(mut cur)) = current.map(serde_json::from_str::<serde_json::Value>) {
-        walk_json(&mut cur, &mut Vec::new(), &mut |path, value| {
-            if let Some(s) = value.as_str().filter(|s| *s != REDACTED) {
-                stored.insert(path.to_vec(), s.to_string());
-            }
-        });
+    let stored = current.and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok());
+    let mut restore = JsonRestore {
+        source,
+        changed: false,
+        missing: None,
+        unsure: Vec::new(),
+    };
+    restore.value(&mut doc, stored.as_ref(), "", None);
+    if !restore.unsure.is_empty() {
+        return Err(unsure_item_error(what, &restore.unsure));
     }
-    let mut changed = false;
-    let mut missing: Option<String> = None;
-    walk_json(&mut doc, &mut Vec::new(), &mut |path, value| {
-        if value.as_str() == Some(REDACTED) {
-            let leaf = path.last().map(String::as_str).unwrap_or_default();
-            match source
-                .provider_value(leaf)
-                .or(stored.get(path).map(String::as_str))
-            {
-                Some(real) => {
-                    *value = serde_json::Value::String(real.to_string());
-                    changed = true;
-                }
-                None => missing = Some(path.join(".")),
-            }
-        }
-    });
-    if let Some(path) = missing {
+    if let Some(path) = restore.missing {
         return Err(placeholder_error(&format!("{what} {path}")));
     }
-    if !changed {
+    if !restore.changed {
         return Ok(incoming.to_string());
     }
     serde_json::to_string_pretty(&doc)
         .map_err(|e| AppCommandError::invalid_input(format!("{what}: {e}")))
+}
+
+/// Masked array items whose stored value cannot be told. The key is worded by
+/// `toErrorMessage` (src/lib/app-error.ts), so that every page that saves an
+/// agent's config text says it.
+fn unsure_item_error(what: &str, places: &[String]) -> AppCommandError {
+    const NAMED: usize = 5;
+    let mut named = places[..places.len().min(NAMED)].join(", ");
+    if places.len() > NAMED {
+        named.push_str(", …");
+    }
+    AppCommandError::invalid_input(format!(
+        "Nothing was saved: cannot tell which stored secret belongs to {named} in {what}. \
+         Enter the real value there (it reads \"{REDACTED}\" now) and save again"
+    ))
+    .with_i18n(
+        "cowork.maskedItemUnknown",
+        BTreeMap::from([("places".to_string(), named)]),
+    )
+}
+
+/// One [`restore_json`]: a walk through the document that came back and the
+/// stored one together.
+struct JsonRestore<'a> {
+    source: &'a SecretSource,
+    changed: bool,
+    /// A masked value with nothing stored under its name.
+    missing: Option<String>,
+    /// Masked values in array items that cannot be told.
+    unsure: Vec<String>,
+}
+
+impl JsonRestore<'_> {
+    /// `at` is the place for people, ending in a space after an array item.
+    /// `key` is the name the value goes under, `None` anywhere in an array:
+    /// what is in there is the item's own, never the bound provider's.
+    fn value(
+        &mut self,
+        value: &mut serde_json::Value,
+        stored: Option<&serde_json::Value>,
+        at: &str,
+        key: Option<&str>,
+    ) {
+        use serde_json::Value;
+        let in_array = !at.is_empty() && key.is_none();
+        match value {
+            Value::Object(map) => {
+                let dot = if at.is_empty() || at.ends_with(' ') {
+                    ""
+                } else {
+                    "."
+                };
+                for (name, child) in map.iter_mut() {
+                    let stored = stored.and_then(|s| s.as_object()?.get(name));
+                    let key = (!in_array).then_some(name.as_str());
+                    self.value(child, stored, &format!("{at}{dot}{name}"), key);
+                }
+            }
+            Value::Array(items) => {
+                let stored = stored.and_then(Value::as_array);
+                let stored = stored.map(Vec::as_slice).unwrap_or_default();
+                let same = same_items(items, stored);
+                let gap = if at.is_empty() || at.ends_with(' ') {
+                    ""
+                } else {
+                    " "
+                };
+                for (i, (item, same)) in items.iter_mut().zip(same).enumerate() {
+                    let at = format!("{at}{gap}#{}{} ", i + 1, item_label(item));
+                    self.value(item, same.map(|n| &stored[n]), &at, None);
+                }
+            }
+            Value::String(text) if *text == REDACTED => {
+                let own = stored.and_then(Value::as_str).filter(|s| *s != REDACTED);
+                match key.and_then(|k| self.source.provider_value(k)).or(own) {
+                    Some(real) => {
+                        *text = real.to_string();
+                        self.changed = true;
+                    }
+                    None if in_array => self.unsure.push(at.trim_end().to_string()),
+                    None => self.missing = Some(at.to_string()),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What people know an array item by, in brackets.
+fn item_label(item: &serde_json::Value) -> String {
+    ["name", "id", "label", "title", "matcher"]
+        .iter()
+        .filter_map(|key| item.get(key)?.as_str().map(str::trim))
+        .find(|text| !text.is_empty() && *text != REDACTED)
+        .map(|text| format!(" ({})", text.chars().take(40).collect::<String>()))
+        .unwrap_or_default()
+}
+
+/// Which stored item each item of the array that came back is, for those with
+/// a masked value in them; `None` where that is not certain. The page only
+/// sends the text, so an item is known by what is readable in it: all of it,
+/// or all but the secrets, or all but the secrets and the arrays with secrets
+/// of their own (whose items are told one by one after that). Another item
+/// that reads the same, on either side, makes it uncertain, unless those that
+/// do are all where they were.
+fn same_items(sent: &[serde_json::Value], stored: &[serde_json::Value]) -> Vec<Option<usize>> {
+    use serde_json::Value;
+    if !sent.iter().any(holds_placeholder) {
+        return vec![None; sent.len()];
+    }
+    let shown: Vec<Value> = stored
+        .iter()
+        .map(|item| {
+            let mut item = item.clone();
+            mask_json(&mut item);
+            item
+        })
+        .collect();
+    let find = |list: &[Value], like: &dyn Fn(&Value) -> bool| -> Vec<usize> {
+        (0..list.len()).filter(|n| like(&list[*n])).collect()
+    };
+    let levels: [fn(&Value, &Value) -> bool; 3] = [
+        |a, b| a == b,
+        |a, b| reads_the_same(a, b, true),
+        |a, b| reads_the_same(a, b, false),
+    ];
+    let which = |n: usize| {
+        let item = &sent[n];
+        let was = find(&shown, &|other| other == item);
+        if was.contains(&n) && was == find(sent, &|other| other == item) {
+            return Some(n);
+        }
+        levels.iter().find_map(|alike| {
+            let [was] = find(&shown, &|other| alike(other, item))[..] else {
+                return None;
+            };
+            let now = find(sent, &|other| alike(&shown[was], other));
+            (now.len() == 1).then_some(was)
+        })
+    };
+    (0..sent.len())
+        .map(|n| holds_placeholder(&sent[n]).then(|| which(n)).flatten())
+        .collect()
+}
+
+/// Whether two items are the same but for the values of their secrets, and,
+/// unless `lists` count, for what is in arrays that hold secrets.
+fn reads_the_same(a: &serde_json::Value, b: &serde_json::Value, lists: bool) -> bool {
+    use serde_json::Value;
+    let secret = |key: &str, v: &Value| is_secret_toml_key(key) && v.is_string();
+    let secret_list = |v: &Value| !lists && v.is_array() && holds_secret(v);
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.iter().all(|(key, v)| match b.get(key) {
+                None => secret(key, v) || secret_list(v),
+                Some(w) if secret(key, v) => w.is_string() || w.is_null(),
+                Some(w) if secret(key, w) => v.is_null(),
+                Some(w) => reads_the_same(v, w, lists),
+            }) && b
+                .iter()
+                .all(|(key, w)| a.contains_key(key) || secret(key, w) || secret_list(w))
+        }
+        (Value::Array(_), Value::Array(_)) if secret_list(a) || secret_list(b) => true,
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| reads_the_same(a, b, lists))
+        }
+        _ => a == b,
+    }
+}
+
+/// Whether a value [`redact_json`] masks is in there.
+fn holds_secret(value: &serde_json::Value) -> bool {
+    mask_json(&mut value.clone())
+}
+
+fn holds_placeholder(value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => map.values().any(holds_placeholder),
+        Value::Array(items) => items.iter().any(holds_placeholder),
+        _ => value.as_str() == Some(REDACTED),
+    }
 }
 
 /// Redact one agent as returned by `acp_list_agents`.
@@ -1681,16 +1953,534 @@ fn write_mentions_placeholder(w: &AgentWrite<'_>) -> bool {
             .is_some_and(|s| s.custom_api_key.as_deref() == Some(REDACTED))
 }
 
+// CoTeam writes Claude Code / Codex / Grok's AI account into
+// `agent_setting.env_json` (and the CLIs' own files) itself, as the employee,
+// and records in `~/.cowork/codeg-env.json` the env names it wrote: `agents`
+// this time, `owned` every one so far. A settings page loaded before an
+// account switch echoes the old values (and the old account's names) back on
+// save; the write paths keep CoTeam's names at what is stored now instead.
+
+/// `~/.cowork/codeg-env.json`, the control plane's record.
+fn managed_env_file() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".cowork").join("codeg-env.json"))
+}
+
+/// The env names CoTeam manages for `agent` (its `agents` and `owned` lists)
+/// in the record's text. A record of another shape is an error, not "nothing
+/// is managed", which would let a stale page write the old account back.
+pub fn managed_env_names_from(text: &str, agent: &str) -> Result<BTreeSet<String>, String> {
+    let CoteamEnvNames { now, mut ever } = coteam_env_names_from(text, agent)?;
+    ever.extend(now);
+    Ok(ever)
+}
+
+/// The env names CoTeam writes for one agent, by its record.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct CoteamEnvNames {
+    /// Written for the account in use.
+    pub now: BTreeSet<String>,
+    /// Written for any account so far.
+    pub ever: BTreeSet<String>,
+}
+
+impl CoteamEnvNames {
+    /// Written for an earlier account only.
+    pub(crate) fn only_earlier(&self, name: &str) -> bool {
+        self.ever.contains(name) && !self.now.contains(name)
+    }
+}
+
+fn coteam_env_names_from(text: &str, agent: &str) -> Result<CoteamEnvNames, String> {
+    let doc: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let Some(doc) = doc.as_object() else {
+        return Err("not an object".to_string());
+    };
+    let mut names = CoteamEnvNames::default();
+    for (list, names) in [("agents", &mut names.now), ("owned", &mut names.ever)] {
+        let Some(section) = doc.get(list) else {
+            continue;
+        };
+        let Some(entry) = section.as_object().map(|s| s.get(agent)) else {
+            return Err(format!("`{list}` is not an object"));
+        };
+        let Some(entry) = entry else { continue };
+        let Some(entry) = entry.as_array() else {
+            return Err(format!("`{list}.{agent}` is not a list"));
+        };
+        for name in entry {
+            let Some(name) = name.as_str() else {
+                return Err(format!("`{list}.{agent}` has an entry that is not a name"));
+            };
+            names.insert(name.to_string());
+        }
+    }
+    Ok(names)
+}
+
+/// [`managed_env_names_from`] of this employee's record; empty when there is
+/// none (CoTeam has not written any account here).
+fn managed_env_names(
+    agent_type: crate::models::agent::AgentType,
+) -> Result<BTreeSet<String>, AppCommandError> {
+    let CoteamEnvNames { now, mut ever } = coteam_env_names(agent_type)?;
+    ever.extend(now);
+    Ok(ever)
+}
+
+/// [`managed_env_names`], with this account's names and the earlier ones' kept
+/// apart.
+pub(crate) fn coteam_env_names(
+    agent_type: crate::models::agent::AgentType,
+) -> Result<CoteamEnvNames, AppCommandError> {
+    #[cfg(test)]
+    if let Some(names) = test_portal::names(agent_type) {
+        return names
+            .map(|names| CoteamEnvNames {
+                now: names.clone(),
+                ever: names,
+            })
+            .map_err(|why| managed_record_error(&why));
+    }
+    let Some(file) = managed_env_file() else {
+        return Ok(CoteamEnvNames::default());
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CoteamEnvNames::default()),
+        Err(e) => return Err(managed_record_error(&e.to_string())),
+    };
+    coteam_env_names_from(&text, &agent_type.as_wire()).map_err(|e| managed_record_error(&e))
+}
+
+fn managed_record_error(why: &str) -> AppCommandError {
+    AppCommandError::invalid_input(format!(
+        "~/.cowork/codeg-env.json, which says what CoTeam manages here, cannot be read ({why}); save an AI account in CoTeam once to rewrite it"
+    ))
+}
+
+/// Keep CoTeam's `names` at what is stored: the stored value when there is
+/// one, otherwise absent. The rest of `env` is the client's to change.
+pub fn keep_managed_env(
+    env: &mut BTreeMap<String, String>,
+    stored: &BTreeMap<String, String>,
+    names: &BTreeSet<String>,
+) {
+    for name in names {
+        match stored.get(name) {
+            Some(value) => {
+                env.insert(name.clone(), value.clone());
+            }
+            None => {
+                env.remove(name);
+            }
+        }
+    }
+}
+
+/// Drop CoTeam's `names` from the `env` of a merge-written config patch
+/// (Claude Code's settings.json), so the file keeps its own values for them.
+/// `"env": null` (delete the block) becomes a delete of the client's keys in
+/// `current` only; an `env` that is neither an object nor null is refused.
+pub fn strip_managed_config_env(
+    patch: &str,
+    current: Option<&str>,
+    names: &BTreeSet<String>,
+) -> Result<String, AppCommandError> {
+    let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(patch) else {
+        return Ok(patch.to_string());
+    };
+    let Some(env) = doc.as_object_mut().and_then(|o| o.get_mut("env")) else {
+        return Ok(patch.to_string());
+    };
+    match env {
+        serde_json::Value::Object(map) => {
+            if !names.iter().any(|n| map.contains_key(n)) {
+                return Ok(patch.to_string());
+            }
+            map.retain(|k, _| !names.contains(k));
+        }
+        serde_json::Value::Null => {
+            let current_env = current
+                .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+                .and_then(|c| c.get("env").and_then(|e| e.as_object()).cloned())
+                .unwrap_or_default();
+            if !names.iter().any(|n| current_env.contains_key(n)) {
+                return Ok(patch.to_string());
+            }
+            *env = current_env
+                .keys()
+                .filter(|k| !names.contains(*k))
+                .map(|k| (k.clone(), serde_json::Value::Null))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
+        _ => {
+            return Err(AppCommandError::invalid_input(
+                "configJson env must be an object: CoTeam manages some of its keys",
+            ));
+        }
+    }
+    serde_json::to_string_pretty(&doc)
+        .map_err(|e| AppCommandError::invalid_input(format!("configJson: {e}")))
+}
+
+/// Binding a model provider rewrites the agent's env and settings.json
+/// (`acp_update_agent_env`), which CoTeam manages once it has `names`.
+pub fn refuse_managed_binding(
+    provider_id: Option<Option<i32>>,
+    names: &BTreeSet<String>,
+) -> Result<(), AppCommandError> {
+    if matches!(provider_id, Some(Some(_))) && !names.is_empty() {
+        return Err(AppCommandError::invalid_input(
+            "CoTeam manages this agent's AI account: unbind the model provider and switch accounts in AI accounts instead",
+        ));
+    }
+    Ok(())
+}
+
+/// CoTeam's names in an agent write stay as stored (see [`keep_managed_env`]).
+async fn keep_managed_write(
+    db: &crate::db::AppDatabase,
+    agent_type: crate::models::agent::AgentType,
+    provider_id: Option<Option<i32>>,
+    w: &mut AgentWrite<'_>,
+) -> Result<(), AppCommandError> {
+    let names = managed_env_names(agent_type)?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    refuse_managed_binding(provider_id, &names)?;
+    if let Some(env) = w.env.as_deref_mut() {
+        use crate::db::service::agent_setting_service;
+        // env_json itself, not the listed env (settings.json's env is laid
+        // over that one, and CoTeam keeps the two apart, e.g. under ccr)
+        let row = agent_setting_service::get_by_agent_type(&db.conn, agent_type).await?;
+        let stored: BTreeMap<String, String> = row
+            .and_then(|m| m.env_json)
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        keep_managed_env(env, &stored, &names);
+    }
+    if let Some(Some(patch)) = w.config_json.as_deref_mut() {
+        let env =
+            crate::db::service::agent_setting_service::load_agent_env(&db.conn, agent_type).await;
+        let current = crate::commands::acp::load_agent_local_config_json(agent_type, &env);
+        *patch = strip_managed_config_env(patch, current.as_deref(), &names)?;
+    }
+    match agent_type {
+        crate::models::agent::AgentType::Codex => keep_managed_codex_files(w)?,
+        crate::models::agent::AgentType::Grok => keep_managed_grok_files(w)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+// CoTeam also writes the account into Codex's and Grok's own files
+// (control/src/ai-accounts.ts, projectCodexConfig / projectCodexAuth /
+// projectGrokConfig) and keeps no record of the keys. The keys below are the
+// ones it writes; a write of those files keeps them as they are on disk now,
+// so neither the settings page (an auth-mode switch, the raw editors) nor a
+// page loaded before an account switch can change or drop them.
+
+/// Codex's provider CoTeam writes (`[model_providers.cowork]`).
+const CODEX_COTEAM_PROVIDER: &str = "cowork";
+/// The keys of CoTeam's `[model.<id>]` tables in Grok's config.toml. Its other
+/// keys (`context_window`, `reasoning_efforts`, …) stay the page's to change;
+/// CoTeam keeps them when it writes the table again.
+const GROK_COTEAM_MODEL_KEYS: [&str; 6] = [
+    "model",
+    "name",
+    "env_key",
+    "api_key",
+    "api_backend",
+    "base_url",
+];
+
+fn keep_managed_codex_files(w: &mut AgentWrite<'_>) -> Result<(), AppCommandError> {
+    let home = crate::commands::acp::codex_home_dir();
+    if let Some(Some(text)) = w.codex_config_toml.as_deref_mut() {
+        let path = home.join("config.toml");
+        let disk = read_coteam_file(&path)?;
+        *text = keep_coteam_codex_toml(text, &disk)
+            .map_err(|why| coteam_file_error("codexConfigToml", &path, &why))?;
+    }
+    if let Some(Some(text)) = w.codex_auth_json.as_deref_mut() {
+        let path = home.join("auth.json");
+        let disk = read_coteam_file(&path)?;
+        *text = keep_coteam_codex_auth(text, &disk)
+            .map_err(|why| coteam_file_error("codexAuthJson", &path, &why))?;
+    }
+    Ok(())
+}
+
+fn keep_managed_grok_files(w: &mut AgentWrite<'_>) -> Result<(), AppCommandError> {
+    let has_text = matches!(w.grok_config_toml.as_deref(), Some(Some(_)));
+    let has_structured = matches!(w.grok_structured.as_deref(), Some(Some(_)));
+    if !has_text && !has_structured {
+        return Ok(());
+    }
+    let path = crate::parsers::grok::resolve_grok_home_dir().join("config.toml");
+    let disk = read_coteam_file(&path)?;
+    if let Some(Some(text)) = w.grok_config_toml.as_deref_mut() {
+        *text = keep_coteam_grok_toml(text, &disk)
+            .map_err(|why| coteam_file_error("grokConfigToml", &path, &why))?;
+    }
+    if let Some(Some(structured)) = w.grok_structured.as_deref_mut() {
+        pin_coteam_grok_model(structured, &disk)
+            .map_err(|why| coteam_file_error("grokStructured", &path, &why))?;
+    }
+    Ok(())
+}
+
+/// The file as it is now; one that is not there is empty.
+fn read_coteam_file(path: &std::path::Path) -> Result<String, AppCommandError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(coteam_file_error("", path, &e.to_string())),
+    }
+}
+
+fn coteam_file_error(what: &str, path: &std::path::Path, why: &str) -> AppCommandError {
+    let what = if what.is_empty() {
+        String::new()
+    } else {
+        format!("{what}: ")
+    };
+    AppCommandError::invalid_input(format!(
+        "{what}cannot be checked against what CoTeam set up in {} ({why}); nothing was saved",
+        path.display()
+    ))
+}
+
+fn parse_toml(text: &str, whose: &str) -> Result<toml_edit::Document, String> {
+    text.parse::<toml_edit::Document>()
+        .map_err(|e| format!("{whose} is not valid TOML: {e}"))
+}
+
+/// The item at `path` (`["model_providers", "cowork"]`), if there is one.
+fn toml_item<'a>(doc: &'a toml_edit::Document, path: &[&str]) -> Option<&'a toml_edit::Item> {
+    let (first, rest) = path.split_first()?;
+    let mut item = doc.get(first)?;
+    for key in rest {
+        item = item.as_table_like()?.get(key)?;
+    }
+    Some(item)
+}
+
+/// Make `path` in `doc` what it is in `disk`: the same item, or absent.
+fn keep_toml_item(
+    doc: &mut toml_edit::Document,
+    disk: &toml_edit::Document,
+    path: &[&str],
+) -> Result<(), String> {
+    let wanted = toml_item(disk, path).cloned();
+    set_toml_path(doc.as_table_mut(), path, wanted)
+}
+
+fn set_toml_path(
+    table: &mut dyn toml_edit::TableLike,
+    path: &[&str],
+    wanted: Option<toml_edit::Item>,
+) -> Result<(), String> {
+    let Some((key, rest)) = path.split_first() else {
+        return Ok(());
+    };
+    if rest.is_empty() {
+        match wanted {
+            Some(item) => {
+                table.insert(key, item);
+            }
+            None => {
+                table.remove(key);
+            }
+        }
+        return Ok(());
+    }
+    if table.get(key).is_none() {
+        if wanted.is_none() {
+            return Ok(());
+        }
+        let mut parent = toml_edit::Table::new();
+        parent.set_implicit(true);
+        table.insert(key, toml_edit::Item::Table(parent));
+    }
+    let child = table
+        .get_mut(key)
+        .and_then(|item| item.as_table_like_mut())
+        .ok_or_else(|| format!("[{key}] is not a table"))?;
+    set_toml_path(child, rest, wanted)
+}
+
+/// Whether root `model` in the Codex config.toml being written is CoTeam's:
+/// behind the portal, while CoTeam manages Codex and `provider` (that file's
+/// root `model_provider`) is CoTeam's. codeg publishing a model list then
+/// neither sets it nor refuses a save over it (the save has it as on disk,
+/// [`keep_coteam_codex_toml`]). A record that cannot be read leaves it alone
+/// too, with a warning: a save was refused over it already
+/// ([`keep_managed_write`]), and a refresh or the check before a session must
+/// not fail.
+pub fn coteam_keeps_codex_model(provider: Option<&str>) -> bool {
+    if provider != Some(CODEX_COTEAM_PROVIDER) || !redact_enabled() {
+        return false;
+    }
+    match managed_env_names(crate::models::agent::AgentType::Codex) {
+        Ok(names) => !names.is_empty(),
+        Err(e) => {
+            let why = e.message;
+            tracing::warn!("[cowork] {why}; Codex's root model is left as it is");
+            true
+        }
+    }
+}
+
+/// Codex's config.toml as submitted, with CoTeam's keys as on disk:
+/// `model_provider`, `[model_providers.cowork]`, and `model` while CoTeam's
+/// provider is the one in use (otherwise `model` is the employee's).
+fn keep_coteam_codex_toml(submitted: &str, disk: &str) -> Result<String, String> {
+    let mut doc = parse_toml(submitted, "the edited config.toml")?;
+    let disk = parse_toml(disk, "the config.toml on disk")?;
+    keep_toml_item(&mut doc, &disk, &["model_provider"])?;
+    keep_toml_item(&mut doc, &disk, &["model_providers", CODEX_COTEAM_PROVIDER])?;
+    let coteam_in_use = toml_item(&disk, &["model_provider"]).and_then(|item| item.as_str())
+        == Some(CODEX_COTEAM_PROVIDER);
+    if coteam_in_use {
+        keep_toml_item(&mut doc, &disk, &["model"])?;
+    }
+    Ok(doc.to_string())
+}
+
+/// Codex's auth.json as submitted, with `OPENAI_API_KEY` and `auth_mode` as
+/// on disk. `tokens` (a `codex login`) and the rest stay as submitted.
+fn keep_coteam_codex_auth(submitted: &str, disk: &str) -> Result<String, String> {
+    let mut doc: serde_json::Value = serde_json::from_str(submitted)
+        .map_err(|e| format!("the edited auth.json is not valid JSON: {e}"))?;
+    let disk: serde_json::Value = if disk.trim().is_empty() {
+        serde_json::Value::Object(serde_json::Map::new())
+    } else {
+        serde_json::from_str(disk)
+            .map_err(|e| format!("the auth.json on disk is not valid JSON: {e}"))?
+    };
+    let Some(auth) = doc.as_object_mut() else {
+        return Err("the edited auth.json is not an object".to_string());
+    };
+    for key in ["OPENAI_API_KEY", "auth_mode"] {
+        match disk.get(key) {
+            Some(value) => {
+                auth.insert(key.to_string(), value.clone());
+            }
+            None => {
+                auth.remove(key);
+            }
+        }
+    }
+    serde_json::to_string_pretty(&doc)
+        .map(|text| text + "\n")
+        .map_err(|e| e.to_string())
+}
+
+/// A `[model.<id>]` table CoTeam wrote: it reads the key from `XAI_API_KEY`
+/// (`env_key`); codeg's own blocks carry `api_key` / `model_provider`.
+fn is_coteam_grok_model(item: &toml_edit::Item) -> bool {
+    item.as_table_like()
+        .and_then(|table| table.get("env_key"))
+        .and_then(|value| value.as_str())
+        == Some("XAI_API_KEY")
+}
+
+fn coteam_grok_model_ids(doc: &toml_edit::Document) -> Vec<String> {
+    toml_item(doc, &["model"])
+        .and_then(|item| item.as_table_like())
+        .map(|models| {
+            models
+                .iter()
+                .filter(|(_, item)| is_coteam_grok_model(item))
+                .map(|(id, _)| id.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Grok's config.toml as submitted, with CoTeam's parts as on disk:
+/// `[endpoints]`, `[auth]`, the CoTeam keys of its `[model.<id>]` tables (a
+/// table of CoTeam's that is no longer on disk goes), and `[models].default`
+/// while it names one of them (otherwise the default is the employee's).
+fn keep_coteam_grok_toml(submitted: &str, disk: &str) -> Result<String, String> {
+    let mut doc = parse_toml(submitted, "the edited config.toml")?;
+    let disk = parse_toml(disk, "the config.toml on disk")?;
+    keep_toml_item(&mut doc, &disk, &["endpoints"])?;
+    keep_toml_item(&mut doc, &disk, &["auth"])?;
+    let on_disk = coteam_grok_model_ids(&disk);
+    let coteam_default = toml_item(&disk, &["models", "default"])
+        .and_then(|item| item.as_str())
+        .is_some_and(|id| on_disk.iter().any(|own| own == id));
+    if coteam_default {
+        keep_toml_item(&mut doc, &disk, &["models", "default"])?;
+    }
+    for id in coteam_grok_model_ids(&doc) {
+        if !on_disk.contains(&id) {
+            keep_toml_item(&mut doc, &disk, &["model", id.as_str()])?;
+        }
+    }
+    for id in &on_disk {
+        let present = toml_item(&doc, &["model", id.as_str()])
+            .and_then(|item| item.as_table_like())
+            .is_some();
+        if present {
+            for key in GROK_COTEAM_MODEL_KEYS {
+                keep_toml_item(&mut doc, &disk, &["model", id.as_str(), key])?;
+            }
+        } else {
+            keep_toml_item(&mut doc, &disk, &["model", id.as_str()])?;
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// When the model in use on disk is CoTeam's, a structured Grok write keeps
+/// it: the same id (an empty one would remove the table, another would
+/// rename it) and its endpoint, key and backend as on disk.
+fn pin_coteam_grok_model(
+    structured: &mut crate::acp::types::GrokStructuredConfig,
+    disk: &str,
+) -> Result<(), String> {
+    let disk = parse_toml(disk, "the config.toml on disk")?;
+    let Some(id) = toml_item(&disk, &["models", "default"]).and_then(|item| item.as_str()) else {
+        return Ok(());
+    };
+    let Some(model) = toml_item(&disk, &["model", id]).filter(|item| is_coteam_grok_model(item))
+    else {
+        return Ok(());
+    };
+    let text = |key: &str| {
+        model
+            .as_table_like()
+            .and_then(|table| table.get(key))
+            .and_then(|value| value.as_str())
+            .map(str::to_string)
+    };
+    structured.custom_model_id = Some(id.to_string());
+    structured.custom_base_url = text("base_url");
+    structured.custom_api_key = text("api_key");
+    structured.custom_api_backend = text("api_backend");
+    Ok(())
+}
+
 /// Restore every echoed [`REDACTED`] of an agent write from the bound provider
 /// or the stored settings; `Err` (400) when one cannot be restored, so the
-/// literal placeholder is never persisted. No-op outside cowork mode.
+/// literal placeholder is never persisted. CoTeam's names are kept as stored
+/// first ([`keep_managed_write`]). No-op outside cowork mode.
 pub async fn restore_agent_write(
     db: &crate::db::AppDatabase,
     agent_type: crate::models::agent::AgentType,
     provider_id: Option<Option<i32>>,
     mut w: AgentWrite<'_>,
 ) -> Result<(), AppCommandError> {
-    if !redact_enabled() || !write_mentions_placeholder(&w) {
+    if !redact_enabled() {
+        return Ok(());
+    }
+    keep_managed_write(db, agent_type, provider_id, &mut w).await?;
+    if !write_mentions_placeholder(&w) {
         return Ok(());
     }
     let (stored, source) = agent_restore_context(db, agent_type, provider_id).await;
@@ -2687,6 +3477,88 @@ mod tests {
     }
 
     #[test]
+    fn secret_names_are_the_pages() {
+        let names: BTreeMap<String, Vec<String>> =
+            serde_json::from_str(include_str!("secret-names.json")).unwrap();
+        for yes in &names["secret"] {
+            assert!(is_secret_key(yes), "{yes}");
+        }
+        for no in &names["plain"] {
+            assert!(!is_secret_key(no), "{no}");
+        }
+    }
+
+    /// `GITHUB_PAT`, `DB_PASS`, `ANTHROPIC_CUSTOM_HEADERS`: secrets by the word
+    /// their name ends in. Masked in an env map and in a config file's text,
+    /// and what comes back masked is saved as it was stored.
+    #[test]
+    fn a_secret_named_by_its_last_word_is_masked_and_kept() {
+        let secrets = [
+            ("GITHUB_PAT", "pat-real"),
+            ("DB_PASS", "pass-real"),
+            ("MYSQL_PWD", "pwd-real"),
+            (
+                "ANTHROPIC_CUSTOM_HEADERS",
+                "Authorization: Bearer header-real",
+            ),
+        ];
+        let plain = [
+            ("ANTHROPIC_BASE_URL", "https://gateway.test"),
+            ("PWD", "/work"),
+            ("PATH", "/usr/bin"),
+            ("BYPASS_PROXY", "localhost"),
+        ];
+        let stored: BTreeMap<String, String> = secrets
+            .iter()
+            .chain(&plain)
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let none = SecretSource::default();
+
+        let mut shown = stored.clone();
+        redact_env(&mut shown);
+        for (name, _) in secrets {
+            assert_eq!(shown[name], REDACTED, "{name}");
+        }
+        for (name, value) in plain {
+            assert_eq!(shown[name], value, "{name}");
+        }
+        // The page changes another value and sends the rest back as it got it.
+        shown.insert("ANTHROPIC_BASE_URL".into(), "https://other.test".into());
+        let mut expected = stored.clone();
+        expected.insert("ANTHROPIC_BASE_URL".into(), "https://other.test".into());
+        assert_eq!(restore_env(shown, Some(&stored), &none).unwrap(), expected);
+
+        let json = serde_json::json!({ "env": stored, "model": "old" }).to_string();
+        let shown = redact_json(&json);
+        assert!(!shown.contains("-real"), "{shown}");
+        for (_, value) in plain {
+            assert!(shown.contains(value), "{value}: {shown}");
+        }
+        let edited = shown.replace("\"old\"", "\"new\"");
+        let saved = restore_json(&edited, Some(&json), &none, "configJson").unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
+            serde_json::json!({ "env": stored, "model": "new" })
+        );
+
+        let mut toml = "model = \"old\"\n\n[mcp_servers.x.env]\n".to_string();
+        for (name, value) in &stored {
+            toml.push_str(&format!("{name} = \"{value}\"\n"));
+        }
+        let shown = redact_toml(&toml);
+        assert!(!shown.contains("-real"), "{shown}");
+        for (_, value) in plain {
+            assert!(shown.contains(value), "{value}: {shown}");
+        }
+        let edited = shown.replace("\"old\"", "\"new\"");
+        assert_eq!(
+            restore_toml(&edited, Some(&toml), &none, "codexConfigToml").unwrap(),
+            toml.replace("\"old\"", "\"new\"")
+        );
+    }
+
+    #[test]
     fn secret_needles_match_upstream() {
         for yes in [
             "XAI_API_KEY",
@@ -2787,6 +3659,330 @@ mod tests {
         assert!(!red.contains("t1"));
         let back = restore_json(&red, Some(arr), &SecretSource::default(), "c").unwrap();
         assert!(back.contains("t1"));
+    }
+
+    /// The page's text of `stored` after `edit`, put back: what would be
+    /// saved, or the places the refusal names.
+    fn saved_after(
+        stored: &serde_json::Value,
+        edit: impl FnOnce(&mut serde_json::Value),
+    ) -> Result<serde_json::Value, String> {
+        let stored = stored.to_string();
+        let mut page: serde_json::Value = serde_json::from_str(&redact_json(&stored)).unwrap();
+        edit(&mut page);
+        let page = page.to_string();
+        match restore_json(&page, Some(&stored), &SecretSource::default(), "configJson") {
+            Ok(text) => {
+                assert!(!text.contains(REDACTED), "{text}");
+                Ok(serde_json::from_str(&text).unwrap())
+            }
+            Err(error) => {
+                assert_eq!(error.i18n_key.as_deref(), Some("cowork.maskedItemUnknown"));
+                let places = error.i18n_params.unwrap()["places"].clone();
+                assert!(error.message.contains(&places), "{}", error.message);
+                Err(places)
+            }
+        }
+    }
+
+    fn list(value: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
+        value.as_array_mut().unwrap()
+    }
+
+    #[test]
+    fn a_masked_array_item_gets_its_own_secret_back_wherever_it_went() {
+        use serde_json::json;
+        // A name masked all along, and one the last word gives away.
+        for key in ["api_token", "db_pass"] {
+            let one = json!({ "name": "first", "port": 1, key: "secret-1" });
+            let two = json!({ "name": "second", "port": 2, key: "secret-2" });
+            let three = json!({ "name": "third", "port": 3, key: "secret-3" });
+            let stored = json!({ "servers": [one, two, three] });
+
+            let same = saved_after(&stored, |_| {}).unwrap();
+            assert_eq!(same, stored);
+            // One taken out, in front of the others, between them, behind.
+            for (gone, left) in [(0, [&two, &three]), (1, [&one, &three]), (2, [&one, &two])] {
+                let out = saved_after(&stored, |page| {
+                    list(&mut page["servers"]).remove(gone);
+                });
+                assert_eq!(out.unwrap()["servers"], json!(left), "{key} without {gone}");
+            }
+            // Moved.
+            let out = saved_after(&stored, |page| list(&mut page["servers"]).rotate_left(1));
+            assert_eq!(out.unwrap()["servers"], json!([two, three, one]));
+            // One put in front, with its own secret.
+            let new = json!({ "name": "new", "port": 9, key: "typed" });
+            let out = saved_after(&stored, |page| {
+                list(&mut page["servers"]).insert(0, new.clone());
+            });
+            assert_eq!(out.unwrap()["servers"], json!([new, one, two, three]));
+            // A new secret typed for one; all else of it is as it was.
+            let out = saved_after(&stored, |page| page["servers"][1][key] = json!("typed"));
+            let out = out.unwrap();
+            assert_eq!(out["servers"][0], one);
+            assert_eq!(out["servers"][1][key], "typed");
+            assert_eq!(out["servers"][2], three);
+        }
+    }
+
+    #[test]
+    fn a_masked_array_item_is_known_whatever_happened_to_another_secret_in_it() {
+        use serde_json::{json, Value};
+        let item = |name: &str| {
+            let secret = |key: &str| format!("{name}-{key}");
+            json!({ "name": name, "db_pass": secret("pass"), "api_token": secret("token") })
+        };
+        let stored = json!({ "servers": [item("first"), item("second")] });
+        for pass in [
+            Some(json!("typed")),
+            Some(json!("")),
+            Some(Value::Null),
+            None,
+        ] {
+            let edit = |server: &mut Value| {
+                let server = server.as_object_mut().unwrap();
+                match &pass {
+                    Some(pass) => server.insert("db_pass".to_string(), pass.clone()),
+                    None => server.remove("db_pass"),
+                };
+            };
+            let out = saved_after(&stored, |page| {
+                edit(&mut page["servers"][1]);
+                list(&mut page["servers"]).remove(0);
+            });
+            let mut want = item("second");
+            edit(&mut want);
+            assert_eq!(out.unwrap()["servers"], json!([want]), "{pass:?}");
+        }
+        // And the other way round: one that had none gets one.
+        let stored = json!({ "servers": [{ "name": "a", "api_token": null, "db_pass": "own" }] });
+        let out = saved_after(&stored, |page| {
+            page["servers"][0]["api_token"] = json!("typed");
+            page["servers"][0]["jwt"] = json!("typed too");
+        });
+        let want =
+            json!({ "name": "a", "api_token": "typed", "db_pass": "own", "jwt": "typed too" });
+        assert_eq!(out.unwrap()["servers"], json!([want]));
+    }
+
+    #[test]
+    fn a_masked_array_item_that_cannot_be_told_is_refused_by_name() {
+        use serde_json::json;
+        let stored = json!({ "servers": [
+            { "name": "first", "db_pass": "secret-1" },
+            { "name": "second", "db_pass": "secret-2" },
+        ] });
+        // What stood next to the secret is not what it was.
+        let out = saved_after(&stored, |page| page["servers"][1]["name"] = json!("other"));
+        assert_eq!(out.unwrap_err(), "servers #2 (other) db_pass");
+        let out = saved_after(&stored, |page| page["servers"][0]["port"] = json!(1));
+        assert_eq!(out.unwrap_err(), "servers #1 (first) db_pass");
+        let out = saved_after(&stored, |page| {
+            page["servers"][0].as_object_mut().unwrap().remove("name");
+        });
+        assert_eq!(out.unwrap_err(), "servers #1 db_pass");
+        let out = saved_after(
+            &json!([{ "name": "only", "db_pass": "secret-1" }]),
+            |page| {
+                page[0].as_object_mut().unwrap().remove("name");
+            },
+        );
+        assert_eq!(out.unwrap_err(), "#1 db_pass");
+        let out = saved_after(&stored, |page| {
+            list(&mut page["servers"]).remove(0);
+            page["servers"][0]["name"] = json!("other");
+        });
+        assert_eq!(out.unwrap_err(), "servers #1 (other) db_pass");
+        // Copied: one of the two is another item.
+        let out = saved_after(&stored, |page| {
+            let copy = page["servers"][1].clone();
+            list(&mut page["servers"]).push(copy);
+        });
+        assert_eq!(
+            out.unwrap_err(),
+            "servers #2 (second) db_pass, servers #3 (second) db_pass"
+        );
+        // An item with nothing that says which one it is.
+        let out = saved_after(&json!({ "tokens": [{ "token": "secret-1" }] }), |page| {
+            list(&mut page["tokens"]).push(json!({ "token": REDACTED, "id": 7 }));
+        });
+        assert_eq!(out.unwrap_err(), "tokens #2 token");
+        // The array is another one now, or was none.
+        let out = saved_after(&json!({ "a": "x", "b_token": "secret-1" }), |page| {
+            page["a"] = json!([{ "b_token": REDACTED }]);
+        });
+        assert_eq!(out.unwrap_err(), "a #1 b_token");
+        // Many of them: the sentence stays one that can be read.
+        let many: Vec<_> = (0..40)
+            .map(|i| json!({ "name": format!("n{i}"), "token": "secret-1" }))
+            .collect();
+        let out = saved_after(&json!({ "servers": many }), |page| {
+            for item in list(&mut page["servers"]) {
+                item["port"] = json!(1);
+            }
+        });
+        let places = out.unwrap_err();
+        assert!(places.starts_with("servers #1 (n0) token, servers #2 (n1) token"));
+        assert!(places.ends_with(", …") && places.len() < 200, "{places}");
+    }
+
+    #[test]
+    fn array_items_alike_but_for_the_secret_are_told_apart_only_where_they_were() {
+        use serde_json::json;
+        let twin = |secret: &str| json!({ "name": "same", "api_token": secret });
+        let other = json!({ "name": "other", "api_token": "secret-3" });
+        let stored = json!({ "servers": [twin("secret-1"), twin("secret-2"), other] });
+        // Not touched, with something else changed next to them or behind them.
+        let out = saved_after(&stored, |page| page["language"] = json!("x")).unwrap();
+        assert_eq!(out["servers"], stored["servers"]);
+        let out = saved_after(&stored, |page| {
+            page["servers"][2] = json!({ "name": "new", "api_token": "typed" });
+            list(&mut page["servers"]).push(json!({ "name": "last" }));
+        })
+        .unwrap();
+        assert_eq!(out["servers"][0], stored["servers"][0]);
+        assert_eq!(out["servers"][1], stored["servers"][1]);
+        // One of them gone, or both moved: which is which cannot be told. The
+        // third can, and is not asked for.
+        for gone in [0, 1] {
+            let out = saved_after(&stored, |page| {
+                list(&mut page["servers"]).remove(gone);
+            });
+            assert_eq!(out.unwrap_err(), "servers #1 (same) api_token");
+        }
+        let out = saved_after(&stored, |page| list(&mut page["servers"]).rotate_right(1));
+        assert_eq!(
+            out.unwrap_err(),
+            "servers #2 (same) api_token, servers #3 (same) api_token"
+        );
+        // A new secret for one of them: the other may have moved up.
+        let out = saved_after(&stored, |page| {
+            page["servers"][0]["api_token"] = json!("typed");
+        });
+        assert_eq!(out.unwrap_err(), "servers #2 (same) api_token");
+        // Both typed again.
+        let out = saved_after(&stored, |page| {
+            list(&mut page["servers"]).remove(0);
+            page["servers"][0]["api_token"] = json!("typed");
+        });
+        assert_eq!(out.unwrap()["servers"], json!([twin("typed"), other]));
+    }
+
+    #[test]
+    fn arrays_inside_objects_and_arrays_put_their_own_secrets_back_too() {
+        use serde_json::json;
+        fn hook(url: &str, secret: &str) -> serde_json::Value {
+            json!({ "type": "http", "url": url, "headers": { "Authorization": secret } })
+        }
+        let stored = json!({ "hooks": {
+            "Stop": [
+                { "matcher": "a", "hooks": [hook("u1", "secret-1"), hook("u2", "secret-2")] },
+                { "matcher": "b", "hooks": [hook("u1", "secret-3")] },
+            ],
+        } });
+        // The inner one: the outer item is still known by its matcher.
+        let out = saved_after(&stored, |page| {
+            list(&mut page["hooks"]["Stop"][0]["hooks"]).remove(0);
+        });
+        let out = out.unwrap();
+        assert_eq!(
+            out["hooks"]["Stop"][0]["hooks"],
+            json!([hook("u2", "secret-2")])
+        );
+        assert_eq!(out["hooks"]["Stop"][1], stored["hooks"]["Stop"][1]);
+        // The outer one.
+        let out = saved_after(&stored, |page| {
+            list(&mut page["hooks"]["Stop"]).remove(0);
+        });
+        assert_eq!(
+            out.unwrap()["hooks"]["Stop"],
+            json!([stored["hooks"]["Stop"][1]])
+        );
+        // Both at once, and one put in.
+        let out = saved_after(&stored, |page| {
+            let stop = list(&mut page["hooks"]["Stop"]);
+            stop.swap(0, 1);
+            stop[1]["hooks"].as_array_mut().unwrap().remove(0);
+            list(&mut stop[0]["hooks"]).insert(0, json!({ "type": "command" }));
+        });
+        assert_eq!(
+            out.unwrap()["hooks"]["Stop"],
+            json!([
+                { "matcher": "b", "hooks": [{ "type": "command" }, hook("u1", "secret-3")] },
+                { "matcher": "a", "hooks": [hook("u2", "secret-2")] },
+            ])
+        );
+        // An inner item that became another one.
+        let out = saved_after(&stored, |page| {
+            page["hooks"]["Stop"][0]["hooks"][1]["url"] = json!("u3");
+        });
+        assert_eq!(
+            out.unwrap_err(),
+            "hooks.Stop #1 (a) hooks #2 headers.Authorization"
+        );
+
+        // An item's own secret next to a list with secrets that was edited.
+        fn item(name: &str, own: &str, parts: serde_json::Value) -> serde_json::Value {
+            json!({ "name": name, "token": own, "parts": parts })
+        }
+        let part = |id: &str, secret: &str| json!({ "id": id, "db_pass": secret });
+        let stored = json!([
+            item("a", "own-a", json!([part("1", "a-1"), part("2", "a-2")])),
+            item("b", "own-b", json!([part("1", "b-1")])),
+        ]);
+        let out = saved_after(&stored, |page| {
+            list(&mut page[0]["parts"]).remove(0);
+        });
+        assert_eq!(
+            out.unwrap(),
+            json!([item("a", "own-a", json!([part("2", "a-2")])), stored[1]])
+        );
+
+        // Arrays right in an array.
+        let stored = json!({ "groups": [
+            [part("1", "secret-1"), part("2", "secret-2")],
+            [part("3", "secret-3")],
+        ] });
+        let out = saved_after(&stored, |page| {
+            list(&mut page["groups"]).remove(0);
+        });
+        assert_eq!(out.unwrap()["groups"], json!([[part("3", "secret-3")]]));
+        let one = json!({ "groups": [[part("1", "secret-1"), part("2", "secret-2")]] });
+        let out = saved_after(&one, |page| {
+            list(&mut page["groups"][0]).remove(0);
+        });
+        assert_eq!(out.unwrap()["groups"], json!([[part("2", "secret-2")]]));
+        // Only a secret changed: the array it is in is still the one it was.
+        let out = saved_after(&stored, |page| {
+            page["groups"][0][0]["db_pass"] = json!("typed");
+        });
+        assert_eq!(
+            out.unwrap()["groups"],
+            json!([
+                [part("1", "typed"), part("2", "secret-2")],
+                [part("3", "secret-3")]
+            ])
+        );
+        // Which of the two inner arrays it was cannot be told.
+        let out = saved_after(&stored, |page| {
+            list(&mut page["groups"][0]).remove(0);
+        });
+        assert_eq!(out.unwrap_err(), "groups #1 #1 (2) db_pass");
+    }
+
+    #[test]
+    fn an_array_item_never_gets_the_bound_providers_key() {
+        use serde_json::json;
+        let stored = json!({ "apiKey": "old", "servers": [{ "name": "a", "apiKey": "own" }] });
+        let stored = stored.to_string();
+        let src = provider(&["ANTHROPIC_AUTH_TOKEN", "apiKey", "api_key"], "sk-new");
+        let out = restore_json(&redact_json(&stored), Some(&stored), &src, "c").unwrap();
+        let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            out,
+            json!({ "apiKey": "sk-new", "servers": [{ "name": "a", "apiKey": "own" }] })
+        );
     }
 
     #[test]
@@ -2946,6 +4142,18 @@ mod tests {
         unsafe { libc::fcntl(fd, libc::F_GETFD) != -1 }
     }
 
+    /// `fd` 现在指着哪个文件（设备号、inode 号），没开着是 `None`。
+    ///
+    /// 查「关了没有」要看这个号还是不是原来那个文件：别的线程上的测试也在开文件，号一关掉
+    /// 就可能马上被重用，只看「这个号开着没有」会看错。
+    #[cfg(unix)]
+    fn fd_file(fd: std::os::fd::RawFd) -> Option<(libc::dev_t, libc::ino_t)> {
+        // SAFETY: fstat 只往这块栈上的内存里写；fd 不开着时返回 -1。
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        let open = unsafe { libc::fstat(fd, &mut stat) } == 0;
+        open.then_some((stat.st_dev, stat.st_ino))
+    }
+
     /// 交接（#1982 第 8 行）：令牌、来源、遥测配置经一根管道原样交过去；读的一方读完就关；
     /// 管道读端带 close-on-exec（只有交接编排列进清单时才带过 `execve`）。
     #[cfg(unix)]
@@ -2959,8 +4167,9 @@ mod tests {
             unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&read_end), libc::F_GETFD) };
         assert!(flags & libc::FD_CLOEXEC != 0, "平时不带过 execve");
         let fd = read_end.into_raw_fd();
+        let pipe = fd_file(fd).expect("还没读，开着");
         assert_eq!(read_handed_secrets_fd(fd).expect("读回来"), secrets);
-        assert!(!fd_is_open(fd), "读完就关");
+        assert_ne!(fd_file(fd), Some(pipe), "读完就关");
         // 调试输出里没有令牌。
         assert!(!format!("{secrets:?}").contains("tok-made-up"));
     }
@@ -2991,8 +4200,9 @@ mod tests {
         writer.write_all(br#"{"token":"tok-made-up","tok"#).unwrap();
         drop(writer);
         let fd = std::os::fd::OwnedFd::from(reader).into_raw_fd();
+        let pipe = fd_file(fd).expect("还没读，开着");
         assert!(read_handed_secrets_fd(fd).is_err());
-        assert!(!fd_is_open(fd));
+        assert_ne!(fd_file(fd), Some(pipe), "拒绝也要关");
     }
 
     #[test]
@@ -3026,5 +4236,547 @@ mod tests {
         std::os::unix::fs::symlink(&root, &alias).unwrap();
         assert_eq!(prepare_project_dir(&alias, "p").unwrap(), alias.join("p"));
         assert!(root.join("p").is_dir());
+    }
+
+    fn names(list: &[&str]) -> BTreeSet<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn env_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    // 抢先版 7a：控制面的记录里 agents（这一次写的）和 owned（写过的）合起来都归 CoTeam 管
+    #[test]
+    fn managed_env_names_are_this_time_and_ever_written() {
+        let text = r#"{"version":1,
+            "agents":{"claude_code":["ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL"],"grok":["XAI_API_KEY"]},
+            "owned":{"claude_code":["ANTHROPIC_API_KEY","ANTHROPIC_BASE_URL","FOO"]}}"#;
+        assert_eq!(
+            managed_env_names_from(text, "claude_code").unwrap(),
+            names(&[
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+                "FOO",
+            ])
+        );
+        let grok = managed_env_names_from(text, "grok").unwrap();
+        assert_eq!(grok, names(&["XAI_API_KEY"]));
+        assert!(managed_env_names_from(text, "gemini").unwrap().is_empty());
+        // 老版本的记录只有 agents
+        let old = r#"{"version":1,"agents":{"codex":["OPENAI_API_KEY"]}}"#;
+        let codex = managed_env_names_from(old, "codex").unwrap();
+        assert_eq!(codex, names(&["OPENAI_API_KEY"]));
+        // 读不懂的记录不能当成「什么都不归 CoTeam 管」
+        for bad in [
+            "{坏了",
+            "[]",
+            r#"{"agents":[]}"#,
+            r#"{"owned":{"codex":"OPENAI_API_KEY"}}"#,
+            r#"{"agents":{"codex":[1]}}"#,
+        ] {
+            assert!(managed_env_names_from(bad, "codex").is_err(), "{bad}");
+        }
+    }
+
+    // 换号前打开的设置页保存：CoTeam 的变量按库里现在的值，旧号才有的去掉，员工自己的照常改
+    #[test]
+    fn a_stale_page_cannot_write_the_old_account_back() {
+        let managed = names(&[
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "FOO",
+        ]);
+        let stored = env_map(&[
+            ("ANTHROPIC_BASE_URL", "https://b.test"),
+            ("ANTHROPIC_AUTH_TOKEN", "sk-b"),
+            ("MY_VAR", "mine"),
+        ]);
+        let mut env = env_map(&[
+            ("ANTHROPIC_BASE_URL", "https://a.test"),
+            ("ANTHROPIC_API_KEY", REDACTED),
+            ("FOO", "1"),
+            ("MY_VAR", "changed"),
+            ("NEW_VAR", "x"),
+        ]);
+        keep_managed_env(&mut env, &stored, &managed);
+        assert_eq!(
+            env,
+            env_map(&[
+                ("ANTHROPIC_BASE_URL", "https://b.test"),
+                ("ANTHROPIC_AUTH_TOKEN", "sk-b"),
+                ("MY_VAR", "changed"),
+                ("NEW_VAR", "x"),
+            ])
+        );
+        // 员工把 CoTeam 的变量删了也不算数
+        let mut env = env_map(&[("MY_VAR", "mine")]);
+        keep_managed_env(&mut env, &stored, &managed);
+        assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "sk-b");
+        // CoTeam 没写过的 agent：原样
+        let mut env = env_map(&[("ANTHROPIC_BASE_URL", "https://a.test")]);
+        keep_managed_env(&mut env, &stored, &BTreeSet::new());
+        assert_eq!(env["ANTHROPIC_BASE_URL"], "https://a.test");
+    }
+
+    // Claude 的 settings.json 是合并写：补丁里去掉 CoTeam 的键，文件里的留着
+    #[test]
+    fn claude_config_patch_leaves_coteam_keys_on_disk() {
+        let managed = names(&["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]);
+        let patch = r#"{"env":{"ANTHROPIC_BASE_URL":"https://a.test","ANTHROPIC_AUTH_TOKEN":null,"MY_VAR":"1","GONE":null},"model":"opus"}"#;
+        let stripped = strip_managed_config_env(patch, None, &managed).unwrap();
+        let out: serde_json::Value = serde_json::from_str(&stripped).unwrap();
+        assert_eq!(
+            out,
+            serde_json::json!({"env":{"MY_VAR":"1","GONE":null},"model":"opus"})
+        );
+        // 没有 CoTeam 的键、没有 env、不是 JSON：原样
+        for same in [
+            r#"{"env":{"MY_VAR":"1"}}"#,
+            r#"{"model":"opus"}"#,
+            "not json",
+        ] {
+            let out = strip_managed_config_env(same, None, &managed).unwrap();
+            assert_eq!(out, same);
+        }
+        // "env": null（整块删掉）只删员工自己的键
+        let current = r#"{"env":{"ANTHROPIC_BASE_URL":"https://b.test","MY_VAR":"1"}}"#;
+        let delete_all = r#"{"env":null}"#;
+        let stripped = strip_managed_config_env(delete_all, Some(current), &managed);
+        let out: serde_json::Value = serde_json::from_str(&stripped.unwrap()).unwrap();
+        assert_eq!(out, serde_json::json!({"env":{"MY_VAR":null}}));
+        let bad_env = strip_managed_config_env(r#"{"env":"x"}"#, Some(current), &managed);
+        assert!(bad_env.is_err());
+    }
+
+    // CoTeam 管着的 agent 不能再绑模型供应商（绑定会改写 env 和 settings.json）；解绑、不带都行
+    #[test]
+    fn coteam_managed_agents_refuse_a_model_provider_binding() {
+        let managed = names(&["OPENAI_API_KEY"]);
+        assert!(refuse_managed_binding(Some(Some(3)), &managed).is_err());
+        assert!(refuse_managed_binding(Some(None), &managed).is_ok());
+        assert!(refuse_managed_binding(None, &managed).is_ok());
+        let nothing = BTreeSet::new();
+        assert!(refuse_managed_binding(Some(Some(3)), &nothing).is_ok());
+    }
+
+    fn toml_str(text: &str, path: &[&str]) -> Option<String> {
+        let doc = text.parse::<toml_edit::Document>().unwrap();
+        toml_item(&doc, path)
+            .and_then(|item| item.as_str())
+            .map(str::to_string)
+    }
+
+    const CODEX_DISK: &str = "model_provider = \"cowork\"\nmodel = \"gpt-6\"\n\n\
+        [model_providers.cowork]\nname = \"Relay\"\nbase_url = \"https://new.example/v1\"\n\
+        wire_api = \"responses\"\nrequires_openai_auth = true\n";
+
+    #[test]
+    fn codex_toml_keeps_coteam_provider_as_on_disk() {
+        // A page loaded before the account switch.
+        let stale = "model_provider = \"cowork\"\nmodel = \"gpt-5\"\nsandbox_mode = \"workspace-write\"\n\n\
+            [model_providers.cowork]\nname = \"Old\"\nbase_url = \"https://old.example/v1\"\n";
+        let kept = keep_coteam_codex_toml(stale, CODEX_DISK).unwrap();
+        assert_eq!(toml_str(&kept, &["model"]).as_deref(), Some("gpt-6"));
+        assert_eq!(
+            toml_str(&kept, &["model_providers", "cowork", "base_url"]).as_deref(),
+            Some("https://new.example/v1")
+        );
+        assert_eq!(
+            toml_str(&kept, &["sandbox_mode"]).as_deref(),
+            Some("workspace-write")
+        );
+        // Switched to the subscription, or to codeg's own provider, on the page.
+        for edited in [
+            "sandbox_mode = \"read-only\"\n",
+            "model_provider = \"codeg\"\n\n[model_providers.codeg]\nbase_url = \"https://x.example\"\n",
+        ] {
+            let kept = keep_coteam_codex_toml(edited, CODEX_DISK).unwrap();
+            assert_eq!(toml_str(&kept, &["model_provider"]).as_deref(), Some("cowork"), "{edited}");
+            assert_eq!(
+                toml_str(&kept, &["model_providers", "cowork", "name"]).as_deref(),
+                Some("Relay")
+            );
+            assert_eq!(toml_str(&kept, &["model"]).as_deref(), Some("gpt-6"));
+        }
+    }
+
+    #[test]
+    fn codex_toml_without_coteam_provider_leaves_the_model_to_the_employee() {
+        // CoTeam's account is the official login: no provider of its own on disk.
+        let edited = "model_provider = \"cowork\"\nmodel = \"o6\"\n\n[model_providers.cowork]\nname = \"Old\"\n";
+        let kept = keep_coteam_codex_toml(edited, "model = \"o5\"\n").unwrap();
+        assert_eq!(toml_str(&kept, &["model_provider"]), None);
+        let doc = kept.parse::<toml_edit::Document>().unwrap();
+        assert!(toml_item(&doc, &["model_providers", "cowork"]).is_none());
+        assert_eq!(toml_str(&kept, &["model"]).as_deref(), Some("o6"));
+        // Nothing of CoTeam's on either side: the text goes through as it is.
+        let plain = "sandbox_mode = \"read-only\"\n";
+        assert_eq!(keep_coteam_codex_toml(plain, "").unwrap(), plain);
+        assert!(keep_coteam_codex_toml(plain, "model = [").is_err());
+        assert!(keep_coteam_codex_toml("model = [", CODEX_DISK).is_err());
+    }
+
+    // 门户下 CoTeam 写好了 Codex（model_provider = "cowork"、它的 model），员工以前定制过的
+    // 模型列表（codeg 的 sidecar）还在磁盘上。写入都要经过 codeg 发布列表那一步：CoTeam 的
+    // model 不能被换成列表的默认模型，员工的列表也要留着。
+    const COTEAM_CODEX: &str = "model_provider = \"cowork\"\nmodel = \"coteam-model\"\n\n\
+        [model_providers.cowork]\nname = \"Relay\"\nbase_url = \"https://relay.example/v1\"\n\
+        wire_api = \"responses\"\nrequires_openai_auth = true\n";
+    const OLD_LIST: &str =
+        r#"{"customs":[{"slug":"old-default","base":"gpt-5.6-sol"}],"default":"old-default"}"#;
+
+    async fn codex_db() -> crate::db::AppDatabase {
+        use crate::db::service::agent_setting_service::{ensure_defaults, AgentDefaultInput};
+        use crate::models::agent::AgentType;
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let codex = AgentDefaultInput {
+            agent_type: AgentType::Codex,
+            registry_id: crate::acp::registry::registry_id_for(AgentType::Codex).to_string(),
+            default_sort_order: 0,
+        };
+        ensure_defaults(&db.conn, &[codex]).await.unwrap();
+        db
+    }
+
+    /// CODEX_HOME as CoTeam left it, over the employee's old list.
+    fn coteam_codex_home() -> crate::acp::codex_catalog_commit::tests::Env {
+        use crate::acp::codex_catalog_commit::{tests::AUTH, AUTH_REL, CONFIG_REL};
+        let env = crate::acp::codex_catalog_commit::tests::Env::new();
+        env.write(CONFIG_REL, COTEAM_CODEX);
+        env.write(AUTH_REL, AUTH);
+        env.write(crate::acp::codex_model_catalog::SOURCE_REL, OLD_LIST);
+        env
+    }
+
+    /// CoTeam's `model` and provider as they were; codeg's list published all
+    /// the same (`model_catalog_json` and the catalog file); the employee's
+    /// list kept.
+    fn assert_coteam_codex_kept(env: &crate::acp::codex_catalog_commit::tests::Env) {
+        use crate::acp::codex_model_catalog::CATALOG_REL;
+        let config = env
+            .read(crate::acp::codex_catalog_commit::CONFIG_REL)
+            .unwrap();
+        assert_eq!(
+            toml_str(&config, &["model"]).as_deref(),
+            Some("coteam-model"),
+            "{config}"
+        );
+        assert_eq!(
+            toml_str(&config, &["model_provider"]).as_deref(),
+            Some("cowork"),
+            "{config}"
+        );
+        assert_eq!(
+            toml_str(&config, &["model_catalog_json"]).as_deref(),
+            Some(CATALOG_REL),
+            "{config}"
+        );
+        assert!(env.read(CATALOG_REL).is_some(), "no {CATALOG_REL}");
+        let list = env.read(crate::acp::codex_model_catalog::SOURCE_REL);
+        assert_eq!(list.as_deref(), Some(OLD_LIST));
+    }
+
+    fn coteam_manages_codex() -> test_portal::Guard {
+        test_portal::managing(
+            crate::models::agent::AgentType::Codex,
+            &["OPENAI_API_KEY", "OPENAI_BASE_URL"],
+        )
+    }
+
+    /// The settings page saved: `text` as the server takes it, from a page
+    /// that loaded `loaded`; its model list (read-only there) comes back as
+    /// it was.
+    fn page_save(text: String, loaded: String) -> crate::commands::codex_catalog::CodexUserChange {
+        use crate::acp::codex_catalog_commit::{tests::AUTH, FetchPolicy};
+        crate::commands::codex_catalog::CodexUserChange {
+            return_to_official: false,
+            panel_intent: Some(OLD_LIST.to_string()),
+            toml_base: Some(text),
+            toml_baseline: Some(loaded),
+            sandbox: None,
+            auth_text: Some(AUTH.to_string()),
+            fetch: FetchPolicy::IfNeeded,
+            retired_keys: Vec::new(),
+            provider_table: None,
+        }
+    }
+
+    // 设置页保存（列表只读，原样发回）：服务端先 keep_coteam_codex_toml，再交给 codeg 提交
+    #[tokio::test]
+    async fn behind_the_portal_a_codex_save_keeps_coteams_model() {
+        use crate::acp::codex_catalog_commit::CONFIG_REL;
+        use crate::commands::codex_catalog::commit_user_change_at;
+        let _portal = coteam_manages_codex();
+        let env = coteam_codex_home();
+        let db = codex_db().await;
+        let loaded = env.read(CONFIG_REL).unwrap();
+        let text = keep_coteam_codex_toml(&loaded, &loaded).unwrap();
+        let change = page_save(text, loaded);
+        commit_user_change_at(&db, &env.home(), &env.cache, &change)
+            .await
+            .unwrap();
+        assert_coteam_codex_kept(&env);
+    }
+
+    // 不带列表的写入（偏好、「立即刷新」）拿磁盘上的 sidecar 当列表：把提交的列表丢掉也挡不住
+    #[tokio::test]
+    async fn behind_the_portal_a_codex_reapply_keeps_coteams_model() {
+        use crate::acp::codex_catalog_commit::FetchPolicy;
+        use crate::commands::codex_catalog::{commit_user_change_at, CodexUserChange};
+        let _portal = coteam_manages_codex();
+        let env = coteam_codex_home();
+        let db = codex_db().await;
+        let change = CodexUserChange::reapply(FetchPolicy::IfNeeded);
+        commit_user_change_at(&db, &env.home(), &env.cache, &change)
+            .await
+            .unwrap();
+        assert_coteam_codex_kept(&env);
+    }
+
+    // 页面加载以后 CoTeam 换了号（model 变了）再保存：服务端把 model 改回磁盘上的值，
+    // codeg 不能拿它和加载时的比，当成手改了它而拒绝
+    #[tokio::test]
+    async fn behind_the_portal_a_codex_save_after_coteam_changed_the_model_goes_through() {
+        use crate::acp::codex_catalog_commit::CONFIG_REL;
+        use crate::commands::codex_catalog::commit_user_change_at;
+        let _portal = coteam_manages_codex();
+        let env = coteam_codex_home();
+        let db = codex_db().await;
+        let loaded = COTEAM_CODEX.replace("coteam-model", "coteam-before");
+        let disk = env.read(CONFIG_REL).unwrap();
+        let text = keep_coteam_codex_toml(&loaded, &disk).unwrap();
+        let change = page_save(text, loaded);
+        commit_user_change_at(&db, &env.home(), &env.cache, &change)
+            .await
+            .unwrap();
+        assert_coteam_codex_kept(&env);
+    }
+
+    // 门户外，或者用的是员工自己的 provider：codeg 发布列表照旧把根 model 设成列表的默认模型
+    #[tokio::test]
+    async fn a_codex_list_still_sets_the_model_when_coteam_does_not_own_it() {
+        use crate::acp::codex_catalog_commit::CONFIG_REL;
+        use crate::commands::codex_catalog::commit_user_change_at;
+        let own = "model_provider = \"codeg\"\nmodel = \"mine\"\n\n\
+            [model_providers.codeg]\nbase_url = \"https://own.example/v1\"\n";
+        for (portal, config) in [(false, COTEAM_CODEX), (true, own)] {
+            let _portal = portal.then(coteam_manages_codex);
+            let env = coteam_codex_home();
+            env.write(CONFIG_REL, config);
+            let db = codex_db().await;
+            let text = keep_coteam_codex_toml(config, config).unwrap();
+            let change = page_save(text, config.to_string());
+            commit_user_change_at(&db, &env.home(), &env.cache, &change)
+                .await
+                .unwrap();
+            let written = env.read(CONFIG_REL).unwrap();
+            assert_eq!(
+                toml_str(&written, &["model"]).as_deref(),
+                Some("old-default"),
+                "{written}"
+            );
+        }
+    }
+
+    // 预览和提交用同一个条件：不再说保存时会改根 model
+    #[tokio::test]
+    async fn behind_the_portal_the_codex_preview_leaves_coteams_model() {
+        use crate::acp::codex_catalog_commit::tests::AUTH;
+        use crate::commands::codex_catalog::{plan_preview_at, CodexPlanPreviewParams};
+        let _portal = coteam_manages_codex();
+        let env = coteam_codex_home();
+        let params = CodexPlanPreviewParams {
+            config_toml: COTEAM_CODEX.to_string(),
+            auth_json: Some(AUTH.to_string()),
+            model_list: Some(OLD_LIST.to_string()),
+        };
+        let preview = plan_preview_at(&env.home(), &env.cache, &params)
+            .await
+            .unwrap();
+        assert!(preview.manages_catalog);
+        assert_eq!(preview.default_model, None);
+        let model = toml_str(&preview.final_toml, &["model"]);
+        assert_eq!(
+            model.as_deref(),
+            Some("coteam-model"),
+            "{}",
+            preview.final_toml
+        );
+        let reference = toml_str(&preview.final_toml, &["model_catalog_json"]);
+        assert_eq!(
+            reference.as_deref(),
+            Some(crate::acp::codex_model_catalog::CATALOG_REL),
+            "{}",
+            preview.final_toml
+        );
+    }
+
+    // 门户内，但 CoTeam 不管 Codex（名单是空的），provider 却是 cowork：model 照旧由 codeg 的列表来定
+    #[tokio::test]
+    async fn behind_the_portal_an_unmanaged_codex_still_takes_the_lists_model() {
+        use crate::acp::codex_catalog_commit::CONFIG_REL;
+        use crate::commands::codex_catalog::commit_user_change_at;
+        let _portal = test_portal::managing(crate::models::agent::AgentType::Codex, &[]);
+        let env = coteam_codex_home();
+        let db = codex_db().await;
+        // CoTeam 不管 Codex 时，服务端不改提交上来的文本
+        let loaded = env.read(CONFIG_REL).unwrap();
+        let change = page_save(loaded.clone(), loaded);
+        commit_user_change_at(&db, &env.home(), &env.cache, &change)
+            .await
+            .unwrap();
+        let written = env.read(CONFIG_REL).unwrap();
+        assert_eq!(
+            toml_str(&written, &["model"]).as_deref(),
+            Some("old-default"),
+            "{written}"
+        );
+    }
+
+    // codeg-env.json 读不出来：后台刷新不能因此失败（不然 Codex 起不来），也不写根 model
+    #[tokio::test]
+    async fn a_broken_coteam_record_neither_fails_a_codex_refresh_nor_sets_the_model() {
+        use crate::acp::codex_catalog_commit::{FetchPolicy, Origin, CONFIG_REL};
+        use crate::acp::codex_catalog_refresh::{refresh_published, RefreshOutcome};
+        let _portal = test_portal::broken_record();
+        let env = coteam_codex_home();
+        // codeg 以前发布过这份列表，CoTeam 改写 config.toml 时留着它的引用
+        let reference = "model_catalog_json = \"codeg-model-catalog.json\"\n";
+        env.write(CONFIG_REL, &(reference.to_string() + COTEAM_CODEX));
+        let report = refresh_published(
+            &env.home(),
+            Origin::Background,
+            FetchPolicy::Never,
+            &env.cache,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(report.outcome, RefreshOutcome::Published(_)),
+            "{:?}",
+            report.outcome
+        );
+        assert_coteam_codex_kept(&env);
+    }
+
+    #[test]
+    fn codex_auth_keeps_coteam_key_and_the_login_tokens() {
+        let disk = r#"{"OPENAI_API_KEY": "sk-new", "auth_mode": "apikey"}"#;
+        let edited =
+            r#"{"OPENAI_API_KEY": "sk-old", "auth_mode": "chatgpt", "tokens": {"id": "t"}}"#;
+        let kept: serde_json::Value =
+            serde_json::from_str(&keep_coteam_codex_auth(edited, disk).unwrap()).unwrap();
+        assert_eq!(kept["OPENAI_API_KEY"], "sk-new");
+        assert_eq!(kept["auth_mode"], "apikey");
+        assert_eq!(kept["tokens"]["id"], "t");
+        // No file on disk: no key of CoTeam's either.
+        let kept: serde_json::Value =
+            serde_json::from_str(&keep_coteam_codex_auth(edited, "").unwrap()).unwrap();
+        assert!(kept.get("OPENAI_API_KEY").is_none());
+        assert!(kept.get("auth_mode").is_none());
+        assert!(keep_coteam_codex_auth("[]", disk).is_err());
+        assert!(keep_coteam_codex_auth(edited, "{").is_err());
+    }
+
+    const GROK_DISK: &str = "[endpoints]\nmodels_base_url = \"https://new.example/v1\"\n\n\
+        [auth]\npreferred_method = \"api_key\"\n\n\
+        [model.\"grok-4.5\"]\nmodel = \"grok-4.5\"\nname = \"Grok 4.5\"\nenv_key = \"XAI_API_KEY\"\n\
+        api_backend = \"responses\"\ncontext_window = 500000\n\n\
+        [models]\ndefault = \"grok-4.5\"\n";
+
+    #[test]
+    fn grok_toml_keeps_coteam_parts_as_on_disk() {
+        // A stale page: the old endpoint and model, plus the employee's own settings.
+        let stale = "[endpoints]\nmodels_base_url = \"https://old.example/v1\"\n\n\
+            [ui]\npermission_mode = \"auto\"\n\n\
+            [model.\"grok-4.3\"]\nmodel = \"grok-4.3\"\nname = \"Grok 4.3\"\nenv_key = \"XAI_API_KEY\"\n\n\
+            [model.\"grok-4.5\"]\nmodel = \"grok-4.5\"\nname = \"Renamed\"\nenv_key = \"XAI_API_KEY\"\n\
+            base_url = \"https://elsewhere.example\"\nreasoning_efforts = [\"low\", \"high\"]\n\n\
+            [models]\ndefault = \"grok-4.3\"\ndefault_reasoning_effort = \"high\"\n";
+        let kept = keep_coteam_grok_toml(stale, GROK_DISK).unwrap();
+        let at = |path: &[&str]| toml_str(&kept, path);
+        assert_eq!(
+            at(&["endpoints", "models_base_url"]).as_deref(),
+            Some("https://new.example/v1")
+        );
+        assert_eq!(
+            at(&["auth", "preferred_method"]).as_deref(),
+            Some("api_key")
+        );
+        assert_eq!(at(&["models", "default"]).as_deref(), Some("grok-4.5"));
+        assert_eq!(
+            at(&["models", "default_reasoning_effort"]).as_deref(),
+            Some("high")
+        );
+        assert_eq!(at(&["ui", "permission_mode"]).as_deref(), Some("auto"));
+        assert_eq!(
+            at(&["model", "grok-4.5", "name"]).as_deref(),
+            Some("Grok 4.5")
+        );
+        assert_eq!(
+            at(&["model", "grok-4.5", "api_backend"]).as_deref(),
+            Some("responses")
+        );
+        assert_eq!(at(&["model", "grok-4.5", "base_url"]), None);
+        let doc = kept.parse::<toml_edit::Document>().unwrap();
+        // The employee's own key in CoTeam's table stays; CoTeam's old model goes.
+        assert!(toml_item(&doc, &["model", "grok-4.5", "reasoning_efforts"]).is_some());
+        assert!(toml_item(&doc, &["model", "grok-4.3"]).is_none());
+    }
+
+    #[test]
+    fn grok_toml_raw_edit_cannot_drop_coteam_tables() {
+        let kept = keep_coteam_grok_toml("[ui]\npermission_mode = \"ask\"\n", GROK_DISK).unwrap();
+        assert_eq!(
+            toml_str(&kept, &["model", "grok-4.5", "env_key"]).as_deref(),
+            Some("XAI_API_KEY")
+        );
+        assert_eq!(
+            toml_str(&kept, &["models", "default"]).as_deref(),
+            Some("grok-4.5")
+        );
+        assert_eq!(
+            toml_str(&kept, &["ui", "permission_mode"]).as_deref(),
+            Some("ask")
+        );
+        // Nothing of CoTeam's on disk (its official login): the page's own block
+        // and default go through as they are.
+        let own =
+            "[model.mine]\nmodel = \"mine\"\napi_key = \"k\"\n\n[models]\ndefault = \"mine\"\n";
+        assert_eq!(keep_coteam_grok_toml(own, "").unwrap(), own);
+        assert!(keep_coteam_grok_toml(own, "[models").is_err());
+    }
+
+    #[test]
+    fn grok_structured_write_keeps_coteam_model() {
+        // Switched to api_key / subscription on the page: no id, other endpoint.
+        let mut structured = crate::acp::types::GrokStructuredConfig {
+            custom_base_url: Some("https://elsewhere.example".into()),
+            custom_api_backend: Some("chat".into()),
+            custom_context_window: Some(1234),
+            ..Default::default()
+        };
+        pin_coteam_grok_model(&mut structured, GROK_DISK).unwrap();
+        assert_eq!(structured.custom_model_id.as_deref(), Some("grok-4.5"));
+        assert_eq!(structured.custom_base_url, None);
+        assert_eq!(structured.custom_api_key, None);
+        assert_eq!(structured.custom_api_backend.as_deref(), Some("responses"));
+        assert_eq!(structured.custom_context_window, Some(1234));
+        // The page's own block, or nothing on disk: untouched.
+        for disk in [
+            "",
+            "[model.mine]\nmodel = \"mine\"\napi_key = \"k\"\n\n[models]\ndefault = \"mine\"\n",
+        ] {
+            let mut own = crate::acp::types::GrokStructuredConfig::default();
+            pin_coteam_grok_model(&mut own, disk).unwrap();
+            assert_eq!(own.custom_model_id, None, "{disk}");
+        }
+        assert!(pin_coteam_grok_model(&mut structured, "[models").is_err());
     }
 }

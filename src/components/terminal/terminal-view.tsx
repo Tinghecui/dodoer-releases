@@ -32,7 +32,14 @@ import { getTerminalTheme } from "@/lib/terminal/theme"
 import {
   copyTerminalSelection,
   isTerminalCopyShortcut,
+  isTerminalPasteShortcut,
+  keepSelectionOnRightClick,
+  pasteClipboardIntoTerminal,
 } from "@/lib/terminal/shortcuts"
+import {
+  decodeOsc52Write,
+  writeClipboardForProgram,
+} from "@/lib/terminal/osc52"
 import {
   applyTermMods,
   termKeySeq,
@@ -230,6 +237,7 @@ export function TerminalView({
   const sendShortcutRef = useRef(sendShortcut)
   sendShortcutRef.current = sendShortcut
   const isMac = detectPlatform() === "macos"
+  const pasteShortcutLabel = isMac ? "⌘V" : "Ctrl+V"
   // 浮动按钮的位置（相对终端区域），没有可见的选区时为 null。
   const [chatChip, setChatChip] = useState<{
     top: number
@@ -375,6 +383,12 @@ export function TerminalView({
       term.loadAddon(fitAddon)
       term.loadAddon(webLinksAddon)
       term.open(containerRef.current)
+      // A Shift-made selection must survive the right click that opens the
+      // menu, even while the program has the mouse.
+      const stopRightClickGuard = keepSelectionOnRightClick(
+        containerRef.current,
+        term
+      )
 
       // 选区变了（或滚动了）就重新摆「发到聊天」按钮：放在选区最后一行的下面、
       // 结尾那一列附近，夹在终端区域以内；选区末尾滚出可见区域时先收起。
@@ -409,6 +423,21 @@ export function TerminalView({
       termRef.current = term
       const replays = { pending: 0 }
       replayGateRef.current = replays
+
+      // OSC 52: the program asks to put text on the clipboard. Writes only; a
+      // read request is swallowed with no reply. A snapshot replay re-parses
+      // old output, and a copy the program asked for back then must not
+      // overwrite what the user has copied since — nor may a terminal the
+      // user is not working in write. Focus decides that: every terminal card
+      // on the canvas is active and visible. A refused write is dropped.
+      const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
+        if (replays.pending > 0) return true
+        if (!isActiveRef.current || !isVisibleRef.current) return true
+        if (document.activeElement !== term.textarea) return true
+        const text = decodeOsc52Write(data)
+        if (text) void writeClipboardForProgram(text)
+        return true
+      })
 
       if (terminalLigaturesRef.current) {
         enableTerminalLigatures(
@@ -458,6 +487,10 @@ export function TerminalView({
           e.preventDefault()
           return false
         }
+
+        // Ctrl+V pastes (not on macOS). Not cancelled, on purpose: xterm must
+        // not send 0x16, and the browser's own paste event does the pasting.
+        if (isTerminalPasteShortcut(e, isMac)) return false
 
         // 选中内容发到聊天（默认 ⌘⇧L / Ctrl+Shift+L）。只在有选区时接管，
         // 没选中时照常交给终端：用户把它改成 Ctrl+L 也不会吞掉 shell 清屏。
@@ -559,6 +592,8 @@ export function TerminalView({
         onResizeDisposable.dispose()
         onSelectionDisposable.dispose()
         onScrollDisposable.dispose()
+        osc52Disposable.dispose()
+        stopRightClickGuard()
         for (const stop of stopListening) stop()
         stopListening.length = 0
         term.dispose()
@@ -1095,6 +1130,30 @@ export function TerminalView({
               }}
             >
               {t("copySelection")}
+            </ContextMenuItem>
+            <ContextMenuItem
+              onSelect={() => {
+                const term = termRef.current
+                if (!term) return
+                // 没有按键触发的 paste 事件，只能读剪贴板（浏览器会问一次权限）。
+                // 读不到（被拒绝、http 页面没有这个接口）就告诉用户按快捷键。
+                // 等权限框的工夫终端可能已经换了：只贴进当初点的那个。
+                void pasteClipboardIntoTerminal({
+                  paste: (text) => {
+                    if (termRef.current === term) term.paste(text)
+                  },
+                }).then((pasted) => {
+                  if (pasted) return
+                  toast(
+                    tRef.current("pasteUnavailable", {
+                      shortcut: pasteShortcutLabel,
+                    })
+                  )
+                })
+              }}
+            >
+              {t("paste")}
+              <ContextMenuShortcut>{pasteShortcutLabel}</ContextMenuShortcut>
             </ContextMenuItem>
             <ContextMenuItem
               disabled={!menuHasSelection}

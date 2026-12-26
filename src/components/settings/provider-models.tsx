@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react"
 
+import { usePanelUnsaved } from "@/components/settings/panel-unsaved"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -777,6 +778,8 @@ export function ModelIdListField({
 }) {
   const t = useTranslations("ProviderModels.list")
   const [typed, setTyped] = useState("")
+  // 打好了还没点「添加」的
+  usePanelUnsaved(typed.trim() !== "")
   const add = () => {
     const next = normalizeModelIds([...ids, ...typed.split(/[\s,]+/)])
     if (next.length !== ids.length) onChange(next)

@@ -6,10 +6,10 @@
 // holds the workspace token itself), so there the account page opens in the
 // system browser, on the workspace's own domain, and there is no sign-out.
 //
-// "Open in desktop app" asks cowork-web (via nginx, with the portal session
-// cookie) for a one-time `codeg://cowork/connect` link and follows it; the
-// desktop app takes over from there. Browser only: a desktop window already
-// is the desktop app. iOS 壳里也不提供：壳按网页版运行，但 iPhone 上没有桌面应用接
+// "Open in desktop app" opens the portal's Desktop card in a new tab; the
+// one-time `codeg://cowork/connect` link is asked for there, by a click on the
+// portal, never from here. Browser only: a desktop window already is the
+// desktop app. iOS 壳里也不提供：壳按网页版运行，但 iPhone 上没有桌面应用接
 // codeg:// 链接。
 
 import { isDesktop, isRemoteDesktopWindow, openUrl } from "@/lib/platform"
@@ -27,7 +27,8 @@ import { clearWorkspaceLocalStateOnSignOut } from "./sign-out-local-state"
 
 export const COWORK_ACCOUNT_URL = "/_cowork/account"
 export const COWORK_LOGOUT_URL = "/_cowork/logout"
-export const COWORK_DESKTOP_LINK_URL = "/_cowork/desktop-link"
+/** 门户「我的账户」的「桌面版」卡片：nginx 跳到门户的 /me，`#` 由浏览器带过去，没登录的先登录再回来。 */
+export const COWORK_DESKTOP_CARD_URL = `${COWORK_ACCOUNT_URL}#desktop`
 
 export function openCoworkAccount(): void {
   if (isRemoteDesktopWindow()) {
@@ -66,32 +67,9 @@ export function coworkCanOpenInDesktop(): boolean {
   return !isDesktop() && !isIosShell()
 }
 
-/**
- * Get a one-time desktop link and hand it to the OS. Rejects with the portal's
- * message (not signed in, not a codeg workspace, ...) for the caller to show.
- */
-export async function openCoworkInDesktop(): Promise<void> {
-  const res = await fetch(COWORK_DESKTOP_LINK_URL, {
-    method: "POST",
-    credentials: "same-origin",
-    redirect: "manual",
-    headers: { Accept: "application/json" },
-  })
-  const body = (await res.json().catch(() => null)) as {
-    link?: unknown
-    error?: { message?: unknown }
-  } | null
-  if (!res.ok) {
-    const message = body?.error?.message
-    throw new Error(
-      typeof message === "string" && message ? message : `HTTP ${res.status}`
-    )
-  }
-  const link = body?.link
-  if (typeof link !== "string" || !link.startsWith("codeg://cowork/connect?")) {
-    throw new Error("unexpected response")
-  }
-  window.location.assign(link)
+/** Open the portal's Desktop card in a new tab; the person clicks there. */
+export function openCoworkInDesktop(): void {
+  void openUrl(COWORK_DESKTOP_CARD_URL)
 }
 
 /**

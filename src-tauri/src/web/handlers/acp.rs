@@ -8,8 +8,9 @@ use serde::Deserialize;
 use crate::acp::opencode_plugins::PluginList;
 use crate::acp::preflight::PreflightResult;
 use crate::acp::types::{
-    AcpAgentInfo, AcpAgentStatus, AgentDiagnosticsReport, AgentSkillContent, AgentSkillItem,
-    AgentSkillLayout, AgentSkillScope, AgentSkillsListResult, ConnectionInfo, ForkResultInfo,
+    AcpAgentInfo, AcpAgentStatus, AgentDiagnosticsReport, AgentOwnSkills, AgentSkillContent,
+    AgentSkillItem, AgentSkillLayout, AgentSkillScope, AgentSkillsListResult, ConnectionInfo,
+    ExpectedSkill, ForkResultInfo,
 };
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
@@ -100,12 +101,18 @@ pub async fn acp_connect(
 
     // Cowork fork: the server decides which selector values this connect
     // applies — a resumed conversation's own, else the default (`session_prefs`).
+    let named = crate::acp::claude_named_model::of_launch(
+        params.agent_type,
+        &runtime_env,
+        params.working_dir.as_deref(),
+    );
     let prefs = crate::acp::session_prefs::resolve_connect_prefs(
         &db.conn,
         params.agent_type,
         params.session_id.as_deref(),
         params.preferred_mode_id,
         params.preferred_config_values.unwrap_or_default(),
+        named.as_ref(),
     )
     .await;
 
@@ -191,13 +198,19 @@ pub async fn acp_disconnect(
 #[serde(rename_all = "camelCase")]
 pub struct AcpTouchConnectionParams {
     pub connection_id: String,
+    /// 不带（老页面）就是续命，和以前一样；`false` 只问还在不在。
+    #[serde(default)]
+    pub renew: Option<bool>,
 }
 
 pub async fn acp_touch_connection(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpTouchConnectionParams>,
 ) -> Result<Json<bool>, AppCommandError> {
-    let touched = state.connection_manager.touch(&params.connection_id).await;
+    let touched = state
+        .connection_manager
+        .touch(&params.connection_id, params.renew.unwrap_or(true))
+        .await;
     Ok(Json(touched))
 }
 
@@ -310,6 +323,22 @@ pub async fn acp_list_agent_skills(
     Ok(Json(result))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpListOwnSkillsParams {
+    #[serde(default)]
+    pub workspace_paths: Vec<String>,
+}
+
+pub async fn acp_list_own_skills(
+    Json(params): Json<AcpListOwnSkillsParams>,
+) -> Result<Json<Vec<AgentOwnSkills>>, AppCommandError> {
+    let result = acp_commands::acp_list_own_skills(params.workspace_paths)
+        .await
+        .map_err(AppCommandError::from)?;
+    Ok(Json(result))
+}
+
 pub async fn acp_list_agent_runtime_skills(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpListAgentSkillsParams>,
@@ -331,6 +360,8 @@ pub struct AcpReadAgentSkillParams {
     pub scope: AgentSkillScope,
     pub skill_id: String,
     pub workspace_path: Option<String>,
+    #[serde(default)]
+    pub expect: Option<ExpectedSkill>,
 }
 
 pub async fn acp_read_agent_skill(
@@ -341,6 +372,7 @@ pub async fn acp_read_agent_skill(
         params.scope,
         params.skill_id,
         params.workspace_path,
+        params.expect,
     )
     .await
     .map_err(AppCommandError::from)?;
@@ -356,12 +388,31 @@ pub struct AcpSaveAgentSkillParams {
     pub content: String,
     pub workspace_path: Option<String>,
     pub layout: Option<AgentSkillLayout>,
+    #[serde(default)]
+    pub expect: Option<ExpectedSkill>,
 }
 
 pub async fn acp_save_agent_skill(
     Json(params): Json<AcpSaveAgentSkillParams>,
 ) -> Result<Json<AgentSkillItem>, AppCommandError> {
     let skill = acp_commands::acp_save_agent_skill(
+        params.agent_type,
+        params.scope,
+        params.skill_id,
+        params.content,
+        params.workspace_path,
+        params.layout,
+        params.expect,
+    )
+    .await
+    .map_err(AppCommandError::from)?;
+    Ok(Json(skill))
+}
+
+pub async fn acp_create_agent_skill(
+    Json(params): Json<AcpSaveAgentSkillParams>,
+) -> Result<Json<AgentSkillItem>, AppCommandError> {
+    let skill = acp_commands::acp_create_agent_skill(
         params.agent_type,
         params.scope,
         params.skill_id,
@@ -381,6 +432,8 @@ pub struct AcpDeleteAgentSkillParams {
     pub scope: AgentSkillScope,
     pub skill_id: String,
     pub workspace_path: Option<String>,
+    #[serde(default)]
+    pub expect: Option<ExpectedSkill>,
 }
 
 pub async fn acp_delete_agent_skill(
@@ -391,6 +444,7 @@ pub async fn acp_delete_agent_skill(
         params.scope,
         params.skill_id,
         params.workspace_path,
+        params.expect,
     )
     .await
     .map_err(AppCommandError::from)?;
@@ -845,6 +899,10 @@ pub struct AcpUpdateAgentConfigParams {
     pub grok_structured: Option<crate::acp::types::GrokStructuredConfig>,
     pub cursor_cli_config_json: Option<String>,
     pub cursor_structured: Option<crate::acp::types::CursorStructuredConfig>,
+    /// Cowork fork: the file `config_json` was loaded from. Claude Code reads
+    /// another one once ccr is switched on or off.
+    #[serde(default)]
+    pub config_file_path: Option<String>,
     /// Cowork fork: only a 0.40 frontend sends it (`legacy_client`).
     #[serde(default)]
     pub opencode_auth_json: Option<String>,
@@ -855,6 +913,13 @@ pub async fn acp_update_agent_config(
     Json(mut params): Json<AcpUpdateAgentConfigParams>,
 ) -> Result<Json<usize>, AppCommandError> {
     crate::legacy_client::refuse_opencode_auth(params.opencode_auth_json.as_deref())?;
+    if params.agent_type == AgentType::ClaudeCode && params.config_json.is_some() {
+        crate::commands::claude_settings::check_page_file(
+            &state.db.conn,
+            params.config_file_path.as_deref(),
+        )
+        .await?;
+    }
     let emitter = state.emitter.clone();
     crate::cowork::restore_agent_write(
         &state.db,

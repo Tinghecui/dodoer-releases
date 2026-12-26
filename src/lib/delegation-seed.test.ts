@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
 
 import { buildDelegationSeedEnvelopes } from "@/lib/delegation-seed"
 import type { ActiveDelegationState } from "@/lib/types"
@@ -99,33 +99,5 @@ describe("buildDelegationSeedEnvelopes", () => {
 
   it("returns an empty array for no delegations", () => {
     expect(buildDelegationSeedEnvelopes("p", [], 0)).toEqual([])
-  })
-
-  // #3261：刷新后委托卡的计时要从委托真正开始的时候算。快照给的是已跑时长，
-  // 换算成本机时钟上的开始时刻；旧版本的快照没有，就不带。
-  describe("start time", () => {
-    afterEach(() => {
-      vi.useRealTimers()
-    })
-
-    it("turns the snapshot's elapsed time into a local start time", () => {
-      vi.useFakeTimers()
-      vi.setSystemTime(100_000)
-      const env = buildDelegationSeedEnvelopes(
-        "parent-conn",
-        [dele({ parent_tool_use_id: "pt-1", elapsed_ms: 21_000 })],
-        1
-      )
-      expect(env[0]).toMatchObject({ started_at_ms: 79_000 })
-    })
-
-    it("leaves the start time out when the snapshot has none", () => {
-      const env = buildDelegationSeedEnvelopes(
-        "parent-conn",
-        [dele({ parent_tool_use_id: "pt-1" })],
-        1
-      )
-      expect("started_at_ms" in env[0]!).toBe(false)
-    })
   })
 })

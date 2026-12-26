@@ -65,8 +65,6 @@ fn call(id: &str, label: &str, input: Value, output: Option<ToolCallOutput>) -> 
         locations: None,
         meta: Some(json!({"claudeCode":{"toolName":label}})),
         images: Vec::new(),
-        started_at: None,
-        elapsed_ms: None,
         raw_input_chunks: Vec::new(),
     }
 }

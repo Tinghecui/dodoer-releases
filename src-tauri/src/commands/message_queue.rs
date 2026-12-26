@@ -2390,17 +2390,44 @@ mod tests {
         }
     }
 
-    /// 等条件成立，最多 2 秒（自动发送在别的任务里跑）。
+    /// 等一件事发生的上限：只有真的不会发生时才会等满，机器再忙也够。
+    const PATIENCE: StdDuration = StdDuration::from_secs(30);
+
+    /// 等条件成立（自动发送在别的任务里跑）。
     async fn eventually(what: &str, cond: impl Fn() -> bool) {
-        for _ in 0..400 {
-            if cond() {
-                return;
-            }
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while !cond() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for: {what}"
+            );
             tokio::time::sleep(StdDuration::from_millis(5)).await;
         }
-        panic!("timed out waiting for: {what}");
     }
 
+    /// 等 `id` 这条在库里变成 `want`：发送、失败以后还要写库，假 driver 上看不出写完没有。
+    async fn until_status(conn: &DatabaseConnection, id: &str, want: MessageQueueStatus) {
+        let deadline = std::time::Instant::now() + PATIENCE;
+        loop {
+            let got = message_queue_item::Entity::find_by_id(id.to_string())
+                .one(conn)
+                .await
+                .unwrap()
+                .unwrap()
+                .status;
+            if got == want {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{id} stayed {got:?}, want {want:?}"
+            );
+            tokio::time::sleep(StdDuration::from_millis(5)).await;
+        }
+    }
+
+    /// 等一会儿，确认不该发生的没发生（机器慢只会看漏，不会假红）。等一件该发生的事
+    /// 用 [`eventually`]、[`until_status`]。
     async fn settle() {
         tokio::time::sleep(StdDuration::from_millis(40)).await;
     }
@@ -2429,9 +2456,9 @@ mod tests {
                 format!("send conn-{c} {c} one one Some(Sending)"),
             ]
         );
-        settle().await;
-        assert_eq!(f.status("one").await, MessageQueueStatus::Sent);
+        until_status(&f.db.conn, "one", MessageQueueStatus::Sent).await;
         assert_eq!(ids(&f.list().await), ["two"]);
+        settle().await;
         assert_eq!(f.driver.sends().len(), 1, "the second waits for that turn");
 
         f.driver.end_turn(c);
@@ -2441,7 +2468,7 @@ mod tests {
             format!("send conn-{c} {c} two two Some(Sending)"),
             "no mode recorded: the mode is left alone"
         );
-        settle().await;
+        until_status(&f.db.conn, "two", MessageQueueStatus::Sent).await;
         assert!(f.list().await.is_empty());
     }
 
@@ -2470,7 +2497,9 @@ mod tests {
         f.live(false);
         *f.driver.busy_once.lock().unwrap() = true;
         f.enqueue("b", None).await;
-        settle().await;
+        let d = f.driver.clone();
+        eventually("refused as busy", || !*d.busy_once.lock().unwrap()).await;
+        until_status(&f.db.conn, "b", MessageQueueStatus::Queued).await;
         assert!(f.driver.sends().is_empty());
         let list = f.list().await;
         assert_eq!(ids(&list), ["b"]);
@@ -2478,7 +2507,6 @@ mod tests {
         assert_eq!(list[0].failure_kind, None);
 
         f.driver.end_turn(c);
-        let d = f.driver.clone();
         eventually("sent on the next wake", || d.sends().len() == 1).await;
     }
 
@@ -2531,7 +2559,7 @@ mod tests {
         });
         f.enqueue("a", None).await;
         f.enqueue("b", None).await;
-        settle().await;
+        until_status(&f.db.conn, "a", MessageQueueStatus::Failed).await;
         let list = f.list().await;
         assert_eq!(ids(&list), ["a", "b"]);
         assert_eq!(list[0].status, MessageQueueStatus::Failed);
@@ -2602,7 +2630,7 @@ mod tests {
         *f.driver.resume_failure.lock().unwrap() =
             Some(QueueFailure::send("接不上会话：agent exited"));
         f.enqueue("x", None).await;
-        settle().await;
+        until_status(&f.db.conn, "x", MessageQueueStatus::Failed).await;
         let list = f.list().await;
         assert_eq!(list[0].status, MessageQueueStatus::Failed);
         assert_eq!(list[0].failure_kind.as_deref(), Some("send_failed"));
@@ -2615,7 +2643,7 @@ mod tests {
         g.live(false);
         *g.driver.mode_failure.lock().unwrap() = Some(QueueFailure::send("切换模式失败"));
         g.enqueue("y", Some("plan")).await;
-        settle().await;
+        until_status(&g.db.conn, "y", MessageQueueStatus::Failed).await;
         let list = g.list().await;
         assert_eq!(list[0].status, MessageQueueStatus::Failed);
         assert_eq!(list[0].failure_message.as_deref(), Some("切换模式失败"));
@@ -3019,8 +3047,7 @@ mod tests {
         f.driver.end_turn(c);
         let d = f.driver.clone();
         eventually("sent", || d.sends().len() == 1).await;
-        settle().await;
-        assert!(!dir.exists(), "files go once the message is sent");
+        eventually("files go once the message is sent", || !dir.exists()).await;
     }
 
     /// 完成标准 8：写入两条（加一条「正在发」）→ 重建服务（同一个库）→ 两条按顺序
@@ -3078,6 +3105,7 @@ mod tests {
         driver.end_turn(conv);
         eventually("second sent", || d.sends().len() == 2).await;
         assert!(driver.sends()[1].contains(" second second "));
+        until_status(&db.conn, "second", MessageQueueStatus::Sent).await;
         driver.end_turn(conv);
         settle().await;
         assert_eq!(driver.sends().len(), 2, "the in-flight one is not resent");

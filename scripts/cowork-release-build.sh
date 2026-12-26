@@ -10,8 +10,8 @@
 # /data/gha-runner/cowork-codeg-build/release. Output:
 #   <build-dir>/dist/cowork-codeg-server-linux-x64.tar.gz (+ .sha256)
 # containing codeg-server, codeg-mcp, codeg-cli, web/, LICENSE, COWORK-VERSION,
-# ACP-ADAPTERS, DB-MIGRATIONS, SERVER-REV at the top level (extract straight into
-# /usr/local/lib/cowork-codeg).
+# ACP-ADAPTERS, DB-MIGRATIONS, SERVER-REV, claude-settings-rollback.mjs at the top
+# level (extract straight into /usr/local/lib/cowork-codeg).
 # codeg-server puts the directory it runs from first on the PATH of its
 # terminals and agents when codeg-cli is there (cli_run::shim::plan_server).
 # GitHub Actions builds the binaries itself (.github/public/workflows/
@@ -107,6 +107,9 @@ package() {
   grep -q '^acp-claude-agent-acp=' "$stage/ACP-ADAPTERS" && grep -q '^acp-codex-acp=' "$stage/ACP-ADAPTERS" \
     || { echo "ACP-ADAPTERS 里没有 claude-agent-acp 或 codex-acp（registry.rs 的写法变了？）" >&2; exit 1; }
   [ -s "$stage/DB-MIGRATIONS" ] || { echo "DB-MIGRATIONS 是空的（db/migration/mod.rs 的写法变了？）" >&2; exit 1; }
+  # 退到还没有「Claude Code 设置」新页面的旧版之前，每个员工的库先跑一次它（不自动跑）。Cowork 看包里有没有它，
+  # 判断要不要提醒（control/src/root/codeg-switch.ts 的 needsSettingsRollback），所以名字和位置不要改
+  install -m 644 "$DIR/scripts/claude-settings-rollback.mjs" "$stage/"
   # SERVER-REV：服务端程序的源码指纹（cowork-codeg #410）。两个版本的指纹一样 = 编出 codeg-server 的源码一个字没变，
   # Cowork 换 codeg 时只叫跑着的 daemon 换网页文件（cowork_reload_web，web/static_assets.rs 也要两边一样才肯换），不重启。
   # 不是 git 仓库（拿不到指纹）就不写：缺这个文件的版本一律按要重启处理

@@ -128,6 +128,10 @@ import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { GettingStartedCard } from "@/components/cowork/getting-started-card"
 import { RemoteCompatBanner } from "@/components/cowork/remote-compat-notice"
 import { QuickActions } from "@/components/chat/quick-actions"
+import {
+  SkillSessionProvider,
+  type SkillSessionControl,
+} from "@/hooks/use-skill-quick-enable"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { TileScrollContainer } from "@/components/conversations/tile-scroll-container"
 import { stableTabViewOrder } from "@/lib/tab-view-order"
@@ -4159,6 +4163,13 @@ const ConversationTabView = memo(function ConversationTabView({
   // Cowork fork: the composer's settings picker shows a model switch under
   // way (`model-switch.ts`).
   const modelSwitch = connIsForOtherAgent ? null : conn.modelSwitch
+  // 带锁的技能在这个会话里一键启用以后（use-skill-quick-enable）：只有还没发过
+  // 消息的会话才重连，让智能体重新读技能目录；草稿在输入框里，重连不动它。
+  const skillSession = useMemo<SkillSessionControl>(
+    () => ({ fresh: isWelcomeMode, reconnect: forceReconnect }),
+    [isWelcomeMode, forceReconnect]
+  )
+
   const shell = (
     <ConversationShell
       resizableWidth
@@ -4482,7 +4493,7 @@ const ConversationTabView = memo(function ConversationTabView({
   )
   return (
     <ModelSwitchContext.Provider value={modelSwitch}>
-      {shell}
+      <SkillSessionProvider value={skillSession}>{shell}</SkillSessionProvider>
     </ModelSwitchContext.Provider>
   )
 })

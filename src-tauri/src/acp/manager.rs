@@ -654,6 +654,9 @@ pub struct ConnectionManager {
     /// lock BEFORE enumerating closes it — no connection can appear between
     /// the count and the writes.
     external_restore_lock: Arc<tokio::sync::RwLock<()>>,
+    /// Cowork fork：换 ccr 账户时只拦 Claude 的新连接（`acp::ccr_login`）。建 Claude 连接
+    /// 拿读的一边，换账户拿写的一边；别的智能体不碰这把锁。
+    claude_launch_lock: Arc<tokio::sync::RwLock<()>>,
     /// Per-(agent, working_dir, session_id) async mutex. Held across the
     /// dedup-lookup + spawn + SessionStarted-wait critical section so two
     /// concurrent `spawn_agent` calls for the same logical session can't
@@ -923,6 +926,20 @@ impl ConversationConnectionsLock {
     }
 }
 
+/// Cowork fork：一种智能体每条连接的 `prompt_lock`
+/// （[`ConnectionManager::lock_prompts_of_agent_type`]）。拿着它的时候，这些连接上收不进
+/// 新消息；丢掉就放开。
+pub struct AgentPromptLocks {
+    held: HashMap<String, tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl AgentPromptLocks {
+    /// 这条连接的锁在不在手里。不在：它正在收一条消息（或在分叉、挪动），到时间也没让出来。
+    pub fn holds(&self, connection_id: &str) -> bool {
+        self.held.contains_key(connection_id)
+    }
+}
+
 /// [`ConnectionManager::handoff_candidates`] 的一项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffCandidate {
@@ -1007,11 +1024,35 @@ impl Default for ConnectionManager {
     }
 }
 
+/// Cowork fork：一条连接在忙什么（[`ConnectionManager::connection_loads_of_agent_type`]）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentConnectionLoad {
+    pub connection_id: String,
+    pub status: ConnectionStatus,
+    pub conversation_id: Option<i32>,
+    /// 智能体自己的会话号。从历史里打开、还没发过消息的会话没绑对话，靠它认是哪个。
+    pub external_id: Option<String>,
+    pub working_dir: Option<PathBuf>,
+    pub connected_at: chrono::DateTime<chrono::Utc>,
+    /// 停在等用户批准、回答或审批计划上。
+    pub awaiting_user: bool,
+    /// 这一轮在跑（`Prompting`、已经发出去还没回来的一轮，或者智能体自己发起的一轮）。
+    pub running: bool,
+    /// [`teardown_blocker`] 的结果：现在断开会毁掉的活。空闲回收、移动会话看的是同一个。
+    pub blocker: Option<ConnectionBusy>,
+    /// 侧栏还算着后台任务（[`ConnectionManager::conversations_with_background_work`] 的
+    /// 那个判断），或者有后台任务到了保活上限、一直没看到结束
+    /// （`SessionState::background_expired_tasks`，侧栏已经不算它了）。比 `blocker` 宽：
+    /// 后台任务一小时没有动静以后 `teardown_blocker` 不再拦（免得卡死的任务让连接永远留着）。
+    pub background: bool,
+}
+
 impl ConnectionManager {
     pub fn new() -> Self {
         Self {
             connections: Arc::new(Mutex::new(HashMap::new())),
             external_restore_lock: Arc::new(tokio::sync::RwLock::new(())),
+            claude_launch_lock: Arc::new(tokio::sync::RwLock::new(())),
             draining: Arc::new(Mutex::new(Vec::new())),
             spawn_locks: Arc::new(Mutex::new(HashMap::new())),
             spawn_handshake_timeout: spawn_handshake_timeout_from_env(),
@@ -1034,6 +1075,7 @@ impl ConnectionManager {
         Self {
             connections: self.connections.clone(),
             external_restore_lock: self.external_restore_lock.clone(),
+            claude_launch_lock: self.claude_launch_lock.clone(),
             draining: self.draining.clone(),
             spawn_locks: self.spawn_locks.clone(),
             spawn_handshake_timeout: self.spawn_handshake_timeout,
@@ -1092,6 +1134,7 @@ impl ConnectionManager {
         Self {
             connections: Arc::new(Mutex::new(HashMap::new())),
             external_restore_lock: Arc::new(tokio::sync::RwLock::new(())),
+            claude_launch_lock: Arc::new(tokio::sync::RwLock::new(())),
             draining: Arc::new(Mutex::new(Vec::new())),
             spawn_locks: Arc::new(Mutex::new(HashMap::new())),
             spawn_handshake_timeout: timeout,
@@ -1303,6 +1346,11 @@ impl ConnectionManager {
         // empty connection list and then have one appear underneath it. Not
         // re-entrant: nothing reachable from here calls `spawn_agent` again.
         let _restore_guard = self.external_restore_lock.read().await;
+        // Cowork fork：正在换 ccr 账户时 Claude 的新连接在这里等，别的智能体不等。
+        let _claude_guard = match agent_type {
+            AgentType::ClaudeCode => Some(self.claude_launch_lock.read().await),
+            _ => None,
+        };
 
         // Connection dedup: when resuming an agent session (session_id is
         // Some), look for a live AgentConnection that already represents
@@ -1661,7 +1709,10 @@ impl ConnectionManager {
     /// open). Silently no-ops if the connection is missing or already
     /// in a terminal state — touch must never resurrect a dead
     /// connection or contend with the spawn/disconnect paths.
-    pub async fn touch(&self, conn_id: &str) -> bool {
+    ///
+    /// Cowork 加的：`renew` 是 `false` 时只问还在不在，不续命：打开着、但没人在看的
+    /// 标签页照样要靠它发现连接没了，可不该把空闲的智能体一直留着。
+    pub async fn touch(&self, conn_id: &str, renew: bool) -> bool {
         let state_arc = {
             let connections = self.connections.lock().await;
             match connections.get(conn_id) {
@@ -1676,7 +1727,9 @@ impl ConnectionManager {
         ) {
             return false;
         }
-        state.last_activity_at = chrono::Utc::now();
+        if renew {
+            state.last_activity_at = chrono::Utc::now();
+        }
         true
     }
 
@@ -4329,6 +4382,116 @@ impl ConnectionManager {
             });
         }
         result
+    }
+
+    /// Cowork fork：只拦 Claude 的新连接，到返回的 guard 被丢掉为止；别的智能体照常。
+    /// 和 [`Self::lock_out_new_connections`] 一样：先拿它，再看有哪些连接。
+    pub async fn lock_out_new_claude_connections(&self) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        self.claude_launch_lock.clone().write_owned().await
+    }
+
+    /// 测试用：这种智能体现在能不能建新连接。
+    #[cfg(test)]
+    pub(crate) fn new_connections_locked_out(&self, agent_type: AgentType) -> bool {
+        self.external_restore_lock.try_read().is_err()
+            || (agent_type == AgentType::ClaudeCode && self.claude_launch_lock.try_read().is_err())
+    }
+
+    /// 测试用：装成有一条 Claude 连接正在建（建连接时拿的就是这一边）。
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) async fn claude_launch_in_progress_for_test(
+        &self,
+    ) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.claude_launch_lock.clone().read_owned().await
+    }
+
+    /// Cowork fork：一种智能体现在每个没断开的连接在忙什么。换 ccr 账户之前看有没有
+    /// 不能断的 Claude 会话（`acp::ccr_login`）。谁开的连接都算：自动化、待办任务、
+    /// 委派的子会话用的也是这张表里的连接。「断开会不会毁掉活」直接用
+    /// [`teardown_blocker`] 的结果，不在这里另列一遍。
+    pub async fn connection_loads_of_agent_type(
+        &self,
+        agent_type: AgentType,
+    ) -> Vec<AgentConnectionLoad> {
+        let (states, live): (Vec<_>, std::collections::HashSet<String>) = {
+            let connections = self.connections.lock().await;
+            (
+                connections
+                    .values()
+                    .filter(|connection| connection.agent_type == agent_type)
+                    .map(|connection| (connection.id.clone(), Arc::clone(&connection.state)))
+                    .collect(),
+                connections.keys().cloned().collect(),
+            )
+        };
+        let now = chrono::Utc::now();
+        let mut result = Vec::with_capacity(states.len());
+        for (connection_id, state) in states {
+            let state = state.read().await;
+            if state.status == ConnectionStatus::Disconnected {
+                continue;
+            }
+            result.push(AgentConnectionLoad {
+                connection_id,
+                status: state.status.clone(),
+                conversation_id: state.conversation_id,
+                external_id: state.external_id.clone(),
+                working_dir: state.working_dir.clone(),
+                connected_at: state.connected_at,
+                awaiting_user: crate::acp::awaiting::blocking_prompt(&state).is_some(),
+                running: state.watch_running() || state.turn_in_flight,
+                blocker: teardown_blocker(&state, now, |child| live.contains(child)),
+                background: state.background_pending().0 > 0
+                    || !state.background_expired_tasks.is_empty(),
+            });
+        }
+        result
+    }
+
+    /// Cowork fork：把一种智能体每条连接的 `prompt_lock` 拿到手，拿着判、拿着断，中间收不进
+    /// 新消息（和 [`Self::lock_conversation_connections`] 一个办法）。按连接号的次序拿，和
+    /// 移动会话、和另一次换账户撞上也不会互相等死；全部加起来最多等 `wait`，到时间还没
+    /// 拿到的不等了（[`AgentPromptLocks::holds`] 回 `false`，调用方把它当成忙）。
+    ///
+    /// 调用之后才出现的连接不在里面：调用方要先拿着
+    /// [`Self::lock_out_new_claude_connections`]。
+    pub async fn lock_prompts_of_agent_type(
+        &self,
+        agent_type: AgentType,
+        wait: Duration,
+    ) -> AgentPromptLocks {
+        let mut locks: Vec<_> = {
+            let connections = self.connections.lock().await;
+            connections
+                .values()
+                .filter(|connection| connection.agent_type == agent_type)
+                .map(|connection| (connection.id.clone(), Arc::clone(&connection.prompt_lock)))
+                .collect()
+        };
+        locks.sort_by(|a, b| a.0.cmp(&b.0));
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut held = HashMap::with_capacity(locks.len());
+        for (id, lock) in locks {
+            // 时间用完以后，空着的锁照样拿得到（`timeout_at` 先试一次再看时间）
+            if let Ok(guard) = tokio::time::timeout_at(deadline, lock.lock_owned()).await {
+                held.insert(id, guard);
+            }
+        }
+        AgentPromptLocks { held }
+    }
+
+    /// 测试用：一条连接的 `prompt_lock`。
+    #[cfg(test)]
+    pub(crate) async fn prompt_lock_for_test(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.clone_prompt_lock(id).await.expect("connection")
+    }
+
+    /// 测试用：把一条连接的命令通道塞满，下一条消息就停在「收了一半」上（拿着
+    /// `prompt_lock`、`turn_in_flight` 还是假）。
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) async fn fill_command_channel_for_test(&self, id: &str) {
+        let tx = self.connections.lock().await[id].cmd_tx.clone();
+        while tx.try_send(ConnectionCommand::Disconnect).is_ok() {}
     }
 
     /// 本进程每个连接绑定的对话 id（没绑对话的连接跳过）。退出时只标这些对话「被打断」：
@@ -7542,6 +7705,205 @@ mod tests {
         );
         drop(guard);
         assert!(mgr.external_restore_lock.try_read().is_ok());
+    }
+
+    /// Cowork fork：换 ccr 账户只拦 Claude 的新连接，别的智能体照常建；放开以后都能建。
+    #[tokio::test]
+    async fn lock_out_new_claude_connections_leaves_other_agents_alone() {
+        let mgr = ConnectionManager::new();
+        let guard = mgr.lock_out_new_claude_connections().await;
+        assert!(mgr.new_connections_locked_out(AgentType::ClaudeCode));
+        assert!(!mgr.new_connections_locked_out(AgentType::Codex));
+        assert!(mgr.external_restore_lock.try_read().is_ok());
+        drop(guard);
+        assert!(!mgr.new_connections_locked_out(AgentType::ClaudeCode));
+        // 备份恢复的那把锁照旧拦所有智能体
+        let all = mgr.lock_out_new_connections().await;
+        assert!(mgr.new_connections_locked_out(AgentType::Codex));
+        drop(all);
+    }
+
+    async fn claude_connections(ids: &[&str]) -> ConnectionManager {
+        let mgr = ConnectionManager::new();
+        let mut map = mgr.connections.lock().await;
+        for id in ids {
+            map.insert(id.to_string(), fake_connection(id, Some(7)));
+        }
+        drop(map);
+        mgr
+    }
+
+    /// Cowork fork（登录第三轮复核第 1 条）：换账户前拿每条连接的 `prompt_lock`，按连接号的
+    /// 次序一条一条拿：停在第一条上的时候，后面的都还空着。次序和移动会话的一样，两边撞上
+    /// 才不会互相等死。连接表是哈希表，换几张表跑几遍，次序乱了一定会撞上。
+    #[tokio::test]
+    async fn prompt_locks_of_an_agent_are_taken_in_connection_id_order() {
+        let ids = ["c1", "c2", "c3", "c4", "c5", "c6"];
+        for _ in 0..5 {
+            let mgr = claude_connections(&ids).await;
+            let busy = mgr.prompt_lock_for_test("c3").await.lock_owned().await;
+            let taking = {
+                let mgr = mgr.clone_ref();
+                tokio::spawn(async move {
+                    mgr.lock_prompts_of_agent_type(AgentType::ClaudeCode, Duration::from_secs(600))
+                        .await
+                })
+            };
+            // 单线程的运行时：让出几次，那个任务就停在 c3 上了
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            let mut free = Vec::new();
+            for id in ids {
+                if mgr.prompt_lock_for_test(id).await.try_lock().is_ok() {
+                    free.push(id);
+                }
+            }
+            assert_eq!(free, ["c4", "c5", "c6"]);
+            drop(busy);
+            let locks = taking.await.unwrap();
+            assert!(ids.iter().all(|id| locks.holds(id)));
+        }
+    }
+
+    /// 等的时间是全部加起来的，不是每条各等一遍；到时间没拿到的说得出是哪几条，别的照样拿着。
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_prompt_locks_has_one_deadline_for_all_of_them() {
+        let mgr = claude_connections(&["c1", "c2", "c3", "c4"]).await;
+        let mut busy = Vec::new();
+        for id in ["c1", "c2", "c4"] {
+            busy.push(mgr.prompt_lock_for_test(id).await.lock_owned().await);
+        }
+        let began = tokio::time::Instant::now();
+        let wait = Duration::from_secs(2);
+        let locks = mgr
+            .lock_prompts_of_agent_type(AgentType::ClaudeCode, wait)
+            .await;
+        assert!(began.elapsed() < wait * 2, "{:?}", began.elapsed());
+        assert!(began.elapsed() >= wait);
+        assert!(
+            locks.holds("c3"),
+            "a free one is taken even after the deadline"
+        );
+        assert!(!locks.holds("c1") && !locks.holds("c2") && !locks.holds("c4"));
+        assert!(!locks.holds("no-such-connection"));
+        drop(locks);
+        assert!(mgr.prompt_lock_for_test("c3").await.try_lock().is_ok());
+    }
+
+    /// 换账户和移动会话同时来：两边都拿到全部的锁，谁也不会卡死谁。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn switching_accounts_and_moving_a_conversation_never_deadlock() {
+        let ids = ["c1", "c2", "c3", "c4", "c5", "c6"];
+        let rows = [RelocatingConversation {
+            id: 7,
+            agent_type: AgentType::ClaudeCode,
+            external_id: None,
+        }];
+        let rounds = async {
+            for round in 0..200 {
+                let mgr = claude_connections(&ids).await;
+                let (one, other) = (mgr.clone_ref(), mgr.clone_ref());
+                let rows = rows.clone();
+                let switching = tokio::spawn(async move {
+                    let wait = Duration::from_secs(600);
+                    let locks = one
+                        .lock_prompts_of_agent_type(AgentType::ClaudeCode, wait)
+                        .await;
+                    ids.iter().all(|id| locks.holds(id))
+                });
+                let moving = tokio::spawn(async move {
+                    let locks = other.lock_conversation_connections(&rows).await;
+                    locks.connection_ids().len()
+                });
+                assert!(switching.await.unwrap(), "round {round}");
+                assert_eq!(moving.await.unwrap(), ids.len(), "round {round}");
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(300), rounds)
+            .await
+            .expect("the two waited for each other forever");
+    }
+
+    /// Cowork fork：换 ccr 账户前看的那张表：断开的不算；自己发起的一轮有标记，别的
+    /// 「断开会毁掉的活」就是 `teardown_blocker` 说的那一种，没绑对话的连接也在里面。
+    #[tokio::test]
+    async fn connection_loads_mark_what_each_connection_is_doing() {
+        let mgr = ConnectionManager::new();
+        {
+            let mut map = mgr.connections.lock().await;
+            for (id, conv) in [
+                ("a", Some(1)),
+                ("b", None),
+                ("c", Some(3)),
+                ("d", Some(4)),
+                ("e", Some(5)),
+                ("f", Some(6)),
+                ("g", Some(7)),
+                ("h", Some(8)),
+                ("i", Some(9)),
+            ] {
+                map.insert(id.to_string(), fake_connection(id, conv));
+            }
+            let edit = |id: &str, change: &dyn Fn(&mut SessionState)| {
+                change(&mut map.get(id).unwrap().state.try_write().unwrap())
+            };
+            // 交给了 claude.ai/code 或手机
+            edit("e", &|s| {
+                s.remote_control = Some(crate::acp::types::RemoteControlInfo { session_url: None })
+            });
+            // 委派的子会话还在跑（"a" 在连接表里）；子连接已经不在的不算
+            edit("f", &|s| {
+                s.delegated_children.insert("a".to_string());
+            });
+            edit("c", &|s| {
+                s.delegated_children.insert("long-gone".to_string());
+            });
+            // 目标循环在跑
+            edit("g", &|s| s.goal_active = true);
+            // 这一轮发出去了，状态还没变成 Prompting
+            edit("h", &|s| s.turn_in_flight = true);
+            // 后台任务有数、最近没有动静：`teardown_blocker` 不拦了，侧栏的计数还在
+            edit("b", &|s| s.background_outstanding = 2);
+            // 最近有动静的后台任务：两边都算
+            edit("a", &|s| {
+                s.background_outstanding = 1;
+                s.background_activity_at = Some(chrono::Utc::now());
+            });
+            edit("c", &|s| s.conversation_in_progress = true);
+            // 到了保活上限、计数已经清掉、可没看到结束的后台任务
+            edit("i", &|s| {
+                s.background_expired_tasks = vec![crate::acp::types::BackgroundOutstandingTask {
+                    task_id: "bash1".into(),
+                    kind: crate::acp::types::BackgroundTaskKind::Shell,
+                    tool_use_id: None,
+                    description: None,
+                    started_at_ms: 0,
+                }]
+            });
+            edit("d", &|s| s.status = ConnectionStatus::Disconnected);
+        }
+        let agent = mgr.connections.lock().await.get("a").unwrap().agent_type;
+        let mut loads = mgr.connection_loads_of_agent_type(agent).await;
+        loads.sort_by_key(|load| load.conversation_id);
+        let flags: Vec<_> = loads
+            .iter()
+            .map(|l| (l.conversation_id, l.running, l.blocker, l.background))
+            .collect();
+        assert_eq!(
+            flags,
+            vec![
+                (None, false, None, true),
+                (Some(1), false, Some(ConnectionBusy::BackgroundWork), true),
+                (Some(3), true, None, false),
+                (Some(5), false, Some(ConnectionBusy::RemoteControl), false),
+                (Some(6), false, Some(ConnectionBusy::DelegatedChild), false),
+                (Some(7), false, Some(ConnectionBusy::Goal), false),
+                (Some(8), true, None, false),
+                (Some(9), false, None, true),
+            ]
+        );
+        assert_eq!(loads[0].connection_id, "b");
     }
     // Test-only: the budget itself is enforced at the append in
     // `SessionState::apply_event`, so nothing in this module's production code
@@ -12740,6 +13102,27 @@ mod tests {
         let n = mgr.sweep_idle(Duration::from_secs(300)).await;
         assert_eq!(n, 0);
         assert!(mgr.connections.lock().await.contains_key("fresh"));
+    }
+
+    /// Cowork 加的：只问还在不在（没人在看的标签页）不续命，空闲够久照样收；续命的那种照旧。
+    #[tokio::test]
+    async fn a_probe_reports_a_live_connection_without_keeping_it() {
+        for (renew, reclaimed) in [(false, 1), (true, 0)] {
+            let mgr = ConnectionManager::new();
+            insert_fake_connection(
+                &mgr,
+                "tab",
+                AgentType::ClaudeCode,
+                None,
+                EventEmitter::Noop,
+            )
+            .await;
+            backdate_last_activity(&mgr, "tab", 600).await;
+            assert!(mgr.touch("tab", renew).await, "still there");
+            let n = mgr.sweep_idle(Duration::from_secs(300)).await;
+            assert_eq!(n, reclaimed, "renew={renew}");
+            assert_eq!(mgr.touch("tab", renew).await, reclaimed == 0);
+        }
     }
 
     #[tokio::test]

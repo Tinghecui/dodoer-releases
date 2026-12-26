@@ -354,9 +354,10 @@ export function saveNavFolded(value: boolean): void {
   }
 }
 
-/** #1879：顶上铃铛（按活动排的会话列表）开着没有。默认关（分组视图），
- *  只有明确存的 "true" 才打开，存的值坏了按关。手机上侧栏是抽屉，关上就卸载，
- *  不存的话每次打开都回到分组视图。 */
+/** #1879：会话列表是不是按时间排（「显示选项」里的「按文件夹 / 按时间」，原来是
+ *  顶上的铃铛，键没换，按过铃铛的人照旧按时间）。默认关（按文件夹分组），只有
+ *  明确存的 "true" 才打开，存的值坏了按关。手机上侧栏是抽屉，关上就卸载，不存的
+ *  话每次打开都回到分组视图。 */
 export function loadSessionActivity(): boolean {
   if (typeof window === "undefined") return false
   try {

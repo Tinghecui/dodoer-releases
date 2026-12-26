@@ -43,6 +43,7 @@ import {
 } from "@/lib/api"
 import type { QuickMessage } from "@/lib/types"
 import { toErrorMessage } from "@/lib/app-error"
+import { ScopeMarkLine } from "./scope-mark"
 import { SettingsLoadError } from "./settings-load-error"
 
 const LEFT_MIN_WIDTH = 280
@@ -433,12 +434,12 @@ export function QuickMessagesSettings() {
   }
 
   const header = (
-    <div className="flex items-center justify-between gap-3 pb-4">
+    <ScopeMarkLine kind="account" className="pb-4">
       <div>
         <h2 className="text-base font-semibold">{t("title")}</h2>
         <p className="text-xs text-muted-foreground mt-1">{t("description")}</p>
       </div>
-    </div>
+    </ScopeMarkLine>
   )
 
   if (loadError != null) {

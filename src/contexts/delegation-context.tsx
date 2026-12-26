@@ -67,9 +67,6 @@ export interface DelegationBinding {
    *  name when the delegation started; null for a plain agent delegation. */
   assistantId: number | null
   assistantName: string | null
-  /** 委托开始的时刻（本机时钟的毫秒）：只有从快照补出来的 binding 才有，
-   *  刷新后委托卡的计时从它算（#3261）。 */
-  startedAtMs?: number
 }
 
 export interface DelegationContextValue {
@@ -182,9 +179,6 @@ export function DelegationProvider({ children }: { children: ReactNode }) {
           taskId: envelope.task_id ?? null,
           assistantId: envelope.assistant_id ?? null,
           assistantName: envelope.assistant_name ?? null,
-          ...(typeof envelope.started_at_ms === "number"
-            ? { startedAtMs: envelope.started_at_ms }
-            : {}),
         }
         setByToolUseId((prev) => {
           const m = new Map(prev)

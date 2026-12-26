@@ -14,10 +14,11 @@ const mocks = vi.hoisted(() => ({
   back: vi.fn(),
 }))
 
+const desktop = vi.hoisted(() => ({ on: false }))
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ call: mocks.call }),
   getShellTransport: () => ({ call: mocks.shellCall }),
-  isDesktop: () => false,
+  isDesktop: () => desktop.on,
   isRemoteDesktopMode: () => false,
   getActiveRemoteConnectionId: () => null,
   notifyRemoteDesktopUnauthorized: vi.fn(),
@@ -48,6 +49,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] })
   vi.setSystemTime(clock)
   for (const fn of Object.values(mocks)) fn.mockReset()
+  desktop.on = false
   unregister = setInPageRouter({
     push: mocks.push,
     replace: mocks.replace,
@@ -66,19 +68,22 @@ afterEach(() => {
 
 // 和 folders.rs 的 open_settings_window 逐项对照
 const BACKEND_ROUTES: [string | undefined, string][] = [
+  ["notifications", "/settings/notifications"],
   ["appearance", "/settings/appearance"],
   ["agents", "/settings/agents"],
   ["mcp", "/settings/mcp"],
   ["skills", "/settings/skills"],
-  ["experts", "/settings/experts"],
-  ["science", "/settings/science"],
-  ["office-tools", "/settings/office-tools"],
+  // 「技能包」并进「技能」以后，旧的三个分区一次跳到新页面的那一组
+  ["experts", "/settings/skills?tab=builtin&group=coding"],
+  ["science", "/settings/skills?tab=builtin&group=science"],
+  ["office-tools", "/settings/skills?tab=builtin&group=office"],
   ["collaboration", "/settings/collaboration"],
   ["browser", "/settings/browser"],
   ["computer-use", "/settings/computer-use"],
   ["version-control", "/settings/version-control"],
   ["shortcuts", "/settings/shortcuts"],
   ["system", "/settings/system"],
+  ["changelog", "/settings/changelog"],
   // 后端不认识的都落到外观
   ["general", "/settings/appearance"],
   ["web-service", "/settings/appearance"],
@@ -104,6 +109,22 @@ describe("settingsPagePath 和后端一致", () => {
     }
     // 别的分区不带
     expect(settingsPagePath("mcp", { agentType: "claude_code" })).toBe(
+      "/settings/mcp"
+    )
+  })
+
+  it("技能页带技能名：滚到那一行；不合规的名字丢掉，别的页不认", () => {
+    expect(settingsPagePath("experts", { skill: "systematic-debugging" })).toBe(
+      "/settings/skills?tab=builtin&group=coding&skill=systematic-debugging"
+    )
+    expect(settingsPagePath("skills", { skill: " ui-render " })).toBe(
+      "/settings/skills?tab=builtin&skill=ui-render"
+    )
+    expect(settingsPagePath("experts", { skill: "a&b=1" })).toBe(
+      "/settings/skills?tab=builtin&group=coding"
+    )
+    expect(settingsPagePath("skills", { skill: "" })).toBe("/settings/skills")
+    expect(settingsPagePath("mcp", { skill: "ui-render" })).toBe(
       "/settings/mcp"
     )
   })
@@ -171,5 +192,31 @@ describe("手机布局下 openSettingsWindow", () => {
       expect.objectContaining({ section: null })
     )
     expect(mocks.push).not.toHaveBeenCalled()
+  })
+
+  it("更新日志：宽屏也不问后端（网页换了、后端还没重启时它不认这一页）", async () => {
+    stubMatchMedia(false)
+    const popup = { location: { href: "about:blank" }, close: vi.fn() }
+    const open = vi
+      .spyOn(window, "open")
+      .mockReturnValue(popup as unknown as Window)
+    await openSettingsWindow("changelog")
+    expect(open).toHaveBeenCalledWith("", "settings-changelog")
+    expect(popup.location.href).toBe("/settings/changelog")
+    expect(mocks.call).not.toHaveBeenCalled()
+  })
+
+  it("桌面版：分区和要滚到的技能都交给外壳去开窗口", async () => {
+    desktop.on = true
+    stubMatchMedia(false)
+    await openSettingsWindow("experts", { skill: "systematic-debugging" })
+    expect(mocks.shellCall).toHaveBeenCalledWith(
+      "open_settings_window",
+      expect.objectContaining({
+        section: "experts",
+        skill: "systematic-debugging",
+      })
+    )
+    expect(mocks.call).not.toHaveBeenCalled()
   })
 })

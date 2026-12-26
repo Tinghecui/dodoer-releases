@@ -1,8 +1,12 @@
-import { act, fireEvent, render } from "@testing-library/react"
+import { act, fireEvent, render, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { GettingStartedCard } from "./getting-started-card"
+import {
+  aiAccountsCapable,
+  resetAiAccountsCapabilityForTests,
+} from "@/lib/cowork/ai-accounts"
 import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
@@ -15,6 +19,8 @@ const env = vi.hoisted(() => ({
   portal: false,
   dialog: [] as boolean[],
   opened: [] as string[],
+  capabilities: ["ai_accounts"] as string[],
+  settings: [] as unknown[][],
 }))
 
 vi.mock("@/lib/cowork/brand", async (importOriginal) => {
@@ -35,6 +41,16 @@ vi.mock("@/lib/cowork/info", async (importOriginal) => ({
 }))
 // 不替换 openCoworkAiAccounts，只截住最后打开的地址：按钮点下去的点击事件
 // 不能被当成智能体参数，地址要是不带智能体的 #ai-accounts（#2993）。
+vi.mock("@/lib/cowork/team", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/cowork/team")>()),
+  callCoworkTeam: async () => ({ capabilities: env.capabilities }),
+}))
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  openSettingsWindow: async (...args: unknown[]) => {
+    env.settings.push(args)
+  },
+}))
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),
   isRemoteDesktopWindow: () => false,
@@ -71,6 +87,9 @@ describe("GettingStartedCard (AI QA #93)", () => {
     env.portal = false
     env.dialog = []
     env.opened = []
+    env.capabilities = ["ai_accounts"]
+    env.settings = []
+    resetAiAccountsCapabilityForTests()
   })
 
   it("shows the three first steps while there is no project", () => {
@@ -86,27 +105,40 @@ describe("GettingStartedCard (AI QA #93)", () => {
     expect(steps[2].textContent).toContain("Enter")
   })
 
-  it("behind the portal, starts with setting up an AI account (#2862)", () => {
+  it("behind the portal, starts with setting up models & accounts — in Settings (#2862)", async () => {
     env.portal = true
     const view = renderCard()
     const steps = view
       .getByTestId("cowork-getting-started")
       .querySelectorAll("li")
     expect(steps).toHaveLength(4)
-    expect(steps[0].textContent).toContain("先在门户配好 AI 账户")
-    expect(steps[0].textContent).toContain("我的账户 → AI 账户")
+    expect(steps[0].textContent).toContain("先配好模型和账户")
+    expect(steps[0].textContent).not.toContain("门户")
     expect(steps[1].textContent).toContain("新建或打开一个项目")
-    fireEvent.click(view.getByRole("button", { name: "去门户配置 AI 账户" }))
-    expect(env.opened).toEqual(["/_cowork/account#ai-accounts"])
+    await waitFor(() => expect(aiAccountsCapable()).toBe(true))
+    fireEvent.click(view.getByRole("button", { name: "配置模型和账户" }))
+    // 不知道是哪个智能体：进设置 → 智能体，不带智能体
+    expect(env.settings).toEqual([["agents", { agentType: null }]])
+    expect(env.opened).toEqual([])
   })
 
-  it("without the portal, has no AI account step (#2862)", () => {
+  it("behind a portal whose control plane has no ai_accounts, the button still opens the portal's page", async () => {
+    env.portal = true
+    env.capabilities = []
+    const view = renderCard()
+    await waitFor(() => expect(aiAccountsCapable()).toBe(false))
+    fireEvent.click(view.getByRole("button", { name: "配置模型和账户" }))
+    expect(env.opened).toEqual(["/_cowork/account#ai-accounts"])
+    expect(env.settings).toEqual([])
+  })
+
+  it("without the portal, has no account step (#2862)", () => {
     const view = renderCard("en")
     expect(view.getByTestId("cowork-getting-started").textContent).not.toMatch(
-      /AI account/i
+      /account/i
     )
     expect(
-      view.queryByRole("button", { name: "Set up AI accounts in the portal" })
+      view.queryByRole("button", { name: "Set up models & accounts" })
     ).toBeNull()
   })
 

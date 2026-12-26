@@ -39,6 +39,7 @@ import {
   openPetWindow,
   getPetSettings,
 } from "@/lib/pet/api"
+import { ScopeMark } from "@/components/settings/scope-mark"
 import { isDesktop } from "@/lib/transport"
 import type { PetSummary } from "@/lib/pet/types"
 import {
@@ -264,6 +265,8 @@ export function PetManagerSection() {
               >
                 <Store className="h-3.5 w-3.5" />
               </Button>
+              {/* 宠物装在服务器上，换一台设备也在 */}
+              <ScopeMark kind="account" />
             </div>
           </div>
         </CollapsibleTrigger>

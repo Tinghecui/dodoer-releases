@@ -1,5 +1,6 @@
 "use client"
 
+import { useSettingsPathLinks } from "@/components/settings/settings-path-links"
 import { useCallback, useEffect, useState } from "react"
 
 import { Code2, ShieldAlert } from "lucide-react"
@@ -68,6 +69,7 @@ const TICK_MS = 1000
 
 export function BrowserEvalConfirm() {
   const t = useTranslations("Browser.agent.eval")
+  const linkSettings = useSettingsPathLinks()
   const [pending, setPending] = useState<Pending | null>(null)
   const [answering, setAnswering] = useState(false)
 
@@ -179,7 +181,9 @@ export function BrowserEvalConfirm() {
           <pre className="max-h-64 overflow-auto rounded border border-border/60 bg-muted/50 p-3 text-xs leading-relaxed whitespace-pre-wrap break-words">
             <code>{pending.code}</code>
           </pre>
-          <p className="text-xs text-muted-foreground">{t("everyTime")}</p>
+          <p className="text-xs text-muted-foreground">
+            {linkSettings(t("everyTime"))}
+          </p>
         </div>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={answering}>

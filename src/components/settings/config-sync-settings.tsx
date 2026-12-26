@@ -54,7 +54,10 @@ import {
   toLocalizedErrorMessage,
   type AppErrorTranslator,
 } from "@/lib/app-error"
-import { useCoworkInfo } from "@/lib/cowork/info"
+import { useSettingsTarget } from "@/components/settings/settings-scope"
+import { loadCoworkInfo, useCoworkInfo } from "@/lib/cowork/info"
+import { isLocalDesktop } from "@/lib/platform"
+import { dataIsOnServer } from "@/lib/settings-scope"
 import {
   applyConfigRollback,
   downloadAndApplyConfig,
@@ -139,6 +142,8 @@ function formatTimestamp(value: string | null): string | null {
  */
 export function ConfigSyncSettings() {
   const t = useTranslations("ConfigSyncSettings")
+  // 导入和还原改的是哪里的设置、口令存在哪里
+  const onServer = dataIsOnServer(useSettingsTarget())
   const tSystem = useTranslations("SystemSettings")
   // Root translator so backend errors carrying `configSync.error.*` keys
   // localize; falls back to the English message when the key is unknown.
@@ -151,12 +156,21 @@ export function ConfigSyncSettings() {
   // 门户模式下服务器拒绝导出和上传（会带走 API 密钥明文，见
   // cowork::ensure_not_portal）：按钮置灰并写明原因，不让用户点了没反应。
   const portal = useCoworkInfo()?.portal === true
-  /** 被拒（permission_denied）时说中文原因，而不是服务器的英文原文。 */
+  /** 被拒（permission_denied）时说中文原因，而不是服务器的英文原文。写不进选的
+   *  文件夹也是这个代号，所以先问后端一次是不是门户，不是的说没有权限。 */
   const localizeBlocked = useCallback(
-    (err: unknown, key: "portalExportDisabled" | "portalUploadDisabled") =>
-      extractAppCommandError(err)?.code === "permission_denied"
-        ? t(key)
-        : localize(err),
+    async (
+      err: unknown,
+      key: "portalExportDisabled" | "portalUploadDisabled"
+    ) => {
+      if (extractAppCommandError(err)?.code !== "permission_denied")
+        return localize(err)
+      if ((await loadCoworkInfo())?.portal === true) return t(key)
+      // 网页版的文件由浏览器存，没有选过文件夹
+      return key === "portalExportDisabled" && isLocalDesktop()
+        ? t("exportNoPermission")
+        : localize(err)
+    },
     [localize, t]
   )
   /** The note under an apply's toast: what to restart, and — when an
@@ -457,7 +471,7 @@ export function ConfigSyncSettings() {
       setLastError(null)
       toast.success(t("uploaded"))
     } catch (err) {
-      const message = localizeBlocked(err, "portalUploadDisabled")
+      const message = await localizeBlocked(err, "portalUploadDisabled")
       if (mounted.current) setLastError(message)
       toast.error(message)
     } finally {
@@ -522,7 +536,7 @@ export function ConfigSyncSettings() {
       // `null` = the user dismissed the save dialog, which is not an error.
       if (summary && mounted.current) toast.success(t("exported"))
     } catch (err) {
-      toast.error(localizeBlocked(err, "portalExportDisabled"))
+      toast.error(await localizeBlocked(err, "portalExportDisabled"))
     } finally {
       if (mounted.current) setBusy(null)
     }
@@ -732,7 +746,7 @@ export function ConfigSyncSettings() {
                 className="w-80 gap-2"
               >
                 <p className="text-2xs text-muted-foreground leading-5">
-                  {t("rollbackHint")}
+                  {t(onServer ? "rollbackHintOnServer" : "rollbackHint")}
                 </p>
                 <ul className="max-h-64 space-y-1 overflow-y-auto">
                   {rollbacks.map((snapshot) => (
@@ -982,7 +996,7 @@ export function ConfigSyncSettings() {
                   autoComplete="new-password"
                 />
                 <p className="text-2xs text-muted-foreground">
-                  {t("passphraseHint")}
+                  {t(onServer ? "passphraseHintOnServer" : "passphraseHint")}
                 </p>
               </div>
             ) : null}
@@ -1172,7 +1186,11 @@ export function ConfigSyncSettings() {
             <AlertDialogTitle>{t("importConfirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2">
-                <p>{t("importConfirmBody")}</p>
+                <p>
+                  {t(
+                    onServer ? "importConfirmBodyOnServer" : "importConfirmBody"
+                  )}
+                </p>
                 {/* The backend's recount, not the file's own `manifest.counts`
                     — a hand-edited export can disagree with its payload, and
                     the confirmation has to name what will really be written. */}
@@ -1243,11 +1261,17 @@ export function ConfigSyncSettings() {
             <AlertDialogDescription asChild>
               <div className="space-y-2">
                 <p>
-                  {t("restoreConfirmBody", {
-                    device: remoteManifest?.sourceDevice ?? "",
-                    time:
-                      formatTimestamp(remoteManifest?.createdAt ?? null) ?? "",
-                  })}
+                  {t(
+                    onServer
+                      ? "restoreConfirmBodyOnServer"
+                      : "restoreConfirmBody",
+                    {
+                      device: remoteManifest?.sourceDevice ?? "",
+                      time:
+                        formatTimestamp(remoteManifest?.createdAt ?? null) ??
+                        "",
+                    }
+                  )}
                 </p>
                 {remoteManifest ? (
                   <CountsSummary counts={remoteManifest.counts} />

@@ -12,6 +12,11 @@ import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useZoomLevel } from "@/hooks/use-appearance"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { GLASS_RAISED_CARD_CLASS, Glass } from "@/components/ui/glass"
+import {
+  TeamInboxDot,
+  useTeamInboxChromeUnread,
+} from "@/components/cowork/team-inbox"
+import { useCoworkText } from "@/lib/cowork/i18n"
 import { cn } from "@/lib/utils"
 import {
   MAC_TRAFFIC_LIGHT_INSET,
@@ -31,7 +36,7 @@ import {
  * column still reserves the wider `leftChromeReserve`, so tabs never render
  * underneath and the reserve's drag region keeps the space after search moving
  * the window. jenny fork: the overlay used to span that tail too, which sat on
- * top of the open sidebar's bell now that the bell follows search directly.
+ * top of the open sidebar's list tools now that they follow search directly.
  *
  * Search sits here — rather than in the sidebar, where it used to be a fixed
  * nav row — precisely because this overlay never unmounts: the sidebar does,
@@ -54,6 +59,11 @@ export function LeftEdgeChrome() {
   // The traffic lights only exist on the macOS desktop runtime (not web / not
   // Windows-Linux), so only reserve their inset there.
   const showMacInset = platformIsMac && isDesktop()
+  // Cowork（U1）：侧栏收着时收件箱看不到，有未读就在「显示侧边栏」上出蓝点。
+  // 团队功能的探测和轮询也从这里起（这块不随侧栏卸掉）。
+  const ct = useCoworkText()
+  const inboxUnread = useTeamInboxChromeUnread()
+  const inboxDot = !isOpen && inboxUnread > 0
 
   // Open, the buttons are the sidebar header's 24px head buttons; on the
   // collapsed capsule they stay 28px.
@@ -63,14 +73,17 @@ export function LeftEdgeChrome() {
       <Button
         variant="ghost"
         size="icon"
-        className={buttonClass}
+        className={cn(buttonClass, "relative")}
         onClick={toggle}
         title={tTitleBar("withShortcut", {
-          label: tTitleBar(isOpen ? "hideSidebar" : "showSidebar"),
+          label: inboxDot
+            ? ct("sidebarInboxUnread", { count: String(inboxUnread) })
+            : tTitleBar(isOpen ? "hideSidebar" : "showSidebar"),
           shortcut: formatShortcutLabel(shortcuts.toggle_sidebar, isMac),
         })}
       >
         <PanelLeft className="h-[0.9375rem] w-[0.9375rem]" />
+        {inboxDot && <TeamInboxDot />}
       </Button>
       <Button
         variant="ghost"

@@ -112,6 +112,37 @@ describe("CoworkAccountMenu in the iOS shell (real account helpers)", () => {
       "Sign out / switch account",
     ])
   })
+
+  it("opens the portal's Desktop card in a new tab; a browser never asks for a link itself", async () => {
+    const open = vi.fn()
+    const fetchMock = vi.fn(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => null,
+    }))
+    const { resetShellRememberForTests } =
+      await import("@/lib/cowork/shell-credentials")
+    resetShellRememberForTests()
+    vi.stubGlobal("open", open)
+    vi.stubGlobal("fetch", fetchMock)
+    // 浏览器里门户登录时存的就是这个占位令牌：自动记住登录只在 iOS 壳里走
+    localStorage.setItem("codeg_token", "cowork-sso")
+    try {
+      renderMenu()
+      await userEvent.click(screen.getByRole("button", { name: "Account" }))
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: "Open in desktop app" })
+      )
+      expect(open.mock.calls).toEqual([
+        ["/_cowork/account#desktop", "_blank", "noreferrer"],
+      ])
+      expect(assign).not.toHaveBeenCalled()
+      expect(JSON.stringify(fetchMock.mock.calls)).not.toContain("desktop-link")
+    } finally {
+      vi.unstubAllGlobals()
+      localStorage.clear()
+    }
+  })
 })
 
 // #2064：壳带凭证接口时，退出登录先让手机忘记这一台；菜单挂上以后自动记住登录。

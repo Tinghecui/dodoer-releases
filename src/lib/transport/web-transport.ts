@@ -302,6 +302,8 @@ export class WebTransport implements Transport {
         },
         body: JSON.stringify(args ?? {}),
         signal: controller.signal,
+        // Cowork fork: only when asked, see `CallOptions.keepalive`.
+        ...(options?.keepalive ? { keepalive: true } : {}),
       })
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {

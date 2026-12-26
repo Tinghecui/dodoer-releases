@@ -1,5 +1,5 @@
 import { useEffect } from "react"
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider, type Locale } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -26,6 +26,8 @@ vi.mock("@/components/layout/app-title-bar", () => ({
 vi.mock("@/components/ui/app-toaster", () => ({ AppToaster: () => null }))
 
 import { resetTeamAdminAccessForTests } from "@/lib/cowork/admin"
+import { resetChangelogForTests } from "@/lib/cowork/changelog"
+import { noteChangelogHint } from "@/stores/cowork-changelog-store"
 import {
   SettingsShell,
   isSettingsPageHidden,
@@ -57,6 +59,7 @@ function renderShell(pathname: string, locale: Locale = "en") {
 
 beforeEach(() => {
   resetTeamAdminAccessForTests()
+  resetChangelogForTests()
   transport.call.mockReset()
   transport.call.mockRejectedValue(new Error("Command cowork_team not found"))
 })
@@ -94,8 +97,31 @@ describe("isSettingsPageHidden", () => {
     ]) {
       expect(isSettingsPageHidden(path, "web")).toBe(true)
       expect(isSettingsPageHidden(path, "tauri")).toBe(false)
+      // A window bound to a server: that server is already on.
+      expect(
+        isSettingsPageHidden(
+          path,
+          "tauri",
+          settingsTargetFor("tauri", null, {
+            name: "Cowork",
+            base_url: "https://ws.example",
+          })
+        )
+      ).toBe(true)
     }
-    expect(isSettingsPageHidden("/settings/system", "web")).toBe(false)
+    expect(isSettingsPageHidden("/settings/logs", "web")).toBe(false)
+  })
+
+  it("网页版没有「电脑操作」；桌面版（含连服务器的窗口）照旧", () => {
+    expect(isSettingsPageHidden("/settings/computer-use", "web")).toBe(true)
+    expect(isSettingsPageHidden("/settings/computer-use", "tauri")).toBe(false)
+    const remote = settingsTargetFor("tauri", null, {
+      name: "Cowork",
+      base_url: "https://ws.example",
+    })
+    expect(
+      isSettingsPageHidden("/settings/computer-use", "tauri", remote)
+    ).toBe(false)
   })
 
   it("leaves a route the nav never lists alone", () => {
@@ -117,6 +143,14 @@ describe("SettingsShell — a page the nav hides, opened by its address", () => 
     expect(notice).toHaveTextContent(coworkText("en", "settingsPageManaged"))
   })
 
+  it("网页版直接开「电脑操作」的地址：说不可用，不挂载", () => {
+    renderShell("/settings/computer-use")
+    expect(screen.getByRole("status")).toHaveTextContent(
+      coworkText("en", "settingsPageUnavailable")
+    )
+    expect(mounted).not.toHaveBeenCalled()
+  })
+
   it("says so in the reader's language", () => {
     renderShell("/settings/web-service", "zh-CN")
 
@@ -126,7 +160,7 @@ describe("SettingsShell — a page the nav hides, opened by its address", () => 
   })
 
   it("mounts every page the nav does list", () => {
-    renderShell("/settings/system")
+    renderShell("/settings/logs")
 
     expect(screen.getByTestId("page")).toBeInTheDocument()
     expect(mounted).toHaveBeenCalledTimes(1)
@@ -150,7 +184,8 @@ describe("SettingsShell — 团队管理（#1882）", () => {
     leaderOf: [],
     portalUrl: null,
   }
-  const teamAdminLabel = en.SettingsShell.nav.team_admin
+  // 那一行还带着「会影响别人」的标记，读屏接在页名后面念
+  const teamAdminLabel = `${en.SettingsShell.nav.team_admin} ${en.SettingsShell.scopeMark.others}`
 
   function answer(status: unknown) {
     transport.call.mockImplementation(async (command: string) =>
@@ -167,7 +202,7 @@ describe("SettingsShell — 团队管理（#1882）", () => {
 
   it("兼管理员的员工：导航里有，分享总开关关着也有", async () => {
     answer({ ...STATUS, enabled: false, admin: true })
-    renderShell("/settings/system")
+    renderShell("/settings/logs")
     expect(
       await screen.findByRole("button", { name: teamAdminLabel })
     ).toBeInTheDocument()
@@ -178,7 +213,7 @@ describe("SettingsShell — 团队管理（#1882）", () => {
 
   it("组长：导航里有", async () => {
     answer({ ...STATUS, leaderOf: [{ id: 1, name: "预发测试组" }] })
-    renderShell("/settings/system")
+    renderShell("/settings/logs")
     expect(
       await screen.findByRole("button", { name: teamAdminLabel })
     ).toBeInTheDocument()
@@ -188,24 +223,24 @@ describe("SettingsShell — 团队管理（#1882）", () => {
     answer(STATUS)
     renderShell("/settings/team-admin")
     expect(await navHasTeamAdmin()).toBe(false)
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      coworkText("en", "settingsPageUnavailable")
-    )
+    expect(
+      await screen.findByText(coworkText("en", "settingsPageUnavailable"))
+    ).toBeInTheDocument()
     expect(mounted).not.toHaveBeenCalled()
   })
 
   it("status 调不通：导航里没有，直接开地址显示「这一页不可用」", async () => {
     renderShell("/settings/team-admin")
     expect(await navHasTeamAdmin()).toBe(false)
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      coworkText("en", "settingsPageUnavailable")
-    )
+    expect(
+      await screen.findByText(coworkText("en", "settingsPageUnavailable"))
+    ).toBeInTheDocument()
     expect(mounted).not.toHaveBeenCalled()
   })
 
   it("登录过期（signedOut）：导航里没有", async () => {
     answer({ signedOut: true })
-    renderShell("/settings/system")
+    renderShell("/settings/logs")
     expect(await navHasTeamAdmin()).toBe(false)
   })
 
@@ -216,10 +251,15 @@ describe("SettingsShell — 团队管理（#1882）", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument()
   })
 
-  it("还在探的时候不闪「这一页不可用」，也不挂这一页", () => {
+  it("还在探的时候说「正在读」，不闪「这一页不可用」，也不挂这一页", () => {
     transport.call.mockReturnValue(new Promise(() => {}))
     renderShell("/settings/team-admin")
-    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    expect(screen.getByRole("status")).toHaveTextContent(
+      en.Folder.common.loading
+    )
+    expect(
+      screen.queryByText(coworkText("en", "settingsPageUnavailable"))
+    ).not.toBeInTheDocument()
     expect(screen.queryByTestId("page")).not.toBeInTheDocument()
   })
 })
@@ -240,5 +280,80 @@ describe("settingsNavItemsFor — 团队管理（#1882）", () => {
         (item) => item.labelKey === "team_admin"
       )?.href
     ).toBe("/settings/team-admin")
+  })
+})
+
+describe("更新日志：服务器有内容才有这一页", () => {
+  const status = (more: object) => ({
+    applicable: true,
+    enabled: true,
+    admin: false,
+    me: { name: "alice", label: "" },
+    leaderOf: [],
+    portalUrl: null,
+    ...more,
+  })
+
+  it("还在问的时候说「正在读」，问到有就打开", async () => {
+    let answer: (raw: unknown) => void = () => {}
+    transport.call.mockImplementation(
+      () => new Promise((resolve) => (answer = resolve))
+    )
+    renderShell("/settings/changelog")
+    await waitFor(() => expect(transport.call).toHaveBeenCalled())
+    expect(screen.getByRole("status")).toHaveTextContent(
+      en.Folder.common.loading
+    )
+    expect(mounted).not.toHaveBeenCalled()
+    answer(status({ changelog: { batch: 1, unseen: 0 } }))
+    expect(await screen.findByTestId("page")).toBeInTheDocument()
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["没有内容、老控制面", () => Promise.resolve(status({}))],
+    ["登录过期", () => Promise.resolve({ signedOut: true })],
+  ])("%s：说这里没有这一页", async (_name, call) => {
+    transport.call.mockImplementation(call)
+    renderShell("/settings/changelog")
+    expect(
+      await screen.findByText(coworkText("en", "settingsPageUnavailable"))
+    ).toBeInTheDocument()
+    expect(mounted).not.toHaveBeenCalled()
+  })
+
+  it("没问到（控制面停着、网断了）：不说这里没有，放那一页出来自己去读；菜单里不多这一项", async () => {
+    transport.call.mockRejectedValue(new Error("offline"))
+    renderShell("/settings/changelog")
+    expect(await screen.findByTestId("page")).toBeInTheDocument()
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: en.SettingsShell.nav.changelog })
+    ).not.toBeInTheDocument()
+    // 那一页读到的是真没有：换成说这里没有
+    act(() => noteChangelogHint(null))
+    expect(
+      await screen.findByText(coworkText("en", "settingsPageUnavailable"))
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId("page")).not.toBeInTheDocument()
+  })
+
+  it("没问到时别的藏着的页照旧说不可用", async () => {
+    transport.call.mockRejectedValue(new Error("offline"))
+    renderShell("/settings/team-admin")
+    expect(
+      await screen.findByText(coworkText("en", "settingsPageUnavailable"))
+    ).toBeInTheDocument()
+    expect(mounted).not.toHaveBeenCalled()
+  })
+
+  it("只连本机的桌面版没有控制面可问：还是说这里没有", async () => {
+    tauriWindow.__TAURI_INTERNALS__ = {}
+    transport.call.mockRejectedValue(new Error("Command cowork_team not found"))
+    renderShell("/settings/changelog")
+    expect(
+      await screen.findByText(coworkText("en", "settingsPageUnavailable"))
+    ).toBeInTheDocument()
+    expect(mounted).not.toHaveBeenCalled()
   })
 })

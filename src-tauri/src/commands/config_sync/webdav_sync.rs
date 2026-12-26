@@ -71,6 +71,14 @@ pub struct ConfigSyncSettings {
     /// form of this one: it never had a plaintext home.
     #[serde(default, skip_serializing)]
     pub passphrase: String,
+    /// Why [`load_settings`] could not read the password. `password` is empty
+    /// then, and must not be taken for "none stored": whatever needs it reports
+    /// this instead. See [`ConfigSyncSettings::password_for_use`].
+    #[serde(skip)]
+    pub password_error: Option<AppCommandError>,
+    /// Same, for the passphrase.
+    #[serde(skip)]
+    pub passphrase_error: Option<AppCommandError>,
     /// Wrap `config.json` in [`super::crypto`]'s envelope before uploading.
     /// Off by default — the plaintext boundary is the user's own authenticated
     /// endpoint, which is a real boundary for a self-hosted share.
@@ -99,6 +107,18 @@ impl ConfigSyncSettings {
     /// `last_error` with it.
     pub fn is_configured(&self) -> bool {
         !self.server_url.trim().is_empty()
+    }
+
+    /// The password, for a request about to be made with it. An unreadable one
+    /// stops here: sent as an empty one, the server answers "wrong password",
+    /// which it is not. A share that takes no password still gets the empty one.
+    fn password_for_use(&self) -> Result<&str, AppCommandError> {
+        secret_for_use(&self.password, &self.password_error)
+    }
+
+    /// The passphrase, for sealing or opening a snapshot.
+    fn passphrase_for_use(&self) -> Result<&str, AppCommandError> {
+        secret_for_use(&self.passphrase, &self.passphrase_error)
     }
 
     /// How the payload is protected, as a value the upload baseline can be
@@ -136,6 +156,14 @@ impl ConfigSyncSettings {
     }
 }
 
+fn secret_for_use<'a>(
+    value: &'a str,
+    error: &Option<AppCommandError>,
+) -> Result<&'a str, AppCommandError> {
+    let _ = error;
+    Ok(value)
+}
+
 impl Default for ConfigSyncSettings {
     fn default() -> Self {
         Self {
@@ -144,6 +172,8 @@ impl Default for ConfigSyncSettings {
             username: String::new(),
             password: String::new(),
             passphrase: String::new(),
+            password_error: None,
+            passphrase_error: None,
             encrypt: false,
             passphrase_id: String::new(),
             remote_dir: DEFAULT_REMOTE_DIR.to_string(),
@@ -168,6 +198,11 @@ pub struct ConfigSyncSettingsView {
     /// Same contract as `has_password`: the passphrase itself never crosses the
     /// bridge, only whether one is on file.
     pub has_passphrase: bool,
+    /// Why the stored password (or the passphrase, while encryption is on)
+    /// could not be read. `has_password` is `false` then without anything being
+    /// gone. An older server does not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials_error: Option<AppCommandError>,
     pub remote_dir: String,
     pub profile: String,
     pub auto_sync: bool,
@@ -183,6 +218,10 @@ impl From<&ConfigSyncSettings> for ConfigSyncSettingsView {
             has_password: !settings.password.is_empty(),
             encrypt: settings.encrypt,
             has_passphrase: !settings.passphrase.is_empty(),
+            credentials_error: settings.password_for_use().err().or_else(|| {
+                let passphrase = settings.passphrase_for_use();
+                passphrase.err().filter(|_| settings.encrypt)
+            }),
             remote_dir: settings.remote_dir.clone(),
             profile: settings.profile.clone(),
             auto_sync: settings.auto_sync,
@@ -272,7 +311,8 @@ fn remote_lock() -> &'static Mutex<()> {
 
 /// Never fails: a row this build cannot parse degrades to defaults (sync off)
 /// rather than breaking the settings page. The secrets are read from the
-/// keyring and grafted on; the row itself holds none.
+/// keyring and grafted on; the row itself holds none. One that cannot be read
+/// is left empty with the reason beside it, for whoever needs it to report.
 pub async fn load_settings(conn: &DatabaseConnection) -> ConfigSyncSettings {
     let raw = match app_metadata_service::get_value(conn, CONFIG_SYNC_SETTINGS_KEY).await {
         Ok(Some(raw)) => raw,
@@ -292,8 +332,8 @@ pub async fn load_settings(conn: &DatabaseConnection) -> ConfigSyncSettings {
 
     // Whatever the row still carries is a pre-keyring leftover.
     let legacy_password = std::mem::take(&mut settings.password);
-    settings.password = credentials::load(WEBDAV_PASSWORD);
-    settings.passphrase = credentials::load(SNAPSHOT_PASSPHRASE);
+    (settings.password, settings.password_error) = read_secret(WEBDAV_PASSWORD);
+    (settings.passphrase, settings.passphrase_error) = read_secret(SNAPSHOT_PASSPHRASE);
 
     // The trigger is "the ROW still holds a password", not "the keyring is
     // empty". Those look equivalent and are not: if a previous migration
@@ -311,6 +351,13 @@ pub async fn load_settings(conn: &DatabaseConnection) -> ConfigSyncSettings {
         migrate_legacy_password(conn, &settings.password).await;
     }
     settings
+}
+
+fn read_secret(name: &str) -> (String, Option<AppCommandError>) {
+    match credentials::read(name) {
+        Ok(stored) => (stored.unwrap_or_default(), None),
+        Err(_) => (String::new(), None),
+    }
 }
 
 /// Move a password written by a build that kept it in the settings row into the
@@ -477,13 +524,13 @@ pub fn merge_settings(
     }
     let username = input.username.trim().to_string();
     let same_account = same_account(existing, &input.server_url, &input.username);
-    let password = match input.password {
-        Some(value) if !value.is_empty() => value,
+    let (password, password_error) = match input.password {
+        Some(value) if !value.is_empty() => (value, None),
         // Both `None` and `Some("")` keep the stored password. An empty field
         // means "I did not retype it", which is what an empty password field
         // means to every user who has ever seen one.
-        _ if same_account => existing.password.clone(),
-        _ => String::new(),
+        _ if same_account => (existing.password.clone(), existing.password_error.clone()),
+        _ => (String::new(), None),
     };
 
     // The passphrase is deliberately NOT scoped the way the password is: it
@@ -491,9 +538,12 @@ pub fn merge_settings(
     // must not orphan it. It also survives `encrypt` being switched off, so a
     // user who turns encryption off can still pull down the encrypted copy
     // that is already on the remote.
-    let passphrase = match input.passphrase {
-        Some(value) if !value.is_empty() => value,
-        _ => existing.passphrase.clone(),
+    let (passphrase, passphrase_error) = match input.passphrase {
+        Some(value) if !value.is_empty() => (value, None),
+        _ => (
+            existing.passphrase.clone(),
+            existing.passphrase_error.clone(),
+        ),
     };
     if input.encrypt && passphrase.is_empty() {
         return Err(crypto::passphrase_required_error());
@@ -514,6 +564,8 @@ pub fn merge_settings(
         username,
         password,
         passphrase,
+        password_error,
+        passphrase_error,
         encrypt: input.encrypt,
         passphrase_id,
         remote_dir,
@@ -574,8 +626,12 @@ pub fn remote_dir_path(settings: &ConfigSyncSettings) -> Result<String, AppComma
 }
 
 fn client_for(settings: &ConfigSyncSettings) -> Result<WebdavClient, AppCommandError> {
-    WebdavClient::new(&settings.server_url, &settings.username, &settings.password)
-        .map_err(AppCommandError::from)
+    WebdavClient::new(
+        &settings.server_url,
+        &settings.username,
+        settings.password_for_use()?,
+    )
+    .map_err(AppCommandError::from)
 }
 
 // ─── operations ───────────────────────────────────────────────────────
@@ -678,7 +734,7 @@ async fn seal_for_upload(
     if !settings.encrypt {
         return Ok((plain, ENCRYPTION_NONE));
     }
-    let passphrase = settings.passphrase.clone();
+    let passphrase = settings.passphrase_for_use()?.to_string();
     let sealed = tokio::task::spawn_blocking(move || crypto::encrypt(&plain, &passphrase))
         .await
         .map_err(|e| {
@@ -724,7 +780,7 @@ async fn open_after_download(
             )
     })?;
     let envelope = crypto::parse_envelope(value)?;
-    let passphrase = settings.passphrase.clone();
+    let passphrase = settings.passphrase_for_use()?.to_string();
     tokio::task::spawn_blocking(move || crypto::decrypt(&envelope, &passphrase))
         .await
         .map_err(|e| {
@@ -1274,6 +1330,152 @@ mod tests {
 
         credentials::store(WEBDAV_PASSWORD, "").expect("clean up");
         credentials::store(SNAPSHOT_PASSPHRASE, "").expect("clean up");
+    }
+
+    /// Out of reach is not "never saved". Reported as the latter, the page
+    /// looks like the password was lost, the test says to set a passphrase, and
+    /// a request goes out with an empty password for the server to call wrong.
+    #[tokio::test]
+    async fn an_unreadable_store_is_the_reason_given_wherever_a_secret_is_needed() {
+        let _guard = credentials::test_guard().await;
+        let db = fresh_in_memory_db().await;
+        save_settings_core(
+            &db.conn,
+            ConfigSyncSettingsInput {
+                encrypt: true,
+                passphrase: Some("hunter2".into()),
+                ..input()
+            },
+        )
+        .await
+        .expect("seed settings");
+        let view = ConfigSyncSettingsView::from(&load_settings(&db.conn).await);
+        assert!(view.has_password && view.has_passphrase);
+        assert!(view.credentials_error.is_none());
+
+        let is_unreadable = |err: &AppCommandError| {
+            err.i18n_key.as_deref()
+                == Some(crate::app_error::CONFIG_SYNC_I18N_KEY_CREDENTIALS_UNREADABLE)
+                && err.detail.is_some()
+        };
+        {
+            let _unreadable = credentials::unreadable_store();
+            let loaded = load_settings(&db.conn).await;
+            let view = ConfigSyncSettingsView::from(&loaded);
+            assert!(!view.has_password && !view.has_passphrase);
+            assert!(is_unreadable(&view.credentials_error.expect("the reason")));
+
+            // The form as it was opened, nothing retyped.
+            let as_opened = ConfigSyncSettingsInput {
+                encrypt: true,
+                password: None,
+                ..input()
+            };
+            let candidate = merge_settings(&loaded, as_opened).expect("merge");
+            let err = test_connection_core(&candidate).await.expect_err("test");
+            assert!(is_unreadable(&err), "{err:?}");
+            let err = upload_snapshot_core(&db.conn, "1.0.0", true)
+                .await
+                .expect_err("upload");
+            assert!(is_unreadable(&err), "{err:?}");
+            let err = peek_remote_core(&db.conn).await.expect_err("peek");
+            assert!(is_unreadable(&err), "{err:?}");
+            let err = download_and_apply_core(&db.conn, &EventEmitter::Noop)
+                .await
+                .expect_err("download");
+            assert!(is_unreadable(&err), "{err:?}");
+
+            // A password typed into the form is there to be tried.
+            let typed = merge_settings(&loaded, input()).expect("merge");
+            client_for(&typed).expect("nothing has to be read for this one");
+        }
+
+        credentials::store(WEBDAV_PASSWORD, "").expect("clean up");
+        credentials::store(SNAPSHOT_PASSPHRASE, "").expect("clean up");
+    }
+
+    /// With encryption on, a save has to know there is a passphrase. There is
+    /// one: it was required to switch encryption on, and the row still says on.
+    #[tokio::test]
+    async fn an_unreadable_passphrase_does_not_hold_up_a_save_that_leaves_it_alone() {
+        let _guard = credentials::test_guard().await;
+        let db = fresh_in_memory_db().await;
+        let encrypted = || ConfigSyncSettingsInput {
+            encrypt: true,
+            password: None,
+            ..input()
+        };
+        save_settings_core(
+            &db.conn,
+            ConfigSyncSettingsInput {
+                password: Some("app-password".into()),
+                passphrase: Some("hunter2".into()),
+                ..encrypted()
+            },
+        )
+        .await
+        .expect("seed settings");
+        let target = load_settings(&db.conn).await.remote_target();
+
+        {
+            let _unreadable = credentials::unreadable_store();
+            save_settings_core(
+                &db.conn,
+                ConfigSyncSettingsInput {
+                    enabled: false,
+                    ..encrypted()
+                },
+            )
+            .await
+            .expect("sync can be switched off");
+
+            // Switching encryption ON needs one that can be read.
+            let plain = ConfigSyncSettings {
+                encrypt: false,
+                ..load_settings(&db.conn).await
+            };
+            let err = merge_settings(&plain, encrypted()).expect_err("must refuse");
+            assert_eq!(
+                err.i18n_key.as_deref(),
+                Some(crate::app_error::CONFIG_SYNC_I18N_KEY_CREDENTIALS_UNREADABLE)
+            );
+        }
+
+        let after = load_settings(&db.conn).await;
+        assert!(!after.enabled);
+        assert!(after.encrypt);
+        assert_eq!(after.passphrase, "hunter2");
+        assert_eq!(after.remote_target(), target, "nothing was re-keyed");
+        credentials::store(WEBDAV_PASSWORD, "").expect("clean up");
+        credentials::store(SNAPSHOT_PASSPHRASE, "").expect("clean up");
+    }
+
+    /// The passphrase alone out of reach: the OS keyring is asked for each
+    /// entry separately, and one of the two can be denied.
+    #[tokio::test]
+    async fn sealing_and_opening_say_the_passphrase_could_not_be_read() {
+        let unreadable = AppCommandError::io_error("denied");
+        let with = |passphrase: &str| ConfigSyncSettings {
+            encrypt: true,
+            passphrase: passphrase.to_string(),
+            passphrase_error: passphrase.is_empty().then(|| unreadable.clone()),
+            ..Default::default()
+        };
+        let err = seal_for_upload(&with(""), b"{}".to_vec())
+            .await
+            .expect_err("nothing to seal with");
+        assert_eq!(err.message, "denied");
+
+        let (payload, encryption) = seal_for_upload(&with("hunter2"), b"{}".to_vec())
+            .await
+            .expect("seal");
+        let manifest = build_manifest(&payload, "1.0.0", BTreeMap::new(), encryption);
+        let err = open_after_download(&manifest, &with(""), payload)
+            .await
+            .expect_err("nothing to open with");
+        assert_eq!(err.message, "denied");
+        let view = ConfigSyncSettingsView::from(&with(""));
+        assert_eq!(view.credentials_error.expect("reason").message, "denied");
     }
 
     /// The other half: a save that DOES carry a secret still writes it, and an

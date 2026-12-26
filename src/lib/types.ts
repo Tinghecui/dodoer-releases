@@ -5165,13 +5165,74 @@ export interface AgentSkillItem {
   path: string
   description: string | null
   read_only: boolean
+  /**
+   * Where the skill comes from. Absent from a backend older than the merged
+   * Skills page, so every reader must cope with `undefined`.
+   */
+  origin?: AgentSkillOrigin
+  /** Which bundled pack owns it, when `origin` is `"builtin"`. */
+  pack?: "experts" | "science" | "office" | "ui" | null
+  /** What the entry points at, when it is a link. */
+  link_target?: string | null
+  /**
+   * Where the skill really is, every link on the way resolved: two entries with
+   * the same one are the same files.
+   */
+  real_path?: string
+  /**
+   * Where the entry itself is: links above it resolved, not the entry's own.
+   * Two paths with the same one are a single entry on disk.
+   */
+  entry_path?: string
+  /** Its files live in the central store (`~/.codeg/skills`). */
+  managed?: boolean
 }
+
+/**
+ * Which skill a caller has in mind, as it was listed. A read, save or delete
+ * that finds anything else in that place refuses instead of touching a
+ * namesake. Mirror of Rust `ExpectedSkill`.
+ */
+export interface ExpectedSkill {
+  path: string
+  realPath?: string
+  /** On a save: what the file held when it was opened. */
+  content?: string
+  /** On a save: see {@link SaveAnyway}. */
+  anyway?: SaveAnyway
+}
+
+/**
+ * What the user was asked about a save and said yes to; without it the save is
+ * refused. Mirror of Rust `SaveAnyway`.
+ */
+export interface SaveAnyway {
+  /** Someone else changed the skill since it was opened. */
+  changed?: boolean
+  /** The save leaves nothing of what it held. */
+  empty?: boolean
+}
+
+export type AgentSkillOrigin = "builtin" | "global" | "folder" | "agent_bundled"
 
 export interface AgentSkillsListResult {
   supported: boolean
   message: string | null
   locations: AgentSkillLocation[]
   skills: AgentSkillItem[]
+}
+
+/**
+ * One agent's own skills in one place (its global directories, or one folder's).
+ * Mirror of Rust `AgentOwnSkills`.
+ */
+export interface AgentOwnSkills {
+  agent_type: AgentType
+  /** The folder asked about; `null` for the agent's global directories. */
+  workspace_path: string | null
+  skills: AgentSkillItem[]
+  /** Why part of this place could not be read. */
+  error: string | null
 }
 
 export interface AgentSkillContent {
@@ -5251,7 +5312,12 @@ export interface CustomSkillItem {
   name: string
   /** Best-effort one-line description from the SKILL.md frontmatter. */
   description: string | null
-  central_path: string
+  centralPath: string
+  /**
+   * The built-in skill this is the user's changed version of: startup moved it
+   * aside (`<id>.user-backup-<time>`) to put the original back.
+   */
+  backupOf?: string | null
 }
 
 /** Per-skill outcome of a batch delete (delete is skill-scoped, not per-agent). */
@@ -6303,6 +6369,17 @@ export interface AgentInstallEvent {
   task_id: string
   kind: AgentInstallEventKind
   payload: string
+}
+
+/** 正在装、正在卸的一个（`acp_running_installs`）。Pi 的适配器和 `pi` 程序是两个包。 */
+export interface RunningInstall {
+  target:
+    | { kind: "agent"; agent_type: AgentType }
+    | { kind: "pi_program" }
+    | { kind: "uv" }
+  action: "install" | "upgrade" | "uninstall"
+  /** 日志事件用的那个号，拿它接着看 */
+  task_id: string
 }
 
 export type OfficecliInstallEventKind =

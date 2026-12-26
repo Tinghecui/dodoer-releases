@@ -45,6 +45,7 @@ import {
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { useAgentInstallStream } from "@/hooks/use-agent-install-stream"
+import { useRunningInstalls } from "@/hooks/use-running-installs"
 import { useProviderModels } from "@/hooks/use-provider-models"
 import {
   ModelIdInputWithFetch,
@@ -70,6 +71,7 @@ import {
 } from "@/lib/pi-thinking"
 import type { AcpAgentInfo } from "@/lib/types"
 import { cn, randomUUID } from "@/lib/utils"
+import { usePanelUnsaved } from "@/components/settings/panel-unsaved"
 
 const PI_COMMAND_ENV = "PI_ACP_PI_COMMAND"
 const PI_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR"
@@ -294,6 +296,22 @@ function PiModelLevelsHint({
   )
 }
 
+/** 「凭证和模型」那几格，合成一个能直接比的串 */
+function piCredsKey(
+  provider: string,
+  custom: { baseUrl: string; api: string } | null,
+  model: string,
+  thinkingLevel: string
+): string {
+  return JSON.stringify([
+    provider,
+    custom && [custom.baseUrl.trim(), custom.api],
+    model.trim(),
+    thinkingLevel,
+  ])
+}
+const NO_PI_CREDS = piCredsKey("", null, "", "")
+
 /**
  * Dedicated settings panel for pi. Two concerns, two stores:
  *  - Credentials/model — written to pi's native `~/.pi/agent/settings.json`
@@ -408,6 +426,35 @@ export function PiConfigPanel({
     )
   }
 
+  // 没保存的改动：和读进来（或者上次存下去）的那一份比。模型的推理声明、模型列表
+  // 各有自己存着的那一份，和它们比。
+  const credsNow = piCredsKey(
+    effectiveProvider,
+    isCustom ? { baseUrl: customBaseUrl, api: customApi } : null,
+    model,
+    thinkingLevel
+  )
+  const [credsSaved, setCredsSaved] = useState(NO_PI_CREDS)
+  const storedReasoning = customProviders
+    .find((provider) => provider.id === effectiveProvider)
+    ?.models?.find((entry) => entry.id === model.trim())
+  const credsUnsaved =
+    !loadingCreds &&
+    (apiKey.trim() !== "" ||
+      credsNow !== credsSaved ||
+      (isCustom &&
+        ((customModels !== null &&
+          customModels.join("\n") !== storedCustomModels.join("\n")) ||
+          JSON.stringify([reasoning.enabled, reasoningToMap(reasoning)]) !==
+            JSON.stringify(
+              [
+                reasoningFromModel(
+                  storedReasoning?.reasoning,
+                  storedReasoning?.thinkingLevelMap
+                ),
+              ].flatMap((stored) => [stored.enabled, reasoningToMap(stored)])
+            ))))
+
   // The form mirrors pi's native files in the agent dir, so it reloads when —
   // and only when — that dir changes. Anything else (the command, the sessions
   // dir, a save) leaves the files where they are, and reloading then would
@@ -422,6 +469,7 @@ export function PiConfigPanel({
       setThinkingLevel("")
       setAuthProviders([])
       setCustomProviders([])
+      setCredsSaved(NO_PI_CREDS)
       setLoadingCreds(false)
       return
     }
@@ -435,6 +483,19 @@ export function PiConfigPanel({
         setCustomProviders(customs)
         const dp = cfg.defaultProvider ?? ""
         const matched = customs.find((c) => c.id === dp)
+        setCredsSaved(
+          piCredsKey(
+            dp.trim(),
+            matched
+              ? {
+                  baseUrl: matched.baseUrl,
+                  api: matched.api || PI_CUSTOM_API_PROTOCOLS[0],
+                }
+              : null,
+            cfg.defaultModel ?? "",
+            cfg.defaultThinkingLevel ?? ""
+          )
+        )
         if (matched) {
           // defaultProvider is a custom/self-hosted provider → custom mode.
           setSelectedProvider(PI_CUSTOM_SENTINEL)
@@ -455,6 +516,7 @@ export function PiConfigPanel({
         setThinkingLevel("")
         setAuthProviders([])
         setCustomProviders([])
+        setCredsSaved(NO_PI_CREDS)
         setConfigLoadError(toErrorMessage(error))
       })
       .finally(() => {
@@ -581,6 +643,7 @@ export function PiConfigPanel({
         customModels:
           isCustom && customModels !== null ? customModels : undefined,
       })
+      setCredsSaved(credsNow)
       if (apiKey.trim()) {
         setApiKey("")
         setAuthProviders((prev) =>
@@ -645,6 +708,7 @@ export function PiConfigPanel({
     reasoning,
     apiKey,
     customModels,
+    credsNow,
     onSaved,
     t,
   ])
@@ -763,6 +827,28 @@ export function PiConfigPanel({
     }
   }, [startPiInstall, detectPiBinary, t])
 
+  // 刷新以前、换看别的智能体以前点的：接着显示，装完重新看一遍
+  const followedPiRef = useRef(false)
+  const checkRunningInstalls = useRunningInstalls(true, (running) => {
+    const install = running.find(({ target }) => target.kind === "pi_program")
+    if (install && !followedPiRef.current && piOp === null) {
+      followedPiRef.current = true
+      setPiOp(install.action === "uninstall" ? "uninstall" : "install")
+      startPiInstall(install.task_id).catch((error: unknown) =>
+        console.warn("[Pi] install log unavailable:", error)
+      )
+    } else if (!install && followedPiRef.current) {
+      followedPiRef.current = false
+      setPiOp(null)
+      void detectPiBinary()
+      setCatalogRevision((previous) => previous + 1)
+    }
+    return followedPiRef.current
+  })
+  useEffect(() => {
+    if (piOp === null) checkRunningInstalls()
+  }, [checkRunningInstalls, piOp])
+
   // --- Runtime (bring-your-own-pi, persisted to env_json reserved keys) ---
   const [mode, setMode] = useState<PiRuntimeMode>(() =>
     (agent.env[PI_COMMAND_ENV] ?? "").trim() ? "custom" : "default"
@@ -853,6 +939,15 @@ export function PiConfigPanel({
       setValidating(false)
     }
   }, [command])
+
+  usePanelUnsaved(
+    credsUnsaved ||
+      (mode === "custom"
+        ? command.trim() !== savedPiCommand ||
+          configDir.trim() !== savedAgentDir.trim() ||
+          sessionDir.trim() !== (agent.env[PI_SESSION_DIR_ENV] ?? "").trim()
+        : savedPiCommand !== "")
+  )
 
   const customIncomplete = mode === "custom" && !command.trim()
   const invalidEnteredCommand =

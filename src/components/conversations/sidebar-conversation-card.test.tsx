@@ -18,7 +18,10 @@ import {
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
 import { useTabStore, type TabItem } from "@/stores/tab-store"
-import { useConversationSeenStore } from "@/stores/conversation-seen-store"
+import {
+  isConversationUnreadNow,
+  useConversationSeenStore,
+} from "@/stores/conversation-seen-store"
 import {
   publishAwaitingUser,
   publishTaskAwaiting,
@@ -58,6 +61,11 @@ import {
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import { useCoworkTeamStore } from "@/stores/cowork-team-store"
+import { useWorkingScopeStore } from "@/stores/working-scope-store"
+import {
+  CONVERSATION_DND_MIME,
+  useConversationDragStore,
+} from "@/lib/conversation-dnd"
 import * as transport from "@/lib/transport"
 import { resetConversationGoalSnapshotStore } from "@/stores/conversation-goal-snapshot-store"
 import {
@@ -2339,5 +2347,430 @@ describe("SidebarConversationCard touch ⋯ menu (#1334)", () => {
     const row = container.querySelector<HTMLElement>("[data-conv-key]")
     expect(row?.className).toContain("select-none")
     expect(row?.className).toContain("[-webkit-touch-callout:none]")
+  })
+})
+
+describe("SidebarConversationCard open in new tab", () => {
+  const openSpy = vi.fn()
+  const realOpen = window.open
+
+  beforeEach(() => {
+    openSpy.mockReset()
+    onSelect.mockClear()
+    window.open = openSpy as unknown as typeof window.open
+    resetAppWorkspaceStore()
+    useAppWorkspaceStore.setState({ folders: [{ id: 1 }] as never })
+  })
+  afterEach(() => {
+    window.open = realOpen
+    vi.restoreAllMocks()
+    resetAppWorkspaceStore()
+  })
+
+  function renderCard(c: DbConversationSummary) {
+    return renderWithIntl(
+      <SidebarConversationCard
+        conversation={c}
+        isSelected={false}
+        timeLabel=""
+        onSelect={onSelect}
+        onDoubleClick={onDoubleClick}
+        onRename={onRename}
+        onDelete={onDelete}
+        onStatusChange={onStatusChange}
+      />
+    )
+  }
+  const item = () => screen.queryByRole("menuitem", { name: "Open in new tab" })
+
+  it("opens the session's deep link in a new tab, leaving this page alone", () => {
+    const { getByText } = renderCard(conv(7))
+    fireEvent.contextMenu(getByText("conv-7"))
+    fireEvent.click(item()!)
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(openSpy).toHaveBeenCalledWith(
+      "/workspace?folderId=1&conversationId=7&agent=claude_code",
+      "_blank",
+      "noopener"
+    )
+    // The row itself is not selected: this page keeps its conversation.
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it("is not offered on the desktop app, which has no browser tabs", () => {
+    vi.spyOn(transport, "isDesktop").mockReturnValue(true)
+    const { getByText } = renderCard(conv(7))
+    fireEvent.contextMenu(getByText("conv-7"))
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy()
+    expect(item()).toBeNull()
+  })
+
+  // The iPhone shell answers `window.open` by loading the address in its one
+  // web view, so the "new tab" would replace this page.
+  it("is not offered in the iOS shell, which has a single page", () => {
+    window.__CODEG_SHELL__ = "ios"
+    try {
+      const { getByText } = renderCard(conv(7))
+      fireEvent.contextMenu(getByText("conv-7"))
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy()
+      expect(item()).toBeNull()
+    } finally {
+      delete window.__CODEG_SHELL__
+    }
+  })
+
+  it("is not offered on a sub-session", () => {
+    const { getByText } = renderCard({ ...conv(8), parent_id: 7 })
+    fireEvent.contextMenu(getByText("conv-8"))
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy()
+    expect(item()).toBeNull()
+  })
+
+  // The link reopens a closed folder in the workspace, which every other tab
+  // would then see: a pinned row of a closed folder does not offer it.
+  it("is not offered when the session's folder is closed", () => {
+    const { getByText } = renderCard({ ...conv(9), folder_id: 2 })
+    fireEvent.contextMenu(getByText("conv-9"))
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy()
+    expect(item()).toBeNull()
+  })
+
+  it("is offered on a chat, whose hidden folder is never listed", () => {
+    const { getByText } = renderCard({
+      ...conv(10),
+      folder_id: 2,
+      kind: "chat",
+    })
+    fireEvent.contextMenu(getByText("conv-10"))
+    expect(item()).not.toBeNull()
+  })
+})
+
+describe("SidebarConversationCard — the Working scope by hand", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    useWorkingScopeStore.setState({
+      scope: "cowork:working-scope:v1:local",
+      enabledAt: NOW,
+      manual: {},
+    })
+    useAwaitingUserStore.setState({
+      bySession: new Map(),
+      byTaskConversation: new Set(),
+      byConversation: new Map(),
+    })
+    useBackgroundPendingStore.setState({
+      bySession: new Map(),
+      byConversation: new Map(),
+    })
+    resetAppWorkspaceStore()
+    useAppWorkspaceStore.setState({ folders: [{ id: 1 }] as never })
+  })
+  afterEach(() => {
+    cleanup()
+    resetAppWorkspaceStore()
+  })
+
+  function renderCard(c: DbConversationSummary, inWorkingScope = false) {
+    return renderWithIntl(
+      <SidebarConversationCard
+        conversation={c}
+        isSelected={false}
+        timeLabel=""
+        inWorkingScope={inWorkingScope}
+        onSelect={onSelect}
+        onDoubleClick={onDoubleClick}
+        onRename={onRename}
+        onDelete={onDelete}
+        onStatusChange={onStatusChange}
+      />
+    )
+  }
+  const moveIn = () =>
+    screen.queryByRole("menuitem", { name: "Move to Working" })
+  const moveOut = () =>
+    screen.queryByRole("menuitem", { name: "Remove from Working" })
+  const byHand = (...ids: number[]) =>
+    useWorkingScopeStore.setState({
+      manual: Object.fromEntries(ids.map((id) => [String(id), NOW])),
+    })
+  const manual = () => useWorkingScopeStore.getState().manual
+
+  it("offers to move a session in, and records it on this browser", () => {
+    onSelect.mockClear()
+    const { getByText } = renderCard(conv(7))
+    fireEvent.contextMenu(getByText("conv-7"))
+    expect(moveOut()).toBeNull()
+    fireEvent.click(moveIn()!)
+    expect(Object.keys(manual())).toEqual(["7"])
+    // Only the record: the row is not opened.
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it("offers to take out one that is there by hand and idle", () => {
+    byHand(7)
+    const { getByText } = renderCard(conv(7))
+    fireEvent.contextMenu(getByText("conv-7"))
+    expect(moveIn()).toBeNull()
+    fireEvent.click(moveOut()!)
+    expect(manual()).toEqual({})
+  })
+
+  it("does not offer to take out one that is running", () => {
+    byHand(7)
+    const { getByText } = renderCard({ ...conv(7), status: "in_progress" })
+    fireEvent.contextMenu(getByText("conv-7"))
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy()
+    expect(moveOut()).toBeNull()
+    expect(moveIn()).toBeNull()
+  })
+
+  it("still offers to move a running one in, so it stays once accepted", () => {
+    const { getByText } = renderCard({ ...conv(7), status: "in_progress" })
+    fireEvent.contextMenu(getByText("conv-7"))
+    fireEvent.click(moveIn()!)
+    expect(Object.keys(manual())).toEqual(["7"])
+  })
+
+  it("does not offer to take out one waiting on background work", () => {
+    byHand(7)
+    useBackgroundPendingStore.setState({
+      byConversation: new Map([[7, { count: 1, names: ["ci"] }]]),
+    })
+    const { getByText } = renderCard({ ...conv(7), status: "pending_review" })
+    fireEvent.contextMenu(getByText("conv-7"))
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy()
+    expect(moveOut()).toBeNull()
+  })
+
+  it("does not offer to take out one that waits for the user's reply", () => {
+    byHand(7)
+    useAwaitingUserStore.setState({
+      byConversation: new Map([[7, "permission" as const]]),
+    })
+    const { getByText } = renderCard({ ...conv(7), status: "in_progress" })
+    fireEvent.contextMenu(getByText("conv-7"))
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy()
+    expect(moveOut()).toBeNull()
+  })
+
+  it("offers neither on a sub-session nor on a session of a closed folder", () => {
+    const sub = renderCard({ ...conv(8), parent_id: 7 })
+    fireEvent.contextMenu(sub.getByText("conv-8"))
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy()
+    expect(moveIn()).toBeNull()
+    expect(moveOut()).toBeNull()
+    cleanup()
+
+    const closed = renderCard({ ...conv(9), folder_id: 2 })
+    fireEvent.contextMenu(closed.getByText("conv-9"))
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy()
+    expect(moveIn()).toBeNull()
+  })
+
+  // A pinned row is drawn even when its folder is closed, and the Working
+  // scope lists it under that folder's name: so it can be put there too.
+  it("offers it on a pinned session of a closed folder", () => {
+    const { getByText } = renderCard({
+      ...conv(9),
+      folder_id: 2,
+      pinned_at: "2026-01-01T00:00:00Z",
+    })
+    fireEvent.contextMenu(getByText("conv-9"))
+    fireEvent.click(moveIn()!)
+    expect(Object.keys(manual())).toEqual(["9"])
+  })
+
+  // Taken out while finished and not yet accepted, the row would stay on its
+  // own state and the click would look lost: taking it out accepts it too.
+  it("accepts a finished session as it is taken out", () => {
+    byHand(7)
+    const done = {
+      ...conv(7),
+      status: "pending_review",
+      updated_at: new Date(NOW + 1000).toISOString(),
+    }
+    useConversationSeenStore.setState({
+      scope: "jenny:conversation-seen:v1:local",
+      baselineAt: 0,
+      seen: {},
+      markedUnread: {},
+    })
+    expect(isConversationUnreadNow(done)).toBe(true)
+    const { getByText } = renderCard(done)
+    fireEvent.contextMenu(getByText("conv-7"))
+    fireEvent.click(moveOut()!)
+    expect(manual()).toEqual({})
+    expect(isConversationUnreadNow(done)).toBe(false)
+  })
+
+  it("leaves a read session's marks alone as it is taken out", () => {
+    byHand(7)
+    useConversationSeenStore.setState({
+      scope: "jenny:conversation-seen:v1:local",
+      baselineAt: 0,
+      seen: {},
+      markedUnread: {},
+    })
+    const { getByText } = renderCard(conv(7))
+    fireEvent.contextMenu(getByText("conv-7"))
+    fireEvent.click(moveOut()!)
+    expect(useConversationSeenStore.getState().seen).toEqual({})
+  })
+
+  it("offers it on a chat, whose hidden folder is never listed", () => {
+    const { getByText } = renderCard({
+      ...conv(10),
+      folder_id: 2,
+      kind: "chat",
+    })
+    fireEvent.contextMenu(getByText("conv-10"))
+    expect(moveIn()).not.toBeNull()
+  })
+
+  // Touch has no right-click and no drag: its ⋯ button opens this same menu.
+  it("offers the same item from the touch ⋯ menu", async () => {
+    renderCard(conv(7))
+    fireEvent.click(screen.getByRole("button", { name: "More options" }))
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Move to Working" })
+    )
+    expect(Object.keys(manual())).toEqual(["7"])
+  })
+
+  it("marks a row that is there by hand, in the Working scope only", () => {
+    byHand(7)
+    const inScope = renderCard(conv(7), true)
+    const mark = inScope.container.querySelector("[data-working-manual]")
+    expect(mark).not.toBeNull()
+    expect(mark!.getAttribute("title")).toBe("Added to Working by you")
+    expect(mark!.textContent).toBe("Added to Working by you")
+    cleanup()
+
+    const inMine = renderCard(conv(7), false)
+    expect(inMine.container.querySelector("[data-working-manual]")).toBeNull()
+    cleanup()
+
+    useWorkingScopeStore.setState({ manual: {} })
+    const auto = renderCard({ ...conv(7), status: "in_progress" }, true)
+    expect(auto.container.querySelector("[data-working-manual]")).toBeNull()
+  })
+})
+
+describe("SidebarConversationCard — dragging a row to the Working tab", () => {
+  beforeEach(() => {
+    useConversationDragStore.setState({ active: false })
+    resetAppWorkspaceStore()
+    useAppWorkspaceStore.setState({ folders: [{ id: 1 }] as never })
+  })
+  afterEach(() => {
+    cleanup()
+    resetAppWorkspaceStore()
+  })
+
+  function renderCard(c: DbConversationSummary) {
+    const view = renderWithIntl(
+      <SidebarConversationCard
+        conversation={c}
+        isSelected={false}
+        timeLabel=""
+        onSelect={onSelect}
+        onDoubleClick={onDoubleClick}
+        onRename={onRename}
+        onDelete={onDelete}
+        onStatusChange={onStatusChange}
+      />
+    )
+    return view.container.querySelector<HTMLElement>("[data-conv-key]")!
+  }
+  // jsdom's pointer events carry no `pointerType`: set it on the event.
+  function press(row: HTMLElement, pointerType: string) {
+    const event = new MouseEvent("pointerdown", { bubbles: true, button: 0 })
+    Object.assign(event, { pointerType })
+    act(() => void row.dispatchEvent(event))
+  }
+  function transfer() {
+    const data = new Map<string, string>()
+    return {
+      effectAllowed: "uninitialized",
+      setData: (format: string, value: string) => void data.set(format, value),
+      getData: (format: string) => data.get(format) ?? "",
+      get types() {
+        return Array.from(data.keys())
+      },
+    }
+  }
+
+  it("can be dragged with the mouse, carrying its id", () => {
+    const row = renderCard(conv(7))
+    press(row, "mouse")
+    expect(row.draggable).toBe(true)
+
+    const dataTransfer = transfer()
+    fireEvent.dragStart(row, { dataTransfer })
+    expect(dataTransfer.getData(CONVERSATION_DND_MIME)).toBe("7")
+    expect(dataTransfer.types).toEqual([CONVERSATION_DND_MIME])
+    expect(dataTransfer.effectAllowed).toBe("copy")
+    // The tab shows it can take the row for as long as the drag lasts.
+    expect(useConversationDragStore.getState().active).toBe(true)
+    fireEvent.dragEnd(row, { dataTransfer })
+    expect(useConversationDragStore.getState().active).toBe(false)
+  })
+
+  // A finger's long press opens the menu; a drag would fight it.
+  it("cannot be dragged by touch or pen", () => {
+    const row = renderCard(conv(7))
+    press(row, "mouse")
+    press(row, "touch")
+    expect(row.draggable).toBe(false)
+    press(row, "pen")
+    expect(row.draggable).toBe(false)
+  })
+
+  it("cannot be dragged when the Working scope could not list it", () => {
+    const sub = renderCard({ ...conv(8), parent_id: 7 })
+    press(sub, "mouse")
+    expect(sub.draggable).toBe(false)
+    cleanup()
+
+    const closed = renderCard({ ...conv(9), folder_id: 2 })
+    press(closed, "mouse")
+    expect(closed.draggable).toBe(false)
+  })
+
+  // The desktop webview takes the OS drop before the page sees it: a `drop`
+  // never reaches the tab there, so the row is not draggable at all and the
+  // tab never lights up. The row's menu does the same.
+  it("cannot be dragged on the desktop app", () => {
+    vi.spyOn(transport, "isDesktop").mockReturnValue(true)
+    const row = renderCard(conv(7))
+    press(row, "mouse")
+    expect(row.draggable).toBe(false)
+    const dataTransfer = transfer()
+    // `false`: the drag was refused.
+    expect(fireEvent.dragStart(row, { dataTransfer })).toBe(false)
+    expect(dataTransfer.types).toEqual([])
+    expect(useConversationDragStore.getState().active).toBe(false)
+    vi.restoreAllMocks()
+  })
+
+  it("can drag a pinned session of a closed folder", () => {
+    const row = renderCard({
+      ...conv(9),
+      folder_id: 2,
+      pinned_at: "2026-01-01T00:00:00Z",
+    })
+    press(row, "mouse")
+    expect(row.draggable).toBe(true)
+  })
+
+  it("does not open the session when a drag ends on it", () => {
+    onSelect.mockClear()
+    const row = renderCard(conv(7))
+    press(row, "mouse")
+    const dataTransfer = transfer()
+    fireEvent.dragStart(row, { dataTransfer })
+    fireEvent.dragEnd(row, { dataTransfer })
+    expect(onSelect).not.toHaveBeenCalled()
   })
 })

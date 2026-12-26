@@ -5,11 +5,13 @@ import { settingsTargetFor } from "@/lib/settings-scope"
 import { settingsNavItemsFor, settingsNavSearch } from "./settings-shell"
 
 describe("settingsNavItemsFor", () => {
-  it("drops the Web service page in a browser session and nothing else", () => {
+  it("drops the Web service and Computer use pages in a browser session and nothing else", () => {
     const labels = settingsNavItemsFor("web").map((item) => item.labelKey)
     // There is no second server to configure from inside the one you are
     // already talking to.
     expect(labels).not.toContain("web_service")
+    // 电脑操作只有桌面版能用，网页版不列（#1335 之外单独的一条）。
+    expect(labels).not.toContain("computer_use")
     // The Browser page is mostly a desktop browser engine, but site rules,
     // what a server starting in a terminal does and the terminal's link menu
     // all still decide something here — and this page is the only place they
@@ -18,39 +20,39 @@ describe("settingsNavItemsFor", () => {
     expect(labels).toEqual(
       settingsNavItemsFor("tauri")
         .map((item) => item.labelKey)
-        .filter((label) => label !== "web_service")
+        .filter((label) => label !== "web_service" && label !== "computer_use")
     )
   })
 
-  it("files this computer's app pages first, then the daemon's", () => {
-    const items = settingsNavItemsFor("tauri")
-    const scopes = items.map((item) => item.scope)
-    // Two runs, app then server: the nav renders one heading per run.
-    expect(scopes).toEqual([...scopes].sort())
-    const of = (scope: "app" | "server") =>
-      items.filter((item) => item.scope === scope).map((item) => item.labelKey)
-    expect(of("app")).toEqual([
-      "appearance",
-      "general",
-      "shortcuts",
-      "browser",
-      "computer_use",
-      "system",
+  // 分组、次序、每种身份看到什么：settings-shell.menu.test.tsx
+  it("同一组的页挨在一起：菜单一组画一个标题", () => {
+    const groups = settingsNavItemsFor(
+      "tauri",
+      undefined,
+      false,
+      true,
+      true
+    ).map((item) => item.group)
+    const runs = groups.filter((group, at) => group !== groups[at - 1])
+    expect(runs).toEqual([
+      "mine",
+      "interface",
+      "ai",
+      "environment",
+      "team",
+      "maintenance",
     ])
-    // What an agent on the daemon reads: changing these on a remote window
-    // changes them for that server.
-    expect(of("server")).toEqual(
-      expect.arrayContaining([
-        "agents",
-        "model_providers",
-        "mcp",
-        "skills",
-        "skill_packs",
-        "collaboration",
-        "chat_channels",
-        "web_service",
-      ])
-    )
+  })
+
+  it("菜单里没有「技能包」了：它并进了「技能」", () => {
+    for (const env of ["tauri", "web"] as const) {
+      const hrefs = settingsNavItemsFor(
+        env,
+        settingsTargetFor(env, { mode: "child" }, null)
+      ).map((item) => item.href)
+      expect(hrefs).toContain("/settings/skills")
+      expect(hrefs).not.toContain("/settings/skill-packs")
+    }
   })
 
   it("shows only the app's pages in an app without a local daemon", () => {
@@ -59,12 +61,14 @@ describe("settingsNavItemsFor", () => {
       settingsTargetFor("tauri", { mode: "client" }, null)
     ).map((item) => item.labelKey)
     expect(labels).toEqual([
+      "notifications",
       "appearance",
-      "general",
       "shortcuts",
+      "terminal",
       "browser",
       "computer_use",
       "system",
+      "data",
     ])
     // A window of that app bound to a server edits that server's pages.
     const remote = settingsNavItemsFor(
@@ -79,12 +83,30 @@ describe("settingsNavItemsFor", () => {
       )
     )
     expect(remote.map((item) => item.labelKey)).toContain("agents")
+    // That server is already on, and refuses to be stopped from here.
+    expect(remote.map((item) => item.labelKey)).not.toContain("web_service")
+  })
+
+  it("「系统」是空的地方不列：更新由管理员管的网页版、手机", () => {
+    const has = (mobile: boolean, updatesManaged: boolean) =>
+      settingsNavItemsFor(
+        "web",
+        undefined,
+        mobile,
+        false,
+        true,
+        updatesManaged
+      ).some((item) => item.labelKey === "system")
+    expect(has(false, false)).toBe(true)
+    expect(has(false, true)).toBe(false)
+    expect(has(true, false)).toBe(false)
   })
 
   it("keeps every page on the desktop", () => {
     const labels = settingsNavItemsFor("tauri").map((item) => item.labelKey)
     expect(labels).toContain("web_service")
     expect(labels).toContain("browser")
+    expect(labels).toContain("computer_use")
   })
 })
 
@@ -100,5 +122,11 @@ describe("settingsNavSearch", () => {
       "?remoteConnectionId=3"
     )
     expect(settingsNavSearch("")).toBe("")
+  })
+
+  it("停在哪个标签也不带走：从「模型供应商」去技能再回来，是智能体", () => {
+    expect(settingsNavSearch("?remoteConnectionId=3&tab=providers")).toBe(
+      "?remoteConnectionId=3"
+    )
   })
 })

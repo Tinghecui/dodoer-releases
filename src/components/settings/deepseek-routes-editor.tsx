@@ -8,6 +8,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { loadDeepSeekRoutes, updateDeepSeekRoutes } from "@/lib/api"
+import { usePanelUnsaved } from "@/components/settings/panel-unsaved"
 import type { DeepSeekRoutes } from "@/lib/types"
 
 /**
@@ -81,6 +82,8 @@ export function DeepSeekRoutesEditor() {
     }
   }, [])
 
+  // 没读出来的时候框里是空的，不算改动
+  usePanelUnsaved(routes !== null && !routes.error && draft !== routes.yaml)
   const canSave = canSaveDeepSeekRoutes(routes, draft, saving)
 
   const handleSave = async () => {

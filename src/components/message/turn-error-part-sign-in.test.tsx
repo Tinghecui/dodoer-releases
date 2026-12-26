@@ -3,7 +3,9 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import zhMessages from "@/i18n/messages/zh-CN.json"
+import { resetAiAccountsCapabilityForTests } from "@/lib/cowork/ai-accounts"
 import { resetCoworkInfoForTests } from "@/lib/cowork/info"
+import { takeModelsAccountsRequest } from "@/lib/cowork/models-accounts-link"
 import type { AgentType } from "@/lib/types"
 import { TurnErrorAgentProvider, TurnErrorPart } from "./turn-error-part"
 
@@ -37,6 +39,8 @@ beforeEach(() => {
   h.openUrl.mockClear()
   h.openSettingsWindow.mockClear()
   resetCoworkInfoForTests()
+  resetAiAccountsCapabilityForTests()
+  localStorage.clear()
 })
 
 afterEach(() => {
@@ -63,18 +67,33 @@ describe("TurnErrorPart sign-in failures", () => {
     })
   })
 
-  it("behind the portal, points at its AI accounts (#158)", () => {
-    resetCoworkInfoForTests({
-      product: "Cowork",
-      projectsRoot: null,
-      portal: true,
-      updateDisabled: false,
-    })
+  const PORTAL = {
+    product: "Cowork",
+    projectsRoot: null,
+    portal: true,
+    updateDisabled: false,
+  }
+
+  it("behind the portal, points at models & accounts in Settings, on the agent's section (#158)", () => {
+    resetCoworkInfoForTests(PORTAL)
+    resetAiAccountsCapabilityForTests(true)
     renderLine(RAW, "claude_code")
     expect(screen.getByTestId("turn-error").textContent).toContain(
-      "Claude Code 还没有可用的 AI 账户（或登录已失效）。请到门户「我的账户 → AI 账户」配好，再回来重新发送这条消息。"
+      "Claude Code 还没有可用的账户（或登录已失效）。点「配置模型和账户」配好，再回来重新发送这条消息。"
     )
-    fireEvent.click(screen.getByText("去门户配置 AI 账户"))
+    fireEvent.click(screen.getByText("配置模型和账户"))
+    expect(h.openSettingsWindow).toHaveBeenCalledWith("agents", {
+      agentType: "claude_code",
+    })
+    expect(takeModelsAccountsRequest()).toBe("claude")
+    expect(h.openUrl).not.toHaveBeenCalled()
+  })
+
+  it("behind a portal whose control plane has no ai_accounts, the same button still opens the portal's page", () => {
+    resetCoworkInfoForTests(PORTAL)
+    resetAiAccountsCapabilityForTests(false)
+    renderLine(RAW, "claude_code")
+    fireEvent.click(screen.getByText("配置模型和账户"))
     expect(h.openUrl).toHaveBeenCalledWith(
       "/_cowork/account#ai-accounts-claude"
     )

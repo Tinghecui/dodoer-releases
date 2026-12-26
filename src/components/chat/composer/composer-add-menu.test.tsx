@@ -22,6 +22,7 @@ const shortcuts = {
   officeActions: [],
   skillManagementSupported: false,
   isSkillLocked: () => false,
+  enablingSkillId: null,
   expertLabel: () => "",
   scienceLabel: () => "",
   officeLabel: () => "",

@@ -63,6 +63,40 @@ export function isComposerChromeClick(target: EventTarget | null): boolean {
 }
 
 /**
+ * The expert badge the message opens with (an atom at position 1), and the
+ * range it takes up with the one space that follows it.
+ * `meta.scope === "expert"` is the unambiguous marker — only expert references
+ * carry it (commands/skills don't), so no extra id allow-list is needed (and
+ * an allow-list would false-negative on agent-linked experts → stacking).
+ */
+function leadingExpertBadge(
+  editor: Editor
+): { id: string; range: { from: number; to: number } } | null {
+  const first = editor.state.doc.firstChild
+  const badge = first?.firstChild
+  if (
+    badge?.type.name !== "reference" ||
+    badge.attrs.refType !== "skill" ||
+    badge.attrs.meta?.scope !== "expert"
+  ) {
+    return null
+  }
+  const after = first?.maybeChild(1)
+  const space = after?.isText && after.text?.startsWith(" ") ? 1 : 0
+  return { id: badge.attrs.id, range: { from: 1, to: 2 + space } }
+}
+
+/**
+ * Take a skill back out of the message it was put in front of (its enabling was
+ * undone). Whatever the user wrote stays, and so does another skill picked
+ * since.
+ */
+export function removeExpertReference(editor: Editor, id: string): void {
+  const badge = leadingExpertBadge(editor)
+  if (badge?.id === id) editor.chain().deleteRange(badge.range).run()
+}
+
+/**
  * Insert an expert as the leading inline badge of the message — experts are
  * whole-turn directives the agent inspects first, so the badge goes at the very
  * front (and serializes to `${prefix}${id}` as the first token), never at the
@@ -83,25 +117,11 @@ export function applyExpertReference(
     { type: "text", text: " " },
   ]
 
-  // Replace an existing leading expert badge (atom at pos 1) if any, taking one
-  // following space with it so the replacement doesn't stack spaces.
-  // `meta.scope === "expert"` is the unambiguous marker — only expert references
-  // carry it (commands/skills don't), so no extra id allow-list is needed (and
-  // an allow-list would false-negative on agent-linked experts → stacking).
-  const first = editor.state.doc.firstChild
-  const firstChild = first?.firstChild
-  const isExpertBadge =
-    firstChild?.type.name === "reference" &&
-    firstChild.attrs.refType === "skill" &&
-    firstChild.attrs.meta?.scope === "expert"
-
+  // Replace an existing leading expert badge if any, taking one following
+  // space with it so the replacement doesn't stack spaces.
+  const old = leadingExpertBadge(editor)
   let chain = editor.chain().focus()
-  if (isExpertBadge) {
-    const afterBadge = first?.maybeChild(1)
-    const trailingSpace =
-      afterBadge?.isText && afterBadge.text?.startsWith(" ") ? 1 : 0
-    chain = chain.deleteRange({ from: 1, to: 2 + trailingSpace })
-  }
+  if (old) chain = chain.deleteRange(old.range)
   chain.insertContentAt(1, badge).setTextSelection(3).run()
 }
 

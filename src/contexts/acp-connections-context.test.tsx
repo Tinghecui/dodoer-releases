@@ -12,9 +12,12 @@ import {
 } from "vitest"
 import {
   AcpConnectionsProvider,
+  AUTO_RECONNECT_MIN_GAP_MS,
   CONNECTION_REDISCOVERY_ATTEMPTS,
   CONNECTION_REDISCOVERY_INTERVAL_MS,
+  CONNECTION_REDISCOVERY_SLOW_INTERVAL_MS,
   RATE_LIMITED_CONNECT_RETRY_MS,
+  RECONNECT_AFTER_QUIET_MS,
   STREAM_FLUSH_FRAME_MS,
   STREAM_FLUSH_MAX_MS,
   useAcpActions,
@@ -24,6 +27,7 @@ import {
 import {
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
+  CONNECTION_RECENTLY_SEEN_MS,
   IDLE_SWEEP_INTERVAL_MS,
 } from "@/lib/constants"
 import { DelegationProvider } from "@/contexts/delegation-context"
@@ -31,6 +35,7 @@ import { TaskProvider } from "@/contexts/task-context"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 import { parsePermissionToolCall } from "@/lib/permission-request"
 import { subscribe } from "@/lib/platform"
+import { resetAiAccountsCapabilityForTests } from "@/lib/cowork/ai-accounts"
 import { resetCoworkInfoForTests } from "@/lib/cowork/info"
 import {
   getModelSwitches,
@@ -145,6 +150,7 @@ vi.mock("next-intl", () => ({
 
 vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn(async () => () => {}),
+  onTransportReady: () => () => {},
   getEventStream: () => h.eventStreamValue,
   isDesktop: () => h.isDesktop,
   isRemoteDesktopWindow: () => false,
@@ -326,6 +332,7 @@ beforeEach(() => {
   h.openSettingsWindow.mockClear()
   h.openUrl.mockClear()
   resetCoworkInfoForTests()
+  resetAiAccountsCapabilityForTests()
 })
 
 function latestAttachHandlers(): AttachHandlers {
@@ -9446,7 +9453,7 @@ describe("a `prompting` state whose connection is gone can always recover", () =
 
     // Before the fix this connect() hit the "same params + non-terminal status"
     // fast return and the tab stayed on "responding" forever.
-    expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+    expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn", true)
     expect(h.acpConnect).toHaveBeenCalledTimes(2)
     expect(h.store!.getConnection(TAB)!.connectionId).toBe("respawned-conn")
   })
@@ -9493,7 +9500,7 @@ describe("a `prompting` state whose connection is gone can always recover", () =
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3 * CONNECTION_KEEPALIVE_INTERVAL_MS)
       })
-      expect(h.acpTouchConnection.mock.calls).toEqual([["spawned-conn"]])
+      expect(h.acpTouchConnection.mock.calls).toEqual([["spawned-conn", true]])
 
       await act(async () => resolveProbe(true))
       h.acpTouchConnection.mockResolvedValue(false)
@@ -9501,8 +9508,8 @@ describe("a `prompting` state whose connection is gone can always recover", () =
         await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS)
       })
       expect(h.acpTouchConnection.mock.calls).toEqual([
-        ["spawned-conn"],
-        ["spawned-conn"],
+        ["spawned-conn", true],
+        ["spawned-conn", true],
       ])
       expect(h.store!.getConnection(TAB)?.status).toBe("disconnected")
     } finally {
@@ -9526,7 +9533,7 @@ describe("a `prompting` state whose connection is gone can always recover", () =
       await act(async () => {
         await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS)
       })
-      expect(h.acpTouchConnection.mock.calls).toEqual([["spawned-conn"]])
+      expect(h.acpTouchConnection.mock.calls).toEqual([["spawned-conn", true]])
 
       // connect()'s own liveness check finds the old connection gone and
       // re-spawns while the keepalive probe for it is still in flight.
@@ -9541,7 +9548,10 @@ describe("a `prompting` state whose connection is gone can always recover", () =
       await act(async () => {
         await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS)
       })
-      expect(h.acpTouchConnection).toHaveBeenLastCalledWith("respawned-conn")
+      expect(h.acpTouchConnection).toHaveBeenLastCalledWith(
+        "respawned-conn",
+        true
+      )
 
       // The stale answer for the old id must not settle the replacement.
       await act(async () => resolveOldProbe(false))
@@ -9600,6 +9610,218 @@ describe("a `prompting` state whose connection is gone can always recover", () =
     expect(conn.connectionId).toBe("fresh-conn")
     expect(conn.isViewer).toBe(false)
   })
+})
+
+// Cowork 加的：做完的会话只要标签开着就永远不放掉，是因为保活给每个打开着的标签都
+// 续命。现在续命只给看着的和刚看过不久的，「还在不在」的探测照旧每个都做。
+describe("keepalive renews only what is being looked at", () => {
+  let pageHidden = false
+
+  function setPageHidden(hidden: boolean) {
+    pageHidden = hidden
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+  }
+
+  async function openTab() {
+    render(
+      <AcpConnectionsProvider>
+        <Probe />
+      </AcpConnectionsProvider>
+    )
+    await act(async () => {})
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+    })
+    act(() => {
+      h.actions!.setActiveKey(TAB)
+      h.actions!.registerOpenTabKeys(new Set([TAB]))
+    })
+    h.acpTouchConnection.mockClear()
+  }
+
+  /** 走一轮保活，返回这一轮给后端的请求。 */
+  async function tick(ms = CONNECTION_KEEPALIVE_INTERVAL_MS) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms - CONNECTION_KEEPALIVE_INTERVAL_MS)
+    })
+    h.acpTouchConnection.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS)
+    })
+    return h.acpTouchConnection.mock.calls
+  }
+
+  const RENEWED = [["spawned-conn", true]]
+  const PROBED = [["spawned-conn", false]]
+
+  beforeEach(() => {
+    h.eventStreamValue = null
+    pageHidden = false
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() =>
+      pageHidden ? "hidden" : "visible"
+    )
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it("only probes an open tab that is not on screen, and still settles it when it is gone", async () => {
+    await openTab()
+    expect(await tick()).toEqual(PROBED)
+    expect(h.store!.getConnection(TAB)!.status).not.toBe("disconnected")
+
+    h.acpTouchConnection.mockResolvedValue(false)
+    await tick()
+    expect(h.store!.getConnection(TAB)!.status).toBe("disconnected")
+  })
+
+  it("renews a tab for as long as it is on screen, and for a while after it leaves", async () => {
+    await openTab()
+    let leave = () => {}
+    act(() => {
+      leave = h.actions!.registerOnScreenKey(TAB)
+    })
+    expect(await tick(3 * CONNECTION_RECENTLY_SEEN_MS)).toEqual(RENEWED)
+
+    act(() => leave())
+    expect(
+      await tick(CONNECTION_RECENTLY_SEEN_MS - CONNECTION_KEEPALIVE_INTERVAL_MS)
+    ).toEqual(RENEWED)
+    expect(await tick(2 * CONNECTION_KEEPALIVE_INTERVAL_MS)).toEqual(PROBED)
+  })
+
+  it("stops renewing once the page has been hidden for a while, and renews the moment it is back", async () => {
+    await openTab()
+    act(() => {
+      h.actions!.registerOnScreenKey(TAB)
+    })
+    setPageHidden(true)
+    expect(
+      await tick(CONNECTION_RECENTLY_SEEN_MS - CONNECTION_KEEPALIVE_INTERVAL_MS)
+    ).toEqual(RENEWED)
+    expect(await tick(2 * CONNECTION_KEEPALIVE_INTERVAL_MS)).toEqual(PROBED)
+
+    h.acpTouchConnection.mockClear()
+    setPageHidden(false)
+    expect(h.acpTouchConnection.mock.calls).toEqual(RENEWED)
+  })
+
+  it("keeps a tab that moved to another pane: the old view letting go does not take the new one along", async () => {
+    await openTab()
+    act(() => {
+      const leaveOldPane = h.actions!.registerOnScreenKey(TAB)
+      h.actions!.registerOnScreenKey(TAB)
+      leaveOldPane()
+    })
+    expect(await tick(2 * CONNECTION_RECENTLY_SEEN_MS)).toEqual(RENEWED)
+  })
+
+  it("renews a surface that is not a tab while it is registered", async () => {
+    await openTab()
+    act(() => h.actions!.registerLiveSurfaceKeys("canvas", new Set([TAB])))
+    expect(await tick(2 * CONNECTION_RECENTLY_SEEN_MS)).toEqual(RENEWED)
+  })
+
+  // 离开满 10 分钟的早就不续命了，后端随时会收。点回来等下一轮保活（最多半分钟）
+  // 才续的话，正好会在用户看着的时候被收掉。
+  it("renews a tab the moment it comes back on screen, not at the next round", async () => {
+    await openTab()
+    expect(await tick(2 * CONNECTION_RECENTLY_SEEN_MS)).toEqual(PROBED)
+
+    h.acpTouchConnection.mockClear()
+    act(() => {
+      h.actions!.registerOnScreenKey(TAB)
+    })
+    expect(h.acpTouchConnection.mock.calls).toEqual(RENEWED)
+  })
+
+  it("renews a surface that is not a tab the moment it is registered", async () => {
+    await openTab()
+    act(() => h.actions!.registerLiveSurfaceKeys("canvas", new Set([TAB])))
+    expect(h.acpTouchConnection.mock.calls).toEqual(RENEWED)
+  })
+
+  it("renews a tab that comes back while a probe that renews nothing is still out", async () => {
+    await openTab()
+    h.acpTouchConnection.mockReturnValue(new Promise<boolean>(() => {}))
+    expect(await tick()).toEqual(PROBED)
+
+    h.acpTouchConnection.mockClear()
+    act(() => {
+      h.actions!.registerOnScreenKey(TAB)
+    })
+    expect(h.acpTouchConnection.mock.calls).toEqual(RENEWED)
+  })
+
+  it("does not renew a tab put on screen while the page itself is hidden", async () => {
+    await openTab()
+    setPageHidden(true)
+    act(() => {
+      h.actions!.registerOnScreenKey(TAB)
+    })
+    expect(h.acpTouchConnection).not.toHaveBeenCalled()
+  })
+
+  // 后端的回收也放过忙着的，但有时限：智能体自己发起的一轮跑过一小时，又正好卡在一条
+  // 几分钟没输出的命令上，后端就当它闲着。以前打开着的标签一直续命，兜得住这种。
+  const TURN = {
+    task_id: "autonomous-turn-1",
+    spawned: true,
+    name: "Claude is working",
+    task_type: "turn",
+    can_stop: true,
+  }
+  it.each([
+    [
+      "a turn it started on its own",
+      { type: "async_task", delta: TURN },
+      {
+        type: "async_task",
+        delta: { task_id: TURN.task_id, state: "completed" },
+      },
+    ],
+    [
+      "a question waiting for an answer",
+      { type: "question_request", question_id: "q-1", questions: [] },
+      { type: "question_resolved", question_id: "q-1" },
+    ],
+    [
+      "a plan waiting for approval",
+      {
+        type: "plan_approval_request",
+        approval_id: "p-1",
+        tool_call_id: "call-1",
+        plan_markdown: "plan",
+      },
+      { type: "plan_approval_resolved", approval_id: "p-1" },
+    ],
+  ])(
+    "keeps renewing a tab nobody looks at for as long as it has %s",
+    async (_what, begin, end) => {
+      vi.mocked(subscribe).mockClear()
+      await openTab()
+      const onEvent = vi.mocked(subscribe).mock.calls[0]![1] as (
+        envelope: EventEnvelope
+      ) => void
+      const emit = (seq: number, event: object) =>
+        act(() => {
+          onEvent({
+            seq,
+            connection_id: "spawned-conn",
+            ...event,
+          } as EventEnvelope)
+        })
+      emit(1, begin)
+      expect(await tick(2 * CONNECTION_RECENTLY_SEEN_MS)).toEqual(RENEWED)
+      emit(2, end)
+      expect(await tick()).toEqual(PROBED)
+    }
+  )
 })
 
 // Teardown races around the awaits inside `connect()`. Every one of them can
@@ -11504,13 +11726,14 @@ describe("AIR session failures are told as notifications", () => {
     ).toEqual(["action.login"])
   })
 
-  it("behind the Cowork portal, sends the Sign in button to the portal's AI accounts (#158)", async () => {
+  it("behind the Cowork portal, sends the Sign in button to models & accounts in Settings (#158)", async () => {
     resetCoworkInfoForTests({
       product: "Cowork",
       projectsRoot: null,
       portal: true,
       updateDisabled: false,
     })
+    resetAiAccountsCapabilityForTests(true)
     const handlers = await connectOwner()
     startTurn(handlers)
     emit(handlers, {
@@ -11522,33 +11745,34 @@ describe("AIR session failures are told as notifications", () => {
     })
 
     expect(h.toastError).toHaveBeenCalledTimes(1)
-    // The line says where to go, in the Cowork catalogue (not settings).
-    expect(h.toastError.mock.calls[0][0]).toContain("My account → AI accounts")
+    // The line names the button, in the Cowork catalogue.
+    expect(h.toastError.mock.calls[0][0]).toContain("Set up models & accounts")
     expect(h.store!.getConnection(TAB)!.error).toContain(
-      "My account → AI accounts"
+      "Set up models & accounts"
     )
     const options = toastOptions(h.toastError.mock.calls[0])
-    expect(options.action?.label).toBe("Set up AI accounts in the portal")
+    expect(options.action?.label).toBe("Set up models & accounts")
     act(() => options.action!.onClick())
-    expect(h.openUrl).toHaveBeenCalledWith(
-      "/_cowork/account#ai-accounts-claude"
-    )
-    expect(h.openSettingsWindow).not.toHaveBeenCalled()
+    expect(h.openSettingsWindow).toHaveBeenCalledWith("agents", {
+      agentType: "claude_code",
+    })
+    expect(h.openUrl).not.toHaveBeenCalled()
   })
 
-  it("behind the portal, the typed record's Sign in goes to the portal too", async () => {
+  it("behind the portal, on a control plane without ai_accounts, the typed record's Sign in still goes to the portal", async () => {
     resetCoworkInfoForTests({
       product: "Cowork",
       projectsRoot: null,
       portal: true,
       updateDisabled: false,
     })
+    resetAiAccountsCapabilityForTests(false)
     const handlers = await connectOwner()
     startTurn(handlers)
     emit(handlers, { type: "session_failure", record: failure() })
 
     const options = toastOptions(h.toastError.mock.calls[0])
-    expect(options.action?.label).toBe("Set up AI accounts in the portal")
+    expect(options.action?.label).toBe("Set up models & accounts")
     act(() => options.action!.onClick())
     expect(h.openUrl).toHaveBeenCalledWith(
       "/_cowork/account#ai-accounts-claude"
@@ -12791,7 +13015,7 @@ describe("re-discovering a conversation's connection after the old one is gone",
     }
   })
 
-  it("stops looking after a bounded number of tries and never spawns an agent", async () => {
+  it("slows down after a bounded number of tries and never spawns an agent for a tab nobody looks at", async () => {
     vi.useFakeTimers()
     try {
       const handlers = await promptingConversationTab()
@@ -12807,8 +13031,53 @@ describe("re-discovering a conversation's connection after the old one is gone",
       expect(h.acpFindConnectionForConversation).toHaveBeenCalledTimes(
         CONNECTION_REDISCOVERY_ATTEMPTS
       )
+      h.acpFindConnectionForConversation.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(
+          10 * CONNECTION_REDISCOVERY_SLOW_INTERVAL_MS
+        )
+      })
+      expect(h.acpFindConnectionForConversation).toHaveBeenCalledTimes(10)
       expect(h.acpConnect).toHaveBeenCalledTimes(1)
       expect(h.store!.getConnection(TAB)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // 停在「未连接」的时候，后端可能自己把对话接回来（排着的消息、定时任务），智能体
+  // 接着就提问、等批准。以前找满一分钟就不找了，问题在页面上看不到，它一直卡着等。
+  it("still attaches when the backend resumes the conversation long after the connection went away", async () => {
+    vi.useFakeTimers()
+    try {
+      const handlers = await promptingConversationTab()
+      act(() => {
+        handlers.onDetached("connection_gone")
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20 * 60_000)
+      })
+      expect(h.store!.getConnection(TAB)).toBeUndefined()
+
+      h.acpFindConnectionForConversation.mockResolvedValue({
+        connection_id: "resumed-conn",
+        event_seq: 3,
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(
+          CONNECTION_REDISCOVERY_SLOW_INTERVAL_MS
+        )
+      })
+      expect(h.store!.getConnection(TAB)!.connectionId).toBe("resumed-conn")
+      emitAcpEvent(latestAttachHandlers(), {
+        seq: 1,
+        connection_id: "resumed-conn",
+        type: "question_request",
+        question_id: "q-1",
+        questions: [],
+      } as unknown as EventEnvelope)
+      expect(h.store!.getConnection(TAB)!.pendingAskQuestion).not.toBeNull()
+      expect(h.acpConnect).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }
@@ -12836,5 +13105,322 @@ describe("re-discovering a conversation's connection after the old one is gone",
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+// 连接在用户看着的时候没了（闲得久了，点回来晚了一步；电脑睡了一觉）：标签一直是
+// 选中的，自动连接不会重跑，页面要自己连回来，不用切标签。
+describe("a connection that goes away while its conversation is on screen", () => {
+  let pageHidden = false
+
+  function setPageHidden(hidden: boolean) {
+    pageHidden = hidden
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+  }
+
+  async function wait(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  interface PaneProps {
+    sessionId?: string
+    conversationId?: number
+  }
+
+  // 真的界面 hook：补连用什么参数由它定。
+  function Pane({ sessionId, conversationId }: PaneProps) {
+    useConnectionLifecycle({
+      contextKey: TAB,
+      agentType: "claude_code",
+      isActive: true,
+      workingDir: "/tmp/x",
+      sessionId,
+      conversationId,
+    })
+    return null
+  }
+
+  const SAVED: PaneProps = { sessionId: "sess-1", conversationId: 42 }
+
+  function tree(pane: PaneProps) {
+    return (
+      <AcpConnectionsProvider>
+        <TaskProvider>
+          <Probe />
+          <Pane {...pane} />
+        </TaskProvider>
+      </AcpConnectionsProvider>
+    )
+  }
+
+  /** 打开一个会话，连上以后就闲着。 */
+  async function openTab(pane: PaneProps = SAVED, onScreen = true) {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    const view = render(tree(pane))
+    act(() => h.actions!.registerOpenTabKeys(new Set([TAB])))
+    await wait(0)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    if (onScreen) {
+      act(() => {
+        h.actions!.registerOnScreenKey(TAB)
+      })
+    }
+    h.acpConnect.mockClear()
+    h.acpConnect.mockResolvedValue("second-conn")
+    return view
+  }
+
+  /** 网页版：同上，再过一阵子没有动静。 */
+  async function idleTab(pane?: PaneProps, onScreen?: boolean) {
+    const view = await openTab(pane, onScreen)
+    const handlers = latestAttachHandlers()
+    emitAcpEvent(handlers, event(1, "connected"))
+    await wait(3 * RECONNECT_AFTER_QUIET_MS)
+    h.acpFindConnectionForConversation.mockClear()
+    return { ...handlers, rerender: view.rerender }
+  }
+
+  function event(seq: number, status: string): EventEnvelope {
+    return {
+      seq,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status,
+    } as EventEnvelope
+  }
+
+  /** 后端收掉一条连接，网页这边先后收到的两样东西。 */
+  function reap(handlers: AttachHandlers, seq = 2) {
+    emitAcpEvent(handlers, event(seq, "disconnected"))
+    act(() => {
+      handlers.onDetached("connection_gone")
+    })
+  }
+
+  beforeEach(() => {
+    pageHidden = false
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() =>
+      pageHidden ? "hidden" : "visible"
+    )
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it("reconnects by itself, once, into the same session", async () => {
+    const handlers = await idleTab()
+    reap(handlers)
+    await wait(CONNECTION_REDISCOVERY_INTERVAL_MS)
+
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    expect(h.acpConnect.mock.calls[0]!.slice(0, 3)).toEqual([
+      "claude_code",
+      "/tmp/x",
+      "sess-1",
+    ])
+    expect(h.store!.getConnection(TAB)!.connectionId).toBe("second-conn")
+    await wait(10 * 60_000)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("reconnects when the liveness probe is what finds it gone", async () => {
+    await idleTab()
+    h.acpTouchConnection.mockResolvedValueOnce(false)
+    await wait(
+      CONNECTION_KEEPALIVE_INTERVAL_MS + CONNECTION_REDISCOVERY_INTERVAL_MS
+    )
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    expect(h.store!.getConnection(TAB)!.connectionId).toBe("second-conn")
+  })
+
+  it("reconnects on desktop, where the status event is all there is", async () => {
+    h.eventStreamValue = null
+    vi.mocked(subscribe).mockClear()
+    await openTab()
+    await wait(RECONNECT_AFTER_QUIET_MS)
+    const onEvent = vi
+      .mocked(subscribe)
+      .mock.calls.find(([name]) => name === "acp://event")![1] as (
+      envelope: EventEnvelope
+    ) => void
+    act(() => onEvent(event(1, "disconnected")))
+    expect(h.store!.getConnection(TAB)!.status).toBe("disconnected")
+
+    await wait(CONNECTION_REDISCOVERY_INTERVAL_MS)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    expect(h.store!.getConnection(TAB)!.connectionId).toBe("second-conn")
+  })
+
+  // 智能体进程一直用着原来的会话号，`/clear` 以后对话记的是新的那个。照原来的号
+  // 连，清空前的内容就回来了。
+  it("resumes the session the conversation is on now, not the one the agent started with", async () => {
+    const handlers = await idleTab()
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "session_started",
+      session_id: "sess-1",
+    } as EventEnvelope)
+    handlers.rerender(tree({ ...SAVED, sessionId: "sess-after-clear" }))
+    await wait(RECONNECT_AFTER_QUIET_MS)
+    reap(handlers, 3)
+    await wait(CONNECTION_REDISCOVERY_INTERVAL_MS)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    expect(h.acpConnect.mock.calls[0]![2]).toBe("sess-after-clear")
+  })
+
+  it("joins a connection the backend already has instead of spawning another", async () => {
+    const handlers = await idleTab()
+    h.acpFindConnectionForConversation.mockResolvedValue({
+      connection_id: "resumed-conn",
+      event_seq: 3,
+    })
+    reap(handlers)
+    await wait(CONNECTION_REDISCOVERY_INTERVAL_MS)
+    expect(h.store!.getConnection(TAB)!.connectionId).toBe("resumed-conn")
+    expect(h.acpConnect).not.toHaveBeenCalled()
+  })
+
+  it("starts a draft over: nothing was said, so there is no session to resume", async () => {
+    const handlers = await idleTab({})
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "session_started",
+      session_id: "never-saved",
+    } as EventEnvelope)
+    await wait(RECONNECT_AFTER_QUIET_MS)
+    reap(handlers, 3)
+    await wait(CONNECTION_REDISCOVERY_INTERVAL_MS)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    expect(h.acpConnect.mock.calls[0]!.slice(0, 3)).toEqual([
+      "claude_code",
+      "/tmp/x",
+      undefined,
+    ])
+    expect(h.acpFindConnectionForConversation).not.toHaveBeenCalled()
+  })
+
+  it("leaves a tab nobody looks at alone until it is shown", async () => {
+    const handlers = await idleTab(SAVED, false)
+    reap(handlers)
+    await wait(5 * 60_000)
+    expect(h.acpConnect).not.toHaveBeenCalled()
+
+    await act(async () => {
+      h.actions!.registerOnScreenKey(TAB)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("waits for a hidden page to come back, then reconnects at once", async () => {
+    const handlers = await idleTab()
+    setPageHidden(true)
+    reap(handlers)
+    await wait(5 * 60_000)
+    expect(h.acpConnect).not.toHaveBeenCalled()
+
+    setPageHidden(false)
+    await wait(0)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not spawn an agent for a connection somebody ended right after its turn", async () => {
+    // 任务、自动化跑完一轮就断开自己的连接。
+    const handlers = await idleTab()
+    emitAcpEvent(handlers, event(2, "prompting"))
+    await wait(5 * 60_000)
+    emitAcpEvent(handlers, event(3, "connected"))
+    reap(handlers, 4)
+    await wait(5 * 60_000)
+    expect(h.acpConnect).not.toHaveBeenCalled()
+  })
+
+  it("does not bring back an agent that exited with an error", async () => {
+    const handlers = await idleTab()
+    emitAcpEvent(handlers, event(2, "error"))
+    reap(handlers, 3)
+    await wait(5 * 60_000)
+    expect(h.acpConnect).not.toHaveBeenCalled()
+  })
+
+  it("does not keep restarting an agent that will not stay up", async () => {
+    const handlers = await idleTab()
+    reap(handlers)
+    await wait(CONNECTION_REDISCOVERY_INTERVAL_MS)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+
+    await wait(AUTO_RECONNECT_MIN_GAP_MS / 2)
+    act(() => {
+      latestAttachHandlers().onDetached("connection_gone")
+    })
+    await wait(10 * 60_000)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not take a failed lookup for an answer: offline, it waits", async () => {
+    const handlers = await idleTab()
+    h.acpFindConnectionForConversation.mockRejectedValue(new Error("offline"))
+    reap(handlers)
+    await wait(CONNECTION_REDISCOVERY_INTERVAL_MS)
+    expect(h.acpConnect).not.toHaveBeenCalled()
+
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    await wait(CONNECTION_REDISCOVERY_INTERVAL_MS)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps looking for the conversation's connection when reconnecting fails", async () => {
+    const handlers = await idleTab()
+    h.acpConnect.mockRejectedValue(new Error("no agent today"))
+    reap(handlers)
+    await wait(5 * 60_000)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+
+    h.acpFindConnectionForConversation.mockResolvedValue({
+      connection_id: "resumed-conn",
+      event_seq: 3,
+    })
+    await wait(CONNECTION_REDISCOVERY_SLOW_INTERVAL_MS)
+    expect(h.store!.getConnection(TAB)!.connectionId).toBe("resumed-conn")
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  // 切回标签时网络还没好、后端起不来智能体：连接一次都没建成，也不能就此不找了。
+  it("looks for the conversation's connection after a connect that never got anywhere", async () => {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpConnect.mockRejectedValue(new Error("no agent today"))
+    render(tree(SAVED))
+    act(() => h.actions!.registerOpenTabKeys(new Set([TAB])))
+    await wait(5 * 60_000)
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+
+    h.acpFindConnectionForConversation.mockResolvedValue({
+      connection_id: "resumed-conn",
+      event_seq: 3,
+    })
+    await wait(CONNECTION_REDISCOVERY_SLOW_INTERVAL_MS)
+    expect(h.store!.getConnection(TAB)!.connectionId).toBe("resumed-conn")
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves a connection this page closed itself closed", async () => {
+    const handlers = await idleTab()
+    h.acpDisconnect.mockImplementation(async () => {
+      reap(handlers)
+    })
+    await act(async () => {
+      await h.actions!.disconnect(TAB)
+    })
+    await wait(5 * 60_000)
+    expect(h.acpConnect).not.toHaveBeenCalled()
   })
 })

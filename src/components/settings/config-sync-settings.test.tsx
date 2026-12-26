@@ -11,20 +11,26 @@ const env = vi.hoisted(() => ({
   desktop: true,
   remoteId: null as string | null,
   portal: false,
+  asked: false,
 }))
 
-// 门户模式由 Cowork 信息里的 portal 决定（#1648）。
-vi.mock("@/lib/cowork/info", () => ({
-  useCoworkInfo: () =>
-    env.portal
+// 门户模式由 Cowork 信息里的 portal 决定（#1648）。`asked`：信息还没读到时
+// 就点了，被拒以后再问服务器一次，答的是不是门户。
+vi.mock("@/lib/cowork/info", () => {
+  const info = (portal: boolean) =>
+    portal
       ? {
           product: "Cowork",
           projectsRoot: null,
           portal: true,
           updateDisabled: false,
         }
-      : null,
-}))
+      : null
+  return {
+    useCoworkInfo: () => info(env.portal),
+    loadCoworkInfo: async () => info(env.portal || env.asked),
+  }
+})
 
 vi.mock("@/lib/platform", () => ({
   isDesktop: () => env.desktop,
@@ -156,6 +162,7 @@ beforeEach(() => {
   env.desktop = true
   env.remoteId = null
   env.portal = false
+  env.asked = false
   vi.mocked(getConfigSyncSettings).mockResolvedValue({ ...SAVED })
   vi.mocked(getConfigSyncState).mockResolvedValue({
     lastUploadedSha256: null,
@@ -847,6 +854,7 @@ describe("ConfigSyncSettings — portal mode blocks export and upload", () => {
   })
 
   it("explains a permission_denied export instead of echoing the server", async () => {
+    env.asked = true
     vi.mocked(exportConfigToFile).mockRejectedValue({
       code: "permission_denied",
       message:
@@ -864,6 +872,7 @@ describe("ConfigSyncSettings — portal mode blocks export and upload", () => {
   })
 
   it("explains a permission_denied upload instead of echoing the server", async () => {
+    env.asked = true
     vi.mocked(uploadConfigNow).mockRejectedValue({
       code: "permission_denied",
       message:
@@ -875,5 +884,68 @@ describe("ConfigSyncSettings — portal mode blocks export and upload", () => {
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith(t.portalUploadDisabled)
     )
+  })
+
+  // 写文件被系统拒绝，和门户拒绝导出是同一个代号（permission_denied）
+  const DENIED = {
+    code: "permission_denied",
+    message: "Permission denied",
+    detail: "Permission denied (os error 13)",
+  }
+
+  it("says the folder is not writable when that is what stopped the export", async () => {
+    vi.mocked(exportConfigToFile).mockRejectedValue(DENIED)
+    await renderLoaded()
+
+    fireEvent.click(screen.getByRole("button", { name: t.exportButton }))
+    fireEvent.click(
+      await screen.findByRole("button", { name: t.exportConfirmAction })
+    )
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError).toHaveBeenCalledWith(t.exportNoPermission)
+  })
+
+  it("does not blame a folder in a browser, which picks none", async () => {
+    env.desktop = false
+    vi.mocked(exportConfigToFile).mockRejectedValue(DENIED)
+    await renderLoaded()
+
+    fireEvent.click(screen.getByRole("button", { name: t.exportButton }))
+    fireEvent.click(
+      await screen.findByRole("button", { name: t.exportConfirmAction })
+    )
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError).toHaveBeenCalledWith(DENIED.detail)
+  })
+
+  it("does not blame the portal for an upload refused elsewhere", async () => {
+    vi.mocked(uploadConfigNow).mockRejectedValue(DENIED)
+    await renderLoaded()
+
+    fireEvent.click(screen.getByRole("button", { name: t.uploadButton }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError).toHaveBeenCalledWith(DENIED.detail)
+  })
+})
+
+describe("ConfigSyncSettings — the password store cannot be used", () => {
+  /// What the backend sends (`credentials.rs` `store`). A store it cannot READ
+  /// is taken for an empty one and never reported; saving is where it shows.
+  it("says why the password was not saved", async () => {
+    const detail =
+      "token store /data/tokens.json is not readable JSON: expected value; fix or remove it"
+    vi.mocked(updateConfigSyncSettings).mockRejectedValue({
+      code: "io_error",
+      message: "Failed to store the config sync credential",
+      detail,
+    })
+    const { container } = await renderLoaded()
+    const password = container.querySelector(
+      "#config-sync-password"
+    ) as HTMLInputElement
+    fireEvent.change(password, { target: { value: "s3cret" } })
+    fireEvent.click(screen.getByRole("button", { name: t.saveButton }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(detail))
+    expect(password.value).toBe("s3cret")
   })
 })

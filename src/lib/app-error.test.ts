@@ -7,6 +7,7 @@ import {
   isServerUnreachableError,
   isRemoteTokenRejected,
   toErrorMessage,
+  toLocalizedErrorMessage,
 } from "./app-error"
 
 afterEach(() => {
@@ -51,6 +52,42 @@ describe("toErrorMessage for a request that got no response", () => {
 })
 
 // #366: 窗口口令被拒（代理打了标记）和命令自己登录失败要分得开。
+// A config text saved behind the portal, with an array item changed whose
+// secret is masked (`restore_json` in src-tauri/src/cowork.rs).
+describe("a masked array item that cannot be told", () => {
+  const refused = {
+    code: "invalid_input",
+    message: "Nothing was saved: cannot tell which stored secret belongs to …",
+    i18n_key: "cowork.maskedItemUnknown",
+    i18n_params: { places: "servers #2 (second) db_pass" },
+  }
+
+  it("says which one and what to type, in the page's language", () => {
+    document.documentElement.lang = "zh-CN"
+    expect(toErrorMessage(refused)).toBe(
+      "没有保存：认不准 servers #2 (second) db_pass 原来存的是哪个密钥。请在那里填上真正的值（现在显示的是 ********），再保存一次。原来的配置没有动。"
+    )
+    document.documentElement.lang = "de"
+    expect(toErrorMessage(refused)).toMatch(
+      /^Nicht gespeichert: .* servers #2 \(second\) db_pass /
+    )
+  })
+
+  it("says the same on a page that translates its own errors", () => {
+    document.documentElement.lang = "en"
+    // As next-intl answers for a key its messages do not have.
+    const translate = (key: string) => `AcpAgentSettings.${key}`
+    expect(toLocalizedErrorMessage(refused, translate)).toBe(
+      toErrorMessage(refused)
+    )
+    expect(toErrorMessage(refused)).toMatch(/^Not saved: /)
+    const other = { ...refused, i18n_key: "claudeSettings.badValue" }
+    expect(toLocalizedErrorMessage(other, translate)).toBe(
+      "AcpAgentSettings.claudeSettings.badValue"
+    )
+  })
+})
+
 describe("toErrorMessage for a plain error body", () => {
   it("takes the error field of { error } bodies instead of printing JSON", () => {
     expect(toErrorMessage({ error: "qa injected 500" })).toBe("qa injected 500")

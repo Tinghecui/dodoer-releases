@@ -248,6 +248,7 @@ export function CodexModelListEditor({
   onChange: rawOnChange,
   readOnly = false,
   endpoint = null,
+  showDefault = true,
 }: {
   value: CodexModelConfig
   onChange: (next: CodexModelConfig) => void
@@ -255,6 +256,9 @@ export function CodexModelListEditor({
   /** Where a provider's own list would come from. `null` offers codex's
    *  built-in list only (no provider to ask, e.g. the ChatGPT subscription). */
   endpoint?: CodexCatalogEndpoint | null
+  /** `false` when the model Codex runs is set elsewhere, not by this list:
+   *  no model is starred as the default. */
+  showDefault?: boolean
 }) {
   const t = useTranslations("CodexModelEditor")
   const ts = useTranslations("CodexModelEditor.catalogSource")
@@ -340,8 +344,9 @@ export function CodexModelListEditor({
     format === "openai_list" ? selected : shownOfficials.map((m) => m.slug)
   const isShown = (slug: string) =>
     customs.some((c) => c.slug === slug) || shownSlugs.includes(slug)
-  const effectiveDefault =
-    value.default && isShown(value.default)
+  const effectiveDefault = !showDefault
+    ? undefined
+    : value.default && isShown(value.default)
       ? value.default
       : (customs[0]?.slug ?? shownSlugs[0])
 

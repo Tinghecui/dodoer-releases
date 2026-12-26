@@ -9,7 +9,6 @@ import {
   Server,
   UserRound,
 } from "lucide-react"
-import { toast } from "sonner"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -49,9 +48,9 @@ import { cn } from "@/lib/utils"
  * also gets an "upgrade" entry (and a dot on the trigger) that opens the
  * portal's version page; the upgrade itself happens there.
  *
- * In the browser it also offers "Open in desktop app" (a one-time
- * `codeg://cowork/connect` link from the portal); not in the iOS shell, where
- * no desktop app is there to take the link.
+ * In the browser it also offers "Open in desktop app" (the portal's Desktop
+ * card, in a new tab); not in the iOS shell, where no desktop app is there to
+ * take the link.
  *
  * In a desktop window bound to a remote Cowork workspace the menu keeps only
  * "My account" (opened in the system browser): the upgrade hint and sign-out
@@ -167,17 +166,7 @@ export function CoworkAccountMenu({
             </>
           )}
           {portal && coworkCanOpenInDesktop() && (
-            <DropdownMenuItem
-              onSelect={() => {
-                openCoworkInDesktop().catch((err: unknown) => {
-                  toast.error(
-                    t("openInDesktopFailed", {
-                      message: err instanceof Error ? err.message : String(err),
-                    })
-                  )
-                })
-              }}
-            >
+            <DropdownMenuItem onSelect={() => openCoworkInDesktop()}>
               <MonitorDown className="h-3.5 w-3.5 shrink-0" />
               {t("openInDesktop")}
             </DropdownMenuItem>

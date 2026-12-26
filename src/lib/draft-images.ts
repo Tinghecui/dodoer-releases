@@ -162,7 +162,35 @@ export function subscribeDraftImageIndex(listener: () => void): () => void {
   }
 }
 
+const foreignIndexListeners = new Set<() => void>()
+let foreignIndexBound = false
+
+// 索引整份缓存在内存里、整份写回：别的标签页改过以后不重读，这一页下次写就会
+// 把它清掉的写回来、把它新存的抹掉。
+function bindForeignIndex(): void {
+  if (foreignIndexBound || typeof window === "undefined") return
+  foreignIndexBound = true
+  window.addEventListener("storage", (event) => {
+    if (event.key !== INDEX_STORAGE_KEY) return
+    indexCache = null
+    for (const listener of Array.from(indexListeners)) listener()
+    for (const listener of Array.from(foreignIndexListeners)) listener()
+  })
+}
+
+/** 别的标签页改了索引（存了、清了某份草稿的图片）时通知。 */
+export function subscribeForeignDraftImageIndex(
+  listener: () => void
+): () => void {
+  bindForeignIndex()
+  foreignIndexListeners.add(listener)
+  return () => {
+    foreignIndexListeners.delete(listener)
+  }
+}
+
 function readIndex(): Record<string, number> {
+  bindForeignIndex()
   if (indexCache) return indexCache
   let parsed: Record<string, number> = {}
   try {
@@ -340,7 +368,8 @@ export function loadDraftImages(draftKey: string): Promise<StoredDraftImage[]> {
     if (changed() || !hasStoredDraftImages(draftKey)) return []
     try {
       const images = (await store.get(draftKey)) ?? []
-      if (changed()) return []
+      // 索引也再看一眼：读的这段时间里别的标签页可能把它发出去了
+      if (changed() || !hasStoredDraftImages(draftKey)) return []
       const valid = images.filter(
         (image) =>
           image &&

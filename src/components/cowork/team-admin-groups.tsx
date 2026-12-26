@@ -508,13 +508,19 @@ function GroupCard({
 export function TeamAdminGroups({
   admin,
   portalUrl,
+  onMembers,
 }: {
   /** 兼管理员：全部操作；否则是组长视角。 */
   admin: boolean
   portalUrl: string | null
+  /** 组长看得到的人（几个组合在一起）读到了、变了。 */
+  onMembers?: (members: readonly AdminGroupMember[]) => void
 }) {
   const t = useTranslations("CoworkTeam")
   const [groups, setGroups] = useState<AdminGroup[] | null>(null)
+  useEffect(() => {
+    if (groups) onMembers?.(groups.flatMap((group) => group.members))
+  }, [groups, onMembers])
   const [loadError, setLoadError] = useState<CoworkTeamError | null>(null)
   const [users, setUsers] = useState<AdminUser[] | null>(null)
   const [deleting, setDeleting] = useState<AdminGroup | null>(null)

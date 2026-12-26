@@ -58,8 +58,12 @@ impl SessionPrefs {
 const CONVERSATION_KEY_PREFIX: &str = "cowork.session_prefs.conversation.";
 const DEFAULT_KEY_PREFIX: &str = "cowork.session_prefs.default.";
 const SWITCHES_KEY_PREFIX: &str = "cowork.model_switches.conversation.";
+/// Which model answered (`acp::model_answer`). Apart from the switches: a
+/// build that does not know these phases would read a list holding one as
+/// empty, and write that back.
+const ANSWERS_KEY_PREFIX: &str = "cowork.model_answers.conversation.";
 
-/// How many settled model switches a conversation keeps for its timeline.
+/// How many entries of each kind a conversation keeps for its timeline.
 const SWITCHES_KEPT: usize = 100;
 
 /// How long a user's pick waits for the agent's answer. Past it the request is
@@ -72,6 +76,10 @@ fn conversation_key(conversation_id: i32) -> String {
 
 fn switches_key(conversation_id: i32) -> String {
     format!("{SWITCHES_KEY_PREFIX}{conversation_id}")
+}
+
+fn answers_key(conversation_id: i32) -> String {
+    format!("{ANSWERS_KEY_PREFIX}{conversation_id}")
 }
 
 fn default_key(agent_type: AgentType) -> String {
@@ -256,9 +264,14 @@ pub async fn record_model_switch(
     state: &Arc<RwLock<SessionState>>,
     switch: &ModelSwitchInfo,
 ) -> Result<(), DbError> {
+    let answers = [
+        ModelSwitchPhase::AnsweredByOther,
+        ModelSwitchPhase::AnsweredAsPicked,
+    ];
+    let is_answer = answers.is_empty();
     // A cancelled one was never sent; one under way is not settled yet.
     let kept = [ModelSwitchPhase::Applied, ModelSwitchPhase::Failed];
-    if !kept.contains(&switch.phase) {
+    if !is_answer && !kept.contains(&switch.phase) {
         return Ok(());
     }
     if switch.phase == ModelSwitchPhase::Applied {
@@ -276,8 +289,20 @@ pub async fn record_model_switch(
             None => return Ok(()),
         },
     };
-    let mut switches = list_model_switches(db, conversation_id).await?;
+    let key = if is_answer {
+        answers_key(conversation_id)
+    } else {
+        switches_key(conversation_id)
+    };
+    let mut switches = load_switches(db, &key).await?;
     if switches.iter().any(|s| s.id == switch.id) {
+        return Ok(());
+    }
+    // "As picked" only takes back what the last reply left standing.
+    let last = switches.last().map(|s| s.phase);
+    if switch.phase == ModelSwitchPhase::AnsweredAsPicked
+        && last != Some(ModelSwitchPhase::AnsweredByOther)
+    {
         return Ok(());
     }
     switches.push(switch.clone());
@@ -285,20 +310,30 @@ pub async fn record_model_switch(
     let switches = switches.split_off(excess);
     let raw = serde_json::to_string(&switches)
         .map_err(|e| DbError::Migration(format!("model switches: {e}")))?;
-    app_metadata_service::upsert_value(db, &switches_key(conversation_id), &raw).await
+    app_metadata_service::upsert_value(db, &key, &raw).await
 }
 
-/// The settled model switches of a conversation, oldest first. What this build
-/// cannot read counts as none.
+/// What `key` keeps, oldest first. What this build cannot read counts as none.
+async fn load_switches(
+    db: &DatabaseConnection,
+    key: &str,
+) -> Result<Vec<ModelSwitchInfo>, DbError> {
+    let Some(raw) = app_metadata_service::get_value(db, key).await? else {
+        return Ok(Vec::new());
+    };
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+/// The settled model switches of a conversation and the replies another model
+/// than the selected one gave, oldest first.
 pub async fn list_model_switches(
     db: &DatabaseConnection,
     conversation_id: i32,
 ) -> Result<Vec<ModelSwitchInfo>, DbError> {
-    let key = switches_key(conversation_id);
-    let Some(raw) = app_metadata_service::get_value(db, &key).await? else {
-        return Ok(Vec::new());
-    };
-    Ok(serde_json::from_str(&raw).unwrap_or_default())
+    let mut all = load_switches(db, &switches_key(conversation_id)).await?;
+    all.extend(load_switches(db, &answers_key(conversation_id)).await?);
+    all.sort_by_key(|s| s.at);
+    Ok(all)
 }
 
 /// `acp_set_config_option`: forward the user's pick and, once the agent
@@ -597,5 +632,38 @@ mod tests {
         assert_eq!(default.unwrap(), Some(prefs(None, &[("model", "fable")])));
         let none = list_model_switches(conn, cid + 1).await.unwrap();
         assert!(none.is_empty());
+    }
+
+    #[tokio::test]
+    async fn replies_by_another_model_join_the_timeline_apart_from_the_switches() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let cid = conversation_with_session(&db, "sess-d").await;
+        let state = state_reporting(Some(cid), None, Vec::new());
+        let (by_other, as_picked) = (
+            ModelSwitchPhase::AnsweredByOther,
+            ModelSwitchPhase::AnsweredAsPicked,
+        );
+        // The selected model answering takes nothing back at first, nor twice.
+        for (id, phase) in [
+            ("a0", as_picked),
+            ("s1", ModelSwitchPhase::Applied),
+            ("a1", by_other),
+            ("a2", by_other),
+            ("a3", as_picked),
+            ("a4", as_picked),
+        ] {
+            let entry = switch(id, phase);
+            record_model_switch(conn, &state, &entry).await.unwrap();
+        }
+        let kept = list_model_switches(conn, cid).await.unwrap();
+        let ids: Vec<&str> = kept.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["s1", "a1", "a2", "a3"]);
+        // An older build reads the switches' own key, and finds only phases it
+        // knows there. A reply is no pick: the default is the switch's.
+        let switches = load_switches(conn, &switches_key(cid)).await.unwrap();
+        assert_eq!(switches.len(), 1);
+        let default = load(conn, &default_key(AgentType::ClaudeCode)).await;
+        assert_eq!(default.unwrap(), Some(prefs(None, &[("model", "fable")])));
     }
 }

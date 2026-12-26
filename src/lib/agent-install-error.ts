@@ -19,7 +19,9 @@
  */
 
 /** Translation keys (relative to the `AcpAgentSettings` namespace). */
-export type InstallErrorHintKey = "errors.windowsFileLocked"
+export type InstallErrorHintKey =
+  | "errors.windowsFileLocked"
+  | "errors.installInProgress"
 
 type InstallErrorRule = {
   /** Tested against the lowercased raw error message. */
@@ -28,6 +30,12 @@ type InstallErrorRule = {
 }
 
 const INSTALL_ERROR_RULES: InstallErrorRule[] = [
+  {
+    // 同一个智能体同时只装一个：别的窗口、刷新以前点的那次还没完
+    // （后端 `acp/running_installs.rs` 的那句话）
+    match: (m) => m.includes("already being installed or removed"),
+    key: "errors.installInProgress",
+  },
   {
     // Windows file lock held by a running agent process, surfacing only while
     // removing/replacing the old install. Two real shapes:

@@ -21,6 +21,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { acpQoderAuthStatus, acpUpdateAgentConfig } from "@/lib/api"
 import type { AcpAgentInfo, QoderAuthStatus } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { usePanelUnsaved } from "@/components/settings/panel-unsaved"
 
 /** Qoder's non-interactive credential, for machines where the browser login
  * flow can't run. Mirrors the backend's `agent_env_keys(Qoder)`. */
@@ -148,6 +149,9 @@ export function QoderConfigPanel({
   const rawSeeded = useRef(persistedRaw)
   const rawDirty = useRef(false)
   const persistedToken = agent.env[QODER_PAT_ENV] ?? ""
+  usePanelUnsaved(
+    token.trim() !== persistedToken.trim() || rawConfig !== persistedRaw
+  )
   const tokenSeeded = useRef(persistedToken)
   const tokenDirty = useRef(false)
   useEffect(() => {

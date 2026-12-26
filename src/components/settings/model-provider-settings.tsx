@@ -32,13 +32,34 @@ import {
   type ModelProviderInfo,
 } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { useLatestCall } from "@/hooks/use-latest-call"
 import { toErrorMessage } from "@/lib/app-error"
+import { useCoworkText } from "@/lib/cowork/i18n"
+import { useCoworkInfo } from "@/lib/cowork/info"
+import {
+  PORTAL_SIGN_IN_AGENTS,
+  openModelsAndAccounts,
+} from "@/lib/cowork/sign-in"
+import {
+  modelProvidersChanged,
+  useModelProviderChanges,
+  whileDeletingProvider,
+} from "@/stores/model-provider-changes-store"
 import { AddModelProviderDialog } from "./add-model-provider-dialog"
 import { EditModelProviderDialog } from "./edit-model-provider-dialog"
 import { SettingsLoadError } from "./settings-load-error"
 
-export function ModelProviderSettings() {
+export function ModelProviderSettings({
+  onManageAccounts = openModelsAndAccounts,
+}: {
+  /** 点「管理模型和账户」去哪；不给就打开设置里的那一页 */
+  onManageAccounts?: () => void
+}) {
   const t = useTranslations("ModelProviderSettings")
+  const tCowork = useCoworkText()
+  // 门户下 Claude Code、Codex 的账户归「模型和账户」管，在这里加了也绑不上：
+  // 不再列它们。以前加过的照样列出来，能改能删
+  const portal = useCoworkInfo()?.portal === true
   const [providers, setProviders] = useState<ModelProviderInfo[]>([])
   const [loading, setLoading] = useState(true)
   // 列表没读出来：显示错误和重试，不显示「尚未配置」（#438）
@@ -50,21 +71,38 @@ export function ModelProviderSettings() {
     null
   )
 
+  // 加、改、删可能是这一页上次打开时点的，切走以后才落地：变一次就重读一次
+  const changes = useModelProviderChanges((state) => state.changes)
+  const deleting = useModelProviderChanges((state) => state.deleting)
+  const beginLoad = useLatestCall()
   const loadProviders = useCallback(async () => {
+    const current = beginLoad()
     try {
       const rows = await listModelProviders()
+      if (!current()) return
       setProviders(rows)
       setLoadError(null)
     } catch (err) {
-      setLoadError(toErrorMessage(err))
+      if (current()) setLoadError(toErrorMessage(err))
     } finally {
-      setLoading(false)
+      if (current()) setLoading(false)
     }
-  }, [])
+  }, [beginLoad])
 
   useEffect(() => {
     loadProviders().catch(console.error)
-  }, [loadProviders])
+  }, [changes, loadProviders])
+
+  const { addable, elsewhere } = useMemo(() => {
+    const managed = (at: AgentType) => portal && PORTAL_SIGN_IN_AGENTS.has(at)
+    return {
+      addable: MODEL_PROVIDER_AGENT_TYPES.filter((at) => !managed(at)),
+      elsewhere: MODEL_PROVIDER_AGENT_TYPES.filter(managed),
+    }
+  }, [portal])
+  const filterTypes = MODEL_PROVIDER_AGENT_TYPES.filter(
+    (at) => addable.includes(at) || providers.some((p) => p.agent_type === at)
+  )
 
   const filteredProviders = useMemo(() => {
     if (!filter) return providers
@@ -73,11 +111,12 @@ export function ModelProviderSettings() {
 
   const handleDelete = useCallback(async () => {
     if (!deleteTarget) return
+    const { id } = deleteTarget
     try {
-      await deleteModelProvider(deleteTarget.id)
+      await whileDeletingProvider(id, () => deleteModelProvider(id))
       toast.success(t("deleteSuccess"))
       setDeleteTarget(null)
-      await loadProviders()
+      modelProvidersChanged()
     } catch (err: unknown) {
       const raw = err as Record<string, unknown>
       const msg =
@@ -94,17 +133,36 @@ export function ModelProviderSettings() {
         toast.error(msg)
       }
     }
-  }, [deleteTarget, loadProviders, t])
+  }, [deleteTarget, t])
 
   return (
     <ScrollArea className="h-full">
       <section className="space-y-3 px-3 pt-3 md:px-4 md:pt-4">
-        <div>
-          <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
-          <p className="text-sm text-muted-foreground">
-            {t("sectionDescription")}
-          </p>
-        </div>
+        <p className="text-xs text-muted-foreground">
+          {t("sectionDescription")}
+        </p>
+        {elsewhere.length > 0 && (
+          <div
+            data-testid="model-providers-elsewhere"
+            className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs"
+          >
+            <span className="text-muted-foreground">
+              {tCowork("aiAccProvidersElsewhere", {
+                agents: elsewhere
+                  .map(getAgentLabel)
+                  .join(tCowork("ccrModelsSeparator")),
+              })}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              onClick={() => onManageAccounts()}
+            >
+              {tCowork("manageModelsAccounts")}
+            </Button>
+          </div>
+        )}
       </section>
 
       <section className="mt-4 space-y-2 px-3 pb-3 md:px-4 md:pb-4">
@@ -120,7 +178,7 @@ export function ModelProviderSettings() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="__all__">{t("filterAll")}</SelectItem>
-              {MODEL_PROVIDER_AGENT_TYPES.map((at) => (
+              {filterTypes.map((at) => (
                 <SelectItem key={at} value={at}>
                   {getAgentLabel(at)}
                 </SelectItem>
@@ -180,6 +238,7 @@ export function ModelProviderSettings() {
                     size="icon"
                     variant="ghost"
                     className="h-7 w-7"
+                    disabled={deleting.has(p.id)}
                     onClick={() => setEditTarget(p)}
                   >
                     <Pencil className="h-3.5 w-3.5" />
@@ -188,9 +247,14 @@ export function ModelProviderSettings() {
                     size="icon"
                     variant="ghost"
                     className="h-7 w-7 text-destructive"
+                    disabled={deleting.has(p.id)}
                     onClick={() => setDeleteTarget(p)}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    {deleting.has(p.id) ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
                   </Button>
                 </div>
               </div>
@@ -201,8 +265,9 @@ export function ModelProviderSettings() {
 
       <AddModelProviderDialog
         open={addDialogOpen}
+        agentTypes={addable}
         onOpenChange={setAddDialogOpen}
-        onProviderAdded={loadProviders}
+        onProviderAdded={modelProvidersChanged}
       />
 
       <EditModelProviderDialog
@@ -210,7 +275,7 @@ export function ModelProviderSettings() {
         onOpenChange={(open) => {
           if (!open) setEditTarget(null)
         }}
-        onProviderUpdated={loadProviders}
+        onProviderUpdated={modelProvidersChanged}
       />
 
       <AlertDialog

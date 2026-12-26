@@ -52,38 +52,43 @@
     "backToWorkspace": "العودة إلى مساحة العمل",
     "titleWithServer": "الإعدادات — {server}",
     "nav": {
-      "general": "عام",
       "appearance": "المظهر",
       "agents": "الوكلاء",
       "mcp": "MCP",
-      "skills": "Skills",
+      "skills": "المهارات",
       "shortcuts": "الاختصارات",
       "version_control": "التحكم بالإصدارات",
       "system": "النظام",
+      "terminal": "الطرفية والشبكة",
+      "data": "البيانات والمزامنة",
       "chat_channels": "قنوات المحادثة",
       "web_service": "خدمة الويب",
-      "model_providers": "مزودو النماذج",
-      "experts": "الخبراء",
-      "science": "البحث العلمي",
-      "office_tools": "أدوات المكتب",
-      "skill_packs": "حزم المهارات",
-      "collaboration": "التعاون",
+      "collaboration": "تقسيم العمل والأدوات",
       "team_admin": "إدارة الفريق",
       "account": "الحساب",
-      "browser": "استخدام المتصفح",
+      "notifications": "الإشعارات",
+      "browser": "المتصفح المدمج",
       "computer_use": "استخدام الحاسوب",
       "quick_messages": "رسائل سريعة",
-      "logs": "سجلات التشغيل"
+      "logs": "سجلات التشغيل",
+      "changelog": "ما الجديد"
+    },
+    "group": {
+      "mine": "شخصي",
+      "interface": "الواجهة",
+      "ai": "الذكاء الاصطناعي",
+      "environment": "بيئة العمل",
+      "team": "الفريق",
+      "maintenance": "الصيانة"
+    },
+    "scopeMark": {
+      "device": "على هذا الجهاز فقط",
+      "account": "يتبع حسابك",
+      "others": "يؤثر في الآخرين"
     },
     "scope": {
-      "thisApp": "تطبيق هذا الكمبيوتر",
-      "thisBrowser": "هذا المتصفح",
       "server": "الخادم",
-      "localServer": "الخدمة المحلية",
-      "both": "التطبيق و{server}",
-      "bothHint": "يحتفظ التطبيق وخدمته المحلية بنسخة لكل منهما؛ التغيير هنا يحدّث الاثنين.",
-      "appServerHint": "يحتفظ التطبيق على هذا الكمبيوتر و{server} بنسخة لكل منهما؛ التغيير هنا يحدّث الاثنين.",
-      "serverHint": "محفوظ على هذا الخادم ({url})، وليس على هذا الكمبيوتر"
+      "localServer": "الخدمة المحلية"
     }
   },
   "AppearanceSettings": {
@@ -278,17 +283,16 @@
   },
   "SystemSettings": {
     "loading": "جارٍ التحميل...",
-    "sectionTitle": "إدارة النظام",
-    "sectionDescription": "إدارة تحديثات التطبيق والتشغيل عند تسجيل الدخول ووكيل الشبكة وتفضيلات اللغة.",
+    "sectionTitle": "النظام",
     "autostartTitle": "التشغيل عند تسجيل الدخول",
     "autostartDescription": "يبدأ التشغيل تلقائيًا بعد تسجيل الدخول إلى هذا الجهاز.",
     "autostartSaveFailed": "فشل حفظ إعدادات التشغيل عند تسجيل الدخول: {message}",
     "autostartUnavailable": "تعذّر قراءة إدخال بدء التشغيل على هذا الجهاز: {message}",
     "cliAccessTitle": "الوصول عبر سطر الأوامر",
-    "cliAccessDescription": "يتيح لأمر codeg-cli على هذا الكمبيوتر تشغيل المطالبات عبر dodoer من السكربتات أو مهام CI أو طرفيات dodoer نفسها. لا يمكن الاتصال إلا من هذا الكمبيوتر، بمفتاح محفوظ في ملف خاص.",
+    "cliAccessDescription": "يتيح لأمر codeg-cli على الجهاز الذي يشغّل dodoer تشغيل المطالبات عبر dodoer من السكربتات أو مهام CI أو طرفيات dodoer نفسها. لا يمكن الاتصال إلا من ذلك الجهاز، بمفتاح محفوظ في ملف خاص.",
     "cliAccessEndpointFile": "ملف الاتصال:",
     "cliAccessExample": "مثال:",
-    "cliAccessOff": "متوقف: لا يستطيع codeg-cli على هذا الكمبيوتر الوصول إلى dodoer.",
+    "cliAccessOff": "متوقف: لا يستطيع codeg-cli الوصول إلى dodoer.",
     "cliAccessUnavailable": "تعذّر بدء الوصول عبر سطر الأوامر: {message}",
     "cliAccessSaveFailed": "تعذّر تغيير الوصول عبر سطر الأوامر: {message}",
     "cliToolInstall": "تثبيت أداة سطر الأوامر",
@@ -319,6 +323,7 @@
     "languageSaveFailed": "فشل حفظ إعدادات اللغة: {message}",
     "dataTitle": "البيانات والمزامنة",
     "dataDescription": "تنقل مزامنة الإعدادات إعداداتك بين الأجهزة، بينما يحزم النسخ الاحتياطي كل بيانات dodoer على هذا الجهاز.",
+    "dataDescriptionOnServer": "تنقل مزامنة الإعدادات إعداداتك بين الأجهزة، بينما يحزم النسخ الاحتياطي كل بيانات dodoer الخاصة بك على الخادم.",
     "updateTitle": "تحديث التطبيق",
     "versionTitle": "تحديث البرنامج",
     "updateDescription": "تحقق من المصدر المهيأ للإصدارات الأحدث وثبّت التحديث مباشرة عند توفره.",
@@ -439,17 +444,17 @@
     "saveSuccess": "تم حفظ إعدادات Git.",
     "saveFailed": "فشل الحفظ: {message}",
     "githubTitle": "حسابات GitHub",
-    "githubDescription": "إدارة حسابات GitHub للمصادقة. يتم تخزين الرموز محليًا.",
+    "githubDescription": "إدارة حسابات GitHub للمصادقة. يتم تخزين الرموز على الجهاز الذي يشغّل dodoer.",
     "gitlabTitle": "حسابات GitLab",
-    "gitlabDescription": "إدارة حسابات GitLab للمصادقة. يتم تخزين الرموز محليًا.",
+    "gitlabDescription": "إدارة حسابات GitLab للمصادقة. يتم تخزين الرموز على الجهاز الذي يشغّل dodoer.",
     "gitlabTokenHint": "أنشئ رمز وصول شخصيًا بنطاق api من GitLab → Preferences → Access tokens.",
     "gitlabNoAccounts": "لا يوجد حساب GitLab بعد",
     "giteaTitle": "حسابات Gitea",
-    "giteaDescription": "إدارة حسابات Gitea (و Forgejo) للمصادقة. يتم تخزين الرموز محليًا.",
+    "giteaDescription": "إدارة حسابات Gitea (و Forgejo) للمصادقة. يتم تخزين الرموز على الجهاز الذي يشغّل dodoer.",
     "giteaTokenHint": "أنشئ رمز وصول بنطاقات write:repository و write:issue و read:user من Gitea → Settings → Applications.",
     "giteaNoAccounts": "لا يوجد حساب Gitea بعد",
     "cnbTitle": "حسابات CNB",
-    "cnbDescription": "أدر حسابات CNB (cnb.cool) للمصادقة. تُخزَّن الرموز محليًا.",
+    "cnbDescription": "أدر حسابات CNB (cnb.cool) للمصادقة. تُخزَّن الرموز على الجهاز الذي يشغّل dodoer.",
     "cnbTokenHint": "أنشئ رمز وصول من CNB ← الإعدادات الشخصية ← رموز الوصول مع النطاقات account-profile:r و repo-issue:rw و repo-pr:rw و repo-notes:rw و repo-code:rw. بدون account-profile:r لن يخبر CNB عن المستخدم الذي يخصه الرمز، ولن يمكن إضافة الحساب.",
     "cnbNoAccounts": "لا يوجد حساب CNB بعد",
     "noAccounts": "لا توجد حسابات GitHub مكوّنة.",
@@ -654,80 +659,6 @@
       }
     }
   },
-  "SkillsSettings": {
-    "title": "Skills",
-    "description": "اختر Skill من الجهة اليسرى. تعرض الجهة اليمنى معاينة Markdown بشكل افتراضي؛ انتقل إلى وضع التحرير للتعديل والحفظ.",
-    "loadingAgents": "جارٍ تحميل الوكلاء الذين يدعمون Skills...",
-    "emptyNoManageableAgents": "لا توجد وكلاء متاحة لإدارة Skills.",
-    "partialLoadFailed": "تعذّرت قراءة {count} من الوكلاء: {reason}",
-    "managedTarget": "الهدف المُدار",
-    "selectAgentPlaceholder": "اختر وكيلًا",
-    "searchPlaceholder": "ابحث بالاسم / المعرّف / المسار...",
-    "skillsList": "قائمة Skills",
-    "loadingSkills": "جارٍ تحميل Skills...",
-    "agentNotSupported": "الوكيل الحالي لا يدعم إدارة Skills.",
-    "emptySkills": "لا توجد Skills بعد. انقر \"Skill جديدة\" لإنشاء واحدة.",
-    "newSkillTitle": "Skill جديدة",
-    "skillInfo": "معلومات Skill",
-    "skillIdPlaceholder": "skill-id (حروف/أرقام/-/_/.)",
-    "skillsDirectoryWithPath": "دليل Skills: {path}",
-    "skillsDirectoryNeedId": "دليل Skills: أدخل معرّف Skill لإنشاء المسار الكامل",
-    "markdownContent": "محتوى Markdown",
-    "editingStatus": "جارٍ التحرير",
-    "previewStatus": "معاينة",
-    "contentPlaceholder": "أدخل محتوى Markdown للSkill...",
-    "metadataTitle": "بيانات Skills الوصفية",
-    "onlyYamlMetadata": "تحتوي هذه Skill على بيانات YAML الوصفية فقط.",
-    "emptyContentHint": "لا يوجد محتوى بعد. انقر \"تحرير\" للبدء.",
-    "loadingSkill": "جارٍ تحميل Skill...",
-    "emptyNoAgents": "لا يوجد وكيل متاح.",
-    "noSelectionHint": "اختر Skill من اليسار، أو انقر على \"Skill جديد\" لإنشاء واحد.",
-    "systemBadge": "نظام",
-    "systemHint": "Skill مدمج في CLI · للقراءة فقط",
-    "scope": {
-      "global": "عام",
-      "folder": "مجلد",
-      "selectFolderPlaceholder": "اختر مجلدًا",
-      "noFolders": "لم يتم العثور على مجلدات",
-      "pickFolderHint": "اختر مجلدًا لعرض مهاراته."
-    },
-    "actions": {
-      "preview": "معاينة",
-      "edit": "تحرير",
-      "openInWindow": "فتح في نافذة جديدة",
-      "delete": "حذف",
-      "deleting": "جارٍ الحذف...",
-      "refresh": "تحديث",
-      "newSkill": "Skill جديدة",
-      "reset": "إعادة تعيين",
-      "save": "حفظ",
-      "saving": "جارٍ الحفظ...",
-      "cancel": "إلغاء"
-    },
-    "deleteDialog": {
-      "title": "حذف Skill",
-      "confirm": "هل تريد حذف Skill الحالية؟ لا يمكن التراجع عن هذا الإجراء.",
-      "confirmWithNamePrefix": "حذف Skill",
-      "confirmWithNameSuffix": "؟ لا يمكن التراجع عن هذا الإجراء."
-    },
-    "toasts": {
-      "loadFailed": "فشل تحميل Skill",
-      "openFolderFailed": "فشل فتح المجلد",
-      "noSkillDirectory": "لم يتم العثور على دليل Skills متاح للوكيل الحالي",
-      "nameRequired": "لا يمكن أن يكون اسم Skill فارغًا",
-      "updated": "تم تحديث Skill",
-      "created": "تم إنشاء Skill",
-      "saveFailed": "فشل حفظ Skill",
-      "deleted": "تم حذف Skill",
-      "deleteFailed": "فشل حذف Skill"
-    },
-    "templates": {
-      "gemini": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill Name\n\nInstructions for the agent when this skill is active.\n\n## Workflow\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openCode": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Steps\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openClaw": "---\nname: example-skill\ndescription: Describe when this skill should be used.\nuser-invocable: true\ndisable-model-invocation: false\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n",
-      "default": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill: example-skill\n\n## When to use\n\n- Describe trigger conditions.\n\n## Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n"
-    }
-  },
   "McpSettings": {
     "loading": "جارٍ التحميل...",
     "summary": {
@@ -861,7 +792,7 @@
     }
   },
   "AcpAgentSettings": {
-    "title": "إدارة Agent SDK",
+    "title": "الوكلاء",
     "description": "أدر اتصال Agent SDK وحالة التمكين ومتغيرات البيئة وإدارة الإعدادات ومعلومات فحص الإصدار المسبق في مكان واحد.",
     "descriptions": {
       "claude_code": "غلاف ACP لـ Claude من Anthropic",
@@ -887,6 +818,7 @@
     },
     "loadingAgents": "جارٍ تحميل قائمة الوكلاء...",
     "agentList": "قائمة الوكلاء",
+    "addableAgents": "وكلاء يمكنك إضافتهم",
     "emptyNoAgent": "لا يوجد وكيل متاح.",
     "configManagement": "إدارة الإعدادات",
     "envVars": "متغيرات البيئة",
@@ -1076,6 +1008,8 @@
       "unchecked": "غير مفحوص",
       "agentEnabledAria": "{name} مفعّل",
       "agentEnabledSwitch": "مفتاح تفعيل {name}",
+      "notInstalled": "غير مثبت",
+      "platformUnsupported": "غير متاح على هذه المنصة",
       "checking": "جارٍ الفحص",
       "pass": "ناجح",
       "fail": "فشل",
@@ -1217,8 +1151,8 @@
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. لا يوجد متصفح على هذا الجهاز؟ استخدم تسجيل الدخول دون متصفح أدناه.",
-        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. لا يوجد متصفح على هذا الجهاز؟ استخدم تسجيل الدخول دون متصفح أدناه.",
+        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. لا يوجد متصفح على الجهاز الذي يشغّل dodoer؟ استخدم تسجيل الدخول دون متصفح أدناه.",
+        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. لا يوجد متصفح على الجهاز الذي يشغّل dodoer؟ استخدم تسجيل الدخول دون متصفح أدناه.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "Formerly Vertex AI. Use an API key, or a project and location with Application Default Credentials (gcloud auth application-default login)."
       },
@@ -1695,7 +1629,8 @@
     "modelProvider": "مزود النموذج",
     "modelProviderHint": "استخدم عنوان API ومفتاح API والنموذج من مزود نموذج مُعدّ.",
     "selectModelProvider": "اختر مزود النموذج",
-    "noModelProviderAvailable": "لا يوجد مزود نموذج مُعدّ لهذا الوكيل. انتقل إلى إعدادات مزود النموذج لإضافة واحد.",
+    "noModelProviderAvailable": "لا يوجد مزود نماذج مُعدّ لهذا الوكيل. أضف واحدًا من علامة التبويب «مزودو النماذج» أعلى هذه الصفحة.",
+    "coteamFixAbove": "انقر على «{button}» لحل المشكلة.",
     "claude": {
       "authMode": "وضع المصادقة",
       "officialSubscription": "الاشتراك الرسمي",
@@ -1728,6 +1663,61 @@
         "ccrMissingSelected": "تشير متغيرات البيئة إلى ccr، لكنه غير موجود في {path}. لن تبدأ الجلسات الجديدة حتى تثبّته أو تعود إلى Claude Code الرسمي.",
         "newSessionsOnly": "يسري على الجلسات الجديدة بعد حفظ متغيرات البيئة؛ أعد فتح الجلسات المفتوحة."
       }
+    },
+    "claudeSettings": {
+      "add": "إضافة",
+      "edit": "تعديل",
+      "remove": "حذف",
+      "undo": "تراجع",
+      "show": "إظهار",
+      "hide": "إخفاء",
+      "fromFile": "ملف الإعدادات",
+      "storedUnused": "القيمة المحفوظة \u2066{value}\u2069 غير مستخدمة",
+      "useStored": "استخدمها بدلًا منها",
+      "leftover": "ما زالت قيم الحساب السابق «\u2066{name}\u2069» مستخدمة",
+      "leftoverUnnamed": "ما زالت قيم حساب سابق مستخدمة",
+      "keep": "إبقاء",
+      "drop": "إزالتها",
+      "file": "ملف إعدادات Claude Code",
+      "fileUnreadable": "تعذّرت قراءته، لذلك لا يمكن تعديله هنا: \u2066{reason}\u2069",
+      "unused": "إعدادات في \u2066{file}\u2069 لا يستخدمها ccr: {count}",
+      "dismiss": "لا حاجة",
+      "take": "نقلها",
+      "save": "حفظ",
+      "saveFailed": "لم يُحفظ",
+      "clears": "سيؤدي الحفظ إلى إفراغ {file}",
+      "clearsBoth": "سيؤدي الحفظ إلى إفراغ {file} وحذف {names} من {official}",
+      "drops": "سيؤدي الحفظ إلى حذف {names} بالكامل",
+      "dropsBoth": "سيؤدي الحفظ إلى حذف {names} بالكامل، ومن {official} أيضًا",
+      "bothChanged": "تم تغييره في مكان آخر أيضًا: {names}. راجعه قبل الحفظ.",
+      "textDropped": "أصبح ملف إعدادات آخر مستخدمًا، والنص غير المحفوظ كان للملف السابق ولم يبقَ",
+      "name": "اسم المتغير",
+      "value": "القيمة",
+      "valueOf": "قيمة \u2066{name}\u2069",
+      "otherFile": "يقرأ Claude Code الآن ملف إعدادات آخر. أُعيدت قراءة الصفحة: راجعها ثم احفظ مرة أخرى.",
+      "managed": "يكتب CoTeam المتغير \u2066{name}\u2069. غيّره أعلاه في «النماذج والحسابات».",
+      "noEffect": "لا أثر للمتغير \u2066{name}\u2069 مع ccr لأنه يزيله.",
+      "badName": "لا يصلح «\u2066{name}\u2069» اسمًا لمتغير بيئة.",
+      "badValue": "أدخل القيمة الفعلية للمتغير \u2066{name}\u2069.",
+      "brokenValue": "قيمة ⁦{name}⁩ غير صالحة، ولم تُنقل.",
+      "wrongValue": "غير صالحة. المطلوب: ⁨{expected}⁩",
+      "wrongValueAt": "غير صالحة. المطلوب في ⁦{at}⁩: ⁨{expected}⁩",
+      "cannotCheck": "لا يمكن التحقق من هذا هنا. لاستخدامه أضفه بنفسك إلى ملف الإعدادات.",
+      "unusableName": "ليس اسم متغير صالحًا، ويُتجاوز عند بدء الجلسة",
+      "kinds": {
+        "string": "نص",
+        "nonEmpty": "نص غير فارغ",
+        "textWithoutNul": "نص بلا محارف NUL",
+        "variableName": "اسم متغير بيئة",
+        "number": "رقم",
+        "integer": "عدد صحيح",
+        "boolean": "true / false",
+        "list": "قائمة",
+        "object": "كائن '{…}'"
+      },
+      "nothingStored": "لا توجد قيمة محفوظة للمتغير \u2066{name}\u2069 لاستخدامها.",
+      "alreadyInUse": "تمت معالجة \u2066{name}\u2069 من قبل. أعد تحميل الصفحة.",
+      "envInConfig": "تُحفظ متغيرات البيئة في الجدول لا في ملف الإعدادات."
     },
     "dialogs": {
       "confirmDeleteProvider": "حذف المزود {providerId}؟",
@@ -1844,7 +1834,7 @@
       "localInstalled": "{versionText}. مثبت.",
       "systemInstalled": "{versionText}. يثبّته ويحدّثه مثبّته الرسمي، ويشغّله dodoer كما هو.",
       "systemInstalledUpdatable": "{versionText}. مثبَّت بالمثبّت الرسمي؛ يشغّل «ترقية» أداة التحديث الخاصة به.",
-      "systemMissing": "غير موجود على هذا الجهاز. ثبّته باستخدام المثبّت الرسمي ثم حدّث الصفحة.",
+      "systemMissing": "غير موجود. ثبّته باستخدام المثبّت الرسمي على الجهاز الذي يشغّل dodoer ثم حدّث الصفحة.",
       "platformUnsupported": "{versionText}. المنصة الحالية لا تدعم هذا الوكيل.",
       "uvxNotReady": "{versionText}. وقت تشغيل uv غير مثبّت — ثبّته من فحص uv بالأسفل لاستخدام هذا الوكيل.",
       "clickInstall": "{versionText}. انقر تثبيت في الجهة اليمنى.",
@@ -1992,7 +1982,7 @@
     "customAgentNameLabel": "الاسم المعروض",
     "customAgentVersionLabel": "الإصدار",
     "customAgentSpecLabel": "التوزيع (JSON)",
-    "customAgentSpecHint": "بنفس شكل كائن distribution في سجل ACP: قنوات npx وuvx وbinary، أو الصق مدخل سجل كاملًا. في npx/uvx يكون cmd هو الأمر التنفيذي الذي تثبته الحزمة — يُشتق من اسم الحزمة عند إغفاله، فحدده عندما يختلفان. يُنظَّم binary حسب مفتاح المنصة (هذا الجهاز: {platform})؛ cmd هو مسار التشغيل داخل الأرشيف، وsha256 اختياري للتحقق من التنزيل.",
+    "customAgentSpecHint": "بنفس شكل كائن distribution في سجل ACP: قنوات npx وuvx وbinary، أو الصق مدخل سجل كاملًا. في npx/uvx يكون cmd هو الأمر التنفيذي الذي تثبته الحزمة — يُشتق من اسم الحزمة عند إغفاله، فحدده عندما يختلفان. يُنظَّم binary حسب مفتاح المنصة (الجهاز الذي يشغّل dodoer: {platform})؛ cmd هو مسار التشغيل داخل الأرشيف، وsha256 اختياري للتحقق من التنزيل.",
     "customAgentTemplateLabel": "قوالب",
     "customAgentKindLabel": "التشغيل عبر",
     "customAgentInvalidJson": "JSON غير صالح",
@@ -2060,8 +2050,7 @@
     "deepseekPermissionRejectOnce": "رفض"
   },
   "SettingsPages": {
-    "agentsLoading": "جارٍ تحميل إعدادات الوكلاء...",
-    "skillPacksLoading": "جارٍ تحميل حزم المهارات…"
+    "agentsLoading": "جارٍ تحميل إعدادات الوكلاء..."
   },
   "ClearUnreadSettings": {
     "title": "مسح غير المقروء",
@@ -2096,8 +2085,6 @@
   },
   "GeneralSettings": {
     "loading": "جارٍ التحميل...",
-    "sectionTitle": "عام",
-    "sectionDescription": "تفضيلات موحّدة للطرفية الافتراضية وتسريع العرض ولوحة الإشارات @ وسلوك إغلاق النافذة والإشعارات والأصوات.",
     "terminalTitle": "الطرفية الافتراضية",
     "terminalDescription": "اختر الصدفة التي يشغّلها dodoer لعلامات تبويب الطرفية الجديدة ولأسطر الأوامر الكاملة التي تطلب الوكلاء تنفيذها نيابةً عنها. أما الوكلاء الذين يملكون صدفة خاصة بهم (مثل Codex و Claude Code) فينفّذون الأوامر داخل عملياتهم، ولا يصل إليهم هذا الإعداد.",
     "terminalSystemDefault": "افتراضي النظام",
@@ -2141,7 +2128,7 @@
     "showTab": "إظهار علامة تبويب «{name}»"
   },
   "CollaborationSettings": {
-    "sectionTitle": "التعاون",
+    "sectionTitle": "تقسيم العمل والأدوات",
     "sectionDescription": "كيفية تعاون الوكلاء فيما بينهم، وأدوات dodoer التي يمكنهم الوصول إليها داخل المحادثة."
   },
   "LoginPage": {
@@ -2363,7 +2350,9 @@
     "sidebar": {
       "title": "المحادثات",
       "locateActiveConversation": "تحديد المحادثة النشطة",
-      "sortBySessionActivity": "ترتيب حسب نشاط الجلسات",
+      "listBy": "طريقة عرض القائمة",
+      "listByFolder": "حسب المجلد",
+      "listByTime": "حسب الوقت",
       "expandAllGroups": "توسيع كل المجموعات",
       "collapseAllGroups": "طي كل المجموعات",
       "foldNavItems": "إخفاء الروابط السريعة",
@@ -2373,6 +2362,10 @@
       "newChat": "محادثة جديدة",
       "search": "بحث",
       "noConversationsFound": "لم يتم العثور على محادثات.",
+      "workingEmptyTitle": "لا توجد جلسات قيد العمل",
+      "workingEmptyHint": "تظهر الجلسات هنا أثناء تشغيلها أو انتظارها ردّك، وتبقى حتى تضع عليها علامة «تم القبول».",
+      "workingEmptyManualHint": "لإبقاء جلسة هنا بنفسك، انقر عليها بزر الفأرة الأيمن واختر «نقل إلى قيد العمل»، أو اسحبها إلى هذا التبويب.",
+      "workingManualMark": "أضفتها أنت إلى قيد العمل",
       "importLocalSessions": "استيراد الجلسات المحلية",
       "importing": "جارٍ الاستيراد...",
       "error": "خطأ: {message}",
@@ -2443,7 +2436,6 @@
       "statusAwaitingQuestionBadge": "بانتظار إجابتك",
       "statusAwaitingPermissionBadge": "بانتظار موافقتك",
       "statusAwaitingPlanBadge": "الخطة بانتظار موافقتك",
-      "awaitingCountBadge": "{count} من الجلسات بانتظار ردك",
       "runningCountBadge": "{count} جلسة قيد التشغيل",
       "unreadCountBadge": "{count} جلسات غير مقروءة",
       "statusUnreadBadge": "اكتملت — لم تُعرض بعد",
@@ -2634,6 +2626,9 @@
       "maximize": "تكبير",
       "restore": "استعادة",
       "attachToCurrentSession": "إضافة إلى الجلسة",
+      "openInNewTab": "فتح في علامة تبويب جديدة",
+      "moveToWorking": "نقل إلى قيد العمل",
+      "removeFromWorking": "إزالة من قيد العمل",
       "rename": "إعادة تسمية",
       "status": "الحالة",
       "delete": "حذف",
@@ -2903,6 +2898,8 @@
       "unavailable": "جلسة الطرفية غير متاحة. ربما انتهت أو أُعيد تشغيل الخادم.",
       "sendToChat": "إرسال إلى الدردشة",
       "copySelection": "نسخ",
+      "paste": "لصق",
+      "pasteUnavailable": "تعذّرت قراءة الحافظة. اضغط {shortcut} للصق.",
       "sendToChatDone": "تمت إضافة تحديد الطرفية إلى مربع الإدخال",
       "sendToChatNoSession": "افتح محادثة أولاً ثم أرسل التحديد إليها",
       "keybar": {
@@ -3041,7 +3038,7 @@
       "officeFullRender": "عرض كامل",
       "officeFullRenderHint": "يعرض حركات Morph والأبعاد الثلاثية والمعادلات (يشغّل سكربتات الشريحة نفسها)",
       "officeNotInstalled": "OfficeCLI غير مثبّت",
-      "officeNotInstalledHint": "ثبّت OfficeCLI من الإعدادات → أدوات Office لمعاينة ملفات Word و Excel و PowerPoint.",
+      "officeNotInstalledHint": "ثبّت OfficeCLI من الإعدادات → المهارات لمعاينة ملفات Word و Excel و PowerPoint.",
       "officeOpenSettings": "فتح الإعدادات",
       "officeWatchFailed": "تعذّر بدء المعاينة المباشرة",
       "officeFileNotFound": "الملف غير موجود أو تم حذفه",
@@ -3292,7 +3289,7 @@
       "diffBinary": "هذا ملف ثنائي. لا يمكن معاينة محتواه كنص.",
       "diffLoadFailed": "تعذّر تحميل معاينة هذا الملف: {message}",
       "errors": {
-        "gitIdentityMissing": "لم يُعيَّن اسم Git وبريده الإلكتروني بعد، لذا تعذّر إنشاء الالتزام. املأهما في الإعدادات ← التحكم في الإصدارات ثم أعد المحاولة.",
+        "gitIdentityMissing": "لم يُعيَّن اسم Git وبريده الإلكتروني بعد، لذا تعذّر إنشاء الالتزام. املأهما في الإعدادات ← التحكم بالإصدارات ثم أعد المحاولة.",
         "openSettings": "فتح الإعدادات"
       }
     },
@@ -3953,13 +3950,13 @@
           "draftAutoSave": "تُحفظ المسودات غير المُرسلة تلقائيًا لكل محادثة وتُستعاد عند العودة.",
           "forkFromTurn": "يوفّر كل رد مكتمل «تفريع من هنا» لإنشاء فرع من تلك الرسالة في تبويب جديد.",
           "exportConversation": "انقر بزر الفأرة الأيمن داخل المحادثة لتصديرها بصيغة Markdown أو HTML أو صورة.",
-          "chatChannels": "اربط Telegram / Lark / WeChat من «الإعدادات → قنوات الدردشة» للمتابعة من هاتفك.",
+          "chatChannels": "اربط Telegram / Lark / WeChat من «الإعدادات → قنوات المحادثة» للمتابعة من هاتفك.",
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> يبدّل اللوحة اليمنى لعرض الملفات المعدّلة وتغييرات Git لهذه الجلسة.",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> يفتح الطرفية المدمجة، و<shortcut>{toggleSidebar}</shortcut> يبدّل الشريط الجانبي.",
           "customShortcuts": "يمكن إعادة تعيين جميع الاختصارات من «الإعدادات → الاختصارات».",
           "webService": "فعّل «الإعدادات → خدمة الويب» ليتمكن أعضاء الفريق من الوصول إلى نفس dodoer عبر المتصفح.",
           "fusionMode": "افتح ملفًا أو فرقًا لعرضه تلقائيًا بجوار المحادثة.",
-          "quickMessages": "افتح زر + بجانب الإدخال واختر «الرسائل السريعة» لإدراج مقتطف محفوظ (تُدار من «الإعدادات → الرسائل السريعة»).",
+          "quickMessages": "افتح زر + بجانب الإدخال واختر «الرسائل السريعة» لإدراج مقتطف محفوظ (تُدار من «الإعدادات → رسائل سريعة»).",
           "experts": "يحتوي زر + على قائمة «مهارات الخبراء» — حمّل أدوارًا مثل التصحيح أو التخطيط بنقرة واحدة.",
           "taskBoard": "تنفّذ المهام قيد الانتظار عملاً كاملاً من البداية إلى النهاية: يعمل الوكيل في worktree خاص به، ثم تراجع الفروق وتدمجها.",
           "automations": "تشغّل الأتمتة موجّهًا محفوظًا وفق جدول زمني — مراجعة ليلية أو تقريرًا دوريًا — ويمكن أن يحصل كل تشغيل على worktree خاص به.",
@@ -3970,8 +3967,8 @@
           "importSessions": "هل شغّلت جلسات في الطرفية من قبل؟ تحتوي قائمة المجلد على «استيراد الجلسات المحلية» لجلب ذلك السجل إلى dodoer.",
           "subSessions": "عندما يفوّض وكيل مهمة، تظهر الجلسة الفرعية متداخلة تحته في الشريط الجانبي — وسّع الصف لتتابع ما فعلته كل واحدة.",
           "liveFeedback": "تُدرج «ملاحظات مباشرة» في قائمة + ملاحظةً داخل الدور الذي ينفّذه الوكيل بالفعل، دون مقاطعته.",
-          "skillPacks": "تجمع الإعدادات ← حزم المهارات خبراء البرمجة والبحث العلمي ومهارات المكتب — فعّلها لكل وكيل على حدة.",
-          "modelProviders": "تقبل الإعدادات ← مزودو النماذج مفتاح API أو نقطة نهاية خاصة بك، ثم تختار النموذج مباشرة من حقل الإدخال.",
+          "skillPacks": "في الإعدادات ← المهارات أربع مجموعات من المهارات المدمجة: تطوير الكود والبحث العلمي والأعمال المكتبية والواجهة — فعّلها لكل وكيل على حدة.",
+          "modelProviders": "تقبل الإعدادات ← الوكلاء ← مزودو النماذج مفتاح API أو نقطة نهاية خاصة بك، ثم تختار النموذج مباشرة من حقل الإدخال.",
           "workspaceBackground": "تحدّد الإعدادات ← المظهر صورة خلفية لمساحة العمل، وشفافية اللوحات، وخطوط التطبيق."
         },
         "quickActions": {
@@ -4041,11 +4038,15 @@
             "debuggingDesc": "حدد السبب الجذري قبل اقتراح الإصلاحات",
             "writingSkillsDesc": "أنشئ وحرّر وتحقق من مهارات قابلة لإعادة الاستخدام"
           },
-          "notEnabled": {
-            "title": "المهارة ”{skill}“ غير مُفعّلة بعد لـ {agent}",
-            "description": "فعّلها من الإعدادات لاستخدامها هنا.",
-            "action": "تفعيل",
-            "hint": "المهارة غير مُفعّلة"
+          "enable": {
+            "locked": "{skill}، غير مُفعّلة، اضغط للتفعيل",
+            "done": "تم تفعيل ”{skill}“",
+            "undo": "تراجع",
+            "failed": "تعذّر تفعيل ”{skill}“",
+            "fix": "معالجة",
+            "newSessionOnly": "يسري في المحادثات الجديدة",
+            "undoFailed": "تعذّر إيقاف ”{skill}“ من جديد",
+            "othersFailed": "لم تُفعّل لـ {agents}: {reason}"
           },
           "scrollPrev": "عرض المهارات السابقة",
           "scrollNext": "عرض المزيد من المهارات"
@@ -4878,7 +4879,9 @@
       "clonePath": "مسار الاستنساخ: {path}"
     },
     "toasts": {
-      "cloneFailed": "فشل استنساخ المستودع"
+      "cloneFailed": "فشل استنساخ المستودع",
+      "deepLinkFolderFailed": "تعذّر فتح المجلد المرتبط",
+      "deepLinkConversationNotFound": "لم يُعثر على المحادثة المرتبطة"
     }
   },
   "ProjectBoot": {
@@ -5097,7 +5100,7 @@
     "tabs": {
       "channels": "القنوات",
       "commands": "الأوامر",
-      "events": "الأحداث",
+      "events": "Webhooks",
       "other": "أخرى"
     },
     "commands": {
@@ -5123,26 +5126,19 @@
       "helpDesc": "عرض المساعدة"
     },
     "events": {
-      "title": "إشعارات الأحداث",
-      "description": "عند تفعيل الأحداث، سيتم إرسالها إلى القناة عند تشغيلها.",
       "turnComplete": "اكتمال الدور",
-      "turnCompleteDesc": "عند انتهاء دور الوكيل",
       "error": "خطأ الوكيل",
-      "errorDesc": "عندما يواجه الوكيل خطأ",
       "permissionRequest": "طلب إذن",
-      "permissionRequestDesc": "عندما يطلب الوكيل إذنًا لتنفيذ إجراء",
       "questionRequest": "سؤال من الوكيل",
-      "questionRequestDesc": "عندما يطرح أحد الوكلاء سؤالاً عليك",
       "userPromptSent": "رسالة المستخدم",
-      "userPromptSentDesc": "عند إرسالك رسالة — يُضمَّن نص الرسالة في الإشعار",
+      "userPromptSentDesc": "يُرسَل نص رسائلك كما هو إلى الروبوتات",
       "topLevelOnly": "الجلسات الرئيسية فقط",
-      "topLevelOnlyDesc": "لا ترسل الجلسات الفرعية التي بدأت بالتفويض «اكتمال الدور» أو «خطأ الوكيل»، ويُبلغ الوكيل المفوِّض بنتيجتها عند انتهائه. تظل طلبات الإذن والأسئلة من الجلسات الفرعية تُرسل إشعارًا لأن الوكيل ينتظرك. ينطبق على القنوات وWebhooks.",
       "saved": "تم تحديث فلتر الأحداث.",
       "saveFailed": "فشل حفظ فلتر الأحداث.",
       "loadFailed": "فشل تحميل الإعدادات.",
       "retry": "إعادة المحاولة",
       "webhooksTitle": "Webhooks",
-      "webhooksDescription": "يرسل حمولة JSON عبر POST إلى عنوان واحد أو أكثر عند تشغيل حدث مُفعَّل. ينطبق فلتر الأحداث أعلاه على Webhooks أيضًا.",
+      "webhooksDescription": "يرسل حمولة JSON عبر POST إلى عنوان واحد أو أكثر عند تشغيل حدث مُفعَّل. تتبع Webhooks الأحداث المختارة في عمود «الروبوتات» ضمن الإعدادات ← الإشعارات.",
       "webhookUrlPlaceholder": "https://example.com/webhook",
       "addWebhook": "إضافة Webhook",
       "removeWebhook": "إزالة Webhook",
@@ -5153,7 +5149,7 @@
       "docsTitle": "تنسيق الطلب",
       "docsMethod": "الطريقة",
       "docsContentType": "Content-Type",
-      "docsNote": "يتم تسليم كل حدث مُفعَّل إلى جميع العناوين. لا يتم تأخير Webhooks؛ ولا يزال فلتر الأحداث أعلاه ساريًا.",
+      "docsNote": "يتم تسليم كل حدث مُفعَّل إلى جميع العناوين دون تأخير. اختر الأحداث من الإعدادات ← الإشعارات.",
       "editWebhook": "تعديل Webhook",
       "enableWebhook": "تفعيل Webhook",
       "webhookDuplicate": "هذا العنوان مُعد بالفعل.",
@@ -5230,231 +5226,42 @@
     "save": "حفظ",
     "affectedRunningSessions": "{count} جلسة نشطة تحتاج إلى إعادة الاتصال لتطبيق التغيير"
   },
-  "SkillMatrix": {
-    "loading": "جارٍ التحميل…",
-    "searchPlaceholder": "البحث بالاسم أو المعرّف أو الوصف",
-    "empty": "لا شيء لعرضه.",
-    "emptySearch": "لا توجد نتائج مطابقة للبحث الحالي.",
-    "skillColumn": "المهارة",
-    "selectAll": "تحديد كل المرئي",
-    "selectSkill": "تحديد {name}",
-    "everything": {
-      "label": "إجراء جماعي",
-      "enable": "تفعيل الكل (المرئي)",
-      "disable": "تعطيل الكل (المرئي)"
-    },
-    "columnMenu": {
-      "enableAll": "تفعيل كل المهارات",
-      "disableAll": "تعطيل كل المهارات"
-    },
-    "rowMenu": {
-      "label": "إجراءات جماعية لـ {name}",
-      "enableAll": "تفعيل لكل الوكلاء",
-      "disableAll": "تعطيل لكل الوكلاء"
-    },
-    "bulk": {
-      "selected": "{count} محدد",
-      "targetAll": "كل الوكلاء",
-      "targetSome": "{count} وكلاء",
-      "enable": "تفعيل",
-      "disable": "تعطيل",
-      "clear": "مسح"
-    },
-    "confirm": {
-      "disableTitle": "تعطيل هذه الروابط؟",
-      "disableBody": "سيؤدي هذا إلى إزالة {count} من روابط المهارات التي يديرها dodoer. المهارات التي تشغل دليلاً مخصصاً تبقى دون تغيير. يمكنك إعادة تفعيلها في أي وقت.",
-      "cancel": "إلغاء",
-      "confirm": "تعطيل"
-    },
-    "toasts": {
-      "loadFailed": "فشل تحميل حالات المهارات",
-      "applyFailed": "فشل تطبيق التغييرات",
-      "enabled": "تم تفعيل {count} رابط",
-      "disabled": "تم تعطيل {count} رابط",
-      "enabledPartial": "تم تفعيل {ok}، وفشل {failed}",
-      "disabledPartial": "تم تعطيل {ok}، وفشل {failed}"
-    },
-    "detail": {
-      "enableForAgents": "التفعيل للوكلاء",
-      "preview": "معاينة SKILL.md",
-      "loadingContent": "جارٍ تحميل المحتوى…"
-    },
-    "copyModeHint": "تم النسخ (غير مرتبط) — أعد التفعيل بعد التحديثات للحصول على أحدث إصدار"
-  },
   "ExpertsSettings": {
-    "title": "مهارات الخبراء",
-    "description": "فعّل سير عمل المهارات المختارة بعناية والمختبرة ميدانيًا لوكلاء البرمجة بالذكاء الاصطناعي. كل خبير هو مهارة مستقلة من مشروع superpowers — يدير dodoer النسخة المركزية ويربطها بالوكلاء الذين تختارهم.",
-    "loading": "جاري تحميل الخبراء…",
-    "loadingContent": "جاري تحميل المحتوى…",
-    "emptyExperts": "لا يوجد خبراء متاحون. تحقق من سجلات التطبيق.",
-    "emptySelection": "اختر خبيرًا لرؤية محتواه وإدارة تفعيله.",
-    "emptySearch": "لا يوجد خبراء يطابقون البحث الحالي.",
-    "searchPlaceholder": "ابحث عن الخبراء بالاسم أو المعرّف أو الوصف",
-    "enableForAgents": "تفعيل للوكلاء",
-    "noAgents": "لم يتم اكتشاف وكلاء ACP.",
-    "copyModeWarning": "تم النسخ (غير مرتبط). أعد التفعيل بعد تحديثات dodoer للحصول على أحدث إصدار.",
-    "previewTitle": "معاينة SKILL.md",
-    "categories": {
-      "discovery": "الاكتشاف والتصميم",
-      "planning": "التخطيط",
-      "execution": "التنفيذ",
-      "quality": "الجودة والاختبار",
-      "debugging": "التصحيح",
-      "review": "المراجعة والدمج",
-      "meta": "ميتا"
-    },
-    "states": {
-      "not_linked": "غير مُفعَّل",
-      "linked_to_codeg": "مُفعَّل",
-      "linked_elsewhere": "محظور — يوجد رابط آخر",
-      "blocked_by_real_directory": "محظور — مهارة مخصصة تشغل هذا الاسم",
-      "broken": "رابط معطوب"
-    },
     "badges": {
       "userModified": "عُدِّل من قبل المستخدم"
-    },
-    "actions": {
-      "openCentralDir": "فتح المجلد المركزي",
-      "refresh": "تحديث"
-    },
-    "toasts": {
-      "loadFailed": "فشل تحميل تفاصيل الخبير",
-      "enabled": "تم تفعيل الخبير لهذا الوكيل",
-      "disabled": "تم تعطيل الخبير لهذا الوكيل",
-      "enableFailed": "فشل تفعيل الخبير",
-      "disableFailed": "فشل تعطيل الخبير",
-      "openFolderFailed": "فشل فتح المجلد"
     }
   },
   "ScienceSettings": {
-    "title": "مهارات البحث العلمي",
-    "description": "فعّل مهارات البحث العلمي المنسّقة لوكلاء البرمجة بالذكاء الاصطناعي: توليد الفرضيات، وتصميم التجارب، والإحصاء، والتصور، والتقييم النقدي، والبحث في الأدبيات. يدير dodoer نسخة مركزية ويربط كل مهارة بالوكلاء الذين تختارهم.",
-    "loading": "جارٍ تحميل مهارات البحث العلمي…",
-    "emptySkills": "لا توجد مهارات بحث علمي متاحة. تحقّق من سجلات التطبيق.",
-    "searchPlaceholder": "ابحث في مهارات البحث العلمي بالاسم أو المعرّف أو الوصف",
-    "categories": {
-      "ideation": "توليد الأفكار",
-      "design": "تصميم الدراسة",
-      "analysis": "التحليل",
-      "visualization": "التصور",
-      "evaluation": "التقييم",
-      "literature": "الأدبيات"
-    },
-    "states": {
-      "not_linked": "غير مُفعَّل",
-      "linked_to_codeg": "مُفعَّل",
-      "linked_elsewhere": "محظور — يوجد رابط آخر",
-      "blocked_by_real_directory": "محظور — مهارة مخصصة تشغل هذا الاسم",
-      "broken": "رابط معطوب"
-    },
     "badges": {
       "userModified": "عُدِّل من قبل المستخدم",
       "needsKey": "يتطلب مفتاحًا",
       "needsSetup": "قد يتطلب إعدادًا"
-    },
-    "actions": {
-      "openCentralDir": "فتح المجلد المركزي",
-      "refresh": "تحديث"
-    },
-    "toasts": {
-      "openFolderFailed": "فشل فتح المجلد"
     }
   },
   "OfficeToolsSettings": {
-    "title": "أدوات Office",
-    "description": "إدارة مهارات OfficeCLI لإنشاء ملفات Excel وWord وPowerPoint. قم بتثبيت OfficeCLI ومزامنة المهارات وتفعيلها لكل وكيل.",
-    "loadingContent": "جارٍ تحميل المحتوى…",
-    "emptySkills": "لا توجد مهارات متاحة. قم بتثبيت OfficeCLI ومزامنة المهارات.",
-    "emptySelection": "اختر مهارة لعرض محتواها وإدارة التفعيل.",
-    "emptySearch": "لا توجد مهارات مطابقة.",
-    "searchPlaceholder": "البحث بالاسم أو المعرف أو الوصف",
-    "enableForAgents": "تفعيل للوكلاء",
-    "noAgents": "لم يتم اكتشاف وكلاء ACP.",
-    "installFirst": "قم بتثبيت OfficeCLI أولاً لتفعيل المهارات.",
-    "syncFirst": "قم بمزامنة المهارات أولاً لتحميل المحتوى.",
-    "noContent": "لا يوجد محتوى متاح.",
-    "copyModeWarning": "تم النسخ (بدون ربط). أعد المزامنة للحصول على أحدث إصدار.",
-    "previewTitle": "معاينة SKILL.md",
     "detection": {
-      "installed": "مثبّت",
-      "notInstalled": "غير مثبّت",
       "notRunnable": "مثبّت لكن لا يعمل",
-      "installHint": "قم بتثبيت OfficeCLI لتفعيل مهارات إنشاء مستندات Office لوكلاء الذكاء الاصطناعي.",
-      "install": "تثبيت",
       "uninstall": "إلغاء التثبيت",
       "syncSkills": "مزامنة المهارات"
-    },
-    "categories": {
-      "general": "عام",
-      "presentations": "عروض تقديمية",
-      "documents": "مستندات",
-      "spreadsheets": "جداول بيانات"
-    },
-    "states": {
-      "not_linked": "غير مفعّل",
-      "linked_to_codeg": "مفعّل",
-      "linked_elsewhere": "محظور — يوجد رابط آخر",
-      "blocked_by_real_directory": "محظور — مهارة مخصصة تشغل هذا الاسم",
-      "broken": "رابط معطل"
     },
     "badges": {
       "notSynced": "غير متزامن"
     },
-    "actions": {
-      "refresh": "تحديث"
-    },
     "toasts": {
-      "loadFailed": "فشل تحميل تفاصيل المهارة",
-      "enabled": "تم تفعيل المهارة لهذا الوكيل",
-      "disabled": "تم تعطيل المهارة لهذا الوكيل",
-      "enableFailed": "فشل تفعيل المهارة",
-      "disableFailed": "فشل تعطيل المهارة",
-      "installSuccess": "تم تثبيت OfficeCLI بنجاح",
       "installFailed": "فشل تثبيت OfficeCLI",
-      "uninstallSuccess": "تم إلغاء تثبيت OfficeCLI",
       "uninstallFailed": "فشل إلغاء تثبيت OfficeCLI",
       "syncSuccess": "تمت مزامنة {synced} مهارة",
       "syncPartial": "تمت مزامنة {synced}، فشلت {errors}",
       "syncFailed": "فشل مزامنة المهارات"
     },
-    "autoPreviewLabel": "فتح المعاينة تلقائيًا",
-    "autoPreviewHint": "عندما تنشئ أدوات الوكيل ملف Word أو Excel أو PowerPoint أو تعدّله خلال دوره الحالي، تُفتح معاينته المباشرة تلقائيًا."
-  },
-  "SkillPacksSettings": {
-    "title": "حزم المهارات",
-    "description": "حزم مهارات منسّقة يديرها dodoer مركزيًا ويربطها بوكلاء الذكاء الاصطناعي لديك — خبراء البرمجة، والبحث العلمي، وأدوات مستندات المكتب. فعّلها لكل وكيل أدناه.",
-    "tabs": {
-      "experts": "الخبراء",
-      "science": "البحث العلمي",
-      "office": "أدوات المكتب",
-      "ui": "الواجهة",
-      "custom": "مخصّصة"
-    },
-    "actions": {
-      "openCentralDir": "فتح المجلد المركزي",
-      "refresh": "تحديث"
-    },
-    "toasts": {
-      "openFolderFailed": "فشل فتح المجلد"
-    }
+    "autoPreviewLabel": "فتح المعاينة تلقائيًا"
   },
   "GenerativeUiSettings": {
-    "loading": "جارٍ التحميل…",
-    "category": "الواجهة التوليدية",
     "skillName": "عرض الواجهة",
     "skillDescription": "يتيح للوكيل الرد ببطاقات وجداول ورسوم بيانية تفاعلية في محادثة dodoer.",
     "usage": "اكتب /ui-render متبوعًا بطلبك، مثل /ui-render اعرض الملفات المعدّلة في جدول. في Codex استخدم $ui-render. ويمكنك أيضًا أن تطلب من الوكيل مباشرةً عرض النتيجة كبطاقات أو جدول أو رسم بياني. تتوفر المهارة في المحادثات التي تبدأ بعد التفعيل.",
-    "conflict": "يحتوي مجلد المهارات المركزي بالفعل على مهارة خاصة بك باسم ui-render. أعد تسميتها من تبويب مخصّصة لاستخدام النسخة المدمجة.",
-    "notReadyHint": "مهارة خاصة بك باسم ui-render تشغل هذا الاسم. أعد تسميتها من تبويب مخصّصة.",
     "badges": {
       "nameTaken": "الاسم مستخدم"
-    },
-    "states": {
-      "not_linked": "غير مُفعَّل",
-      "linked_to_codeg": "مُفعَّل",
-      "linked_elsewhere": "محظور — يوجد رابط آخر",
-      "blocked_by_real_directory": "محظور — مهارة مخصصة تشغل هذا الاسم",
-      "broken": "رابط معطوب"
     }
   },
   "QuickMessagesSettings": {
@@ -5783,15 +5590,17 @@
       "restore": "استعادة"
     },
     "export": {
-      "description": "يحزم بيانات dodoer على هذا الجهاز — قاعدة البيانات والملفات المرفوعة — في أرشيف واحد.",
+      "description": "يحزم بيانات dodoer على هذا الجهاز — قاعدة البيانات والملفات المرفوعة وSkills — في أرشيف واحد.",
+      "descriptionOnServer": "يحزم بيانات dodoer الخاصة بك على الخادم — قاعدة البيانات والملفات المرفوعة وSkills — في أرشيف واحد.",
       "includeExternal": "تضمين محتوى المحادثات",
       "includeExternalHint": "يؤرشف أيضًا سجلات محادثات أدوات CLI (Claude وCodex وGemini …). يزيد الحجم.",
       "passphrase": "عبارة المرور (اختياري)",
       "passphrasePlaceholder": "اتركها فارغة للحصول على أرشيف غير مشفّر",
       "passphraseConfirm": "تأكيد عبارة المرور",
       "passphraseMismatch": "عبارتا المرور غير متطابقتين.",
-      "noPassphraseWarning": "ستحتوي هذه النسخة على أسرار (مفاتيح API والرموز) بنص واضح. احفظها في مكان آمن.",
-      "passphraseLossWarning": "مشفّرة بعبارة المرور هذه. إذا فقدتها، فلن يمكن استعادة النسخة الاحتياطية.",
+      "noPassphraseWarning": "تحتوي النسخة الاحتياطية على رموز تسجيل الدخول (GitHub وقنوات المحادثة وغيرها) ومفاتيح API بنص واضح. لا تشاركها مع أحد.",
+      "passphraseLossWarning": "تحتوي النسخة الاحتياطية على رموز تسجيل الدخول ومفاتيح API، وتُشفَّر بعبارة المرور هذه. لا تشارك النسخة ولا العبارة مع أحد. إذا فقدت العبارة، فلن يمكن استعادة النسخة الاحتياطية.",
+      "portalDisabled": "تصدير النسخة الاحتياطية غير متاح في وضع البوابة: ستحتوي النسخة على رموز تسجيل الدخول ومفاتيح API.",
       "button": "تصدير النسخة الاحتياطية",
       "inProgress": "جارٍ إنشاء النسخة الاحتياطية…",
       "success": "تم إنشاء النسخة الاحتياطية.",
@@ -5807,6 +5616,7 @@
     },
     "restore": {
       "description": "يستبدل بيانات dodoer على هذا الجهاز بمحتويات أرشيف النسخ الاحتياطي.",
+      "descriptionOnServer": "يستبدل بيانات dodoer الخاصة بك على الخادم بمحتويات أرشيف النسخ الاحتياطي.",
       "selectFile": "اختر ملف النسخة الاحتياطية",
       "passphrasePrompt": "هذه النسخة مشفّرة. أدخل عبارة المرور الخاصة بها.",
       "unlock": "فتح القفل",
@@ -5819,8 +5629,9 @@
         "appVersion": "إصدار التطبيق: {value}",
         "incompatibleHint": "أُنشئت هذه النسخة بإصدار أحدث من dodoer ولا يمكن استعادتها."
       },
-      "replaceWarning": "تستبدل الاستعادة جميع بيانات dodoer الحالية (قاعدة البيانات والملفات المرفوعة). تُلتقط بياناتك الحالية كلقطة أولًا حتى يمكن استرجاعها.",
-      "keyringNote": "تُخزَّن رموز GitHub/الدردشة لتطبيق سطح المكتب في سلسلة مفاتيح النظام ولا تُضمَّن؛ أعد إدخالها بعد الاستعادة.",
+      "replaceWarning": "تستبدل الاستعادة جميع بيانات dodoer الحالية (قاعدة البيانات والملفات المرفوعة وSkills). تُلتقط بياناتك الحالية كلقطة أولًا حتى يمكن استرجاعها.",
+      "replaceWarningOnServer": "تستبدل الاستعادة جميع بيانات dodoer الخاصة بك على الخادم (قاعدة البيانات والملفات المرفوعة وSkills)، ويتغيّر أيضًا ما تراه على أجهزتك الأخرى. تُلتقط بياناتك الحالية كلقطة أولًا حتى يمكن استرجاعها.",
+      "tokensNote": "تحتوي النسخة الاحتياطية على رموز تسجيل الدخول (GitHub وقنوات المحادثة وغيرها) وتُستعاد معها. لا تشاركها مع أحد. إذا توقّف تسجيل دخول عن العمل بعد الاستعادة، فأعد إدخال رمزه.",
       "button": "استعادة",
       "staging": "جارٍ تجهيز الاستعادة…",
       "staged": "تم تجهيز الاستعادة. جارٍ إعادة التشغيل…",
@@ -5828,7 +5639,9 @@
       "restartTimeout": "لم يعد الخادم في الوقت المحدد. أعد تحميل الصفحة بعد تشغيله.",
       "externalSideLocation": "تمت استعادة سجلات المحادثات إلى {path}",
       "confirmTitle": "استبدال جميع البيانات؟",
-      "confirmBody": "سيؤدي ذلك إلى استبدال قاعدة بيانات dodoer والملفات المرفوعة الحالية بالنسخة الاحتياطية ثم إعادة التشغيل. تُلتقط بياناتك الحالية كلقطة أولًا.",
+      "confirmTitleOnServer": "استبدال جميع بياناتك على الخادم؟",
+      "confirmBody": "سيؤدي ذلك إلى استبدال قاعدة بيانات dodoer والملفات المرفوعة وSkills الحالية بالنسخة الاحتياطية ثم إعادة التشغيل. تُلتقط بياناتك الحالية كلقطة أولًا.",
+      "confirmBodyOnServer": "سيؤدي ذلك إلى استبدال قاعدة بيانات dodoer والملفات المرفوعة وSkills الخاصة بك على الخادم بالنسخة الاحتياطية ثم إعادة تشغيل الخادم. سيتغيّر أيضًا ما تراه على أجهزتك الأخرى. تُلتقط بياناتك الحالية كلقطة أولًا.",
       "cancel": "إلغاء",
       "confirmAction": "استبدال وإعادة تشغيل",
       "external": {
@@ -5852,6 +5665,7 @@
       "result": {
         "title": "تم تجهيز الاستعادة",
         "needsRestart": "ستُطبَّق عند التشغيل التالي. تُؤخذ لقطة من بياناتك الحالية أولًا.",
+        "needsRestartOnServer": "ستُطبَّق عند تشغيل dodoer على الخادم في المرة التالية. تُؤخذ لقطة من بياناتك الحالية أولًا.",
         "downgraded": "كان {agents} قيد التشغيل، لذلك لم تُكتب سجلات المحادثات في مواضعها الأصلية، بل حُفظت في {path}.",
         "skipped": "أُبقي على {count} من الملفات الموجودة",
         "refused": "لم تُكتب {count} من قواعد بيانات الجلسات",
@@ -5871,7 +5685,8 @@
       "rollback": "العودة إلى هذه",
       "unsupported": "للاطلاع فقط",
       "rollbackConfirmTitle": "العودة إلى هذه اللقطة؟",
-      "rollbackConfirmBody": "سيستبدل هذا بياناتك الحالية باللقطة ثم يعيد التشغيل. تُؤخذ لقطة من البيانات المستبدَلة أولًا."
+      "rollbackConfirmBody": "سيستبدل هذا بياناتك الحالية باللقطة ثم يعيد التشغيل. تُؤخذ لقطة من البيانات المستبدَلة أولًا.",
+      "rollbackConfirmBodyOnServer": "سيستبدل هذا بيانات dodoer الحالية الخاصة بك على الخادم باللقطة ثم يعيد تشغيل الخادم. سيتغيّر أيضًا ما تراه على أجهزتك الأخرى. تُؤخذ لقطة من البيانات المستبدَلة أولًا."
     },
     "history": {
       "title": "سجل المحادثات",
@@ -5968,13 +5783,16 @@
     "exportOmitSecrets": "عدم تصدير مفاتيح API",
     "exportConfirmAction": "تصدير",
     "portalExportDisabled": "التصدير غير متاح في وضع البوابة: سيحتوي الملف على مفاتيح API كنص عادي.",
+    "exportNoPermission": "ليس لديك إذن بالكتابة في هذا المجلد. اختر مجلدًا آخر ثم أعد التصدير.",
     "portalUploadDisabled": "الرفع إلى WebDAV غير متاح في وضع البوابة: ستحتوي اللقطة على مفاتيح API كنص عادي.",
     "importConfirmTitle": "استيراد الإعدادات؟",
     "importConfirmBody": "ستُضاف عناصر الملف أو تُحدّث على هذا الجهاز، وتبقى العناصر الموجودة غير المذكورة في الملف.",
+    "importConfirmBodyOnServer": "ستُضاف عناصر الملف أو تُحدّث في إعداداتك على خادم dodoer، وتبقى العناصر الموجودة غير المذكورة في الملف.",
     "restartHint": "تسري بعض التغييرات — المظهر واللغة وقائمة المزوّدين — بعد إعادة تشغيل dodoer.",
     "importConfirmAction": "استيراد",
     "restoreConfirmTitle": "الاستعادة من الخادم؟",
     "restoreConfirmBody": "ستُطبّق على هذا الجهاز اللقطة المأخوذة من {device} بتاريخ {time}، وتبقى العناصر الموجودة غير المذكورة في اللقطة.",
+    "restoreConfirmBodyOnServer": "ستُطبّق اللقطة المأخوذة من {device} بتاريخ {time} على إعداداتك على خادم dodoer، وتبقى العناصر الموجودة غير المذكورة في اللقطة.",
     "restoreConfirmAction": "استعادة",
     "cancel": "إلغاء",
     "emptySnapshot": "لا تحتوي هذه اللقطة على أي عناصر إعدادات.",
@@ -5989,6 +5807,7 @@
     },
     "rollbackTitle": "التراجع عن استيراد",
     "rollbackHint": "يحفظ كل استيراد وكل استعادة حالة هذا الجهاز قبل التطبيق، ويُحتفظ بآخر عشر نسخ.",
+    "rollbackHintOnServer": "يحفظ كل استيراد وكل استعادة حالة إعداداتك على الخادم قبل التطبيق، ويُحتفظ بآخر عشر نسخ.",
     "rollbackAction": "تراجع",
     "rollbackUnknownTime": "الوقت غير معروف",
     "rollbackConfirmTitle": "العودة إلى هذا الإعداد؟",
@@ -6001,7 +5820,8 @@
     "passphrase": "عبارة المرور",
     "passphraseKeep": "اتركه فارغًا للإبقاء على عبارة المرور المحفوظة",
     "passphrasePlaceholder": "عبارة مرور التشفير",
-    "passphraseHint": "تُحفظ في سلسلة مفاتيح هذا الجهاز ولا تُرفع أبدًا. أدخل العبارة نفسها على أجهزتك الأخرى.",
+    "passphraseHint": "تُحفظ على هذا الجهاز ولا تُرفع أبدًا إلى WebDAV. أدخل العبارة نفسها على أجهزتك الأخرى.",
+    "passphraseHintOnServer": "تُحفظ على خادم dodoer فقط ولا تُرفع أبدًا إلى WebDAV. أدخل العبارة نفسها على أجهزتك الأخرى.",
     "assistantsRenamed": "{count, plural, one {أُعيدت تسمية مساعد واحد لأن مساعدًا هنا يحمل اسمه بالفعل.} other {أُعيدت تسمية # مساعد لأن مساعدين هنا يحملون أسماءهم بالفعل.}}"
   },
   "backup": {
@@ -6041,9 +5861,8 @@
       "passphraseRequired": "هذه اللقطة مشفَّرة. اضبط عبارة مرور التشفير قبل المزامنة.",
       "badPassphrase": "تعذّر فك تشفير اللقطة. تحقق من عبارة المرور، وقد يكون الملف تالفًا أيضًا.",
       "badDomain": "تعذّرت قراءة قسم {domain} من هذه اللقطة.",
-      "noRollback": "لم يعد ذلك الإعداد المحفوظ موجودًا على هذا الجهاز.",
-      "credentialsUnreadable": "تعذّرت قراءة بيانات الاعتماد المحفوظة. افتح قفل سلسلة مفاتيح النظام ثم أعد المحاولة.",
-      "notEncrypted": "اللقطة الموجودة على الخادم غير مشفّرة، لكن التشفير مُفعّل على هذا الجهاز. ارفع نسخة من هذا الجهاز لاستبدالها، أو أوقف التشفير لاستخدامها."
+      "noRollback": "لم يعد ذلك الإعداد المحفوظ موجودًا.",
+      "notEncrypted": "اللقطة الموجودة على خادم WebDAV غير مشفّرة، لكن التشفير مُفعّل هنا. ارفع نسخة من هنا لاستبدالها، أو أوقف التشفير لاستخدامها."
     }
   },
   "WebConnection": {
@@ -6145,7 +5964,8 @@
     "browserEval": {
       "label": "تشغيل تعليمات برمجية في المتصفح المدمج",
       "short": "يشغّل تعليماته البرمجية على صفحة شاركتها، دون سؤال.",
-      "hint": "يسمح للوكلاء بتشغيل JavaScript خاصة بهم على صفحة شاركتها. معطّل افتراضيًا، ويحتاج إلى المفتاح أعلاه. تفعيله يعني أن المقاطع تُشغَّل دون سؤال، فالقرار إذًا يُتخذ عند هذا المفتاح؛ ومن الإعدادات ← المتصفح المدمج يمكنك بدلًا من ذلك أن يُعرض عليك كل مقطع."
+      "hint": "يسمح للوكلاء بتشغيل JavaScript خاصة بهم على صفحة شاركتها. معطّل افتراضيًا، ويحتاج إلى المفتاح أعلاه. تفعيله يعني أن المقاطع تُشغَّل دون سؤال، فالقرار إذًا يُتخذ عند هذا المفتاح؛ ومن «تشغيل تعليمات برمجية في صفحة» في الأسفل يمكنك بدلًا من ذلك أن يُعرض عليك كل مقطع.",
+      "hintWeb": "يسمح للوكلاء بتشغيل JavaScript خاصة بهم على صفحة شاركتها. معطّل افتراضيًا، ويحتاج إلى المفتاح أعلاه. تفعيله يعني أن المقاطع تُشغَّل دون سؤال، فالقرار إذًا يُتخذ عند هذا المفتاح."
     },
     "computer": {
       "label": "رؤية نوافذ سطح المكتب واستخدامها",
@@ -6164,57 +5984,50 @@
     }
   },
   "MobileNotificationSettings": {
-    "title": "إشعارات الهاتف",
-    "description": "عندما تنتهي جلسة أو تتوقف بسبب خطأ أو تنتظر إجابتك، يتلقى هذا الهاتف إشعارًا. يجب تفعيله لكل خادم على حدة.",
-    "unavailable": "لم يُعدّ هذا الخادم إشعارات الهاتف بعد.",
     "denied": "اسمح لـ CoTeam بإرسال الإشعارات من إعدادات iPhone ← الإشعارات.",
     "enableFailed": "تعذّر تفعيل إشعارات الهاتف: {reason}",
     "disableFailed": "تعذّر إيقاف إشعارات الهاتف: {reason}",
     "saveFailed": "تعذّر الحفظ: {reason}",
     "noToken": "لم يقدّم الهاتف معرّف إشعارات، حاول مرة أخرى لاحقًا",
     "signedOut": "انتهت صلاحية تسجيل الدخول، أعد تحميل الصفحة",
-    "unknownError": "خطأ غير معروف",
-    "hideContent": "إخفاء محتوى الإشعارات",
-    "hideContentHint": "عند التفعيل، تقول الإشعارات فقط «توقفت جلسة» دون عنوان الجلسة."
+    "unknownError": "خطأ غير معروف"
+  },
+  "NotificationSettings": {
+    "columnDesktop": "سطح المكتب",
+    "columnSound": "الصوت",
+    "columnPhone": "الهاتف",
+    "columnBots": "الروبوتات",
+    "eventPermission": "بانتظار موافقتك",
+    "eventQuestion": "بانتظار ردك",
+    "eventDone": "اكتمل",
+    "eventError": "خطأ",
+    "eventUserMessage": "أرسلت رسالة",
+    "eventBackgroundTask": "انتهت مهمة في الخلفية",
+    "eventWorkTask": "مهمة عمل جاهزة للمراجعة",
+    "when": "التوقيت",
+    "anyTime": "في أي وقت",
+    "hideContent": "إخفاء المحتوى",
+    "setUp": "إعداد",
+    "sendTest": "إرسال اختبار",
+    "onPhone": "مفعّل على الهاتف",
+    "thisPhone": "هذا الهاتف",
+    "phoneNotifies": "يُشعِر"
   },
   "DesktopNotificationSettings": {
-    "title": "إشعارات سطح المكتب",
-    "description": "إظهار إشعار من النظام عندما يحتاجك أحد الوكلاء. الإعداد خاص بكل جهاز — وهو مستقل في أي متصفح أو جهاز آخر.",
-    "permissionTitle": "الإذن",
-    "permissionGranted": "مسموح",
-    "permissionDenied": "محظور",
-    "permissionDefault": "لم يُطلب بعد",
-    "permissionUnsupported": "غير متاح",
-    "permissionManagedByOs": "يديره النظام",
-    "permissionGrantedHint": "سيعرض هذا المتصفح إشعارات dodoer.",
     "permissionDeniedHint": "يحجب هذا المتصفح إشعارات dodoer. لا يمكن التراجع إلا من إعدادات الموقع في المتصفح — لا تستطيع الصفحة أن تسأل مرة أخرى.",
-    "permissionDefaultHint": "لم يُسأل هذا المتصفح بعد. لن تصل أي إشعارات حتى تسمح بها.",
     "permissionUnsupportedHint": "تحتاج الإشعارات إلى سياق آمن. افتح هذا الخادم عبر HTTPS أو على localhost.",
-    "permissionManagedByOsHint": "يرسل تطبيق سطح المكتب عبر مركز إشعارات النظام، والنظام لا يخبرنا إن كان dodoer مسموحًا له. أرسل اختبارًا لتعرف.",
-    "identityTitle": "يُرسل باسم",
-    "identityHint": "يسجّل النظام هذه الإشعارات باسم هذا التطبيق، والمفاتيح السارية هي مفاتيحه هو.",
     "identityDegradedHint": "تعذّر استخدام معرّف dodoer الخاص، لذا يرسلها النظام باسم {bundleId} وتسري مفاتيح ذلك التطبيق. ثبّت dodoer في مجلد التطبيقات لاستعادة هويته.",
-    "requestPermission": "السماح بالإشعارات",
     "permissionGrantedToast": "تم السماح بالإشعارات.",
     "permissionDeniedToast": "تم حجب الإشعارات. أعد تفعيلها من إعدادات الموقع في متصفحك.",
     "openSystemSettings": "فتح إعدادات النظام",
     "openSystemSettingsFailed": "تعذر فتح إعدادات إشعارات النظام.",
-    "sendTest": "إرسال اختبار",
     "testTitle": "dodoer",
     "testBody": "إشعارات سطح المكتب تعمل.",
     "testSent": "تم إرسال إشعار الاختبار.",
     "testFailed": "تعذر إرسال إشعار الاختبار.",
-    "whenTitle": "وقت الإشعار",
-    "whenHint": "النافذة على شاشة ثانية مرئية لكنها غير نشطة — اختر «النافذة غير نشطة» إن كانت الإشعارات لا تصل أبدًا.",
     "whenAlways": "دائمًا",
     "whenUnfocused": "النافذة غير نشطة",
-    "whenHidden": "النافذة غير مرئية",
-    "hideBody": "إخفاء محتوى الإشعار",
-    "hideBodyHint": "إظهار سطر عام بدل مخرجات الوكيل. يحتفظ مركز الإشعارات بالمحتوى خارج التطبيق، حتى بعد إغلاق المحادثة. يظل العنوان يذكر اسم المجلد لتعرف إلى أي نافذة تعود.",
-    "eventsTitle": "الأحداث",
-    "eventsHint": "أوقف أي حدث لا تريده أن يقاطعك. تُدمج تكرارات الحدث نفسه خلال ثوانٍ في إشعار واحد. تشمل طلبات الإذن الموافقة على الخطط.",
-    "eventBackgroundTask": "مهمة في الخلفية",
-    "eventWorkTask": "مهمة عمل"
+    "whenHidden": "النافذة غير مرئية"
   },
   "WindowAttentionSettings": {
     "title": "تنبيهات شريط المهام وDock",
@@ -6230,16 +6043,8 @@
     "levelCritical": "حتى تعود"
   },
   "NotificationSoundSettings": {
-    "title": "أصوات التنبيه",
-    "description": "تشغيل صوت قصير عند وقوع حدث للوكيل. هي نفس الأحداث التي تُرسل إلى قنوات المحادثة، وهذا الإعداد يخص هذا الجهاز فقط.",
-    "enableHint": "معطّل افتراضيًا. تُشغَّل الأصوات في نافذة مساحة العمل بهذا المتصفح أو التطبيق فقط.",
     "volume": "مستوى الصوت",
     "preview": "استماع",
-    "previewEvent": "استماع لصوت {event}",
-    "onlyWhenUnfocused": "فقط عندما تكون النافذة غير نشطة",
-    "onlyWhenUnfocusedHint": "يبقى صامتًا أثناء استخدامك لـ dodoer.",
-    "eventsTitle": "الأحداث",
-    "eventsHint": "اختر نغمة لكل حدث، أو «صامت» لتجاهله. إذا تكرر الحدث نفسه خلال ثوانٍ قليلة فسيُشغَّل مرة واحدة فقط.",
     "toneNone": "صامت",
     "toneChime": "رنين",
     "toneDing": "جرس",
@@ -6334,7 +6139,7 @@
     "agentsHint": "عند التشغيل، تُفتح الصفحات التي يفتحها الوكلاء العاملون هنا في نافذة منفصلة من Chrome، مع تسجيل دخولك. أما الألسنة التي فتحتها بنفسك فما زالت تحتاج إلى «تسليم إلى الوكلاء»؛ وتبقى مواقع البريد والدفع والبنوك ممنوعة عليهم.",
     "agentsOffline": "مُشغَّل، لكن Chrome غير متصل: سيفشل الوكلاء في فتح الصفحات حتى توصله أو توقف هذا الخيار.",
     "agentsFailed": "تعذّر تغيير المفتاح: {message}",
-    "agentsServerToolsFailed": "تعذّر تشغيل أدوات المتصفح على الخادم ({message}). شغّل «قراءة المتصفح المدمج والتحكم فيه» من الإعدادات ← التعاون.",
+    "agentsServerToolsFailed": "تعذّر تشغيل أدوات المتصفح على الخادم ({message}). شغّل «قراءة المتصفح المدمج والتحكم فيه» من الإعدادات ← المتصفح المدمج.",
     "lendFailed": "لم تُشغَّل أدوات المتصفح على هذا الكمبيوتر ({message})، لذا لا يرى وكلاء الخادم علاماته.",
     "reachTitle": "حتى يرى وكلاء الخادم علاماتك",
     "reachToolsOff": "أدوات المتصفح على هذا الكمبيوتر مُطفأة، لذا لا يُعير الخادم أي علامة.",
@@ -6412,7 +6217,7 @@
     "cleared": "تم مسح بيانات التصفح",
     "clearFailed": "تعذّر مسح بيانات التصفح: {message}",
     "proxyTitle": "وكيل الشبكة",
-    "proxyHint": "تستخدم علامات تبويب المتصفح الوكيل المحدد في إعدادات النظام. عناوين هذا الجهاز (localhost) لا تمر عبر الوكيل أبدًا.",
+    "proxyHint": "تستخدم علامات تبويب المتصفح الوكيل المحدد في «الطرفية والشبكة». عناوين هذا الجهاز (localhost) لا تمر عبر الوكيل أبدًا.",
     "proxyOn": "يُستخدم {url}",
     "proxyOff": "اتصال مباشر",
     "proxyNextTab": "يسري تغيير الوكيل على علامات التبويب التي تُفتح من الآن فصاعدًا.",
@@ -6723,7 +6528,7 @@
   "LogsSettings": {
     "loading": "جارٍ التحميل…",
     "sectionTitle": "سجلات التشغيل",
-    "sectionDescription": "عرض وتكوين سجلات تشخيص التطبيق. تُكتب السجلات في ملفات محلية وتُحفظ في الذاكرة للعرض المباشر.",
+    "sectionDescription": "عرض وتكوين سجلات تشخيص التطبيق. تُكتب السجلات في ملفات وتُحفظ في الذاكرة للعرض المباشر.",
     "captureTitle": "مستوى السجل",
     "captureDescription": "يتحكم في مقدار التفاصيل الملتقطة. المستويات الأعلى (Debug، Trace) تسجل المزيد لكنها تنتج سجلات أكبر. «إيقاف» يعطّل التسجيل.",
     "captureLabel": "مستوى الالتقاط",
@@ -7280,89 +7085,6 @@
     "deliverPrBackDone": "تم الدفع إلى طلب السحب",
     "deliverPrBackDoneMr": "تم الدفع إلى طلب الدمج"
   },
-  "CustomSkillsSettings": {
-    "loading": "جارٍ تحميل المهارات المخصّصة…",
-    "category": "مخصّصة",
-    "searchPlaceholder": "ابحث عن المهارات المخصّصة بالاسم أو المعرّف أو الوصف",
-    "states": {
-      "not_linked": "غير مُفعّلة",
-      "linked_to_codeg": "مُفعّلة",
-      "linked_elsewhere": "مرتبطة في مكان آخر",
-      "blocked_by_real_directory": "محجوبة بمجلد فعلي",
-      "broken": "رابط معطوب"
-    },
-    "actions": {
-      "new": "جديدة",
-      "import": "استيراد",
-      "importFromAgent": "استيراد من وكيل",
-      "cancel": "إلغاء",
-      "save": "حفظ"
-    },
-    "rowMenu": {
-      "edit": "تعديل",
-      "duplicate": "تكرار",
-      "delete": "حذف"
-    },
-    "bulk": {
-      "delete": "حذف المحدد"
-    },
-    "editor": {
-      "createTitle": "مهارة مخصّصة جديدة",
-      "editTitle": "تعديل مهارة مخصّصة",
-      "description": "تُحفَظ المهارات المخصّصة في المخزن المشترك (~/.codeg/skills) ويمكن تفعيلها لأي وكيل.",
-      "idLabel": "معرّف المهارة",
-      "idPlaceholder": "مثال: my-workflow",
-      "contentLabel": "SKILL.md",
-      "contentPlaceholder": "اكتب هنا ملف SKILL.md للمهارة…",
-      "preview": "معاينة",
-      "edit": "تعديل",
-      "emptyBody": "لا يوجد محتوى بعد."
-    },
-    "duplicate": {
-      "title": "تكرار المهارة",
-      "description": "إنشاء نسخة من «{id}» بمعرّف جديد.",
-      "newIdPlaceholder": "معرّف المهارة الجديد",
-      "confirm": "تكرار"
-    },
-    "import": {
-      "title": "اختر مجلد مهارة للاستيراد"
-    },
-    "importFromAgent": {
-      "title": "استيراد المهارات من وكيل",
-      "description": "انسخ مهارات الوكيل الخاصة إلى المخزن المشترك لتفعيلها لأي وكيل.",
-      "agentLabel": "الوكيل",
-      "agentPlaceholder": "اختر وكيلاً",
-      "selectAll": "تحديد الكل ({count})",
-      "loading": "جارٍ تحميل مهارات الوكيل…",
-      "unsupported": "لا يوفّر هذا الوكيل دليل مهارات.",
-      "empty": "لا توجد مهارات قابلة للاستيراد لهذا الوكيل.",
-      "alreadyInLibrary": "في المكتبة",
-      "confirm": "استيراد المحدد ({count})"
-    },
-    "delete": {
-      "title": "حذف المهارات المخصّصة؟",
-      "body": "سيؤدي هذا إلى إزالة {count} مهارة مخصّصة من المخزن المركزي وفصل روابطها من كل وكيل. لا يمكن التراجع عن ذلك.",
-      "confirm": "حذف"
-    },
-    "toasts": {
-      "loadFailed": "فشل تحميل المهارة",
-      "idRequired": "أدخل معرّف المهارة",
-      "created": "تم إنشاء المهارة المخصّصة",
-      "updated": "تم تحديث المهارة المخصّصة",
-      "saveFailed": "فشل حفظ المهارة",
-      "imported": "تم استيراد المهارة",
-      "importFailed": "فشل استيراد المهارة",
-      "duplicated": "تم تكرار المهارة",
-      "duplicateFailed": "فشل تكرار المهارة",
-      "deleted": "تم حذف {count} مهارة",
-      "deletedPartial": "تم حذف {ok}، وفشل {failed}",
-      "deleteFailed": "فشل حذف المهارات",
-      "importedFromAgent": "تم استيراد {count} مهارة",
-      "importedFromAgentPartial": "تم استيراد {ok}، وفشل {failed}",
-      "importFromAgentAllSkipped": "لا شيء للاستيراد — {count} موجودة بالفعل في المكتبة",
-      "importFromAgentFailed": "فشل الاستيراد من الوكيل"
-    }
-  },
   "CodexModelEditor": {
     "customizedNotice": "لقد خصّصت قائمة النماذج، لذا يدير dodoer الآن جدول نماذج codex بالكامل. لن تظهر النماذج الرسمية التي يضيفها codex لاحقًا تلقائيًا — انقر على زر التحديث بالأسفل ثم احفظ مرة أخرى لمزامنتها. امسح كل تخصيصاتك ليعود codex إلى التحديث تلقائيًا.",
     "modelsTitle": "النماذج",
@@ -7450,7 +7172,7 @@
       "publishedTitle": "قيد الاستخدام في Codex",
       "apply": "تطبيق",
       "refreshNow": "تحديث الآن",
-      "pendingLocalChanges": "لم تُطبَّق إعدادات هذا الجهاز على Codex بعد.",
+      "pendingLocalChanges": "لم تُطبَّق إعداداتك على Codex بعد.",
       "countsShort": "{usable}/{total} قابلة للاستخدام",
       "checkedAt": "فُحصت {time}",
       "nextRefresh": "التحديث التالي ~{time}",
@@ -8336,7 +8058,10 @@
       "webNotOwnedHint": "المنفذ في {address} لم تفتحه برامجك، لذا لا يمكن فتحه عبر الخادم حفاظًا على الأمان.",
       "webPublicTitle": "{name} لا يمر عبر الخادم",
       "webPublicHint": "{address} ليس على الخادم نفسه. افتحه في متصفحك.",
-      "webOpenInBrowser": "فتح في المتصفح"
+      "webOpenInBrowser": "فتح في المتصفح",
+      "webExpiredTitle": "تعذّرت إعادة فتح صفحة {name}",
+      "webExpiredHint": "انتهت صلاحية الوصول إليها على الخادم، ولم تنجح إعادة فتحها تلقائيًا. انقر على «إعادة الفتح» للمحاولة مرة أخرى؛ وإن لم ينجح ذلك أيضًا فأعد تحميل هذه الصفحة.",
+      "webReopen": "إعادة الفتح"
     },
     "log": {
       "title": "سجل {name}",
@@ -8807,6 +8532,9 @@
     "scopeMine": "محادثاتي",
     "scopeShared": "المشتركة",
     "scopeTeam": "الفريق",
+    "scopeWorking": "قيد العمل",
+    "workingCount": "{count, plural, zero {لا جلسات قيد العمل} one {جلسة واحدة قيد العمل} two {جلستان قيد العمل} few {# جلسات قيد العمل} many {# جلسة قيد العمل} other {# جلسة قيد العمل}}",
+    "workingCountAwaiting": "{count, plural, zero {لا جلسات قيد العمل} one {جلسة واحدة قيد العمل} two {جلستان قيد العمل} few {# جلسات قيد العمل} many {# جلسة قيد العمل} other {# جلسة قيد العمل}}، {awaiting} بانتظار ردّك",
     "sharedNewCount": "{count, plural, zero {لا مشاركات جديدة} one {مشاركة جديدة واحدة} two {مشاركتان جديدتان} few {# مشاركات جديدة} many {# مشاركة جديدة} other {# مشاركة جديدة}}",
     "sharedFilterPlaceholder": "التصفية حسب العنوان",
     "sharedEmpty": "لم يشارك أحد أي محادثة معك بعد",
@@ -9033,5 +8761,155 @@
   "DesktopOnly": {
     "message": "استخدم هذه الميزة على جهاز كمبيوتر",
     "back": "رجوع"
+  },
+  "SkillsPage": {
+    "tabs": {
+      "builtin": "المهارات المضمّنة",
+      "mine": "مهاراتي"
+    },
+    "search": "بحث",
+    "refresh": "تحديث",
+    "more": "المزيد",
+    "openCentralDir": "فتح المجلد المركزي",
+    "openFolderFailed": "تعذّر فتح المجلد",
+    "groups": {
+      "coding": "تطوير الكود",
+      "science": "البحث العلمي",
+      "office": "الأعمال المكتبية",
+      "ui": "الواجهة"
+    },
+    "otherAgents": "وكلاء آخرون",
+    "states": {
+      "blocked_by_real_directory": "مجلد بالاسم نفسه يشغل المكان",
+      "linked_elsewhere": "الرابط يشير إلى مكان آخر",
+      "broken": "رابط معطّل",
+      "copy": "نسخة"
+    },
+    "showFolder": "عرض ذلك المجلد",
+    "moreFor": "المزيد لـ {name}",
+    "installOfficecli": "تثبيت OfficeCLI",
+    "confirmUninstall": "إلغاء تثبيت OfficeCLI؟",
+    "rowSwitch": "{skill}، لـ {agents}",
+    "rowPartial": "{enabled} من {total} مفعّلة",
+    "agentSwitch": "{skill}: {agent}",
+    "groupSwitch": "كل مهارات {group}، لـ {agents}",
+    "expand": "توسيع {skill}",
+    "close": "إغلاق",
+    "closeSearch": "إغلاق البحث",
+    "failures": {
+      "folder": "يوجد هنا مجلد بالاسم نفسه",
+      "link": "يوجد هنا رابط يشير إلى مكان آخر",
+      "permission": "لا يوجد إذن بالكتابة",
+      "diskFull": "القرص ممتلئ",
+      "unknown": "لم ينجح الأمر",
+      "exists": "توجد مهارة بهذا المعرّف بالفعل",
+      "reserved": "هذا المعرّف لمهارة مضمّنة",
+      "badName": "استخدم الأحرف الإنجليزية والأرقام و«-» و«_» و«.» فقط، ولا تبدأ بـ«.»",
+      "gone": "لم تعد هذه المهارة موجودة هنا",
+      "changed": "عُدّلت هذه المهارة في مكان آخر",
+      "empty": "المحتوى فارغ",
+      "tooLarge": "المحتوى كبير جدًا",
+      "linkedOut": "إنها رابط إلى مكان آخر ولا يمكن تعديلها هنا",
+      "notSynced": "لم تتم مزامنة مهارات المكتب بعد",
+      "readDenied": "لا يوجد إذن للقراءة",
+      "unreadable": "تعذرت القراءة",
+      "at": "{reason}: {path}"
+    },
+    "notices": {
+      "enabledPartial": "فُعّلت {ok}، ولم تنجح {failed}",
+      "disabledPartial": "عُطّلت {ok}، ولم تنجح {failed}",
+      "failed": "لم تنجح {failed}"
+    },
+    "confirmDisable": {
+      "title": "{count, plural, zero {تعطيل # مهارة؟} one {تعطيل مهارة واحدة؟} two {تعطيل مهارتين؟} few {تعطيل # مهارات؟} many {تعطيل # مهارة؟} other {تعطيل # مهارة؟}}",
+      "body": "تبقى مجلداتك التي تحمل الاسم نفسه دون تغيير. يمكنك إعادة التفعيل في أي وقت."
+    },
+    "applyFailed": "فشل تطبيق التغييرات",
+    "loadFailed": "فشل تحميل المهارة",
+    "loading": "جارٍ التحميل…",
+    "loadingContent": "جارٍ تحميل المحتوى…",
+    "emptySearch": "لا توجد نتائج مطابقة للبحث الحالي.",
+    "enableAll": "تفعيل كل المهارات",
+    "disableAll": "تعطيل كل المهارات",
+    "enable": "تفعيل",
+    "disable": "تعطيل",
+    "cancel": "إلغاء",
+    "copyToEdit": "تكرار للتحرير",
+    "openBackup": "عُدِّل من قبل المستخدم: فتح النسخة الاحتياطية من {skill}",
+    "openNameTaken": "الاسم مستخدم: فتح {skill} الخاص بك",
+    "copyDialog": {
+      "title": "تكرار «{name}»",
+      "confirm": "تكرار"
+    },
+    "mine": {
+      "new": "جديدة",
+      "newSkill": "مهارة جديدة",
+      "importDisk": "استيراد من القرص",
+      "importDiskTitle": "اختر مجلد مهارة للاستيراد",
+      "importAgent": "استيراد من وكيل",
+      "importSelected": "استيراد المحدد ({count})",
+      "importEmpty": "لا توجد مهارات قابلة للاستيراد لهذا الوكيل.",
+      "importUnsupported": "لا يوفّر هذا الوكيل دليل مهارات.",
+      "alreadyImported": "موجودة بالفعل",
+      "importFailed": "فشل استيراد المهارة",
+      "imported": "تم استيراد {count} مهارة",
+      "importedPartial": "تم استيراد {ok}، وفشل {failed}",
+      "agent": "الوكيل",
+      "selectAll": "تحديد الكل ({count})",
+      "select": "تحديد عدة عناصر",
+      "stopSelecting": "إنهاء التحديد",
+      "selectOne": "تحديد {name}",
+      "selected": "{count} محدد",
+      "byAgent": "حسب الوكيل",
+      "edit": "تحرير",
+      "preview": "معاينة",
+      "reset": "إعادة تعيين",
+      "save": "حفظ",
+      "saved": "تم الحفظ",
+      "saveFailed": "لم يُحفظ: {reason}",
+      "delete": "حذف",
+      "copy": "تكرار",
+      "share": "استخدامها في وكلاء آخرين أيضًا",
+      "shareAfterSave": "ما زال الحفظ جاريًا، وستتم المشاركة بعد اكتماله",
+      "shareNotSaved": "لم يُحفظ، لذلك لم تتم المشاركة",
+      "openInWindow": "فتح في نافذة جديدة",
+      "usedBy": "يستخدمها",
+      "place": "الموقع",
+      "skillId": "معرّف المهارة",
+      "newName": "معرّف المهارة الجديد",
+      "create": "إنشاء",
+      "noFolderSkills": "لا يقرأ {agent} المهارات من المجلدات",
+      "source": "المصدر",
+      "sources": {
+        "all": "كل المصادر",
+        "global": "عام",
+        "folders": "مجلد",
+        "agents": "الوكيل",
+        "builtin": "مضمّنة",
+        "bundled": "مرفقة مع {agent}"
+      },
+      "backupName": "{name} (تعديلاتي)",
+      "partialLoadFailed": "تعذّرت قراءة {count} من الوكلاء: {reason}",
+      "retry": "إعادة المحاولة",
+      "empty": "ليس لديك مهارات خاصة بك بعد",
+      "confirmDelete": {
+        "one": "حذف «{name}»؟",
+        "many": "{count, plural, zero {حذف # مهارة؟} one {حذف مهارة واحدة؟} two {حذف مهارتين؟} few {حذف # مهارات؟} many {حذف # مهارة؟} other {حذف # مهارة؟}}",
+        "libraryBody": "ستُزال أيضًا من كل الوكلاء الذين يستخدمونها. لا يمكن التراجع.",
+        "ownBody": "سيُحذف ما يلي من القرص ولا يمكن التراجع."
+      },
+      "deleteFailed": "تعذّر حذف {count}",
+      "unsaved": {
+        "title": "لدى «{name}» تغييرات غير محفوظة",
+        "stay": "متابعة التحرير",
+        "discard": "المغادرة دون حفظ"
+      },
+      "saveAnyway": "حفظ على أي حال",
+      "saveEmpty": "إفراغ وحفظ",
+      "saveAsk": {
+        "changed": "عُدّل «{name}» في مكان آخر",
+        "empty": "إفراغ «{name}»؟"
+      }
+    }
   }
 }

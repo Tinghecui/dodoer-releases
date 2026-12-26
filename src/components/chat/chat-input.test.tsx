@@ -47,6 +47,8 @@ vi.mock("next-intl", () => ({
 }))
 
 import { ChatInput } from "./chat-input"
+import { AnsweredByOtherContext } from "@/lib/cowork/model-switch"
+import type { ModelSwitchInfo, SessionConfigOptionInfo } from "@/lib/types"
 import {
   requestComposerFocus,
   resetComposerFocusRequestForTests,
@@ -251,6 +253,61 @@ describe("ChatInput automatic collapse", () => {
       },
     }
   }
+
+  // Cowork fork: the picker is out of sight while the composer is folded.
+  it("marks the model on the bar when another one gave the last reply", () => {
+    const configOptions: SessionConfigOptionInfo[] = [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        kind: {
+          type: "select",
+          current_value: "opus",
+          options: [{ value: "opus", name: "Opus 5.5" }],
+          groups: [],
+        },
+      },
+    ]
+    const reply: ModelSwitchInfo = {
+      id: "a1",
+      config_id: "model",
+      phase: "answered_by_other",
+      from_value: "opus",
+      from_name: "Opus 5.5",
+      to_value: "claude-fable-5-2",
+      to_name: "Fable 5.2",
+      at: "2026-11-15T06:30:00Z",
+    }
+    const dots = [reply, { ...reply, from_value: "haiku" }, null].map((by) => {
+      const view = render(
+        <AnsweredByOtherContext.Provider value={by}>
+          <ChatInput
+            status="connected"
+            hasMessages
+            promptCapabilities={{
+              image: false,
+              audio: false,
+              embedded_context: false,
+            }}
+            configOptions={configOptions}
+            onSend={vi.fn()}
+            onCancel={vi.fn()}
+          />
+        </AnsweredByOtherContext.Provider>
+      )
+      const model = view.container.querySelector(
+        "[data-composer-collapsed-model]"
+      )
+      expect(model).toHaveTextContent("Opus 5.5")
+      const count = model?.querySelectorAll(
+        '[data-slot="model-answered-by-other"]'
+      ).length
+      view.unmount()
+      return count
+    })
+    expect(dots).toEqual([1, 0, 0])
+  })
 
   it("opens idle history collapsed, retaining the mounted editor without its layout space", () => {
     const { container } = setup()

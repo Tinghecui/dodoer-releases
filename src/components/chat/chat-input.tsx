@@ -4,6 +4,7 @@ import type { ConversationFolderPickerOverride } from "@/components/chat/convers
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -36,8 +37,13 @@ import {
   subscribeComposerFocusRequest,
   takeComposerFocusRequest,
 } from "@/lib/composer-focus-request"
+import {
+  AnsweredByOtherContext,
+  isAnsweredByOther,
+} from "@/lib/cowork/model-switch"
 import { buildSessionSettings, modelBrief } from "@/lib/session-settings"
 import { AgentIcon } from "@/components/agent-icon"
+import { AnsweredByOtherDot } from "@/components/chat/answered-by-other-dot"
 import { GLASS_CARD_CLASS, useGlassRefraction } from "@/components/ui/glass"
 
 // jenny fork: the collapse / expand morph. The composer's outline grows from
@@ -319,17 +325,20 @@ export const ChatInput = memo(function ChatInput({
     }
   }
   // jenny fork: the model line on the folded bar.
-  const brief = useMemo(
+  const settings = useMemo(
     () =>
-      modelBrief(
-        buildSessionSettings({
-          configOptions: configOptions ?? [],
-          modes: [],
-          currentModeId: null,
-          modeTitle: "",
-        })
-      ),
+      buildSessionSettings({
+        configOptions: configOptions ?? [],
+        modes: [],
+        currentModeId: null,
+        modeTitle: "",
+      }),
     [configOptions]
+  )
+  const brief = useMemo(() => modelBrief(settings), [settings])
+  const lastByOther = useContext(AnsweredByOtherContext)
+  const answeredByOther = settings.some((setting) =>
+    isAnsweredByOther(setting, lastByOther)
   )
 
   const collapsed =
@@ -700,6 +709,7 @@ export const ChatInput = memo(function ChatInput({
                   .filter(Boolean)
                   .join(" · ")}
               </span>
+              {answeredByOther ? <AnsweredByOtherDot /> : null}
             </span>
           ) : null}
           <span

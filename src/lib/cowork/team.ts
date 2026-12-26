@@ -9,17 +9,23 @@
 // 谁能看哪个会话只由服务端判断，这里不做任何可见性判断。返回值宽容地读：
 // 缺字段当空、多字段忽略（服务端和前端谁先发版都不能坏）。
 //
-// 轮询：启动后探一次 `status`；不可用（调用失败、signedOut、applicable 或
-// enabled 为假）就每 10 分钟再探一次。调用本身暂时失败（网络断了等，不含
-// 服务器没有这条命令的 not_implemented）时改为 15 秒起退避重试，网络恢复
-// （online）、切回窗口时也马上再探，入口自己回来（#3026）。可用时每 30 秒调一次 `summary`，页面
+// 轮询：启动后探一次 `status`；没有收件箱（signedOut、个人模式，或分享总开关
+// 关着而服务器还不支持只收邀请）就每 10 分钟再探一次。调用本身暂时失败（网络
+// 断了等，不含服务器没有这条命令的 not_implemented）时改为 15 秒起退避重试，
+// 网络恢复（online）、切回窗口时也马上再探，入口自己回来（#3026）。探通过以后
+// 偶尔连不上（网络错、超时）留着上一次的档位和身份，照常轮询。有收件箱时
+// （分享可用，或开关关着只收邀请，抢先版 G）每 30 秒调一次 `summary`，页面
 // 不可见时不调，切回标签页或窗口时马上补一次。收到 signedOut 立刻停掉 `summary`，等下一次探测（登录过期
 // 后继续轮询会被服务器的防猜密码规则当成攻击）。
 
 import { useEffect } from "react"
+import { syncHandoffsSeen } from "@/lib/cowork/handoffs-seen"
+import type { TeamInboxCounts, TeamShareIntent } from "@/lib/cowork/inbox-items"
 import { reportError } from "@/lib/telemetry"
 import { getTransport } from "@/lib/transport"
+import { noteChangelogHint } from "@/stores/cowork-changelog-store"
 import {
+  teamInboxMode,
   useCoworkTeamStore,
   type CoworkTeamIdentity,
 } from "@/stores/cowork-team-store"
@@ -86,6 +92,11 @@ export interface CoworkTeamStatus {
   portalUrl: string | null
   /** 员工兼管理员（#1882）：只有服务端回 `admin: true` 才算；老服务器不回，按假算。 */
   admin: boolean
+  /**
+   * 这台控制面给工作界面提供的功能（`ai_accounts`、`project_invites`…）；老
+   * 服务器不回，当没有。读进来时总会填；手写的数据（测试）可以不写。
+   */
+  capabilities?: string[]
 }
 
 export interface TeamCommentUnreadSession {
@@ -120,12 +131,57 @@ export interface TeamGroupInvite {
   leaders: string[]
 }
 
+/**
+ * 邀请我加入、我还没接受的项目（抢先版 G）。`project` 是项目名，接受、拒绝时
+ * 原样传回；`by` 是邀请人。
+ */
+export interface TeamProjectInvite {
+  project: string
+  owner: string
+  ownerLabel: string
+  by: string
+  byLabel: string
+  at: string
+}
+
 export interface CoworkTeamSummary {
   sharedNew: number
   commentUnread: { total: number; sessions: TeamCommentUnreadSession[] }
   groupNotices: TeamGroupNotice[]
   /** 读进来时总会填；手写的数据（测试）可以不写，当没有邀请。 */
   groupInvites?: TeamGroupInvite[]
+  /** 读进来时总会填；手写的数据（测试）可以不写，当没有邀请。 */
+  projectInvites?: TeamProjectInvite[]
+  /** 分享总开关现在开没开；老控制面不带（读进来也没有这一项），当不知道。 */
+  sharingEnabled?: boolean
+  /** 收件箱的条目（抢先版收件箱第二步）：老控制面不回，就没有这个字段。 */
+  inboxItems?: TeamInboxCounts
+  /**
+   * 最近一次交接给我的时间，null 是从来没有。老控制面不回；控制面这次不知道也不回，
+   * 都没有这个字段。
+   */
+  handoffsLatestAt?: string | null
+}
+
+/** 「交给我的」里的一次交接：谁交给我、什么时候、有没有交接文档（在门户里看）。 */
+export interface TeamHandoff {
+  from: string
+  fromLabel: string
+  at: string
+  doc: string | null
+}
+
+/**
+ * 「交给我的」一个项目（抢先版 G，门户「我的账户」的同一份）：别人把我拉进来
+ * （`sharedBy`）或交接给我（`handoffs`，最近的在前）。
+ */
+export interface TeamHandoffItem {
+  project: string
+  ownerLabel: string
+  at: string
+  sharedByLabel: string | null
+  sharedAt: string | null
+  handoffs: TeamHandoff[]
 }
 
 export interface TeamTargets {
@@ -137,7 +193,7 @@ export type TeamShareTarget =
   | { type: "user"; name: string }
   | { type: "group"; id: string }
 
-export type TeamShare =
+export type TeamShare = (
   | {
       type: "user"
       name: string
@@ -146,6 +202,10 @@ export type TeamShare =
       createdAt: string
     }
   | { type: "group"; id: string; name: string; note: string; createdAt: string }
+) & {
+  /** 分享时要对方做什么（抢先版收件箱第二步）；老控制面不回，就没有。 */
+  intent?: TeamShareIntent
+}
 
 export interface TeamShares {
   id: string
@@ -416,6 +476,7 @@ export function normalizeTeamStatus(raw: unknown): CoworkTeamStatus {
     leaderOf: compact(arr(r.leaderOf).map(group)),
     portalUrl: strOrNull(r.portalUrl),
     admin: r.admin === true,
+    capabilities: arr(r.capabilities).map(str).filter(Boolean),
   }
 }
 
@@ -491,7 +552,75 @@ export function normalizeTeamSummary(raw: unknown): CoworkTeamSummary {
         }
       })
     ),
+    projectInvites: compact(arr(r.projectInvites).map(projectInvite)),
+    ...(typeof r.sharingEnabled === "boolean"
+      ? { sharingEnabled: r.sharingEnabled }
+      : {}),
+    ...inboxCountsOf(r.inboxItems),
+    ...handoffsLatestAtOf(r.handoffsLatestAt),
   }
+}
+
+/** `summary.handoffsLatestAt`：时间或 null（从来没有）；别的当没带。 */
+function handoffsLatestAtOf(at: unknown): { handoffsLatestAt?: string | null } {
+  return at === null ||
+    (typeof at === "string" && /^\d{4}-\d\d-\d\dT\d\d:/.test(at))
+    ? { handoffsLatestAt: at }
+    : {}
+}
+
+/** `summary.inboxItems`：服务端回了才带上这个字段。 */
+function inboxCountsOf(counts: unknown): { inboxItems?: TeamInboxCounts } {
+  if (!counts || typeof counts !== "object" || Array.isArray(counts)) return {}
+  const c = obj(counts)
+  return { inboxItems: { todo: count(c.todo), unread: count(c.unread) } }
+}
+
+function projectInvite(raw: unknown): TeamProjectInvite | null {
+  const n = obj(raw)
+  const project = str(n.project)
+  if (!project) return null
+  const owner = str(n.owner)
+  const by = str(n.by)
+  return {
+    project,
+    owner,
+    ownerLabel: str(n.ownerLabel) || owner,
+    by,
+    byLabel: str(n.byLabel) || by,
+    at: str(n.at),
+  }
+}
+
+export function normalizeTeamHandoffs(raw: unknown): TeamHandoffItem[] {
+  return compact(
+    arr(raw).map((item): TeamHandoffItem | null => {
+      const x = obj(item)
+      const project = str(x.project)
+      if (!project) return null
+      const sharedBy = str(x.sharedBy)
+      return {
+        project,
+        ownerLabel: str(x.ownerLabel) || str(x.owner),
+        at: str(x.at),
+        sharedByLabel: sharedBy ? str(x.sharedByLabel) || sharedBy : null,
+        sharedAt: strOrNull(x.sharedAt),
+        handoffs: compact(
+          arr(x.handoffs).map((h): TeamHandoff | null => {
+            const y = obj(h)
+            const from = str(y.from)
+            if (!from) return null
+            return {
+              from,
+              fromLabel: str(y.fromLabel) || from,
+              at: str(y.at),
+              doc: strOrNull(y.doc),
+            }
+          })
+        ),
+      }
+    })
+  )
 }
 
 export function normalizeTeamTargets(raw: unknown): TeamTargets {
@@ -511,6 +640,7 @@ export function normalizeTeamShares(raw: unknown): TeamShares {
         const s = obj(item)
         const note = str(s.note)
         const createdAt = str(s.createdAt)
+        const intent = shareIntentOf(s.intent)
         if (s.type === "user") {
           const name = str(s.name)
           if (!name) return null
@@ -520,17 +650,35 @@ export function normalizeTeamShares(raw: unknown): TeamShares {
             label: str(s.label) || name,
             note,
             createdAt,
+            ...intent,
           }
         }
         if (s.type === "group") {
           const id = str(s.id)
           if (!id) return null
-          return { type: "group", id, name: str(s.name) || id, note, createdAt }
+          return {
+            type: "group",
+            id,
+            name: str(s.name) || id,
+            note,
+            createdAt,
+            ...intent,
+          }
         }
         return null
       })
     ),
   }
+}
+
+/** 分享的意图：认得的才带上（老控制面不回，就没有这个字段）。 */
+function shareIntentOf(value: unknown): { intent?: TeamShareIntent } {
+  return value === "fyi" ||
+    value === "look" ||
+    value === "review" ||
+    value === "takeover"
+    ? { intent: value }
+    : {}
 }
 
 function sharedVia(raw: unknown): TeamSharedVia | null {
@@ -777,24 +925,37 @@ export const TEAM_SIGNED_OUT_CODE = "signed_out"
 /** `status`、`summary` 由探测和轮询自己看 signedOut，原样返回。 */
 const RAW_OPS = new Set(["status", "summary"])
 
+/** 服务器说分享总开关关着。 */
+const SHARING_DISABLED_CODE = "sharing_disabled"
+
 /**
  * 调一次 `cowork_team`；失败一律抛 `CoworkTeamError`。
  * 任何命令回 `{ signedOut: true }`，都马上收起入口（轮询器看到后停掉
  * `summary`，10 分钟后才再探）；除 `status`、`summary` 外再抛
  * `signed_out`，免得调用方把它当成正常结果。
+ * 以为分享可用、却收到 `sharing_disabled`（总开关刚被关掉）：马上重探一次
+ * `status`，收件箱立刻换到只收邀请，不等 10 分钟一次的探测。`status` 不会回
+ * `sharing_disabled`，绕不成圈。
  */
 export async function callCoworkTeam(
   op: string,
-  args: Record<string, unknown> = {}
+  args: Record<string, unknown> = {},
+  timeoutMs?: number
 ): Promise<unknown> {
   let raw: unknown
   try {
-    raw = await getTransport().call<unknown>(COWORK_TEAM_COMMAND, {
-      ...args,
-      op,
-    })
+    const body = { ...args, op }
+    raw = await (timeoutMs === undefined
+      ? getTransport().call<unknown>(COWORK_TEAM_COMMAND, body)
+      : getTransport().call<unknown>(COWORK_TEAM_COMMAND, body, { timeoutMs }))
   } catch (err) {
-    throw toCoworkTeamError(err)
+    const error = toCoworkTeamError(err)
+    if (
+      error.code === SHARING_DISABLED_CODE &&
+      useCoworkTeamStore.getState().available
+    )
+      void reprobeCoworkTeam()
+    throw error
   }
   if (isSignedOut(raw)) {
     useCoworkTeamStore.getState().markUnavailable()
@@ -840,14 +1001,21 @@ function wireShareTarget(target: TeamShareTarget): Record<string, unknown> {
 
 // ─── 各个 op ────────────────────────────────────────────────────────────────
 
+// `status`、`summary` 都带更新日志的提示：装了新的以后开着的页面靠 `summary` 才看得到
+async function callWithChangelogHint(op: "status" | "summary") {
+  const raw = await callCoworkTeam(op)
+  noteChangelogHint(raw)
+  return raw
+}
+
 /** `status` 的原始结果（可能是 `{ signedOut: true }`）。 */
 export function teamStatusRaw(): Promise<unknown> {
-  return callCoworkTeam("status")
+  return callWithChangelogHint("status")
 }
 
 /** `summary` 的原始结果（可能是 `{ signedOut: true }`）。 */
 export function teamSummaryRaw(): Promise<unknown> {
-  return callCoworkTeam("summary")
+  return callWithChangelogHint("summary")
 }
 
 export async function teamTargets(): Promise<TeamTargets> {
@@ -858,16 +1026,19 @@ export async function teamShares(id: string): Promise<TeamShares> {
   return normalizeTeamShares(await callCoworkTeam("shares", { id }))
 }
 
+/** `intent` 不给：老控制面、老写法，服务端新分享按「仅供参考」，已有的不动。 */
 export async function teamShare(
   id: string,
   targets: TeamShareTarget[],
-  note?: string
+  note?: string,
+  intent?: TeamShareIntent
 ): Promise<TeamShares> {
   const args: Record<string, unknown> = {
     id,
     targets: targets.map(wireShareTarget),
   }
   if (note) args.note = note
+  if (intent) args.intent = intent
   return normalizeTeamShares(await callCoworkTeam("share", args))
 }
 
@@ -914,23 +1085,27 @@ export async function teamComments(
   )
 }
 
+/**
+ * 发一条留言。`mentionSkipped`（抢先版收件箱第二步）：留言里 @ 了、但看不到
+ * 这个会话、所以没通知到的人；都通知到了、老控制面不回时没有这个字段。
+ */
 export async function teamCommentAdd(
   owner: string,
   id: string,
   body: string,
   options: { seq?: number; replyTo?: string; seenUpTo?: number } = {}
-): Promise<TeamComment> {
+): Promise<TeamComment & { mentionSkipped?: TeamUser[] }> {
   const args: Record<string, unknown> = { owner, id, body }
   if (options.seq !== undefined) args.seq = options.seq
   if (options.replyTo !== undefined)
     args.replyTo = teamNumericId(options.replyTo)
   // 发之前页面上显示到的最大留言 id：服务器只把它之前的算看过（#2986）。
   if (options.seenUpTo !== undefined) args.seenUpTo = options.seenUpTo
-  const comment = normalizeTeamComment(
-    await callCoworkTeam("comment_add", args)
-  )
+  const raw = await callCoworkTeam("comment_add", args)
+  const comment = normalizeTeamComment(raw)
   if (!comment) throw new CoworkTeamError("invalid", "")
-  return comment
+  const skipped = compact(arr(obj(raw).mentionSkipped).map(user))
+  return skipped.length > 0 ? { ...comment, mentionSkipped: skipped } : comment
 }
 
 export async function teamCommentDelete(
@@ -999,6 +1174,13 @@ export async function teamGroupNoticeDismiss(noticeId: string): Promise<void> {
   })
 }
 
+/**
+ * `inbox_seen` 一次每一类（留言、分享、进组提示）最多几条：哪一类超过，控制面
+ * 都整个请求回 400 `invalid`、一条都不标，所以超过时要分批发。要和控制面的
+ * `INBOX_SEEN_MAX` 一致（control/src/core/service/team.ts 的 `inbox_seen`）。
+ */
+export const TEAM_INBOX_SEEN_MAX = 100
+
 /** 收件箱「全部标已读」一次要标的东西（#2986 第 6 行）。进组邀请不在里面。 */
 export interface TeamInboxSeenRequest {
   /** `upTo`：卡片上最新那条的 id，服务器只标到它；老控制面没给时不带。 */
@@ -1017,7 +1199,8 @@ export interface TeamInboxSeen {
 /**
  * 收件箱「全部标已读」一次做完（`inbox_seen`）：留言、分享、进组提示放在一个
  * 请求里，服务器回标完以后的 summary。老控制面没有这个操作，回 400「不认识的
- * 操作」，用 `isUnknownTeamOpError` 认出来以后调用方退回一条一条标。
+ * 操作」，用 `isUnknownTeamOpError` 认出来以后调用方退回一条一条标。每类最多
+ * `TEAM_INBOX_SEEN_MAX` 条，由调用方分批。
  */
 export async function teamInboxSeen(
   req: TeamInboxSeenRequest
@@ -1063,6 +1246,27 @@ export async function teamGroupInviteAccept(groupId: string): Promise<void> {
 
 export async function teamGroupInviteDecline(groupId: string): Promise<void> {
   await callCoworkTeam("group_invite_decline", inviteArgs(groupId))
+}
+
+/** 接受项目邀请要在服务器上把项目拉到 ~/work 下，比普通请求慢得多。 */
+export const TEAM_PROJECT_ACCEPT_TIMEOUT_MS = 180_000
+
+/** 接受项目邀请（抢先版 G）：成功后项目出现在自己的工作区里。 */
+export async function teamProjectInviteAccept(project: string): Promise<void> {
+  await callCoworkTeam(
+    "project_invite_accept",
+    { project },
+    TEAM_PROJECT_ACCEPT_TIMEOUT_MS
+  )
+}
+
+export async function teamProjectInviteDecline(project: string): Promise<void> {
+  await callCoworkTeam("project_invite_decline", { project })
+}
+
+/** 「交给我的」（抢先版 G）：服务器要读整份审计日志，只在打开收件箱时拉。 */
+export async function teamHandoffs(): Promise<TeamHandoffItem[]> {
+  return normalizeTeamHandoffs(await callCoworkTeam("handoffs"))
 }
 
 /** 工作界面会话的数字 id 转成契约里的 `id`（十进制字符串）；草稿等没有数字号的给 null。 */
@@ -1112,8 +1316,14 @@ export function teamStatusIdentity(raw: unknown): CoworkTeamIdentity | null {
 
 // 正在路上的那次探测：轮询器和账户菜单、设置页挂载时同时要探，合成一次请求。
 let probeInFlight: Promise<boolean> | null = null
+// 每问一次 status、summary 加一，比谁问得晚；statusAsked 是手上那份 status 是第几问。
+let teamAsked = 0
+let statusAsked = 0
 
-/** 探一次 `status`，结果写进 store。返回现在可不可用。永不 reject。 */
+/**
+ * 探一次 `status`，结果写进 store。返回现在有没有收件箱（分享可用，或开关
+ * 关着只收邀请），也就是要不要接着拉 `summary`。永不 reject。
+ */
 export function probeCoworkTeam(): Promise<boolean> {
   if (!probeInFlight) {
     probeInFlight = probeCoworkTeamOnce().finally(() => {
@@ -1123,17 +1333,47 @@ export function probeCoworkTeam(): Promise<boolean> {
   return probeInFlight
 }
 
+/**
+ * 服务器刚说了和手上 status 不一样的话（summary 的开关对不上、命令回
+ * `sharing_disabled`）时重探：已经有一次在路上的，是这之前发的、答案可能是
+ * 旧的，等它回来再探一次，不和它合成一次。
+ */
+function reprobeCoworkTeam(): Promise<boolean> {
+  return probeInFlight
+    ? probeInFlight.then(() => probeCoworkTeam())
+    : probeCoworkTeam()
+}
+
+/**
+ * 连不上（不是服务器明确拒绝）时的错误码：网页版断网、超时没有码（`unknown`），
+ * 回了非 2xx 又不是 JSON（网关的 502 页之类）是 `network_error`；桌面远程窗口
+ * 连不上、读不到也是 `network_error`。服务器明确拒绝的都带自己的码
+ * （`rate_limited`、`must_change_password`、`not_implemented`……）。
+ */
+const UNREACHABLE_CODES = new Set(["unknown", "network_error"])
+
 async function probeCoworkTeamOnce(): Promise<boolean> {
   const store = useCoworkTeamStore.getState()
   let raw: unknown
+  const asked = ++teamAsked
   try {
     raw = await teamStatusRaw()
   } catch (err) {
-    const failure: TeamProbeFailure = {
-      reason: "call_failed",
-      code: toCoworkTeamError(err).code || "unknown",
-    }
+    const code = toCoworkTeamError(err).code || "unknown"
+    const failure: TeamProbeFailure = { reason: "call_failed", code }
     noteProbeOutcome(failure)
+    // 探通过（知道是谁）以后这一次连不上：多半是网络抖动，和 summary 失败一样
+    // 留着上一次的档位和身份；分歧没核实成，下一轮 summary 对不上时可以再探。
+    // 服务器明确拒绝（带了自己的码，含命令没了）照旧收起。
+    const { status } = useCoworkTeamStore.getState()
+    if (status && UNREACHABLE_CODES.has(code)) {
+      flagProbedFor = null
+      if (hasInbox()) return true
+      // 没有收件箱（个人模式、开关关着）：身份照样留着，只把原因记成没连上，
+      // 轮询器才会按 #3026 很快再探，不等满 10 分钟。
+      store.setStatus(status, failure)
+      return false
+    }
     store.markUnavailable(failure)
     store.setIdentity(null)
     return false
@@ -1141,27 +1381,32 @@ async function probeCoworkTeamOnce(): Promise<boolean> {
   const failure = teamStatusFailure(raw)
   noteProbeOutcome(failure)
   // 团队功能不可用（个人模式等）时也记下是谁，账户菜单要显示。
-  store.setIdentity(teamStatusIdentity(raw))
-  if (failure) {
-    store.markUnavailable(failure)
+  const identity = teamStatusIdentity(raw)
+  store.setIdentity(identity)
+  if (!identity) {
+    store.markUnavailable(failure ?? undefined)
     return false
   }
-  store.setStatus(normalizeTeamStatus(raw))
-  return true
+  // 已登录：个人模式、开关关着也把 status 存下来，分享能不能用看 failure。
+  store.setStatus(normalizeTeamStatus(raw), failure)
+  statusAsked = asked
+  return teamInboxMode(useCoworkTeamStore.getState()) !== null
 }
 
 /** `summary` 失败时，这几种说明这台服务器现在不提供团队功能。 */
-const UNAVAILABLE_CODES = new Set(["sharing_disabled", "not_implemented"])
+const UNAVAILABLE_CODES = new Set([SHARING_DISABLED_CODE, "not_implemented"])
 
 /**
  * 调一次 `summary`，结果写进 store。返回还能不能接着轮询：
- * signedOut、总开关关了、命令没了 → false（store 收起入口）；
- * 别的失败（网络、限流）保留旧数据，下次照常再试。永不 reject。
+ * signedOut、总开关关了（老控制面回 `sharing_disabled`）、命令没了 → false
+ * （store 收起入口）；别的失败（网络、限流）保留旧数据，下次照常再试。
+ * 没有收件箱时不调。永不 reject。
  */
 export async function refreshCoworkTeamSummary(): Promise<boolean> {
   const store = useCoworkTeamStore.getState()
-  if (!store.available) return false
+  if (!teamInboxMode(store)) return false
   let raw: unknown
+  const asked = ++teamAsked
   try {
     raw = await teamSummaryRaw()
   } catch (err) {
@@ -1176,9 +1421,43 @@ export async function refreshCoworkTeamSummary(): Promise<boolean> {
     return false
   }
   // 请求途中别的命令发现登录过期、收起了入口：也停下。
-  if (!useCoworkTeamStore.getState().available) return false
-  useCoworkTeamStore.getState().setSummary(normalizeTeamSummary(raw))
+  if (!teamInboxMode(useCoworkTeamStore.getState())) return false
+  const summary = normalizeTeamSummary(raw)
+  // 先对「看到哪了」再放 summary：旧的交接不会闪一下未读
+  syncHandoffsSeen(summary)
+  useCoworkTeamStore.getState().setSummary(summary)
+  followSharingFlag(summary.sharingEnabled, asked)
   return true
+}
+
+// summary 的开关和 status 对不上时，已经为哪个值重探过（同一个分歧只探一次）。
+let flagProbedFor: boolean | null = null
+
+/**
+ * summary 带的分享总开关（`sharingEnabled`）和 status 探出来的（`available`）
+ * 对不上：马上重探一次 status，收件箱换档（开变关换到只收邀请，关变开换回
+ * 全部；轮询器换档后马上按新的一档拉 summary），不等 10 分钟一次的探测。关着
+ * 时 summary 照样回 200，不会回 sharing_disabled，只能靠这一项发现。
+ * 两边说法不一致时以 status 为准：同一个分歧只探一次，对上了才清掉，不会来回
+ * 切。老控制面不带这一项，什么都不做。
+ */
+function followSharingFlag(flag: boolean | undefined, asked: number): void {
+  if (flag === undefined) return
+  if (flag === useCoworkTeamStore.getState().available) {
+    flagProbedFor = null
+    return
+  }
+  // 这份 summary 比手上的 status 问得早：status 更新，以它为准，不为它重探
+  // （说法对得上时照样清标记，上面已经清了）。
+  if (asked < statusAsked) return
+  if (flagProbedFor === flag) return
+  flagProbedFor = flag
+  void reprobeCoworkTeam()
+}
+
+/** 现在有没有收件箱（`summary` 要不要接着拉）。 */
+function hasInbox(): boolean {
+  return teamInboxMode(useCoworkTeamStore.getState()) !== null
 }
 
 function pageVisible(): boolean {
@@ -1258,8 +1537,7 @@ function runPoller(): () => void {
     // 不可见：不调，也不排下一次；回到前台时由 onVisible 接上。
     if (!pageVisible()) return
     // 别处收起了入口（别的命令收到 signedOut）：不拉 summary，10 分钟后再探。
-    if (!useCoworkTeamStore.getState().available)
-      return after(TEAM_PROBE_MS, () => void probe())
+    if (!hasInbox()) return after(TEAM_PROBE_MS, () => void probe())
     // 到了重新探测的时候：先探 `status`，可用的话 probe 会接着拉 summary。
     if (Date.now() >= probeDueAt) return void probe()
     busy = true
@@ -1277,7 +1555,7 @@ function runPoller(): () => void {
   // 数字要靠再问服务器才对，#2095）；离上次拉不到 5 秒的不补。
   const onVisible = () => {
     if (stopped || busy || !pageVisible()) return
-    if (!useCoworkTeamStore.getState().available) return retryProbeNow()
+    if (!hasInbox()) return retryProbeNow()
     const now = Date.now()
     if (
       timer !== undefined &&
@@ -1291,11 +1569,11 @@ function runPoller(): () => void {
     void summaryTick()
   }
 
-  // 上次探测是暂时失败（网络断了等）时，网络恢复、切回窗口就马上再探，
-  // 不等退避的定时器（#3026）；离上次探测不到 5 秒的不探。
+  // 没有收件箱、上次探测是暂时失败（网络断了等）时，网络恢复、切回窗口就马上
+  // 再探，不等退避的定时器（#3026）；离上次探测不到 5 秒的不探。
   const retryProbeNow = () => {
     if (stopped || busy || !pageVisible()) return
-    if (useCoworkTeamStore.getState().available) return
+    if (hasInbox()) return
     if (!transientProbeFailure()) return
     if (Date.now() - probeAt < TEAM_PROBE_REFOCUS_MS) return
     clear()
@@ -1304,10 +1582,19 @@ function runPoller(): () => void {
   const onOnline = () => retryProbeNow()
 
   // 别的命令收到 signedOut 会收起入口：立刻取消排着的 summary，10 分钟后
-  // 才再探。自己的 probe、summary 在途中时由它们回来后自己排下一次。
+  // 才再探。别的命令收到 sharing_disabled 后重探出开关关了（收件箱从全部换成
+  // 只收邀请）：刚探过，马上按新的一档拉 summary。自己的 probe、summary 在
+  // 途中时由它们回来后自己排下一次。
   const unsubscribe = useCoworkTeamStore.subscribe((state, prev) => {
-    if (stopped || busy || state.available || !prev.available) return
-    after(TEAM_PROBE_MS, () => void probe())
+    if (stopped || busy) return
+    const mode = teamInboxMode(state)
+    const before = teamInboxMode(prev)
+    if (!mode && before) return after(TEAM_PROBE_MS, () => void probe())
+    if (!mode || !before || mode === before) return
+    probeDueAt = Date.now() + TEAM_PROBE_MS
+    summaryDueAt = 0
+    clear()
+    void summaryTick()
   })
 
   if (typeof document !== "undefined")
@@ -1364,5 +1651,8 @@ export function resetCoworkTeamForTests(): void {
   pollers = 0
   lastProbeOutcome = null
   probeInFlight = null
+  flagProbedFor = null
+  teamAsked = 0
+  statusAsked = 0
   useCoworkTeamStore.getState().reset()
 }

@@ -44,6 +44,7 @@ function MobileStatusBar() {
   return (
     <div
       data-testid="status-bar-mobile"
+      data-resource-meter-row=""
       className="h-[calc(2rem+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom)] min-w-0 shrink-0 overflow-hidden border-t border-border ws-chrome-border ws-surface-muted px-3 flex items-center justify-between gap-3 text-xs text-muted-foreground"
     >
       <Popover>
@@ -135,13 +136,14 @@ export function StatusBar() {
  */
 export function StatusBarLeft({ className }: { className?: string }) {
   // 侧栏展开时这一排在侧栏底部，账户按钮图标右边显示显示名（#2461）；收起时
-  // 是左下角的胶囊，只留图标。
+  // 是左下角的胶囊，只留图标，资源占用也固定用窄的那种。
   const sidebarOpen = useOptionalSidebarContext()?.isOpen === true
   // iOS 应用里（大屏横着的桌面布局）侧栏底部那一排和左下角胶囊都不要（#1986）。
   if (useIsIosShell()) return null
   return (
     <div
       data-status-bar-left=""
+      data-resource-meter-row=""
       className={cn(
         "flex items-center gap-2 text-xs text-muted-foreground",
         className
@@ -153,7 +155,7 @@ export function StatusBarLeft({ className }: { className?: string }) {
         <StatusBarHostSsh className="h-6 rounded-full px-1.5 hover:bg-[var(--g-hover)]" />
         <StatusBarChrome className="h-6 rounded-full px-1.5 hover:bg-[var(--g-hover)]" />
         <StatusBarDevices className="h-6 rounded-full px-1.5 hover:bg-[var(--g-hover)]" />
-        <ResourceMeter />
+        <ResourceMeter narrow={!sidebarOpen} />
         <CoworkAccountMenu
           className="shrink-0 rounded-full hover:bg-[var(--g-hover)]"
           side="top"

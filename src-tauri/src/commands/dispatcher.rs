@@ -108,8 +108,8 @@ pub const RULES_CONTENT: &str = "\
 
 ## 目标会话在忙时
 
-- 一般用 `queue`（排队，等它这一轮结束再发）。凡是「做完以后再…」、要等它手上的事做完才做的，一律用 `queue`。
-- 只有要纠正它正在做的事时，才用 `steer`（插话）。对 Claude Code 插话，会把它正在前台跑的命令转到后台。
+- 一般用 `queue`（排队，等它这一轮结束再发）。
+- 只有要补充或纠正它正在做的事时，才用 `steer`（插话）。
 - 只有用户要求、或者它正在做的事已经没有意义时，才用 `interrupt`（打断）。
 
 ## 提问、权限、计划
@@ -671,29 +671,6 @@ mod tests {
         for point in ["哪怕只改一两行", "冲突时", "按要归档处理", "会话链接"] {
             assert!(section.contains(point), "section must mention `{point}`");
         }
-    }
-
-    /// #3260：目标会话在忙时，「做完以后再…」一律排队；插话只用来纠正，
-    /// 并写明对 Claude Code 插话会把前台命令转到后台。和工具说明里的写法一致。
-    #[test]
-    fn rules_content_queues_follow_ups_and_warns_steer_backgrounds() {
-        let section_start = RULES_CONTENT
-            .find("## 目标会话在忙时")
-            .expect("section exists");
-        let section = &RULES_CONTENT[section_start..];
-        let section = &section[..section[3..].find("\n## ").map_or(section.len(), |i| i + 3)];
-        for point in [
-            "「做完以后再…」",
-            "一律用 `queue`",
-            "只有要纠正它正在做的事时，才用 `steer`",
-            "对 Claude Code 插话，会把它正在前台跑的命令转到后台",
-        ] {
-            assert!(section.contains(point), "section must mention `{point}`");
-        }
-        assert!(
-            !section.contains("补充"),
-            "steer must not be described as adding to the running work"
-        );
     }
 
     /// #1910 完成标准 11：内置规矩有「巡检消息」一节：消息是后端发的、不是用户说的；

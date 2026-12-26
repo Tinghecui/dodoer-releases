@@ -49,10 +49,8 @@
   },
   "SettingsShell": {
     "title": "Settings",
-    "backToWorkspace": "Back to workspace",
     "titleWithServer": "Settings — {server}",
     "nav": {
-      "general": "General",
       "appearance": "Appearance",
       "agents": "Agents",
       "mcp": "MCP",
@@ -60,30 +58,36 @@
       "shortcuts": "Shortcuts",
       "version_control": "Version Control",
       "system": "System",
+      "terminal": "Terminal & network",
+      "data": "Data & sync",
       "chat_channels": "Chat Channels",
       "web_service": "Web Service",
-      "model_providers": "Model Providers",
-      "experts": "Experts",
-      "science": "Science",
-      "office_tools": "Office Tools",
-      "skill_packs": "Skill Packs",
-      "collaboration": "Collaboration",
+      "collaboration": "Delegation & tools",
       "team_admin": "Team admin",
       "account": "Account",
-      "browser": "Browser Use",
+      "notifications": "Notifications",
+      "browser": "Built-in browser",
       "computer_use": "Computer Use",
       "quick_messages": "Quick Messages",
-      "logs": "Runtime Logs"
+      "logs": "Runtime Logs",
+      "changelog": "What's New"
+    },
+    "group": {
+      "mine": "Personal",
+      "interface": "Interface",
+      "ai": "AI",
+      "environment": "Work environment",
+      "team": "Team",
+      "maintenance": "Maintenance"
+    },
+    "scopeMark": {
+      "device": "Only on this device",
+      "account": "Follows your account",
+      "others": "Affects other people"
     },
     "scope": {
-      "thisApp": "This computer's app",
-      "thisBrowser": "This browser",
       "server": "Server",
-      "localServer": "Local service",
-      "both": "App and {server}",
-      "bothHint": "The app and its local service each keep a copy; changing it here updates both.",
-      "appServerHint": "The app on this computer and {server} each keep a copy; changing it here updates both.",
-      "serverHint": "Kept on this server ({url}), not on this computer"
+      "localServer": "Local service"
     }
   },
   "AppearanceSettings": {
@@ -278,17 +282,16 @@
   },
   "SystemSettings": {
     "loading": "Loading...",
-    "sectionTitle": "System Management",
-    "sectionDescription": "Manage app updates, launch at login, network proxy and language preferences.",
+    "sectionTitle": "System",
     "autostartTitle": "Launch at login",
     "autostartDescription": "Opens automatically after you sign in to this computer.",
     "autostartSaveFailed": "Failed to save the launch-at-login setting: {message}",
     "autostartUnavailable": "Could not read the startup entry on this computer: {message}",
     "cliAccessTitle": "Command-line access",
-    "cliAccessDescription": "Lets the codeg-cli command on this computer run prompts through dodoer — from scripts, CI jobs, or dodoer's own terminals. Only this computer can connect, with a key kept in a private file.",
+    "cliAccessDescription": "Lets the codeg-cli command on the machine running dodoer run prompts through dodoer — from scripts, CI jobs, or dodoer's own terminals. Only that machine can connect, with a key kept in a private file.",
     "cliAccessEndpointFile": "Endpoint file:",
     "cliAccessExample": "Try:",
-    "cliAccessOff": "Off: codeg-cli on this computer cannot reach dodoer.",
+    "cliAccessOff": "Off: codeg-cli cannot reach dodoer.",
     "cliAccessUnavailable": "Command-line access could not start: {message}",
     "cliAccessSaveFailed": "Could not change command-line access: {message}",
     "cliToolInstall": "Install command-line tool",
@@ -319,6 +322,7 @@
     "languageSaveFailed": "Failed to save language settings: {message}",
     "dataTitle": "Data & sync",
     "dataDescription": "Configuration sync carries your settings between machines; backup packs up all of this machine's dodoer data.",
+    "dataDescriptionOnServer": "Configuration sync carries your settings between machines; backup packs up all of your dodoer data on the server.",
     "updateTitle": "App Update",
     "versionTitle": "Software Update",
     "updateDescription": "Check the configured release source for newer versions and install directly when available.",
@@ -439,17 +443,17 @@
     "saveSuccess": "Git settings saved.",
     "saveFailed": "Failed to save: {message}",
     "githubTitle": "GitHub Accounts",
-    "githubDescription": "Manage GitHub accounts for authentication. Tokens are stored locally.",
+    "githubDescription": "Manage GitHub accounts for authentication. Tokens are stored on the machine running dodoer.",
     "gitlabTitle": "GitLab accounts",
-    "gitlabDescription": "Manage GitLab accounts for authentication. Tokens are stored locally.",
+    "gitlabDescription": "Manage GitLab accounts for authentication. Tokens are stored on the machine running dodoer.",
     "gitlabTokenHint": "Create a personal access token with the api scope under GitLab → Preferences → Access tokens.",
     "gitlabNoAccounts": "No GitLab account yet",
     "giteaTitle": "Gitea accounts",
-    "giteaDescription": "Manage Gitea (and Forgejo) accounts for authentication. Tokens are stored locally.",
+    "giteaDescription": "Manage Gitea (and Forgejo) accounts for authentication. Tokens are stored on the machine running dodoer.",
     "giteaTokenHint": "Create an access token with the write:repository, write:issue and read:user scopes under Gitea → Settings → Applications.",
     "giteaNoAccounts": "No Gitea account yet",
     "cnbTitle": "CNB accounts",
-    "cnbDescription": "Manage CNB (cnb.cool) accounts for authentication. Tokens are stored locally.",
+    "cnbDescription": "Manage CNB (cnb.cool) accounts for authentication. Tokens are stored on the machine running dodoer.",
     "cnbTokenHint": "Create an access token under CNB → Personal settings → Access tokens with the account-profile:r, repo-issue:rw, repo-pr:rw, repo-notes:rw and repo-code:rw scopes. Without account-profile:r, CNB will not say which user the token belongs to, and the account cannot be added.",
     "cnbNoAccounts": "No CNB account yet",
     "noAccounts": "No GitHub accounts configured.",
@@ -654,80 +658,6 @@
       }
     }
   },
-  "SkillsSettings": {
-    "title": "Skills",
-    "description": "Select a skill on the left. The right side previews Markdown by default; switch to edit to modify and save.",
-    "loadingAgents": "Loading agents that support Skills...",
-    "emptyNoManageableAgents": "No agents available for Skills management.",
-    "partialLoadFailed": "{count, plural, one {# agent} other {# agents}} couldn't be read: {reason}",
-    "managedTarget": "Managed target",
-    "selectAgentPlaceholder": "Select an agent",
-    "searchPlaceholder": "Search by name / ID / path...",
-    "skillsList": "Skills list",
-    "loadingSkills": "Loading skills...",
-    "agentNotSupported": "Current agent does not support Skills management.",
-    "emptySkills": "No skills yet. Click \"New Skill\" to create one.",
-    "newSkillTitle": "New Skill",
-    "skillInfo": "Skill Info",
-    "skillIdPlaceholder": "skill-id (letters/numbers/-/_/.)",
-    "skillsDirectoryWithPath": "Skills directory: {path}",
-    "skillsDirectoryNeedId": "Skills directory: enter Skill ID to generate full path",
-    "markdownContent": "Markdown Content",
-    "editingStatus": "Editing",
-    "previewStatus": "Previewing",
-    "contentPlaceholder": "Enter Skill markdown content...",
-    "metadataTitle": "Skills Metadata",
-    "onlyYamlMetadata": "This skill only contains YAML metadata.",
-    "emptyContentHint": "No content yet. Click \"Edit\" to start.",
-    "loadingSkill": "Loading skill...",
-    "emptyNoAgents": "No available agent.",
-    "noSelectionHint": "Select a skill on the left, or click \"New Skill\" to create one.",
-    "systemBadge": "System",
-    "systemHint": "Built-in CLI skill · read-only",
-    "scope": {
-      "global": "Global",
-      "folder": "Folder",
-      "selectFolderPlaceholder": "Select a folder",
-      "noFolders": "No folders found",
-      "pickFolderHint": "Select a folder to view its skills."
-    },
-    "actions": {
-      "preview": "Preview",
-      "edit": "Edit",
-      "openInWindow": "Open in new window",
-      "delete": "Delete",
-      "deleting": "Deleting...",
-      "refresh": "Refresh",
-      "newSkill": "New Skill",
-      "reset": "Reset",
-      "save": "Save",
-      "saving": "Saving...",
-      "cancel": "Cancel"
-    },
-    "deleteDialog": {
-      "title": "Delete Skill",
-      "confirm": "Delete current skill? This action cannot be undone.",
-      "confirmWithNamePrefix": "Delete skill",
-      "confirmWithNameSuffix": "? This action cannot be undone."
-    },
-    "toasts": {
-      "loadFailed": "Failed to load skill",
-      "openFolderFailed": "Failed to open folder",
-      "noSkillDirectory": "No available Skills directory found for current agent",
-      "nameRequired": "Skill name cannot be empty",
-      "updated": "Skill updated",
-      "created": "Skill created",
-      "saveFailed": "Failed to save skill",
-      "deleted": "Skill deleted",
-      "deleteFailed": "Failed to delete skill"
-    },
-    "templates": {
-      "gemini": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill Name\n\nInstructions for the agent when this skill is active.\n\n## Workflow\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openCode": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Steps\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openClaw": "---\nname: example-skill\ndescription: Describe when this skill should be used.\nuser-invocable: true\ndisable-model-invocation: false\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n",
-      "default": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill: example-skill\n\n## When to use\n\n- Describe trigger conditions.\n\n## Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n"
-    }
-  },
   "McpSettings": {
     "loading": "Loading...",
     "summary": {
@@ -861,7 +791,7 @@
     }
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK Management",
+    "title": "Agents",
     "description": "Manage Agent SDK connection, enabled state, environment variables, config management and version preflight info in one place.",
     "descriptions": {
       "claude_code": "ACP wrapper for Anthropic's Claude",
@@ -887,6 +817,7 @@
     },
     "loadingAgents": "Loading agent list...",
     "agentList": "Agent List",
+    "addableAgents": "Agents you can add",
     "emptyNoAgent": "No available agent.",
     "configManagement": "Config Management",
     "envVars": "Environment Variables",
@@ -1076,6 +1007,8 @@
       "unchecked": "Unchecked",
       "agentEnabledAria": "{name} enabled",
       "agentEnabledSwitch": "{name} enable switch",
+      "notInstalled": "Not installed",
+      "platformUnsupported": "Not available on this platform",
       "checking": "Checking",
       "pass": "Pass",
       "fail": "Fail",
@@ -1217,8 +1150,8 @@
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. No browser on this machine? Use the browser-free sign-in below.",
-        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. No browser on this machine? Use the browser-free sign-in below.",
+        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. No browser on the machine running dodoer? Use the browser-free sign-in below.",
+        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. No browser on the machine running dodoer? Use the browser-free sign-in below.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "Formerly Vertex AI. Use an API key, or a project and location with Application Default Credentials (gcloud auth application-default login)."
       },
@@ -1695,7 +1628,8 @@
     "modelProvider": "Model Provider",
     "modelProviderHint": "Use API URL, API Key, and model from a configured model provider.",
     "selectModelProvider": "Select Model Provider",
-    "noModelProviderAvailable": "No model provider configured for this agent. Go to Model Provider Settings to add one.",
+    "noModelProviderAvailable": "No model provider configured for this agent. Add one in the “Model Providers” tab at the top of this page.",
+    "coteamFixAbove": "Click “{button}” to fix it.",
     "claude": {
       "authMode": "Auth Mode",
       "officialSubscription": "Official Subscription",
@@ -1728,6 +1662,61 @@
         "ccrMissingSelected": "The environment points to ccr, but it was not found at {path}. New sessions will fail to start until it is installed or you switch back to Official Claude Code.",
         "newSessionsOnly": "Takes effect for new sessions after saving the environment variables; reopen any open sessions to apply."
       }
+    },
+    "claudeSettings": {
+      "add": "Add",
+      "edit": "Edit",
+      "remove": "Remove",
+      "undo": "Undo",
+      "show": "Show",
+      "hide": "Hide",
+      "fromFile": "Settings file",
+      "storedUnused": "The stored value {value} is not in effect",
+      "useStored": "Use it instead",
+      "leftover": "Values from the earlier account “{name}” are still in effect",
+      "leftoverUnnamed": "Values from an earlier account are still in effect",
+      "keep": "Keep",
+      "drop": "Remove them",
+      "file": "Claude Code settings file",
+      "fileUnreadable": "It cannot be read, so it cannot be changed here: {reason}",
+      "unused": "{count, plural, one {# setting in {file} is not used by ccr} other {# settings in {file} are not used by ccr}}",
+      "dismiss": "Not needed",
+      "take": "Bring over",
+      "save": "Save",
+      "saveFailed": "Not saved",
+      "clears": "Saving empties {file}",
+      "clearsBoth": "Saving empties {file} and removes {names} from {official}",
+      "drops": "Saving removes all of {names}",
+      "dropsBoth": "Saving removes all of {names}, from {official} too",
+      "bothChanged": "Also changed elsewhere: {names}. Check before saving.",
+      "textDropped": "Sessions read another settings file now; the unsaved text was for the one before and is gone",
+      "name": "Variable name",
+      "value": "Value",
+      "valueOf": "Value of {name}",
+      "otherFile": "Claude Code reads another settings file now. This page was read again: check it and save once more.",
+      "managed": "{name} is written by CoTeam. Change it in Models & accounts above.",
+      "noEffect": "{name} has no effect with ccr, which drops it.",
+      "badName": "“{name}” cannot be the name of an environment variable.",
+      "badValue": "Enter the value of {name} itself.",
+      "brokenValue": "The value of {name} is not valid, so it was not brought over.",
+      "wrongValue": "Not valid: this should be {expected}",
+      "wrongValueAt": "Not valid: {at} should be {expected}",
+      "cannotCheck": "Cannot be checked here. To use it, add it to the settings file yourself.",
+      "unusableName": "Not a valid variable name; skipped when a session starts",
+      "kinds": {
+        "string": "text",
+        "nonEmpty": "text that is not empty",
+        "textWithoutNul": "text without NUL characters",
+        "variableName": "the name of an environment variable",
+        "number": "a number",
+        "integer": "a whole number",
+        "boolean": "true / false",
+        "list": "a list",
+        "object": "an object '{…}'"
+      },
+      "nothingStored": "There is no stored value of {name} to use.",
+      "alreadyInUse": "{name} has been dealt with already. Reload the page.",
+      "envInConfig": "Environment variables are saved in the table, not in the settings file."
     },
     "dialogs": {
       "confirmDeleteProvider": "Delete Provider {providerId}?",
@@ -1844,7 +1833,7 @@
       "localInstalled": "{versionText}. Installed.",
       "systemInstalled": "{versionText}. Installed and updated by its own installer; dodoer launches it as-is.",
       "systemInstalledUpdatable": "{versionText}. Installed with the official installer; Upgrade runs its own updater.",
-      "systemMissing": "Not found on this machine. Install it with the official installer, then refresh.",
+      "systemMissing": "Not found. Install it with the official installer on the machine running dodoer, then refresh.",
       "platformUnsupported": "{versionText}. Current platform does not support this agent.",
       "uvxNotReady": "{versionText}. The uv runtime isn't installed — install it from the uv check below to use this agent.",
       "clickInstall": "{versionText}. Click Install on the right.",
@@ -1992,7 +1981,7 @@
     "customAgentNameLabel": "Display name",
     "customAgentVersionLabel": "Version",
     "customAgentSpecLabel": "Distribution (JSON)",
-    "customAgentSpecHint": "Same shape as a registry entry's distribution object: npx, uvx and binary channels, or paste a whole registry entry. For npx/uvx, cmd is the executable the package installs — derived from the package name when omitted, so set it when the two differ. binary is keyed by platform (this machine: {platform}); its cmd is the launch path inside the archive, and sha256 optionally verifies the download.",
+    "customAgentSpecHint": "Same shape as a registry entry's distribution object: npx, uvx and binary channels, or paste a whole registry entry. For npx/uvx, cmd is the executable the package installs — derived from the package name when omitted, so set it when the two differ. binary is keyed by platform (the machine running dodoer: {platform}); its cmd is the launch path inside the archive, and sha256 optionally verifies the download.",
     "customAgentTemplateLabel": "Templates",
     "customAgentKindLabel": "Launch via",
     "customAgentInvalidJson": "Not valid JSON",
@@ -2060,8 +2049,7 @@
     "deepseekPermissionRejectOnce": "Reject"
   },
   "SettingsPages": {
-    "agentsLoading": "Loading agent settings...",
-    "skillPacksLoading": "Loading skill packs…"
+    "agentsLoading": "Loading agent settings..."
   },
   "ClearUnreadSettings": {
     "title": "Clear Unread",
@@ -2096,8 +2084,6 @@
   },
   "GeneralSettings": {
     "loading": "Loading...",
-    "sectionTitle": "General",
-    "sectionDescription": "Centralized preferences for the default terminal, rendering acceleration, the @ mention panel, window close behavior, notifications and sounds.",
     "terminalTitle": "Default Terminal",
     "terminalDescription": "Choose the shell dodoer launches for new terminal tabs and for whole command lines an agent asks dodoer to run. Agents with a shell of their own (Codex, Claude Code) run commands inside their own process, where this setting cannot reach them.",
     "terminalSystemDefault": "System default",
@@ -2141,7 +2127,7 @@
     "showTab": "Show the “{name}” tab"
   },
   "CollaborationSettings": {
-    "sectionTitle": "Collaboration",
+    "sectionTitle": "Delegation & tools",
     "sectionDescription": "How agents work with each other, and which of dodoer's own tools they can reach from inside a conversation."
   },
   "LoginPage": {
@@ -2184,16 +2170,13 @@
       "select": "Choose",
       "selectDescription": "Checked files are committed with the tracked changes when you press Enter. Unchecked files stay untracked.",
       "selectConfirm": "Done",
-      "stagedMeanwhile": "Some files you unchecked were staged in the meantime, so they're committed with the tracked changes",
-      "nothingSelected": "{count, plural, one {Nothing to commit: # new file isn't selected. Click Choose to include it.} other {Nothing to commit: # new files aren't selected. Click Choose to include them.}}"
+      "stagedMeanwhile": "Some files you unchecked were staged in the meantime, so they're committed with the tracked changes"
     },
     "toasts": {
       "failed": "Couldn't generate a commit message",
       "openSettings": "Settings",
       "autoCommitSkipped": "Not committed automatically: the changes moved while the message was being written. Check it, then commit.",
-      "autoCommitSkippedLoadFailed": "Not committed automatically: the changes couldn't be loaded. Retry loading, check the list, then commit.",
-      "nothingToCommit": "Nothing to commit: there are no changes.",
-      "commitSkippedLoadFailed": "Not committed: the changes failed to load. Retry loading and check the list before committing."
+      "autoCommitSkippedLoadFailed": "Not committed automatically: the changes couldn't be loaded. Retry loading, check the list, then commit."
     },
     "errors": {
       "noChanges": "There are no changes to describe.",
@@ -2363,7 +2346,9 @@
     "sidebar": {
       "title": "Conversations",
       "locateActiveConversation": "Locate Active Conversation",
-      "sortBySessionActivity": "Sort by session activity",
+      "listBy": "List",
+      "listByFolder": "By folder",
+      "listByTime": "By time",
       "expandAllGroups": "Expand All Groups",
       "collapseAllGroups": "Collapse All Groups",
       "foldNavItems": "Hide quick links",
@@ -2373,6 +2358,10 @@
       "newChat": "New chat",
       "search": "Search",
       "noConversationsFound": "No conversations found.",
+      "workingEmptyTitle": "No sessions in progress",
+      "workingEmptyHint": "Sessions show up here while they run or wait for your reply, and stay until you mark them Accepted.",
+      "workingEmptyManualHint": "To keep a session here yourself, right-click it and choose “Move to Working”, or drag it onto this tab.",
+      "workingManualMark": "Added to Working by you",
       "importLocalSessions": "Import local sessions",
       "importing": "Importing...",
       "error": "Error: {message}",
@@ -2443,7 +2432,6 @@
       "statusAwaitingQuestionBadge": "Needs your answer",
       "statusAwaitingPermissionBadge": "Needs your approval",
       "statusAwaitingPlanBadge": "Plan needs your approval",
-      "awaitingCountBadge": "{count, plural, one {# session needs} other {# sessions need}} your reply",
       "runningCountBadge": "{count, plural, one {# session running} other {# sessions running}}",
       "unreadCountBadge": "{count, plural, one {# unread session} other {# unread sessions}}",
       "statusUnreadBadge": "Finished — not viewed yet",
@@ -2634,6 +2622,9 @@
       "maximize": "Maximize",
       "restore": "Restore",
       "attachToCurrentSession": "Add to session",
+      "openInNewTab": "Open in new tab",
+      "moveToWorking": "Move to Working",
+      "removeFromWorking": "Remove from Working",
       "rename": "Rename",
       "status": "Status",
       "delete": "Delete",
@@ -2903,6 +2894,8 @@
       "unavailable": "Terminal session unavailable. It may have ended or the backend restarted.",
       "sendToChat": "Send to Chat",
       "copySelection": "Copy",
+      "paste": "Paste",
+      "pasteUnavailable": "Could not read the clipboard. Press {shortcut} to paste.",
       "sendToChatDone": "Added the terminal selection to the input box",
       "sendToChatNoSession": "Open a conversation first, then send the selection to it",
       "keybar": {
@@ -3041,7 +3034,7 @@
       "officeFullRender": "Full render",
       "officeFullRenderHint": "Render Morph animations, 3D and math (runs the slide's own scripts)",
       "officeNotInstalled": "OfficeCLI is not installed",
-      "officeNotInstalledHint": "Install OfficeCLI under Settings → Office Tools to preview Word, Excel, and PowerPoint files.",
+      "officeNotInstalledHint": "Install OfficeCLI under Settings → Skills to preview Word, Excel, and PowerPoint files.",
       "officeOpenSettings": "Open Settings",
       "officeWatchFailed": "Couldn't start the live preview",
       "officeFileNotFound": "This file doesn't exist or has been deleted",
@@ -3970,8 +3963,8 @@
           "importSessions": "Already ran sessions in the terminal? A folder's menu has Import local sessions — bring that history into dodoer.",
           "subSessions": "When an agent delegates, the sub-session appears nested under it in the sidebar — expand the row to follow what each one did.",
           "liveFeedback": "Live feedback in the + menu drops a note into the turn the agent is already running, without interrupting it.",
-          "skillPacks": "Settings → Skill Packs bundles coding experts, scientific research, and office skills — switch them on per agent.",
-          "modelProviders": "Settings → Model Providers takes your own API key or endpoint, and you pick the model right in the composer.",
+          "skillPacks": "Settings → Skills has four groups of built-in skills: Code Development, Scientific Research, Office Work, and UI. Switch them on per agent.",
+          "modelProviders": "Settings → Agents → Model Providers takes your own API key or endpoint, and you pick the model right in the composer.",
           "workspaceBackground": "Settings → Appearance sets a workspace background image, panel opacity, and the app's fonts."
         },
         "quickActions": {
@@ -4041,11 +4034,15 @@
             "debuggingDesc": "Find the root cause before proposing fixes",
             "writingSkillsDesc": "Create, edit & verify reusable skills"
           },
-          "notEnabled": {
-            "title": "“{skill}” isn’t enabled for {agent} yet",
-            "description": "Enable it in Settings to use it here.",
-            "action": "Enable",
-            "hint": "Skill not enabled"
+          "enable": {
+            "locked": "“{skill}”, not enabled, press to enable",
+            "done": "Enabled “{skill}”",
+            "undo": "Undo",
+            "failed": "Couldn’t enable “{skill}”",
+            "fix": "Fix it",
+            "newSessionOnly": "Takes effect in new conversations",
+            "undoFailed": "Couldn’t turn “{skill}” back off",
+            "othersFailed": "Not enabled for {agents}: {reason}"
           },
           "scrollPrev": "Show previous skills",
           "scrollNext": "Show more skills"
@@ -4878,7 +4875,9 @@
       "clonePath": "Clone path: {path}"
     },
     "toasts": {
-      "cloneFailed": "Failed to clone repository"
+      "cloneFailed": "Failed to clone repository",
+      "deepLinkFolderFailed": "Unable to open linked folder",
+      "deepLinkConversationNotFound": "Linked conversation not found"
     }
   },
   "ProjectBoot": {
@@ -5117,7 +5116,7 @@
     "tabs": {
       "channels": "Channels",
       "commands": "Commands",
-      "events": "Events",
+      "events": "Webhooks",
       "other": "Other"
     },
     "commands": {
@@ -5143,26 +5142,19 @@
       "helpDesc": "Show help message"
     },
     "events": {
-      "title": "Event Notifications",
-      "description": "When enabled, triggered events will be pushed to the channel.",
       "turnComplete": "Turn Complete",
-      "turnCompleteDesc": "When an agent turn ends",
       "error": "Agent Error",
-      "errorDesc": "When an agent encounters an error",
       "permissionRequest": "Permission Request",
-      "permissionRequestDesc": "When an agent requests permission to act",
       "questionRequest": "Agent Question",
-      "questionRequestDesc": "When an agent asks you a question",
       "userPromptSent": "User Message",
-      "userPromptSentDesc": "When you send a message — the message text is included in the notification",
+      "userPromptSentDesc": "The text of your messages is sent as-is to the bots",
       "topLevelOnly": "Top-level sessions only",
-      "topLevelOnlyDesc": "Sub-sessions started by delegation don't send Turn Complete or Agent Error; the delegating agent reports their outcome when it finishes. Their permission requests and questions still notify, because the agent is waiting for you. Applies to channels and webhooks.",
       "saved": "Event filter updated.",
       "saveFailed": "Failed to save event filter.",
       "loadFailed": "Failed to load settings.",
       "retry": "Retry",
       "webhooksTitle": "Webhooks",
-      "webhooksDescription": "POST a JSON payload to one or more URLs when an enabled event fires. The event filter above also applies to webhooks.",
+      "webhooksDescription": "POST a JSON payload to one or more URLs when an enabled event fires. Webhooks follow the events picked in the Bots column under Settings → Notifications.",
       "webhookUrlPlaceholder": "https://example.com/webhook",
       "addWebhook": "Add Webhook",
       "removeWebhook": "Remove webhook",
@@ -5173,7 +5165,7 @@
       "docsTitle": "Request Format",
       "docsMethod": "Method",
       "docsContentType": "Content-Type",
-      "docsNote": "Each enabled event is delivered to every URL. Webhooks are not debounced; the event filter above still applies.",
+      "docsNote": "Each enabled event is delivered to every URL, without debouncing. Pick the events in Settings → Notifications.",
       "editWebhook": "Edit Webhook",
       "enableWebhook": "Enable webhook",
       "webhookDuplicate": "This URL is already configured.",
@@ -5250,231 +5242,42 @@
     "save": "Save",
     "affectedRunningSessions": "{count, plural, one {# running session needs to reconnect to apply the change} other {# running sessions need to reconnect to apply the change}}"
   },
-  "SkillMatrix": {
-    "loading": "Loading…",
-    "searchPlaceholder": "Search by name, id, or description",
-    "empty": "Nothing to show.",
-    "emptySearch": "No matches for the current search.",
-    "skillColumn": "Skill",
-    "selectAll": "Select all visible",
-    "selectSkill": "Select {name}",
-    "everything": {
-      "label": "Bulk",
-      "enable": "Enable everything (visible)",
-      "disable": "Disable everything (visible)"
-    },
-    "columnMenu": {
-      "enableAll": "Enable all skills",
-      "disableAll": "Disable all skills"
-    },
-    "rowMenu": {
-      "label": "Batch actions for {name}",
-      "enableAll": "Enable for all agents",
-      "disableAll": "Disable for all agents"
-    },
-    "bulk": {
-      "selected": "{count} selected",
-      "targetAll": "All agents",
-      "targetSome": "{count} agents",
-      "enable": "Enable",
-      "disable": "Disable",
-      "clear": "Clear"
-    },
-    "confirm": {
-      "disableTitle": "Disable these links?",
-      "disableBody": "This removes {count} dodoer-managed skill link(s). Skills occupying a custom directory are left untouched. You can re-enable them anytime.",
-      "cancel": "Cancel",
-      "confirm": "Disable"
-    },
-    "toasts": {
-      "loadFailed": "Failed to load skill statuses",
-      "applyFailed": "Failed to apply changes",
-      "enabled": "Enabled {count} link(s)",
-      "disabled": "Disabled {count} link(s)",
-      "enabledPartial": "Enabled {ok}, {failed} failed",
-      "disabledPartial": "Disabled {ok}, {failed} failed"
-    },
-    "detail": {
-      "enableForAgents": "Enable for agents",
-      "preview": "SKILL.md preview",
-      "loadingContent": "Loading content…"
-    },
-    "copyModeHint": "Copied (not linked) — re-enable after updates for the latest version"
-  },
   "ExpertsSettings": {
-    "title": "Expert Skills",
-    "description": "Enable curated, battle-tested skill workflows for your AI coding agents. Each expert is a standalone skill from the superpowers project — dodoer manages the central copy and links it into the agents you choose.",
-    "loading": "Loading experts…",
-    "loadingContent": "Loading content…",
-    "emptyExperts": "No experts available. Check the application logs.",
-    "emptySelection": "Select an expert to see its content and manage activation.",
-    "emptySearch": "No experts match the current search.",
-    "searchPlaceholder": "Search experts by name, id, or description",
-    "enableForAgents": "Enable for agents",
-    "noAgents": "No ACP agents detected.",
-    "copyModeWarning": "Copied (not linked). Re-enable after dodoer updates to get the latest version.",
-    "previewTitle": "SKILL.md preview",
-    "categories": {
-      "discovery": "Discovery & Design",
-      "planning": "Planning",
-      "execution": "Execution",
-      "quality": "Quality & Testing",
-      "debugging": "Debugging",
-      "review": "Review & Integration",
-      "meta": "Meta"
-    },
-    "states": {
-      "not_linked": "Not enabled",
-      "linked_to_codeg": "Enabled",
-      "linked_elsewhere": "Blocked — another link exists",
-      "blocked_by_real_directory": "Blocked — a custom skill occupies this name",
-      "broken": "Broken link"
-    },
     "badges": {
       "userModified": "User modified"
-    },
-    "actions": {
-      "openCentralDir": "Open central folder",
-      "refresh": "Refresh"
-    },
-    "toasts": {
-      "loadFailed": "Failed to load expert details",
-      "enabled": "Expert enabled for this agent",
-      "disabled": "Expert disabled for this agent",
-      "enableFailed": "Failed to enable expert",
-      "disableFailed": "Failed to disable expert",
-      "openFolderFailed": "Failed to open folder"
     }
   },
   "ScienceSettings": {
-    "title": "Scientific Research Skills",
-    "description": "Enable curated scientific-research skills for your AI coding agents — hypothesis generation, experimental design, statistics, visualization, critical appraisal, and literature search. dodoer manages a central copy and links each skill into the agents you choose.",
-    "loading": "Loading science skills…",
-    "emptySkills": "No science skills available. Check the application logs.",
-    "searchPlaceholder": "Search science skills by name, id, or description",
-    "categories": {
-      "ideation": "Ideation",
-      "design": "Study Design",
-      "analysis": "Analysis",
-      "visualization": "Visualization",
-      "evaluation": "Evaluation",
-      "literature": "Literature"
-    },
-    "states": {
-      "not_linked": "Not enabled",
-      "linked_to_codeg": "Enabled",
-      "linked_elsewhere": "Blocked — another link exists",
-      "blocked_by_real_directory": "Blocked — a custom skill occupies this name",
-      "broken": "Broken link"
-    },
     "badges": {
       "userModified": "User modified",
       "needsKey": "Needs API key",
       "needsSetup": "May need setup"
-    },
-    "actions": {
-      "openCentralDir": "Open central folder",
-      "refresh": "Refresh"
-    },
-    "toasts": {
-      "openFolderFailed": "Failed to open folder"
     }
   },
   "OfficeToolsSettings": {
-    "title": "Office Tools",
-    "description": "Manage OfficeCLI skills for creating Excel, Word, and PowerPoint files. Install OfficeCLI, sync skills, and enable them per agent.",
-    "loadingContent": "Loading content…",
-    "emptySkills": "No skills available. Install OfficeCLI and sync skills to get started.",
-    "emptySelection": "Select a skill to see its content and manage activation.",
-    "emptySearch": "No skills match the current search.",
-    "searchPlaceholder": "Search skills by name, id, or description",
-    "enableForAgents": "Enable for agents",
-    "noAgents": "No ACP agents detected.",
-    "installFirst": "Install OfficeCLI first to enable skills for agents.",
-    "syncFirst": "Sync skills first to load this skill's content.",
-    "noContent": "No content available.",
-    "copyModeWarning": "Copied (not linked). Re-sync to get the latest version.",
-    "previewTitle": "SKILL.md preview",
     "detection": {
-      "installed": "Installed",
-      "notInstalled": "Not installed",
       "notRunnable": "Installed but not runnable",
-      "installHint": "Install OfficeCLI to enable office document generation skills for your AI agents.",
-      "install": "Install",
       "uninstall": "Uninstall",
       "syncSkills": "Sync Skills"
-    },
-    "categories": {
-      "general": "General",
-      "presentations": "Presentations",
-      "documents": "Documents",
-      "spreadsheets": "Spreadsheets"
-    },
-    "states": {
-      "not_linked": "Not enabled",
-      "linked_to_codeg": "Enabled",
-      "linked_elsewhere": "Blocked — another link exists",
-      "blocked_by_real_directory": "Blocked — a custom skill occupies this name",
-      "broken": "Broken link"
     },
     "badges": {
       "notSynced": "Not synced"
     },
-    "actions": {
-      "refresh": "Refresh"
-    },
     "toasts": {
-      "loadFailed": "Failed to load skill details",
-      "enabled": "Skill enabled for this agent",
-      "disabled": "Skill disabled for this agent",
-      "enableFailed": "Failed to enable skill",
-      "disableFailed": "Failed to disable skill",
-      "installSuccess": "OfficeCLI installed successfully",
       "installFailed": "Failed to install OfficeCLI",
-      "uninstallSuccess": "OfficeCLI uninstalled",
       "uninstallFailed": "Failed to uninstall OfficeCLI",
       "syncSuccess": "{synced} skills synced successfully",
       "syncPartial": "{synced} skills synced, {errors} failed",
       "syncFailed": "Failed to sync skills"
     },
-    "autoPreviewLabel": "Auto-open preview",
-    "autoPreviewHint": "When an agent's tools create or edit a Word, Excel, or PowerPoint file during its current turn, open its live preview automatically."
-  },
-  "SkillPacksSettings": {
-    "title": "Skill Packs",
-    "description": "Curated skill bundles that dodoer manages centrally and links into your AI agents — coding experts, scientific research, and office document tools. Enable them per agent below.",
-    "tabs": {
-      "experts": "Experts",
-      "science": "Science",
-      "office": "Office Tools",
-      "ui": "UI",
-      "custom": "Custom"
-    },
-    "actions": {
-      "openCentralDir": "Open central folder",
-      "refresh": "Refresh"
-    },
-    "toasts": {
-      "openFolderFailed": "Failed to open folder"
-    }
+    "autoPreviewLabel": "Auto-open preview"
   },
   "GenerativeUiSettings": {
-    "loading": "Loading…",
-    "category": "Generative UI",
     "skillName": "UI Render",
     "skillDescription": "Lets the agent answer with interactive cards, tables and charts in dodoer's chat.",
     "usage": "Type /ui-render followed by your request, for example /ui-render list the changed files as a table. In Codex, use $ui-render. You can also just ask the agent to show something as cards, a table or a chart. An agent gets the skill in conversations started after you enable it.",
-    "conflict": "Your central skills folder already has a skill of your own named ui-render. Rename it on the Custom tab to use the built-in one.",
-    "notReadyHint": "Your own skill named ui-render is in the way. Rename it on the Custom tab.",
     "badges": {
       "nameTaken": "Name in use"
-    },
-    "states": {
-      "not_linked": "Not enabled",
-      "linked_to_codeg": "Enabled",
-      "linked_elsewhere": "Blocked — another link exists",
-      "blocked_by_real_directory": "Blocked — a custom skill occupies this name",
-      "broken": "Broken link"
     }
   },
   "QuickMessagesSettings": {
@@ -5783,15 +5586,17 @@
       "restore": "Restore"
     },
     "export": {
-      "description": "Packs this machine's dodoer data — the database and uploaded files — into one archive.",
+      "description": "Packs this machine's dodoer data — the database, uploaded files and skills — into one archive.",
+      "descriptionOnServer": "Packs your dodoer data on the server — the database, uploaded files and skills — into one archive.",
       "includeExternal": "Include conversation content",
       "includeExternalHint": "Also archive agent CLI transcripts (Claude, Codex, Gemini, …). Increases size.",
       "passphrase": "Passphrase (optional)",
       "passphrasePlaceholder": "Leave empty for an unencrypted archive",
       "passphraseConfirm": "Confirm passphrase",
       "passphraseMismatch": "Passphrases do not match.",
-      "noPassphraseWarning": "This backup will contain secrets (API keys, tokens) in plaintext. Store it somewhere safe.",
-      "passphraseLossWarning": "Encrypted with this passphrase. If you lose it, the backup cannot be recovered.",
+      "noPassphraseWarning": "The backup contains sign-in tokens (GitHub, chat channels and others) and API keys in plain text, so don't share it.",
+      "passphraseLossWarning": "The backup contains sign-in tokens and API keys. It is encrypted with this passphrase, so don't share the backup or the passphrase. If you lose the passphrase, the backup cannot be recovered.",
+      "portalDisabled": "Backup export is unavailable in portal mode: the backup would contain sign-in tokens and API keys.",
       "button": "Export backup",
       "inProgress": "Creating backup…",
       "success": "Backup created.",
@@ -5807,6 +5612,7 @@
     },
     "restore": {
       "description": "Replaces this machine's dodoer data with the contents of a backup archive.",
+      "descriptionOnServer": "Replaces your dodoer data on the server with the contents of a backup archive.",
       "selectFile": "Select backup file",
       "passphrasePrompt": "This backup is encrypted. Enter its passphrase.",
       "unlock": "Unlock",
@@ -5819,8 +5625,9 @@
         "appVersion": "App version: {value}",
         "incompatibleHint": "This backup was created by a newer version of dodoer and cannot be restored."
       },
-      "replaceWarning": "Restoring replaces all current dodoer data (database and uploads). Your current data is snapshotted first so it can be recovered.",
-      "keyringNote": "Desktop GitHub/chat tokens live in your OS keychain and are not included; re-enter them after restoring.",
+      "replaceWarning": "Restoring replaces all current dodoer data (database, uploads and skills). Your current data is snapshotted first so it can be recovered.",
+      "replaceWarningOnServer": "Restoring replaces all of your dodoer data on the server (database, uploads and skills), so what you see on your other devices changes too. Your current data is snapshotted first so it can be recovered.",
+      "tokensNote": "The backup contains sign-in tokens (GitHub, chat channels and others), which are restored too, so don't share it. If a sign-in stops working afterwards, enter its token again.",
       "button": "Restore",
       "staging": "Preparing restore…",
       "staged": "Restore staged. Restarting…",
@@ -5828,7 +5635,9 @@
       "restartTimeout": "The server did not come back in time. Reload the page once it is up.",
       "externalSideLocation": "Conversation transcripts were restored to {path}",
       "confirmTitle": "Replace all data?",
-      "confirmBody": "This will replace your current dodoer database and uploads with the backup, then restart. Your current data is snapshotted first.",
+      "confirmTitleOnServer": "Replace all your data on the server?",
+      "confirmBody": "This will replace your current dodoer database, uploads and skills with the backup, then restart. Your current data is snapshotted first.",
+      "confirmBodyOnServer": "This will replace your dodoer database, uploads and skills on the server with the backup, then restart the server. What you see on your other devices changes too. Your current data is snapshotted first.",
       "cancel": "Cancel",
       "confirmAction": "Replace & restart",
       "external": {
@@ -5852,6 +5661,7 @@
       "result": {
         "title": "Restore staged",
         "needsRestart": "It will be applied on the next start. Your current data is snapshotted first.",
+        "needsRestartOnServer": "It will be applied the next time dodoer starts on the server. Your current data is snapshotted first.",
         "downgraded": "{agents} were running, so conversation transcripts were not written back to their original locations. They were kept in {path}.",
         "skipped": "{count} existing file(s) were kept",
         "refused": "{count} session database(s) were not written back",
@@ -5871,7 +5681,8 @@
       "rollback": "Roll back to this",
       "unsupported": "Inspect only",
       "rollbackConfirmTitle": "Roll back to this snapshot?",
-      "rollbackConfirmBody": "This replaces your current data with the snapshot, then restarts. The data being replaced is snapshotted first."
+      "rollbackConfirmBody": "This replaces your current data with the snapshot, then restarts. The data being replaced is snapshotted first.",
+      "rollbackConfirmBodyOnServer": "This replaces your current dodoer data on the server with the snapshot, then restarts the server. What you see on your other devices changes too. The data being replaced is snapshotted first."
     },
     "history": {
       "title": "Conversation history",
@@ -5968,13 +5779,16 @@
     "exportOmitSecrets": "Don't export API keys",
     "exportConfirmAction": "Export",
     "portalExportDisabled": "Export is unavailable in portal mode: the file would contain API keys in plain text.",
+    "exportNoPermission": "You don’t have permission to save there. Choose another folder and export again.",
     "portalUploadDisabled": "Uploading to WebDAV is unavailable in portal mode: the snapshot would contain API keys in plain text.",
     "importConfirmTitle": "Import configuration?",
     "importConfirmBody": "Entries from this file will be added or updated on this machine. Existing entries that the file does not mention are kept.",
+    "importConfirmBodyOnServer": "Entries from this file will be added to or updated in your settings on the dodoer server. Existing entries that the file does not mention are kept.",
     "restartHint": "Some changes — appearance, language, and the provider list — take effect after restarting dodoer.",
     "importConfirmAction": "Import",
     "restoreConfirmTitle": "Restore from remote?",
     "restoreConfirmBody": "The snapshot from {device}, taken {time}, will be applied to this machine. Existing entries that the snapshot does not mention are kept.",
+    "restoreConfirmBodyOnServer": "The snapshot from {device}, taken {time}, will be applied to your settings on the dodoer server. Existing entries that the snapshot does not mention are kept.",
     "restoreConfirmAction": "Restore",
     "cancel": "Cancel",
     "emptySnapshot": "This snapshot contains no configuration entries.",
@@ -5989,6 +5803,7 @@
     },
     "rollbackTitle": "Undo an import",
     "rollbackHint": "Every import and every restore saves what this machine looked like beforehand. The last ten are kept.",
+    "rollbackHintOnServer": "Every import and every restore saves what your settings on the server looked like beforehand. The last ten are kept.",
     "rollbackAction": "Undo",
     "rollbackUnknownTime": "Unknown time",
     "rollbackConfirmTitle": "Go back to this configuration?",
@@ -6001,7 +5816,8 @@
     "passphrase": "Passphrase",
     "passphraseKeep": "Leave empty to keep the saved passphrase",
     "passphrasePlaceholder": "Encryption passphrase",
-    "passphraseHint": "Kept in this machine's keychain and never uploaded. Enter the same passphrase on your other machines.",
+    "passphraseHint": "Kept on this machine and never uploaded to WebDAV. Enter the same passphrase on your other machines.",
+    "passphraseHintOnServer": "Kept only on the dodoer server and never uploaded to WebDAV. Enter the same passphrase on your other machines.",
     "assistantsRenamed": "{count, plural, one {# assistant was renamed: one here already had its name.} other {# assistants were renamed: ones here already had their names.}}"
   },
   "backup": {
@@ -6041,9 +5857,8 @@
       "passphraseRequired": "This snapshot is encrypted. Set the encryption passphrase before syncing.",
       "badPassphrase": "The snapshot could not be decrypted. Check the passphrase — or the file may be damaged.",
       "badDomain": "The {domain} section of this snapshot could not be read.",
-      "noRollback": "That saved configuration is no longer on this machine.",
-      "credentialsUnreadable": "Could not read the saved credentials. Unlock the system keychain, then try again.",
-      "notEncrypted": "The snapshot on the server is not encrypted, but encryption is turned on here. Upload from this device to replace it, or turn encryption off to use it."
+      "noRollback": "That saved configuration is no longer there.",
+      "notEncrypted": "The snapshot on the WebDAV server is not encrypted, but encryption is turned on here. Upload from here to replace it, or turn encryption off to use it."
     }
   },
   "WebConnection": {
@@ -6145,7 +5960,8 @@
     "browserEval": {
       "label": "Run code in the built-in browser",
       "short": "Run its own code on a page you shared — without asking, unless you ask it to.",
-      "hint": "Let agents run their own JavaScript on a page you’ve shared. Off by default, and needs the switch above. Turning it on means snippets run without asking, so this switch is where the decision is made; Settings → Built-in browser can put each snippet in front of you instead."
+      "hint": "Let agents run their own JavaScript on a page you’ve shared. Off by default, and needs the switch above. Turning it on means snippets run without asking, so this switch is where the decision is made; “Running code on a page” below can put each snippet in front of you instead.",
+      "hintWeb": "Let agents run their own JavaScript on a page you’ve shared. Off by default, and needs the switch above. Turning it on means snippets run without asking, so this switch is where the decision is made."
     },
     "computer": {
       "label": "See and use your desktop's windows",
@@ -6164,57 +5980,50 @@
     }
   },
   "MobileNotificationSettings": {
-    "title": "Phone notifications",
-    "description": "When a session finishes, stops on an error, or is waiting for your answer, this phone gets a notification. Turn it on separately for each server.",
-    "unavailable": "This server hasn't set up phone notifications yet.",
     "denied": "Allow CoTeam to send notifications in iPhone Settings → Notifications.",
     "enableFailed": "Couldn't turn on phone notifications: {reason}",
     "disableFailed": "Couldn't turn off phone notifications: {reason}",
     "saveFailed": "Couldn't save: {reason}",
     "noToken": "the phone didn't provide a notification ID, try again later",
     "signedOut": "your sign-in has expired, reload the page",
-    "unknownError": "unknown error",
-    "hideContent": "Hide notification content",
-    "hideContentHint": "When on, notifications only say \"A session has stopped\", without the session title."
+    "unknownError": "unknown error"
+  },
+  "NotificationSettings": {
+    "columnDesktop": "Desktop",
+    "columnSound": "Sound",
+    "columnPhone": "Phone",
+    "columnBots": "Bots",
+    "eventPermission": "Needs your approval",
+    "eventQuestion": "Needs your answer",
+    "eventDone": "Finished",
+    "eventError": "Error",
+    "eventUserMessage": "You sent a message",
+    "eventBackgroundTask": "Background task ended",
+    "eventWorkTask": "Work task ready for review",
+    "when": "When",
+    "anyTime": "Any time",
+    "hideContent": "Hide content",
+    "setUp": "Set up",
+    "sendTest": "Send a test",
+    "onPhone": "On, on your phone",
+    "thisPhone": "This phone",
+    "phoneNotifies": "Notifies"
   },
   "DesktopNotificationSettings": {
-    "title": "Desktop notifications",
-    "description": "Raise an OS notification when an agent needs you. Configured per device — the same setting on another browser or machine is separate.",
-    "permissionTitle": "Permission",
-    "permissionGranted": "Allowed",
-    "permissionDenied": "Blocked",
-    "permissionDefault": "Not requested",
-    "permissionUnsupported": "Unavailable",
-    "permissionManagedByOs": "Managed by the system",
-    "permissionGrantedHint": "This browser will show notifications from dodoer.",
     "permissionDeniedHint": "This browser is blocking notifications from dodoer. Only the browser's own site settings can undo that — a page cannot ask again.",
-    "permissionDefaultHint": "This browser has not been asked yet. Notifications stay silent until you allow them.",
     "permissionUnsupportedHint": "Notifications need a secure context. Reach this server over HTTPS or on localhost.",
-    "permissionManagedByOsHint": "The desktop app posts through the system notification centre, which does not report back whether dodoer is allowed. Send a test to find out.",
-    "identityTitle": "Delivered as",
-    "identityHint": "The system files these notifications under this app — its own switches are the ones that apply.",
     "identityDegradedHint": "dodoer's own identifier could not be claimed, so the system posts these as {bundleId} and that app's switches apply instead. Installing dodoer to your Applications folder restores its own identity.",
-    "requestPermission": "Allow notifications",
     "permissionGrantedToast": "Notifications allowed.",
     "permissionDeniedToast": "Notifications were blocked. Re-enable them in your browser's site settings.",
     "openSystemSettings": "Open system settings",
     "openSystemSettingsFailed": "Could not open the system notification settings.",
-    "sendTest": "Send a test",
     "testTitle": "dodoer",
     "testBody": "Desktop notifications are working.",
     "testSent": "Test notification sent.",
     "testFailed": "The test notification could not be sent.",
-    "whenTitle": "Notify when",
-    "whenHint": "A window on a second monitor is visible but not focused — pick “Window is not focused” if notifications never seem to arrive.",
     "whenAlways": "Always",
     "whenUnfocused": "Window is not focused",
-    "whenHidden": "Window is not visible",
-    "hideBody": "Hide notification contents",
-    "hideBodyHint": "Show a generic line instead of agent output. A notification centre keeps its payload outside the app, after the conversation is closed. The title still names the folder, so you can tell which window to go back to.",
-    "eventsTitle": "Events",
-    "eventsHint": "Turn off any event that should not interrupt you. Repeats of the same event within a few seconds collapse into one notification. Permission requests include plan approvals.",
-    "eventBackgroundTask": "Background task",
-    "eventWorkTask": "Work task"
+    "whenHidden": "Window is not visible"
   },
   "WindowAttentionSettings": {
     "title": "Taskbar and Dock alerts",
@@ -6230,16 +6039,8 @@
     "levelCritical": "Until you return"
   },
   "NotificationSoundSettings": {
-    "title": "Notification sounds",
-    "description": "Play a short sound when an agent event fires. These are the same events the chat channels push — configured here for this device only.",
-    "enableHint": "Off by default. Sounds play in the workspace window of this browser or app only.",
     "volume": "Volume",
     "preview": "Preview",
-    "previewEvent": "Preview the {event} sound",
-    "onlyWhenUnfocused": "Only when the window is not focused",
-    "onlyWhenUnfocusedHint": "Stay silent while you are looking at dodoer.",
-    "eventsTitle": "Events",
-    "eventsHint": "Pick a tone per event, or “Silent” to skip it. Repeats of the same event within a couple of seconds play once.",
     "toneNone": "Silent",
     "toneChime": "Chime",
     "toneDing": "Ding",
@@ -6334,7 +6135,7 @@
     "agentsHint": "When on, the pages agents working here open go to a separate window of your Chrome, signed in as you. Tabs you opened yourself still need “Hand to agents”; mail, payment and bank sites stay off limits.",
     "agentsOffline": "On, but Chrome is not connected: agents opening a page will fail until you connect it or turn this off.",
     "agentsFailed": "Could not change the switch: {message}",
-    "agentsServerToolsFailed": "The server's browser tools were not turned on ({message}). Turn on “Read and drive the built-in browser” in Settings → Collaboration.",
+    "agentsServerToolsFailed": "The server's browser tools were not turned on ({message}). Turn on “Read and drive the built-in browser” in Settings → Built-in browser.",
     "lendFailed": "This computer's browser tools were not turned on ({message}), so the server's agents cannot see its tabs.",
     "reachTitle": "Before the server's agents can see your tabs",
     "reachToolsOff": "This computer's browser tools are off, so it lends the server none of its tabs.",
@@ -6412,7 +6213,7 @@
     "cleared": "Browsing data cleared",
     "clearFailed": "Could not clear browsing data: {message}",
     "proxyTitle": "Network proxy",
-    "proxyHint": "Browser tabs use the proxy from System settings. Addresses on this machine (localhost) are never proxied.",
+    "proxyHint": "Browser tabs use the proxy from “Terminal & network”. Addresses on this machine (localhost) are never proxied.",
     "proxyOn": "Using {url}",
     "proxyOff": "Direct connection",
     "proxyNextTab": "A changed proxy applies to tabs opened from now on.",
@@ -6723,7 +6524,7 @@
   "LogsSettings": {
     "loading": "Loading…",
     "sectionTitle": "Runtime Logs",
-    "sectionDescription": "View and configure application diagnostic logs. Logs are written to local files and kept in memory for live viewing.",
+    "sectionDescription": "View and configure application diagnostic logs. Logs are written to files and kept in memory for live viewing.",
     "captureTitle": "Log level",
     "captureDescription": "Controls how much detail is captured. Higher levels (Debug, Trace) record more but produce larger logs. Off disables logging.",
     "captureLabel": "Capture level",
@@ -7280,89 +7081,6 @@
     "deliverPrBackDone": "Pushed to the pull request",
     "deliverPrBackDoneMr": "Pushed to the merge request"
   },
-  "CustomSkillsSettings": {
-    "loading": "Loading custom skills…",
-    "category": "Custom",
-    "searchPlaceholder": "Search custom skills by name, id, or description",
-    "states": {
-      "not_linked": "Not enabled",
-      "linked_to_codeg": "Enabled",
-      "linked_elsewhere": "Linked elsewhere",
-      "blocked_by_real_directory": "Blocked by a real folder",
-      "broken": "Broken link"
-    },
-    "actions": {
-      "new": "New",
-      "import": "Import",
-      "importFromAgent": "Import from agent",
-      "cancel": "Cancel",
-      "save": "Save"
-    },
-    "rowMenu": {
-      "edit": "Edit",
-      "duplicate": "Duplicate",
-      "delete": "Delete"
-    },
-    "bulk": {
-      "delete": "Delete selected"
-    },
-    "editor": {
-      "createTitle": "New custom skill",
-      "editTitle": "Edit custom skill",
-      "description": "Custom skills live in the shared store (~/.codeg/skills) and can be enabled for any agent.",
-      "idLabel": "Skill id",
-      "idPlaceholder": "e.g. my-workflow",
-      "contentLabel": "SKILL.md",
-      "contentPlaceholder": "Write the skill's SKILL.md here…",
-      "preview": "Preview",
-      "edit": "Edit",
-      "emptyBody": "No content yet."
-    },
-    "duplicate": {
-      "title": "Duplicate skill",
-      "description": "Create a copy of \"{id}\" with a new id.",
-      "newIdPlaceholder": "New skill id",
-      "confirm": "Duplicate"
-    },
-    "import": {
-      "title": "Choose a skill folder to import"
-    },
-    "importFromAgent": {
-      "title": "Import skills from an agent",
-      "description": "Copy an agent's own skills into the shared store so you can enable them for any agent.",
-      "agentLabel": "Agent",
-      "agentPlaceholder": "Select an agent",
-      "selectAll": "Select all ({count})",
-      "loading": "Loading the agent's skills…",
-      "unsupported": "This agent doesn't expose a skills directory.",
-      "empty": "This agent has no importable skills.",
-      "alreadyInLibrary": "In library",
-      "confirm": "Import selected ({count})"
-    },
-    "delete": {
-      "title": "Delete custom skills?",
-      "body": "This removes {count} custom skill(s) from the central store and unlinks them from every agent. This can't be undone.",
-      "confirm": "Delete"
-    },
-    "toasts": {
-      "loadFailed": "Failed to load skill",
-      "idRequired": "Please enter a skill id",
-      "created": "Custom skill created",
-      "updated": "Custom skill updated",
-      "saveFailed": "Failed to save skill",
-      "imported": "Skill imported",
-      "importFailed": "Failed to import skill",
-      "duplicated": "Skill duplicated",
-      "duplicateFailed": "Failed to duplicate skill",
-      "deleted": "Deleted {count} skill(s)",
-      "deletedPartial": "Deleted {ok}, {failed} failed",
-      "deleteFailed": "Failed to delete skills",
-      "importedFromAgent": "Imported {count} skill(s)",
-      "importedFromAgentPartial": "Imported {ok}, {failed} failed",
-      "importFromAgentAllSkipped": "Nothing to import — {count} already in the library",
-      "importFromAgentFailed": "Failed to import from agent"
-    }
-  },
   "CodexModelEditor": {
     "customizedNotice": "You've customized the model list, so dodoer now manages codex's full model table. Official models codex ships later won't appear automatically — click the refresh button below and save again to sync them. Clear your customizations to let codex update automatically.",
     "modelsTitle": "Models",
@@ -7450,7 +7168,7 @@
       "publishedTitle": "In use by Codex",
       "apply": "Apply",
       "refreshNow": "Refresh now",
-      "pendingLocalChanges": "This device's settings aren't applied to Codex yet.",
+      "pendingLocalChanges": "Your settings aren't applied to Codex yet.",
       "countsShort": "{usable}/{total} usable",
       "checkedAt": "checked {time}",
       "nextRefresh": "next refresh ~{time}",
@@ -7991,7 +7709,7 @@
     "autoWebhook": "Scan on webhook events",
     "autoWebhookHint": "Scan as soon as the forge reports that an issue or pull request changed.",
     "autoWebhookUrl": "Payload URL",
-    "autoWebhookUrlUnavailable": "The desktop app receives webhooks only while its web service is running — start it under Settings → Web service.",
+    "autoWebhookUrlUnavailable": "The desktop app receives webhooks only while its web service is running — start it under Settings → Web Service.",
     "autoWebhookSecret": "Secret",
     "autoWebhookSecretPending": "A secret is generated when you save.",
     "autoWebhookShowSecret": "Show secret",
@@ -8336,7 +8054,10 @@
       "webNotOwnedHint": "The port at {address} wasn't opened by your programs, so for safety it can't be opened through the server.",
       "webPublicTitle": "{name} doesn't go through the server",
       "webPublicHint": "{address} isn't on the server itself. Open it in your browser.",
-      "webOpenInBrowser": "Open in browser"
+      "webOpenInBrowser": "Open in browser",
+      "webExpiredTitle": "The page of {name} could not be reopened",
+      "webExpiredHint": "Its access on the server expired, and opening it again automatically did not help. Click Reopen to try once more; if that fails too, reload this page.",
+      "webReopen": "Reopen"
     },
     "log": {
       "title": "Log of {name}",
@@ -8807,6 +8528,9 @@
     "scopeMine": "Mine",
     "scopeShared": "Shared",
     "scopeTeam": "Team",
+    "scopeWorking": "Working",
+    "workingCount": "{count, plural, one {# session in progress} other {# sessions in progress}}",
+    "workingCountAwaiting": "{count, plural, one {# session in progress} other {# sessions in progress}}, {awaiting} waiting for you",
     "sharedNewCount": "{count, plural, one {# new share} other {# new shares}}",
     "sharedFilterPlaceholder": "Filter by title",
     "sharedEmpty": "Nothing has been shared with you yet",
@@ -9033,5 +8757,155 @@
   "DesktopOnly": {
     "message": "This feature is available on a computer",
     "back": "Back"
+  },
+  "SkillsPage": {
+    "tabs": {
+      "builtin": "Built-in",
+      "mine": "Mine"
+    },
+    "search": "Search",
+    "refresh": "Refresh",
+    "more": "More",
+    "openCentralDir": "Open central folder",
+    "openFolderFailed": "Couldn’t open the folder",
+    "groups": {
+      "coding": "Code Development",
+      "science": "Scientific Research",
+      "office": "Office Work",
+      "ui": "UI"
+    },
+    "otherAgents": "Other agents",
+    "states": {
+      "blocked_by_real_directory": "A folder with the same name is in the way",
+      "linked_elsewhere": "Link points elsewhere",
+      "broken": "Broken link",
+      "copy": "Copy"
+    },
+    "showFolder": "Show that folder",
+    "moreFor": "More for {name}",
+    "installOfficecli": "Install OfficeCLI",
+    "confirmUninstall": "Uninstall OfficeCLI?",
+    "rowSwitch": "{skill}, for {agents}",
+    "rowPartial": "{enabled} of {total} on",
+    "agentSwitch": "{skill}: {agent}",
+    "groupSwitch": "All {group} skills, for {agents}",
+    "expand": "Expand {skill}",
+    "close": "Close",
+    "closeSearch": "Close search",
+    "failures": {
+      "folder": "A folder with the same name is already here",
+      "link": "A link pointing elsewhere is already here",
+      "permission": "No permission to write here",
+      "diskFull": "The disk is full",
+      "unknown": "It didn’t work",
+      "exists": "A skill with this ID already exists",
+      "reserved": "This ID belongs to a built-in skill",
+      "badName": "Use only letters, numbers, “-”, “_” and “.”, and don’t start with “.”",
+      "gone": "This skill is no longer there",
+      "changed": "This skill was changed somewhere else",
+      "empty": "The content is empty",
+      "tooLarge": "The content is too large",
+      "linkedOut": "It is a link to somewhere else and can’t be edited here",
+      "notSynced": "Office skills have not been synced yet",
+      "readDenied": "No permission to read",
+      "unreadable": "Could not be read",
+      "at": "{reason}: {path}"
+    },
+    "notices": {
+      "enabledPartial": "Enabled {ok}, {failed} didn’t work",
+      "disabledPartial": "Disabled {ok}, {failed} didn’t work",
+      "failed": "{failed} didn’t work"
+    },
+    "confirmDisable": {
+      "title": "{count, plural, one {Disable # skill?} other {Disable # skills?}}",
+      "body": "Your own folders with the same name are left untouched. You can re-enable them anytime."
+    },
+    "applyFailed": "Failed to apply changes",
+    "loadFailed": "Failed to load skill",
+    "loading": "Loading…",
+    "loadingContent": "Loading content…",
+    "emptySearch": "No matches for the current search.",
+    "enableAll": "Enable all skills",
+    "disableAll": "Disable all skills",
+    "enable": "Enable",
+    "disable": "Disable",
+    "cancel": "Cancel",
+    "copyToEdit": "Duplicate to edit",
+    "openBackup": "User modified: open the backup of {skill}",
+    "openNameTaken": "Name in use: open your own {skill}",
+    "copyDialog": {
+      "title": "Duplicate “{name}”",
+      "confirm": "Duplicate"
+    },
+    "mine": {
+      "new": "New",
+      "newSkill": "New skill",
+      "importDisk": "Import from disk",
+      "importDiskTitle": "Choose a skill folder to import",
+      "importAgent": "Import from agent",
+      "importSelected": "Import selected ({count})",
+      "importEmpty": "This agent has no importable skills.",
+      "importUnsupported": "This agent doesn't expose a skills directory.",
+      "alreadyImported": "Already here",
+      "importFailed": "Failed to import skill",
+      "imported": "Imported {count} skill(s)",
+      "importedPartial": "Imported {ok}, {failed} didn’t work",
+      "agent": "Agent",
+      "selectAll": "Select all ({count})",
+      "select": "Select several",
+      "stopSelecting": "Stop selecting",
+      "selectOne": "Select {name}",
+      "selected": "{count} selected",
+      "byAgent": "By agent",
+      "edit": "Edit",
+      "preview": "Preview",
+      "reset": "Reset",
+      "save": "Save",
+      "saved": "Saved",
+      "saveFailed": "Not saved: {reason}",
+      "delete": "Delete",
+      "copy": "Duplicate",
+      "share": "Use in other agents too",
+      "shareAfterSave": "Still saving; it will be shared once saved",
+      "shareNotSaved": "Not saved, so it was not shared",
+      "openInWindow": "Open in new window",
+      "usedBy": "Used by",
+      "place": "Location",
+      "skillId": "Skill id",
+      "newName": "New skill id",
+      "create": "Create",
+      "noFolderSkills": "{agent} doesn’t read skills from folders",
+      "source": "Source",
+      "sources": {
+        "all": "All sources",
+        "global": "Global",
+        "folders": "Folder",
+        "agents": "Agent",
+        "builtin": "Built-in",
+        "bundled": "Comes with {agent}"
+      },
+      "backupName": "{name} (my changes)",
+      "partialLoadFailed": "{count, plural, one {# agent} other {# agents}} couldn't be read: {reason}",
+      "retry": "Retry",
+      "empty": "No skills of your own yet",
+      "confirmDelete": {
+        "one": "Delete “{name}”?",
+        "many": "{count, plural, one {Delete # skill?} other {Delete # skills?}}",
+        "libraryBody": "It’s removed from every agent that uses it. This can’t be undone.",
+        "ownBody": "This deletes the following from disk and can’t be undone."
+      },
+      "deleteFailed": "{count, plural, one {# skill couldn’t be deleted} other {# skills couldn’t be deleted}}",
+      "unsaved": {
+        "title": "“{name}” has unsaved changes",
+        "stay": "Keep editing",
+        "discard": "Leave without saving"
+      },
+      "saveAnyway": "Save anyway",
+      "saveEmpty": "Clear and save",
+      "saveAsk": {
+        "changed": "“{name}” was changed somewhere else",
+        "empty": "Clear everything in “{name}”?"
+      }
+    }
   }
 }

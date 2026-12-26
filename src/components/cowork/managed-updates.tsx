@@ -27,9 +27,10 @@ export function updatesAreManaged(info: CoworkInfo | null): boolean {
  */
 export function updatesMayBeManaged(
   info: CoworkInfo | null,
-  loaded: boolean
+  loaded: boolean,
+  desktop = usesTauriUpdater()
 ): boolean {
-  if (usesTauriUpdater()) return false
+  if (desktop) return false
   return !loaded || info?.updateDisabled === true
 }
 

@@ -30,6 +30,7 @@ import type {
   AttachHandlers,
   EventStreamSubscription,
 } from "@/lib/transport/types"
+import { WAKE_REFRESH_THRESHOLD_MS } from "@/lib/transport/wake-watch"
 import { randomUUID } from "@/lib/utils"
 import {
   extractClaudeCodeToolName,
@@ -176,6 +177,7 @@ import {
 import {
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
+  CONNECTION_RECENTLY_SEEN_MS,
   IDLE_SWEEP_INTERVAL_MS,
 } from "@/lib/constants"
 import {
@@ -208,7 +210,7 @@ import {
 import { useCoworkText } from "@/lib/cowork/i18n"
 import {
   appendModelSwitch,
-  isTimelineSwitch,
+  isKeptSwitch,
   modelSwitchSentence,
 } from "@/lib/cowork/model-switch"
 import { openAgentSignIn, signInViaPortal } from "@/lib/cowork/sign-in"
@@ -710,6 +712,11 @@ function sameConnectRequest(a: ConnectRequest, b: ConnectRequest) {
   )
 }
 
+/** 存进库里的对话（不是还没发过话的草稿）。 */
+function isSavedConversation(request: ConnectRequest): boolean {
+  return request.conversationId != null && request.conversationId > 0
+}
+
 // ── Reducer actions ──
 
 type Action =
@@ -1080,9 +1087,32 @@ export const RATE_LIMITED_CONNECT_RETRY_MS = 5_000
 
 /** #1501：打开着的已保存对话，连接没了以后每隔这么久问一次后端「这个对话
  *  现在有没有别的活连接」（计划内重启后，后端会用新连接把对话接上），
- *  最多问这么多次（约一分钟，后端接一个对话要起智能体，几个之间还隔两秒）。 */
+ *  先这样问这么多次（约一分钟，后端接一个对话要起智能体，几个之间还隔两秒）。 */
 export const CONNECTION_REDISCOVERY_INTERVAL_MS = 3_000
 export const CONNECTION_REDISCOVERY_ATTEMPTS = 20
+/** 之后改成隔这么久问一次，标签还开着就一直问。以前问满一分钟就停：再晚一点后端
+ *  自己把对话接回来（排着的消息、定时任务），智能体的提问、批准请求这个页面都收不
+ *  到，它就一直卡着等。和保活一个节奏，不比连着的时候多发请求。 */
+export const CONNECTION_REDISCOVERY_SLOW_INTERVAL_MS =
+  CONNECTION_KEEPALIVE_INTERVAL_MS
+/** 显示着的会话连接没了要不要自己补连，看它没之前安静了多久。后端只收几分钟没有
+ *  事件的；刚有过事件就没了的，是谁特意断的（任务、自动化跑完一轮就断）或智能体出错
+ *  退出，不替它再起一个。 */
+export const RECONNECT_AFTER_QUIET_MS = 30_000
+/** 电脑睡醒后这么久以内收到的事件，当作睡着时攒下的，见 `eventClock`。 */
+const WAKE_BACKLOG_MS = 10_000
+/** 同一个界面两次自动补连至少隔这么久，免得智能体反复自己退出时反复起进程。比后端
+ *  的空闲时限（3 分钟）短，补连以后又被正常收掉的不受影响。 */
+export const AUTO_RECONNECT_MIN_GAP_MS = 2 * 60_000
+
+/** 一个界面的连接没了以后，正在等着接回来的那件事（`scheduleConnectionRediscovery`）。 */
+interface ConnectionWatch {
+  timer: ReturnType<typeof setTimeout> | undefined
+  /** 现在就看一次，不等计时器。 */
+  look: () => void
+  /** 找不到现成的连接、界面又正显示着时，自己连一次。 */
+  reconnect: boolean
+}
 
 /** #2101：记着多少条「attach 流报没了」的连接，等它的「已重启」广播（见
  *  `goneConnectionKeysRef`）。广播在断开后几秒内就到，几条足够。 */
@@ -3405,8 +3435,7 @@ function connectionsReducer(
       const conn = state.get(action.contextKey)
       if (!conn) return state
       const s = action.switch
-      const settled =
-        s.phase === "applied" || s.phase === "failed" || s.phase === "cancelled"
+      const settled = s.phase !== "pending" && s.phase !== "after_turn"
       // Like the backend: a settled phase only ends the switch it belongs to,
       // a newer pick may already be under way.
       const modelSwitch = !settled
@@ -4043,6 +4072,23 @@ export interface AcpActionsValue {
    */
   registerLiveSurfaceKeys(source: string, keys: Set<string>): void
   /**
+   * Cowork 加的：这个标签页现在显示在屏幕上。保活只给显示着的、刚看过不久的
+   * （`CONNECTION_RECENTLY_SEEN_MS`）和手上有活的续命，别的打开着的标签只探测。登记
+   * 那一刻就续一次，不等下一轮。返回注销用的函数。不是标签页的界面登记了
+   * `registerLiveSurfaceKeys` 就算显示着。
+   */
+  registerOnScreenKey(contextKey: string): () => void
+  /**
+   * Cowork 加的：连接在用户看着的时候没了，又没有现成的可接，就叫这个界面自己连
+   * 回去。用什么参数连由界面定，和切标签回来那次自动连接一样：`/clear`、分叉以后
+   * 会话换了号，这里记着的还是智能体进程原来那个，照它连会把清空前的内容接回来。
+   * 返回注销用的函数。
+   */
+  registerSurfaceReconnect(
+    contextKey: string,
+    reconnect: () => Promise<void>
+  ): () => void
+  /**
    * Register a sink that mirrors this contextKey's `liveMessage` into the
    * conversation-runtime store from `dispatch` (outside React), replacing the
    * panel's per-token mirror effect. Returns an unregister fn (idempotent —
@@ -4511,6 +4557,28 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // source so two registrars never clobber each other's set.
   const extraLiveKeysRef = useRef(new Map<string, Set<string>>())
 
+  // Cowork 加的：现在显示在屏幕上的标签页。一次登记一个对象，不按 key 记：同一个
+  // 标签换分栏时会先挂上新的、再卸掉旧的，旧的那次注销不能把新的也带走。
+  const onScreenTabsRef = useRef(new Set<{ contextKey: string }>())
+  // 每个会话最后一次显示在看得见的页面上的时刻，保活按它决定续不续命。
+  const lastSeenAtRef = useRef(new Map<string, number>())
+
+  /** 用户这会儿看得见的会话；页面藏起来时一个都没有。 */
+  const shownKeys = useCallback((): Set<string> => {
+    const shown = new Set<string>()
+    if (document.visibilityState === "hidden") return shown
+    for (const { contextKey } of onScreenTabsRef.current) shown.add(contextKey)
+    for (const keys of extraLiveKeysRef.current.values()) {
+      for (const key of keys) shown.add(key)
+    }
+    return shown
+  }, [])
+
+  const noteSeen = useCallback(() => {
+    const now = Date.now()
+    for (const key of shownKeys()) lastSeenAtRef.current.set(key, now)
+  }, [shownKeys])
+
   /** Every contextKey a visible surface is currently holding open. */
   const heldOpenKeys = useCallback((): Set<string> => {
     if (extraLiveKeysRef.current.size === 0) return openTabKeysRef.current
@@ -4602,91 +4670,184 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // 要是别的窗口重启掉的，「已重启」广播随后才到，到时候凭这里找到这些界面，把它们
   // 接到新连接上。只留最近的几条，广播用掉就删。
   const goneConnectionKeysRef = useRef(new Map<string, Set<string>>())
-  // #1501：连接没了以后，去找这个对话有没有别的活连接的计时器，一个界面最多一个。
-  const rediscoveryTimersRef = useRef(
-    new Map<string, ReturnType<typeof setTimeout>>()
+  // #1501：连接没了以后等着接回来的界面，一个界面最多一份。
+  const connectionWatchesRef = useRef(new Map<string, ConnectionWatch>())
+  // 每个会话最后一次有动静（智能体发来事件）的时刻，见 RECONNECT_AFTER_QUIET_MS。
+  const lastEventAtRef = useRef(new Map<string, number>())
+  // 页面最近一次确实在跑的时刻，和刚睡醒时「睡之前」那个时刻。
+  const pageRanAtRef = useRef(0)
+  const sleptRef = useRef<{ from: number; until: number } | null>(null)
+  /** 这会儿收到的事件算什么时候的。电脑睡着时智能体照跑，跑完闲着被收掉；这些事件
+   *  攒在线路里，醒来和「已断开」一起到，看着像刚有过动静就没了。分不清真正是几点
+   *  的，按睡之前算。 */
+  const eventClock = useCallback((): number => {
+    const now = Date.now()
+    if (now - pageRanAtRef.current >= WAKE_REFRESH_THRESHOLD_MS) {
+      sleptRef.current = {
+        from: pageRanAtRef.current,
+        until: now + WAKE_BACKLOG_MS,
+      }
+    }
+    pageRanAtRef.current = now
+    const slept = sleptRef.current
+    return slept && now < slept.until ? slept.from : now
+  }, [])
+  // 每个界面上一次自动补连的时刻，见 AUTO_RECONNECT_MIN_GAP_MS。
+  const autoReconnectedAtRef = useRef(new Map<string, number>())
+  // 每个界面自己连回去的办法（`registerSurfaceReconnect`）。
+  const surfaceReconnectsRef = useRef(new Map<string, () => Promise<void>>())
+  const registerSurfaceReconnect = useCallback(
+    (contextKey: string, reconnect: () => Promise<void>) => {
+      const reconnects = surfaceReconnectsRef.current
+      reconnects.set(contextKey, reconnect)
+      // 标签换分栏时新的先登记、旧的后注销，旧的不能把新的带走。
+      return () => {
+        if (reconnects.get(contextKey) === reconnect)
+          reconnects.delete(contextKey)
+      }
+    },
+    []
   )
   const clearConnectionRediscovery = useCallback((contextKey: string) => {
-    const timer = rediscoveryTimersRef.current.get(contextKey)
-    if (timer === undefined) return
-    clearTimeout(timer)
-    rediscoveryTimersRef.current.delete(contextKey)
+    const watch = connectionWatchesRef.current.get(contextKey)
+    if (!watch) return
+    clearTimeout(watch.timer)
+    connectionWatchesRef.current.delete(contextKey)
   }, [])
   /**
-   * #1501：打开着的已保存对话，连接被后端回收（attach 流报 connection_gone、
-   * 存活探测发现没了）以后，隔一会儿问一次后端这个对话现在有没有活连接。
-   * 计划内重启后，后端会用一条新连接把被打断的对话接着跑；这条连接不是这个
-   * 页面开的，不去找就收不到它的事件，要刷新才看得到。找到了就走 connect()，
-   * 由它现成的发现逻辑作为旁观者接上；一直找不到就停，绝不为此新起智能体。
-   * 界面关了、已经有了新连接、或别的 connect() 正在跑时也停。
+   * #1501：打开着的会话，连接不是这个界面自己断开的（attach 流报
+   * connection_gone、存活探测发现没了、桌面版收到「已断开」）以后，隔一会儿问一次
+   * 后端这个对话现在有没有活连接。计划内重启后，后端会用一条新连接把被打断的对话
+   * 接着跑；这条连接不是这个页面开的，不去找就收不到它的事件，要刷新才看得到。
+   * 找到了就走 connect()，由它现成的发现逻辑作为旁观者接上。先问得勤，之后放慢，
+   * 标签开着就不停。界面关了、已经有了新连接、或别的 connect() 正在跑时停。
+   *
+   * Cowork 加的：没有现成的连接，而用户正看着这个界面，就自己连一次（多半是闲得
+   * 久了被后端收掉：点回来晚了一步、电脑睡了一觉）。标签一直是选中的，自动连接不会
+   * 重跑，不补这一次就一直停在「未连接」。没人看的不连，等显示出来再说；刚有过
+   * 动静就没了的（包括出错退出，那时先来一条出错的事件）、刚补连过的也不连，照旧
+   * 只找。
    */
   const scheduleConnectionRediscovery = useCallback(
     (contextKey: string) => {
       clearConnectionRediscovery(contextKey)
-      const stillWanted = () => {
-        if (
-          !heldOpenKeys().has(contextKey) &&
-          storeRef.current.activeKey !== contextKey
+      const watches = connectionWatchesRef.current
+      const longAgo = (at: number | undefined, ms: number) =>
+        at === undefined || Date.now() - at >= ms
+      const watch: ConnectionWatch = {
+        timer: undefined,
+        look: () => void look(),
+        reconnect:
+          !connectingKeysRef.current.has(contextKey) &&
+          longAgo(
+            lastEventAtRef.current.get(contextKey),
+            RECONNECT_AFTER_QUIET_MS
+          ) &&
+          longAgo(
+            autoReconnectedAtRef.current.get(contextKey),
+            AUTO_RECONNECT_MIN_GAP_MS
+          ),
+      }
+      let attempts = 0
+      let asking = false
+      const arm = () => {
+        watch.timer = setTimeout(
+          watch.look,
+          attempts < CONNECTION_REDISCOVERY_ATTEMPTS
+            ? CONNECTION_REDISCOVERY_INTERVAL_MS
+            : CONNECTION_REDISCOVERY_SLOW_INTERVAL_MS
         )
-          return false
-        if (connectingKeysRef.current.has(contextKey)) return false
+      }
+      /** 还要接着等就给出连接参数；不用等了就收掉，返回 null。 */
+      const wanted = (): ConnectRequest | null => {
+        if (watches.get(contextKey) !== watch) return null
         const conn = storeRef.current.connections.get(contextKey)
-        return (
-          !conn || conn.status === "disconnected" || conn.status === "error"
-        )
+        const request = lastConnectParamsRef.current.get(contextKey)
+        if (
+          request &&
+          // 没存过的草稿没有「对话」可找，只等着补连。
+          (isSavedConversation(request) || watch.reconnect) &&
+          (heldOpenKeys().has(contextKey) ||
+            storeRef.current.activeKey === contextKey) &&
+          !connectingKeysRef.current.has(contextKey) &&
+          (!conn || conn.status === "disconnected" || conn.status === "error")
+        ) {
+          return request
+        }
+        clearConnectionRediscovery(contextKey)
+        return null
       }
-      const arm = (attempt: number) => {
-        if (attempt > CONNECTION_REDISCOVERY_ATTEMPTS) return
-        const params = lastConnectParamsRef.current.get(contextKey)
-        if (params?.conversationId == null || params.conversationId <= 0) return
-        const timer = setTimeout(() => {
-          rediscoveryTimersRef.current.delete(contextKey)
-          void (async () => {
-            if (!stillWanted()) return
-            const current = lastConnectParamsRef.current.get(contextKey)
-            if (current?.conversationId == null || current.conversationId <= 0)
-              return
-            let found: ConversationConnectionInfo | null = null
-            try {
-              found = await acpFindConnectionForConversation(
-                current.conversationId,
-                current.sessionId,
-                current.agentType
-              )
-            } catch {
-              // 查不到当作还没有，下一轮再问。
-            }
-            // 等的时候界面可能关了、换了参数，或已经有了别的计时器。
-            if (!stillWanted()) return
-            if (rediscoveryTimersRef.current.has(contextKey)) return
-            if (!found) {
-              arm(attempt + 1)
-              return
-            }
-            await connectRef
-              .current?.(
-                contextKey,
-                current.agentType,
-                current.workingDir,
-                current.sessionId,
-                current.conversationId
-              )
-              .catch(() => {
-                // connect() 自己提示失败。
-              })
-          })()
-        }, CONNECTION_REDISCOVERY_INTERVAL_MS)
-        rediscoveryTimersRef.current.set(contextKey, timer)
+      const look = async () => {
+        if (asking) return
+        clearTimeout(watch.timer)
+        const asked = wanted()
+        if (!asked) return
+        attempts += 1
+        let found: ConversationConnectionInfo | null = null
+        let answered = true
+        if (isSavedConversation(asked)) {
+          asking = true
+          try {
+            found = await acpFindConnectionForConversation(
+              asked.conversationId!,
+              asked.sessionId,
+              asked.agentType
+            )
+          } catch {
+            // 查不到（多半是断网）不等于没有：不补连，下一轮再问。
+            answered = false
+          }
+          asking = false
+        }
+        // 等的时候界面可能关了、换了参数，或已经在连了。
+        const request = wanted()
+        if (!request) return
+        if (found) {
+          await connectRef
+            .current?.(
+              contextKey,
+              request.agentType,
+              request.workingDir,
+              request.sessionId,
+              request.conversationId
+            )
+            .catch(() => {
+              // connect() 自己提示失败。
+            })
+          return
+        }
+        const reconnect =
+          answered && watch.reconnect && shownKeys().has(contextKey)
+            ? surfaceReconnectsRef.current.get(contextKey)
+            : undefined
+        if (!reconnect) {
+          arm()
+          return
+        }
+        autoReconnectedAtRef.current.set(contextKey, Date.now())
+        try {
+          await reconnect()
+        } catch {
+          // connect() 自己提示失败，也已经重新登记了接着找。
+        }
+        // 界面没去连的（目录还没定）接着找；连上了的，下一次看到就收掉。
+        if (watches.has(contextKey) && watches.get(contextKey) !== watch) return
+        watch.reconnect = false
+        watches.set(contextKey, watch)
+        arm()
       }
-      arm(1)
+      const last = lastConnectParamsRef.current.get(contextKey)
+      if (!last || !(isSavedConversation(last) || watch.reconnect)) return
+      watches.set(contextKey, watch)
+      arm()
     },
-    [clearConnectionRediscovery, heldOpenKeys]
+    [clearConnectionRediscovery, heldOpenKeys, shownKeys]
   )
   useEffect(() => {
-    const timers = rediscoveryTimersRef.current
+    const watches = connectionWatchesRef.current
     return () => {
-      for (const timer of timers.values()) clearTimeout(timer)
-      timers.clear()
+      for (const watch of watches.values()) clearTimeout(watch.timer)
+      watches.clear()
     }
   }, [])
   // `reconnect` for callbacks created before it is (a connect failure's
@@ -5228,12 +5389,33 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     openTabKeysRef.current = keys
   }, [])
 
+  // 登记「显示出来了」时马上照看一次，见 `attendShownKeys`（它要用的东西在后面才有）。
+  const attendShownKeysRef = useRef<((keys: Iterable<string>) => void) | null>(
+    null
+  )
+
   const registerLiveSurfaceKeys = useCallback(
     (source: string, keys: Set<string>) => {
       if (keys.size === 0) extraLiveKeysRef.current.delete(source)
       else extraLiveKeysRef.current.set(source, keys)
+      noteSeen()
+      attendShownKeysRef.current?.(keys)
     },
-    []
+    [noteSeen]
+  )
+
+  const registerOnScreenKey = useCallback(
+    (contextKey: string) => {
+      const entry = { contextKey }
+      onScreenTabsRef.current.add(entry)
+      noteSeen()
+      attendShownKeysRef.current?.([contextKey])
+      return () => {
+        noteSeen()
+        onScreenTabsRef.current.delete(entry)
+      }
+    },
+    [noteSeen]
   )
 
   const registerLiveMessageSink = useCallback(
@@ -5990,13 +6172,20 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // still has to catch up, but a toast for a notice from ten minutes ago
       // is noise, and it already fired once if this client was watching.
       const quiet = echo || envelopeEffectsMutedRef.current > 0
-      // Audible cue for the events the user opted into (Settings → General →
-      // notification sounds). One call for the whole catalogue rather than a
+      // Audible cue for the events the user opted into (Settings →
+      // Notifications, the Sound column). One call for the whole catalogue rather than a
       // line per case: the mapping — including which events are cues at all —
       // lives in `soundEventIdForEnvelope`, alongside the preference schema it
       // mirrors. Off unless configured, and self-throttling, so this is a
       // cheap no-op on the hot path.
       if (!quiet) playEventSound(e)
+      // 后端也是来一个事件就重新算空闲，见 RECONNECT_AFTER_QUIET_MS。补发的历史不算。
+      if (
+        envelopeEffectsMutedRef.current === 0 &&
+        !(e.type === "status_changed" && e.status === "disconnected")
+      ) {
+        lastEventAtRef.current.set(contextKey, eventClock())
+      }
       switch (e.type) {
         case "status_changed":
           flushStreamingQueue(contextKey)
@@ -6007,6 +6196,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             retireTurnFailures(turnConn?.connectionId ?? contextKey)
           }
           dispatch({ type: "STATUS_CHANGED", contextKey, status: e.status })
+          // 桌面版没有 attach 流，连接没了只有这一条消息（网页版随后还有一条
+          // connection_gone）。
+          if (e.status === "disconnected")
+            scheduleConnectionRediscovery(contextKey)
           break
         case "content_delta":
           settleRetryIncidentsOnProgress(contextKey)
@@ -6511,7 +6704,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         case "model_switch": {
           flushStreamingQueue(contextKey)
           dispatch({ type: "MODEL_SWITCH", contextKey, switch: e.switch })
-          if (!isTimelineSwitch(e.switch)) break
+          if (!isKeptSwitch(e.switch)) break
           // The conversation's timeline line. A connection not bound to its
           // conversation yet (a resumed session before its first prompt)
           // finds it by session id; a new draft with no row has no timeline.
@@ -7302,11 +7495,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       coworkT,
       dispatch,
       enqueueStreamingAction,
+      eventClock,
       flushPendingToolCallUpdates,
       flushStreamingQueue,
       notifyTurnFailure,
       rememberResolvedIdentity,
       reportConfigOptionVerdict,
+      scheduleConnectionRediscovery,
       scheduleToolCallUpdateFlush,
       presentBackendError,
       retireTurnFailures,
@@ -7783,9 +7978,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
    * healthy streaming session.
    */
   const isConnectionLiveOnBackend = useCallback(
-    async (connectionId: string): Promise<boolean> => {
+    async (connectionId: string, renew = true): Promise<boolean> => {
       try {
-        return await acpTouchConnection(connectionId)
+        return await acpTouchConnection(connectionId, renew)
       } catch {
         return true
       }
@@ -7841,6 +8036,49 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     ]
   )
 
+  const probesInFlightRef = useRef(new Set<string>())
+  const probesDisposedRef = useRef(false)
+  const probeConnection = useCallback(
+    (contextKey: string, connectionId: string, renew: boolean) => {
+      // A slow IPC must not leave another unresolved probe on every tick. 在途的
+      // 只是探测、这次要续命的，照发：探测替不了续命。
+      const slot = (renews: boolean) =>
+        `${renews ? "renew" : "probe"}:${connectionId}:${contextKey}`
+      const inFlight = probesInFlightRef.current
+      if (inFlight.has(slot(true)) || inFlight.has(slot(renew))) return
+      inFlight.add(slot(renew))
+      void isConnectionLiveOnBackend(connectionId, renew)
+        .then((live) => {
+          if (!probesDisposedRef.current && !live)
+            markConnectionGone(contextKey, connectionId)
+        })
+        .finally(() => inFlight.delete(slot(renew)))
+    },
+    [isConnectionLiveOnBackend, markConnectionGone]
+  )
+
+  // Cowork 加的：会话刚显示出来就照看一次，不等下一轮保活。离开满 10 分钟的早就不
+  // 续命了，后端随时会收；等上半分钟，正好会在用户看着的时候被收掉。连接已经没了、
+  // 在等着补连的，也马上去连。
+  const attendShownKeys = useCallback(
+    (keys: Iterable<string>) => {
+      const shown = shownKeys()
+      for (const contextKey of keys) {
+        if (!shown.has(contextKey)) continue
+        const conn = storeRef.current.connections.get(contextKey)
+        if (conn && conn.status !== "disconnected" && conn.status !== "error") {
+          if (!conn.isDelegationChild)
+            probeConnection(contextKey, conn.connectionId, true)
+          continue
+        }
+        const watch = connectionWatchesRef.current.get(contextKey)
+        if (watch?.reconnect) watch.look()
+      }
+    },
+    [probeConnection, shownKeys]
+  )
+  attendShownKeysRef.current = attendShownKeys
+
   // ── Backend keepalive + liveness reconciliation timer ──
   // Frontend is the only side that knows which conversation tabs the
   // user has open. Without this, the backend's idle sweep
@@ -7855,14 +8093,20 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // `connect()` treats it as already connected, so the tab sits on
   // "responding" with a dead Stop button. `false` means the backend has no
   // live connection under that id, which is exactly the condition to settle.
+  // Cowork 加的：探测照旧对每个打开着的标签做，续命只给看着的、刚看过不久的
+  // （`lastSeenAtRef`），和手上有活、在等人回答的。以前打开着就一直续，窗口不关，
+  // 做完的会话永远收不掉。忙的照旧续：后端的回收也放过它们，但任务表那一半只信一小时，
+  // 智能体自己发起的一轮跑得比这久、又卡在一条不出声的命令上时，就会被半路收掉。
   useEffect(() => {
-    const pending = new Map<string, Set<string>>()
-    let disposed = false
-    const timer = setInterval(() => {
+    probesDisposedRef.current = false
+    pageRanAtRef.current = Date.now()
+    const tick = () => {
+      eventClock()
+      noteSeen()
+      const now = Date.now()
       const currentActiveKey = storeRef.current.activeKey
       const currentOpenTabKeys = heldOpenKeys()
       const seen = new Set<string>()
-      const toTouch: { contextKey: string; connectionId: string }[] = []
       const consider = (contextKey: string) => {
         if (seen.has(contextKey)) return
         seen.add(contextKey)
@@ -7873,32 +8117,44 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // released by `detachDelegationChild`; settling one here would fight
         // that lifecycle.
         if (conn.isDelegationChild) return
-        toTouch.push({ contextKey, connectionId: conn.connectionId })
+        const lastSeenAt = lastSeenAtRef.current.get(contextKey)
+        const renew =
+          (lastSeenAt !== undefined &&
+            now - lastSeenAt < CONNECTION_RECENTLY_SEEN_MS) ||
+          isConnectionBusy(conn) ||
+          conn.pendingPermission !== null ||
+          conn.pendingAskQuestion !== null ||
+          conn.pendingPlanApproval !== null
+        probeConnection(contextKey, conn.connectionId, renew)
       }
       if (currentActiveKey) consider(currentActiveKey)
       for (const contextKey of currentOpenTabKeys) consider(contextKey)
-      for (const { contextKey, connectionId } of toTouch) {
-        // A slow IPC must not leave another unresolved probe on every tick.
-        const contexts = pending.get(connectionId) ?? new Set<string>()
-        if (contexts.has(contextKey)) continue
-        contexts.add(contextKey)
-        pending.set(connectionId, contexts)
-        void isConnectionLiveOnBackend(connectionId)
-          .then((live) => {
-            if (!disposed && !live) markConnectionGone(contextKey, connectionId)
-          })
-          .finally(() => {
-            contexts.delete(contextKey)
-            if (contexts.size === 0) pending.delete(connectionId)
-          })
+      for (const { current: times } of [
+        lastSeenAtRef,
+        lastEventAtRef,
+        autoReconnectedAtRef,
+      ]) {
+        for (const contextKey of times.keys()) {
+          if (!seen.has(contextKey)) times.delete(contextKey)
+        }
       }
-    }, CONNECTION_KEEPALIVE_INTERVAL_MS)
+    }
+    const timer = setInterval(tick, CONNECTION_KEEPALIVE_INTERVAL_MS)
+    // 页面回到前台就马上走一次：看着的立刻续上，隐藏期间没了的立刻发现、立刻补连，
+    // 不用再等半分钟。
+    const onVisible = () => {
+      if (document.visibilityState === "hidden") return
+      tick()
+      attendShownKeysRef.current?.(shownKeys())
+    }
+    document.addEventListener("visibilitychange", onVisible)
 
     return () => {
-      disposed = true
+      probesDisposedRef.current = true
       clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
     }
-  }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone])
+  }, [eventClock, heldOpenKeys, noteSeen, probeConnection, shownKeys])
 
   // ── Idle sweep timer ──
   // Complements the backend keepalive: this sweep targets connections
@@ -8825,6 +9081,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           }
         }
         if (!superseded) {
+          // 停在「未连接」了：后端过后自己把对话接回来的话，得接得上，不然智能体的
+          // 提问在这里看不到。只找，不自动再起一个（这会儿还算在连接中）。
+          if (
+            !isRateLimitedError(err) &&
+            !abandonedKeysRef.current.has(contextKey)
+          )
+            scheduleConnectionRediscovery(contextKey)
           throw err
         }
       } finally {
@@ -8882,6 +9145,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       notifyConnectError,
       releaseConnectionRoute,
       resolveConnectBlockState,
+      scheduleConnectionRediscovery,
       scheduleRateLimitedConnectRetry,
       seedDelegationsFromSnapshot,
       setActiveKey,
@@ -9032,6 +9296,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         console.warn("[Acp] backend teardown failed, releasing locally:", error)
         tornDown = false
       })
+      // 等断开的这会儿收到了它的「已断开」：自己断开的，不用找回来。
+      clearConnectionRediscovery(contextKey)
       releaseConnectionRoute(conn.connectionId, contextKey)
       teardownAttachSubscription(contextKey)
       lastActivityRef.current.delete(contextKey)
@@ -9867,6 +10133,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       touchActivity,
       registerOpenTabKeys,
       registerLiveSurfaceKeys,
+      registerOnScreenKey,
+      registerSurfaceReconnect,
       registerLiveMessageSink,
       clearAcpLoadError,
       attachDelegationChild,
@@ -9897,6 +10165,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       touchActivity,
       registerOpenTabKeys,
       registerLiveSurfaceKeys,
+      registerOnScreenKey,
+      registerSurfaceReconnect,
       registerLiveMessageSink,
       clearAcpLoadError,
       attachDelegationChild,

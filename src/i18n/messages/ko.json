@@ -49,41 +49,45 @@
   },
   "SettingsShell": {
     "title": "설정",
-    "backToWorkspace": "작업 공간으로 돌아가기",
     "titleWithServer": "설정 — {server}",
     "nav": {
-      "general": "일반",
       "appearance": "외관",
       "agents": "에이전트",
       "mcp": "MCP",
-      "skills": "Skills",
+      "skills": "스킬",
       "shortcuts": "단축키",
       "version_control": "버전 관리",
       "system": "시스템",
+      "terminal": "터미널 및 네트워크",
+      "data": "데이터 및 동기화",
       "chat_channels": "채팅 채널",
       "web_service": "웹 서비스",
-      "model_providers": "모델 제공업체",
-      "experts": "전문가",
-      "science": "과학 연구",
-      "office_tools": "오피스 도구",
-      "skill_packs": "스킬 팩",
-      "collaboration": "협업",
+      "collaboration": "분업 및 도구",
       "team_admin": "팀 관리",
       "account": "계정",
-      "browser": "브라우저 사용",
+      "notifications": "알림",
+      "browser": "내장 브라우저",
       "computer_use": "컴퓨터 사용",
       "quick_messages": "빠른 메시지",
-      "logs": "실행 로그"
+      "logs": "실행 로그",
+      "changelog": "업데이트 내역"
+    },
+    "group": {
+      "mine": "나",
+      "interface": "화면",
+      "ai": "AI",
+      "environment": "작업 환경",
+      "team": "팀",
+      "maintenance": "유지 관리"
+    },
+    "scopeMark": {
+      "device": "이 기기에만 적용",
+      "account": "내 계정에 저장",
+      "others": "다른 사람에게도 영향을 줌"
     },
     "scope": {
-      "thisApp": "이 컴퓨터의 앱",
-      "thisBrowser": "이 브라우저",
       "server": "서버",
-      "localServer": "로컬 서비스",
-      "both": "앱과 {server}",
-      "bothHint": "앱과 로컬 서비스가 각각 저장합니다. 여기서 바꾸면 둘 다 바뀝니다.",
-      "appServerHint": "이 컴퓨터의 앱과 {server}가 각각 저장합니다. 여기서 바꾸면 둘 다 바뀝니다.",
-      "serverHint": "이 컴퓨터가 아니라 이 서버({url})에 저장됩니다"
+      "localServer": "로컬 서비스"
     }
   },
   "AppearanceSettings": {
@@ -278,17 +282,16 @@
   },
   "SystemSettings": {
     "loading": "로딩 중...",
-    "sectionTitle": "시스템 관리",
-    "sectionDescription": "앱 업데이트, 로그인 시 실행, 네트워크 프록시, 언어 설정을 관리합니다.",
+    "sectionTitle": "시스템",
     "autostartTitle": "로그인 시 실행",
     "autostartDescription": "이 컴퓨터에 로그인하면 자동으로 실행됩니다.",
     "autostartSaveFailed": "로그인 시 실행 설정 저장 실패: {message}",
     "autostartUnavailable": "이 컴퓨터의 시작 프로그램 등록 상태를 읽지 못했습니다: {message}",
     "cliAccessTitle": "명령줄 액세스",
-    "cliAccessDescription": "이 컴퓨터의 codeg-cli 명령이 dodoer를 통해 프롬프트를 실행할 수 있게 합니다. 스크립트, CI 작업, dodoer 자체 터미널에서 사용할 수 있습니다. 이 컴퓨터만 연결할 수 있으며 키는 비공개 파일에 보관됩니다.",
+    "cliAccessDescription": "dodoer를 실행하는 컴퓨터의 codeg-cli 명령이 dodoer를 통해 프롬프트를 실행할 수 있게 합니다. 스크립트, CI 작업, dodoer 자체 터미널에서 사용할 수 있습니다. 그 컴퓨터만 연결할 수 있으며 키는 비공개 파일에 보관됩니다.",
     "cliAccessEndpointFile": "엔드포인트 파일:",
     "cliAccessExample": "예시:",
-    "cliAccessOff": "꺼짐: 이 컴퓨터의 codeg-cli는 dodoer에 연결할 수 없습니다.",
+    "cliAccessOff": "꺼짐: codeg-cli는 dodoer에 연결할 수 없습니다.",
     "cliAccessUnavailable": "명령줄 액세스를 시작하지 못했습니다: {message}",
     "cliAccessSaveFailed": "명령줄 액세스를 변경하지 못했습니다: {message}",
     "cliToolInstall": "명령줄 도구 설치",
@@ -319,6 +322,7 @@
     "languageSaveFailed": "언어 설정 저장 실패: {message}",
     "dataTitle": "데이터 및 동기화",
     "dataDescription": "「설정 동기화」는 설정을 기기 사이로 옮기고, 「백업」은 이 기기의 dodoer 데이터 전체를 묶습니다.",
+    "dataDescriptionOnServer": "「설정 동기화」는 설정을 기기 사이로 옮기고, 「백업」은 서버에 있는 내 dodoer 데이터 전체를 묶습니다.",
     "updateTitle": "앱 업데이트",
     "versionTitle": "소프트웨어 업데이트",
     "updateDescription": "설정된 릴리스 소스에서 새 버전을 확인하고 가능하면 바로 설치합니다.",
@@ -439,17 +443,17 @@
     "saveSuccess": "Git 설정이 저장되었습니다.",
     "saveFailed": "저장 실패: {message}",
     "githubTitle": "GitHub 계정",
-    "githubDescription": "인증용 GitHub 계정을 관리합니다. 토큰은 로컬에 저장됩니다.",
+    "githubDescription": "인증용 GitHub 계정을 관리합니다. 토큰은 dodoer를 실행하는 컴퓨터에 저장됩니다.",
     "gitlabTitle": "GitLab 계정",
-    "gitlabDescription": "인증용 GitLab 계정을 관리합니다. 토큰은 로컬에 저장됩니다.",
+    "gitlabDescription": "인증용 GitLab 계정을 관리합니다. 토큰은 dodoer를 실행하는 컴퓨터에 저장됩니다.",
     "gitlabTokenHint": "GitLab → Preferences → Access tokens에서 api 범위를 가진 개인 액세스 토큰을 만드세요.",
     "gitlabNoAccounts": "아직 GitLab 계정이 없습니다",
     "giteaTitle": "Gitea 계정",
-    "giteaDescription": "인증용 Gitea(및 Forgejo) 계정을 관리합니다. 토큰은 로컬에 저장됩니다.",
+    "giteaDescription": "인증용 Gitea(및 Forgejo) 계정을 관리합니다. 토큰은 dodoer를 실행하는 컴퓨터에 저장됩니다.",
     "giteaTokenHint": "Gitea → Settings → Applications에서 write:repository, write:issue, read:user 범위를 가진 액세스 토큰을 만드세요.",
     "giteaNoAccounts": "아직 Gitea 계정이 없습니다",
     "cnbTitle": "CNB 계정",
-    "cnbDescription": "인증용 CNB(cnb.cool) 계정을 관리합니다. 토큰은 로컬에 저장됩니다.",
+    "cnbDescription": "인증용 CNB(cnb.cool) 계정을 관리합니다. 토큰은 dodoer를 실행하는 컴퓨터에 저장됩니다.",
     "cnbTokenHint": "CNB의 개인 설정 → 액세스 토큰에서 account-profile:r, repo-issue:rw, repo-pr:rw, repo-notes:rw, repo-code:rw 스코프를 포함해 액세스 토큰을 만드세요. account-profile:r이 없으면 CNB가 토큰 소유자를 알려주지 않아 계정을 추가할 수 없습니다.",
     "cnbNoAccounts": "아직 CNB 계정이 없습니다",
     "noAccounts": "설정된 GitHub 계정이 없습니다.",
@@ -654,80 +658,6 @@
       }
     }
   },
-  "SkillsSettings": {
-    "title": "Skills",
-    "description": "왼쪽에서 Skill을 선택하세요. 오른쪽은 기본적으로 Markdown 미리보기이며, 편집으로 전환해 수정 후 저장할 수 있습니다.",
-    "loadingAgents": "Skill을 지원하는 에이전트를 불러오는 중...",
-    "emptyNoManageableAgents": "Skill을 관리할 수 있는 에이전트가 없습니다.",
-    "partialLoadFailed": "에이전트 {count}개를 불러오지 못했습니다: {reason}",
-    "managedTarget": "관리 대상",
-    "selectAgentPlaceholder": "에이전트 선택",
-    "searchPlaceholder": "이름 / ID / 경로로 검색...",
-    "skillsList": "Skill 목록",
-    "loadingSkills": "Skill 불러오는 중...",
-    "agentNotSupported": "현재 에이전트는 Skill 관리를 지원하지 않습니다.",
-    "emptySkills": "아직 Skill이 없습니다. \"새 Skill\"을 클릭해 생성하세요.",
-    "newSkillTitle": "새 Skill",
-    "skillInfo": "Skill 정보",
-    "skillIdPlaceholder": "skill-id(영문/숫자/-/_/.)",
-    "skillsDirectoryWithPath": "Skill 디렉터리: {path}",
-    "skillsDirectoryNeedId": "Skill 디렉터리: Skill ID를 입력하면 전체 경로를 생성합니다",
-    "markdownContent": "Markdown 내용",
-    "editingStatus": "편집 중",
-    "previewStatus": "미리보기 중",
-    "contentPlaceholder": "Skill Markdown 내용을 입력하세요...",
-    "metadataTitle": "Skill 메타데이터",
-    "onlyYamlMetadata": "이 Skill에는 YAML 메타데이터만 포함되어 있습니다.",
-    "emptyContentHint": "아직 내용이 없습니다. \"편집\"을 눌러 시작하세요.",
-    "loadingSkill": "Skill 불러오는 중...",
-    "emptyNoAgents": "사용 가능한 에이전트가 없습니다.",
-    "noSelectionHint": "왼쪽에서 Skill을 선택하거나 \"새 Skill\"을 클릭하여 만드세요.",
-    "systemBadge": "시스템",
-    "systemHint": "CLI 내장 Skill · 읽기 전용",
-    "scope": {
-      "global": "전역",
-      "folder": "폴더",
-      "selectFolderPlaceholder": "폴더 선택",
-      "noFolders": "폴더를 찾을 수 없습니다",
-      "pickFolderHint": "Skills을 보려면 폴더를 선택하세요."
-    },
-    "actions": {
-      "preview": "미리보기",
-      "edit": "편집",
-      "openInWindow": "새 창에서 열기",
-      "delete": "삭제",
-      "deleting": "삭제 중...",
-      "refresh": "새로고침",
-      "newSkill": "새 Skill",
-      "reset": "초기화",
-      "save": "저장",
-      "saving": "저장 중...",
-      "cancel": "취소"
-    },
-    "deleteDialog": {
-      "title": "Skill 삭제",
-      "confirm": "현재 Skill을 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
-      "confirmWithNamePrefix": "Skill",
-      "confirmWithNameSuffix": "을(를) 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다."
-    },
-    "toasts": {
-      "loadFailed": "Skill을 불러오지 못했습니다",
-      "openFolderFailed": "폴더를 열지 못했습니다",
-      "noSkillDirectory": "현재 에이전트에서 사용할 수 있는 Skill 디렉터리를 찾지 못했습니다",
-      "nameRequired": "Skill 이름은 비워둘 수 없습니다",
-      "updated": "Skill이 업데이트되었습니다",
-      "created": "Skill이 생성되었습니다",
-      "saveFailed": "Skill 저장에 실패했습니다",
-      "deleted": "Skill이 삭제되었습니다",
-      "deleteFailed": "Skill 삭제에 실패했습니다"
-    },
-    "templates": {
-      "gemini": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill Name\n\nInstructions for the agent when this skill is active.\n\n## Workflow\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openCode": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Steps\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openClaw": "---\nname: example-skill\ndescription: Describe when this skill should be used.\nuser-invocable: true\ndisable-model-invocation: false\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n",
-      "default": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill: example-skill\n\n## When to use\n\n- Describe trigger conditions.\n\n## Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n"
-    }
-  },
   "McpSettings": {
     "loading": "로딩 중...",
     "summary": {
@@ -861,7 +791,7 @@
     }
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK 관리",
+    "title": "에이전트",
     "description": "Agent SDK 연결, 활성화 상태, 환경 변수, 구성 관리, 버전 사전 점검 정보를 한곳에서 관리합니다.",
     "descriptions": {
       "claude_code": "Anthropic Claude용 ACP 래퍼",
@@ -887,6 +817,7 @@
     },
     "loadingAgents": "에이전트 목록 불러오는 중...",
     "agentList": "에이전트 목록",
+    "addableAgents": "추가할 수 있는 에이전트",
     "emptyNoAgent": "사용 가능한 에이전트가 없습니다.",
     "configManagement": "구성 관리",
     "envVars": "환경 변수",
@@ -1076,6 +1007,8 @@
       "unchecked": "확인 안 됨",
       "agentEnabledAria": "{name} 활성화됨",
       "agentEnabledSwitch": "{name} 활성화 스위치",
+      "notInstalled": "설치되지 않음",
+      "platformUnsupported": "이 플랫폼에서는 사용할 수 없음",
       "checking": "확인 중",
       "pass": "통과",
       "fail": "실패",
@@ -1217,8 +1150,8 @@
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. 이 컴퓨터에 브라우저가 없다면 아래의 브라우저 없는 로그인을 사용하세요.",
-        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. 이 컴퓨터에 브라우저가 없다면 아래의 브라우저 없는 로그인을 사용하세요.",
+        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. dodoer를 실행하는 컴퓨터에 브라우저가 없다면 아래의 브라우저 없는 로그인을 사용하세요.",
+        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. dodoer를 실행하는 컴퓨터에 브라우저가 없다면 아래의 브라우저 없는 로그인을 사용하세요.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "Formerly Vertex AI. Use an API key, or a project and location with Application Default Credentials (gcloud auth application-default login)."
       },
@@ -1695,7 +1628,8 @@
     "modelProvider": "모델 공급자",
     "modelProviderHint": "구성된 모델 공급자의 API URL, API Key 및 모델을 사용합니다.",
     "selectModelProvider": "모델 공급자 선택",
-    "noModelProviderAvailable": "이 에이전트에 구성된 모델 공급자가 없습니다. 모델 공급자 설정에서 추가하세요.",
+    "noModelProviderAvailable": "이 에이전트에 설정된 모델 제공업체가 없습니다. 이 페이지 위쪽의 ‘모델 제공업체’ 탭에서 추가하세요.",
+    "coteamFixAbove": "‘{button}’ 버튼을 눌러 해결하세요.",
     "claude": {
       "authMode": "인증 방식",
       "officialSubscription": "공식 구독",
@@ -1728,6 +1662,61 @@
         "ccrMissingSelected": "환경 변수가 ccr을 가리키지만 {path}에서 찾을 수 없습니다. ccr을 설치하거나 공식 Claude Code로 되돌릴 때까지 새 세션을 시작할 수 없습니다.",
         "newSessionsOnly": "환경 변수를 저장한 후 새 세션부터 적용됩니다. 열려 있는 세션은 다시 열어야 합니다."
       }
+    },
+    "claudeSettings": {
+      "add": "추가",
+      "edit": "수정",
+      "remove": "삭제",
+      "undo": "되돌리기",
+      "show": "표시",
+      "hide": "숨기기",
+      "fromFile": "설정 파일",
+      "storedUnused": "저장된 값 {value}은(는) 적용되지 않습니다",
+      "useStored": "이 값 사용",
+      "leftover": "이전 계정 “{name}”의 값이 아직 적용되고 있습니다",
+      "leftoverUnnamed": "이전 계정의 값이 아직 적용되고 있습니다",
+      "keep": "유지",
+      "drop": "제거",
+      "file": "Claude Code 설정 파일",
+      "fileUnreadable": "읽을 수 없어 여기서 바꿀 수 없습니다: {reason}",
+      "unused": "{file}에 ccr이 사용하지 않는 설정이 {count}개 있습니다",
+      "dismiss": "필요 없음",
+      "take": "가져오기",
+      "save": "저장",
+      "saveFailed": "저장하지 못했습니다",
+      "clears": "저장하면 {file}이(가) 비워집니다",
+      "clearsBoth": "저장하면 {file}이(가) 비워지고 {official}의 {names}도 삭제됩니다",
+      "drops": "저장하면 {names} 전체가 삭제됩니다",
+      "dropsBoth": "저장하면 {names} 전체가 삭제되고 {official}에서도 삭제됩니다",
+      "bothChanged": "{names}이(가) 다른 곳에서도 변경되었습니다. 확인한 뒤 저장하세요",
+      "textDropped": "사용 중인 설정 파일이 바뀌어 이전 파일의 저장하지 않은 내용은 남아 있지 않습니다",
+      "name": "변수 이름",
+      "value": "값",
+      "valueOf": "{name}의 값",
+      "otherFile": "Claude Code가 읽는 설정 파일이 바뀌었습니다. 페이지를 다시 읽었으니 확인하고 다시 저장하세요.",
+      "managed": "{name}은(는) CoTeam이 기록합니다. 위의 “모델 및 계정”에서 변경하세요.",
+      "noEffect": "{name}은(는) ccr에서 적용되지 않습니다. ccr이 제거합니다.",
+      "badName": "“{name}”은(는) 환경 변수 이름으로 쓸 수 없습니다.",
+      "badValue": "{name}의 실제 값을 입력하세요.",
+      "brokenValue": "{name}의 값이 올바르지 않아 가져오지 않았습니다.",
+      "wrongValue": "값이 올바르지 않습니다. 필요한 형식: {expected}",
+      "wrongValueAt": "값이 올바르지 않습니다. {at}에 필요한 형식: {expected}",
+      "cannotCheck": "여기서는 올바른지 확인할 수 없습니다. 사용하려면 설정 파일에 직접 추가하세요.",
+      "unusableName": "변수 이름으로 쓸 수 없어 세션을 시작할 때 건너뜁니다",
+      "kinds": {
+        "string": "텍스트",
+        "nonEmpty": "비어 있지 않은 텍스트",
+        "textWithoutNul": "NUL 문자가 없는 텍스트",
+        "variableName": "환경 변수 이름",
+        "number": "숫자",
+        "integer": "정수",
+        "boolean": "true / false",
+        "list": "목록",
+        "object": "객체 '{…}'"
+      },
+      "nothingStored": "{name}에 사용할 저장된 값이 없습니다.",
+      "alreadyInUse": "{name}은(는) 이미 처리되었습니다. 페이지를 새로 고치세요.",
+      "envInConfig": "환경 변수는 설정 파일이 아니라 표에 저장됩니다."
     },
     "dialogs": {
       "confirmDeleteProvider": "Provider {providerId}를 삭제하시겠습니까?",
@@ -1844,7 +1833,7 @@
       "localInstalled": "{versionText}. 설치되어 있습니다.",
       "systemInstalled": "{versionText}. 공식 설치 프로그램으로 설치·업데이트되며 dodoer는 그대로 실행합니다.",
       "systemInstalledUpdatable": "{versionText}. 공식 설치 프로그램으로 설치됨. 「업그레이드」는 자체 업데이트 프로그램을 실행합니다.",
-      "systemMissing": "이 컴퓨터에서 찾을 수 없습니다. 공식 설치 프로그램으로 설치한 뒤 새로고침하세요.",
+      "systemMissing": "찾을 수 없습니다. dodoer를 실행하는 컴퓨터에 공식 설치 프로그램으로 설치한 뒤 새로고침하세요.",
       "platformUnsupported": "{versionText}. 현재 플랫폼에서는 이 에이전트를 지원하지 않습니다.",
       "uvxNotReady": "{versionText}. uv 런타임이 설치되지 않았습니다. 아래 uv 검사에서 설치하면 이 에이전트를 사용할 수 있습니다.",
       "clickInstall": "{versionText}. 오른쪽의 설치를 클릭하세요.",
@@ -1992,7 +1981,7 @@
     "customAgentNameLabel": "표시 이름",
     "customAgentVersionLabel": "버전",
     "customAgentSpecLabel": "배포 정보(JSON)",
-    "customAgentSpecHint": "ACP 레지스트리의 distribution 객체와 동일한 형식입니다. npx·uvx·binary 채널을 지원하며 레지스트리 항목 전체를 붙여넣어도 됩니다. npx/uvx의 cmd는 패키지가 설치하는 실행 명령 이름으로, 생략하면 패키지 이름에서 유도되므로 서로 다를 때는 지정하세요. binary는 플랫폼 키로 구분하며(이 컴퓨터: {platform}) cmd는 아카이브 내 실행 경로, sha256은 선택 사항으로 다운로드를 검증합니다.",
+    "customAgentSpecHint": "ACP 레지스트리의 distribution 객체와 동일한 형식입니다. npx·uvx·binary 채널을 지원하며 레지스트리 항목 전체를 붙여넣어도 됩니다. npx/uvx의 cmd는 패키지가 설치하는 실행 명령 이름으로, 생략하면 패키지 이름에서 유도되므로 서로 다를 때는 지정하세요. binary는 플랫폼 키로 구분하며(dodoer를 실행하는 컴퓨터: {platform}) cmd는 아카이브 내 실행 경로, sha256은 선택 사항으로 다운로드를 검증합니다.",
     "customAgentTemplateLabel": "템플릿",
     "customAgentKindLabel": "실행 방식",
     "customAgentInvalidJson": "올바른 JSON이 아닙니다",
@@ -2060,8 +2049,7 @@
     "deepseekPermissionRejectOnce": "거부"
   },
   "SettingsPages": {
-    "agentsLoading": "에이전트 설정을 불러오는 중...",
-    "skillPacksLoading": "스킬 팩 로딩 중…"
+    "agentsLoading": "에이전트 설정을 불러오는 중..."
   },
   "ClearUnreadSettings": {
     "title": "읽지 않음 모두 지우기",
@@ -2096,8 +2084,6 @@
   },
   "GeneralSettings": {
     "loading": "로딩 중...",
-    "sectionTitle": "일반",
-    "sectionDescription": "기본 터미널, 렌더링 가속, @ 멘션 패널, 창을 닫을 때의 동작, 알림과 알림음 등 공용 환경설정을 한곳에서 관리합니다.",
     "terminalTitle": "기본 터미널",
     "terminalDescription": "dodoer가 새 터미널 탭을 열 때와 에이전트를 대신해 전체 명령줄을 실행할 때 사용할 셸을 선택합니다. 자체 셸을 갖춘 에이전트(Codex, Claude Code)는 자기 프로세스 안에서 명령을 실행하므로 이 설정이 닿지 않습니다.",
     "terminalSystemDefault": "시스템 기본값",
@@ -2141,7 +2127,7 @@
     "showTab": "“{name}” 탭 표시"
   },
   "CollaborationSettings": {
-    "sectionTitle": "협업",
+    "sectionTitle": "분업 및 도구",
     "sectionDescription": "에이전트끼리 어떻게 협업하는지와, 대화 안에서 사용할 수 있는 dodoer 자체 도구의 범위를 설정합니다."
   },
   "LoginPage": {
@@ -2184,16 +2170,13 @@
       "select": "선택",
       "selectDescription": "선택한 파일은 Enter로 커밋할 때 추적 중인 변경 사항과 함께 커밋됩니다. 선택하지 않은 파일은 추적되지 않은 상태로 남습니다.",
       "selectConfirm": "완료",
-      "stagedMeanwhile": "선택 해제한 파일 일부가 그 사이 스테이지되어 추적된 변경과 함께 커밋됩니다",
-      "nothingSelected": "커밋할 변경이 없습니다: 새 파일 {count}개가 선택되지 않았습니다. '선택'을 눌러 포함하세요"
+      "stagedMeanwhile": "선택 해제한 파일 일부가 그 사이 스테이지되어 추적된 변경과 함께 커밋됩니다"
     },
     "toasts": {
       "failed": "커밋 메시지를 생성하지 못했습니다",
       "openSettings": "설정",
       "autoCommitSkipped": "자동으로 커밋하지 않았습니다: 메시지를 작성하는 동안 변경 사항이 바뀌었습니다. 확인한 뒤 커밋하세요.",
-      "autoCommitSkippedLoadFailed": "자동으로 커밋하지 않았습니다: 변경 사항을 불러오지 못했습니다. 다시 불러와 목록을 확인한 뒤 커밋하세요.",
-      "nothingToCommit": "커밋할 변경이 없습니다",
-      "commitSkippedLoadFailed": "커밋하지 않았습니다: 변경을 불러오지 못했습니다. 다시 불러와 목록을 확인한 뒤 커밋하세요."
+      "autoCommitSkippedLoadFailed": "자동으로 커밋하지 않았습니다: 변경 사항을 불러오지 못했습니다. 다시 불러와 목록을 확인한 뒤 커밋하세요."
     },
     "errors": {
       "noChanges": "설명할 변경 사항이 없습니다.",
@@ -2363,7 +2346,9 @@
     "sidebar": {
       "title": "대화",
       "locateActiveConversation": "활성 대화 찾기",
-      "sortBySessionActivity": "세션 활동 시간순 정렬",
+      "listBy": "목록 방식",
+      "listByFolder": "폴더별",
+      "listByTime": "시간순",
       "expandAllGroups": "모든 그룹 펼치기",
       "collapseAllGroups": "모든 그룹 접기",
       "foldNavItems": "바로가기 접기",
@@ -2373,6 +2358,10 @@
       "newChat": "새 대화",
       "search": "검색",
       "noConversationsFound": "대화를 찾을 수 없습니다.",
+      "workingEmptyTitle": "진행 중인 세션이 없습니다",
+      "workingEmptyHint": "세션은 실행 중이거나 답변을 기다리는 동안 여기에 표시되며, 끝난 뒤에는 「검수 완료」로 표시할 때까지 남아 있습니다.",
+      "workingEmptyManualHint": "직접 여기에 두려면 세션을 마우스 오른쪽 버튼으로 눌러 ‘작업 중으로 이동’을 고르거나, 위의 이 탭으로 끌어다 놓으세요.",
+      "workingManualMark": "직접 작업 중에 넣은 세션",
       "importLocalSessions": "로컬 세션 가져오기",
       "importing": "가져오는 중...",
       "error": "오류: {message}",
@@ -2443,7 +2432,6 @@
       "statusAwaitingQuestionBadge": "답변 대기 중",
       "statusAwaitingPermissionBadge": "승인 대기 중",
       "statusAwaitingPlanBadge": "계획 승인 대기 중",
-      "awaitingCountBadge": "세션 {count}개가 응답을 기다리는 중",
       "runningCountBadge": "{count}개 세션 실행 중",
       "unreadCountBadge": "읽지 않은 세션 {count}개",
       "statusUnreadBadge": "완료됨 · 아직 확인하지 않음",
@@ -2634,6 +2622,9 @@
       "maximize": "최대화",
       "restore": "복원",
       "attachToCurrentSession": "세션에 추가",
+      "openInNewTab": "새 탭에서 열기",
+      "moveToWorking": "작업 중으로 이동",
+      "removeFromWorking": "작업 중에서 빼기",
       "rename": "이름 변경",
       "status": "상태",
       "delete": "삭제",
@@ -2903,6 +2894,8 @@
       "unavailable": "터미널 세션을 사용할 수 없습니다. 세션이 종료되었거나 백엔드가 다시 시작되었을 수 있습니다.",
       "sendToChat": "채팅으로 보내기",
       "copySelection": "복사",
+      "paste": "붙여넣기",
+      "pasteUnavailable": "클립보드를 읽을 수 없습니다. {shortcut}로 붙여넣으세요.",
       "sendToChatDone": "터미널 선택 내용을 입력창에 추가했습니다",
       "sendToChatNoSession": "먼저 대화를 연 다음 선택 내용을 보내세요",
       "keybar": {
@@ -3041,7 +3034,7 @@
       "officeFullRender": "전체 렌더링",
       "officeFullRenderHint": "Morph 애니메이션, 3D, 수식을 렌더링합니다(슬라이드 자체 스크립트 실행).",
       "officeNotInstalled": "OfficeCLI가 설치되지 않았습니다",
-      "officeNotInstalledHint": "설정 → Office 도구에서 OfficeCLI를 설치하면 Word, Excel, PowerPoint 파일을 미리볼 수 있습니다.",
+      "officeNotInstalledHint": "설정 → 스킬에서 OfficeCLI를 설치하면 Word, Excel, PowerPoint 파일을 미리볼 수 있습니다.",
       "officeOpenSettings": "설정 열기",
       "officeWatchFailed": "실시간 미리보기를 시작할 수 없습니다",
       "officeFileNotFound": "파일이 없거나 삭제되었습니다",
@@ -3970,8 +3963,8 @@
           "importSessions": "터미널에서 이미 실행한 세션이 있다면 폴더 메뉴의 「로컬 세션 가져오기」로 그 기록을 dodoer에 가져올 수 있습니다.",
           "subSessions": "에이전트가 위임하면 하위 세션이 사이드바에서 상위 세션 아래에 중첩되어 표시됩니다. 행을 펼치면 각각이 무엇을 했는지 확인할 수 있습니다.",
           "liveFeedback": "「+」 메뉴의 라이브 피드백은 에이전트가 진행 중인 턴에 메모를 끼워 넣습니다. 작업을 끊지 않아도 됩니다.",
-          "skillPacks": "설정 → 스킬 팩에는 코딩 전문가, 과학 연구, 오피스 스킬이 묶여 있습니다. 에이전트별로 켜고 끌 수 있습니다.",
-          "modelProviders": "설정 → 모델 제공업체에서 직접 API 키나 엔드포인트를 등록하면, 입력창에서 바로 모델을 고를 수 있습니다.",
+          "skillPacks": "설정 → 스킬에는 코드 개발, 과학 연구, 일상 업무, UI 네 가지 내장 스킬이 있습니다. 에이전트별로 켜고 끌 수 있습니다.",
+          "modelProviders": "설정 → 에이전트 → 모델 제공업체에서 직접 API 키나 엔드포인트를 등록하면, 입력창에서 바로 모델을 고를 수 있습니다.",
           "workspaceBackground": "설정 → 외관에서 작업 공간 배경 이미지, 패널 불투명도, 앱 글꼴을 바꿀 수 있습니다."
         },
         "quickActions": {
@@ -4041,11 +4034,15 @@
             "debuggingDesc": "수정 제안 전에 근본 원인 파악",
             "writingSkillsDesc": "재사용 가능한 스킬 생성·편집·검증"
           },
-          "notEnabled": {
-            "title": "‘{skill}’ 스킬이 아직 {agent}에서 활성화되지 않았습니다",
-            "description": "설정에서 활성화하면 여기서 사용할 수 있습니다.",
-            "action": "활성화하기",
-            "hint": "스킬이 비활성화됨"
+          "enable": {
+            "locked": "{skill}, 비활성화됨, 누르면 활성화",
+            "done": "‘{skill}’ 활성화됨",
+            "undo": "실행 취소",
+            "failed": "‘{skill}’을(를) 활성화할 수 없습니다",
+            "fix": "해결하기",
+            "newSessionOnly": "새 대화부터 적용됩니다",
+            "undoFailed": "‘{skill}’을(를) 다시 끌 수 없습니다",
+            "othersFailed": "{agents}에서는 활성화하지 못했습니다: {reason}"
           },
           "scrollPrev": "이전 스킬 표시",
           "scrollNext": "다음 스킬 표시"
@@ -4878,7 +4875,9 @@
       "clonePath": "클론 경로: {path}"
     },
     "toasts": {
-      "cloneFailed": "저장소 클론에 실패했습니다"
+      "cloneFailed": "저장소 클론에 실패했습니다",
+      "deepLinkFolderFailed": "링크된 폴더를 열 수 없습니다",
+      "deepLinkConversationNotFound": "링크된 대화를 찾을 수 없습니다"
     }
   },
   "ProjectBoot": {
@@ -5097,7 +5096,7 @@
     "tabs": {
       "channels": "채널",
       "commands": "명령어",
-      "events": "이벤트",
+      "events": "Webhook",
       "other": "기타"
     },
     "commands": {
@@ -5123,26 +5122,19 @@
       "helpDesc": "도움말 표시"
     },
     "events": {
-      "title": "이벤트 알림",
-      "description": "이벤트를 활성화하면, 트리거 시 채널로 푸시됩니다.",
       "turnComplete": "턴 완료",
-      "turnCompleteDesc": "에이전트 턴이 종료될 때",
       "error": "에이전트 오류",
-      "errorDesc": "에이전트에 오류가 발생했을 때",
       "permissionRequest": "권한 요청",
-      "permissionRequestDesc": "에이전트가 작업 권한을 요청할 때",
       "questionRequest": "에이전트 질문",
-      "questionRequestDesc": "에이전트가 질문할 때",
       "userPromptSent": "사용자 메시지",
-      "userPromptSentDesc": "메시지를 보낼 때 — 알림에 메시지 내용이 포함됩니다",
+      "userPromptSentDesc": "보낸 메시지 원문이 그대로 봇에 전송됩니다",
       "topLevelOnly": "최상위 세션만",
-      "topLevelOnlyDesc": "위임으로 시작된 하위 세션은 '턴 완료'와 '에이전트 오류'를 보내지 않으며, 결과는 위임한 에이전트가 완료할 때 함께 보고합니다. 하위 세션의 권한 요청과 질문은 에이전트가 응답을 기다리므로 계속 알림이 갑니다. 채널과 Webhook 모두에 적용됩니다.",
       "saved": "이벤트 필터가 업데이트되었습니다.",
       "saveFailed": "이벤트 필터 저장에 실패했습니다.",
       "loadFailed": "설정을 불러오지 못했습니다.",
       "retry": "다시 시도",
       "webhooksTitle": "Webhook",
-      "webhooksDescription": "활성화된 이벤트가 발생하면 하나 이상의 URL로 JSON을 POST합니다. 위의 이벤트 필터는 Webhook에도 적용됩니다.",
+      "webhooksDescription": "활성화된 이벤트가 발생하면 하나 이상의 URL로 JSON을 POST합니다. 대상 이벤트는 '봇' 열의 선택과 같습니다: 설정 → 알림.",
       "webhookUrlPlaceholder": "https://example.com/webhook",
       "addWebhook": "Webhook 추가",
       "removeWebhook": "Webhook 삭제",
@@ -5153,7 +5145,7 @@
       "docsTitle": "요청 형식",
       "docsMethod": "메서드",
       "docsContentType": "Content-Type",
-      "docsNote": "활성화된 각 이벤트는 모든 URL로 전달됩니다. Webhook은 디바운스되지 않으며 위의 이벤트 필터가 계속 적용됩니다.",
+      "docsNote": "활성화된 각 이벤트는 모든 URL로 전달되며 디바운스되지 않습니다. 이벤트 선택: 설정 → 알림.",
       "editWebhook": "Webhook 편집",
       "enableWebhook": "Webhook 활성화",
       "webhookDuplicate": "이미 설정된 URL입니다.",
@@ -5230,231 +5222,42 @@
     "save": "저장",
     "affectedRunningSessions": "{count}개의 실행 중인 세션은 다시 연결하면 변경 사항이 적용됩니다"
   },
-  "SkillMatrix": {
-    "loading": "불러오는 중…",
-    "searchPlaceholder": "이름, ID 또는 설명으로 검색",
-    "empty": "표시할 항목이 없습니다.",
-    "emptySearch": "현재 검색과 일치하는 항목이 없습니다.",
-    "skillColumn": "스킬",
-    "selectAll": "표시된 항목 모두 선택",
-    "selectSkill": "{name} 선택",
-    "everything": {
-      "label": "일괄",
-      "enable": "모두 활성화(표시된 항목)",
-      "disable": "모두 비활성화(표시된 항목)"
-    },
-    "columnMenu": {
-      "enableAll": "모든 스킬 활성화",
-      "disableAll": "모든 스킬 비활성화"
-    },
-    "rowMenu": {
-      "label": "{name} 일괄 작업",
-      "enableAll": "모든 에이전트에 활성화",
-      "disableAll": "모든 에이전트에서 비활성화"
-    },
-    "bulk": {
-      "selected": "{count}개 선택됨",
-      "targetAll": "모든 에이전트",
-      "targetSome": "에이전트 {count}개",
-      "enable": "활성화",
-      "disable": "비활성화",
-      "clear": "지우기"
-    },
-    "confirm": {
-      "disableTitle": "이 링크를 비활성화할까요?",
-      "disableBody": "dodoer가 관리하는 스킬 링크 {count}개를 제거합니다. 사용자 지정 디렉터리를 차지한 스킬은 그대로 유지됩니다. 언제든지 다시 활성화할 수 있습니다.",
-      "cancel": "취소",
-      "confirm": "비활성화"
-    },
-    "toasts": {
-      "loadFailed": "스킬 상태를 불러오지 못했습니다",
-      "applyFailed": "변경 사항을 적용하지 못했습니다",
-      "enabled": "링크 {count}개를 활성화했습니다",
-      "disabled": "링크 {count}개를 비활성화했습니다",
-      "enabledPartial": "{ok}개 활성화, {failed}개 실패",
-      "disabledPartial": "{ok}개 비활성화, {failed}개 실패"
-    },
-    "detail": {
-      "enableForAgents": "에이전트에 활성화",
-      "preview": "SKILL.md 미리보기",
-      "loadingContent": "콘텐츠 불러오는 중…"
-    },
-    "copyModeHint": "복사됨(링크 아님) — 업데이트 후 최신 버전을 받으려면 다시 활성화하세요"
-  },
   "ExpertsSettings": {
-    "title": "전문가 스킬",
-    "description": "AI 코딩 에이전트를 위해 엄선되고 실전 검증된 스킬 워크플로를 활성화하세요. 각 전문가는 superpowers 프로젝트의 독립 실행형 스킬이며 — dodoer가 중앙 복사본을 관리하고 선택한 에이전트에 연결합니다.",
-    "loading": "전문가 로딩 중…",
-    "loadingContent": "콘텐츠 로딩 중…",
-    "emptyExperts": "사용 가능한 전문가가 없습니다. 애플리케이션 로그를 확인하세요.",
-    "emptySelection": "전문가를 선택하여 내용을 보고 활성화를 관리하세요.",
-    "emptySearch": "현재 검색과 일치하는 전문가가 없습니다.",
-    "searchPlaceholder": "이름, ID 또는 설명으로 전문가 검색",
-    "enableForAgents": "에이전트에 활성화",
-    "noAgents": "ACP 에이전트가 감지되지 않았습니다.",
-    "copyModeWarning": "복사됨(연결되지 않음). 최신 버전을 받으려면 dodoer 업데이트 후 재활성화하세요.",
-    "previewTitle": "SKILL.md 미리보기",
-    "categories": {
-      "discovery": "발견 및 설계",
-      "planning": "계획",
-      "execution": "실행",
-      "quality": "품질 및 테스트",
-      "debugging": "디버깅",
-      "review": "검토 및 통합",
-      "meta": "메타"
-    },
-    "states": {
-      "not_linked": "활성화되지 않음",
-      "linked_to_codeg": "활성화됨",
-      "linked_elsewhere": "차단됨 — 다른 링크가 존재함",
-      "blocked_by_real_directory": "차단됨 — 사용자 정의 스킬이 이 이름을 점유 중",
-      "broken": "손상된 링크"
-    },
     "badges": {
       "userModified": "사용자가 수정함"
-    },
-    "actions": {
-      "openCentralDir": "중앙 폴더 열기",
-      "refresh": "새로고침"
-    },
-    "toasts": {
-      "loadFailed": "전문가 세부 정보를 로드하지 못했습니다",
-      "enabled": "이 에이전트에 전문가가 활성화되었습니다",
-      "disabled": "이 에이전트에서 전문가가 비활성화되었습니다",
-      "enableFailed": "전문가 활성화에 실패했습니다",
-      "disableFailed": "전문가 비활성화에 실패했습니다",
-      "openFolderFailed": "폴더를 열지 못했습니다"
     }
   },
   "ScienceSettings": {
-    "title": "과학 연구 스킬",
-    "description": "AI 코딩 에이전트를 위한 엄선된 과학 연구 스킬(가설 생성, 실험 설계, 통계, 시각화, 비판적 평가, 문헌 검색)을 활성화합니다. dodoer가 중앙 복사본을 관리하고 선택한 에이전트에 각 스킬을 연결합니다.",
-    "loading": "과학 연구 스킬 불러오는 중…",
-    "emptySkills": "사용 가능한 과학 연구 스킬이 없습니다. 애플리케이션 로그를 확인하세요.",
-    "searchPlaceholder": "이름, ID 또는 설명으로 과학 연구 스킬 검색",
-    "categories": {
-      "ideation": "아이디어",
-      "design": "연구 설계",
-      "analysis": "분석",
-      "visualization": "시각화",
-      "evaluation": "평가",
-      "literature": "문헌"
-    },
-    "states": {
-      "not_linked": "활성화되지 않음",
-      "linked_to_codeg": "활성화됨",
-      "linked_elsewhere": "차단됨 — 다른 링크가 존재함",
-      "blocked_by_real_directory": "차단됨 — 사용자 정의 스킬이 이 이름을 점유 중",
-      "broken": "손상된 링크"
-    },
     "badges": {
       "userModified": "사용자가 수정함",
       "needsKey": "API 키 필요",
       "needsSetup": "설정 필요할 수 있음"
-    },
-    "actions": {
-      "openCentralDir": "중앙 폴더 열기",
-      "refresh": "새로고침"
-    },
-    "toasts": {
-      "openFolderFailed": "폴더를 열지 못했습니다"
     }
   },
   "OfficeToolsSettings": {
-    "title": "Office 도구",
-    "description": "OfficeCLI 스킬을 관리하여 Excel, Word, PowerPoint 파일을 생성합니다. OfficeCLI를 설치하고 스킬을 동기화한 후 에이전트별로 활성화할 수 있습니다.",
-    "loadingContent": "콘텐츠 로드 중…",
-    "emptySkills": "스킬이 없습니다. OfficeCLI를 설치하고 스킬을 동기화하세요.",
-    "emptySelection": "스킬을 선택하여 내용을 확인하고 활성화를 관리합니다.",
-    "emptySearch": "검색과 일치하는 스킬이 없습니다.",
-    "searchPlaceholder": "이름, ID 또는 설명으로 스킬 검색",
-    "enableForAgents": "에이전트에 활성화",
-    "noAgents": "ACP 에이전트가 감지되지 않았습니다.",
-    "installFirst": "스킬을 활성화하려면 먼저 OfficeCLI를 설치하세요.",
-    "syncFirst": "콘텐츠를 로드하려면 먼저 스킬을 동기화하세요.",
-    "noContent": "콘텐츠가 없습니다.",
-    "copyModeWarning": "복사됨(링크 아님). 최신 버전을 가져오려면 다시 동기화하세요.",
-    "previewTitle": "SKILL.md 미리보기",
     "detection": {
-      "installed": "설치됨",
-      "notInstalled": "미설치",
       "notRunnable": "설치됨, 실행 불가",
-      "installHint": "OfficeCLI를 설치하여 AI 에이전트에 오피스 문서 생성 스킬을 활성화합니다.",
-      "install": "설치",
       "uninstall": "제거",
       "syncSkills": "스킬 동기화"
-    },
-    "categories": {
-      "general": "일반",
-      "presentations": "프레젠테이션",
-      "documents": "문서",
-      "spreadsheets": "스프레드시트"
-    },
-    "states": {
-      "not_linked": "비활성",
-      "linked_to_codeg": "활성",
-      "linked_elsewhere": "차단됨 — 다른 링크가 존재합니다",
-      "blocked_by_real_directory": "차단됨 — 사용자 정의 스킬이 이 이름을 사용 중",
-      "broken": "링크 끊김"
     },
     "badges": {
       "notSynced": "미동기화"
     },
-    "actions": {
-      "refresh": "새로고침"
-    },
     "toasts": {
-      "loadFailed": "스킬 상세 로드 실패",
-      "enabled": "이 에이전트에 스킬 활성화됨",
-      "disabled": "이 에이전트에서 스킬 비활성화됨",
-      "enableFailed": "스킬 활성화 실패",
-      "disableFailed": "스킬 비활성화 실패",
-      "installSuccess": "OfficeCLI 설치 성공",
       "installFailed": "OfficeCLI 설치 실패",
-      "uninstallSuccess": "OfficeCLI 제거됨",
       "uninstallFailed": "OfficeCLI 제거 실패",
       "syncSuccess": "{synced}개 스킬 동기화 완료",
       "syncPartial": "{synced}개 동기화, {errors}개 실패",
       "syncFailed": "스킬 동기화 실패"
     },
-    "autoPreviewLabel": "미리보기 자동 열기",
-    "autoPreviewHint": "에이전트가 현재 턴에서 도구로 Word, Excel, PowerPoint 파일을 만들거나 편집하면 실시간 미리보기를 자동으로 엽니다."
-  },
-  "SkillPacksSettings": {
-    "title": "스킬 팩",
-    "description": "dodoer가 중앙에서 관리하고 각 AI 에이전트에 연결하는 엄선된 스킬 모음입니다 — 코딩 전문가, 과학 연구, 오피스 문서 도구. 아래에서 에이전트별로 활성화하세요.",
-    "tabs": {
-      "experts": "전문가",
-      "science": "과학 연구",
-      "office": "오피스 도구",
-      "ui": "UI",
-      "custom": "사용자 지정"
-    },
-    "actions": {
-      "openCentralDir": "중앙 폴더 열기",
-      "refresh": "새로고침"
-    },
-    "toasts": {
-      "openFolderFailed": "폴더를 열지 못했습니다"
-    }
+    "autoPreviewLabel": "미리보기 자동 열기"
   },
   "GenerativeUiSettings": {
-    "loading": "불러오는 중…",
-    "category": "생성형 UI",
     "skillName": "UI 렌더링",
     "skillDescription": "에이전트가 dodoer 채팅에서 상호작용할 수 있는 카드, 표, 차트로 답할 수 있게 합니다.",
     "usage": "입력창에 /ui-render와 요청을 입력하세요. 예: /ui-render 이번에 변경된 파일을 표로 보여 줘. Codex에서는 $ui-render를 사용합니다. 에이전트에게 카드, 표, 차트로 보여 달라고 직접 요청할 수도 있습니다. 스킬은 활성화한 뒤 새로 시작한 대화에서 사용할 수 있습니다.",
-    "conflict": "중앙 스킬 폴더에 직접 만든 ui-render 스킬이 이미 있습니다. 내장 버전을 사용하려면 사용자 지정 탭에서 이름을 바꾸세요.",
-    "notReadyHint": "직접 만든 ui-render 스킬이 이 이름을 쓰고 있습니다. 사용자 지정 탭에서 이름을 바꾸세요.",
     "badges": {
       "nameTaken": "이름 사용 중"
-    },
-    "states": {
-      "not_linked": "활성화되지 않음",
-      "linked_to_codeg": "활성화됨",
-      "linked_elsewhere": "차단됨 — 다른 링크가 존재함",
-      "blocked_by_real_directory": "차단됨 — 사용자 정의 스킬이 이 이름을 점유 중",
-      "broken": "손상된 링크"
     }
   },
   "QuickMessagesSettings": {
@@ -5783,15 +5586,17 @@
       "restore": "복원"
     },
     "export": {
-      "description": "이 기기의 dodoer 데이터(데이터베이스와 업로드한 파일)를 하나의 아카이브로 묶습니다.",
+      "description": "이 기기의 dodoer 데이터(데이터베이스, 업로드한 파일, Skills)를 하나의 아카이브로 묶습니다.",
+      "descriptionOnServer": "서버에 있는 내 dodoer 데이터(데이터베이스, 업로드한 파일, Skills)를 하나의 아카이브로 묶습니다.",
       "includeExternal": "대화 내용 포함",
       "includeExternalHint": "각 CLI의 대화 기록(Claude, Codex, Gemini 등)도 함께 보관합니다. 용량이 커집니다.",
       "passphrase": "암호문 (선택)",
       "passphrasePlaceholder": "비워 두면 암호화하지 않습니다",
       "passphraseConfirm": "암호문 확인",
       "passphraseMismatch": "암호문이 일치하지 않습니다.",
-      "noPassphraseWarning": "이 백업에는 비밀 정보(API 키, 토큰)가 평문으로 포함됩니다. 안전한 곳에 보관하세요.",
-      "passphraseLossWarning": "이 암호문으로 암호화됩니다. 분실하면 백업을 복구할 수 없습니다.",
+      "noPassphraseWarning": "백업에는 로그인 토큰(GitHub, 채팅 채널 등)과 API 키가 평문으로 들어 있습니다. 다른 사람에게 보내지 마세요.",
+      "passphraseLossWarning": "백업에는 로그인 토큰과 API 키가 들어 있으며 이 암호문으로 암호화됩니다. 백업과 암호문을 다른 사람에게 보내지 마세요. 암호문을 분실하면 백업을 복구할 수 없습니다.",
+      "portalDisabled": "포털 모드에서는 백업을 내보낼 수 없습니다. 백업에 로그인 토큰과 API 키가 들어가기 때문입니다.",
       "button": "백업 내보내기",
       "inProgress": "백업 만드는 중…",
       "success": "백업을 만들었습니다.",
@@ -5807,6 +5612,7 @@
     },
     "restore": {
       "description": "이 기기의 dodoer 데이터를 백업 아카이브의 내용으로 바꿉니다.",
+      "descriptionOnServer": "서버에 있는 내 dodoer 데이터를 백업 아카이브의 내용으로 바꿉니다.",
       "selectFile": "백업 파일 선택",
       "passphrasePrompt": "이 백업은 암호화되어 있습니다. 암호문을 입력하세요.",
       "unlock": "잠금 해제",
@@ -5819,8 +5625,9 @@
         "appVersion": "앱 버전: {value}",
         "incompatibleHint": "이 백업은 더 새로운 버전의 dodoer에서 만들어져 복원할 수 없습니다."
       },
-      "replaceWarning": "복원하면 현재의 모든 dodoer 데이터(데이터베이스 및 업로드)가 교체됩니다. 현재 데이터는 먼저 스냅샷되어 복구할 수 있습니다.",
-      "keyringNote": "데스크톱의 GitHub/채팅 토큰은 OS 키체인에 저장되어 포함되지 않습니다. 복원 후 다시 입력하세요.",
+      "replaceWarning": "복원하면 현재의 모든 dodoer 데이터(데이터베이스, 업로드, Skills)가 교체됩니다. 현재 데이터는 먼저 스냅샷되어 복구할 수 있습니다.",
+      "replaceWarningOnServer": "복원하면 서버에 있는 내 dodoer 데이터 전체(데이터베이스, 업로드, Skills)가 교체되며, 다른 기기에서 보이는 내용도 함께 바뀝니다. 현재 데이터는 먼저 스냅샷되어 복구할 수 있습니다.",
+      "tokensNote": "백업에는 로그인 토큰(GitHub, 채팅 채널 등)이 들어 있으며 함께 복원됩니다. 다른 사람에게 보내지 마세요. 복원 후 로그인이 되지 않는 항목은 토큰을 다시 입력하세요.",
       "button": "복원",
       "staging": "복원 준비 중…",
       "staged": "복원이 준비되었습니다. 다시 시작합니다…",
@@ -5828,7 +5635,9 @@
       "restartTimeout": "서버가 제때 돌아오지 않았습니다. 서버가 켜지면 페이지를 새로 고치세요.",
       "externalSideLocation": "대화 기록을 {path}에 복원했습니다",
       "confirmTitle": "모든 데이터를 교체할까요?",
-      "confirmBody": "현재 dodoer 데이터베이스와 업로드를 백업으로 교체한 후 다시 시작합니다. 현재 데이터는 먼저 스냅샷됩니다.",
+      "confirmTitleOnServer": "서버에 있는 내 데이터를 모두 교체할까요?",
+      "confirmBody": "현재 dodoer 데이터베이스, 업로드, Skills를 백업으로 교체한 후 다시 시작합니다. 현재 데이터는 먼저 스냅샷됩니다.",
+      "confirmBodyOnServer": "서버에 있는 내 dodoer 데이터베이스, 업로드, Skills를 백업으로 교체한 후 서버를 다시 시작합니다. 다른 기기에서 보이는 내용도 함께 바뀝니다. 현재 데이터는 먼저 스냅샷됩니다.",
       "cancel": "취소",
       "confirmAction": "교체 후 다시 시작",
       "external": {
@@ -5852,6 +5661,7 @@
       "result": {
         "title": "복원이 준비되었습니다",
         "needsRestart": "다음 시작 시 적용됩니다. 현재 데이터는 먼저 스냅샷으로 보관됩니다.",
+        "needsRestartOnServer": "서버의 dodoer가 다음에 시작될 때 적용됩니다. 현재 데이터는 먼저 스냅샷으로 보관됩니다.",
         "downgraded": "{agents}이(가) 실행 중이어서 대화 기록을 원래 위치에 기록하지 않고 {path}에 보관했습니다.",
         "skipped": "기존 파일 {count}개를 그대로 두었습니다",
         "refused": "세션 데이터베이스 {count}개를 기록하지 않았습니다",
@@ -5871,7 +5681,8 @@
       "rollback": "이 시점으로 되돌리기",
       "unsupported": "보기 전용",
       "rollbackConfirmTitle": "이 스냅샷으로 되돌릴까요?",
-      "rollbackConfirmBody": "현재 데이터를 이 스냅샷으로 바꾸고 재시작합니다. 교체되는 데이터는 먼저 스냅샷으로 보관됩니다."
+      "rollbackConfirmBody": "현재 데이터를 이 스냅샷으로 바꾸고 재시작합니다. 교체되는 데이터는 먼저 스냅샷으로 보관됩니다.",
+      "rollbackConfirmBodyOnServer": "서버에 있는 내 현재 dodoer 데이터를 이 스냅샷으로 바꾸고 서버를 다시 시작합니다. 다른 기기에서 보이는 내용도 함께 바뀝니다. 교체되는 데이터는 먼저 스냅샷으로 보관됩니다."
     },
     "history": {
       "title": "대화 기록",
@@ -5968,13 +5779,16 @@
     "exportOmitSecrets": "API 키 내보내지 않기",
     "exportConfirmAction": "내보내기",
     "portalExportDisabled": "포털 모드에서는 내보낼 수 없습니다. 파일에 API 키가 평문으로 들어가기 때문입니다.",
+    "exportNoPermission": "이 폴더에 쓸 권한이 없습니다. 다른 폴더를 선택해 다시 내보내세요.",
     "portalUploadDisabled": "포털 모드에서는 WebDAV에 업로드할 수 없습니다. 스냅샷에 API 키가 평문으로 들어가기 때문입니다.",
     "importConfirmTitle": "설정을 가져올까요?",
     "importConfirmBody": "파일의 항목이 이 기기에 추가되거나 업데이트됩니다. 파일에 없는 기존 항목은 유지됩니다.",
+    "importConfirmBodyOnServer": "파일의 항목이 dodoer 서버에 있는 내 설정에 추가되거나 업데이트됩니다. 파일에 없는 기존 항목은 유지됩니다.",
     "restartHint": "모양, 언어, 공급자 목록 등 일부 변경 사항은 dodoer를 다시 시작한 뒤에 적용됩니다.",
     "importConfirmAction": "가져오기",
     "restoreConfirmTitle": "원격에서 복원할까요?",
     "restoreConfirmBody": "{device}에서 {time}에 만든 스냅샷을 이 기기에 적용합니다. 스냅샷에 없는 기존 항목은 유지됩니다.",
+    "restoreConfirmBodyOnServer": "{device}에서 {time}에 만든 스냅샷을 dodoer 서버에 있는 내 설정에 적용합니다. 스냅샷에 없는 기존 항목은 유지됩니다.",
     "restoreConfirmAction": "복원",
     "cancel": "취소",
     "emptySnapshot": "이 스냅샷에는 설정 항목이 없습니다.",
@@ -5989,6 +5803,7 @@
     },
     "rollbackTitle": "가져오기 되돌리기",
     "rollbackHint": "가져오기와 복원을 할 때마다 직전의 이 기기 설정을 저장합니다. 최근 10개가 남습니다.",
+    "rollbackHintOnServer": "가져오기와 복원을 할 때마다 서버에 있는 내 직전 설정을 저장합니다. 최근 10개가 남습니다.",
     "rollbackAction": "되돌리기",
     "rollbackUnknownTime": "시간 불명",
     "rollbackConfirmTitle": "이 설정으로 되돌릴까요?",
@@ -6001,8 +5816,9 @@
     "passphrase": "암호구",
     "passphraseKeep": "비워 두면 저장된 암호구를 사용합니다",
     "passphrasePlaceholder": "암호화 암호구",
-    "passphraseHint": "이 기기의 키체인에만 저장되며 업로드되지 않습니다. 다른 기기에도 같은 암호구를 입력하세요.",
-    "assistantsRenamed": "이 기기에 같은 이름의 어시스턴트가 있어 {count}개의 이름을 바꿨습니다."
+    "passphraseHint": "이 기기에 저장되며 WebDAV에는 업로드되지 않습니다. 다른 기기에도 같은 암호구를 입력하세요.",
+    "passphraseHintOnServer": "dodoer 서버에만 저장되며 WebDAV에는 업로드되지 않습니다. 다른 기기에도 같은 암호구를 입력하세요.",
+    "assistantsRenamed": "같은 이름의 어시스턴트가 이미 있어 {count}개의 이름을 바꿨습니다."
   },
   "backup": {
     "restore": {
@@ -6041,9 +5857,8 @@
       "passphraseRequired": "이 스냅샷은 암호화되어 있습니다. 동기화하기 전에 암호화 암호구를 설정하세요.",
       "badPassphrase": "스냅샷을 복호화하지 못했습니다. 암호구를 확인하세요. 파일이 손상되었을 수도 있습니다.",
       "badDomain": "이 스냅샷의 {domain} 부분을 읽지 못했습니다.",
-      "noRollback": "저장된 그 설정은 이 기기에 더 이상 없습니다.",
-      "credentialsUnreadable": "저장된 자격 증명을 읽지 못했습니다. 시스템 키체인을 잠금 해제한 후 다시 시도하세요.",
-      "notEncrypted": "서버의 스냅샷은 암호화되어 있지 않지만 이 기기에서는 암호화가 켜져 있습니다. 이 기기에서 업로드해 교체하거나 암호화를 끄고 사용하세요."
+      "noRollback": "저장된 그 설정은 더 이상 없습니다.",
+      "notEncrypted": "WebDAV 서버의 스냅샷은 암호화되어 있지 않지만 여기서는 암호화가 켜져 있습니다. 여기서 업로드해 교체하거나 암호화를 끄고 사용하세요."
     }
   },
   "WebConnection": {
@@ -6145,7 +5960,8 @@
     "browserEval": {
       "label": "내장 브라우저에서 코드 실행",
       "short": "공유한 페이지에서 자체 코드를 실행합니다. 기본값은 묻지 않고 실행입니다.",
-      "hint": "공유한 페이지에서 에이전트가 직접 작성한 JavaScript를 실행할 수 있게 합니다. 기본값은 꺼짐이며 위 스위치가 켜져 있어야 합니다. 켜면 코드가 묻지 않고 실행되므로 판단은 이 스위치에서 하게 됩니다. 하나씩 확인하고 싶다면 설정 → 내장 브라우저에서 바꿀 수 있습니다."
+      "hint": "공유한 페이지에서 에이전트가 직접 작성한 JavaScript를 실행할 수 있게 합니다. 기본값은 꺼짐이며 위 스위치가 켜져 있어야 합니다. 켜면 코드가 묻지 않고 실행되므로 판단은 이 스위치에서 하게 됩니다. 하나씩 확인하고 싶다면 아래 '페이지에서 코드 실행'에서 바꿀 수 있습니다.",
+      "hintWeb": "공유한 페이지에서 에이전트가 직접 작성한 JavaScript를 실행할 수 있게 합니다. 기본값은 꺼짐이며 위 스위치가 켜져 있어야 합니다. 켜면 코드가 묻지 않고 실행되므로 판단은 이 스위치에서 하게 됩니다."
     },
     "computer": {
       "label": "데스크톱 창 보기 및 조작",
@@ -6164,57 +5980,50 @@
     }
   },
   "MobileNotificationSettings": {
-    "title": "휴대폰 알림",
-    "description": "세션이 끝나거나, 오류로 멈추거나, 답변을 기다릴 때 이 휴대폰으로 알림이 옵니다. 서버마다 따로 켜야 합니다.",
-    "unavailable": "이 서버에는 아직 휴대폰 알림이 설정되지 않았습니다.",
     "denied": "iPhone의 「설정 → 알림」에서 CoTeam의 알림을 허용해 주세요.",
     "enableFailed": "휴대폰 알림을 켜지 못했습니다: {reason}",
     "disableFailed": "휴대폰 알림을 끄지 못했습니다: {reason}",
     "saveFailed": "저장하지 못했습니다: {reason}",
     "noToken": "휴대폰에서 알림 ID를 받지 못했습니다. 잠시 후 다시 시도해 주세요",
     "signedOut": "로그인이 만료되었습니다. 페이지를 새로고침해 주세요",
-    "unknownError": "알 수 없는 오류",
-    "hideContent": "알림 내용 숨기기",
-    "hideContentHint": "켜면 알림에 「세션이 멈췄습니다」만 표시되고 세션 제목은 나오지 않습니다."
+    "unknownError": "알 수 없는 오류"
+  },
+  "NotificationSettings": {
+    "columnDesktop": "데스크톱",
+    "columnSound": "소리",
+    "columnPhone": "휴대폰",
+    "columnBots": "봇",
+    "eventPermission": "승인 대기",
+    "eventQuestion": "답변 대기",
+    "eventDone": "완료",
+    "eventError": "오류",
+    "eventUserMessage": "메시지를 보냈을 때",
+    "eventBackgroundTask": "백그라운드 작업 종료",
+    "eventWorkTask": "작업 검토 대기",
+    "when": "시점",
+    "anyTime": "언제든지",
+    "hideContent": "내용 숨기기",
+    "setUp": "설정하기",
+    "sendTest": "테스트 보내기",
+    "onPhone": "휴대폰에서 켜짐",
+    "thisPhone": "이 휴대폰",
+    "phoneNotifies": "알림"
   },
   "DesktopNotificationSettings": {
-    "title": "데스크톱 알림",
-    "description": "에이전트가 응답을 기다릴 때 OS 알림을 표시합니다. 설정은 기기별로 적용되며 다른 브라우저나 컴퓨터와는 별개입니다.",
-    "permissionTitle": "알림 권한",
-    "permissionGranted": "허용됨",
-    "permissionDenied": "차단됨",
-    "permissionDefault": "요청하지 않음",
-    "permissionUnsupported": "사용할 수 없음",
-    "permissionManagedByOs": "시스템이 관리",
-    "permissionGrantedHint": "이 브라우저는 dodoer 알림을 표시합니다.",
     "permissionDeniedHint": "이 브라우저가 dodoer 알림을 차단하고 있습니다. 브라우저의 사이트 설정에서만 해제할 수 있으며, 페이지에서 다시 요청할 수는 없습니다.",
-    "permissionDefaultHint": "아직 이 브라우저에 요청하지 않았습니다. 허용하기 전까지는 알림이 오지 않습니다.",
     "permissionUnsupportedHint": "알림에는 보안 컨텍스트가 필요합니다. HTTPS 또는 localhost로 접속하세요.",
-    "permissionManagedByOsHint": "데스크톱 앱은 시스템 알림 센터를 통해 보내며, OS는 dodoer가 허용되었는지 알려주지 않습니다. 테스트를 보내 확인하세요.",
-    "identityTitle": "전송 주체",
-    "identityHint": "시스템은 이 알림을 이 앱의 것으로 처리합니다. 실제로 적용되는 것은 그 앱의 알림 스위치입니다.",
     "identityDegradedHint": "dodoer 자체 식별자를 사용할 수 없어 시스템이 {bundleId} 이름으로 알림을 보내며, 해당 앱의 알림 스위치가 적용됩니다. dodoer을 응용 프로그램 폴더에 설치하면 원래 신원으로 돌아갑니다.",
-    "requestPermission": "알림 허용",
     "permissionGrantedToast": "알림이 허용되었습니다.",
     "permissionDeniedToast": "알림이 차단되었습니다. 브라우저의 사이트 설정에서 다시 허용하세요.",
     "openSystemSettings": "시스템 설정 열기",
     "openSystemSettingsFailed": "시스템 알림 설정을 열 수 없습니다.",
-    "sendTest": "테스트 보내기",
     "testTitle": "dodoer",
     "testBody": "데스크톱 알림이 정상 작동합니다.",
     "testSent": "테스트 알림을 보냈습니다.",
     "testFailed": "테스트 알림을 보낼 수 없습니다.",
-    "whenTitle": "알림 시점",
-    "whenHint": "보조 모니터의 창은 보이지만 포거스되지는 않습니다. 알림이 오지 않는다면 “창이 포거스되지 않았을 때”를 선택하세요.",
     "whenAlways": "항상",
     "whenUnfocused": "창이 포거스되지 않았을 때",
-    "whenHidden": "창이 보이지 않을 때",
-    "hideBody": "알림 내용 숨기기",
-    "hideBodyHint": "에이전트 출력 대신 일반적인 문구를 표시합니다. 알림 센터는 내용을 앱 밖에 보관하며 대화를 닫은 뒤에도 남습니다. 어느 창으로 돌아갈지 알 수 있도록 제목에는 폴더 이름이 그대로 남습니다.",
-    "eventsTitle": "이벤트",
-    "eventsHint": "방해받고 싶지 않은 이벤트를 끕니다. 몇 초 이내의 동일 이벤트는 하나로 합쳐집니다. 권한 요청에는 계획 승인도 포함됩니다.",
-    "eventBackgroundTask": "백그라운드 작업",
-    "eventWorkTask": "작업 항목"
+    "whenHidden": "창이 보이지 않을 때"
   },
   "WindowAttentionSettings": {
     "title": "작업 표시줄 / Dock 알림",
@@ -6230,16 +6039,8 @@
     "levelCritical": "돌아올 때까지"
   },
   "NotificationSoundSettings": {
-    "title": "알림음",
-    "description": "에이전트 이벤트가 발생하면 짧은 알림음을 재생합니다. 채팅 채널로 전송되는 것과 같은 이벤트이며, 이 설정은 이 기기에만 적용됩니다.",
-    "enableHint": "기본값은 꺼짐입니다. 알림음은 이 브라우저 또는 앱의 작업 공간 창에서만 재생됩니다.",
     "volume": "음량",
     "preview": "미리 듣기",
-    "previewEvent": "{event} 알림음 미리 듣기",
-    "onlyWhenUnfocused": "창이 활성화되지 않았을 때만 재생",
-    "onlyWhenUnfocusedHint": "dodoer을 보고 있는 동안에는 소리를 내지 않습니다.",
-    "eventsTitle": "이벤트",
-    "eventsHint": "이벤트마다 소리를 선택하세요. “무음”을 선택하면 재생하지 않습니다. 같은 이벤트가 몇 초 안에 반복되면 한 번만 재생됩니다.",
     "toneNone": "무음",
     "toneChime": "차임",
     "toneDing": "딩",
@@ -6334,7 +6135,7 @@
     "agentsHint": "켜면 여기서 작업하는 에이전트가 여는 페이지가 로그인된 상태 그대로 Chrome의 별도 창에 열립니다. 직접 연 탭은 '에이전트에게 넘기기'를 눌러야 보입니다. 메일, 결제, 은행 사이트는 열 수 없습니다.",
     "agentsOffline": "켜져 있지만 Chrome이 연결되어 있지 않습니다. 연결하거나 끌 때까지 에이전트가 페이지를 열면 실패합니다.",
     "agentsFailed": "스위치를 바꾸지 못했습니다: {message}",
-    "agentsServerToolsFailed": "서버의 브라우저 도구를 켜지 못했습니다({message}). 설정 → 협업에서 '내장 브라우저 읽기 및 조작'을 켜 주세요.",
+    "agentsServerToolsFailed": "서버의 브라우저 도구를 켜지 못했습니다({message}). 설정 → 내장 브라우저에서 '내장 브라우저 읽기 및 조작'을 켜 주세요.",
     "lendFailed": "이 컴퓨터의 브라우저 도구를 켜지 못했습니다({message}). 서버의 에이전트가 탭을 볼 수 없습니다.",
     "reachTitle": "서버의 에이전트가 탭을 보려면",
     "reachToolsOff": "이 컴퓨터의 브라우저 도구가 꺼져 있어 서버에 탭을 빌려주지 않습니다.",
@@ -6412,7 +6213,7 @@
     "cleared": "브라우징 데이터를 지웠습니다",
     "clearFailed": "브라우징 데이터를 지울 수 없습니다: {message}",
     "proxyTitle": "네트워크 프록시",
-    "proxyHint": "브라우저 탭은 「시스템 설정」의 프록시를 사용합니다. 이 컴퓨터의 주소(localhost)는 프록시를 거치지 않습니다.",
+    "proxyHint": "브라우저 탭은 「터미널 및 네트워크」의 프록시를 사용합니다. 이 컴퓨터의 주소(localhost)는 프록시를 거치지 않습니다.",
     "proxyOn": "{url} 사용 중",
     "proxyOff": "직접 연결",
     "proxyNextTab": "변경된 프록시는 이후에 여는 탭부터 적용됩니다.",
@@ -6723,7 +6524,7 @@
   "LogsSettings": {
     "loading": "불러오는 중…",
     "sectionTitle": "실행 로그",
-    "sectionDescription": "애플리케이션 진단 로그를 보고 구성합니다. 로그는 로컬 파일에 기록되며 실시간 보기를 위해 메모리에도 보관됩니다.",
+    "sectionDescription": "애플리케이션 진단 로그를 보고 구성합니다. 로그는 파일에 기록되며 실시간 보기를 위해 메모리에도 보관됩니다.",
     "captureTitle": "로그 수준",
     "captureDescription": "기록되는 상세 수준을 제어합니다. 수준이 높을수록(Debug, Trace) 더 많이 기록되지만 로그도 커집니다. '끔'은 로깅을 비활성화합니다.",
     "captureLabel": "수집 수준",
@@ -7280,89 +7081,6 @@
     "deliverPrBackDone": "풀 리퀘스트에 푸시했습니다",
     "deliverPrBackDoneMr": "병합 요청에 푸시했습니다"
   },
-  "CustomSkillsSettings": {
-    "loading": "사용자 지정 스킬 불러오는 중…",
-    "category": "사용자 지정",
-    "searchPlaceholder": "이름, ID 또는 설명으로 사용자 지정 스킬 검색",
-    "states": {
-      "not_linked": "사용 안 함",
-      "linked_to_codeg": "사용 중",
-      "linked_elsewhere": "다른 위치에 연결됨",
-      "blocked_by_real_directory": "실제 폴더가 차지함",
-      "broken": "손상된 링크"
-    },
-    "actions": {
-      "new": "새로 만들기",
-      "import": "가져오기",
-      "importFromAgent": "에이전트에서 가져오기",
-      "cancel": "취소",
-      "save": "저장"
-    },
-    "rowMenu": {
-      "edit": "편집",
-      "duplicate": "복제",
-      "delete": "삭제"
-    },
-    "bulk": {
-      "delete": "선택 항목 삭제"
-    },
-    "editor": {
-      "createTitle": "새 사용자 지정 스킬",
-      "editTitle": "사용자 지정 스킬 편집",
-      "description": "사용자 지정 스킬은 공유 저장소(~/.codeg/skills)에 있으며 모든 에이전트에서 사용할 수 있습니다.",
-      "idLabel": "스킬 ID",
-      "idPlaceholder": "예: my-workflow",
-      "contentLabel": "SKILL.md",
-      "contentPlaceholder": "여기에 스킬의 SKILL.md를 작성하세요…",
-      "preview": "미리보기",
-      "edit": "편집",
-      "emptyBody": "아직 내용이 없습니다."
-    },
-    "duplicate": {
-      "title": "스킬 복제",
-      "description": "\"{id}\"을(를) 기반으로 새 ID로 복사본을 만듭니다.",
-      "newIdPlaceholder": "새 스킬 ID",
-      "confirm": "복제"
-    },
-    "import": {
-      "title": "가져올 스킬 폴더 선택"
-    },
-    "importFromAgent": {
-      "title": "에이전트에서 스킬 가져오기",
-      "description": "에이전트의 자체 스킬을 공유 저장소로 복사하면 어떤 에이전트에서도 사용할 수 있습니다.",
-      "agentLabel": "에이전트",
-      "agentPlaceholder": "에이전트 선택",
-      "selectAll": "모두 선택 ({count})",
-      "loading": "에이전트의 스킬을 불러오는 중…",
-      "unsupported": "이 에이전트는 스킬 디렉터리를 제공하지 않습니다.",
-      "empty": "이 에이전트에는 가져올 스킬이 없습니다.",
-      "alreadyInLibrary": "라이브러리에 있음",
-      "confirm": "선택 항목 가져오기 ({count})"
-    },
-    "delete": {
-      "title": "사용자 지정 스킬을 삭제할까요?",
-      "body": "{count}개의 사용자 지정 스킬을 중앙 저장소에서 제거하고 모든 에이전트에서 링크를 해제합니다. 이 작업은 취소할 수 없습니다.",
-      "confirm": "삭제"
-    },
-    "toasts": {
-      "loadFailed": "스킬 불러오기 실패",
-      "idRequired": "스킬 ID를 입력하세요",
-      "created": "사용자 지정 스킬 생성됨",
-      "updated": "사용자 지정 스킬 업데이트됨",
-      "saveFailed": "스킬 저장 실패",
-      "imported": "스킬 가져옴",
-      "importFailed": "스킬 가져오기 실패",
-      "duplicated": "스킬 복제됨",
-      "duplicateFailed": "스킬 복제 실패",
-      "deleted": "{count}개 스킬 삭제됨",
-      "deletedPartial": "{ok}개 삭제, {failed}개 실패",
-      "deleteFailed": "스킬 삭제 실패",
-      "importedFromAgent": "{count}개의 스킬을 가져왔습니다",
-      "importedFromAgentPartial": "{ok}개 가져옴, {failed}개 실패",
-      "importFromAgentAllSkipped": "가져올 항목 없음 — {count}개가 이미 라이브러리에 있습니다",
-      "importFromAgentFailed": "에이전트에서 가져오기 실패"
-    }
-  },
   "CodexModelEditor": {
     "customizedNotice": "모델 목록을 사용자 지정했으므로 이제 dodoer가 codex의 전체 모델 표를 관리합니다. codex가 이후 추가하는 공식 모델은 자동으로 나타나지 않습니다. 아래의 새로 고침을 클릭한 뒤 다시 저장하면 동기화됩니다. 사용자 지정을 모두 지우면 codex 자동 업데이트로 되돌아갑니다.",
     "modelsTitle": "모델",
@@ -7450,7 +7168,7 @@
       "publishedTitle": "Codex가 사용 중",
       "apply": "적용",
       "refreshNow": "지금 새로 고침",
-      "pendingLocalChanges": "이 기기의 설정이 아직 Codex에 적용되지 않았습니다.",
+      "pendingLocalChanges": "설정이 아직 Codex에 적용되지 않았습니다.",
       "countsShort": "사용 가능 {usable}/{total}",
       "checkedAt": "마지막 확인 {time}",
       "nextRefresh": "다음 자동 새로 고침 약 {time}",
@@ -8336,7 +8054,10 @@
       "webNotOwnedHint": "{address} 포트는 내 프로그램이 연 것이 아니어서 보안상 서버를 거쳐 열 수 없습니다.",
       "webPublicTitle": "{name}은(는) 서버를 거치지 않습니다",
       "webPublicHint": "{address}은(는) 서버 자체에 있지 않습니다. 브라우저에서 여세요.",
-      "webOpenInBrowser": "브라우저에서 열기"
+      "webOpenInBrowser": "브라우저에서 열기",
+      "webExpiredTitle": "{name} 페이지를 다시 열지 못했습니다",
+      "webExpiredHint": "서버에서 이 페이지의 접근 권한이 만료되었고, 자동으로 다시 열어도 해결되지 않았습니다. '다시 열기'로 한 번 더 시도해 보세요. 그래도 안 되면 이 페이지를 새로고침하세요.",
+      "webReopen": "다시 열기"
     },
     "log": {
       "title": "{name} 로그",
@@ -8807,6 +8528,9 @@
     "scopeMine": "내 대화",
     "scopeShared": "나에게 공유됨",
     "scopeTeam": "팀",
+    "scopeWorking": "작업 중",
+    "workingCount": "작업 중인 세션 {count}개",
+    "workingCountAwaiting": "작업 중인 세션 {count}개, 그중 {awaiting}개가 답변 대기 중",
     "sharedNewCount": "새 공유 {count}개",
     "sharedFilterPlaceholder": "제목으로 필터",
     "sharedEmpty": "아직 공유받은 대화가 없습니다",
@@ -9033,5 +8757,155 @@
   "DesktopOnly": {
     "message": "이 기능은 컴퓨터에서 사용하세요",
     "back": "뒤로"
+  },
+  "SkillsPage": {
+    "tabs": {
+      "builtin": "내장 스킬",
+      "mine": "내 스킬"
+    },
+    "search": "검색",
+    "refresh": "새로 고침",
+    "more": "더 보기",
+    "openCentralDir": "중앙 폴더 열기",
+    "openFolderFailed": "폴더를 열 수 없습니다",
+    "groups": {
+      "coding": "코드 개발",
+      "science": "과학 연구",
+      "office": "일상 업무",
+      "ui": "UI"
+    },
+    "otherAgents": "기타 에이전트",
+    "states": {
+      "blocked_by_real_directory": "같은 이름의 폴더가 있습니다",
+      "linked_elsewhere": "다른 곳을 가리키는 링크",
+      "broken": "끊어진 링크",
+      "copy": "복사본"
+    },
+    "showFolder": "해당 폴더 보기",
+    "moreFor": "{name} 추가 작업",
+    "installOfficecli": "OfficeCLI 설치",
+    "confirmUninstall": "OfficeCLI를 제거할까요?",
+    "rowSwitch": "{skill}, 대상: {agents}",
+    "rowPartial": "{total}개 중 {enabled}개 켜짐",
+    "agentSwitch": "{skill}: {agent}",
+    "groupSwitch": "{group}의 모든 스킬, 대상: {agents}",
+    "expand": "{skill} 펼치기",
+    "close": "닫기",
+    "closeSearch": "검색 닫기",
+    "failures": {
+      "folder": "같은 이름의 폴더가 이미 있습니다",
+      "link": "다른 곳을 가리키는 링크가 이미 있습니다",
+      "permission": "쓰기 권한이 없습니다",
+      "diskFull": "디스크가 가득 찼습니다",
+      "unknown": "성공하지 못했습니다",
+      "exists": "이 ID를 쓰는 스킬이 이미 있습니다",
+      "reserved": "내장 스킬이 쓰는 ID입니다",
+      "badName": "ID에는 영문자, 숫자, ‘-’, ‘_’, ‘.’만 쓸 수 있고 ‘.’으로 시작할 수 없습니다",
+      "gone": "이 스킬은 더 이상 여기에 없습니다",
+      "changed": "이 스킬이 다른 곳에서 변경되었습니다",
+      "empty": "내용이 비어 있습니다",
+      "tooLarge": "내용이 너무 큽니다",
+      "linkedOut": "다른 위치를 가리키는 링크라 여기서 편집할 수 없습니다",
+      "notSynced": "오피스 스킬이 아직 동기화되지 않았습니다",
+      "readDenied": "읽기 권한이 없습니다",
+      "unreadable": "읽을 수 없습니다",
+      "at": "{reason}: {path}"
+    },
+    "notices": {
+      "enabledPartial": "{ok}개를 활성화했고, {failed}개는 실패했습니다",
+      "disabledPartial": "{ok}개를 비활성화했고, {failed}개는 실패했습니다",
+      "failed": "{failed}개가 실패했습니다"
+    },
+    "confirmDisable": {
+      "title": "스킬 {count}개를 비활성화할까요?",
+      "body": "같은 이름의 내 폴더는 그대로 유지됩니다. 언제든지 다시 활성화할 수 있습니다."
+    },
+    "applyFailed": "변경 사항을 적용하지 못했습니다",
+    "loadFailed": "스킬 불러오기 실패",
+    "loading": "불러오는 중…",
+    "loadingContent": "콘텐츠 불러오는 중…",
+    "emptySearch": "현재 검색과 일치하는 항목이 없습니다.",
+    "enableAll": "모든 스킬 활성화",
+    "disableAll": "모든 스킬 비활성화",
+    "enable": "활성화",
+    "disable": "비활성화",
+    "cancel": "취소",
+    "copyToEdit": "복제해서 편집",
+    "openBackup": "사용자가 수정함: {skill} 백업 열기",
+    "openNameTaken": "이름 사용 중: 내 {skill} 열기",
+    "copyDialog": {
+      "title": "‘{name}’ 복제",
+      "confirm": "복제"
+    },
+    "mine": {
+      "new": "새로 만들기",
+      "newSkill": "새 스킬",
+      "importDisk": "디스크에서 가져오기",
+      "importDiskTitle": "가져올 스킬 폴더 선택",
+      "importAgent": "에이전트에서 가져오기",
+      "importSelected": "선택 항목 가져오기 ({count})",
+      "importEmpty": "이 에이전트에는 가져올 스킬이 없습니다.",
+      "importUnsupported": "이 에이전트는 스킬 디렉터리를 제공하지 않습니다.",
+      "alreadyImported": "이미 있음",
+      "importFailed": "스킬 가져오기 실패",
+      "imported": "{count}개의 스킬을 가져왔습니다",
+      "importedPartial": "{ok}개 가져옴, {failed}개 실패",
+      "agent": "에이전트",
+      "selectAll": "모두 선택 ({count})",
+      "select": "여러 개 선택",
+      "stopSelecting": "선택 끝내기",
+      "selectOne": "{name} 선택",
+      "selected": "{count}개 선택됨",
+      "byAgent": "에이전트별",
+      "edit": "편집",
+      "preview": "미리보기",
+      "reset": "초기화",
+      "save": "저장",
+      "saved": "저장됨",
+      "saveFailed": "저장하지 못했습니다: {reason}",
+      "delete": "삭제",
+      "copy": "복제",
+      "share": "다른 에이전트에서도 사용",
+      "shareAfterSave": "아직 저장 중입니다. 저장되면 공유합니다",
+      "shareNotSaved": "저장하지 못해 공유하지 않았습니다",
+      "openInWindow": "새 창에서 열기",
+      "usedBy": "사용하는 에이전트",
+      "place": "위치",
+      "skillId": "스킬 ID",
+      "newName": "새 스킬 ID",
+      "create": "만들기",
+      "noFolderSkills": "{agent}은(는) 폴더에서 스킬을 읽지 않습니다",
+      "source": "출처",
+      "sources": {
+        "all": "모든 출처",
+        "global": "전역",
+        "folders": "폴더",
+        "agents": "에이전트",
+        "builtin": "내장",
+        "bundled": "{agent} 기본 제공"
+      },
+      "backupName": "{name}(내가 수정함)",
+      "partialLoadFailed": "에이전트 {count}개를 불러오지 못했습니다: {reason}",
+      "retry": "다시 시도",
+      "empty": "아직 내 스킬이 없습니다",
+      "confirmDelete": {
+        "one": "‘{name}’을(를) 삭제할까요?",
+        "many": "스킬 {count}개를 삭제할까요?",
+        "libraryBody": "사용 중인 에이전트에서도 함께 제거되며 되돌릴 수 없습니다.",
+        "ownBody": "디스크에서 다음 항목을 삭제하며 되돌릴 수 없습니다."
+      },
+      "deleteFailed": "{count}개를 삭제하지 못했습니다",
+      "unsaved": {
+        "title": "‘{name}’에 저장하지 않은 변경 사항이 있습니다",
+        "stay": "계속 편집",
+        "discard": "저장하지 않고 나가기"
+      },
+      "saveAnyway": "그래도 저장",
+      "saveEmpty": "비우고 저장",
+      "saveAsk": {
+        "changed": "‘{name}’이(가) 다른 곳에서 변경되었습니다",
+        "empty": "‘{name}’의 내용을 비울까요?"
+      }
+    }
   }
 }

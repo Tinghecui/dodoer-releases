@@ -4,7 +4,9 @@
 // 「分享…」打开的同一个对话框。
 //
 // 打开时拉一次 `targets`（候选的人和组）和 `shares`（现在分享给了谁）：候选里
-// 去掉自己和已经分享过的；能按名字搜。确认发 `share`（勾上的人和组、一句说明），
+// 去掉自己和已经分享过的；能按名字搜。服务端有收件箱条目（`status.capabilities`
+// 带 `inbox_items`，抢先版收件箱第二步）时多一个「请对方」（意图），已经分享过的
+// 也留在候选里、标「已分享」，勾上它就是改它的意图。确认发 `share`（勾上的人和组、一句说明、意图），
 // 「现在分享给了谁」里逐个取消发带 `target` 的 `unshare`，「全部取消」发不带
 // `target` 的 `unshare`。服务端报错时原文显示在对话框里，对话框不关。
 //
@@ -33,6 +35,12 @@ import {
   type TeamShares,
   type TeamTargets,
 } from "@/lib/cowork/team"
+import { useCoworkText, type CoworkTextKey } from "@/lib/cowork/i18n"
+import {
+  SHARE_INTENTS,
+  useInboxItemsSupported,
+  type TeamShareIntent,
+} from "@/lib/cowork/inbox-items"
 import { useCoworkTeamStore } from "@/stores/cowork-team-store"
 import {
   Dialog,
@@ -61,7 +69,17 @@ interface Candidate {
   /** 人的登录名；组是空字符串。 */
   sub: string
   isGroup: boolean
+  /** 已经分享给它了（只在能改意图时留在候选里）。 */
+  current?: TeamShare
 }
+
+/** 意图在界面上的说法（`useCoworkText` 的键）。 */
+export const SHARE_INTENT_TEXT = {
+  fyi: "shareIntentFyi",
+  look: "shareIntentLook",
+  review: "shareIntentReview",
+  takeover: "shareIntentTakeover",
+} as const satisfies Record<TeamShareIntent, CoworkTextKey>
 
 function shareKey(share: TeamShare): string {
   return share.type === "user" ? `u:${share.name}` : `g:${share.id}`
@@ -73,13 +91,17 @@ function shareTarget(share: TeamShare): TeamShareTarget {
     : { type: "group", id: share.id }
 }
 
-/** 候选：组在前、人在后；去掉自己和已经分享过的。 */
+/**
+ * 候选：组在前、人在后；去掉自己。已经分享过的默认去掉；`keepShared`（能改
+ * 意图时）留着，带上那条分享（`current`）。
+ */
 export function shareCandidates(
   targets: TeamTargets,
   shares: TeamShare[],
-  me: string
+  me: string,
+  keepShared = false
 ): Candidate[] {
-  const shared = new Set(shares.map(shareKey))
+  const shared = new Map(shares.map((s) => [shareKey(s), s]))
   const groups: Candidate[] = targets.groups.map((g) => ({
     key: `g:${g.id}`,
     target: { type: "group", id: g.id },
@@ -96,7 +118,12 @@ export function shareCandidates(
       sub: u.name,
       isGroup: false,
     }))
-  return [...groups, ...users].filter((c) => !shared.has(c.key))
+  const all = [...groups, ...users]
+  if (!keepShared) return all.filter((c) => !shared.has(c.key))
+  return all.map((c) => {
+    const current = shared.get(c.key)
+    return current ? { ...c, current } : c
+  })
 }
 
 // 出错时记错误码，显示时按它写人话，不给员工看服务端原文。
@@ -119,8 +146,12 @@ export function ShareSessionDialog({
   title: string
 }) {
   const t = useTranslations("CoworkTeam")
+  const ct = useCoworkText()
   const me = useCoworkTeamStore((s) => s.status?.me.name ?? "")
   const available = useCoworkTeamStore((s) => s.available)
+  // 服务端有收件箱条目才给选意图：老控制面不认 intent。
+  const intents = useInboxItemsSupported()
+  const [intent, setIntent] = useState<TeamShareIntent>("fyi")
   const [targets, setTargets] = useState<TeamTargets | null>(null)
   const [shares, setSharesState] = useState<TeamShares | null>(null)
   // 拿到新的分享结果时顺手告诉顶栏的分享按钮分享给了几个对象（#1390）。
@@ -264,8 +295,11 @@ export function ShareSessionDialog({
   }, [open, available, onOpenChange])
 
   const candidates = useMemo(
-    () => (targets ? shareCandidates(targets, shares?.shares ?? [], me) : []),
-    [targets, shares, me]
+    () =>
+      targets
+        ? shareCandidates(targets, shares?.shares ?? [], me, intents)
+        : [],
+    [targets, shares, me, intents]
   )
 
   const visible = useMemo(() => {
@@ -293,10 +327,16 @@ export function ShareSessionDialog({
     [cancelShareRetry]
   )
 
-  const picked = useMemo(
-    () => candidates.filter((c) => selected.has(c.key)).map((c) => c.target),
+  const pickedCandidates = useMemo(
+    () => candidates.filter((c) => selected.has(c.key)),
     [candidates, selected]
   )
+  const picked = useMemo(
+    () => pickedCandidates.map((c) => c.target),
+    [pickedCandidates]
+  )
+  // 勾上的里面已经分享过的：意图会改成这次选的。
+  const pickedShared = pickedCandidates.filter((c) => c.current).length
 
   // 说明超了字数：字留着让用户自己删，「分享」不能点（#1466）。
   const noteLength = teamTextLength(note)
@@ -313,17 +353,21 @@ export function ShareSessionDialog({
     // 成功（含 3 秒后自动重试成功）就清空勾选和说明、关掉对话框。
     void run(
       async () => {
-        const next = await teamShare(sessionId, picked, trimmed || undefined)
+        // 老控制面不认意图：不带这个参数，和原来发的一模一样。
+        const next = intents
+          ? await teamShare(sessionId, picked, trimmed || undefined, intent)
+          : await teamShare(sessionId, picked, trimmed || undefined)
         if (!alive.current) return
         setShares(next)
         setSelected(new Set())
         setNote("")
+        setIntent("fyi")
         onOpenChangeRef.current(false)
       },
       true,
       true
     )
-  }, [picked, busy, note, run, sessionId, setShares])
+  }, [picked, busy, note, run, sessionId, setShares, intents, intent])
 
   const handleUnshare = useCallback(
     (target?: TeamShareTarget) => {
@@ -417,6 +461,16 @@ export function ShareSessionDialog({
                         <span className="min-w-0 flex-1 truncate">
                           {c.label}
                         </span>
+                        {c.current ? (
+                          <span
+                            data-share-candidate-shared=""
+                            className="shrink-0 text-xs text-muted-foreground"
+                          >
+                            {c.current.intent && c.current.intent !== "fyi"
+                              ? `${ct("shareAlreadyShared")} · ${ct(SHARE_INTENT_TEXT[c.current.intent])}`
+                              : ct("shareAlreadyShared")}
+                          </span>
+                        ) : null}
                         <span className="shrink-0 text-xs text-muted-foreground">
                           {c.isGroup ? t("shareGroupTag") : c.sub}
                         </span>
@@ -435,6 +489,43 @@ export function ShareSessionDialog({
                 aria-label={t("shareNotePlaceholder")}
                 className="min-h-12"
               />
+              {intents ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label
+                    htmlFor={`share-intent-${sessionId}`}
+                    className="text-muted-foreground"
+                  >
+                    {ct("shareIntentLabel")}
+                  </label>
+                  <select
+                    id={`share-intent-${sessionId}`}
+                    data-share-intent=""
+                    value={intent}
+                    disabled={busy}
+                    onChange={(event) => {
+                      cancelShareRetry()
+                      setIntent(event.target.value as TeamShareIntent)
+                    }}
+                    className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+                  >
+                    {SHARE_INTENTS.map((value) => (
+                      <option key={value} value={value}>
+                        {ct(SHARE_INTENT_TEXT[value])}
+                      </option>
+                    ))}
+                  </select>
+                  {pickedShared > 0 ? (
+                    <span
+                      data-share-intent-changes=""
+                      className="min-w-0 flex-1 text-muted-foreground"
+                    >
+                      {ct("shareIntentChanges", {
+                        count: String(pickedShared),
+                      })}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="flex items-start gap-2 text-xs">
                 {noteTooLong ? (
                   <p className="min-w-0 flex-1 text-destructive">
@@ -492,6 +583,14 @@ export function ShareSessionDialog({
                           {share.type === "group" ? (
                             <span className="ml-1.5 text-xs text-muted-foreground">
                               {t("shareGroupTag")}
+                            </span>
+                          ) : null}
+                          {share.intent && share.intent !== "fyi" ? (
+                            <span
+                              data-share-entry-intent={share.intent}
+                              className="ml-1.5 text-xs text-muted-foreground"
+                            >
+                              {ct(SHARE_INTENT_TEXT[share.intent])}
                             </span>
                           ) : null}
                         </span>

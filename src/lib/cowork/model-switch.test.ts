@@ -10,6 +10,7 @@ import type { ModelSwitchInfo } from "@/lib/types"
 import {
   appendModelSwitch,
   getModelSwitches,
+  lastAnsweredByOther,
   loadModelSwitches,
   modelSwitchChip,
   modelSwitchSentence,
@@ -72,6 +73,18 @@ describe("what a model switch says", () => {
     )
   })
 
+  it("names the model that answered and the one selected", () => {
+    const byOther = sw({
+      phase: "answered_by_other",
+      from_name: "Opus 5.6",
+      to_name: "Fable 5.2",
+    })
+    expect(modelSwitchSentence(zh, byOther)).toBe(
+      "这条是 Fable 5.2 答的，选的是 Opus 5.6"
+    )
+    expect(modelSwitchChip(zh, byOther)).toBeNull()
+  })
+
   it("puts the switch under way on the picker's chip", () => {
     expect(modelSwitchChip(zh, sw({ phase: "pending" }))?.label).toBe(
       "正在切换到 Fable…"
@@ -128,5 +141,40 @@ describe("the timeline store", () => {
     api.getConversationModelSwitches.mockRejectedValue(new Error("404"))
     await loadModelSwitches(7)
     expect(getModelSwitches(7)).toEqual([])
+  })
+})
+
+describe("a reply another model than the selected one gave", () => {
+  const byOther = (id: string, at: string) =>
+    sw({ id, phase: "answered_by_other", at })
+  const asPicked = (id: string, at: string) =>
+    sw({ id, phase: "answered_as_picked", at })
+
+  it("stands until the selected model answers again", () => {
+    const first = byOther("a1", "2026-11-15T06:00:00Z")
+    const back = asPicked("a2", "2026-11-15T07:00:00Z")
+    const again = byOther("a3", "2026-11-15T08:00:00Z")
+    expect(lastAnsweredByOther([])).toBeNull()
+    expect(lastAnsweredByOther([first])).toBe(first)
+    // A switch after it is not a reply.
+    const switched = sw({ id: "s1", at: "2026-11-15T06:30:00Z" })
+    expect(lastAnsweredByOther([first, switched])).toBe(first)
+    expect(lastAnsweredByOther([first, back])).toBeNull()
+    expect(lastAnsweredByOther([first, back, again])).toBe(again)
+  })
+
+  it("is a line under that reply; the selected model answering is none", () => {
+    appendModelSwitch(3, byOther("a1", "2026-11-15T06:00:30Z"))
+    appendModelSwitch(3, asPicked("a2", "2026-11-15T07:00:30Z"))
+    const kept = getModelSwitches(3)
+    expect(kept.map((s) => s.id)).toEqual(["a1", "a2"])
+    const turns = [
+      { id: "u1", timestamp: "2026-11-15T06:00:00Z" },
+      { id: "u2", timestamp: "2026-11-15T07:00:00Z" },
+    ]
+    const { before, tail } = placeModelSwitches(kept, turns, false)
+    // Above the next message, which is right under the reply it is about.
+    expect(before.get("u2")?.map((s) => s.id)).toEqual(["a1"])
+    expect(tail).toEqual([])
   })
 })

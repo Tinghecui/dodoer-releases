@@ -281,7 +281,7 @@ pub fn client_config() -> Option<ClientTelemetry>;
 - 本机工作区（2026-11-15 起）：本机后端是 app 带着的 `codeg-server` 子进程（`local_daemon.rs`，默认的 child 模式），它启动时照第 5.1 节的规则开遥测——发版的包里有内置地址，所以默认开，environment `desktop-local`，用户是安装编号，release 是 app 用 `CODEG_TELEMETRY_RELEASE` 交给它的 `dodoer-desktop@<桌面版本>`（和崩溃报告同名，桌面包里没有 `COWORK-VERSION`；2026-11-17 以前是上游的 `codeg@0.43.0`），本机窗口经 `cowork_info.telemetry.release` 用同一个。本机窗口只问它要 `cowork_info.telemetry` 这一项（`loadLocalDaemonTelemetry`，`cowork_info` 的其他内容不用，本机工作区不因此变成 CoTeam 工作区），有就启动前端遥测（`surface=desktop-local`），信封经子进程的 `/api/telemetry_envelope` 转发，和远端窗口走同一个代理。内嵌 daemon 模式不报（第 2 节）。
 - 桌面端自己的进程：崩溃和卡死、软件更新的记录，见下面。Rust 代理的连接断开还没做。
 
-**开关**：设置 → 通用 →「发送诊断数据（崩溃、卡死、报错）」，桌面端的总开关，**默认开**。存在 `~/.codeg/preferences.json` 的 `diagnostics`：没有这一项 = 开，只有用户自己关掉才写 `false`。关掉时：崩溃和卡死不记、不发，攒着的删掉（立刻生效）；app 下次启动子进程时给它 `CODEG_TELEMETRY=off`，本机后端和本机窗口都不报（下次启动 CoTeam 后生效，开关下面写着）。#290 的 `crash_reports` 那一项不再读：它默认是 `false`，存过任何设置的文件里都有，分不出是不是用户自己关的。
+**开关**：设置 → 系统 →「发送诊断数据（崩溃、卡死、报错）」，桌面端的总开关，**默认开**。存在 `~/.codeg/preferences.json` 的 `diagnostics`：没有这一项 = 开，只有用户自己关掉才写 `false`。关掉时：崩溃和卡死不记、不发，攒着的删掉（立刻生效）；app 下次启动子进程时给它 `CODEG_TELEMETRY=off`，本机后端和本机窗口都不报（下次启动 CoTeam 后生效，开关下面写着）。#290 的 `crash_reports` 那一项不再读：它默认是 `false`，存过任何设置的文件里都有，分不出是不是用户自己关的。
 
 #### 桌面端自己的进程：崩溃和卡死（2026-11-15）
 

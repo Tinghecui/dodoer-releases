@@ -2204,7 +2204,7 @@ pub struct CodexWorkspaceWrite {
 /// `absent` vs `null` for a nullable field: serde folds both into `None` on a
 /// plain `Option<T>`, so a field that must distinguish "not sent" from "sent as
 /// null" needs `Option<Option<T>>` plus this deserializer.
-fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -2568,6 +2568,21 @@ pub struct AgentSkillLocation {
     pub exists: bool,
 }
 
+/// Where a listed skill comes from, for the Skills settings page.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSkillOrigin {
+    /// One of codeg's bundled packs (see `pack`), linked in from the central
+    /// store.
+    Builtin,
+    /// The user's own, in one of the agent's global skill dirs.
+    Global,
+    /// The user's own, in a project folder.
+    Folder,
+    /// Shipped by the agent CLI itself; read-only.
+    AgentBundled,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentSkillItem {
     pub id: String,
@@ -2582,6 +2597,59 @@ pub struct AgentSkillItem {
     /// `~/.codex/skills/.system/*`). Surfaced so the UI can show them but
     /// refuse to edit or delete; the backend also refuses such writes.
     pub read_only: bool,
+    // The fields below were added for the merged Skills page; a client that
+    // does not know them ignores them.
+    pub origin: AgentSkillOrigin,
+    /// `experts` / `science` / `office` / `ui` when `origin` is `Builtin`.
+    pub pack: Option<&'static str>,
+    /// What the entry points at, when it is a link rather than a real
+    /// directory or file.
+    pub link_target: Option<String>,
+    /// The skill's files live in codeg's central store (`~/.codeg/skills`):
+    /// the agent's entry is codeg's link, and editing it edits the shared copy.
+    pub managed: bool,
+    /// Where the skill really is, every link on the way followed. Entries with
+    /// the same one are the same skill.
+    pub real_path: String,
+    /// Where the entry itself really is: `path` with the links above it
+    /// followed, but not the entry's own. Two agents whose skill directories
+    /// are one directory list one entry twice; removing it once removes both.
+    pub entry_path: String,
+}
+
+/// The one skill on disk a client means, as its listing showed it. An agent can
+/// have several of one id across its directories: given this, reading, saving
+/// and deleting go to that one, or, when it is not there any more, to none.
+/// Without it they take the first of that id, as they always have.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedSkill {
+    /// [`AgentSkillItem::path`].
+    pub path: String,
+    /// [`AgentSkillItem::real_path`]. A link at `path` that points somewhere
+    /// else by now, or that a folder has replaced, is not the one meant.
+    #[serde(default)]
+    pub real_path: Option<String>,
+    /// For a save: what the file held when it was opened. Holding anything else
+    /// now, it was changed by someone else since, and is left as it is.
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub anyway: Option<SaveAnyway>,
+}
+
+/// What the user was asked about a save and said yes to. Only for a save that
+/// says what the file held when it was opened; without that nothing is asked.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SaveAnyway {
+    /// Someone else changed the skill since it was opened.
+    pub changed: bool,
+    /// What they changed it to could not be shown to the user, not being UTF-8:
+    /// `changed` is then only for that, not for anything readable there by now.
+    pub unreadable: bool,
+    /// The save leaves nothing of what the skill holds.
+    pub empty: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2590,6 +2658,19 @@ pub struct AgentSkillsListResult {
     pub message: Option<String>,
     pub locations: Vec<AgentSkillLocation>,
     pub skills: Vec<AgentSkillItem>,
+}
+
+/// One agent's own skills in one place, in the listing the Skills page's
+/// "Mine" tab reads (`acp_list_own_skills`).
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentOwnSkills {
+    pub agent_type: crate::models::AgentType,
+    /// The folder asked about; `None` for the agent's global directories.
+    pub workspace_path: Option<String>,
+    pub skills: Vec<AgentSkillItem>,
+    /// Why part of this place could not be read. What could be read is still
+    /// in `skills`.
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

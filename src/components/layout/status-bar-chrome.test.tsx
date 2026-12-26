@@ -602,7 +602,7 @@ describe("StatusBarChrome", () => {
     // 自己这边的开关照样开着；只提示服务器那边没开成。
     expect(toggle).toHaveAttribute("aria-checked", "true")
     expect(mocks.toast.error).toHaveBeenCalledWith(
-      expect.stringContaining("Settings → Collaboration")
+      expect.stringContaining("Settings → Built-in browser")
     )
   })
 

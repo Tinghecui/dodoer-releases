@@ -37,6 +37,7 @@ import { acpUpdateKimiCodeConfig } from "@/lib/api"
 import { isLocalDesktop, revealItemInDir } from "@/lib/platform"
 import type { AcpAgentInfo, ProviderModelsProtocol } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { usePanelUnsaved } from "@/components/settings/panel-unsaved"
 
 const KIMI_BASE_URL_INTERNATIONAL = "https://api.moonshot.ai/v1"
 const KIMI_BASE_URL_CHINA = "https://api.moonshot.cn/v1"
@@ -555,6 +556,11 @@ export function KimiCodeConfigPanel({
   const dirty = useMemo(
     () => !kimiDraftEquals(draft, savedDraft),
     [draft, savedDraft]
+  )
+  usePanelUnsaved(
+    dirty ||
+      customEffort.trim() !== "" ||
+      rawConfig !== (config.rawConfigToml ?? "")
   )
   const overridingEnvKeys = useMemo(
     () => kimiOverridingEnvKeys(agent.env),

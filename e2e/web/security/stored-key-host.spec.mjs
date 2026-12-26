@@ -48,7 +48,7 @@ test("S13 已保存密钥不发往别的地址", async ({ page }) => {
       "设置页把地址改成别的主机、不填密钥去取模型列表，提示地址和已保存的不一致",
       "改了供应商地址后用已保存的密钥取模型列表没有提示地址不一致",
       async () => {
-        await page.goto(`${ME.url}/settings/model-providers`)
+        await page.goto(`${ME.url}/settings/agents?tab=providers`)
         const row = page
           .locator("div.rounded-md.border")
           .filter({ hasText: PROVIDER })

@@ -48,7 +48,11 @@ import {
   appendToStoredQueue,
   liveQueueRegistered,
 } from "@/lib/cowork/message-queue-storage"
-import { ModelSwitchContext } from "@/lib/cowork/model-switch"
+import {
+  AnsweredByOtherContext,
+  ModelSwitchContext,
+  useAnsweredByOther,
+} from "@/lib/cowork/model-switch"
 import {
   buildSteerPayload,
   extractUserImagesFromDraft,
@@ -1400,6 +1404,7 @@ export function CanvasConversationSurface({
   // Cowork fork: as in the tab view, the picker shows a model switch under
   // way (`model-switch.ts`).
   const modelSwitch = connIsForOtherAgent ? null : conn.modelSwitch
+  const lastByOther = useAnsweredByOther(dbConversationId)
   const surface = (
     <div className={cn("flex h-full min-h-0 w-full flex-col", className)}>
       {/* `nowheel` keeps the transcript's own scroll from being eaten by the
@@ -1532,7 +1537,9 @@ export function CanvasConversationSurface({
   )
   return (
     <ModelSwitchContext.Provider value={modelSwitch}>
-      {surface}
+      <AnsweredByOtherContext.Provider value={lastByOther}>
+        {surface}
+      </AnsweredByOtherContext.Provider>
     </ModelSwitchContext.Provider>
   )
 }

@@ -29,6 +29,10 @@ import {
   acpPatchCustomAgent,
   type CustomAgentInfo,
 } from "@/lib/api"
+import {
+  usePanelReread,
+  usePanelUnsaved,
+} from "@/components/settings/panel-unsaved"
 
 const SHARED_STORE_SWITCH_ID = "custom-agent-skills-shared-store"
 const SKILLS_DIR_INPUT_ID = "custom-agent-skills-dir"
@@ -48,6 +52,13 @@ export function CustomAgentSkillsToggle({
   // check.
   const [dirDraft, setDirDraft] = useState("")
   const mountedRef = useRef(true)
+  const dirDirty = info !== null && dirDraft.trim() !== (info.skillsDir ?? "")
+  usePanelUnsaved(dirDirty)
+  const dirDirtyRef = useRef(dirDirty)
+  useEffect(() => {
+    dirDirtyRef.current = dirDirty
+  }, [dirDirty])
+  const reread = usePanelReread(dirDirty || saving)
 
   useEffect(() => {
     mountedRef.current = true
@@ -57,7 +68,8 @@ export function CustomAgentSkillsToggle({
         if (cancelled) return
         const found = list.find((a) => a.registryId === registryId) ?? null
         setInfo(found)
-        setDirDraft(found?.skillsDir ?? "")
+        // 重读还在路上就开始打字了：打的字留着
+        if (!dirDirtyRef.current) setDirDraft(found?.skillsDir ?? "")
       })
       .catch(() => {
         // Leave the card hidden; the surrounding page already surfaces
@@ -67,7 +79,7 @@ export function CustomAgentSkillsToggle({
       cancelled = true
       mountedRef.current = false
     }
-  }, [registryId])
+  }, [registryId, reread])
 
   // Each handler patches ONLY the declaration it owns. `acpPatchCustomAgent`
   // re-reads the definition and carries the rest across, so this card can
@@ -120,8 +132,6 @@ export function CustomAgentSkillsToggle({
   }, [dirDraft, info])
 
   if (!info) return null
-
-  const dirDirty = dirDraft.trim() !== (info.skillsDir ?? "")
 
   // The two declarations are one decision ("where does this agent read skills
   // from"), so they share a card and the hairline between them, rather than

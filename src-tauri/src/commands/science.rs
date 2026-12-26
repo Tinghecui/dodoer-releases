@@ -46,8 +46,8 @@ use crate::commands::acp::{
 // (same boundary office_tools.rs uses). The central store is shared, so science
 // installs into `central_experts_dir()` too.
 use crate::commands::experts::{
-    central_experts_dir, classify_link, create_link_raw, path_is_symlink, read_link_target,
-    ExpertInstallStatus, ExpertLinkState, LinkOp, LinkOpResult,
+    central_experts_dir, classify_link, clear_dangling_link, create_link_raw, path_is_symlink,
+    read_link_target, ExpertInstallStatus, ExpertLinkState, LinkOp, LinkOpResult,
 };
 use crate::models::agent::AgentType;
 
@@ -64,7 +64,10 @@ const SCIENCE_TOML: &str = "science.toml";
 pub enum ScienceError {
     #[error("science skill not found: {0}")]
     NotFound(String),
-    #[error("agent does not support skills: {0:?}")]
+    #[error(
+        "agent does not support skills: {0:?}{why}",
+        why = crate::acp::claude_skill_dirs::unusable_config_dir_note(.0)
+    )]
     UnsupportedAgent(AgentType),
     #[error("a real directory already exists at '{path}' — delete or rename it first")]
     NameCollision { path: String },
@@ -603,6 +606,7 @@ pub async fn science_list() -> Result<Vec<ScienceListItem>, ScienceError> {
 pub async fn science_get_install_status(
     skill_id: String,
 ) -> Result<Vec<ExpertInstallStatus>, ScienceError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let skill_id =
         validate_skill_id(&skill_id).map_err(|e| ScienceError::InvalidId(e.to_string()))?;
     let _ = find_metadata(&skill_id)?; // ensure it exists in the bundle
@@ -693,6 +697,7 @@ fn link_one_locked(
     if let Some(parent) = link_path.parent() {
         fs::create_dir_all(parent)?;
     }
+    clear_dangling_link(&link_path, &central)?;
 
     let mut copy_mode = false;
     match create_link_raw(&central, &link_path) {
@@ -746,6 +751,7 @@ pub async fn science_link_to_agent(
     skill_id: String,
     agent_type: AgentType,
 ) -> Result<ExpertInstallStatus, ScienceError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     link_one_locked(&skill_id, agent_type)
 }
@@ -755,6 +761,7 @@ pub async fn science_unlink_from_agent(
     skill_id: String,
     agent_type: AgentType,
 ) -> Result<(), ScienceError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     unlink_one_locked(&skill_id, agent_type)
 }
@@ -773,6 +780,12 @@ fn unlink_one_locked(skill_id: &str, agent_type: AgentType) -> Result<(), Scienc
         .map_err(|_| ScienceError::UnsupportedAgent(agent_type))?;
 
     let central = science_central_path(&skill_id);
+    // The other config dir first, under the lock a carry-over takes: a link
+    // left there would be carried straight back, so one that cannot be
+    // removed fails the disable before anything else is touched.
+    let _links = crate::acp::claude_skill_dirs::links_guard();
+    crate::acp::claude_skill_dirs::unlink_in_siblings(agent_type, &skill_id, &central)
+        .map_err(ScienceError::Io)?;
     let mut removed = false;
     for dir in dirs {
         let candidate = dir.join(&skill_id);
@@ -812,6 +825,7 @@ fn unlink_one_locked(skill_id: &str, agent_type: AgentType) -> Result<(), Scienc
 /// state non-local — see the office/experts shared-dir note).
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn science_apply_links(ops: Vec<LinkOp>) -> Result<Vec<LinkOpResult>, ScienceError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     let mut out = Vec::with_capacity(ops.len());
     for op in ops {
@@ -849,6 +863,7 @@ pub async fn science_apply_links(ops: Vec<LinkOp>) -> Result<Vec<LinkOpResult>, 
 /// matrix UI render the whole grid from a single round-trip.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn science_list_all_install_statuses() -> Result<Vec<ExpertInstallStatus>, ScienceError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let agents = supported_agents();
     let mut out = Vec::with_capacity(bundled_metadata().len() * agents.len());
     for meta in bundled_metadata() {

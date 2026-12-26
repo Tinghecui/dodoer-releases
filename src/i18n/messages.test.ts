@@ -218,7 +218,7 @@ describe("中文界面里我们自己的文字不留英文（#2456）", () => {
       expect(messages.SettingsShell.nav.skills).not.toBe(
         en.SettingsShell.nav.skills
       )
-      expect(messages.SkillsSettings.title).not.toBe(en.SkillsSettings.title)
+      expect(messages.SkillsPage.tabs.mine).not.toBe(en.SkillsPage.tabs.mine)
       expect(messages.AcpAgentSettings.title).not.toMatch(/Agent SDK管理/)
     }
   )

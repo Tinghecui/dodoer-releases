@@ -107,7 +107,6 @@ import {
 } from "@/components/conversations/sidebar-tag-filter"
 import { SidebarSectionOrderControl } from "./sidebar-section-order-control"
 import { cn } from "@/lib/utils"
-import { SidebarBell } from "@/components/conversations/sidebar-bell"
 import { PrStatusPoller } from "@/components/conversations/pr-status-poller"
 import { setPrStatusEnabled, usePrStatusStore } from "@/stores/pr-status-store"
 import { formatBadgeCount } from "@/components/conversations/sidebar-unread-badge"
@@ -115,6 +114,7 @@ import {
   TeamScopeSwitch,
   useTeamScope,
 } from "@/components/cowork/team-scope-switch"
+import { ChangelogHint } from "@/components/cowork/changelog-hint"
 import { SharedWithMeList } from "@/components/cowork/shared-with-me-list"
 import {
   TeamMembersList,
@@ -125,7 +125,6 @@ import {
   waitForOwnConversation,
 } from "@/components/cowork/team-inbox"
 import { TeamConnectHint } from "@/components/cowork/team-connect-hint"
-import { useCoworkTeamPolling } from "@/lib/cowork/team"
 import { WebOfflineBadge } from "@/components/connection/web-offline-badge"
 import { useWebOffline } from "@/hooks/use-web-offline"
 import { openSharedItem } from "@/stores/cowork-team-store"
@@ -393,13 +392,15 @@ export function Sidebar({
   // folded away. Defaults to unfolded (the mount effect applies a persisted
   // fold), so a user who never folded them sees no flash.
   const [navFolded, setNavFolded] = useState(false)
-  // #1879：铃铛（按活动排的会话列表）开没开存在本机，默认关；挂载后由下面的
-  // effect 读回来。手机上侧栏是抽屉，关上就卸载，不存的话每次都回到分组视图。
+  // #1879：会话列表按时间排（不按文件夹分组）开没开，存在本机，默认关；挂载后由
+  // 下面的 effect 读回来。手机上侧栏是抽屉，关上就卸载，不存的话每次都回到分组
+  // 视图。原来是头部铃铛的开关，现在是「显示选项」菜单里的「按文件夹 / 按时间」，
+  // 存的还是同一个键，按过铃铛的人照旧按时间。
   const [sessionActivity, setSessionActivity] = useState(false)
-  // Cowork（#1235）：CoTeam 部署下的团队功能。探测和 summary 轮询从侧栏起；
-  // 不可用时范围切换不画、一律是「我的」，下面的会话列表和原来完全一样。
-  // 手机抽屉里也一样（#2171）：探测、轮询、切换、收件箱都和宽屏相同。
-  useCoworkTeamPolling()
+  // Cowork（#1235）：CoTeam 部署下的团队功能。不可用时范围切换不画、一律是
+  // 「我的」，下面的会话列表和原来完全一样。手机抽屉里也一样（#2171）。探测和
+  // summary 轮询不在这里起（U1）：手机抽屉一关侧栏就卸掉，改由一直挂着的左上角
+  // 按钮起（`useTeamInboxChromeUnread`）。
   const { scope: teamScope, setScope: setTeamScope } = useTeamScope()
   // 手机上点开分享、团队、收件箱里的一条：先收起抽屉，再盖上只读视图，免得
   // 抽屉的关闭动画和视图叠在一起、或者抽屉盖在视图上面。
@@ -477,11 +478,11 @@ export function Sidebar({
     saveNavFolded(next)
   }, [navFolded])
 
-  const handleToggleSessionActivity = useCallback(() => {
-    const next = !sessionActivity
+  const handleSetListBy = useCallback((value: string) => {
+    const next = value === "time"
     setSessionActivity(next)
     saveSessionActivity(next)
-  }, [sessionActivity])
+  }, [])
 
   /** Run `action` against the conversation list once it is mounted. */
   const runListAction = useCallback(
@@ -620,14 +621,11 @@ export function Sidebar({
       )}
     >
       {/* jenny fork: one row at the window-chrome buttons' own 2px rhythm —
-          toggle, search, the bell (awaiting / running / unread counts), the
-          team inbox with its unread count (Cowork, only when the team is
-          available), then the list tools — so no gap opens inside it at any
-          width; the empty space after the tools is the header's own drag
-          region. The sidebar minimum is
-          sized (and zoom-scaled) to hold this row (`resolveSidebarMinWidth`).
-          The wrap is only a fallback against clipping (e.g. an unusually wide
-          count); each row is the 46px head. */}
+          toggle, search, then the list tools — so no gap opens inside it at
+          any width; the empty space after the tools is the header's own drag
+          region. The sidebar minimum (`resolveSidebarMinWidth`, zoom-scaled)
+          is wider than this row needs. The wrap is only a fallback against
+          clipping; each row is the 46px head. */}
       <div
         data-tauri-drag-region
         className={cn(
@@ -657,7 +655,7 @@ export function Sidebar({
           </div>
         ) : (
           // Reserve up to the end of the fixed left overlay's buttons (less the
-          // `pl-2` already in front of it) so the bell lands right after search;
+          // `pl-2` already in front of it) so the tools land right after search;
           // the empty reserved space is a window-drag region.
           <div
             data-tauri-drag-region
@@ -665,20 +663,10 @@ export function Sidebar({
             style={{ width: leftReserve }}
           />
         )}
-        <SidebarBell
-          pressed={sessionActivity}
-          onClick={handleToggleSessionActivity}
-        />
-        {/* Cowork（#1235）：团队收件箱，铃铛右边；团队功能不可用时不画。
-            手机抽屉里也有（#2171），点开一条时收起抽屉。 */}
-        <TeamInbox
-          onOpenOwnSession={openOwnTeamSession}
-          onOpenEntry={closeDrawerOnMobile}
-        />
         {/* One row at the window-chrome buttons' 2px rhythm — toggle,
-            search, the bell, the team inbox, then the list tools — with no gap
-            opening inside it at any width; the empty space after the tools is the header's
-            own drag region. */}
+            search, then the list tools — with no gap opening inside it at
+            any width; the empty space after the tools is the header's own
+            drag region. */}
         <div
           data-sidebar-header-controls
           className={cn(
@@ -865,6 +853,33 @@ export function Sidebar({
                 {t("tabsFollowFolder")}
               </DropdownMenuCheckboxItem>
               <DropdownMenuSeparator />
+              {/* Cowork: what the header's bell used to switch. By folder is
+                  the grouped list; by time is every session in one list by
+                  last activity. It applies to "Mine": the Working scope is
+                  always by folder, so the choice is not offered there. */}
+              {teamScope !== "working" && (
+                <>
+                  <DropdownMenuLabel>{t("listBy")}</DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={sessionActivity ? "time" : "folder"}
+                    onValueChange={handleSetListBy}
+                  >
+                    <DropdownMenuRadioItem
+                      value="folder"
+                      onSelect={(event) => event.preventDefault()}
+                    >
+                      {t("listByFolder")}
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem
+                      value="time"
+                      onSelect={(event) => event.preventDefault()}
+                    >
+                      {t("listByTime")}
+                    </DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                  <DropdownMenuSeparator />
+                </>
+              )}
               <DropdownMenuLabel>{t("sortBy")}</DropdownMenuLabel>
               <DropdownMenuRadioGroup
                 value={sortMode}
@@ -924,6 +939,13 @@ export function Sidebar({
               </kbd>
             ) : null
           }
+        />
+        {/* Cowork（#1235，U1）：团队收件箱一行，带字和未读数，在下面的折叠开关
+            上面，收起功能入口时它还在；团队功能不可用、没有收件箱时不画。手机抽屉
+            里也有（#2171），点开一条时收起抽屉。 */}
+        <TeamInbox
+          onOpenOwnSession={openOwnTeamSession}
+          onOpenEntry={closeDrawerOnMobile}
         />
         {/* jenny fork: folds the quick links below — every route row —
             away in one click; New chat stays, as the block's
@@ -1078,12 +1100,14 @@ export function Sidebar({
 
       {/* On mobile, clicking a conversation card auto-closes the Drawer */}
       <div
+        data-sidebar-list-slot=""
         // Glass: the list fades out at the bottom instead of a divider.
         // Cowork：切到别的范围时会话列表只藏起来、不卸载（展开状态、定位都还在）。
         className={cn(
           "flex flex-col flex-1 min-h-0 overflow-hidden pt-1.5",
           !isMobile && "glass-fade-bottom",
-          teamScope !== "mine" && "hidden"
+          // 「工作中」用的是同一个列表，只是换了喂进去的会话。
+          teamScope !== "mine" && teamScope !== "working" && "hidden"
         )}
         onClick={
           isMobile
@@ -1096,7 +1120,13 @@ export function Sidebar({
             : undefined
         }
       >
-        <SidebarTagFilterBar filter={tagFilter} onChange={handleSetTagFilter} />
+        {/* 「工作中」不跟标签筛选走（等你批准的会话不能被筛掉），筛选条也不画。 */}
+        {teamScope !== "working" && (
+          <SidebarTagFilterBar
+            filter={tagFilter}
+            onChange={handleSetTagFilter}
+          />
+        )}
         <SidebarConversationList
           ref={listRef}
           showCompleted={showCompleted}
@@ -1106,6 +1136,7 @@ export function Sidebar({
           sectionOrder={sectionOrder}
           tagFilter={tagFilter}
           sessionActivity={sessionActivity}
+          working={teamScope === "working"}
         />
         <PrStatusPoller />
       </div>
@@ -1115,6 +1146,7 @@ export function Sidebar({
       )}
       {/* 「团队」档（组长才有）：按成员分层折叠，点一行同样盖上只读视图。 */}
       {teamScope === "team" && <TeamMembersList onOpen={openTeamFromList} />}
+      <ChangelogHint />
       {/* Glass: the status bar's left half (quick actions, conversation
           count) sits at the foot of the pane. */}
       {!isMobile && footer && (

@@ -3,6 +3,7 @@
 import {
   Fragment,
   useContext,
+  useEffect,
   useId,
   useState,
   type FocusEvent,
@@ -22,12 +23,22 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { ModelOptionList } from "@/components/chat/model-option-list"
+import { AnsweredByOtherDot } from "@/components/chat/answered-by-other-dot"
 import { SelectorTooltip } from "@/components/chat/selector-tooltip"
 import { UPWARD_POPOVER_MAX_HEIGHT_CLASS } from "@/components/chat/composer/upward-menu"
 import { useScrollbarSafeDismiss } from "@/hooks/use-scrollbar-safe-dismiss"
 import { flattenModelGroups } from "@/lib/model-config-groups"
+import { primeSelfCcr, useSelfCcrNewVersion } from "@/lib/cowork/ai-accounts"
+import { noteCcrModels, useCcrModelsAdded } from "@/lib/cowork/ccr-models"
 import { useCoworkText } from "@/lib/cowork/i18n"
-import { ModelSwitchContext, modelSwitchChip } from "@/lib/cowork/model-switch"
+import { useCachedCoworkInfo } from "@/lib/cowork/info"
+import {
+  AnsweredByOtherContext,
+  isAnsweredByOther,
+  ModelSwitchContext,
+  modelSwitchChip,
+} from "@/lib/cowork/model-switch"
+import { openModelsAccountsSettings } from "@/lib/cowork/sign-in"
 import type {
   SessionChoiceSetting,
   SessionSetting,
@@ -80,10 +91,36 @@ export function SessionSettingsPicker({
   // value shown stays the one the agent reports (see `model-switch.ts`).
   const modelSwitch = useContext(ModelSwitchContext)
   const switchChip = modelSwitchChip(coworkT, modelSwitch)
+  const lastByOther = useContext(AnsweredByOtherContext)
   // Keep the popover open while one of its scrollbars is dragged — see
   // `useScrollbarSafeDismiss`.
   const { contentRef, onPointerDownOutside, onFocusOutside } =
     useScrollbarSafeDismiss()
+
+  // Cowork fork: ccr only concerns Claude, behind the portal. Opening the
+  // popover asks the control plane (at most once in a while) whether there is
+  // a newer ccr, and hands over the model list this session reports so a past
+  // update can tell which models it added (see `ccr-models.ts`).
+  const ccrApplies =
+    useCachedCoworkInfo()?.portal === true && agentType === "claude_code"
+  const ccrNewVersion = useSelfCcrNewVersion()
+  const ccrModelsAdded = useCcrModelsAdded()
+  const modelSetting = settings.find(
+    (setting) => setting.kind !== "switch" && setting.isModel
+  )
+  const modelGroups =
+    modelSetting && modelSetting.kind !== "switch" ? modelSetting.groups : null
+  useEffect(() => {
+    if (!ccrApplies || !open) return
+    primeSelfCcr()
+    if (modelGroups) {
+      noteCcrModels(
+        modelGroups.flatMap((group) =>
+          group.options.map(({ value, name }) => ({ value, name }))
+        )
+      )
+    }
+  }, [ccrApplies, open, modelGroups])
 
   // A popover left open over a session that lost its settings would reopen
   // the moment they come back.
@@ -110,6 +147,15 @@ export function SessionSettingsPicker({
       return `${setting.title} ${value}`
     })
     .join(", ")}`
+  // Cowork fork: the last reply came from another model than the one shown.
+  const answeredByOther = settings.find((setting) =>
+    isAnsweredByOther(setting, lastByOther)
+  )
+  const byOtherHint =
+    answeredByOther && lastByOther && !switchChip
+      ? coworkT("modelAnsweredByOtherHint", { model: lastByOther.to_name })
+      : null
+  const hint = switchChip?.hint ?? byOtherHint
   const parts = settings.filter((setting) => setting.summary)
   const switching = (setting: SessionSetting) =>
     switchChip !== null &&
@@ -120,15 +166,12 @@ export function SessionSettingsPicker({
     <Popover open={open} onOpenChange={setOpen}>
       {/* Suppressed while the popover is open — it is non-modal, so the chip
           keeps taking hover underneath it (see SelectorTooltip). */}
-      <SelectorTooltip
-        label={switchChip?.hint ?? t("agentSettings")}
-        suppressed={open}
-      >
+      <SelectorTooltip label={hint ?? t("agentSettings")} suppressed={open}>
         <PopoverTrigger asChild>
           <Button
             variant="ghost"
             size="xs"
-            aria-label={switchChip ? `${label}. ${switchChip.hint}` : label}
+            aria-label={hint ? `${label}. ${hint}` : label}
             // A pill tinted with the theme color chosen in Appearance
             // settings (`--primary`), translucent so it also sits over a
             // workspace background image. Hover and the open popover deepen
@@ -178,6 +221,9 @@ export function SessionSettingsPicker({
                     >
                       {summary}
                     </span>
+                    {byOtherHint && setting === answeredByOther ? (
+                      <AnsweredByOtherDot className="ml-1.5" />
+                    ) : null}
                   </Fragment>
                 )
               })}
@@ -249,6 +295,37 @@ export function SessionSettingsPicker({
             })}
           </div>
         </ScrollArea>
+        {/* Cowork fork：从这里走到设置 → 智能体（门户后面，顶上的「模型和账户」
+            展开这个智能体那一栏）。放在滚动区外面，列表再长也看得见；只是一个
+            普通按钮，不是又一层 Radix 浮层（见上面组件说明）。 */}
+        <div className="shrink-0 border-t p-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 w-full justify-start gap-1.5 px-2 text-xs font-normal text-muted-foreground"
+            onClick={() => {
+              setOpen(false)
+              openModelsAccountsSettings(agentType)
+            }}
+          >
+            <Cog className="size-3.5" aria-hidden />
+            {coworkT("manageModelsAccounts")}
+            {ccrApplies && ccrNewVersion && (
+              <span className="ml-auto text-amber-700 dark:text-amber-400">
+                {coworkT("ccrNewVersionBadge")}
+              </span>
+            )}
+          </Button>
+          {ccrApplies && ccrModelsAdded && (
+            <p className="px-2 pb-1 text-xs text-muted-foreground">
+              {coworkT("aiAccCcrModelsAdded", {
+                models: ccrModelsAdded.added.join(
+                  coworkT("ccrModelsSeparator")
+                ),
+              })}
+            </p>
+          )}
+        </div>
       </PopoverContent>
     </Popover>
   )
@@ -486,8 +563,13 @@ function ListSetting({
         ),
       }
     : null
+  // The model shown is not the one answering: picking it again sends it.
+  const answeredByOther = isAnsweredByOther(
+    setting,
+    useContext(AnsweredByOtherContext)
+  )
   const commit = (value: string) => {
-    if (value !== setting.currentValue || switchInFlight)
+    if (value !== setting.currentValue || switchInFlight || answeredByOther)
       onChange(setting.target, value)
     if (setting.isModel) onModelPicked()
   }

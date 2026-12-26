@@ -907,6 +907,14 @@ pub async fn handle_resume(
 
     // Spawn agent with session_id for resume
     let owner_label = owner_label_for(channel_id, sender_id, target);
+    let picked = crate::acp::session_prefs::picked_over_named(
+        db,
+        conv.agent_type,
+        conv.external_id.as_deref(),
+        &runtime_env,
+        &folder.path,
+    )
+    .await;
     let connection_id = match conn_mgr
         .spawn_agent(
             conv.agent_type,
@@ -916,7 +924,7 @@ pub async fn handle_resume(
             owner_label,
             emitter.clone(),
             None,
-            BTreeMap::new(),
+            picked,
         )
         .await
     {
@@ -1555,6 +1563,14 @@ async fn spawn_chat_connection_for_conversation(
             .await
             .map_err(|e| e.to_string())?;
     let owner_label = owner_label_for(channel_id, sender_id, target);
+    let picked = crate::acp::session_prefs::picked_over_named(
+        db,
+        conv.agent_type,
+        conv.external_id.as_deref(),
+        &runtime_env,
+        &folder.path,
+    )
+    .await;
     let connection_id = conn_mgr
         .spawn_agent(
             conv.agent_type,
@@ -1564,7 +1580,7 @@ async fn spawn_chat_connection_for_conversation(
             owner_label,
             emitter.clone(),
             None,
-            BTreeMap::new(),
+            picked,
         )
         .await
         .map_err(|e| e.to_string())?;

@@ -130,3 +130,4 @@
 {"t":"2026-12-26T21:10:15Z","running":[],"queued":[]}
 {"t":"2026-12-26T21:20:15Z","running":[],"queued":[]}
 {"t":"2026-12-26T21:30:24Z","running":[],"queued":[]}
+{"t":"2026-12-26T21:40:18Z","running":[{"wf":"release-train","run":52012081351,"job":"桌面包 / dodoer.app (macOS arm64，黑苹果交叉编译)","status":"in_progress","runner":"hackintosh-2","started":"2026-12-26T21:36:22Z"}],"queued":[{"job":"整班在等前一班跑完","run":52012405033,"status":"pending","title":"Merge pull request #3364 from Tinghecui/autopilot/3358-terminal-spawn…","wf":"release-train"}]}

@@ -417,9 +417,12 @@ pub async fn get_conversation_core(
 ) -> Result<ConversationDetail, AppCommandError> {
     let env = agent_setting_service::load_agent_env(conn, agent_type).await;
     tokio::task::spawn_blocking(move || -> Result<ConversationDetail, AppCommandError> {
-        build_agent_parser(agent_type, &env)
+        let parser = build_agent_parser(agent_type, &env);
+        let detail = parser
             .get_conversation(&conversation_id)
-            .map_err(parse_error_to_app_error)
+            .map_err(parse_error_to_app_error)?;
+        crate::heap_release::after_parse(&*parser, &detail);
+        Ok(detail)
     })
     .await
     .map_err(|e| {
@@ -1641,6 +1644,7 @@ pub(crate) async fn get_folder_conversation_with_text(
             let parser = crate::parsers::build_agent_parser_with_text(at, &agent_env, text);
             match parser.get_conversation(&eid) {
                 Ok(d) => {
+                    crate::heap_release::after_parse(&*parser, &d);
                     // Claude `/clear` (and similar on-disk id changes) make
                     // the parser resolve a different uuid than we asked for.
                     // Persist that so reopen/reconnect follow the live file.
@@ -2611,6 +2615,7 @@ fn scan_transcripts_for_query(
         // lists every session, far too costly to repeat per search.
         match parser.get_conversation(external_id) {
             Ok(detail) => {
+                crate::heap_release::after_parse(&**parser, &detail);
                 let found = search_turns(&detail.turns, query_lower);
                 if !found.is_empty() {
                     hits.insert(*conversation_id, found);
@@ -6094,6 +6099,44 @@ mod tests {
             .expect("the commit carries its approval");
         assert_eq!(stamp["option_kind"], "allow_always");
         assert_eq!(stamp["origin"], "chat_channel");
+    }
+
+    /// Cowork fork: the three ways to read a session here (`heap_release`).
+    #[tokio::test]
+    async fn reading_a_session_asks_for_the_memory_back() {
+        use crate::heap_release::{tests::noted, SUPPORTED};
+        let config_dir = tempfile::tempdir().expect("tempdir");
+        let session_id = "9e8d7c6b-5a49-4382-9716-0f1e2d3c4b5a";
+        let long = "x".repeat(800_011);
+        write_claude_rounds(
+            config_dir.path(),
+            "-heap-release",
+            session_id,
+            "/tmp/codeg-heap-release",
+            &[("hello", long.as_str())],
+        );
+        let transcript = config_dir
+            .path()
+            .join("projects/-heap-release")
+            .join(format!("{session_id}.jsonl"));
+        let size = std::fs::metadata(transcript).expect("transcript").len();
+        let db = claude_search_db(config_dir.path()).await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-heap-release").await;
+        let id = seed_claude_conversation(&db, folder_id, "long", session_id).await;
+        let per_read = usize::from(SUPPORTED);
+
+        get_folder_conversation_core(&db.conn, id)
+            .await
+            .expect("open");
+        assert_eq!(noted(size), per_read, "opened");
+        search_conversation_messages_core(&db.conn, None, None, "durian".into(), None)
+            .await
+            .expect("search");
+        assert_eq!(noted(size), 2 * per_read, "searched");
+        get_conversation_core(&db.conn, AgentType::ClaudeCode, session_id.into())
+            .await
+            .expect("read");
+        assert_eq!(noted(size), 3 * per_read, "read by its session id");
     }
 
     // ── Conversation search (#101) ───────────────────────────────────────

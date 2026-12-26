@@ -41,6 +41,10 @@ async function pick(page, i, option) {
   return was
 }
 
+// 外观页上的下拉框，从上往下：语言在最上面，然后是主题
+const LANGUAGE = 0
+const THEME = 1
+
 test("J1 通用与外观", { tag: "@pr" }, async ({ page }) => {
   test.skip(!COWORK && !VERIFY && !BARE, "只在真 Cowork、验收机和 PR 快测上走")
   await enterWorkspace(page)
@@ -52,7 +56,7 @@ test("J1 通用与外观", { tag: "@pr" }, async ({ page }) => {
       await expect(page.getByRole("combobox").first()).toBeVisible({
         timeout: 20_000,
       })
-      theme = await pick(page, 0, "深色")
+      theme = await pick(page, THEME, "深色")
       await expect
         .poll(
           () =>
@@ -89,7 +93,7 @@ test("J1 通用与外观", { tag: "@pr" }, async ({ page }) => {
           .toMatch(/\bdark\b/)
       }
     )
-    await page.goto(`${ME.url}/settings/system`)
+    await page.goto(`${ME.url}/settings/appearance`)
     await point(
       "语言切成英语，界面马上变英文",
       "切换界面语言后没有生效",
@@ -97,7 +101,7 @@ test("J1 通用与外观", { tag: "@pr" }, async ({ page }) => {
         await expect(page.getByRole("combobox").first()).toBeVisible({
           timeout: 20_000,
         })
-        lang = await pick(page, 0, /^(英语|English)$/)
+        lang = await pick(page, LANGUAGE, /^(英语|English)$/)
         await expect
           .poll(
             () =>
@@ -130,8 +134,8 @@ test("J1 通用与外观", { tag: "@pr" }, async ({ page }) => {
       简体中文: /^(简体中文|Simplified Chinese)$/,
     }
     if (lang) {
-      await page.goto(`${ME.url}/settings/system`).catch(() => {})
-      await pick(page, 0, back[lang] || lang).catch(() => {})
+      await page.goto(`${ME.url}/settings/appearance`).catch(() => {})
+      await pick(page, LANGUAGE, back[lang] || lang).catch(() => {})
     }
     if (theme) {
       await page.goto(`${ME.url}/settings/appearance`).catch(() => {})
@@ -139,7 +143,7 @@ test("J1 通用与外观", { tag: "@pr" }, async ({ page }) => {
         跟随系统: /^(跟随系统|Follow System|System)$/,
         浅色: /^(浅色|Light)$/,
       }
-      await pick(page, 0, t[theme] || theme).catch(() => {})
+      await pick(page, THEME, t[theme] || theme).catch(() => {})
     }
   }
 })
@@ -147,7 +151,7 @@ test("J1 通用与外观", { tag: "@pr" }, async ({ page }) => {
 test("J4 模型提供商密钥遮蔽", async ({ page }) => {
   test.skip(!COWORK && !VERIFY, "只在真 Cowork 和验收机上走")
   await enterWorkspace(page)
-  await page.goto(`${ME.url}/settings/model-providers`)
+  await page.goto(`${ME.url}/settings/agents?tab=providers`)
   await point(
     "新建供应商填 key 保存成功，出现在列表里",
     "新建模型供应商保存不了",
@@ -200,7 +204,7 @@ test("J4 模型提供商密钥遮蔽", async ({ page }) => {
 test("Q10 门户模式遮蔽密钥：只改名字 key 不被冲掉", async ({ page }) => {
   test.skip(!COWORK, "只在现搭的真 Cowork 上走")
   await enterWorkspace(page)
-  await page.goto(`${ME.url}/settings/model-providers`)
+  await page.goto(`${ME.url}/settings/agents?tab=providers`)
   const masked = async () => {
     const r = await providers(page)
     expect(r.status, "list_model_providers 的状态码").toBe(200)
@@ -294,9 +298,10 @@ test("O9 敏感信息不外露", { tag: "@smoke-readonly" }, async ({ page }) =>
     async () => {
       for (const p of [
         "/workspace",
-        "/settings/model-providers",
+        "/settings/agents?tab=providers",
         "/settings/logs",
-        "/settings/system",
+        "/settings/terminal",
+        "/settings/data",
         "/settings/web-service",
         "/settings/agents",
       ]) {
@@ -359,8 +364,8 @@ test("W14 手机上返回一下就出设置", async ({ page }) => {
     async () => {
       const before = await page.evaluate(() => history.length)
       for (const [name, path] of [
-        [/^(常规|General)$/, "/settings/general"],
-        [/^(系统|System)$/, "/settings/system"],
+        [/^(终端和网络|Terminal & network)$/, "/settings/terminal"],
+        [/^(数据与同步|Data & sync)$/, "/settings/data"],
         [/^(智能体|Agents)$/, "/settings/agents"],
         [/^(外观|Appearance)$/, "/settings/appearance"],
       ]) {

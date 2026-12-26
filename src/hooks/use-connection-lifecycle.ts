@@ -12,6 +12,7 @@ import {
   toErrorMessage,
 } from "@/lib/app-error"
 import { notify } from "@/lib/notify"
+import { CONNECTION_RECENTLY_SEEN_MS } from "@/lib/constants"
 import { onTransportReady } from "@/lib/platform"
 import {
   isConnectionBusy,
@@ -69,6 +70,12 @@ interface UseConnectionLifecycleOptions {
    * put a row in the (global) status bar.
    */
   preparing?: boolean
+  /**
+   * Cowork 加的：这个界面现在是不是真的显示着（没被别的标签、整页、放大的文件
+   * 盖住）。页面本身隐藏不用算进来，hook 自己看。盖住太久的会话，空闲的连接会被
+   * 后端收掉，重新显示时自动补连。不传就当一直显示着。
+   */
+  isOnScreen?: boolean
   /**
    * Read at unmount-cleanup time: true when the component is unmounting
    * because the view is being REPARENTED (its tab moved between split groups /
@@ -194,11 +201,17 @@ export function useConnectionLifecycle({
   sessionId,
   conversationId,
   preparing = false,
+  isOnScreen = true,
   isTransientUnmount,
 }: UseConnectionLifecycleOptions): UseConnectionLifecycleReturn {
   const t = useTranslations("Folder.chat.connectionLifecycle")
-  const { setActiveKey, releaseActiveKey, touchActivity, detach } =
-    useAcpActions()
+  const {
+    setActiveKey,
+    releaseActiveKey,
+    touchActivity,
+    detach,
+    registerSurfaceReconnect,
+  } = useAcpActions()
   const { addTask, updateTask, removeTask } = useTaskContext()
   const conn = useConnection(contextKey)
 
@@ -643,6 +656,45 @@ export function useConnectionLifecycle({
   useEffect(() => {
     reconnectAfterReady()
   }, [status, reconnectAfterReady])
+
+  // Cowork 加的：离开屏幕（页面隐藏、被全屏的文件或别的整页盖住）超过保活时限的
+  // 会话，空闲的连接可能已经被后端收掉了。标签一直是选中的，上面的自动连接不会
+  // 重跑，所以回来时按「服务就绪」同一套办法补连一次。切标签回来不走这里，那时
+  // 自动连接本来就会重跑。
+  const awaySinceRef = useRef<number | null>(null)
+  useEffect(() => {
+    const update = () => {
+      if (!isOnScreen || document.visibilityState === "hidden") {
+        if (isActiveRef.current) awaySinceRef.current ??= Date.now()
+        return
+      }
+      const awaySince = awaySinceRef.current
+      awaySinceRef.current = null
+      if (awaySince === null) return
+      if (Date.now() - awaySince < CONNECTION_RECENTLY_SEEN_MS) return
+      readyArmedUntilRef.current = Date.now() + SERVER_READY_RECONNECT_WINDOW_MS
+      reconnectAfterReady()
+    }
+    update()
+    document.addEventListener("visibilitychange", update)
+    return () => document.removeEventListener("visibilitychange", update)
+  }, [isOnScreen, reconnectAfterReady])
+
+  // Cowork 加的：上面两处管的是「离开久了再回来」和「服务重新就绪」。连接在用户
+  // 看着的时候没了，由 provider 发现、定要不要连，参数用这里最新的。
+  useEffect(
+    () =>
+      registerSurfaceReconnect(contextKey, async () => {
+        if (!workingDirRef.current) return
+        await connConnectRef.current(
+          agentTypeRef.current,
+          workingDirRef.current,
+          sessionIdRef.current,
+          conversationIdRef.current
+        )
+      }),
+    [contextKey, registerSurfaceReconnect]
+  )
 
   const reconnectInBackground = useCallback(() => {
     if (!workingDir) return

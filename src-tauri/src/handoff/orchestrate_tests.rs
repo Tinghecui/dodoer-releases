@@ -469,8 +469,10 @@ async fn idle_connections_are_handed_over_with_fallback_files_then_exec() {
 /// daemon 听的是接来的 socket（#2765）：它跟着带过去、记进清单（版本 3）。
 #[tokio::test]
 async fn an_inherited_listener_is_kept_across_exec_and_listed() {
+    // 系统不会发出来的号：交出的连接带着真的管道，和它们撞号清单就不认了。
+    const LISTENER: i32 = 1 << 30;
     let host = FakeHost {
-        listener: Some(3),
+        listener: Some(LISTENER),
         ..FakeHost::new(vec![FakeConn::idle("a", 1)])
     };
     let replacement = FakeReplacement::for_host(&host);
@@ -480,11 +482,11 @@ async fn an_inherited_listener_is_kept_across_exec_and_listed() {
         at.manifest.version,
         crate::handoff::LISTENER_MANIFEST_VERSION
     );
-    assert_eq!(at.manifest.listener_fd, Some(3));
-    assert!(at.keep.contains(&3), "{:?}", at.keep);
+    assert_eq!(at.manifest.listener_fd, Some(LISTENER));
+    assert!(at.keep.contains(&LISTENER), "{:?}", at.keep);
     assert_eq!(at.keep.len(), 4, "三个管道加监听 socket：{:?}", at.keep);
     let checks = replacement.checks.lock().unwrap().clone();
-    assert_eq!(checks[0].listener_fd, Some(3), "第一次预检就带上它");
+    assert_eq!(checks[0].listener_fd, Some(LISTENER), "第一次预检就带上它");
     // 换之前停止 accept（没 accept 的连接留给换上来的程序），`execve` 失败退回去时恢复。
     assert!(at.accept_paused, "execve 时已经停止 accept");
     assert!(
@@ -568,16 +570,21 @@ async fn a_zero_deadline_cancels_right_away() {
 
 #[tokio::test]
 async fn prompts_sent_during_the_handoff_queue_and_are_bounced_before_exec() {
-    let mut finishing = FakeConn::running("a", 1);
-    finishing.finishes_at = Some(tokio::time::Instant::now() + Duration::from_millis(400));
-    let host = Arc::new(FakeHost::new(vec![finishing]));
+    let host = Arc::new(FakeHost::new(vec![FakeConn::running("a", 1)]));
     let replacement = Arc::new(FakeReplacement::for_host(&host));
     let run = tokio::spawn({
         let (host, replacement) = (Arc::clone(&host), Arc::clone(&replacement));
-        async move { hand_off(&*host, &*replacement, Duration::from_secs(5)).await }
+        async move { hand_off(&*host, &*replacement, Duration::from_secs(60)).await }
     });
-    tokio::time::sleep(SHORT).await;
-    assert!(host.gate.is_closed(), "等回合的时候闸门已经关上");
+    // 回合还在跑，闸门就要关上。
+    let limit = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !host.gate.is_closed() {
+        assert!(
+            tokio::time::Instant::now() < limit,
+            "等回合的时候闸门已经关上"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let queued = tokio::spawn({
         let gate = host.gate.clone();
         async move { gate.enter().await.map(drop) }
@@ -585,6 +592,8 @@ async fn prompts_sent_during_the_handoff_queue_and_are_bounced_before_exec() {
     tokio::time::sleep(SHORT).await;
     assert!(!queued.is_finished(), "交接中发来的消息排着等，不报错");
 
+    // 回合结束，交接接着往下走。
+    host.conns.lock().unwrap()[0].finishes_at = Some(tokio::time::Instant::now());
     let _ = run.await.unwrap();
     // 换程序前排着的明确回「没送达」（网页放回排队区）。
     let bounced = queued.await.unwrap();

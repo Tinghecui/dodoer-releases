@@ -511,6 +511,18 @@ fn denylist() -> &'static Rules {
                 r"([a-zA-Z][a-zA-Z0-9+.\-]*://)[^/\s:@]+:[^/\s@]{16,}",
                 "${1}***:***",
             ),
+            // Cowork fork: an OAuth authorization link's one-time values, and a
+            // pasted authorization code (`<code>#<state>`). The ccr sign-in in
+            // Settings never logs either (`acp::ccr_login`); these keep them out
+            // if some other path ever carries one.
+            (
+                r"(?i)([?&](?:code|state|code_challenge)=)[^&\s#]+",
+                "${1}***",
+            ),
+            (
+                r"\b[A-Za-z0-9_\-]{20,}#[A-Za-z0-9_\-]{20,}",
+                "<authorization code ***>",
+            ),
             // Well-known token shapes.
             (r"sk-[A-Za-z0-9_\-]{12,}", "sk-***"),
             (r"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}", "${1}_***"),
@@ -2758,6 +2770,36 @@ mod tests {
             let out = sanitize_diagnostic(input);
             assert!(!out.contains(secret), "leaked {secret:?} in {out:?}");
         }
+    }
+
+    /// Cowork fork（方案 7.4 第 5 条）：授权链接里的一次性参数和贴回来的授权码。
+    #[test]
+    fn redacts_oauth_link_parameters_and_pasted_authorization_codes() {
+        let cases = [
+            (
+                "visit: https://relay.example.test/cai/oauth/authorize?client_id=abc&state=STATEVALUE123456&code_challenge=CHALLENGEVALUE1234",
+                vec!["STATEVALUE123456", "CHALLENGEVALUE1234"],
+            ),
+            (
+                "callback https://relay.example.test/cb?code=ONETIMECODE987654&x=1",
+                vec!["ONETIMECODE987654"],
+            ),
+            (
+                "pasted AbCdEfGhIjKlMnOpQrStUvWx#ZyXwVuTsRqPoNmLkJiHgFeDc ok",
+                vec!["AbCdEfGhIjKlMnOpQrStUvWx", "ZyXwVuTsRqPoNmLkJiHgFeDc"],
+            ),
+        ];
+        for (input, secrets) in cases {
+            let out = sanitize_diagnostic(input);
+            for secret in secrets {
+                assert!(!out.contains(secret), "leaked {secret:?} in {out:?}");
+            }
+        }
+        // 普通的地址和带 # 的短文字不受影响
+        assert_eq!(
+            sanitize_diagnostic("see https://example.test/docs?page=2#top"),
+            "see https://example.test/docs?page=2#top"
+        );
     }
 
     #[test]

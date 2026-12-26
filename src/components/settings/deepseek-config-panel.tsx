@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { AcpAgentInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { sameEnv, usePanelUnsaved } from "@/components/settings/panel-unsaved"
 
 const DEEPSEEK_API_KEY_ENV = "DEEPSEEK_API_KEY"
 /** Endpoint override. `llm-deepseek` resolves it per request through the
@@ -182,6 +183,12 @@ export function DeepSeekConfigPanel({
   // them back as an external change and revert the save on screen.
   const persistedKey = agent.env[DEEPSEEK_API_KEY_ENV] ?? ""
   const persistedBaseUrl = agent.env[DEEPSEEK_BASE_URL_ENV] ?? ""
+  usePanelUnsaved(
+    !sameEnv(
+      buildDeepSeekEnv(agent.env, apiKey, baseUrl),
+      buildDeepSeekEnv(agent.env, persistedKey, persistedBaseUrl)
+    )
+  )
   const seeded = useRef({ apiKey: persistedKey, baseUrl: persistedBaseUrl })
   const dirty = useRef({ apiKey: false, baseUrl: false })
   useEffect(() => {

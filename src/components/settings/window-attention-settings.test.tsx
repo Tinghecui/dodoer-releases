@@ -79,7 +79,7 @@ describe("WindowAttentionSettingsSection", () => {
     renderSection()
 
     expect(screen.getByRole("switch", { name: TITLE })).toBeChecked()
-    expect(screen.queryByText("Turn Complete")).not.toBeInTheDocument()
+    expect(screen.queryByText("Finished")).not.toBeInTheDocument()
   })
 
   it.each([
@@ -104,12 +104,12 @@ describe("WindowAttentionSettingsSection", () => {
 
     const level = (event: string) =>
       screen.getByRole("combobox", { name: event })
-    expect(level("Turn Complete")).toHaveTextContent("Briefly")
-    expect(level("Permission Request")).toHaveTextContent("Until you return")
-    expect(level("Agent Question")).toHaveTextContent("Until you return")
-    expect(level("Agent Error")).toHaveTextContent("Briefly")
-    expect(level("Background task")).toHaveTextContent("Briefly")
-    expect(level("Work task")).toHaveTextContent("Briefly")
+    expect(level("Finished")).toHaveTextContent("Briefly")
+    expect(level("Needs your approval")).toHaveTextContent("Until you return")
+    expect(level("Needs your answer")).toHaveTextContent("Until you return")
+    expect(level("Error")).toHaveTextContent("Briefly")
+    expect(level("Background task ended")).toHaveTextContent("Briefly")
+    expect(level("Work task ready for review")).toHaveTextContent("Briefly")
   })
 
   it("persists a level for one event without touching the others", async () => {
@@ -127,7 +127,7 @@ describe("WindowAttentionSettingsSection", () => {
     renderSection()
     expandSection()
 
-    await user.click(screen.getByRole("combobox", { name: "Agent Error" }))
+    await user.click(screen.getByRole("combobox", { name: "Error" }))
     const list = await screen.findByRole("listbox")
     await user.click(within(list).getByRole("option", { name: "Off" }))
 
@@ -136,20 +136,20 @@ describe("WindowAttentionSettingsSection", () => {
     expect(stored.levels.turn_complete).toBe("critical")
     expect(stored.levels.permission_request).toBe("off")
     expect(stored.levels.question_request).toBe("critical")
-    expect(
-      screen.getByRole("combobox", { name: "Agent Error" })
-    ).toHaveTextContent("Off")
+    expect(screen.getByRole("combobox", { name: "Error" })).toHaveTextContent(
+      "Off"
+    )
   })
 
   it("collapses to the master switch when turned off", () => {
     renderSection()
     expandSection()
-    expect(screen.getByText("Turn Complete")).toBeInTheDocument()
+    expect(screen.getByText("Finished")).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("switch", { name: TITLE }))
 
     expect(loadWindowAttentionPrefs().enabled).toBe(false)
-    expect(screen.queryByText("Turn Complete")).not.toBeInTheDocument()
+    expect(screen.queryByText("Finished")).not.toBeInTheDocument()
     expect(
       screen.queryByRole("button", { name: TITLE })
     ).not.toBeInTheDocument()
@@ -165,7 +165,7 @@ describe("WindowAttentionSettingsSection", () => {
     fireEvent.click(screen.getByRole("switch", { name: TITLE }))
 
     expect(loadWindowAttentionPrefs().enabled).toBe(true)
-    expect(screen.getByText("Turn Complete")).toBeInTheDocument()
+    expect(screen.getByText("Finished")).toBeInTheDocument()
   })
 
   it("follows a change made in another window", () => {
@@ -181,7 +181,7 @@ describe("WindowAttentionSettingsSection", () => {
     })
 
     expect(
-      screen.getByRole("combobox", { name: "Turn Complete" })
+      screen.getByRole("combobox", { name: "Finished" })
     ).toHaveTextContent("Until you return")
   })
 })

@@ -55,6 +55,9 @@ import { FontSettingsSection } from "./font-settings-section"
 import { WorkspaceBackgroundSection } from "./workspace-background-section"
 import { CustomStyleSection } from "./custom-style-section"
 import { ChatHtmlSettingsSection } from "./chat-html-settings"
+import { LanguageSettingsSection } from "./language-settings"
+import { ScopeMark } from "./scope-mark"
+import { MentionPanelSettingsSection } from "./mention-panel-settings"
 
 /**
  * 屏幕可用宽度（CSS px），用作聊天宽度滑块上限的依据——主窗口铺满屏幕时聊天列
@@ -100,11 +103,14 @@ export function AppearanceSettings() {
   return (
     <ScrollArea className="h-full">
       <div className="w-full space-y-4 p-3 md:p-4">
+        <LanguageSettingsSection />
+
         {/* ===== Theme Mode ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
           <div className="flex items-center gap-2">
             <Sun className="h-4 w-4 text-muted-foreground" />
             <h2 className="text-sm font-semibold">{t("sectionTitle")}</h2>
+            <ScopeMark kind="device" className="ms-auto" />
           </div>
 
           <p className="text-xs text-muted-foreground leading-5">
@@ -217,6 +223,7 @@ export function AppearanceSettings() {
             <h2 className="text-sm font-semibold">
               {t("themeColor.sectionTitle")}
             </h2>
+            <ScopeMark kind="device" className="ms-auto" />
           </div>
 
           <p className="text-xs text-muted-foreground leading-5">
@@ -268,6 +275,7 @@ export function AppearanceSettings() {
             <h2 className="text-sm font-semibold">
               {t("zoomLevel.sectionTitle")}
             </h2>
+            <ScopeMark kind="device" className="ms-auto" />
           </div>
 
           <p className="text-xs text-muted-foreground leading-5">
@@ -314,6 +322,7 @@ export function AppearanceSettings() {
             <h2 className="text-sm font-semibold">
               {t("welcomePanel.sectionTitle")}
             </h2>
+            <ScopeMark kind="device" className="ms-auto" />
           </div>
 
           <p className="text-xs text-muted-foreground leading-5">
@@ -338,6 +347,7 @@ export function AppearanceSettings() {
             <h2 className="text-sm font-semibold">
               {t("chatAnimations.sectionTitle")}
             </h2>
+            <ScopeMark kind="device" className="ms-auto" />
           </div>
 
           <p className="text-xs text-muted-foreground leading-5">
@@ -364,6 +374,7 @@ export function AppearanceSettings() {
             <h2 className="text-sm font-semibold">
               {t("chatWidth.sectionTitle")}
             </h2>
+            <ScopeMark kind="device" className="ms-auto" />
           </div>
 
           <p className="text-xs text-muted-foreground leading-5">
@@ -410,6 +421,8 @@ export function AppearanceSettings() {
             </div>
           </div>
         </section>
+
+        <MentionPanelSettingsSection />
 
         {/* ===== Desktop Pet =====（桌面上的浮动小窗，手机上不列，#1335） */}
         {!hideDesktopOnly && <PetManagerSection />}

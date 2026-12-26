@@ -67,6 +67,11 @@ vi.mock("@xterm/xterm", () => ({
     buffer = { active: { viewportY: 0 } }
     loadAddon() {}
     open() {}
+    parser = {
+      registerOscHandler() {
+        return { dispose() {} }
+      },
+    }
     attachCustomKeyEventHandler(handler: KeyHandler) {
       h.keyHandler = handler
     }

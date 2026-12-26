@@ -37,6 +37,7 @@ import {
   emitAppendTextToSession,
 } from "@/lib/session-attachment-events"
 import type { DbConversationSummary } from "@/lib/types"
+import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import { MOBILE_LAYOUT_QUERY } from "@/lib/in-page-navigation"
 import {
   armComposerTypeahead,
@@ -947,6 +948,25 @@ describe("MessageInput injectContent", () => {
     )
   })
 
+  it("takes an undone skill back out, and only that skill", async () => {
+    const { view, editor } = await mount({})
+    view.rerender(
+      tree({
+        injectContent: { text: "look", skill: { id: "tdd", label: "TDD" } },
+      })
+    )
+    const text = () => serializeDocToText(editor.state.doc)
+    await waitFor(() => expect(text()).toBe("/tdd look"))
+    const onInjectConsumed = vi.fn()
+    view.rerender(
+      tree({ onInjectConsumed, injectContent: { dropSkill: "other" } })
+    )
+    await waitFor(() => expect(onInjectConsumed).toHaveBeenCalledTimes(1))
+    expect(text()).toBe("/tdd look")
+    view.rerender(tree({ injectContent: { dropSkill: "tdd" } }))
+    await waitFor(() => expect(text()).toBe("look"))
+  })
+
   it("still replaces the whole document in the default mode", async () => {
     const { view, editor } = await mount({})
     act(() => {
@@ -956,6 +976,38 @@ describe("MessageInput injectContent", () => {
     await waitFor(() =>
       expect(serializeDocToText(editor.state.doc)).toBe("quick action prompt")
     )
+  })
+
+  // A home card whose skill had to be enabled first lands a while after the
+  // click.
+  it("a late card replaces the draft it was clicked on, not one written since", async () => {
+    const { view, editor } = await mount({})
+    const text = () => serializeDocToText(editor.state.doc)
+    const card = { text: "card prompt", skill: { id: "tdd", label: "TDD" } }
+    act(() => {
+      editor.commands.insertContent("there before")
+    })
+    view.rerender(
+      tree({ injectContent: { ...card, since: performance.now() + 1 } })
+    )
+    await waitFor(() => expect(text()).toBe("/tdd card prompt"))
+
+    act(() => {
+      editor.commands.clearContent()
+    })
+    const since = performance.now() - 1
+    act(() => {
+      editor.commands.insertContent("written meanwhile")
+    })
+    view.rerender(tree({ injectContent: { ...card, since } }))
+    await waitFor(() => expect(text()).toBe("/tdd written meanwhile"))
+
+    // Emptied again in the meantime: nothing to keep.
+    act(() => {
+      editor.commands.clearContent(true)
+    })
+    view.rerender(tree({ injectContent: { ...card, since } }))
+    await waitFor(() => expect(text()).toBe("/tdd card prompt"))
   })
 
   // A send handed back undelivered (a canvas card's prompt that bounced off a
@@ -5357,5 +5409,270 @@ describe("MessageInput draft images survive a reload", () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(attachmentsCapture.current?.imageAttachments ?? []).toEqual([])
     expect(screen.queryByAltText("old.png")).toBeNull()
+  })
+})
+
+// 发出去的消息不能再回到输入框里，没发出去的字不能丢。`otherPage` 是同一个浏览器
+// 的另一个标签页：存储共用，浏览器只给别的标签页发 `storage` 事件，这里手动发。
+describe("MessageInput drafts after sending", () => {
+  const draftKey = "conv:37"
+  const storageKey = `codeg:message-input-draft:v2:${draftKey}`
+  const imageIndexKey = "codeg:message-input-draft-images:v1"
+  const docOf = (text: string) => ({
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  })
+  const otherPage = {
+    write(key: string, newValue: string | null) {
+      const oldValue = localStorage.getItem(key)
+      if (newValue === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, newValue)
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, oldValue, newValue })
+      )
+    },
+    saves: (text: string) =>
+      otherPage.write(storageKey, JSON.stringify({ doc: docOf(text) })),
+    sends: () => otherPage.write(storageKey, null),
+  }
+  const pause = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms))
+    })
+  const shown = () => composerHandle.current?.getText() ?? null
+  const type = (text: string) =>
+    act(() => {
+      composerHandle.current!.getEditor()!.commands.insertContent(text)
+    })
+
+  beforeEach(() => {
+    localStorage.clear()
+    clearMessageInputDraftV2(draftKey)
+  })
+  afterEach(() => {
+    cleanup()
+    composerHandle.current = null
+    clearMessageInputDraftV2(draftKey)
+    __setDraftImageBackendForTests(undefined)
+  })
+
+  function tree(props: Partial<React.ComponentProps<typeof MessageInput>>) {
+    return (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          draftStorageKey={draftKey}
+          {...props}
+        />
+      </NextIntlClientProvider>
+    )
+  }
+  async function mount(
+    props: Partial<React.ComponentProps<typeof MessageInput>> = {}
+  ) {
+    const view = render(tree(props))
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+    // 草稿在下一帧才读，负载高时那一帧来得晚：等过两帧
+    for (let i = 0; i < 2; i++)
+      await act(
+        () => new Promise((resolve) => requestAnimationFrame(() => resolve()))
+      )
+    await pause(20)
+    return view
+  }
+
+  describe("with the conversation open in another page", () => {
+    it("empties the composer once the other page sent the draft", async () => {
+      otherPage.saves("do the thing")
+      await mount()
+      expect(shown()).toBe("do the thing")
+
+      otherPage.sends()
+      await waitFor(() => expect(shown()).toBe(""))
+
+      // 卸掉再挂上（标签被挤掉又打开）也不再出现，也没有写回存储
+      cleanup()
+      composerHandle.current = null
+      await mount()
+      expect(shown()).toBe("")
+      await pause(350)
+      expect(localStorage.getItem(storageKey)).toBeNull()
+    })
+
+    it("does not write a draft it only restored back to storage", async () => {
+      otherPage.saves("do the thing")
+      await mount()
+      // 恢复之后 300ms 内那边发出去了，事件还没到
+      localStorage.removeItem(storageKey)
+      await pause(400)
+      expect(localStorage.getItem(storageKey)).toBeNull()
+
+      // 事件到了，输入框里的也去掉
+      otherPage.sends()
+      await waitFor(() => expect(shown()).toBe(""))
+      expect(localStorage.getItem(storageKey)).toBeNull()
+    })
+
+    it("does not bring it back when a letter is typed and taken out", async () => {
+      otherPage.saves("do the thing")
+      await mount()
+      localStorage.removeItem(storageKey)
+      type("x")
+      act(() => {
+        const editor = composerHandle.current!.getEditor()!
+        const { from } = editor.state.selection
+        editor.commands.deleteRange({ from: from - 1, to: from })
+      })
+      await pause(400)
+      expect(shown()).toBe("")
+      expect(localStorage.getItem(storageKey)).toBeNull()
+    })
+
+    it("keeps what was written on here when the other page sends", async () => {
+      otherPage.saves("do the thing")
+      await mount()
+      act(() => {
+        composerHandle.current!.getEditor()!.commands.focus("end")
+      })
+      type(" and more")
+      otherPage.sends()
+      await pause(400)
+      expect(shown()).toBe("do the thing and more")
+      expect(localStorage.getItem(storageKey)).toContain("and more")
+    })
+
+    it("shows the draft being written there, so typing here cannot wipe it", async () => {
+      await mount()
+      expect(shown()).toBe("")
+      otherPage.saves("half a thought")
+      await waitFor(() => expect(shown()).toBe("half a thought"))
+
+      type("x")
+      await pause(350)
+      expect(localStorage.getItem(storageKey)).toContain("half a thought")
+    })
+
+    it("takes the sent images out and leaves the ones added here", async () => {
+      const backend = createMemoryDraftImageBackend()
+      __setDraftImageBackendForTests(backend)
+      await backend.put(draftKey, [
+        {
+          id: "sent",
+          data: "b2xk",
+          uri: "file:///sent.png",
+          name: "sent.png",
+          mimeType: "image/png",
+        },
+      ])
+      localStorage.setItem(imageIndexKey, JSON.stringify({ [draftKey]: 4 }))
+      await mount()
+      expect(await screen.findByAltText("sent.png")).toBeInTheDocument()
+
+      otherPage.write(imageIndexKey, null)
+      await waitFor(() => expect(screen.queryByAltText("sent.png")).toBeNull())
+    })
+  })
+
+  describe("in the page that sent it", () => {
+    const MI = enMessages.Folder.chat.messageInput
+    const prompting = {
+      isPrompting: true,
+      disabled: true,
+      onCancel: vi.fn(),
+    }
+
+    it("drops a queued message's draft at once, not 300ms later", async () => {
+      const onEnqueue = vi.fn()
+      await mount({ ...prompting, onEnqueue })
+      type("next, please")
+      await pause(350)
+      act(() => window.dispatchEvent(new Event("pagehide")))
+      expect(localStorage.getItem(storageKey)).toContain("next, please")
+
+      await userEvent.click(screen.getByTitle(MI.queueMessage))
+      expect(onEnqueue).toHaveBeenCalledTimes(1)
+      expect(localStorage.getItem(storageKey)).toBeNull()
+
+      // 马上切走（预览标签换成别的会话），再打开
+      cleanup()
+      composerHandle.current = null
+      await mount()
+      expect(shown()).toBe("")
+    })
+
+    it("drops a steered message's draft with the text", async () => {
+      const user = userEvent.setup()
+      const onSteer = vi.fn(async () => {})
+      await mount({ ...prompting, onEnqueue: vi.fn(), onSteer })
+      type("go left")
+      await pause(350)
+      await user.click(screen.getByLabelText(MI.steerAsNote))
+      await user.click(
+        await screen.findByRole("menuitem", { name: MI.steerAsNote })
+      )
+      await waitFor(() => expect(shown()).toBe(""))
+      expect(loadMessageInputDraftV2(draftKey)).toBeNull()
+    })
+
+    it("keeps the last words typed right before the composer goes", async () => {
+      await mount()
+      type("typed just now")
+      cleanup()
+      composerHandle.current = null
+      await mount()
+      expect(shown()).toBe("typed just now")
+    })
+  })
+
+  describe("the note that a draft may have been sent", () => {
+    const hint = () => document.querySelector("[data-composer-maybe-sent]")
+    function sent(...prompts: string[]) {
+      const { appendOptimisticTurn } =
+        useConversationRuntimeStore.getState().actions
+      prompts.forEach((text, i) =>
+        appendOptimisticTurn(
+          37,
+          {
+            id: `u${i}`,
+            role: "user",
+            blocks: [{ type: "text", text }],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+          `t${i}`
+        )
+      )
+    }
+    afterEach(() => useConversationRuntimeStore.getState().actions.reset())
+
+    it("shows for a restored draft that matches a sent message, and goes with the edit", async () => {
+      sent("do the thing")
+      otherPage.saves("do the thing")
+      await mount({ contextConversationId: 37 })
+      expect(shown()).toBe("do the thing")
+      expect(hint()).toHaveTextContent(
+        enMessages.Folder.chat.messageInput.maybeSent
+      )
+
+      type("not ")
+      await pause(350)
+      expect(hint()).toBeNull()
+    })
+
+    it("stays away from a draft that was never sent and from fresh typing", async () => {
+      sent("do the thing")
+      otherPage.saves("something else")
+      await mount({ contextConversationId: 37 })
+      expect(hint()).toBeNull()
+
+      act(() => composerHandle.current!.clear())
+      await pause(350)
+      type("do the thing")
+      await pause(350)
+      expect(hint()).toBeNull()
+    })
   })
 })

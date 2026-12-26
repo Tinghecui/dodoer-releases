@@ -474,9 +474,9 @@ describe("LogsSettings", () => {
       renderWithIntl()
       await waitFor(() => expect(appendedHandler).toBeDefined())
       const sentinel = "latest retained log"
-      fireEvent.change(screen.getByPlaceholderText(M.searchPlaceholder), {
-        target: { value: sentinel },
-      })
+      // 订阅好了不等于页面读完了：搜索框要等日志读回来才有
+      const search = await screen.findByPlaceholderText(M.searchPlaceholder)
+      fireEvent.change(search, { target: { value: sentinel } })
 
       const total = 12_000
       await act(async () => {

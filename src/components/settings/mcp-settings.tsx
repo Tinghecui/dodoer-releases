@@ -62,6 +62,7 @@ import {
 import { toLocalizedErrorMessage } from "@/lib/app-error"
 import { normalizeMcpType } from "@/lib/mcp-types"
 import { cn } from "@/lib/utils"
+import { ScopeMarkLine } from "./scope-mark"
 import { SettingsLoadError } from "./settings-load-error"
 import type {
   LocalMcpServer,
@@ -457,6 +458,7 @@ function parseJsonObject(
 
 export function McpSettings() {
   const t = useTranslations("McpSettings")
+  const tNav = useTranslations("SettingsShell.nav")
   const ime = useImeGuard()
   const mcpT = useMemo(() => t as unknown as McpTranslator, [t])
   const [loading, setLoading] = useState(true)
@@ -1281,7 +1283,11 @@ export function McpSettings() {
         </DialogContent>
       </Dialog>
 
-      <div className="h-full min-h-0 grid grid-cols-1 gap-4 p-3 md:p-4 lg:grid-cols-[22.5rem_1fr]">
+      {/* 第一行是页标题，只占自己那么高；下面的照旧分剩下的高度 */}
+      <div className="h-full min-h-0 grid grid-cols-1 grid-rows-[max-content] gap-4 p-3 md:p-4 lg:grid-cols-[22.5rem_1fr]">
+        <ScopeMarkLine kind="account" className="lg:col-span-2">
+          <h1 className="text-sm font-semibold">{tNav("mcp")}</h1>
+        </ScopeMarkLine>
         <section className="min-h-0 rounded-xl border bg-card p-3">
           <Tabs
             value={leftTab}

@@ -7,6 +7,7 @@
 #   - 改了前端：只对改了的文件跑 eslint（prettier 也在里面）；改了的测试文件、和改了的源文件同名的测试文件，
 #     用 vitest 一个个跑（--pool=forks --maxWorkers=1）。没装 node_modules 就跳过
 #   - 改了 Rust：只看新加的行，grep 两种一定过不了 clippy 的写法
+#   - 从抢先版开的分支改了界面：有没有带一条更新日志（别的分支不查）
 #
 # 用法：bash scripts/cowork-precheck.sh [基准分支，默认 product/v0.40.0]；有问题退出码 1
 set -uo pipefail
@@ -119,6 +120,16 @@ if [[ -n "$(pick '^src-tauri/.*\.rs$')" ]]; then
     }' > "$tmp/rust.log"
   if [[ -s "$tmp/rust.log" ]]; then bad "Rust（clippy 会挂）："; sed 's/^/    /' "$tmp/rust.log"; else ok "Rust 常见 clippy 写法"; fi
   skip "Rust 的编译、clippy、测试、格式只有 CI 查（格式只查改了的行，没过时下载产物 rustfmt-patch 再 git apply）"
+fi
+
+# 更新日志：只管从抢先版开的分支，别的分支它自己不出声。只有退出码 3 算没过，脚本自己出错不挡推送
+if [[ -f .cowork/changelog/tool/changelog.mjs ]] && command -v node > /dev/null; then
+  node .cowork/changelog/tool/changelog.mjs check > "$tmp/changelog.log" 2>&1
+  case $? in
+    0) [[ ! -s "$tmp/changelog.log" ]] || ok "$(cat "$tmp/changelog.log")" ;;
+    3) bad "$(cat "$tmp/changelog.log")" ;;
+    *) skip "更新日志没查成：$(head -1 "$tmp/changelog.log")" ;;
+  esac
 fi
 
 exit $fail

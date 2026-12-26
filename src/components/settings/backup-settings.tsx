@@ -30,10 +30,14 @@ import {
 } from "@/components/ui/alert-dialog"
 import { HistoryArchiveSection } from "@/components/settings/history-archive-section"
 import { ClaudeRetentionNotice } from "@/components/settings/claude-retention-notice"
+import { useSettingsTarget } from "@/components/settings/settings-scope"
+import { loadCoworkInfo, useCoworkInfo } from "@/lib/cowork/info"
 import { isDesktop } from "@/lib/platform"
+import { dataIsOnServer } from "@/lib/settings-scope"
 import { getActiveRemoteConnectionId } from "@/lib/transport"
 import { relaunchApp, restartApp, waitForServerHealthy } from "@/lib/updater"
 import {
+  extractAppCommandError,
   toLocalizedErrorMessage,
   type AppErrorTranslator,
 } from "@/lib/app-error"
@@ -136,6 +140,11 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
   // "desktop" path = local Tauri only (native dialogs + Tauri commands). Both
   // standalone web and remote-desktop use the web flow / are gated below.
   const desktop = isDesktop() && getActiveRemoteConnectionId() === null
+  // 恢复和回退会盖掉数据：盖的是服务器上的，就说服务器上的
+  const onServer = dataIsOnServer(useSettingsTarget())
+  // 门户模式下服务器拒绝备份下载（cowork::ensure_not_portal）：和配置导出
+  // 一样，按钮置灰并写明原因。
+  const portal = useCoworkInfo()?.portal === true
 
   // ── Export ──
   const [includeExternal, setIncludeExternal] = useState(false)
@@ -246,7 +255,12 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
         toast.success(t("export.started"))
       }
     } catch (err) {
-      toast.error(localize(err))
+      // 还没问到是不是门户模式就点了：同样说原因，不放服务器的英文原文。
+      // 存到没权限写的目录也报 permission_denied，所以还要问后端一次。
+      const blocked =
+        extractAppCommandError(err)?.code === "permission_denied" &&
+        (await loadCoworkInfo())?.portal === true
+      toast.error(blocked ? t("export.portalDisabled") : localize(err))
     } finally {
       setExporting(false)
       setProgress(null)
@@ -523,7 +537,7 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
         className="space-y-4 pt-2"
       >
         <p className="text-xs text-muted-foreground leading-5">
-          {t("export.description")}
+          {t(onServer ? "export.descriptionOnServer" : "export.description")}
         </p>
         <div className="flex items-center justify-between gap-3">
           <div className="space-y-0.5">
@@ -584,11 +598,16 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
           type="button"
           size="sm"
           onClick={handleExport}
-          disabled={busy || passphraseMismatch}
+          disabled={busy || passphraseMismatch || portal}
         >
           {exporting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           {t("export.button")}
         </Button>
+        {portal && (
+          <p className="text-2xs text-amber-600">
+            {t("export.portalDisabled")}
+          </p>
+        )}
 
         {exporting && showProgress && (
           <ProgressLine
@@ -628,7 +647,7 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
         className="space-y-4 pt-2"
       >
         <p className="text-xs text-muted-foreground leading-5">
-          {t("restore.description")}
+          {t(onServer ? "restore.descriptionOnServer" : "restore.description")}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -836,13 +855,13 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
           <div className="flex items-start gap-2 rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-2xs text-red-400">
             <ShieldAlert className="h-3.5 w-3.5 mt-0.5 shrink-0" />
             <span>
-              {t("restore.replaceWarning")}
-              {/* Keyring note applies to local desktop only: GitHub/chat
-                      tokens live in the OS keychain and are NOT in the backup,
-                      so they need re-entry after a desktop restore. In
-                      server/web mode those tokens are in tokens.json, which IS
-                      backed up. */}
-              {desktop ? ` ${t("restore.keyringNote")}` : ""}
+              {t(
+                onServer
+                  ? "restore.replaceWarningOnServer"
+                  : "restore.replaceWarning"
+              )}{" "}
+              {/* 说法和实际对齐：哪种运行方式都说 */}
+              {t("restore.tokensNote")}
             </span>
           </div>
         )}
@@ -933,9 +952,17 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("restore.confirmTitle")}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {t(
+                onServer
+                  ? "restore.confirmTitleOnServer"
+                  : "restore.confirmTitle"
+              )}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {t("restore.confirmBody")}
+              {t(
+                onServer ? "restore.confirmBodyOnServer" : "restore.confirmBody"
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -957,7 +984,11 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
               {t("snapshots.rollbackConfirmTitle")}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t("snapshots.rollbackConfirmBody")}
+              {t(
+                onServer
+                  ? "snapshots.rollbackConfirmBodyOnServer"
+                  : "snapshots.rollbackConfirmBody"
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -988,7 +1019,13 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
             <AlertDialogTitle>{t("restore.result.title")}</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2 text-left text-xs">
-                <p>{t("restore.result.needsRestart")}</p>
+                <p>
+                  {t(
+                    onServer
+                      ? "restore.result.needsRestartOnServer"
+                      : "restore.result.needsRestart"
+                  )}
+                </p>
                 {staged?.externalDowngraded && (
                   <p className="text-amber-500">
                     {t("restore.result.downgraded", {

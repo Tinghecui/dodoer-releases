@@ -15,6 +15,7 @@ vi.mock("@/lib/api", () => ({
   setChatAuthoringSettings: vi.fn(),
   getDispatchSettings: vi.fn(),
   setDispatchSettings: vi.fn(),
+  openSettingsWindow: vi.fn(async () => {}),
 }))
 
 const computerServed = vi.hoisted(() => ({ available: true }))
@@ -39,8 +40,6 @@ vi.mock("@/lib/platform", () => ({
   }),
 }))
 const authoringHandler = () => handlers.get("chat-authoring-settings://changed")
-const browserToolsHandler = () =>
-  handlers.get("browser-tools-settings://changed")
 const computerToolsHandler = () =>
   handlers.get("computer-tools-settings://changed")
 const dispatchHandler = () => handlers.get("dispatch-settings://changed")
@@ -94,8 +93,6 @@ const LABELS = {
   question: "Ask user question",
   sessionInfo: "Get session info",
   dispatchAnswer: "Let the dispatcher answer for you",
-  browserTools: "Read and drive the built-in browser",
-  browserEval: "Run code in the built-in browser",
   computer: "See and use your desktop's windows",
   automations: "Create automations",
   workTasks: "Create to-do tasks",
@@ -132,8 +129,6 @@ function primeBackend(
     feedback?: boolean
     question?: boolean
     sessionInfo?: boolean
-    browserTools?: boolean
-    browserEval?: boolean
     computer?: boolean
     automations?: boolean
     workTasks?: boolean
@@ -146,8 +141,6 @@ function primeBackend(
     feedback = false,
     question = true,
     sessionInfo = true,
-    browserTools = false,
-    browserEval = false,
     computer = false,
     automations = false,
     workTasks = false,
@@ -171,10 +164,6 @@ function primeBackend(
   mockGetFeedback.mockResolvedValue({ enabled: feedback })
   mockGetQuestion.mockResolvedValue({ enabled: question })
   mockGetSessionInfo.mockResolvedValue({ enabled: sessionInfo })
-  mockGetBrowser.mockResolvedValue({
-    enabled: browserTools,
-    eval: browserEval,
-  })
   mockGetChat.mockResolvedValue({
     automations_enabled: automations,
     work_tasks_enabled: workTasks,
@@ -182,7 +171,6 @@ function primeBackend(
   mockSetFeedback.mockImplementation(async (next) => next)
   mockSetQuestion.mockImplementation(async (next) => next)
   mockSetSessionInfo.mockImplementation(async (next) => next)
-  mockSetBrowser.mockImplementation(async (next) => next)
   mockSetChat.mockImplementation(async (next) => next)
   // The computer record carries two more settings this panel never edits;
   // they come back as stored.
@@ -246,6 +234,23 @@ describe("AgentToolsSettingsSection", () => {
       "data-state",
       "checked"
     )
+  })
+
+  it("两个浏览器开关搬到了「内置浏览器」页：这里不列，也不读写那一份设置", async () => {
+    primeBackend()
+    renderWithIntl()
+    await loaded()
+    for (const tool of ["browser", "browserEval"] as const) {
+      expect(
+        screen.queryByLabelText(enMessages.AgentTools[tool].label)
+      ).toBeNull()
+    }
+    fireEvent.click(screen.getByLabelText(LABELS.question))
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(mockSetQuestion).toHaveBeenCalled())
+    expect(mockGetBrowser).not.toHaveBeenCalled()
+    expect(mockSetBrowser).not.toHaveBeenCalled()
+    expect(handlers.has("browser-tools-settings://changed")).toBe(false)
   })
 
   it("says the read-sessions switch covers all three session tools", async () => {
@@ -549,93 +554,6 @@ describe("AgentToolsSettingsSection", () => {
     expect(mockSetChat).not.toHaveBeenCalled()
   })
 
-  /** The browser group is the one switch here that is off out of the box, and
-   * the one whose endpoint is new — so pin both ends: it reads its own value,
-   * and saving it writes nothing else. */
-  it("carries the built-in browser switch on its own endpoint", async () => {
-    primeBackend({ browserTools: true })
-
-    renderWithIntl()
-    await loaded()
-
-    // The switch can render before the backend's value lands; wait for it.
-    await waitFor(() =>
-      expect(screen.getByLabelText(LABELS.browserTools)).toHaveAttribute(
-        "data-state",
-        "checked"
-      )
-    )
-    fireEvent.click(screen.getByLabelText(LABELS.browserTools))
-    fireEvent.click(screen.getByRole("button", { name: "Save" }))
-
-    await waitFor(() =>
-      expect(mockSetBrowser).toHaveBeenCalledWith({
-        enabled: false,
-        eval: false,
-      })
-    )
-    expect(mockSetSessionInfo).not.toHaveBeenCalled()
-    expect(mockSetChat).not.toHaveBeenCalled()
-  })
-
-  /** Running code is the one switch on this panel that is not "may an agent
-   * see X", and it hangs off the browser switch above it: not touchable until
-   * that one is on, gone when it goes off again, and it rides the same
-   * endpoint. */
-  it("keeps the run-code switch behind the browser switch", async () => {
-    primeBackend()
-
-    renderWithIntl()
-    await loaded()
-
-    const evalSwitch = screen.getByLabelText(LABELS.browserEval)
-    expect(evalSwitch).toBeDisabled()
-    expect(evalSwitch).toHaveAttribute("data-state", "unchecked")
-
-    fireEvent.click(screen.getByLabelText(LABELS.browserTools))
-    expect(screen.getByLabelText(LABELS.browserEval)).not.toBeDisabled()
-    fireEvent.click(screen.getByLabelText(LABELS.browserEval))
-    fireEvent.click(screen.getByRole("button", { name: "Save" }))
-
-    await waitFor(() =>
-      expect(mockSetBrowser).toHaveBeenCalledWith({
-        enabled: true,
-        eval: true,
-      })
-    )
-  })
-
-  /** Turning the group off takes the run-code switch with it — shown off
-   * straight away, and sent off, so it cannot spring back the next time the
-   * group is turned on. */
-  it("drops the run-code switch when the browser switch goes off", async () => {
-    primeBackend({ browserTools: true, browserEval: true })
-
-    renderWithIntl()
-    await loaded()
-
-    // The switch can render before the backend's value lands; wait for it.
-    await waitFor(() =>
-      expect(screen.getByLabelText(LABELS.browserEval)).toHaveAttribute(
-        "data-state",
-        "checked"
-      )
-    )
-    fireEvent.click(screen.getByLabelText(LABELS.browserTools))
-    expect(screen.getByLabelText(LABELS.browserEval)).toHaveAttribute(
-      "data-state",
-      "unchecked"
-    )
-    fireEvent.click(screen.getByRole("button", { name: "Save" }))
-
-    await waitFor(() =>
-      expect(mockSetBrowser).toHaveBeenCalledWith({
-        enabled: false,
-        eval: false,
-      })
-    )
-  })
-
   it("writes both create-from-chat flags together and primes the feedback cache", async () => {
     primeBackend()
 
@@ -726,37 +644,6 @@ describe("AgentToolsSettingsSection", () => {
     // inside the test rather than after it.
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
-    )
-  })
-
-  /** The same problem for the two browser switches, which the popover now
-   * carries as two adjacent rows: a form left open across a popover toggle
-   * must adopt it, or saving the other switch reverts it. */
-  it("adopts a remote browser-tools write instead of reverting it on save", async () => {
-    primeBackend({ browserTools: true })
-    renderWithIntl()
-    await waitFor(() =>
-      expect(screen.getByLabelText(LABELS.browserTools)).toBeChecked()
-    )
-
-    // Elsewhere (the popover), running code is switched on.
-    act(() => browserToolsHandler()?.({ enabled: true, eval: true }))
-    await waitFor(() =>
-      expect(screen.getByLabelText(LABELS.browserEval)).toBeChecked()
-    )
-
-    // The user now flips the OTHER switch here and saves. The pair goes, so
-    // the remote value has to be the one that rides along.
-    fireEvent.click(screen.getByLabelText(LABELS.browserTools))
-    fireEvent.click(screen.getByRole("button", { name: "Save" }))
-
-    await waitFor(() =>
-      expect(mockSetBrowser).toHaveBeenCalledWith({
-        enabled: false,
-        // Clamped by the panel exactly as the backend clamps it: the row
-        // shows off while the group is off, and sends what it shows.
-        eval: false,
-      })
     )
   })
 
@@ -965,14 +852,14 @@ describe("AgentToolsSettingsSection", () => {
    * computer-use write that lands during the initial load must not throw
    * away the browser switches that load read. */
   it("yields only the broadcast record's fields to it during the initial load", async () => {
-    let releaseBrowser: (v: {
-      enabled: boolean
-      eval: boolean
+    let releaseChat: (v: {
+      automations_enabled: boolean
+      work_tasks_enabled: boolean
     }) => void = () => {}
-    primeBackend({ browserTools: true })
-    mockGetBrowser.mockReturnValue(
+    primeBackend()
+    mockGetChat.mockReturnValue(
       new Promise((resolve) => {
-        releaseBrowser = resolve
+        releaseChat = resolve
       })
     )
 
@@ -988,11 +875,11 @@ describe("AgentToolsSettingsSection", () => {
       })
     )
     await act(async () => {
-      releaseBrowser({ enabled: true, eval: false })
+      releaseChat({ automations_enabled: true, work_tasks_enabled: false })
     })
 
     await waitFor(() =>
-      expect(screen.getByLabelText(LABELS.browserTools)).toBeChecked()
+      expect(screen.getByLabelText(LABELS.automations)).toBeChecked()
     )
     expect(screen.getByLabelText(LABELS.computer)).toBeChecked()
   })

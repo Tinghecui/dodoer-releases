@@ -12,7 +12,7 @@ import { settingsTargetFor } from "@/lib/settings-scope"
 
 const state = vi.hoisted(() => ({
   mobile: true,
-  pathname: "/settings/general",
+  pathname: "/settings/terminal",
 }))
 
 vi.mock("next/navigation", () => ({
@@ -37,8 +37,10 @@ const DESKTOP_ONLY = [
   "/settings/shortcuts",
   "/settings/computer-use",
   "/settings/web-service",
-  "/settings/browser",
 ]
+// 手机上是空的：不列，直接开地址去「外观」，不说「请在电脑上使用」
+// （src/app/settings/settings-addresses.test.tsx）
+const EMPTY_ON_PHONE = "/settings/system"
 
 const mounted = vi.fn()
 function Page() {
@@ -78,15 +80,19 @@ afterEach(() => {
 })
 
 describe("settingsNavItemsFor 的手机条件", () => {
-  it("手机下不列快捷键、本机电脑操控、网页服务、浏览器，其余照旧", () => {
+  it("手机下不列快捷键、本机电脑操控、网页服务、系统，其余照旧", () => {
     for (const env of ["web", "tauri"] as const) {
       const target = settingsTargetFor(env, null, null)
       const wide = settingsNavItemsFor(env, target).map((i) => i.href)
       const phone = settingsNavItemsFor(env, target, true).map((i) => i.href)
       for (const href of DESKTOP_ONLY) expect(phone).not.toContain(href)
-      expect(phone).toEqual(wide.filter((h) => !DESKTOP_ONLY.includes(h)))
-      expect(phone).toContain("/settings/general")
-      expect(phone).toContain("/settings/system")
+      expect(phone).toEqual(
+        wide.filter((h) => !DESKTOP_ONLY.includes(h) && h !== EMPTY_ON_PHONE)
+      )
+      expect(phone).toContain("/settings/terminal")
+      expect(phone).toContain("/settings/data")
+      // 手机上只放两个智能体开关（browser-settings.tsx）
+      expect(phone).toContain("/settings/browser")
     }
   })
 
@@ -102,26 +108,24 @@ describe("settingsNavItemsFor 的手机条件", () => {
       expect(isSettingsPageHidden(href, "tauri", target)).toBe(false)
     }
     expect(
-      isSettingsPageHidden("/settings/general", "tauri", target, true)
+      isSettingsPageHidden("/settings/terminal", "tauri", target, true)
     ).toBe(false)
   })
 })
 
 describe("SettingsShell 在手机布局下", () => {
   it("导航抽屉里没有这几项", () => {
-    renderShell("/settings/general")
+    renderShell("/settings/terminal")
     // 打开导航抽屉：标题栏左边第二个按钮
     const buttons = screen.getByTestId("title-bar").querySelectorAll("button")
     fireEvent.click(buttons[buttons.length - 1])
     expect(
-      screen.getByRole("button", { name: en.SettingsShell.nav.general })
+      screen.getByRole("button", { name: en.SettingsShell.nav.terminal })
     ).toBeInTheDocument()
-    for (const key of [
-      "shortcuts",
-      "computer_use",
-      "web_service",
-      "browser",
-    ] as const) {
+    expect(
+      screen.getByRole("button", { name: en.SettingsShell.nav.browser })
+    ).toBeInTheDocument()
+    for (const key of ["shortcuts", "computer_use", "web_service"] as const) {
       expect(
         screen.queryByRole("button", { name: en.SettingsShell.nav[key] })
       ).toBeNull()

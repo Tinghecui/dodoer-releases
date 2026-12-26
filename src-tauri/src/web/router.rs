@@ -18,6 +18,11 @@ use super::{auth, handlers, ws};
 use crate::app_state::AppState;
 use tracing::Instrument;
 
+/// Saving a skill sends its text twice, the new one and the one that was
+/// opened, and JSON writes a line break or a quote as two characters: room for
+/// two of 1.9 MB at their worst, the most that fitted when only one was sent.
+const SKILL_SAVE_BODY_LIMIT_BYTES: usize = 8 * 1024 * 1024;
+
 /// Token-only authentication: the desktop app's web service and the tests.
 pub fn build_router(
     state: Arc<AppState>,
@@ -1302,6 +1307,11 @@ pub fn build_router_with_proxy_auth(
             post(handlers::acp::acp_clear_binary_cache),
         )
         .route(
+            "/acp_running_installs",
+            post(handlers::acp::acp_running_installs),
+        )
+        .route("/acp_stop_install", post(handlers::acp::acp_stop_install))
+        .route(
             "/acp_scan_leaked_temp",
             post(handlers::acp::acp_scan_leaked_temp),
         )
@@ -1322,6 +1332,14 @@ pub fn build_router_with_proxy_auth(
             post(handlers::acp::acp_update_agent_config),
         )
         .route(
+            "/claude_settings_view",
+            post(handlers::claude_settings::claude_settings_view),
+        )
+        .route(
+            "/claude_settings_save",
+            post(handlers::claude_settings::claude_settings_save),
+        )
+        .route(
             "/acp_update_hermes_config",
             post(handlers::acp::acp_update_hermes_config),
         )
@@ -1333,6 +1351,24 @@ pub fn build_router_with_proxy_auth(
             "/acp_claude_ccr_status",
             post(handlers::acp::acp_claude_ccr_status),
         )
+        // Cowork fork：设置页里登录、换账户、退出 ccr（`acp::ccr_login`）
+        .route(
+            "/ccr_account_status",
+            post(handlers::ccr_login::ccr_account_status),
+        )
+        .route(
+            "/ccr_login_start",
+            post(handlers::ccr_login::ccr_login_start),
+        )
+        .route(
+            "/ccr_login_finish",
+            post(handlers::ccr_login::ccr_login_finish),
+        )
+        .route(
+            "/ccr_login_cancel",
+            post(handlers::ccr_login::ccr_login_cancel),
+        )
+        .route("/ccr_sign_out", post(handlers::ccr_login::ccr_sign_out))
         .route(
             "/acp_cursor_list_models",
             post(handlers::acp::acp_cursor_list_models),
@@ -1478,6 +1514,10 @@ pub fn build_router_with_proxy_auth(
             post(handlers::acp::acp_list_agent_skills),
         )
         .route(
+            "/acp_list_own_skills",
+            post(handlers::acp::acp_list_own_skills),
+        )
+        .route(
             "/acp_list_agent_runtime_skills",
             post(handlers::acp::acp_list_agent_runtime_skills),
         )
@@ -1486,8 +1526,13 @@ pub fn build_router_with_proxy_auth(
             post(handlers::acp::acp_read_agent_skill),
         )
         .route(
+            "/acp_create_agent_skill",
+            post(handlers::acp::acp_create_agent_skill),
+        )
+        .route(
             "/acp_save_agent_skill",
-            post(handlers::acp::acp_save_agent_skill),
+            post(handlers::acp::acp_save_agent_skill)
+                .layer(DefaultBodyLimit::max(SKILL_SAVE_BODY_LIMIT_BYTES)),
         )
         .route(
             "/acp_delete_agent_skill",
@@ -1654,7 +1699,8 @@ pub fn build_router_with_proxy_auth(
         )
         .route(
             "/custom_save_skill",
-            post(handlers::custom_skills::custom_save_skill),
+            post(handlers::custom_skills::custom_save_skill)
+                .layer(DefaultBodyLimit::max(SKILL_SAVE_BODY_LIMIT_BYTES)),
         )
         .route(
             "/custom_duplicate_skill",
@@ -2691,6 +2737,80 @@ mod contract_tests {
         } else {
             let response = server.get(&path).authorization_bearer(TOKEN).await;
             response.status_code() != StatusCode::NOT_FOUND
+        }
+    }
+
+    /// Cowork fork（方案 7.4「接口只给本人」）：ccr 登录的五个接口都在访问令牌后面，
+    /// 不带令牌一律 401，处理函数不会跑。
+    #[tokio::test]
+    async fn ccr_login_routes_refuse_a_request_without_the_token() {
+        let (server, _data, _static) = contract_server().await;
+        for path in [
+            "/api/ccr_account_status",
+            "/api/ccr_login_start",
+            "/api/ccr_login_finish",
+            "/api/ccr_login_cancel",
+            "/api/ccr_sign_out",
+        ] {
+            let body = serde_json::json!({ "handle": "h", "code": "c" });
+            let anonymous = server.post(path).json(&body).await;
+            assert_eq!(anonymous.status_code(), StatusCode::UNAUTHORIZED, "{path}");
+            let wrong = server
+                .post(path)
+                .authorization_bearer("not-the-token")
+                .json(&body)
+                .await;
+            assert_eq!(wrong.status_code(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+    }
+
+    /// Both saves of the Skills page. The skill they name is not there, so one
+    /// that gets as far as its handler is a 404 and writes nothing.
+    #[tokio::test]
+    async fn saving_a_skill_has_room_for_both_of_its_texts() {
+        let (server, _data, _static) = contract_server().await;
+        let folder = tempfile::tempdir().expect("folder");
+        let skill = folder.path().join(".claude/skills/no-such-skill");
+        let saves = |text: &str| {
+            [
+                (
+                    "/api/custom_save_skill",
+                    serde_json::json!({ "id": "no-such-skill", "content": text, "opened": text }),
+                ),
+                (
+                    "/api/acp_save_agent_skill",
+                    serde_json::json!({
+                        "agentType": "claude_code",
+                        "scope": "project",
+                        "skillId": "no-such-skill",
+                        "workspacePath": folder.path(),
+                        "content": text,
+                        "expect": { "path": skill, "content": text },
+                    }),
+                ),
+            ]
+        };
+        for (path, body) in saves(&"\"\n".repeat(950_000)) {
+            let answer = server
+                .post(path)
+                .authorization_bearer(TOKEN)
+                .json(&body)
+                .await;
+            assert_eq!(answer.status_code(), StatusCode::NOT_FOUND, "{path}");
+        }
+        for (path, body) in saves(&"x".repeat(SKILL_SAVE_BODY_LIMIT_BYTES / 2)) {
+            let answer = server
+                .post(path)
+                .authorization_bearer(TOKEN)
+                .json(&body)
+                .await;
+            assert_eq!(
+                answer.status_code(),
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "{path}"
+            );
+            // The page knows it by this wording (src/lib/skill-link-errors.ts).
+            assert!(answer.text().contains("length limit exceeded"), "{path}");
         }
     }
 

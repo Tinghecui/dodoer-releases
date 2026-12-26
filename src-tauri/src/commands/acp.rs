@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -10,17 +11,21 @@ use tauri::{Manager, State};
 use crate::acp::binary_cache;
 use crate::acp::custom_registry;
 use crate::acp::error::AcpError;
+use crate::acp::install_child;
 use crate::acp::latest_release;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::opencode_plugins::{self, PluginList};
 use crate::acp::preflight::{self, PreflightResult};
 use crate::acp::registry;
+use crate::acp::running_installs::{
+    self, InstallAction, InstallTarget, RunningInstall, StopOutcome,
+};
 use crate::acp::types::{
-    AcpAgentInfo, AgentDiagnosticsReport, AgentSkillContent, AgentSkillItem, AgentSkillLayout,
-    AgentSkillLocation, AgentSkillScope, AgentSkillsListResult, CodexGranularApproval,
-    CodexSandboxSettings, CodexSandboxStructuredConfig, CodexWorkspaceWrite, ConfigStaleKind,
-    ConnectionStatus, DiagCheck, DiagLevel, DiagSection, DiagnosticsVerdict, GrokSettings,
-    GrokStructuredConfig,
+    AcpAgentInfo, AgentDiagnosticsReport, AgentOwnSkills, AgentSkillContent, AgentSkillItem,
+    AgentSkillLayout, AgentSkillLocation, AgentSkillOrigin, AgentSkillScope, AgentSkillsListResult,
+    CodexGranularApproval, CodexSandboxSettings, CodexSandboxStructuredConfig, CodexWorkspaceWrite,
+    ConfigStaleKind, ConnectionStatus, DiagCheck, DiagLevel, DiagSection, DiagnosticsVerdict,
+    ExpectedSkill, GrokSettings, GrokStructuredConfig, SaveAnyway,
 };
 #[cfg(feature = "tauri-runtime")]
 use crate::acp::types::{ConnectionInfo, ForkResultInfo, PromptInputBlock};
@@ -28,10 +33,13 @@ use crate::db::service::agent_setting_service;
 use crate::db::service::model_provider_service;
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
+use crate::parsers::AgentEnv;
 use crate::web::event_bridge::EventEmitter;
 
 mod skill_head;
 pub(crate) use skill_head::read_skill_head;
+#[cfg(all(test, unix))]
+mod skills_page_tests;
 
 const ACP_AGENTS_UPDATED_EVENT: &str = "app://acp-agents-updated";
 const NPM_PREFIX_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -398,31 +406,26 @@ async fn prewarm_uvx_agent(
         AgentInstallEventKind::Log,
         format!("$ uvx {python_display}--from {package} {cmd} --version"),
     );
-    let output = crate::process::tokio_command(&uvx)
+    let mut uvx_cmd = crate::process::tokio_command(&uvx);
+    uvx_cmd
         .args(&python_args)
         .arg("--from")
         .arg(package)
         .arg(cmd)
-        .arg("--version")
-        .output()
-        .await
-        .map_err(|e| AcpError::SpawnFailed(format!("failed to run uvx: {e}")))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    for line in stderr.lines().chain(stdout.lines()) {
+        .arg("--version");
+    let log = install_log(task_id, emitter);
+    let ran = install_child::run(uvx_cmd, None, move |line: &str| {
         if !line.trim().is_empty() {
-            emit_agent_install_event(
-                emitter,
-                task_id,
-                AgentInstallEventKind::Log,
-                line.to_string(),
-            );
+            log(line);
         }
-    }
-    if !output.status.success() {
+    })
+    .await
+    .map_err(|e| AcpError::SpawnFailed(format!("failed to run uvx: {e}")))?;
+    if !ran.success() {
+        running_installs::ensure_not_stopped()?;
         return Err(AcpError::protocol(format!(
             "uvx prepare for {agent_name} failed: {}",
-            stderr.lines().last().unwrap_or("unknown error")
+            ran.stderr.lines().last().unwrap_or("unknown error")
         )));
     }
     Ok(())
@@ -2777,75 +2780,60 @@ async fn run_npm_streaming(
     task_id: &str,
     emitter: &EventEmitter,
 ) -> Result<(bool, String), AcpError> {
-    use tokio::io::BufReader;
-
     let mut cmd = crate::process::tokio_command("npm");
-    for arg in args {
-        cmd.arg(arg);
-    }
+    cmd.args(args);
     if std::env::var_os(NODE_ENV_PROXY_VAR).is_none() {
         cmd.env(NODE_ENV_PROXY_VAR, "1");
     }
-    cmd.stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| AcpError::protocol(format!("failed to spawn npm: {e}")))?;
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let emitter_clone = emitter.clone();
-    let task_id_owned = task_id.to_string();
-
-    // `collect_lines_lossy` (not `Lines`/`next_line()`) matters here: npm can
-    // emit OEM-codepage bytes (e.g. GBK on a zh-CN Windows) for localized
-    // OS-level error text, which `next_line()` chokes on and silently drops —
-    // truncating both the live install log and the stderr this function
-    // returns for the caller's error message.
-    let stdout_handle = tokio::spawn({
-        let emitter = emitter_clone.clone();
-        let task_id = task_id_owned.clone();
-        async move {
-            if let Some(out) = stdout {
-                crate::process::collect_lines_lossy(BufReader::new(out), |line| {
-                    emit_agent_install_event(&emitter, &task_id, AgentInstallEventKind::Log, line);
-                })
-                .await;
-            }
-        }
-    });
-
-    let stderr_handle = tokio::spawn({
-        let emitter = emitter_clone;
-        let task_id = task_id_owned;
-        async move {
-            match stderr {
-                Some(err) => {
-                    crate::process::collect_lines_lossy(BufReader::new(err), |line| {
-                        emit_agent_install_event(
-                            &emitter,
-                            &task_id,
-                            AgentInstallEventKind::Log,
-                            line,
-                        );
-                    })
-                    .await
-                }
-                None => String::new(),
-            }
-        }
-    });
-
-    let (_, stderr_result) = tokio::join!(stdout_handle, stderr_handle);
-    let collected_stderr = stderr_result.unwrap_or_default();
-
-    let status = child
-        .wait()
+    let ran = install_child::run(cmd, None, install_log(task_id, emitter))
         .await
-        .map_err(|e| AcpError::protocol(format!("failed to wait for npm process: {e}")))?;
+        .map_err(|e| AcpError::protocol(format!("failed to spawn npm: {e}")))?;
+    let success = ran.success();
+    if !success {
+        running_installs::ensure_not_stopped()?;
+    }
+    Ok((success, ran.stderr))
+}
 
-    Ok((status.success(), collected_stderr))
+/// Every line an install command prints goes to the log event of `task_id`.
+fn install_log(task_id: &str, emitter: &EventEmitter) -> impl Fn(&str) + Clone + Send + 'static {
+    let (task_id, emitter) = (task_id.to_string(), emitter.clone());
+    move |line: &str| {
+        emit_agent_install_event(&emitter, &task_id, AgentInstallEventKind::Log, line);
+    }
+}
+
+/// How long putting things back after a stop may take, per command.
+const CLEAN_UP_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// An install the user stopped before npm was done: npm takes back what it
+/// wrote when it can, and what it could not is removed here, so the agent is
+/// not left looking installed. Only for a package that was not there when the
+/// install began (`was_absent`); one that was is npm's to put back.
+async fn remove_unfinished_npm_package(
+    package: &str,
+    was_absent: bool,
+    task_id: &str,
+    emitter: &EventEmitter,
+) {
+    let name = package_name_from_spec(package);
+    let left_behind = was_absent
+        && matches!(
+            tokio::time::timeout(CLEAN_UP_LIMIT, detect_npm_global_version(&name)).await,
+            Ok(Some(_))
+        );
+    if !left_behind {
+        return;
+    }
+    let log = install_log(task_id, emitter);
+    log(&format!(
+        "$ npm uninstall -g {name} (removing the unfinished install)"
+    ));
+    if let Err(e) = uninstall_npm_global_package(package, Some(CLEAN_UP_LIMIT)).await {
+        log(&format!(
+            "(warning) could not remove the unfinished install: {e}"
+        ));
+    }
 }
 
 /// Install an npm package globally, streaming progress, with the proxy
@@ -3074,7 +3062,10 @@ async fn remove_superseded_npm_packages(
     emitter: &EventEmitter,
 ) {
     for old in registry::superseded_npm_packages(agent_type) {
-        if detect_npm_global_version(old).await.is_none() {
+        if !matches!(
+            running_installs::or_stop(detect_npm_global_version(old)).await,
+            Ok(Some(_))
+        ) {
             continue;
         }
         emit_agent_install_event(
@@ -3083,7 +3074,7 @@ async fn remove_superseded_npm_packages(
             AgentInstallEventKind::Log,
             format!("$ npm uninstall -g {old} (replaced by a new package)"),
         );
-        if let Err(e) = uninstall_npm_global_package(old).await {
+        if let Err(e) = uninstall_npm_global_package(old, None).await {
             emit_agent_install_event(
                 emitter,
                 task_id,
@@ -3094,27 +3085,23 @@ async fn remove_superseded_npm_packages(
     }
 }
 
-async fn uninstall_npm_global_package(package: &str) -> Result<(), AcpError> {
+/// `limit` bounds each npm run; `None` lets it take as long as it needs.
+async fn uninstall_npm_global_package(
+    package: &str,
+    limit: Option<std::time::Duration>,
+) -> Result<(), AcpError> {
     let package_name = package_name_from_spec(package);
 
     if !package_name.is_empty() {
         // Try uninstalling from the default global prefix.
-        let output = crate::process::tokio_command("npm")
-            .arg("uninstall")
-            .arg("-g")
-            .arg(&package_name)
-            .output()
-            .await
-            .map_err(|e| AcpError::protocol(format!("failed to run npm uninstall -g: {e}")))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        let ran = run_npm_uninstall(&["-g", &package_name], limit).await?;
+        if !ran.success() {
             // EACCES: the package may have been installed to the user-local
             // prefix via the EACCES fallback — try uninstalling from there.
-            if stderr.contains("EACCES") {
-                return uninstall_npm_from_user_prefix(&package_name).await;
+            if ran.stderr.contains("EACCES") {
+                return uninstall_npm_from_user_prefix(&package_name, limit).await;
             }
-            let err = stderr.trim().to_string();
+            let err = ran.stderr.trim().to_string();
             let msg = if err.is_empty() {
                 "failed to uninstall npm package globally".to_string()
             } else {
@@ -3125,39 +3112,46 @@ async fn uninstall_npm_global_package(package: &str) -> Result<(), AcpError> {
 
         // Also try removing from the user prefix (best-effort) in case the
         // package was installed in both locations.
-        let _ = uninstall_npm_from_user_prefix(&package_name).await;
+        let _ = uninstall_npm_from_user_prefix(&package_name, limit).await;
     }
 
     Ok(())
 }
 
+async fn run_npm_uninstall(
+    args: &[&str],
+    limit: Option<std::time::Duration>,
+) -> Result<install_child::Ran, AcpError> {
+    let mut cmd = crate::process::tokio_command("npm");
+    cmd.arg("uninstall").args(args);
+    let ran = install_child::run(cmd, limit, |_| {})
+        .await
+        .map_err(|e| AcpError::protocol(format!("failed to run npm uninstall -g: {e}")))?;
+    if !ran.success() {
+        running_installs::ensure_not_stopped()?;
+    }
+    Ok(ran)
+}
+
 /// Uninstall an npm package from the user-local prefix (`~/.codeg/npm-global/`).
-async fn uninstall_npm_from_user_prefix(package_name: &str) -> Result<(), AcpError> {
+async fn uninstall_npm_from_user_prefix(
+    package_name: &str,
+    limit: Option<std::time::Duration>,
+) -> Result<(), AcpError> {
     let prefix = match crate::process::user_npm_prefix() {
         Some(p) if p.exists() => p,
         _ => return Ok(()),
     };
 
     let prefix_arg = format!("--prefix={}", prefix.display());
-    let output = crate::process::tokio_command("npm")
-        .arg("uninstall")
-        .arg("-g")
-        .arg(&prefix_arg)
-        .arg(package_name)
-        .output()
-        .await
-        .map_err(|e| {
-            AcpError::protocol(format!(
-                "failed to run npm uninstall -g with user prefix: {e}"
-            ))
-        })?;
+    let ran = run_npm_uninstall(&["-g", &prefix_arg, package_name], limit).await?;
 
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !ran.success() {
+        let err = ran.stderr.trim().to_string();
         let msg = if err.is_empty() {
             format!(
-                "failed to uninstall npm package from user prefix (exit code {})",
-                output.status.code().unwrap_or(-1)
+                "failed to uninstall npm package from user prefix ({})",
+                ran.ended
             )
         } else {
             format!("failed to uninstall npm package from user prefix: {err}")
@@ -6745,7 +6739,7 @@ async fn pi_runtime_env_from_db(db: &AppDatabase) -> Result<BTreeMap<String, Str
                 "Cannot read Pi agent settings from the CoTeam database: {error}. Check database access and retry; Pi profile files were not changed."
             ))
         })?;
-    let local_config_json = load_agent_local_config_json(AgentType::Pi);
+    let local_config_json = load_agent_local_config_json(AgentType::Pi, &AgentEnv::inherited());
     Ok(build_runtime_env_from_setting(
         AgentType::Pi,
         setting.as_ref(),
@@ -6897,7 +6891,8 @@ async fn antigravity_runtime_env(db: &AppDatabase) -> Result<BTreeMap<String, St
     let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
-    let local_config_json = load_agent_local_config_json(AgentType::Antigravity);
+    let local_config_json =
+        load_agent_local_config_json(AgentType::Antigravity, &AgentEnv::inherited());
     Ok(build_runtime_env_from_setting(
         AgentType::Antigravity,
         setting.as_ref(),
@@ -9504,9 +9499,12 @@ fn reconcile_hermes_runtime_env_in(home: &Path) -> Result<(), AcpError> {
     write_hermes_secret_file(&env_path, &patched, ".env")
 }
 
-fn agent_local_config_path(agent_type: AgentType) -> Option<PathBuf> {
+/// Cowork fork: `env` is the agent settings' env laid over codeg's own. Claude
+/// Code's file is the one in the config dir that env launches it with: the
+/// relay's, not `~/.claude`, while ccr is on (`commands::claude_settings`).
+fn agent_local_config_path(agent_type: AgentType, env: &AgentEnv) -> Option<PathBuf> {
     match agent_type {
-        AgentType::ClaudeCode => Some(home_dir_or_default().join(".claude").join("settings.json")),
+        AgentType::ClaudeCode => crate::commands::claude_settings::ClaudeFiles::for_env(env).in_use,
         // 跟着 `GEMINI_CLI_HOME` 走，和 Gemini CLI 自己读的是同一份。
         AgentType::Gemini => {
             Some(crate::parsers::gemini::resolve_gemini_base_dir().join("settings.json"))
@@ -9777,7 +9775,10 @@ fn write_instructions_file(path: &Path, content: &str) -> Result<(), AcpError> {
 }
 
 
-pub(crate) fn load_agent_local_config_json(agent_type: AgentType) -> Option<String> {
+pub(crate) fn load_agent_local_config_json(
+    agent_type: AgentType,
+    env: &AgentEnv,
+) -> Option<String> {
     if agent_type == AgentType::Codex {
         return load_codex_local_config_json();
     }
@@ -9791,7 +9792,7 @@ pub(crate) fn load_agent_local_config_json(agent_type: AgentType) -> Option<Stri
         return load_opencode_config_text();
     }
 
-    let path = agent_local_config_path(agent_type)?;
+    let path = agent_local_config_path(agent_type, env)?;
     if !path.exists() {
         return None;
     }
@@ -9840,7 +9841,7 @@ fn patch_addition(patch: &serde_json::Value) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(kept))
 }
 
-fn merge_json_values(base: &mut serde_json::Value, patch: &serde_json::Value) {
+pub(crate) fn merge_json_values(base: &mut serde_json::Value, patch: &serde_json::Value) {
     if let (Some(base_obj), Some(patch_obj)) = (base.as_object_mut(), patch.as_object()) {
         for (key, patch_value) in patch_obj {
             if patch_value.is_null() {
@@ -9869,10 +9870,26 @@ fn merge_json_values(base: &mut serde_json::Value, patch: &serde_json::Value) {
     *base = patch_addition(patch).unwrap_or_else(|| serde_json::Value::Object(Default::default()));
 }
 
+/// A refusal keeps its words on the way out of the `AcpError` commands.
+fn claude_settings_error(error: crate::app_error::AppCommandError) -> AcpError {
+    AcpError::protocol(match error.detail {
+        Some(detail) => format!("{} ({detail})", error.message),
+        None => error.message,
+    })
+}
+
 fn persist_agent_local_config_json(
     agent_type: AgentType,
+    env: &AgentEnv,
     config_patch_json: Option<&str>,
 ) -> Result<(), AcpError> {
+    if agent_type == AgentType::ClaudeCode {
+        let Some(patch) = config_patch_json else {
+            return Ok(());
+        };
+        return crate::commands::claude_settings::save_config_patch(env, patch)
+            .map_err(claude_settings_error);
+    }
     if agent_type == AgentType::Codex {
         // codex's files are written by the commit coordinator alone
         // (`codex_catalog::commit_user_change`), which owns the keys codeg
@@ -9893,7 +9910,7 @@ fn persist_agent_local_config_json(
         return Ok(());
     }
 
-    let Some(path) = agent_local_config_path(agent_type) else {
+    let Some(path) = agent_local_config_path(agent_type, env) else {
         return Ok(());
     };
     let Some(raw_patch) = config_patch_json else {
@@ -9944,7 +9961,12 @@ pub(crate) fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSp
     match agent_type {
         AgentType::ClaudeCode => Some(SkillStorageSpec {
             kind: SkillStorageKind::SkillDirectoryOnly,
-            global_dirs: vec![home_dir_or_default().join(".claude").join("skills")],
+            // `<CLAUDE_CONFIG_DIR>/skills` of the launch, `~/.claude/skills`
+            // without one: a relay launch reads `~/.claudr/skills`. None at
+            // all when that variable is not an absolute path.
+            global_dirs: crate::acp::claude_skill_dirs::current_skills_dir()
+                .into_iter()
+                .collect(),
             project_rel_dirs: vec![".claude/skills"],
         }),
         AgentType::Codex => Some(SkillStorageSpec {
@@ -10454,9 +10476,12 @@ pub(crate) fn preferred_scope_skill_dir(
     workspace_path: Option<&str>,
 ) -> Result<PathBuf, AcpError> {
     let dirs = scoped_skill_dirs(agent_type, scope, workspace_path)?;
-    dirs.into_iter()
-        .next()
-        .ok_or_else(|| AcpError::protocol("no skill directory resolved for this agent"))
+    dirs.into_iter().next().ok_or_else(|| {
+        AcpError::protocol(format!(
+            "no skill directory resolved for this agent{}",
+            crate::acp::claude_skill_dirs::unusable_config_dir_note(&agent_type)
+        ))
+    })
 }
 
 fn is_markdown_file(path: &Path) -> bool {
@@ -10542,15 +10567,65 @@ pub(crate) fn build_skill_item(
     path: PathBuf,
 ) -> AgentSkillItem {
     let description = read_skill_description(&skill_content_path(layout, &path));
+    let path = path.to_string_lossy().to_string();
     AgentSkillItem {
         name: skill_name_from_id(&id),
         id,
         scope,
         layout,
-        path: path.to_string_lossy().to_string(),
+        real_path: path.clone(),
+        entry_path: path.clone(),
+        path,
         description,
         read_only: false,
+        origin: AgentSkillOrigin::Global,
+        pack: None,
+        link_target: None,
+        managed: false,
     }
+}
+
+/// Fill in where a listed skill comes from. Call after `read_only` is set.
+pub(crate) fn annotate_skill_origin(skill: &mut AgentSkillItem) {
+    let path = Path::new(&skill.path);
+    skill.link_target = crate::commands::experts::read_link_target(path)
+        .map(|target| target.to_string_lossy().to_string());
+    let shown = |real: &Path| {
+        crate::paths::simplify_verbatim_path(real)
+            .to_string_lossy()
+            .to_string()
+    };
+    let real = fs::canonicalize(path).ok();
+    if let Some(real) = &real {
+        skill.real_path = shown(real);
+    }
+    if let Some((dir, name)) = path.parent().zip(path.file_name()) {
+        if let Ok(dir) = fs::canonicalize(dir) {
+            skill.entry_path = shown(&dir.join(name));
+        }
+    }
+    let central = fs::canonicalize(crate::commands::experts::central_experts_dir()).ok();
+    let in_central = real.zip(central).and_then(|(real, root)| {
+        let inside = real.strip_prefix(&root).ok()?;
+        inside
+            .components()
+            .next()
+            .map(|first| first.as_os_str().to_string_lossy().to_string())
+    });
+    skill.managed = in_central.is_some();
+    skill.pack = in_central
+        .as_deref()
+        .and_then(crate::commands::custom_skills::builtin_pack_of);
+    skill.origin = if skill.read_only {
+        AgentSkillOrigin::AgentBundled
+    } else if skill.pack.is_some() {
+        AgentSkillOrigin::Builtin
+    } else {
+        match skill.scope {
+            AgentSkillScope::Global => AgentSkillOrigin::Global,
+            AgentSkillScope::Project => AgentSkillOrigin::Folder,
+        }
+    };
 }
 
 /// Codex ships a handful of built-in skills under `~/.codex/skills/.system/`
@@ -10743,6 +10818,104 @@ pub(crate) fn locate_existing_skill_across_dirs(
     None
 }
 
+/// The skill `id` in `dirs` that `expect` means: the entry at that very path,
+/// still leading where it led. Never another one of the same id.
+fn locate_expected_skill(
+    dirs: &[PathBuf],
+    kind: SkillStorageKind,
+    skill_id: &str,
+    scope: AgentSkillScope,
+    expect: &ExpectedSkill,
+) -> Result<AgentSkillItem, AcpError> {
+    let gone = || AcpError::SkillGone(expect.path.clone());
+    let path = PathBuf::from(&expect.path);
+    let listed_here = path
+        .parent()
+        .is_some_and(|parent| dirs.iter().any(|dir| dir == parent));
+    if !listed_here {
+        return Err(gone());
+    }
+    let layout = if path.file_name().is_some_and(|name| name == skill_id)
+        && path.join("SKILL.md").is_file()
+    {
+        AgentSkillLayout::SkillDirectory
+    } else if path.file_stem().is_some_and(|stem| stem == skill_id)
+        && kind == SkillStorageKind::SkillDirectoryOrMarkdownFile
+        && is_markdown_file(&path)
+        && path.is_file()
+    {
+        AgentSkillLayout::MarkdownFile
+    } else {
+        return Err(gone());
+    };
+    let mut skill = build_skill_item(skill_id.to_string(), scope, layout, path);
+    annotate_skill_origin(&mut skill);
+    match &expect.real_path {
+        Some(real) if *real != skill.real_path => Err(gone()),
+        _ => Ok(skill),
+    }
+}
+
+/// Serializes writes to skill files in the agents' and the folders'
+/// directories, so that nothing gets between looking at a file and writing it.
+/// Never held across an `.await`.
+fn skill_files_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Write a file that must not be there yet. One that could not be written in
+/// full is taken away again.
+fn write_new_file(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(content.as_bytes()).inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
+}
+
+/// What came of [`overwrite_skill_file`]. Only `Written` wrote anything.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Overwrite {
+    Written,
+    /// It holds something else than when the writer opened it.
+    Changed,
+    /// It holds something, and the new content is nothing.
+    WouldEmpty,
+}
+
+/// Write `content` over a skill file that must already be there. Given what it
+/// held when the writer `opened` it, only over that, and never with nothing —
+/// unless the user was asked and said to do it `anyway`.
+pub(crate) fn overwrite_skill_file(
+    path: &Path,
+    content: &str,
+    opened: Option<&str>,
+    anyway: SaveAnyway,
+) -> std::io::Result<Overwrite> {
+    use std::io::Write;
+    if let Some(opened) = opened {
+        let now = fs::read(path)?;
+        if !anyway.changed && now != opened.as_bytes() {
+            return Ok(Overwrite::Changed);
+        }
+        let held_something = !now.trim_ascii().is_empty();
+        if !anyway.empty && content.trim().is_empty() && held_something {
+            return Ok(Overwrite::WouldEmpty);
+        }
+    }
+    // `create` left off: a file deleted in the meantime stays deleted.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    file.write_all(content.as_bytes())?;
+    Ok(Overwrite::Written)
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AgentRuntimeConfig {
@@ -10754,6 +10927,13 @@ struct AgentRuntimeConfig {
     model: Option<String>,
     #[serde(default, deserialize_with = "deserialize_env_strings")]
     env: BTreeMap<String, String>,
+}
+
+/// Whether launches took anything from a Claude settings file with this
+/// content before its variables moved into the agent row: a field of another
+/// type made them skip the whole file.
+pub(crate) fn claude_config_fed_launches(doc: &serde_json::Map<String, serde_json::Value>) -> bool {
+    serde_json::from_value::<AgentRuntimeConfig>(serde_json::Value::Object(doc.clone())).is_ok()
 }
 
 /// Read an agent config's `env` map, skipping entries whose value is not a
@@ -11719,6 +11899,11 @@ fn apply_cline_launch_env(config_json: Option<&str>, merged: &mut BTreeMap<Strin
         .or_insert(provider);
 }
 
+/// The environment of an agent launched with this settings row.
+fn row_agent_env(setting: Option<&crate::db::entities::agent_setting::Model>) -> AgentEnv {
+    AgentEnv::from_env_json(setting.and_then(|row| row.env_json.as_deref()))
+}
+
 /// Serialize a BTreeMap into env_json for database storage.
 /// Returns `None` when the map is empty.
 fn serialize_env_map(env: &BTreeMap<String, String>) -> Result<Option<String>, AcpError> {
@@ -11829,6 +12014,15 @@ pub(crate) async fn apply_model_provider_env(
     }
 }
 
+/// Claude Code's settings files for a launch with `runtime_env`.
+fn claude_files_for(
+    runtime_env: &BTreeMap<String, String>,
+) -> crate::commands::claude_settings::ClaudeFiles {
+    crate::commands::claude_settings::ClaudeFiles::for_env(&AgentEnv::from_overrides(
+        runtime_env.clone(),
+    ))
+}
+
 /// The `/model` picker ids codeg adds to a Claude launch
 /// ([`crate::acp::claude_model_picker`]): the bound provider's, else the ones
 /// kept for the unbound panel — and only for a launch against a gateway
@@ -11842,6 +12036,11 @@ async fn apply_claude_model_picker_env(
 ) {
     use crate::acp::claude_model_picker as picker;
     runtime_env.remove(picker::LAUNCH_KEY);
+    // A relay launch drops the gateway's address, so its models are not there
+    // either.
+    if claude_files_for(runtime_env).relay {
+        return;
+    }
     if runtime_env
         .get("ANTHROPIC_BASE_URL")
         .is_none_or(|url| url.trim().is_empty())
@@ -11996,6 +12195,7 @@ pub(crate) fn provider_codex_model_action(
 /// `persist_agent_local_config_json` removes them).
 fn cascade_update_agent_config(
     agent_type: AgentType,
+    agent_env: &BTreeMap<String, String>,
     api_url: &str,
     api_key: &str,
     model_env: &BTreeMap<String, Option<String>>,
@@ -12028,7 +12228,13 @@ fn cascade_update_agent_config(
             let patch = serde_json::json!({ "env": env });
             let patch_str =
                 serde_json::to_string(&patch).map_err(|e| AcpError::protocol(e.to_string()))?;
-            persist_agent_local_config_json(agent_type, Some(&patch_str))?;
+            let agent_env = AgentEnv::from_overrides(agent_env.clone());
+            if agent_type == AgentType::ClaudeCode {
+                crate::commands::claude_settings::save_provider_patch(&agent_env, &patch_str)
+                    .map_err(claude_settings_error)?;
+            } else {
+                persist_agent_local_config_json(agent_type, &agent_env, Some(&patch_str))?;
+            }
         }
         AgentType::OpenClaw => {
             // agent_local_config_path returns None for OpenClaw — no-op
@@ -12212,7 +12418,7 @@ pub(crate) async fn cascade_update_model_provider(
                 codex_error = Some(e);
             }
         } else if let Err(e) =
-            cascade_update_agent_config(agent_type, new_api_url, new_api_key, &model_env)
+            cascade_update_agent_config(agent_type, &env_map, new_api_url, new_api_key, &model_env)
         {
             tracing::warn!(
                 "[ModelProvider] cascade_update_agent_config({agent_type}) failed: {e}, skipping config update"
@@ -12310,7 +12516,20 @@ pub(crate) async fn build_runtime_env_for_agent(
         )));
     }
 
-    let local_config_json = load_agent_local_config_json(agent_type);
+    // Cowork fork: Claude Code's env is in its row alone, and its settings file
+    // is the one the launch reads (`commands::claude_settings`).
+    let setting = if agent_type == AgentType::ClaudeCode {
+        crate::commands::claude_settings::launch_row(&db.conn, setting).await
+    } else {
+        setting
+    };
+    let local_config_json =
+        load_agent_local_config_json(agent_type, &row_agent_env(setting.as_ref()));
+    let local_config_json = if agent_type == AgentType::ClaudeCode {
+        crate::commands::claude_settings::launch_config(setting.as_ref(), local_config_json)
+    } else {
+        local_config_json
+    };
     let mut runtime_env =
         build_runtime_env_from_setting(agent_type, setting.as_ref(), local_config_json.as_deref());
     apply_model_provider_env(agent_type, setting.as_ref(), &mut runtime_env, &db.conn).await;
@@ -12373,9 +12592,14 @@ pub(crate) fn fingerprint_config(
 ) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
+    let claude = (agent_type == AgentType::ClaudeCode).then(|| claude_files_for(runtime_env));
+    let ignored = claude
+        .as_ref()
+        .map(crate::commands::claude_settings::launch_ignored)
+        .unwrap_or_default();
     // BTreeMap iterates in sorted key order → deterministic across calls.
     for (k, v) in runtime_env {
-        if is_volatile_fingerprint_key(k) {
+        if is_volatile_fingerprint_key(k) || ignored.contains(k) {
             continue;
         }
         hasher.update(k.as_bytes());
@@ -12384,7 +12608,13 @@ pub(crate) fn fingerprint_config(
         hasher.update([0u8]);
     }
     hasher.update(b"\x01native\x01");
-    if let Some(native) = load_agent_local_config_json(agent_type) {
+    let native = match &claude {
+        Some(files) => crate::commands::claude_settings::fingerprint_text(files),
+        None => {
+            load_agent_local_config_json(agent_type, &AgentEnv::from_overrides(runtime_env.clone()))
+        }
+    };
+    if let Some(native) = native {
         hasher.update(native.as_bytes());
     }
     // OpenCode 2 reads provider credentials from its database when a process
@@ -13217,9 +13447,14 @@ pub(crate) async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgen
     )
     .await
     .map_err(|e| AcpError::protocol(e.to_string()))?;
-    let settings_map = agent_setting_service::list_map_by_agent_type(&db.conn)
+    let mut settings_map = agent_setting_service::list_map_by_agent_type(&db.conn)
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
+    // Cowork fork: Claude Code's row as a launch gets it.
+    let claude_row = settings_map.remove(&AgentType::ClaudeCode);
+    if let Some(row) = crate::commands::claude_settings::launch_row(&db.conn, claude_row).await {
+        settings_map.insert(AgentType::ClaudeCode, row);
+    }
 
     let mut agents = Vec::new();
     let mut npx_resolver = NpxCommandResolver::default();
@@ -13291,7 +13526,8 @@ pub(crate) async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgen
             .and_then(|m| m.env_json.as_deref())
             .and_then(|s| serde_json::from_str::<BTreeMap<String, String>>(s).ok())
             .unwrap_or_default();
-        let local_config_json = load_agent_local_config_json(agent_type);
+        let agent_env = row_agent_env(setting);
+        let local_config_json = load_agent_local_config_json(agent_type, &agent_env);
         // Not for OpenCode, whose local config is its own file (see
         // `build_runtime_env_from_setting`).
         if let Some(raw_local_config) = local_config_json
@@ -13452,7 +13688,7 @@ pub(crate) async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgen
                 .hosts_channels(),
             env,
             config_json,
-            config_file_path: agent_local_config_path(agent_type)
+            config_file_path: agent_local_config_path(agent_type, &agent_env)
                 .map(|path| path.display().to_string()),
             system_instructions_file_path,
             system_instructions_content,
@@ -13503,9 +13739,26 @@ pub async fn acp_clear_binary_cache(agent_type: AgentType) -> Result<(), AcpErro
         meta.distribution,
         registry::AgentDistribution::Binary { .. }
     ) {
+        // 正在下载的那一份也在这个目录里
+        running_installs::ensure_idle(InstallTarget::Agent(agent_type))?;
         binary_cache::clear_agent_cache(agent_type)?;
     }
     Ok(())
+}
+
+/// 正在装、正在卸的智能体：页面打开时问，刷新、切走再回来也看得到在装。
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_running_installs() -> Result<Vec<RunningInstall>, AcpError> {
+    Ok(running_installs::list())
+}
+
+/// 等那一次收完尾的上限：比网页那一头等回话的 60 秒短，也够 npm 退回去、把半成品清掉。
+const STOP_PATIENCE: Duration = Duration::from_secs(50);
+
+/// 停掉正在装、正在卸的那一次（连同它起的子进程），收完才回来：回来就能再装。
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_stop_install(task_id: String) -> Result<StopOutcome, AcpError> {
+    Ok(running_installs::stop(&task_id, STOP_PATIENCE).await)
 }
 
 /// Scan the system temp directory for artifacts leaked by agent launches from
@@ -13634,7 +13887,11 @@ pub(crate) async fn acp_update_agent_preferences_core(
     }
     let local_patch_json = serde_json::to_string(&local_patch_value)
         .map_err(|e| AcpError::protocol(format!("serialize local patch failed: {e}")))?;
-    persist_agent_local_config_json(agent_type, Some(local_patch_json.as_str()))?;
+    persist_agent_local_config_json(
+        agent_type,
+        &AgentEnv::from_overrides(env),
+        Some(local_patch_json.as_str()),
+    )?;
     emit_acp_agents_updated(emitter, "preferences_updated", Some(agent_type));
     Ok(())
 }
@@ -13749,9 +14006,21 @@ pub(crate) async fn acp_update_agent_env_core(
                 }
             }
         }
+        // So are its endpoint and key: a page opened before the provider was
+        // edited still submits the old ones. Claude Code's row is laid out by
+        // `claude_settings`, which keeps the two apart.
+        if agent_type != AgentType::ClaudeCode {
+            let (url_key, key_key, _) = agent_env_keys(agent_type);
+            for (name, value) in [(url_key, &provider.api_url), (key_key, &provider.api_key)] {
+                if !value.trim().is_empty() {
+                    merged_env.insert(name.to_string(), value.clone());
+                }
+            }
+        }
         // Codex's files follow the binding through the commit coordinator
-        // below; Gemini's analogous config.env gap is pre-existing and out of
-        // scope here. Only Claude needs the local-config cascade on bind.
+        // below, and Gemini's config.env the page's config save, which comes
+        // right after this one (`reassert_gemini_provider`). Only Claude needs
+        // the local-config cascade on bind.
         if agent_type == AgentType::ClaudeCode {
             claude_local_cascade = Some((provider.api_url.clone(), provider.api_key.clone(), model_env));
         }
@@ -13776,7 +14045,9 @@ pub(crate) async fn acp_update_agent_env_core(
     // custom model option) cannot survive a bind/rebind via any save path. `None`
     // entries become JSON-null and are removed by `merge_json_values`.
     if let Some((api_url, api_key, model_env)) = claude_local_cascade {
-        if let Err(e) = cascade_update_agent_config(agent_type, &api_url, &api_key, &model_env) {
+        if let Err(e) =
+            cascade_update_agent_config(agent_type, &merged_env, &api_url, &api_key, &model_env)
+        {
             eprintln!(
                 "[acp_update_agent_env] cascade_update_agent_config({agent_type}) failed: {e}"
             );
@@ -14005,9 +14276,43 @@ pub(crate) async fn acp_update_agent_config_core(
         .unwrap_or_else(|| serde_json::json!({}));
     let local_patch_json = serde_json::to_string(&local_patch_value)
         .map_err(|e| AcpError::protocol(format!("serialize local patch failed: {e}")))?;
-    persist_agent_local_config_json(agent_type, Some(local_patch_json.as_str()))?;
+    let agent_env = agent_setting_service::load_agent_env(&db.conn, agent_type).await;
+    persist_agent_local_config_json(agent_type, &agent_env, Some(local_patch_json.as_str()))?;
+    if agent_type == AgentType::Gemini {
+        reassert_gemini_provider(db).await?;
+    }
     emit_acp_agents_updated(emitter, "config_updated", Some(agent_type));
     Ok(())
+}
+
+/// Gemini bound to a model provider: its settings.json keeps the provider's
+/// endpoint and key, whatever the page submitted. The page sends the whole
+/// config it was opened with, so one opened before the provider was edited
+/// would put the old endpoint back. The model is the page's to change and is
+/// left as submitted.
+async fn reassert_gemini_provider(db: &AppDatabase) -> Result<(), AcpError> {
+    let agent_type = AgentType::Gemini;
+    let read = |e: crate::db::error::DbError| AcpError::protocol(e.to_string());
+    let Some(id) = agent_setting_service::get_by_agent_type(&db.conn, agent_type)
+        .await
+        .map_err(read)?
+        .and_then(|row| row.model_provider_id)
+    else {
+        return Ok(());
+    };
+    let Some(provider) = crate::db::service::model_provider_service::get_by_id(&db.conn, id)
+        .await
+        .map_err(read)?
+    else {
+        return Ok(());
+    };
+    cascade_update_agent_config(
+        agent_type,
+        &BTreeMap::new(),
+        &provider.api_url,
+        &provider.api_key,
+        &BTreeMap::new(),
+    )
 }
 
 /// `acp_update_agent_config_core` (native config file write) followed by a
@@ -14071,10 +14376,16 @@ pub async fn acp_update_agent_config(
     grok_structured: Option<GrokStructuredConfig>,
     cursor_cli_config_json: Option<String>,
     cursor_structured: Option<crate::acp::types::CursorStructuredConfig>,
+    config_file_path: Option<String>,
     manager: State<'_, ConnectionManager>,
     db: State<'_, AppDatabase>,
     app: tauri::AppHandle,
 ) -> Result<usize, AcpError> {
+    if agent_type == AgentType::ClaudeCode && config_json.is_some() {
+        crate::commands::claude_settings::check_page_file(&db.conn, config_file_path.as_deref())
+            .await
+            .map_err(claude_settings_error)?;
+    }
     let app_data_dir = app
         .path()
         .app_data_dir()
@@ -14485,10 +14796,46 @@ pub(crate) async fn acp_download_agent_binary_core(
     task_id: String,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
+    let slot = running_installs::claim(
+        InstallTarget::Agent(agent_type),
+        InstallAction::Install,
+        &task_id,
+    )?;
     emit_agent_install_event(emitter, &task_id, AgentInstallEventKind::Started, "");
 
     let meta = registry::get_agent_meta(agent_type);
-    let result = match meta.distribution {
+    let work = download_agent_binary(agent_type, version_override, task_id.clone(), emitter);
+    let result = slot.run(work).await;
+
+    match &result {
+        Ok(()) => {
+            emit_agent_install_event(
+                emitter,
+                &task_id,
+                AgentInstallEventKind::Completed,
+                format!("{} installed successfully", meta.name),
+            );
+        }
+        Err(e) => {
+            emit_agent_install_event(
+                emitter,
+                &task_id,
+                AgentInstallEventKind::Failed,
+                e.to_string(),
+            );
+        }
+    }
+    result
+}
+
+async fn download_agent_binary(
+    agent_type: AgentType,
+    version_override: Option<String>,
+    task_id: String,
+    emitter: &EventEmitter,
+) -> Result<(), AcpError> {
+    let meta = registry::get_agent_meta(agent_type);
+    match meta.distribution {
         registry::AgentDistribution::Binary {
             version,
             cmd,
@@ -14591,27 +14938,7 @@ pub(crate) async fn acp_download_agent_binary_core(
         registry::AgentDistribution::System { install_url, .. } => {
             Err(system_agent_is_user_managed(meta.name, install_url))
         }
-    };
-
-    match &result {
-        Ok(()) => {
-            emit_agent_install_event(
-                emitter,
-                &task_id,
-                AgentInstallEventKind::Completed,
-                format!("{} installed successfully", meta.name),
-            );
-        }
-        Err(e) => {
-            emit_agent_install_event(
-                emitter,
-                &task_id,
-                AgentInstallEventKind::Failed,
-                e.to_string(),
-            );
-        }
     }
-    result
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -14641,53 +14968,46 @@ async fn run_streaming_command(
     emitter: &EventEmitter,
     timeout: std::time::Duration,
 ) -> Result<(bool, String), AcpError> {
-    use tokio::io::BufReader;
-
     let mut cmd = crate::process::tokio_command(program);
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
+    cmd.args(args).kill_on_drop(true);
+    let ran = install_child::run(cmd, Some(timeout), install_log(task_id, emitter))
+        .await
         .map_err(|e| AcpError::protocol(format!("failed to spawn {}: {e}", program.display())))?;
-
-    let pump = |reader: Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>| {
-        let emitter = emitter.clone();
-        let task_id = task_id.to_string();
-        tokio::spawn(async move {
-            match reader {
-                Some(reader) => {
-                    crate::process::collect_lines_lossy(BufReader::new(reader), |line| {
-                        emit_agent_install_event(&emitter, &task_id, AgentInstallEventKind::Log, line);
-                    })
-                    .await
-                }
-                None => String::new(),
-            }
-        })
-    };
-    let stdout = pump(child.stdout.take().map(|s| Box::new(s) as _));
-    let stderr = pump(child.stderr.take().map(|s| Box::new(s) as _));
-
-    let run = async {
-        let (_, stderr) = tokio::join!(stdout, stderr);
-        let status = child.wait().await;
-        (status, stderr.unwrap_or_default())
-    };
-    match tokio::time::timeout(timeout, run).await {
-        Ok((Ok(status), stderr)) => Ok((status.success(), stderr)),
-        Ok((Err(e), _)) => Err(AcpError::protocol(format!(
-            "failed to wait for {}: {e}",
-            program.display()
-        ))),
-        Err(_) => Err(AcpError::protocol(format!(
+    match ran.ended {
+        install_child::Ended::Exited(status) => Ok((status.success(), ran.stderr)),
+        install_child::Ended::Stopped => {
+            running_installs::ensure_not_stopped()?;
+            Ok((false, ran.stderr))
+        }
+        install_child::Ended::TimedOut => Err(AcpError::protocol(format!(
             "{} did not finish within {} minutes",
             program.display(),
             timeout.as_secs() / 60
         ))),
     }
+}
+
+/// Record the version that is really there now, after an install, upgrade or
+/// uninstall that did not run to its end.
+async fn resync_installed_version(
+    agent_type: AgentType,
+    reason: &'static str,
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+) {
+    // Bounded: the probe runs commands of its own, and one of those hanging is
+    // what the user may just have stopped.
+    let Ok(detected) = tokio::time::timeout(CLEAN_UP_LIMIT, detect_local_version(agent_type)).await
+    else {
+        tracing::warn!("[acp] {agent_type}: detecting the installed version timed out");
+        return;
+    };
+    if let Err(e) =
+        agent_setting_service::set_installed_version(&db.conn, agent_type, detected).await
+    {
+        tracing::error!("[acp] {agent_type}: failed to resync installed_version: {e}");
+    }
+    emit_acp_agents_updated(emitter, reason, Some(agent_type));
 }
 
 /// Upgrade a [`registry::AgentDistribution::System`] agent in place through
@@ -14706,10 +15026,15 @@ pub(crate) async fn acp_update_system_agent_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
 ) -> Result<Option<String>, AcpError> {
+    let slot = running_installs::claim(
+        InstallTarget::Agent(agent_type),
+        InstallAction::Upgrade,
+        &task_id,
+    )?;
     emit_agent_install_event(emitter, &task_id, AgentInstallEventKind::Started, "");
     let meta = registry::get_agent_meta(agent_type);
 
-    let result: Result<Option<String>, AcpError> = async {
+    let work = async {
         let registry::AgentDistribution::System {
             cmd,
             update_args,
@@ -14758,8 +15083,11 @@ pub(crate) async fn acp_update_system_agent_core(
             .map_err(|e| AcpError::protocol(e.to_string()))?;
         emit_acp_agents_updated(emitter, "system_agent_updated", Some(agent_type));
         Ok(version)
+    };
+    let result = slot.run(work).await;
+    if slot.was_stopped() {
+        resync_installed_version(agent_type, "system_agent_updated", db, emitter).await;
     }
-    .await;
 
     match &result {
         Ok(version) => emit_agent_install_event(
@@ -14803,20 +15131,20 @@ pub(crate) async fn acp_install_uv_tool_core(
     task_id: String,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
+    let slot = running_installs::claim(InstallTarget::Uv, InstallAction::Install, &task_id)?;
     emit_agent_install_event(emitter, &task_id, AgentInstallEventKind::Started, "");
 
     let emitter_clone = emitter.clone();
     let task_id_clone = task_id.clone();
-    let result = crate::acp::binary_cache::ensure_uv_tool(move |msg| {
+    let work = crate::acp::binary_cache::ensure_uv_tool(move |msg| {
         emit_agent_install_event(
             &emitter_clone,
             &task_id_clone,
             AgentInstallEventKind::Log,
             msg.to_string(),
         );
-    })
-    .await
-    .map(|_| ());
+    });
+    let result = slot.run(work).await.map(|_| ());
 
     match &result {
         Ok(()) => {
@@ -15001,10 +15329,78 @@ pub(crate) async fn acp_prepare_npx_agent_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
 ) -> Result<String, AcpError> {
+    let action = if clean_first {
+        InstallAction::Upgrade
+    } else {
+        InstallAction::Install
+    };
+    let slot = running_installs::claim(InstallTarget::Agent(agent_type), action, &task_id)?;
     emit_agent_install_event(emitter, &task_id, AgentInstallEventKind::Started, "");
 
     let meta = registry::get_agent_meta(agent_type);
-    let result = match meta.distribution {
+    let was_absent = AtomicBool::new(false);
+    let work = prepare_agent_package(
+        agent_type,
+        registry_version,
+        version_override,
+        clean_first,
+        &was_absent,
+        task_id.clone(),
+        db,
+        emitter,
+    );
+    let result = slot.run(work).await;
+    if slot.was_stopped() {
+        if let registry::AgentDistribution::Npx { package, .. } = meta.distribution {
+            let was_absent = was_absent.load(Ordering::Relaxed);
+            remove_unfinished_npm_package(package, was_absent, &task_id, emitter).await;
+        }
+    }
+
+    match &result {
+        Ok(version) => {
+            emit_agent_install_event(
+                emitter,
+                &task_id,
+                AgentInstallEventKind::Completed,
+                format!("{} v{version} installed successfully", meta.name),
+            );
+        }
+        Err(e) => {
+            // When clean_first was true the uninstall step may already have
+            // succeeded by the time install failed, leaving the DB pointing at
+            // a version that no longer exists on disk. Resync the DB to the
+            // actual filesystem state so the UI doesn't mislead the user into
+            // thinking they can connect. A stopped one may have got as far too.
+            if clean_first || slot.was_stopped() {
+                resync_installed_version(agent_type, "npx_prepare_failed", db, emitter).await;
+            }
+            emit_agent_install_event(
+                emitter,
+                &task_id,
+                AgentInstallEventKind::Failed,
+                e.to_string(),
+            );
+        }
+    }
+    result
+}
+
+/// `was_absent` is set once the install step is reached with no such npm
+/// package there yet.
+#[allow(clippy::too_many_arguments)]
+async fn prepare_agent_package(
+    agent_type: AgentType,
+    registry_version: Option<String>,
+    version_override: Option<String>,
+    clean_first: bool,
+    was_absent: &AtomicBool,
+    task_id: String,
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+) -> Result<String, AcpError> {
+    let meta = registry::get_agent_meta(agent_type);
+    match meta.distribution {
         registry::AgentDistribution::Npx { package, cmd, .. } => {
             // `version_override` of None/empty keeps the registry-pinned spec;
             // a custom version installs `<name>@<version>` instead.
@@ -15039,7 +15435,8 @@ pub(crate) async fn acp_prepare_npx_agent_core(
                     AgentInstallEventKind::Log,
                     format!("$ npm uninstall -g {package_name} (clean reinstall)"),
                 );
-                if let Err(e) = uninstall_npm_global_package(package).await {
+                if let Err(e) = uninstall_npm_global_package(package, None).await {
+                    running_installs::ensure_not_stopped()?;
                     emit_agent_install_event(
                         emitter,
                         &task_id,
@@ -15052,6 +15449,13 @@ pub(crate) async fn acp_prepare_npx_agent_core(
             // An agent whose package was renamed: the old package still owns
             // the same command, and npm refuses to install over it.
             remove_superseded_npm_packages(agent_type, &task_id, emitter).await;
+
+            let there = running_installs::or_stop(detect_npm_global_version(
+                &package_name_from_spec(package),
+            ))
+            .await?;
+            was_absent.store(there.is_none(), Ordering::Relaxed);
+            running_installs::ensure_not_stopped()?;
 
             emit_agent_install_event(
                 emitter,
@@ -15079,12 +15483,15 @@ pub(crate) async fn acp_prepare_npx_agent_core(
                     AgentInstallEventKind::Log,
                     format!("Verifying the {} runtime...", meta.name),
                 );
-                let runtime_ok = match resolve_npx_command_for(agent_type, cmd).await {
-                    Some(bin) => system_probed_version(agent_type, &bin, None)
-                        .await
-                        .is_some(),
-                    None => false,
+                let answers = async {
+                    match resolve_npx_command_for(agent_type, cmd).await {
+                        Some(bin) => system_probed_version(agent_type, &bin, None)
+                            .await
+                            .is_some(),
+                        None => false,
+                    }
                 };
+                let runtime_ok = running_installs::or_stop(answers).await?;
                 if !runtime_ok {
                     return Err(AcpError::protocol(format!(
                         "{} installed, but its runtime did not bootstrap (`{cmd} --version` \
@@ -15102,8 +15509,11 @@ pub(crate) async fn acp_prepare_npx_agent_core(
                 AgentInstallEventKind::Log,
                 "Detecting installed version...",
             );
-            let resolved = detect_local_version(agent_type)
+            // npm is done, so from here on it is installed: a stop only cuts the
+            // rest short.
+            let resolved = running_installs::or_stop(detect_local_version(agent_type))
                 .await
+                .unwrap_or_default()
                 .or_else(|| version_from_package_spec(&install_spec))
                 .or_else(|| {
                     registry_version
@@ -15126,12 +15536,12 @@ pub(crate) async fn acp_prepare_npx_agent_core(
             .map_err(|e| AcpError::protocol(e.to_string()))?;
 
             if agent_type == AgentType::Codex {
-                refresh_codex_catalog_after_install(
+                let refresh = refresh_codex_catalog_after_install(
                     emitter,
                     &task_id,
                     crate::acp::codex_catalog_refresh::after_install(),
-                )
-                .await;
+                );
+                let _ = running_installs::or_stop(refresh).await;
             }
             emit_acp_agents_updated(emitter, "npx_prepared", Some(agent_type));
             Ok(resolved)
@@ -15175,44 +15585,7 @@ pub(crate) async fn acp_prepare_npx_agent_core(
             emit_acp_agents_updated(emitter, "uvx_prepared", Some(agent_type));
             Ok(resolved)
         }
-    };
-
-    match &result {
-        Ok(version) => {
-            emit_agent_install_event(
-                emitter,
-                &task_id,
-                AgentInstallEventKind::Completed,
-                format!("{} v{version} installed successfully", meta.name),
-            );
-        }
-        Err(e) => {
-            // When clean_first was true the uninstall step may already have
-            // succeeded by the time install failed, leaving the DB pointing at
-            // a version that no longer exists on disk. Resync the DB to the
-            // actual filesystem state so the UI doesn't mislead the user into
-            // thinking they can connect.
-            if clean_first {
-                let detected = detect_local_version(agent_type).await;
-                if let Err(sync_err) =
-                    agent_setting_service::set_installed_version(&db.conn, agent_type, detected)
-                        .await
-                {
-                    tracing::error!(
-                        "[acp] failed to resync installed_version after clean upgrade failure: {sync_err}"
-                    );
-                }
-                emit_acp_agents_updated(emitter, "npx_prepare_failed", Some(agent_type));
-            }
-            emit_agent_install_event(
-                emitter,
-                &task_id,
-                AgentInstallEventKind::Failed,
-                e.to_string(),
-            );
-        }
     }
-    result
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -15245,6 +15618,11 @@ pub(crate) async fn acp_uninstall_agent_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
+    let slot = running_installs::claim(
+        InstallTarget::Agent(agent_type),
+        InstallAction::Uninstall,
+        &task_id,
+    )?;
     emit_agent_install_event(emitter, &task_id, AgentInstallEventKind::Started, "");
 
     let meta = registry::get_agent_meta(agent_type);
@@ -15255,13 +15633,13 @@ pub(crate) async fn acp_uninstall_agent_core(
         format!("Uninstalling {}...", meta.name),
     );
 
-    let result: Result<(), AcpError> = async {
+    let work = async {
         match meta.distribution {
             registry::AgentDistribution::Binary { .. } => {
                 binary_cache::clear_agent_cache(agent_type)?;
             }
             registry::AgentDistribution::Npx { package, .. } => {
-                uninstall_npm_global_package(package).await?;
+                uninstall_npm_global_package(package, None).await?;
                 remove_superseded_npm_packages(agent_type, &task_id, emitter).await;
             }
             registry::AgentDistribution::Uvx { .. } => {
@@ -15281,8 +15659,11 @@ pub(crate) async fn acp_uninstall_agent_core(
             .map_err(|e| AcpError::protocol(e.to_string()))?;
         emit_acp_agents_updated(emitter, "agent_uninstalled", Some(agent_type));
         Ok(())
+    };
+    let result = slot.run(work).await;
+    if slot.was_stopped() {
+        resync_installed_version(agent_type, "agent_uninstall_stopped", db, emitter).await;
     }
-    .await;
 
     match &result {
         Ok(()) => {
@@ -15332,10 +15713,21 @@ pub(crate) async fn acp_install_pi_binary_core(
     task_id: String,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
+    let slot = running_installs::claim(InstallTarget::PiProgram, InstallAction::Install, &task_id)?;
     emit_agent_install_event(emitter, &task_id, AgentInstallEventKind::Started, "");
 
-    let result =
-        install_npm_global_package_streaming(PI_CODING_AGENT_PACKAGE, &task_id, emitter).await;
+    let was_absent = AtomicBool::new(false);
+    let work = async {
+        let there =
+            running_installs::or_stop(detect_npm_global_version(PI_CODING_AGENT_PACKAGE)).await?;
+        was_absent.store(there.is_none(), Ordering::Relaxed);
+        install_npm_global_package_streaming(PI_CODING_AGENT_PACKAGE, &task_id, emitter).await
+    };
+    let result = slot.run(work).await;
+    if slot.was_stopped() {
+        let was_absent = was_absent.load(Ordering::Relaxed);
+        remove_unfinished_npm_package(PI_CODING_AGENT_PACKAGE, was_absent, &task_id, emitter).await;
+    }
 
     match &result {
         Ok(()) => emit_agent_install_event(
@@ -15372,6 +15764,8 @@ pub(crate) async fn acp_uninstall_pi_binary_core(
     task_id: String,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
+    let slot =
+        running_installs::claim(InstallTarget::PiProgram, InstallAction::Uninstall, &task_id)?;
     emit_agent_install_event(emitter, &task_id, AgentInstallEventKind::Started, "");
     emit_agent_install_event(
         emitter,
@@ -15380,7 +15774,9 @@ pub(crate) async fn acp_uninstall_pi_binary_core(
         format!("$ npm uninstall -g {PI_CODING_AGENT_PACKAGE}"),
     );
 
-    let result = uninstall_npm_global_package(PI_CODING_AGENT_PACKAGE).await;
+    let result = slot
+        .run(uninstall_npm_global_package(PI_CODING_AGENT_PACKAGE, None))
+        .await;
 
     match &result {
         Ok(()) => emit_agent_install_event(
@@ -15447,6 +15843,7 @@ pub async fn acp_list_agent_skills(
     agent_type: AgentType,
     workspace_path: Option<String>,
 ) -> Result<AgentSkillsListResult, AcpError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let Some(spec) = skill_storage_spec(agent_type) else {
         return Ok(AgentSkillsListResult {
             supported: false,
@@ -15501,6 +15898,7 @@ pub async fn acp_list_agent_skills(
         if is_read_only_skill_path(agent_type, Path::new(&skill.path)) {
             skill.read_only = true;
         }
+        annotate_skill_origin(skill);
     }
     skills.sort_by(|a, b| {
         scope_rank(a.scope)
@@ -15508,12 +15906,89 @@ pub async fn acp_list_agent_skills(
             .then_with(|| a.name.cmp(&b.name))
     });
 
+    // Why Claude Code has no global directory in `locations`, when it has
+    // none: what a refused enable ends with, without the colon that joins it
+    // on there.
+    let message = crate::acp::claude_skill_dirs::unusable_config_dir_note(&agent_type)
+        .strip_prefix('：')
+        .map(str::to_string);
+
     Ok(AgentSkillsListResult {
         supported: true,
-        message: None,
+        message,
         locations,
         skills,
     })
+}
+
+/// Every agent's own skills in one go: what sits in its global directories,
+/// and, for each folder in `workspace_paths`, in that folder's. A skill whose
+/// files live in codeg's central store is left out — the packs and
+/// `custom_list` already list those, whichever agents they are linked into.
+/// A place with nothing in it is left out too; one that cannot be read carries
+/// its `error` and takes nothing else down with it.
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_list_own_skills(
+    workspace_paths: Vec<String>,
+) -> Result<Vec<AgentOwnSkills>, AcpError> {
+    crate::acp::claude_skill_dirs::refresh().await;
+    let mut out = Vec::new();
+    for agent_type in registry::all_acp_agents() {
+        let Some(spec) = skill_storage_spec(agent_type) else {
+            continue;
+        };
+        let mut collect = |scope, workspace_path: Option<&str>, dirs: &[PathBuf]| {
+            let (skills, error) = own_skills_in(agent_type, spec.kind, scope, dirs);
+            if !skills.is_empty() || error.is_some() {
+                out.push(AgentOwnSkills {
+                    agent_type,
+                    workspace_path: workspace_path.map(str::to_string),
+                    skills,
+                    error,
+                });
+            }
+        };
+        collect(AgentSkillScope::Global, None, &spec.global_dirs);
+        for workspace in &workspace_paths {
+            let trimmed = workspace.trim();
+            if !trimmed.is_empty() {
+                collect(
+                    AgentSkillScope::Project,
+                    Some(workspace),
+                    &project_skill_dirs(agent_type, &spec, trimmed),
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The skills of `dirs` that are not codeg's, the nearest directory winning an
+/// id, plus the first directory's failure when one could not be read.
+fn own_skills_in(
+    agent_type: AgentType,
+    kind: SkillStorageKind,
+    scope: AgentSkillScope,
+    dirs: &[PathBuf],
+) -> (Vec<AgentSkillItem>, Option<String>) {
+    let mut by_id: BTreeMap<String, AgentSkillItem> = BTreeMap::new();
+    let mut error = None;
+    for dir in dirs {
+        match list_skills_from_dir(scope, dir, kind) {
+            Ok(listed) => {
+                for mut skill in listed {
+                    skill.read_only = is_read_only_skill_path(agent_type, Path::new(&skill.path));
+                    annotate_skill_origin(&mut skill);
+                    by_id.entry(skill.id.clone()).or_insert(skill);
+                }
+            }
+            Err(err) => {
+                error.get_or_insert_with(|| format!("{}: {err}", dir.display()));
+            }
+        }
+    }
+    let skills = by_id.into_values().filter(|skill| !skill.managed).collect();
+    (skills, error)
 }
 
 /// The skills an agent's sessions can load, for the composer menus. OpenCode
@@ -15535,7 +16010,11 @@ pub(crate) async fn acp_list_agent_runtime_skills_core(
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(Path::new);
-    Ok(crate::acp::opencode_skills::SkillSources::for_env(&env).listing(workspace))
+    let mut listed = crate::acp::opencode_skills::SkillSources::for_env(&env).listing(workspace);
+    for skill in &mut listed.skills {
+        annotate_skill_origin(skill);
+    }
+    Ok(listed)
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -15554,7 +16033,9 @@ pub async fn acp_read_agent_skill(
     scope: AgentSkillScope,
     skill_id: String,
     workspace_path: Option<String>,
+    expect: Option<ExpectedSkill>,
 ) -> Result<AgentSkillContent, AcpError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let Some(spec) = skill_storage_spec(agent_type) else {
         return Err(AcpError::protocol(format!(
             "{agent_type} skills are not supported in Settings yet"
@@ -15563,15 +16044,109 @@ pub async fn acp_read_agent_skill(
     let id = validate_skill_id(&skill_id)?;
     let dirs = scoped_skill_dirs(agent_type, scope, workspace_path.as_deref())?;
 
-    let mut skill = locate_existing_skill_across_dirs(&dirs, spec.kind, &id, scope)
-        .ok_or_else(|| AcpError::protocol(format!("skill not found: {id}")))?;
+    let mut skill = match &expect {
+        Some(expect) => locate_expected_skill(&dirs, spec.kind, &id, scope, expect)?,
+        None => locate_existing_skill_across_dirs(&dirs, spec.kind, &id, scope)
+            .ok_or_else(|| AcpError::protocol(format!("skill not found: {id}")))?,
+    };
     if is_read_only_skill_path(agent_type, Path::new(&skill.path)) {
         skill.read_only = true;
     }
+    annotate_skill_origin(&mut skill);
     let content_path = skill_content_path(skill.layout, Path::new(&skill.path));
     let content = fs::read_to_string(&content_path)
         .map_err(|e| AcpError::protocol(format!("failed to read skill content: {e}")))?;
     Ok(AgentSkillContent { skill, content })
+}
+
+/// [`acp_save_agent_skill`] for a skill that is not there yet: a name already
+/// taken in this place — by a skill, or by anything sitting where the new one
+/// would go — is refused, never written over. Two windows (or two codegs)
+/// making the same one at the same moment: the second is refused.
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_create_agent_skill(
+    agent_type: AgentType,
+    scope: AgentSkillScope,
+    skill_id: String,
+    content: String,
+    workspace_path: Option<String>,
+    layout: Option<AgentSkillLayout>,
+) -> Result<AgentSkillItem, AcpError> {
+    crate::acp::claude_skill_dirs::refresh().await;
+    let Some(spec) = skill_storage_spec(agent_type) else {
+        return Err(AcpError::protocol(format!(
+            "{agent_type} skills are not supported in Settings yet"
+        )));
+    };
+    let id = validate_skill_id(&skill_id)?;
+    let dirs = scoped_skill_dirs(agent_type, scope, workspace_path.as_deref())?;
+    let preferred_dir = preferred_scope_skill_dir(agent_type, scope, workspace_path.as_deref())?;
+    // `symlink_metadata`, so that a link to nowhere counts as taken: writing
+    // through one would land wherever it points.
+    let taken = locate_existing_skill_across_dirs(&dirs, spec.kind, &id, scope).is_some()
+        || [
+            preferred_dir.join(&id),
+            preferred_dir.join(format!("{id}.md")),
+        ]
+        .iter()
+        .any(|path| fs::symlink_metadata(path).is_ok());
+    let already_exists =
+        || AcpError::InvalidInput(format!("a skill with id '{id}' already exists"));
+    if taken {
+        return Err(already_exists());
+    }
+    let mut skill = new_skill_item(&id, scope, spec.kind, layout, &preferred_dir);
+    fs::create_dir_all(&preferred_dir)
+        .map_err(|e| AcpError::protocol(format!("failed to create skills directory: {e}")))?;
+
+    // Made only if it is not there: the look above can be out of date by now.
+    let _files = skill_files_lock();
+    let skill_path = PathBuf::from(&skill.path);
+    let content_path = skill_content_path(skill.layout, &skill_path);
+    if skill.layout == AgentSkillLayout::SkillDirectory {
+        fs::create_dir(&skill_path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => already_exists(),
+            _ => AcpError::protocol(format!(
+                "failed to create skill directory '{}': {e}",
+                skill.path
+            )),
+        })?;
+    }
+    if let Err(e) = write_new_file(&content_path, &content) {
+        if skill.layout == AgentSkillLayout::SkillDirectory {
+            // The directory made above; it goes only while it is empty.
+            let _ = fs::remove_dir(&skill_path);
+        }
+        return Err(match e.kind() {
+            std::io::ErrorKind::AlreadyExists => already_exists(),
+            _ => AcpError::protocol(format!("failed to write skill content: {e}")),
+        });
+    }
+
+    skill.description = read_skill_description(&content_path);
+    annotate_skill_origin(&mut skill);
+    Ok(skill)
+}
+
+/// Where a skill that does not exist yet goes in `dir`, and in which form.
+fn new_skill_item(
+    id: &str,
+    scope: AgentSkillScope,
+    kind: SkillStorageKind,
+    layout: Option<AgentSkillLayout>,
+    dir: &Path,
+) -> AgentSkillItem {
+    let layout = match kind {
+        SkillStorageKind::SkillDirectoryOnly => AgentSkillLayout::SkillDirectory,
+        SkillStorageKind::SkillDirectoryOrMarkdownFile => {
+            layout.unwrap_or(AgentSkillLayout::MarkdownFile)
+        }
+    };
+    let path = match layout {
+        AgentSkillLayout::SkillDirectory => dir.join(id),
+        AgentSkillLayout::MarkdownFile => dir.join(format!("{id}.md")),
+    };
+    build_skill_item(id.to_string(), scope, layout, path)
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -15582,7 +16157,9 @@ pub async fn acp_save_agent_skill(
     content: String,
     workspace_path: Option<String>,
     layout: Option<AgentSkillLayout>,
+    expect: Option<ExpectedSkill>,
 ) -> Result<AgentSkillItem, AcpError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let Some(spec) = skill_storage_spec(agent_type) else {
         return Err(AcpError::protocol(format!(
             "{agent_type} skills are not supported in Settings yet"
@@ -15590,6 +16167,11 @@ pub async fn acp_save_agent_skill(
     };
     let id = validate_skill_id(&skill_id)?;
     let dirs = scoped_skill_dirs(agent_type, scope, workspace_path.as_deref())?;
+    let _files = skill_files_lock();
+    if let Some(expect) = expect {
+        let skill = locate_expected_skill(&dirs, spec.kind, &id, scope, &expect)?;
+        return save_over(agent_type, skill, &content, expect);
+    }
     let preferred_dir = preferred_scope_skill_dir(agent_type, scope, workspace_path.as_deref())?;
 
     fs::create_dir_all(&preferred_dir)
@@ -15606,17 +16188,7 @@ pub async fn acp_save_agent_skill(
     let mut skill = if let Some(item) = existing {
         item
     } else {
-        let new_layout = match spec.kind {
-            SkillStorageKind::SkillDirectoryOnly => AgentSkillLayout::SkillDirectory,
-            SkillStorageKind::SkillDirectoryOrMarkdownFile => {
-                layout.unwrap_or(AgentSkillLayout::MarkdownFile)
-            }
-        };
-        let skill_path = match new_layout {
-            AgentSkillLayout::SkillDirectory => preferred_dir.join(&id),
-            AgentSkillLayout::MarkdownFile => preferred_dir.join(format!("{id}.md")),
-        };
-        build_skill_item(id.clone(), scope, new_layout, skill_path)
+        new_skill_item(&id, scope, spec.kind, layout, &preferred_dir)
     };
 
     let skill_path = PathBuf::from(&skill.path);
@@ -15639,7 +16211,44 @@ pub async fn acp_save_agent_skill(
         .map_err(|e| AcpError::protocol(format!("failed to write skill content: {e}")))?;
 
     skill.description = read_skill_description(&content_path);
+    annotate_skill_origin(&mut skill);
 
+    Ok(skill)
+}
+
+/// Save `content` into `skill`, the one the client opened. Gone since, or
+/// changed by someone else since, it is left alone and the client told.
+fn save_over(
+    agent_type: AgentType,
+    mut skill: AgentSkillItem,
+    content: &str,
+    expect: ExpectedSkill,
+) -> Result<AgentSkillItem, AcpError> {
+    let skill_path = PathBuf::from(&skill.path);
+    if is_read_only_skill_path(agent_type, &skill_path) {
+        return Err(AcpError::protocol(format!(
+            "skill '{}' is a built-in system skill and cannot be modified",
+            skill.id
+        )));
+    }
+    let content_path = skill_content_path(skill.layout, &skill_path);
+    let opened = expect.content.as_deref();
+    let anyway = expect.anyway.unwrap_or_default();
+    match overwrite_skill_file(&content_path, content, opened, anyway) {
+        Ok(Overwrite::Written) => {}
+        Ok(Overwrite::Changed) => return Err(AcpError::SkillChanged(expect.path)),
+        Ok(Overwrite::WouldEmpty) => return Err(AcpError::SkillEmptied(expect.path)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AcpError::SkillGone(expect.path));
+        }
+        Err(e) => {
+            return Err(AcpError::protocol(format!(
+                "failed to write skill content: {e}"
+            )));
+        }
+    }
+    skill.description = read_skill_description(&content_path);
+    annotate_skill_origin(&mut skill);
     Ok(skill)
 }
 
@@ -15649,7 +16258,9 @@ pub async fn acp_delete_agent_skill(
     scope: AgentSkillScope,
     skill_id: String,
     workspace_path: Option<String>,
+    expect: Option<ExpectedSkill>,
 ) -> Result<(), AcpError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let Some(spec) = skill_storage_spec(agent_type) else {
         return Err(AcpError::protocol(format!(
             "{agent_type} skills are not supported in Settings yet"
@@ -15658,14 +16269,30 @@ pub async fn acp_delete_agent_skill(
     let id = validate_skill_id(&skill_id)?;
     let dirs = scoped_skill_dirs(agent_type, scope, workspace_path.as_deref())?;
 
-    let skill = locate_existing_skill_across_dirs(&dirs, spec.kind, &id, scope)
-        .ok_or_else(|| AcpError::protocol(format!("skill not found: {id}")))?;
+    let skill = match &expect {
+        Some(expect) => locate_expected_skill(&dirs, spec.kind, &id, scope, expect)?,
+        None => locate_existing_skill_across_dirs(&dirs, spec.kind, &id, scope)
+            .ok_or_else(|| AcpError::protocol(format!("skill not found: {id}")))?,
+    };
     if is_read_only_skill_path(agent_type, Path::new(&skill.path)) {
         return Err(AcpError::protocol(format!(
             "skill '{id}' is a built-in system skill and cannot be deleted"
         )));
     }
     let skill_path = PathBuf::from(&skill.path);
+    // Deleting a link codeg made is a disable, and goes the way the packs'
+    // disable does: Claude Code's other config dir first, under the same lock,
+    // or the next carry-over brings the link back.
+    let central = crate::commands::experts::central_experts_dir();
+    let codegs_link = scope == AgentSkillScope::Global
+        && skill_path
+            .parent()
+            .is_some_and(|dir| crate::acp::claude_skill_dirs::is_owned_link(dir, &id, &central));
+    let _links = crate::acp::claude_skill_dirs::links_guard();
+    if codegs_link {
+        crate::acp::claude_skill_dirs::unlink_in_siblings(agent_type, &id, &central.join(&id))
+            .map_err(|e| AcpError::protocol(format!("failed to delete skill entry: {e}")))?;
+    }
     remove_skill_entry(&skill_path)
         .map_err(|e| AcpError::protocol(format!("failed to delete skill entry: {e}")))?;
     Ok(())
@@ -15975,7 +16602,9 @@ mod opencode_skills_tests {
     fn opencode_skill_roots_follow_its_config_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let (xdg, own) = (tmp.path().join("xdg"), tmp.path().join("own"));
-        let shared = home_dir_or_default().join(".agents").join("skills");
+        // Read inside each closure: `temp_env` serialises them with every
+        // other test that moves `HOME`, which a read out here would race.
+        let shared = || home_dir_or_default().join(".agents").join("skills");
         temp_env::with_vars(
             [
                 ("OPENCODE_CONFIG_DIR", None::<&Path>),
@@ -15989,7 +16618,7 @@ mod opencode_skills_tests {
                     vec![
                         xdg.join("opencode").join("skills"),
                         xdg.join("opencode").join("skill"),
-                        shared.clone(),
+                        shared(),
                     ]
                 );
                 assert_eq!(
@@ -16007,7 +16636,7 @@ mod opencode_skills_tests {
                 let spec = skill_storage_spec(AgentType::OpenCode).expect("OpenCode has a store");
                 assert_eq!(
                     spec.global_dirs,
-                    vec![own.join("skills"), own.join("skill"), shared.clone()]
+                    vec![own.join("skills"), own.join("skill"), shared()]
                 );
             },
         );
@@ -16060,6 +16689,7 @@ mod opencode_skills_tests {
                 "---\nname: new-skill\ndescription: Test\n---\nbody".into(),
                 Some(ws.clone()),
                 Some(AgentSkillLayout::SkillDirectory),
+                None,
             )
             .await
             .unwrap();
@@ -16078,6 +16708,7 @@ mod opencode_skills_tests {
                 "flat".into(),
                 "edited".into(),
                 Some(ws),
+                None,
                 None,
             )
             .await
@@ -16192,6 +16823,7 @@ mod zcode_skills_tests {
                     "---\nname: new-skill\ndescription: Test\n---\nbody".into(),
                     None,
                     Some(AgentSkillLayout::MarkdownFile),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -16211,6 +16843,7 @@ mod zcode_skills_tests {
                     AgentSkillScope::Global,
                     "new-skill".into(),
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -16220,6 +16853,7 @@ mod zcode_skills_tests {
                     AgentSkillScope::Global,
                     "new-skill".into(),
                     "edited".into(),
+                    None,
                     None,
                     None,
                 )
@@ -16233,6 +16867,7 @@ mod zcode_skills_tests {
                     AgentType::ZCode,
                     AgentSkillScope::Global,
                     "new-skill".into(),
+                    None,
                     None,
                 )
                 .await
@@ -16273,6 +16908,7 @@ mod zcode_skills_tests {
                 "body".into(),
                 None,
                 Some(AgentSkillLayout::MarkdownFile),
+                None,
             )
             .await
             .unwrap();
@@ -16280,16 +16916,22 @@ mod zcode_skills_tests {
             assert_eq!(Path::new(&skill.path), native.join("skills").join(id));
             let listed = acp_list_agent_skills(AgentType::ZCode, None).await.unwrap();
             assert!(listed.skills.iter().any(|s| s.id == id));
-            let content =
-                acp_read_agent_skill(AgentType::ZCode, AgentSkillScope::Global, id.into(), None)
-                    .await
-                    .unwrap();
+            let content = acp_read_agent_skill(
+                AgentType::ZCode,
+                AgentSkillScope::Global,
+                id.into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert_eq!(content.content, "body");
             acp_save_agent_skill(
                 AgentType::ZCode,
                 AgentSkillScope::Global,
                 id.into(),
                 "edited".into(),
+                None,
                 None,
                 None,
             )
@@ -16299,9 +16941,15 @@ mod zcode_skills_tests {
                 fs::read_to_string(native.join("skills").join(id).join("SKILL.md")).unwrap(),
                 "edited"
             );
-            acp_delete_agent_skill(AgentType::ZCode, AgentSkillScope::Global, id.into(), None)
-                .await
-                .unwrap();
+            acp_delete_agent_skill(
+                AgentType::ZCode,
+                AgentSkillScope::Global,
+                id.into(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             assert!(!native.join("skills").join(id).exists());
             assert_eq!(
                 fs::read_to_string(native.join("cli/config.json")).unwrap(),
@@ -16335,6 +16983,7 @@ mod zcode_skills_tests {
                     id.into(),
                     body.into(),
                     workspace_arg.clone(),
+                    None,
                     None,
                 )
             };
@@ -16386,6 +17035,7 @@ mod zcode_skills_tests {
                 "body".into(),
                 None,
                 None,
+                None,
             )
             .await
             .is_err());
@@ -16396,6 +17046,7 @@ mod zcode_skills_tests {
                 "body".into(),
                 None,
                 None,
+                None,
             )
             .await
             .is_err());
@@ -16404,6 +17055,7 @@ mod zcode_skills_tests {
                 AgentSkillScope::Project,
                 "project-test".into(),
                 workspace_arg,
+                None,
             )
             .await
             .unwrap();
@@ -16481,6 +17133,7 @@ mod zcode_skills_tests {
                     body.into(),
                     workspace_arg.clone(),
                     None,
+                    None,
                 )
             };
             save("root-shared", "edited").await.unwrap();
@@ -16501,6 +17154,7 @@ mod zcode_skills_tests {
                 AgentSkillScope::Project,
                 "level".into(),
                 workspace_arg.clone(),
+                None,
             )
             .await
             .unwrap();
@@ -16510,6 +17164,7 @@ mod zcode_skills_tests {
                 AgentSkillScope::Project,
                 "level".into(),
                 workspace_arg.clone(),
+                None,
             )
             .await
             .unwrap();
@@ -20021,12 +20676,17 @@ echo {"id":"codeg-models","type":"response","command":"get_available_models","su
                 // Loaded as written (BOM aside): comments and trailing commas
                 // reach the panel instead of a re-serialized copy.
                 assert_eq!(
-                    load_agent_local_config_json(AgentType::OpenCode).as_deref(),
+                    load_agent_local_config_json(AgentType::OpenCode, &AgentEnv::inherited())
+                        .as_deref(),
                     Some(text)
                 );
 
                 let edited = "{\n  // my model\n  \"model\": \"c/d\",\n}";
-                persist_agent_local_config_json(AgentType::OpenCode, Some(edited))
+                persist_agent_local_config_json(
+                    AgentType::OpenCode,
+                    &AgentEnv::inherited(),
+                    Some(edited),
+                )
                     .expect("persist");
                 assert_eq!(
                     fs::read_to_string(dir.join("opencode.jsonc")).expect("read"),
@@ -20036,7 +20696,11 @@ echo {"id":"codeg-models","type":"response","command":"get_available_models","su
                 assert!(!dir.join("opencode.json").exists());
 
                 // Text OpenCode could not load is refused, and the file kept.
-                let err = persist_agent_local_config_json(AgentType::OpenCode, Some("{'a': 1}"))
+                let err = persist_agent_local_config_json(
+                    AgentType::OpenCode,
+                    &AgentEnv::inherited(),
+                    Some("{'a': 1}"),
+                )
                     .expect_err("single quotes are not JSONC");
                 assert!(err.to_string().contains("invalid OpenCode config"), "{err}");
                 assert_eq!(
@@ -20048,7 +20712,8 @@ echo {"id":"codeg-models","type":"response","command":"get_available_models","su
                 // cannot silently replace it with an empty config.
                 fs::write(dir.join("opencode.jsonc"), "{ \"model\": ").expect("broken");
                 assert_eq!(
-                    load_agent_local_config_json(AgentType::OpenCode).as_deref(),
+                    load_agent_local_config_json(AgentType::OpenCode, &AgentEnv::inherited())
+                        .as_deref(),
                     Some("{ \"model\": ")
                 );
             },
@@ -24747,6 +25412,110 @@ model = "gpt"
         );
     }
 
+    // The settings page submits the whole config it was opened with. One opened
+    // before the bound provider was edited must not put the old endpoint back.
+    #[tokio::test]
+    async fn a_bound_gemini_save_keeps_the_providers_endpoint_and_key() {
+        let home = tempfile::tempdir().unwrap();
+        temp_env::async_with_vars([("GEMINI_CLI_HOME", Some(home.path()))], async {
+            let db = crate::db::test_helpers::fresh_in_memory_db().await;
+            let provider = crate::db::service::model_provider_service::create(
+                &db.conn,
+                "p".to_string(),
+                "https://new.example.test".to_string(),
+                "new-key".to_string(),
+                "gemini".to_string(),
+                None,
+            )
+            .await
+            .unwrap();
+            let old = BTreeMap::from([
+                (
+                    "GOOGLE_GEMINI_BASE_URL".to_string(),
+                    "https://old.example.test".to_string(),
+                ),
+                ("GEMINI_API_KEY".to_string(), "old-key".to_string()),
+                ("MINE".to_string(), "typed".to_string()),
+            ]);
+            let save = |bound: Option<i32>| {
+                let (db, old) = (&db, old.clone());
+                async move {
+                    acp_update_agent_env_core(
+                        AgentType::Gemini,
+                        true,
+                        old.clone(),
+                        bound,
+                        db,
+                        &EventEmitter::Noop,
+                    )
+                    .await
+                    .expect("env save");
+                    let mut env = old;
+                    env.insert("GEMINI_MODEL".to_string(), "typed-model".to_string());
+                    acp_update_agent_config_core(
+                        AgentType::Gemini,
+                        Some(serde_json::json!({ "env": env, "theme": "dark" }).to_string()),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        db,
+                        &EventEmitter::Noop,
+                    )
+                    .await
+                    .expect("config save");
+                    let row = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Gemini)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let row: BTreeMap<String, String> =
+                        serde_json::from_str(row.env_json.as_deref().unwrap()).unwrap();
+                    let file = load_agent_local_config_json(
+                        AgentType::Gemini,
+                        &AgentEnv::from_overrides(BTreeMap::new()),
+                    )
+                    .unwrap();
+                    (
+                        row,
+                        serde_json::from_str::<serde_json::Value>(&file).unwrap(),
+                    )
+                }
+            };
+
+            let (row, file) = save(Some(provider.id)).await;
+            assert_eq!(row["GOOGLE_GEMINI_BASE_URL"], "https://new.example.test");
+            assert_eq!(row["GEMINI_API_KEY"], "new-key");
+            assert_eq!(row["MINE"], "typed");
+            assert_eq!(
+                file["env"]["GOOGLE_GEMINI_BASE_URL"],
+                "https://new.example.test"
+            );
+            assert_eq!(file["env"]["GEMINI_API_KEY"], "new-key");
+            // What the page may change while bound is still the page's.
+            assert_eq!(file["env"]["GEMINI_MODEL"], "typed-model");
+            assert_eq!(file["env"]["MINE"], "typed");
+            assert_eq!(file["theme"], "dark");
+
+            // Not bound: every field is the page's.
+            let (row, file) = save(None).await;
+            assert_eq!(row["GOOGLE_GEMINI_BASE_URL"], "https://old.example.test");
+            assert_eq!(row["GEMINI_API_KEY"], "old-key");
+            assert_eq!(
+                file["env"]["GOOGLE_GEMINI_BASE_URL"],
+                "https://old.example.test"
+            );
+            assert_eq!(file["env"]["GEMINI_API_KEY"], "old-key");
+        })
+        .await;
+    }
+
     #[test]
     fn an_explicit_cline_provider_env_row_still_wins() {
         let now = chrono::Utc::now();
@@ -24931,7 +25700,7 @@ mod relocated_agent_config_tests {
         let tmp = tempfile::tempdir().unwrap();
         temp_env::with_var("GEMINI_CLI_HOME", Some(tmp.path()), || {
             assert_eq!(
-                agent_local_config_path(AgentType::Gemini),
+                agent_local_config_path(AgentType::Gemini, &AgentEnv::inherited()),
                 Some(tmp.path().join(".gemini").join("settings.json"))
             );
         });
@@ -24968,7 +25737,7 @@ mod relocated_agent_config_tests {
                 || {
                     let home = home_dir_or_default();
                     assert_eq!(
-                        agent_local_config_path(AgentType::Gemini),
+                        agent_local_config_path(AgentType::Gemini, &AgentEnv::inherited()),
                         Some(home.join(".gemini").join("settings.json")),
                         "{value:?}"
                     );
@@ -24979,5 +25748,50 @@ mod relocated_agent_config_tests {
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod one_install_at_a_time_tests {
+    use super::*;
+
+    /// Two npm runs into the same global prefix leave a half-written package.
+    /// Every call here names an agent of another distribution, so one that got
+    /// past the slot would stop at that instead of installing something.
+    #[tokio::test]
+    async fn a_second_install_of_the_same_agent_is_refused() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let emitter = EventEmitter::Noop;
+        let task = || "second".to_string();
+        let busy = |result: Result<(), AcpError>| {
+            let said = result.expect_err("must be refused").to_string();
+            assert!(
+                said.contains("already being installed or removed"),
+                "{said}"
+            );
+        };
+
+        let slot = |agent| {
+            running_installs::claim(InstallTarget::Agent(agent), InstallAction::Install, "first")
+                .expect("free")
+        };
+        let kiro = slot(AgentType::Kiro);
+        let _codex = slot(AgentType::Codex);
+        let prepare = || {
+            acp_prepare_npx_agent_core(AgentType::Kiro, None, None, false, task(), &db, &emitter)
+        };
+        busy(prepare().await.map(drop));
+        busy(acp_download_agent_binary_core(AgentType::Kiro, None, task(), &emitter).await);
+        busy(
+            acp_update_system_agent_core(AgentType::Codex, task(), &db, &emitter)
+                .await
+                .map(drop),
+        );
+        let listed = acp_running_installs().await.expect("list");
+        assert!(listed.iter().all(|install| install.task_id != "second"));
+
+        drop(kiro);
+        let said = prepare().await.expect_err("not an npm agent").to_string();
+        assert!(!said.contains("already being"), "{said}");
     }
 }

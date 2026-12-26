@@ -10,6 +10,11 @@ import {
   type ShortcutSettings,
 } from "@/lib/keyboard-shortcuts"
 import { useCachedCoworkInfo } from "@/lib/cowork/info"
+import type { SettingsPageKey } from "@/lib/settings-paths"
+import {
+  useSettingsPathLinks,
+  useVisibleSettingsPages,
+} from "@/components/settings/settings-path-links"
 
 type TipKey =
   | "tileTabs"
@@ -44,6 +49,8 @@ type TipKey =
 
 interface TipDef {
   key: TipKey
+  /** 这条提示指到的设置页；菜单里没有这一页的环境不出这条 */
+  page?: SettingsPageKey
   buildValues?: (ctx: {
     shortcuts: ShortcutSettings
     isMac: boolean
@@ -68,7 +75,7 @@ const TIPS: TipDef[] = [
   { key: "draftAutoSave" },
   { key: "forkFromTurn" },
   { key: "exportConversation" },
-  { key: "chatChannels" },
+  { key: "chatChannels", page: "chat_channels" },
   {
     key: "shortcutsAuxPanel",
     buildValues: ({ shortcuts, isMac, kbd }) => ({
@@ -84,10 +91,10 @@ const TIPS: TipDef[] = [
       toggleSidebar: formatShortcutLabel(shortcuts.toggle_sidebar, isMac),
     }),
   },
-  { key: "customShortcuts" },
-  { key: "webService" },
+  { key: "customShortcuts", page: "shortcuts" },
+  { key: "webService", page: "web_service" },
   { key: "fusionMode" },
-  { key: "quickMessages" },
+  { key: "quickMessages", page: "quick_messages" },
   { key: "experts" },
   { key: "taskBoard" },
   { key: "automations" },
@@ -98,9 +105,9 @@ const TIPS: TipDef[] = [
   { key: "importSessions" },
   { key: "subSessions" },
   { key: "liveFeedback" },
-  { key: "skillPacks" },
-  { key: "modelProviders" },
-  { key: "workspaceBackground" },
+  { key: "skillPacks", page: "skills" },
+  { key: "modelProviders", page: "agents" },
+  { key: "workspaceBackground", page: "appearance" },
 ]
 
 // 门户模式下不提的两条：模型供应商（门户里配 AI 账户，和发消息失败时的指引相反）、
@@ -112,9 +119,19 @@ const PORTAL_HIDDEN_TIPS: ReadonlySet<TipKey> = new Set<TipKey>([
 
 const PORTAL_TIPS = TIPS.filter((tip) => !PORTAL_HIDDEN_TIPS.has(tip.key))
 
-/** 这次可以轮播的提示；门户信息读到之前按「不在门户后面」处理。 */
-export function welcomeTipsFor(portal: boolean): TipDef[] {
-  return portal ? PORTAL_TIPS : TIPS
+/**
+ * 这次可以轮播的提示；门户信息读到之前按「不在门户后面」处理。
+ * `visiblePages`：这个环境的设置菜单里有的页（`useVisibleSettingsPages`）；
+ * 给了就去掉指到别的页的提示，比如网页版没有「Web 服务」、手机上没有
+ * 「快捷键」。这一条不等门户信息，一打开就知道。
+ */
+export function welcomeTipsFor(
+  portal: boolean,
+  visiblePages?: ReadonlySet<string>
+): TipDef[] {
+  const tips = portal ? PORTAL_TIPS : TIPS
+  if (!visiblePages) return tips
+  return tips.filter((tip) => !tip.page || visiblePages.has(tip.page))
 }
 
 /**
@@ -152,7 +169,8 @@ export function WelcomeTip() {
   const isMac = useIsMac()
 
   const portal = useCachedCoworkInfo()?.portal === true
-  const tips = welcomeTipsFor(portal)
+  const tips = welcomeTipsFor(portal, useVisibleSettingsPages())
+  const linkSettings = useSettingsPathLinks()
   const [tipRoll] = useState(() => Math.random())
   const tip = tips[tipIndexFor(tipRoll, tips.length)]
 
@@ -177,7 +195,7 @@ export function WelcomeTip() {
         <span className="flex h-[1.375em] shrink-0 items-center">
           <Lightbulb aria-hidden className="h-3.5 w-3.5 text-primary" />
         </span>
-        <p className="min-w-0 leading-snug">{tipNode}</p>
+        <p className="min-w-0 leading-snug">{linkSettings(tipNode)}</p>
       </div>
     </div>
   )

@@ -24,8 +24,8 @@ use crate::commands::acp::{
     skill_storage_spec, validate_skill_id,
 };
 use crate::commands::experts::{
-    central_experts_dir, classify_link, create_link_raw, path_is_symlink, read_link_target,
-    ExpertInstallStatus, ExpertLinkState, LinkOp, LinkOpResult,
+    central_experts_dir, classify_link, clear_dangling_link, create_link_raw, path_is_symlink,
+    read_link_target, ExpertInstallStatus, ExpertLinkState, LinkOp, LinkOpResult,
 };
 use crate::commands::folders::resolve_tree_path;
 use crate::models::agent::AgentType;
@@ -40,7 +40,10 @@ pub enum OfficeToolsError {
     NotInstalled,
     #[error("skill not found: {0}")]
     SkillNotFound(String),
-    #[error("agent does not support skills: {0:?}")]
+    #[error(
+        "agent does not support skills: {0:?}{why}",
+        why = crate::acp::claude_skill_dirs::unusable_config_dir_note(.0)
+    )]
     UnsupportedAgent(AgentType),
     #[error("a real directory already exists at '{path}'")]
     NameCollision { path: String },
@@ -918,6 +921,7 @@ fn officecli_install_command(os: InstallOs) -> OfficecliInstallCommand {
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn officecli_uninstall() -> Result<OfficecliInfo, OfficeToolsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
 
     // Operate on the official installer's primary install location directly,
@@ -943,26 +947,24 @@ pub async fn officecli_uninstall() -> Result<OfficecliInfo, OfficeToolsError> {
             Ok(d) => d,
             Err(_) => continue,
         };
+        // Released before the `.await` below; see `unlink_one_locked`.
+        let _links = crate::acp::claude_skill_dirs::links_guard();
         for def in skill_defs() {
             let central = skill_central_path(def.id);
+            if let Err(e) =
+                crate::acp::claude_skill_dirs::unlink_in_siblings(agent, def.id, &central)
+            {
+                cleanup_errors.push(e);
+            }
             for dir in &dirs {
                 let candidate = dir.join(def.id);
                 if !candidate.exists() && !path_is_symlink(&candidate) {
                     continue;
                 }
-                let state = classify_link(&candidate, &central);
-                let should_remove = match state {
-                    ExpertLinkState::LinkedToCodeg => true,
-                    ExpertLinkState::Broken => {
-                        // Only remove broken links whose target was our
-                        // central skill dir (not user-owned danglers).
-                        read_link_target(&candidate)
-                            .map(|t| t.starts_with(&central))
-                            .unwrap_or(false)
-                    }
-                    _ => false,
-                };
-                if should_remove {
+                if matches!(
+                    classify_link(&candidate, &central),
+                    ExpertLinkState::LinkedToCodeg | ExpertLinkState::Broken
+                ) {
                     if let Err(e) = remove_skill_entry(&candidate) {
                         cleanup_errors.push(format!(
                             "failed to remove link {}: {e}",
@@ -1132,6 +1134,7 @@ fn link_one_locked(
     if let Some(parent) = link_path.parent() {
         fs::create_dir_all(parent)?;
     }
+    clear_dangling_link(&link_path, &central)?;
 
     let mut copy_mode = false;
     match create_link_raw(&central, &link_path) {
@@ -1182,6 +1185,7 @@ pub async fn officecli_skill_link_to_agent(
     skill_id: String,
     agent_type: AgentType,
 ) -> Result<ExpertInstallStatus, OfficeToolsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     link_one_locked(&skill_id, agent_type)
 }
@@ -1191,6 +1195,7 @@ pub async fn officecli_skill_unlink_from_agent(
     skill_id: String,
     agent_type: AgentType,
 ) -> Result<(), OfficeToolsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     unlink_one_locked(&skill_id, agent_type)
 }
@@ -1207,20 +1212,22 @@ fn unlink_one_locked(skill_id: &str, agent_type: AgentType) -> Result<(), Office
         .map_err(|_| OfficeToolsError::UnsupportedAgent(agent_type))?;
 
     let central = skill_central_path(&skill_id);
+    // The other config dir first, under the lock a carry-over takes: a link
+    // left there would be carried straight back, so one that cannot be
+    // removed fails the disable before anything else is touched.
+    let _links = crate::acp::claude_skill_dirs::links_guard();
+    crate::acp::claude_skill_dirs::unlink_in_siblings(agent_type, &skill_id, &central)
+        .map_err(OfficeToolsError::Io)?;
     for dir in dirs {
         let candidate = dir.join(&skill_id);
         if !candidate.exists() && !path_is_symlink(&candidate) {
             continue;
         }
         let state = classify_link(&candidate, &central);
-        let should_remove = match state {
-            ExpertLinkState::LinkedToCodeg => true,
-            ExpertLinkState::Broken => read_link_target(&candidate)
-                .map(|t| t.starts_with(&central))
-                .unwrap_or(false),
-            _ => false,
-        };
-        if should_remove {
+        if matches!(
+            state,
+            ExpertLinkState::LinkedToCodeg | ExpertLinkState::Broken
+        ) {
             remove_skill_entry(&candidate).map_err(|e| {
                 OfficeToolsError::Io(format!("remove link {}: {e}", candidate.display()))
             })?;
@@ -1240,6 +1247,7 @@ fn unlink_one_locked(skill_id: &str, agent_type: AgentType) -> Result<(), Office
 pub async fn officecli_skill_get_install_status(
     skill_id: String,
 ) -> Result<Vec<ExpertInstallStatus>, OfficeToolsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let skill_id =
         validate_skill_id(&skill_id).map_err(|e| OfficeToolsError::InvalidInput(e.to_string()))?;
     let _ = find_skill_def(&skill_id)
@@ -1275,6 +1283,7 @@ pub async fn officecli_skill_get_install_status(
 pub async fn officecli_skill_apply_links(
     ops: Vec<LinkOp>,
 ) -> Result<Vec<LinkOpResult>, OfficeToolsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     let mut out = Vec::with_capacity(ops.len());
     for op in ops {
@@ -1315,6 +1324,7 @@ pub async fn officecli_skill_apply_links(
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn officecli_skill_list_all_install_statuses(
 ) -> Result<Vec<ExpertInstallStatus>, OfficeToolsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let agents = supported_agents();
     let mut out = Vec::with_capacity(skill_defs().len() * agents.len());
     for def in skill_defs() {

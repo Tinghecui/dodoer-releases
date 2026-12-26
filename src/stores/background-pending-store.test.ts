@@ -519,6 +519,30 @@ describe("cancelled rows with a stale live reading (#1043)", () => {
     })
   })
 
+  // 进程被杀时这一轮先以出错收尾、再断开，服务器记成「?」而不是 abandoned。红叉的行
+  // 照样把带名字的任务交给悬停写「后台任务没有跑完：…」；完成的行和没名字的照旧不画。
+  it("hands a server「?」with task names to the red cross on a cancelled row", () => {
+    const unclear = {
+      count: 0,
+      names: ["Run sleep 600 in background"],
+      state: "uncertain" as const,
+      reason: "agent_exited" as const,
+    }
+    expect(backgroundMarkOf("cancelled", unclear)).toEqual({
+      waiting: null,
+      uncertain: null,
+      abandoned: unclear,
+    })
+    expect(backgroundMarkOf("completed", unclear)).toEqual({
+      waiting: null,
+      uncertain: null,
+    })
+    expect(backgroundMarkOf("cancelled", { ...unclear, names: [] })).toEqual({
+      waiting: null,
+      uncertain: null,
+    })
+  })
+
   it("lets the server's abandoned entry win over this window's connection", () => {
     publishBackgroundPending([
       {

@@ -1111,8 +1111,11 @@ where
         let disconnected = is_disconnect(&payload);
         // #817：断开时这一轮还没跑完，或者刚以失败收尾（和 lifecycle 判失败用的是同一条：
         // 还没解决的 error）。这一轮会被标成取消，后台任务不留「?」。
+        // #1043：进程被杀时这一轮常常先以出错收尾（`TurnComplete` 放开了闸门）再断开，
+        // 上一轮没正常跑完也算。
         let turn_failed = disconnected
             && (s.turn_in_flight
+                || s.last_turn_failed
                 || s.session_failures
                     .values()
                     .any(|f| f.severity == "error" && !f.resolved));
@@ -2051,6 +2054,70 @@ mod tests {
                 listed[0].state,
                 crate::acp::types::BackgroundPendingState::Abandoned
             );
+        }
+    }
+
+    /// #1043：智能体进程被杀时，这一轮先以出错收尾（非致命的 `Error` 加 `TurnComplete`，
+    /// 回合闸门已经放开、错误也没进 `session_failures`），然后才断开。后台任务还在计数里，
+    /// 断开时照样算「本轮没跑完」，留 `abandoned` 带任务名，不留「?」。
+    /// 正常跑完（`end_turn`）的一轮之后断开不算。
+    #[tokio::test]
+    async fn a_turn_that_ended_in_error_before_the_disconnect_leaves_abandoned_tasks() {
+        for stop_reason in ["rejected", "end_turn"] {
+            let state = fresh_state();
+            state.write().await.conversation_id = Some(7);
+            let (broadcaster, emitter, mut rx) = web_emitter();
+            state.write().await.turn_in_flight = true;
+            emit_with_state(
+                &state,
+                &emitter,
+                watcher_activity(&[("b1", "Run sleep 600 in background")], 1),
+            )
+            .await;
+            emit_with_state(
+                &state,
+                &emitter,
+                AcpEvent::Error {
+                    message: "agent process exited".into(),
+                    agent_type: "claude_code".into(),
+                    code: None,
+                    details: None,
+                    terminal: false,
+                },
+            )
+            .await;
+            emit_with_state(
+                &state,
+                &emitter,
+                AcpEvent::TurnComplete {
+                    session_id: "sid".into(),
+                    stop_reason: stop_reason.into(),
+                    agent_type: "claude_code".into(),
+                },
+            )
+            .await;
+            assert!(!state.read().await.turn_in_flight);
+            assert_eq!(state.read().await.background_pending().0, 1);
+            let _ = background_events(&mut rx);
+
+            emit_with_state(&state, &emitter, disconnected()).await;
+            let listed = broadcaster.merge_background_pending(Vec::new());
+            assert_eq!(listed.len(), 1, "{stop_reason}: {listed:?}");
+            if stop_reason == "end_turn" {
+                assert_eq!(
+                    listed[0].state,
+                    crate::acp::types::BackgroundPendingState::Uncertain
+                );
+                continue;
+            }
+            assert_eq!(
+                listed[0].state,
+                crate::acp::types::BackgroundPendingState::Abandoned,
+                "{listed:?}"
+            );
+            assert_eq!(listed[0].tasks.len(), 1);
+            assert_eq!(listed[0].tasks[0].name, "Run sleep 600 in background");
+            let _ = background_events(&mut rx);
         }
     }
 

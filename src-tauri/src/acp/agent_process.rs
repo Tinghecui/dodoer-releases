@@ -2133,18 +2133,47 @@ fn parse_env_var(s: &str) -> Option<(String, String)> {
     let name = &s[..eq_pos];
     let value = &s[eq_pos + 1..];
 
-    // Env var names must start with a letter or underscore, and contain only
-    // alphanumeric characters and underscores
-    let mut chars = name.chars();
-    let first = chars.next()?;
-    if !first.is_ascii_alphabetic() && first != '_' {
-        return None;
-    }
-    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return None;
-    }
+    is_env_name(name).then(|| (name.to_string(), value.to_string()))
+}
 
-    Some((name.to_string(), value.to_string()))
+/// Env var names must start with a letter or underscore, and contain only
+/// alphanumeric characters and underscores. `NAME=value` with any other name
+/// is taken for the command (see [`leading_env_args`]).
+pub(crate) fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `env` as the arguments [`AcpAgent::from_args`] takes before the command. A
+/// variable with a name it does not take is left out: it would be run as the
+/// command, and no session of the agent would start.
+pub(crate) fn leading_env_args(env: &[(String, String)]) -> Vec<String> {
+    env.iter()
+        .filter(|(name, _)| {
+            let taken = is_env_name(name);
+            if !taken {
+                tracing::warn!(?name, "[ACP] not a variable name; launching without it");
+            }
+            taken
+        })
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect()
+}
+
+/// The longest `NAME=value` Linux starts a process with, its final NUL
+/// included (`MAX_ARG_STRLEN`).
+const LINUX_MAX_ENV_ENTRY: usize = 128 * 1024;
+
+/// Whether a process can be started with this variable. With one it cannot
+/// have, it does not start at all.
+pub(crate) fn fits_process_env(name: &str, value: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(['=', '\0'])
+        && !value.contains('\0')
+        && (!cfg!(target_os = "linux") || name.len() + value.len() + 2 <= LINUX_MAX_ENV_ENTRY)
 }
 
 #[cfg(test)]
@@ -2177,6 +2206,60 @@ mod tests {
         ) -> std::task::Poll<std::io::Result<()>> {
             std::task::Poll::Ready(Ok(()))
         }
+    }
+
+    fn pairs(env: &[(&str, &str)]) -> Vec<(String, String)> {
+        env.iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_name_the_launcher_does_not_take_is_never_run_as_the_command() {
+        let mut args = leading_env_args(&pairs(&[
+            ("", "1"),
+            ("1ST", "1"),
+            ("A=B", "1"),
+            ("GOOD", "a=b\nc"),
+            ("has space", "1"),
+            ("in-file", "1"),
+            ("_ok", ""),
+            ("变量", "1"),
+        ]));
+        assert_eq!(args, ["GOOD=a=b\nc", "_ok="]);
+        args.push("agent".to_string());
+        let agent = AcpAgent::from_args(args).unwrap();
+        let McpServer::Stdio(server) = agent.server else {
+            panic!("a stdio agent");
+        };
+        assert_eq!(server.command, PathBuf::from("agent"));
+        assert_eq!(server.env.len(), 2);
+    }
+
+    /// The rule against what the system does: a process starts with every
+    /// variable that fits.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_process_starts_with_exactly_the_variables_that_fit() {
+        let longest = "x".repeat(LINUX_MAX_ENV_ENTRY - "LONG=".len() - 1);
+        let too_long = format!("{longest}x");
+        for (name, value, fits) in [
+            ("LONG", longest.as_str(), true),
+            ("LONG", too_long.as_str(), false),
+            ("NUL", "a\0b", false),
+            ("N\0L", "a", false),
+            ("in-file", "1", true),
+            ("has space", "", true),
+        ] {
+            let starts = std::process::Command::new("/bin/true")
+                .env(name, value)
+                .status()
+                .is_ok();
+            assert_eq!(starts, fits, "{name:?}");
+            assert_eq!(fits_process_env(name, value), fits, "{name:?}");
+        }
+        assert!(!fits_process_env("", "1"));
+        assert!(!fits_process_env("A=B", "1"));
     }
 
     /// 交出连接时拿住了写端，原来的处理这时候才来应答：这个请求要还算没应答，

@@ -77,6 +77,22 @@ async function loadSnapshot(): Promise<ExpertInstallStatus[] | null> {
 let focusRefcount = 0
 let focusListener: (() => void) | null = null
 
+/** The last snapshot read, or null before the first one lands. */
+export function peekEnabledSkillSnapshot(): ExpertInstallStatus[] | null {
+  return cached
+}
+
+/**
+ * Re-read the snapshot now and resolve once every mounted consumer has it.
+ * For surfaces that change a link themselves (the home page's one-click
+ * enable) — they must not wait for a window focus to see their own change.
+ */
+export async function refreshEnabledSkillSnapshot(): Promise<void> {
+  generation += 1
+  inflight = null
+  await loadSnapshot()
+}
+
 function refreshSnapshotOnFocus(): void {
   // Force a fresh load even if one is in flight: it may have started before the
   // settings change we just returned from. The generation bump makes any stale

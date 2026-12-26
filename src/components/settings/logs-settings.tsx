@@ -54,6 +54,7 @@ import type {
   TargetDirective,
 } from "@/lib/types"
 import { applyLogBatch, PendingLogBatch } from "./log-buffer"
+import { ScopeMarkLine } from "@/components/settings/scope-mark"
 
 // Capture levels offered in the level dropdown (controls what the backend
 // records). `off` disables capture entirely.
@@ -676,7 +677,9 @@ export function LogsSettings() {
     <ScrollArea className="h-full">
       <div className="w-full space-y-4 p-3 md:p-4">
         <section className="space-y-1">
-          <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
+          <ScopeMarkLine kind="account">
+            <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
+          </ScopeMarkLine>
           <p className="text-xs text-muted-foreground">
             {t("sectionDescription")}
           </p>

@@ -93,6 +93,12 @@ export interface CallOptions {
    * backend can return its own structured error.
    */
   timeoutMs?: number
+  /**
+   * Cowork fork: let the request outlive the page (fetch `keepalive`). For
+   * the few calls made while the page is going away — e.g. cancelling a
+   * pending ccr sign-in on `pagehide`. Only WebTransport uses it.
+   */
+  keepalive?: boolean
 }
 
 export interface Transport {

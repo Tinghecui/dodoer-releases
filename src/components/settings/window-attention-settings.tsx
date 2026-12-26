@@ -8,10 +8,10 @@
  * on the web the section does not render at all rather than offering a switch
  * that cannot do anything.
  *
- * Shaped like its neighbours (`desktop-notification-settings.tsx`,
- * `notification-sound-settings.tsx`): the master switch is the heading row,
- * the knobs fold away under it, and every change is written straight to
- * localStorage with no Save button.
+ * Sits under the table on 「设置 → 通知」 (`notification-settings.tsx`): three
+ * strengths per event do not fit in a checkbox column. The master switch is the
+ * heading row, the knobs fold away under it, and every change is written
+ * straight to localStorage with no Save button.
  *
  * The wording is per platform, because the three platforms do genuinely
  * different things with the same request — a Dock icon that bounces, a
@@ -26,6 +26,7 @@ import { ListChecks, PanelBottom } from "lucide-react"
 
 import { useNotifyEventLabel } from "@/components/settings/notify-event-labels"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import { ScopeMark } from "@/components/settings/scope-mark"
 import { SettingsSection } from "@/components/shared/settings-section"
 import {
   Select,
@@ -74,9 +75,8 @@ export function WindowAttentionSettingsSection() {
   // hydration instead of rendering markup the client would disagree with.
   const { platform } = usePlatform()
 
-  // Always folded on arrival, however the master switch is set — same reason
-  // as the sections around it: the General tab is a stack of sections, not
-  // one long form.
+  // Always folded on arrival, however the master switch is set: the table above
+  // is what the page is for.
   const [expanded, setExpanded] = useState(false)
 
   // ios 不是桌面平台（#1332），这一节只给桌面版
@@ -93,6 +93,7 @@ export function WindowAttentionSettingsSection() {
       collapsible
       open={expanded}
       onOpenChange={setExpanded}
+      mark={<ScopeMark kind="device" />}
       control={
         <Switch
           id="window-attention-enabled"

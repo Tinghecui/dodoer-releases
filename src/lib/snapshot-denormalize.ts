@@ -336,9 +336,5 @@ function toolStateToInfo(tc: ToolCallState): ToolCallInfo {
     locations: tc.locations ?? null,
     meta: stripKimiMcpOAuth(tc.meta ?? null),
     images: tc.images ?? [],
-    // #3245：快照给的是已跑时长，用本机时钟换算成开始时刻。
-    ...(typeof tc.elapsed_ms === "number"
-      ? { started_at_ms: Date.now() - tc.elapsed_ms }
-      : {}),
   }
 }

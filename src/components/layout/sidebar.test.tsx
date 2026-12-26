@@ -755,7 +755,9 @@ describe("Sidebar — fixed nav region", () => {
   it("New chat opens a conversation tab in the active folder", () => {
     const { getByText } = renderSidebar()
     fireEvent.click(getByText("New chat"))
-    expect(spies.openNewConversationTab).toHaveBeenCalledWith(7, "/x")
+    expect(spies.openNewConversationTab).toHaveBeenCalledWith(7, "/x", {
+      newBlankDraft: true,
+    })
   })
 
   // #2161：离线时新建会话做不了，置灰并说明原因，不是点了才报错。

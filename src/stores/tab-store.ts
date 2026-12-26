@@ -355,6 +355,12 @@ export interface TabStoreState {
        *  分组里已有的草稿只在它什么都没有（没打的字、排队区空）时才复用，
        *  不然在旁边另开一个；也不领关掉的草稿寄存的消息（#1042）。 */
       freshDraft?: boolean
+      /** 用户点「新建会话」（项目行、侧栏顶部、Ctrl+T 这些入口，#3359）：
+       *  分组里只复用空白的草稿；已有的草稿带着字、图片或排队的消息时，在旁边
+       *  另开一份空白的，带字的那份留在侧栏「未发送的草稿」里。和 `freshDraft`
+       *  不同，照样领关掉的草稿寄存的消息。刷新后回到上次的项目这类内部调用
+       *  不传，照旧回到已有的草稿。 */
+      newBlankDraft?: boolean
     }
   ) => OpenedDraftTarget
   openChatModeTab: (options?: {
@@ -1975,11 +1981,17 @@ function isUntouchedContinueTab(tab: TabItemInternal): boolean {
  * - 普通的「新建会话」（#1677）：先挑空白的；没有空白的就跳过只装着原样预填句
  *   的草稿，复用用户自己打过字的；都没有就另开一个空白的新会话。预填草稿
  *   留在标签栏里不删。
+ * - `newBlankDraft`（用户点「新建会话」，#3359）：只挑空白的，没有就另开；
+ *   带字的草稿留在侧栏「未发送的草稿」里。
  */
 function pickGroupDraft(
   candidates: TabItemInternal[],
-  freshDraft: boolean
+  freshDraft: boolean,
+  newBlankDraft = false
 ): TabItemInternal | undefined {
+  if (newBlankDraft && !freshDraft) {
+    return candidates.find(isFreshReusableDraft)
+  }
   if (freshDraft) {
     return (
       candidates.find(isUntouchedContinueTab) ??
@@ -3017,7 +3029,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
             groupOfTab(prevState.groupOf, prevState.groupLayout, t.id) ===
               targetGroup
         ),
-        freshDraft
+        freshDraft,
+        !movingDraft && options?.newBlankDraft === true
       )
 
     // Cowork（#1042）：这个项目寄存着关掉的草稿没发出去的消息时，交给这次

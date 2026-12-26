@@ -564,7 +564,9 @@ export function Sidebar({
       return
     }
     armComposerTypeahead(
-      openNewConversationTab(activeFolder.id, activeFolder.path)?.tabId
+      openNewConversationTab(activeFolder.id, activeFolder.path, {
+        newBlankDraft: true,
+      })?.tabId
     )
   }, [
     activeFolder,

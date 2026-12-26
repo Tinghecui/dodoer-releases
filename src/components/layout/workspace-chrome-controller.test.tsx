@@ -501,7 +501,9 @@ describe("WorkspaceChromeController — 新建会话快捷键", () => {
     await renderController()
     // DEFAULT_SHORTCUTS 里新建会话是 mod+t。
     fireEvent.keyDown(document, { key: "t", code: "KeyT", ctrlKey: true })
-    expect(spies.openNewConversationTab).toHaveBeenCalledWith(1, "/repo")
+    expect(spies.openNewConversationTab).toHaveBeenCalledWith(1, "/repo", {
+      newBlankDraft: true,
+    })
     const catcher = document.querySelector("textarea[data-composer-typeahead]")
     expect(catcher).not.toBeNull()
     expect(catcher?.getAttribute("data-composer-typeahead")).toBe("draft-new")

@@ -240,6 +240,8 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
   const handleNewConversation = useCallback(() => {
     openConversations()
     const groupOptions = groupId != null ? { targetGroup: groupId } : undefined
+    // #3359：项目里已有的草稿带着字时另开一份空白的
+    const folderOptions = { ...groupOptions, newBlankDraft: true }
     if (groupId != null) {
       const selTab =
         groupTabs.find((tab) => tab.id === displayActiveId) ?? groupTabs[0]
@@ -255,7 +257,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           openNewConversationTab(
             selFolder.id,
             selTab.workingDir ?? selFolder.path,
-            groupOptions
+            folderOptions
           )?.tabId
         )
         return
@@ -268,7 +270,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       return
     }
     armComposerTypeahead(
-      openNewConversationTab(activeFolder.id, activeFolder.path, groupOptions)
+      openNewConversationTab(activeFolder.id, activeFolder.path, folderOptions)
         ?.tabId
     )
   }, [

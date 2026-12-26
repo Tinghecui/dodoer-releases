@@ -2778,7 +2778,9 @@ export function SidebarConversationList({
       return
     }
     armComposerTypeahead(
-      openNewConversationTab(activeFolder.id, activeFolder.path)?.tabId
+      openNewConversationTab(activeFolder.id, activeFolder.path, {
+        newBlankDraft: true,
+      })?.tabId
     )
   }, [activeFolder, openChatModeTab, openNewConversationTab, openConversations])
 
@@ -2789,7 +2791,10 @@ export function SidebarConversationList({
       // Starting a conversation returns to the conversation workspace if a
       // workbench route (e.g. Automations) was taking over the content region.
       openConversations()
-      armComposerTypeahead(openNewConversationTab(folderId, folder.path)?.tabId)
+      armComposerTypeahead(
+        openNewConversationTab(folderId, folder.path, { newBlankDraft: true })
+          ?.tabId
+      )
     },
     [folderIndex, openNewConversationTab, openConversations]
   )

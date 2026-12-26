@@ -252,7 +252,9 @@ export function WorkspaceChromeController() {
         openConversations()
         // #1302：新输入框晚几帧才拿到焦点，这期间打的字先接住。
         armComposerTypeahead(
-          openNewConversationTab(activeFolder.id, activeFolder.path)?.tabId
+          openNewConversationTab(activeFolder.id, activeFolder.path, {
+            newBlankDraft: true,
+          })?.tabId
         )
         return
       }

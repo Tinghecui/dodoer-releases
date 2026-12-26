@@ -37,7 +37,10 @@ export function FolderTabsEmptyState() {
         variant="outline"
         size="sm"
         onClick={() => {
-          if (folder) openNewConversationTab(folder.id, folder.path)
+          if (folder)
+            openNewConversationTab(folder.id, folder.path, {
+              newBlankDraft: true,
+            })
           else openChatModeTab()
         }}
       >

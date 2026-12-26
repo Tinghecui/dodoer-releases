@@ -538,3 +538,70 @@ describe("untouched continue draft", () => {
     )
   })
 })
+
+// #3359：用户点「新建会话」（项目行、Ctrl+T、侧栏顶部）时，分组里已有的草稿
+// 带着字就另开一份空白的，两份都列在侧栏；空白的草稿照旧复用。
+describe("newBlankDraft", () => {
+  const typeDraft = (tabId: string, text: string) =>
+    saveMessageInputDraftV2(buildNewConversationDraftStorageKey(tabId), {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    })
+
+  it("opens a second blank draft beside one holding text", () => {
+    const first = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { newBlankDraft: true })
+    typeDraft(first.tabId, "草稿甲：帮我看看 README 里")
+    useTabStore.getState().openTab(1, 7, "claude_code", true)
+
+    const second = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { newBlankDraft: true })
+    expect(second.tabId).not.toBe(first.tabId)
+    expect(useTabStore.getState().activeTabId).toBe(second.tabId)
+    expect(
+      loadMessageInputDraftV2(buildNewConversationDraftStorageKey(second.tabId))
+    ).toBeNull()
+    typeDraft(second.tabId, "草稿乙")
+    useTabStore.getState().openTab(1, 7, "claude_code", true)
+
+    expect(
+      listUnsentDrafts(useTabStore.getState().rawTabs).map((d) => [
+        d.tabId,
+        d.preview,
+      ])
+    ).toEqual([
+      [first.tabId, "草稿甲：帮我看看 README 里"],
+      [second.tabId, "草稿乙"],
+    ])
+  })
+
+  it("does not reuse a draft whose queue holds an unsent message", () => {
+    const old = useTabStore.getState().openNewConversationTab(1, "/demo")
+    storeQueue(old.tabId)
+    const next = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { newBlankDraft: true })
+    expect(next.tabId).not.toBe(old.tabId)
+    expect(queued(old.tabId).map((i) => i.id)).toEqual(["q1"])
+  })
+
+  it("still reuses a blank draft", () => {
+    const typed = useTabStore.getState().openNewConversationTab(1, "/demo")
+    typeDraft(typed.tabId, "我的草稿")
+    const blank = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { newBlankDraft: true })
+    const again = useTabStore
+      .getState()
+      .openNewConversationTab(1, "/demo", { newBlankDraft: true })
+    expect(again.tabId).toBe(blank.tabId)
+    expect(
+      useTabStore
+        .getState()
+        .rawTabs.filter((t) => t.conversationId == null)
+        .map((t) => t.id)
+    ).toEqual([typed.tabId, blank.tabId])
+  })
+})

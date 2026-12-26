@@ -6,6 +6,14 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 vi.mock("@/hooks/use-acp-agents", () => ({
   useAcpAgents: vi.fn(),
 }))
+// 现在有哪些会话连着（首页的橙点要看）：平时一个都没有
+const live = vi.hoisted(() => ({
+  list: vi.fn(async (): Promise<unknown> => []),
+}))
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  acpListConnections: live.list,
+}))
 
 import { AgentSelector } from "./agent-selector"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
@@ -599,5 +607,52 @@ describe("AgentSelector before the agent list has loaded", () => {
     expect(
       screen.getByText(enMessages.Folder.chat.agentSelector.noEnabledAgents)
     ).toBeTruthy()
+  })
+
+  // 设置页把「读不出版本、但启用着而且有会话连着」的算装着；首页的橙点要是
+  // 不看会话，同一个智能体两处说法就不一样
+  describe("没装的橙点和设置页一个说法", () => {
+    // 那一排按列表的顺序画，一个智能体一个
+    const ORDER: AgentType[] = ["claude_code", "cline", "gemini"]
+    const dots = () =>
+      Array.from(document.querySelectorAll('[data-slot="agent-pill"]')).flatMap(
+        (pill, index) =>
+          pill.querySelector(".bg-amber-500") ? [ORDER[index]] : []
+      )
+    const list = () => {
+      mockUseAcpAgents.mockReturnValue({
+        agents: ORDER.map((type, index) =>
+          agent(type, {
+            sort_order: index,
+            installed_version: type === "claude_code" ? "2.1.0" : null,
+          })
+        ),
+        fresh: true,
+        error: null,
+        refresh: async () => {},
+      })
+    }
+
+    it("读不出版本、但有会话连着的：不画橙点；没有会话的照旧画", async () => {
+      stubLayout({ wrapper: 600 })
+      list()
+      live.list.mockResolvedValue([
+        { id: "c1", agent_type: "cline", status: "connected" },
+      ])
+      renderWithIntl(<AgentSelector onSelect={() => {}} />)
+      await waitFor(() => expect(dots()).toEqual(["gemini"]))
+    })
+
+    it("问不到有哪些会话：当没有，没装的照旧画橙点", async () => {
+      stubLayout({ wrapper: 600 })
+      list()
+      live.list.mockRejectedValue(new Error("offline"))
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+      renderWithIntl(<AgentSelector onSelect={() => {}} />)
+      await waitFor(() => expect(live.list).toHaveBeenCalled())
+      await waitFor(() => expect(warn).toHaveBeenCalled())
+      expect(dots()).toEqual(["cline", "gemini"])
+      warn.mockRestore()
+    })
   })
 })

@@ -278,13 +278,28 @@ fn synthesize_export(snapshot_bytes: &[u8]) -> Result<ConfigExportFile, AppComma
 /// The passphrase the user configured for WebDAV snapshots, reused here so a
 /// `config.json` pulled out of a cloud drive's web UI imports without a second
 /// place to type it.
-fn stored_passphrase() -> String {
-    credentials::load(SNAPSHOT_PASSPHRASE)
+///
+/// A passphrase that cannot be read matters only to a file that needs one, and
+/// there it is the reason, not "no passphrase configured".
+fn parse_with_stored_passphrase(bytes: &[u8]) -> Result<ConfigExportFile, AppCommandError> {
+    let (passphrase, unreadable) = match credentials::read(SNAPSHOT_PASSPHRASE) {
+        Ok(stored) => (stored.unwrap_or_default(), None),
+        Err(_) => (String::new(), None::<AppCommandError>),
+    };
+    parse_export_bytes(bytes, &passphrase).map_err(|err| match unreadable {
+        Some(unreadable)
+            if err.i18n_key.as_deref()
+                == Some(crate::app_error::CONFIG_SYNC_I18N_KEY_PASSPHRASE_REQUIRED) =>
+        {
+            unreadable
+        }
+        _ => err,
+    })
 }
 
 pub fn read_export_file(path: &Path) -> Result<ConfigExportFile, AppCommandError> {
     let bytes = std::fs::read(path).map_err(AppCommandError::io)?;
-    parse_export_bytes(&bytes, &stored_passphrase())
+    parse_with_stored_passphrase(&bytes)
 }
 
 /// Read and validate without touching the database — what the UI calls to
@@ -295,7 +310,7 @@ pub fn peek_import_core(path: &Path) -> Result<ConfigImportPreview, AppCommandEr
 
 /// Same, for a caller that already has the bytes (the web import posts them).
 pub fn peek_import_bytes_core(bytes: &[u8]) -> Result<ConfigImportPreview, AppCommandError> {
-    preview_of(parse_export_bytes(bytes, &stored_passphrase())?)
+    preview_of(parse_with_stored_passphrase(bytes)?)
 }
 
 fn preview_of(export: ConfigExportFile) -> Result<ConfigImportPreview, AppCommandError> {
@@ -323,7 +338,7 @@ pub async fn import_bytes_core(
     bytes: &[u8],
     rollbacks: &Path,
 ) -> Result<ConfigImportResult, AppCommandError> {
-    let export = parse_export_bytes(bytes, &stored_passphrase())?;
+    let export = parse_with_stored_passphrase(bytes)?;
     apply_import(conn, emitter, &export.config, rollbacks).await
 }
 
@@ -614,14 +629,14 @@ mod tests {
         // Nothing configured yet: the file is readable, this machine is not
         // equipped to read it, and the message has to say which.
         credentials::store(SNAPSHOT_PASSPHRASE, "").expect("clear");
-        let err = parse_export_bytes(&sealed, &stored_passphrase()).expect_err("must refuse");
+        let err = parse_with_stored_passphrase(&sealed).expect_err("must refuse");
         assert_eq!(
             err.i18n_key.as_deref(),
             Some(crate::app_error::CONFIG_SYNC_I18N_KEY_PASSPHRASE_REQUIRED)
         );
 
         credentials::store(SNAPSHOT_PASSPHRASE, "wrong").expect("store");
-        let err = parse_export_bytes(&sealed, &stored_passphrase()).expect_err("must refuse");
+        let err = parse_with_stored_passphrase(&sealed).expect_err("must refuse");
         assert_eq!(
             err.i18n_key.as_deref(),
             Some(crate::app_error::CONFIG_SYNC_I18N_KEY_BAD_PASSPHRASE)
@@ -630,6 +645,21 @@ mod tests {
         credentials::store(SNAPSHOT_PASSPHRASE, "hunter2").expect("store");
         let preview = peek_import_bytes_core(&sealed).expect("peek");
         assert_eq!(preview.counts.get("quickMessages"), Some(&1));
+
+        // On file but out of reach: "no passphrase configured" would send the
+        // user off to type it again, into a store that cannot take it. A file
+        // that needs no passphrase still imports.
+        {
+            let _unreadable = credentials::unreadable_store();
+            let err = peek_import_bytes_core(&sealed).expect_err("must refuse");
+            assert_eq!(
+                err.i18n_key.as_deref(),
+                Some(crate::app_error::CONFIG_SYNC_I18N_KEY_CREDENTIALS_UNREADABLE)
+            );
+            assert!(err.detail.is_some(), "the reason has to travel with it");
+            let plain = serialize_snapshot(&snapshot).expect("bytes");
+            peek_import_bytes_core(&plain).expect("a plain file needs no passphrase");
+        }
 
         let target = fresh_in_memory_db().await;
         let rollbacks = tempfile::tempdir().expect("tempdir");

@@ -9,17 +9,18 @@ import {
   type RefObject,
 } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { toast } from "sonner"
 
-import { openSettingsWindow, quickMessagesList } from "@/lib/api"
-import type { SettingsSection } from "@/lib/api"
-import { getAgentLabel } from "@/lib/custom-agents"
+import { quickMessagesList } from "@/lib/api"
 import { getExpertIcon, pickLocalized } from "@/lib/expert-presentation"
 import { getScienceIcon } from "@/lib/science-presentation"
 import { OFFICE_ACTIONS, type OfficeAction } from "@/lib/office-actions"
 import { useBuiltInExperts } from "@/hooks/use-built-in-experts"
 import { useBuiltInScience } from "@/hooks/use-built-in-science"
 import { useEnabledSkillIds } from "@/hooks/use-enabled-skill-ids"
+import {
+  useSkillQuickEnable,
+  type QuickSkillPack,
+} from "@/hooks/use-skill-quick-enable"
 import type {
   AgentType,
   AvailableCommandInfo,
@@ -31,6 +32,7 @@ import type {
 import {
   applyExpertReference,
   isComposerEmpty,
+  removeExpertReference,
 } from "@/components/chat/composer/composer-commands"
 import { commandToReference } from "@/components/chat/composer/invocation-reference"
 import type { RichComposerHandle } from "@/components/chat/composer/rich-composer"
@@ -44,8 +46,8 @@ export type { OfficeAction }
  *
  * Shared by the conversation composer and the to-do task composers so a task
  * brief is written with the same shortcuts as a chat message — the insertion
- * rules (leading invocation badge, template only into an empty box, locked-skill
- * hint instead of a dead badge) live here once.
+ * rules (leading invocation badge, template only into an empty box, a locked
+ * skill is enabled before it is inserted) live here once.
  */
 export interface ComposerShortcuts {
   quickMessages: QuickMessage[]
@@ -64,6 +66,8 @@ export interface ComposerShortcuts {
    *  does not) — when false the skill families are hidden entirely. */
   skillManagementSupported: boolean
   isSkillLocked: (id: string) => boolean
+  /** The locked skill being enabled right now, if any. */
+  enablingSkillId: string | null
   expertLabel: (item: ExpertListItem) => string
   scienceLabel: (item: ScienceListItem) => string
   officeLabel: (action: OfficeAction) => string
@@ -181,25 +185,9 @@ export function useComposerShortcuts({
     [agentType, skillStatusReady, enabledIds]
   )
 
-  const notifySkillNotEnabled = useCallback(
-    (skillLabel: string, section: SettingsSection) => {
-      const agentLabel = agentType ? getAgentLabel(agentType) : ""
-      toast.warning(
-        tQa("notEnabled.title", { skill: skillLabel, agent: agentLabel }),
-        {
-          description: tQa("notEnabled.description"),
-          action: {
-            label: tQa("notEnabled.action"),
-            onClick: () => {
-              void openSettingsWindow(section).catch((err) =>
-                console.error(`[${logLabel}] failed to open settings:`, err)
-              )
-            },
-          },
-        }
-      )
-    },
-    [agentType, logLabel, tQa]
+  const { pendingId: enablingSkillId, enableThenUse } = useSkillQuickEnable(
+    agentType ?? null,
+    logLabel
   )
 
   // Insert a skill shortcut: seed the template only into an *empty* composer
@@ -247,52 +235,57 @@ export function useComposerShortcuts({
     [tQa]
   )
 
-  const insertExpert = useCallback(
-    (item: ExpertListItem) => {
-      const label = expertLabel(item)
-      if (isSkillLocked(item.metadata.id)) {
-        notifySkillNotEnabled(label, "experts")
+  // A locked skill is enabled first (for every agent in use) and only lands
+  // in the composer once that worked.
+  const insertSkill = useCallback(
+    (
+      pack: QuickSkillPack,
+      skill: { id: string; label: string },
+      template: string
+    ) => {
+      const use = () => insertSkillShortcut(skill, template)
+      if (isSkillLocked(skill.id)) {
+        void enableThenUse(pack, skill, use, () => {
+          const editor = editorRef.current?.getEditor()
+          if (editor) removeExpertReference(editor, skill.id)
+        })
         return
       }
-      // Experts are open-ended: just the leading badge, no canned template.
-      insertSkillShortcut({ id: item.metadata.id, label }, "")
+      use()
     },
-    [expertLabel, isSkillLocked, notifySkillNotEnabled, insertSkillShortcut]
+    [isSkillLocked, enableThenUse, insertSkillShortcut, editorRef]
+  )
+
+  // Experts and science skills are open-ended: just the leading badge, no
+  // canned template.
+  const insertExpert = useCallback(
+    (item: ExpertListItem) =>
+      insertSkill(
+        "experts",
+        { id: item.metadata.id, label: expertLabel(item) },
+        ""
+      ),
+    [expertLabel, insertSkill]
   )
 
   const insertScience = useCallback(
-    (item: ScienceListItem) => {
-      const label = scienceLabel(item)
-      if (isSkillLocked(item.metadata.id)) {
-        notifySkillNotEnabled(label, "science")
-        return
-      }
-      // Science skills are open-ended methodologies: just the leading badge,
-      // no canned template (mirrors experts).
-      insertSkillShortcut({ id: item.metadata.id, label }, "")
-    },
-    [scienceLabel, isSkillLocked, notifySkillNotEnabled, insertSkillShortcut]
+    (item: ScienceListItem) =>
+      insertSkill(
+        "science",
+        { id: item.metadata.id, label: scienceLabel(item) },
+        ""
+      ),
+    [scienceLabel, insertSkill]
   )
 
   const insertOffice = useCallback(
-    (action: OfficeAction) => {
-      const label = officeLabel(action)
-      if (isSkillLocked(action.skillId)) {
-        notifySkillNotEnabled(label, "office-tools")
-        return
-      }
-      insertSkillShortcut(
-        { id: action.skillId, label },
+    (action: OfficeAction) =>
+      insertSkill(
+        "office",
+        { id: action.skillId, label: officeLabel(action) },
         tQa(action.promptKey as Parameters<typeof tQa>[0])
-      )
-    },
-    [
-      officeLabel,
-      isSkillLocked,
-      notifySkillNotEnabled,
-      insertSkillShortcut,
-      tQa,
-    ]
+      ),
+    [officeLabel, insertSkill, tQa]
   )
 
   return {
@@ -306,6 +299,7 @@ export function useComposerShortcuts({
     officeActions: OFFICE_ACTIONS,
     skillManagementSupported,
     isSkillLocked,
+    enablingSkillId,
     expertLabel,
     scienceLabel,
     officeLabel,

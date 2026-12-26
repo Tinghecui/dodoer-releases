@@ -17,6 +17,7 @@ import { useTranslations } from "next-intl"
 import { Bug } from "lucide-react"
 import { toast } from "sonner"
 
+import { ScopeMark } from "@/components/settings/scope-mark"
 import { SettingsSection } from "@/components/shared/settings-section"
 import { Switch } from "@/components/ui/switch"
 import { toErrorMessage } from "@/lib/app-error"
@@ -73,6 +74,7 @@ export function CrashReportSettingsSection() {
     <SettingsSection
       icon={Bug}
       title={t("title")}
+      mark={<ScopeMark kind="device" />}
       description={
         <>
           {t("description")}

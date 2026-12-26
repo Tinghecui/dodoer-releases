@@ -29,6 +29,8 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { getTerminalTheme } from "@/lib/terminal/theme"
+import { toErrorMessage } from "@/lib/app-error"
+import { coworkText } from "@/lib/cowork/i18n"
 import {
   copyTerminalSelection,
   isTerminalCopyShortcut,
@@ -153,6 +155,12 @@ interface TerminalViewProps {
  */
 const TERMINAL_REPLY =
   /^(?:\x1b\[[?>]?[\d;]*(?:c|n|R|\$y)|\x1b\](?:4;\d+|1[0-2]);rgb:[0-9a-fA-F/]+(?:\x07|\x1b\\)|\x1bP[01]\$r[^\x1b]*\x1b\\)+$/
+
+// #3358：fork / 起线程回 EAGAIN（os error 11），在服务器上一般是员工服务的
+// 进程数（TasksMax）用满了。
+function isProcessLimitError(message: string): boolean {
+  return /os error 11\b|Resource temporarily unavailable/i.test(message)
+}
 
 function isTerminalReply(data: string): boolean {
   return TERMINAL_REPLY.test(data)
@@ -855,7 +863,10 @@ export function TerminalView({
           // A second mount can lose to the first while its PTY is still in
           // openpty/spawn and absent from snapshots. Wait only for that known
           // duplicate race; a genuine launch error should surface promptly.
-          const duplicateId = String(err).includes("already exists")
+          // 网页模式下 transport 抛的是错误体对象，String(err) 只有
+          // [object Object]，要取出里面的文字再认（#3358）。
+          const errText = toErrorMessage(err)
+          const duplicateId = errText.includes("already exists")
           // A canvas may have deliberately ignored a completed PTY before
           // spawning. That old tombstone can remain visible while another
           // mount is still spawning this ID. A completed retry needs either
@@ -882,8 +893,18 @@ export function TerminalView({
             flushReplay(null)
             onProcessExitedRef.current?.(terminalId)
             term.write(
-              `\r\n\x1b[31m[Failed to start terminal: ${err}]\x1b[0m\r\n`
+              `\r\n\x1b[31m[Failed to start terminal: ${errText}]\x1b[0m\r\n`
             )
+            // #3358：服务器起不了新进程（EAGAIN）时说清楚原因和怎么办。
+            if (isProcessLimitError(errText)) {
+              const locale =
+                typeof document === "undefined"
+                  ? "en"
+                  : document.documentElement.lang
+              term.write(
+                `\x1b[33m${coworkText(locale, "terminalProcessLimit")}\x1b[0m\r\n`
+              )
+            }
           }
         } finally {
           if (!cancelled) setLoading(false)

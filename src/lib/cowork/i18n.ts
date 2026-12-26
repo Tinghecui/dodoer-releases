@@ -98,6 +98,10 @@ const en = {
     "Can't reach the server. Check your network connection; it reconnects on its own once the network is back. This network address may also be temporarily blocked for sending too many requests; that lifts on its own after a while. If it stays unreachable, contact your team admin.",
   // The portal throttled us: too many requests in a short time (#336).
   rateLimited: "Too many requests. Retrying automatically in a moment.",
+  // #3358：服务器起不了新进程（fork 回 EAGAIN，os error 11），多半是这个员工的
+  // 进程/线程数用满了。终端起不来时接在原始报错后面。
+  terminalProcessLimit:
+    "The server has run out of processes for this account (too many sessions or programs running at once). Close idle sessions or terminals and try again; if it keeps happening, ask your team admin to restart your service.",
   // #2466：服务器回 403 又没写原因（nginx 的 HTML 页、空的）时的兜底。403 也用在
   // 请求来源不对上，所以只说「可能」。
   accessForbidden:
@@ -486,6 +490,8 @@ const zhCN: Record<CoworkTextKey, string> = {
   networkUnreachable:
     "连不上服务器，请检查网络。网络恢复后会自动重连。也可能是这个网络地址因为请求太频繁被暂时封禁，到时间会自动解除；一直连不上请联系团队管理员。",
   rateLimited: "请求太频繁，稍后自动重试。",
+  terminalProcessLimit:
+    "服务器上这个账户能开的进程已经用满了（同时开的会话或程序太多）。关掉不用的会话或终端再试；一直这样请找团队管理员重启你的服务。",
   accessForbidden:
     "服务器拒绝了这个请求。可能是这个网络地址因为请求太频繁被暂时封禁，到时间会自动解除；一直这样请联系团队管理员。",
   agentListLoading: "正在加载智能体列表…",
@@ -804,6 +810,8 @@ const zhTW: Record<CoworkTextKey, string> = {
   networkUnreachable:
     "連不上伺服器，請檢查網路。網路恢復後會自動重新連線。也可能是這個網路位址因為請求太頻繁被暫時封鎖，時間到了會自動解除；一直連不上請聯絡團隊管理員。",
   rateLimited: "請求太頻繁，稍後自動重試。",
+  terminalProcessLimit:
+    "伺服器上這個帳戶能開的行程已經用滿了（同時開的工作階段或程式太多）。關掉不用的工作階段或終端機再試；一直這樣請找團隊管理員重新啟動你的服務。",
   accessForbidden:
     "伺服器拒絕了這個請求。可能是這個網路位址因為請求太頻繁被暫時封鎖，時間到了會自動解除；一直這樣請聯絡團隊管理員。",
   agentListLoading: "正在載入智慧體列表…",

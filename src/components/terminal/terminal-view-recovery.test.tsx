@@ -514,6 +514,61 @@ describe("TerminalView recovery", () => {
     view.unmount()
   })
 
+  // #3358：网页模式下 transport 抛的是错误体对象，不能写成 [object Object]；
+  // 服务器进程数用满（os error 11）时说清楚是怎么回事、该怎么办。
+  it("shows a web-mode launch error's text and explains the process limit", async () => {
+    h.spawn.mockRejectedValueOnce({
+      code: "task_execution_failed",
+      message:
+        "failed to spawn terminal: Resource temporarily unavailable (os error 11)",
+    })
+    const view = render(<TerminalView {...props} />)
+    await waitFor(() =>
+      expect(h.writes.join("")).toContain("Failed to start terminal")
+    )
+    const out = h.writes.join("")
+    expect(out).not.toContain("[object Object]")
+    expect(out).toContain("Resource temporarily unavailable (os error 11)")
+    expect(out).toContain("run out of processes for this account")
+    view.unmount()
+  })
+
+  it("takes the duplicate-retry path for a web-mode already-exists error", async () => {
+    h.snapshot.mockResolvedValueOnce({
+      exists: false,
+      alive: false,
+      data: "",
+      seq: 0,
+      exit_code: null,
+      generation: null,
+    })
+    // 第一次重读还没看到对方的 PTY：只有认出是重复 id、接着等的才拿得到。
+    h.snapshot.mockResolvedValueOnce({
+      exists: false,
+      alive: false,
+      data: "",
+      seq: 0,
+      exit_code: null,
+      generation: null,
+    })
+    h.spawn.mockRejectedValueOnce({
+      code: "already_exists",
+      message:
+        "failed to spawn terminal: terminal id 'terminal-1' already exists",
+    })
+    h.snapshot.mockResolvedValueOnce({
+      ...snapshot("short command finished", 2, false),
+      exit_code: 4,
+    })
+    const view = render(<TerminalView {...props} attach />)
+    await waitFor(() =>
+      expect(h.writes.join("")).toContain("Process exited (code 4)")
+    )
+    expect(h.writes.join("")).toContain("short command finished")
+    expect(h.writes.join("")).not.toContain("Failed to start terminal")
+    view.unmount()
+  })
+
   it("retains completed output and its exit code", async () => {
     h.snapshot.mockResolvedValueOnce({
       ...snapshot("final output", 3, false),

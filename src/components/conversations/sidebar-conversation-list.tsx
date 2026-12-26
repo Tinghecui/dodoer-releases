@@ -167,6 +167,15 @@ import {
   type SidebarRow,
   type UnsentDraftEntry,
 } from "./sidebar-conversation-grouping"
+import {
+  EMPTY_WORKING_ORDER,
+  groupWorkingByFolder,
+  holdWorkingOrder,
+  reconcileWorkingOrder,
+  type WorkingGroups,
+  type WorkingOrder,
+} from "./sidebar-working-scope"
+import { useWorkingScope } from "./use-working-scope"
 import { useRemoteWorkspaceConnections } from "@/hooks/use-remote-workspace-connections"
 import { useSubsessionSync } from "@/hooks/use-subsession-sync"
 import { SidebarSectionHeader } from "./sidebar-section-header"
@@ -982,6 +991,36 @@ const FolderHeader = memo(function FolderHeader({
   )
 })
 
+/** What is folded in the "Working" scope: the same four kinds of header as
+ *  "Mine", kept apart from it and never stored. Absent = expanded. */
+interface WorkingFold {
+  folders: Record<number, boolean>
+  groups: Record<number, boolean>
+  rootGroups: ReadonlySet<number>
+  sections: SidebarSectionCollapsed
+}
+
+const EMPTY_WORKING_FOLD: WorkingFold = {
+  folders: {},
+  groups: {},
+  rootGroups: new Set(),
+  sections: {},
+}
+
+/** Focus that came from the keyboard (see the card's `isKeyboardFocus`): a
+ *  click also focuses the row it lands on, and that must not hold the list. */
+function isKeyboardFocusTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  try {
+    return target.matches(":focus-visible")
+  } catch {
+    return false
+  }
+}
+
+const NO_CONVERSATIONS: DbConversationSummary[] = []
+const NO_UNSENT_DRAFTS: ReadonlyMap<number, UnsentDraftEntry[]> = new Map()
+
 export interface SidebarConversationListHandle {
   scrollToActive: () => void
   /**
@@ -1004,6 +1043,9 @@ export interface SidebarConversationListHandle {
 
 export interface SidebarConversationListProps {
   sessionActivity?: boolean
+  /** Cowork: draw the "Working" scope — only the sessions in hand, grouped by
+   *  folder (see `sidebar-working-scope`). "Mine" (the default) is untouched. */
+  working?: boolean
   showCompleted?: boolean
   sortMode?: SidebarSortMode
   sectionOrder?: SidebarSectionOrder
@@ -1029,6 +1071,7 @@ export function SidebarConversationList({
   showRecent = false,
   tagFilter = EMPTY_TAG_FILTER,
   sessionActivity = false,
+  working = false,
 }: SidebarConversationListProps & {
   ref?: Ref<SidebarConversationListHandle>
 }) {
@@ -1405,7 +1448,23 @@ export function SidebarConversationList({
     setConversationExpanded(new Set(loadConversationExpanded()))
   }, [])
 
+  // Cowork: the "Working" scope folds on its own, in memory only. Sharing the
+  // stored state would let a folder folded in "Mine" hide a session that waits
+  // on the user here, and folding here would rearrange "Mine" behind the
+  // user's back. Read through a ref so the toggles keep their identity.
+  const [workingFold, setWorkingFold] =
+    useState<WorkingFold>(EMPTY_WORKING_FOLD)
+  const workingRef = useRef(working)
+  workingRef.current = working
+
   const toggleSection = useCallback((section: SidebarSectionKey) => {
+    if (workingRef.current) {
+      setWorkingFold((prev) => ({
+        ...prev,
+        sections: { ...prev.sections, [section]: !prev.sections[section] },
+      }))
+      return
+    }
     setSectionCollapsed((prev) => {
       const next = { ...prev, [section]: !prev[section] }
       saveSectionCollapsed(next)
@@ -1414,6 +1473,13 @@ export function SidebarConversationList({
   }, [])
 
   const toggleFolderGroup = useCallback((groupId: number) => {
+    if (workingRef.current) {
+      setWorkingFold((prev) => ({
+        ...prev,
+        groups: { ...prev.groups, [groupId]: !(prev.groups[groupId] ?? true) },
+      }))
+      return
+    }
     setFolderGroupExpanded((prev) => {
       // Absent key = expanded, so the first click has to write `false`.
       const next = { ...prev, [groupId]: !(prev[groupId] ?? true) }
@@ -1585,9 +1651,9 @@ export function SidebarConversationList({
     [conversations, tagFilter, tagFilterActive]
   )
 
-  // Sessions parked on the user (the bell's yellow count). "Show completed"
-  // off never hides one of these — see `hiddenAsCompleted`. Same test as the
-  // bell (`awaitingUserFor`): a live connection's prompt, or the task engine's
+  // Sessions parked on the user (the Working tab's yellow count). "Show
+  // completed" off never hides one of these — see `hiddenAsCompleted`. Same
+  // test as the tab (`awaitingUserFor`): a live connection's prompt, or the task engine's
   // headless merge / run waiting on the user (#167). The store hands back the
   // same map / set when nothing changed, so this stays stable between
   // unrelated events.
@@ -1834,29 +1900,41 @@ export function SidebarConversationList({
   // section should be able to hide it. Deliberately NOT a `buildRows` input, so
   // a status event never rebuilds the row model — it only changes one number on
   // one memoized header.
-  const folderRunningCounts = useMemo(() => {
-    const map = new Map<number, number>()
-    for (const conv of conversations) {
-      if (!countsAsRunning(backgroundState, conv)) continue
-      // #2793：等你回复的会话不算「进行中」，和铃铛一致。
-      if (isAwaitingRoot(awaitingState, conv)) continue
-      const groupId = displayChildToParent.get(conv.folder_id) ?? conv.folder_id
-      map.set(groupId, (map.get(groupId) ?? 0) + 1)
-    }
-    return map
-  }, [conversations, displayChildToParent, backgroundState, awaitingState])
+  const countRunningIn = useCallback(
+    (list: readonly DbConversationSummary[]) => {
+      const map = new Map<number, number>()
+      for (const conv of list) {
+        if (!countsAsRunning(backgroundState, conv)) continue
+        // #2793：等你回复的会话不算「进行中」。
+        if (isAwaitingRoot(awaitingState, conv)) continue
+        const groupId =
+          displayChildToParent.get(conv.folder_id) ?? conv.folder_id
+        map.set(groupId, (map.get(groupId) ?? 0) + 1)
+      }
+      return map
+    },
+    [displayChildToParent, backgroundState, awaitingState]
+  )
+  const folderRunningCounts = useMemo(
+    () => countRunningIn(conversations),
+    [conversations, countRunningIn]
+  )
 
   // Unread root sessions per display group (jenny fork) — same grouping and
   // full-list counting as the running badge, so collapsing a folder or
   // hiding finished sessions never hides it.
-  const folderUnreadCounts = useMemo(
-    () =>
+  const countUnreadIn = useCallback(
+    (list: readonly DbConversationSummary[]) =>
       countUnreadByGroup(
-        conversations.filter((c) => !holdsBackUnread(backgroundState, c)),
+        list.filter((c) => !holdsBackUnread(backgroundState, c)),
         seenState,
         (folderId) => displayChildToParent.get(folderId) ?? folderId
       ),
-    [conversations, seenState, displayChildToParent, backgroundState]
+    [seenState, displayChildToParent, backgroundState]
+  )
+  const folderUnreadCounts = useMemo(
+    () => countUnreadIn(conversations),
+    [conversations, countUnreadIn]
   )
 
   // The REORDERABLE folders: worktree child folders are excluded (they follow
@@ -1937,6 +2015,141 @@ export function SidebarConversationList({
     }
   }, [containerChildren, folderIndex, ensureGitHead])
 
+  // Cowork: the "Working" scope. The sessions in hand, ordered so a tier keeps
+  // its order (who got there first, not who spoke last). While the pointer
+  // rests on the list — or keyboard focus is inside it — nothing is reordered
+  // and nothing new is inserted; a session that left (accepted, deleted) still
+  // goes at once. The refs are a deliberate cache across renders, idempotent
+  // under StrictMode's double invoke, like `byFolderRef`.
+  const workingScope = useWorkingScope()
+  // Two holds, each ended by its own "leave": the pointer resting on the
+  // list, and keyboard focus inside it. Either one holds the list.
+  const [pointerHeld, setPointerHeld] = useState(false)
+  const [focusHeld, setFocusHeld] = useState(false)
+  const listHeld = pointerHeld || focusHeld
+  const workingOrderRef = useRef<WorkingOrder>(EMPTY_WORKING_ORDER)
+  const workingShownRef = useRef<number[]>([])
+  const workingList = useMemo(() => {
+    const { order, list } = reconcileWorkingOrder(
+      workingOrderRef.current,
+      workingScope.entries
+    )
+    workingOrderRef.current = order
+    const shown = listHeld
+      ? holdWorkingOrder(workingShownRef.current, workingScope.entries)
+      : list
+    workingShownRef.current = shown.map((conv) => conv.id)
+    return shown
+  }, [workingScope.entries, listHeld])
+  const workingGroupsRef = useRef<WorkingGroups | undefined>(undefined)
+  const workingGroups = useMemo(() => {
+    const next = groupWorkingByFolder(
+      workingList,
+      displayChildToParent,
+      workingGroupsRef.current
+    )
+    workingGroupsRef.current = next
+    return next
+  }, [workingList, displayChildToParent])
+  // Cowork: what the header chips count. In "Mine", the folder's whole list
+  // (above). In the "Working" scope, only the sessions the scope lists: it
+  // does not take in what finished before it first ran, so counting the
+  // folder's whole backlog put a number on the header that the rows under it
+  // never added up to. Off `workingList` — the rows as drawn, a held list
+  // included — not off the rendered rows, so a folded folder still counts.
+  const shownRunningCounts = useMemo(
+    () => (working ? countRunningIn(workingList) : folderRunningCounts),
+    [working, workingList, countRunningIn, folderRunningCounts]
+  )
+  const shownUnreadCounts = useMemo(
+    () => (working ? countUnreadIn(workingList) : folderUnreadCounts),
+    [working, workingList, countUnreadIn, folderUnreadCounts]
+  )
+  // The hold only matters (and only re-renders the list) in the Working scope.
+  const holdList = useCallback((event: React.PointerEvent) => {
+    // A finger has no resting place: touch never holds the list.
+    if (workingRef.current && event.pointerType !== "touch") {
+      setPointerHeld(true)
+    }
+  }, [])
+  const releaseList = useCallback(() => setPointerHeld(false), [])
+  const holdListOnKeyboardFocus = useCallback(
+    (event: React.FocusEvent<HTMLElement>) => {
+      if (workingRef.current && isKeyboardFocusTarget(event.target)) {
+        setFocusHeld(true)
+      }
+    },
+    []
+  )
+  const releaseListOnBlur = useCallback((event: React.FocusEvent) => {
+    // Focus moving between rows stays inside; only leaving the list releases.
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setFocusHeld(false)
+    }
+  }, [])
+  // The holds end with the scope, and with the list: once the last row leaves
+  // (accepted under the pointer), the surface the pointer rested on is gone and
+  // no "leave" will ever come to release it.
+  const workingListEmpty = workingList.length === 0
+  useEffect(() => {
+    if (!working || workingListEmpty) {
+      setPointerHeld(false)
+      setFocusHeld(false)
+    }
+  }, [working, workingListEmpty])
+  // The focused row left the list (accepted from the keyboard): focus falls to
+  // <body> and no blur is reported. Checked whenever the rows change, so the
+  // hold does not outlive the focus that asked for it. Focus anywhere else is
+  // not a reason: a row's menu is drawn outside the list.
+  useEffect(() => {
+    if (!focusHeld) return
+    const active = document.activeElement
+    if (!active || active === document.body) setFocusHeld(false)
+  }, [focusHeld, workingList])
+
+  // Cowork: a pinned session in hand whose folder is closed from the workspace
+  // sits under that folder's name, after the open ones — the scope has no
+  // Pinned section to put it in. The header reads off `allFolders`.
+  const workingClosedFolderIds = useMemo(() => {
+    const open = new Set(folders.map((f) => f.id))
+    const closed: number[] = []
+    for (const id of workingGroups.byFolder.keys()) {
+      if (!open.has(id)) closed.push(id)
+    }
+    return closed.sort((a, b) => a - b)
+  }, [folders, workingGroups])
+  const viewFolderIds = useMemo(
+    () =>
+      working && workingClosedFolderIds.length > 0
+        ? [...reorderableFolderIds, ...workingClosedFolderIds]
+        : reorderableFolderIds,
+    [working, reorderableFolderIds, workingClosedFolderIds]
+  )
+  const viewLayout = useMemo(
+    () =>
+      working && workingClosedFolderIds.length > 0
+        ? {
+            top: [
+              ...layout.top,
+              ...workingClosedFolderIds.map((id) => ({
+                kind: "folder" as const,
+                id,
+              })),
+            ],
+            membersByGroup: layout.membersByGroup,
+          }
+        : layout,
+    [working, layout, workingClosedFolderIds]
+  )
+
+  // What the rows are built from: "Mine" as stored, or the Working scope's own
+  // buckets and folds.
+  const viewFolderExpanded = working ? workingFold.folders : folderExpanded
+  const viewRootGroupCollapsed = working
+    ? workingFold.rootGroups
+    : rootGroupCollapsed
+  const viewGroupExpanded = working ? workingFold.groups : folderGroupExpanded
+
   // Flat row model for windowing — the pinned section, the folders section, and
   // every conversation live in this ONE array fed to the single Virtualizer (no
   // separate, un-virtualized pinned list). Deliberately excludes `now` (see
@@ -1945,36 +2158,41 @@ export function SidebarConversationList({
   const rows = useMemo(
     () =>
       buildRows({
-        sessionActivity,
+        // The Working scope is always by folder, whatever "By time" says.
+        sessionActivity: working ? false : sessionActivity,
         isUnread,
         isActive,
-        pinned,
+        pinned: working ? NO_CONVERSATIONS : pinned,
         pinnedExpanded,
         // Top-level (reorderable) folders drive the outer order; buildRows nests
         // each container's root sub-group + worktrees via `containerChildren`.
-        orderedFolderIds: reorderableFolderIds,
-        byFolder,
-        folderExpanded,
+        orderedFolderIds: viewFolderIds,
+        byFolder: working ? workingGroups.byFolder : byFolder,
+        folderExpanded: viewFolderExpanded,
         folderTotalCounts,
-        foldersExpanded,
-        chatConversations,
-        chatsExpanded,
+        foldersExpanded: working
+          ? !workingFold.sections.folders
+          : foldersExpanded,
+        chatConversations: working ? workingGroups.chats : chatConversations,
+        chatsExpanded: working ? !workingFold.sections.chats : chatsExpanded,
         recentConversations,
         recentExpanded,
-        showRecent,
+        showRecent: working ? false : showRecent,
         recentLimit,
-        folderPageSize: FOLDER_PAGE_SIZE,
+        // The Working scope is short by nature: no paging.
+        folderPageSize: working ? undefined : FOLDER_PAGE_SIZE,
         folderLimits,
         sectionOrder,
         conversationExpanded,
         childrenByParent,
         childrenLoading,
         containerChildren,
-        rootGroupCollapsed,
-        layout,
-        groupExpanded: folderGroupExpanded,
-        hideEmptyFolders: tagFilterActive,
-        unsentDrafts,
+        rootGroupCollapsed: viewRootGroupCollapsed,
+        layout: viewLayout,
+        groupExpanded: viewGroupExpanded,
+        hideEmptyFolders: working || tagFilterActive,
+        unsentDrafts: working ? NO_UNSENT_DRAFTS : unsentDrafts,
+        workingScope: working,
       }),
     [
       sessionActivity,
@@ -1982,9 +2200,9 @@ export function SidebarConversationList({
       isActive,
       pinned,
       pinnedExpanded,
-      reorderableFolderIds,
+      viewFolderIds,
       byFolder,
-      folderExpanded,
+      viewFolderExpanded,
       folderTotalCounts,
       foldersExpanded,
       chatConversations,
@@ -1999,11 +2217,14 @@ export function SidebarConversationList({
       childrenByParent,
       childrenLoading,
       containerChildren,
-      rootGroupCollapsed,
-      layout,
-      folderGroupExpanded,
+      viewRootGroupCollapsed,
+      viewLayout,
+      viewGroupExpanded,
       tagFilterActive,
       unsentDrafts,
+      working,
+      workingGroups,
+      workingFold.sections,
     ]
   )
 
@@ -2258,6 +2479,16 @@ export function SidebarConversationList({
 
   const toggleFolder = useCallback(
     (folderId: number) => {
+      if (workingRef.current) {
+        setWorkingFold((prev) => ({
+          ...prev,
+          folders: {
+            ...prev.folders,
+            [folderId]: !(prev.folders[folderId] ?? true),
+          },
+        }))
+        return
+      }
       setFolderExpanded((prev) => {
         const next = { ...prev, [folderId]: !(prev[folderId] ?? true) }
         saveFolderExpanded(next)
@@ -2277,6 +2508,15 @@ export function SidebarConversationList({
   // so unlike `toggleFolder` there is no persistence write.
   const toggleRootGroup = useCallback(
     (repoId: number) => {
+      if (workingRef.current) {
+        setWorkingFold((prev) => {
+          const rootGroups = new Set(prev.rootGroups)
+          if (rootGroups.has(repoId)) rootGroups.delete(repoId)
+          else rootGroups.add(repoId)
+          return { ...prev, rootGroups }
+        })
+        return
+      }
       setRootGroupCollapsed((prev) => {
         const next = new Set(prev)
         if (next.has(repoId)) next.delete(repoId)
@@ -3217,6 +3457,10 @@ export function SidebarConversationList({
   const beginEntryDrag = useCallback(
     (entry: SidebarEntry, event: React.PointerEvent) => {
       if (event.button !== 0) return
+      // Cowork: no reordering from the Working scope. It lists the folders
+      // of "Mine" in their order but only some of them, so a drag here would
+      // move a folder past ones the user cannot see.
+      if (workingRef.current) return
       if (reorderingRef.current) return
       if (dragPointerRef.current) return
       dragPointerRef.current = {
@@ -3356,10 +3600,10 @@ export function SidebarConversationList({
   // shown on the container header (its own sessions live in the root sub-group,
   // so the bare per-folder number would understate the repo family).
   const containerRunningCount = (repoId: number): number => {
-    let total = folderRunningCounts.get(repoId) ?? 0
+    let total = shownRunningCounts.get(repoId) ?? 0
     const kids = containerChildren.get(repoId)
     if (kids) {
-      for (const kid of kids) total += folderRunningCounts.get(kid) ?? 0
+      for (const kid of kids) total += shownRunningCounts.get(kid) ?? 0
     }
     return total
   }
@@ -3382,10 +3626,10 @@ export function SidebarConversationList({
   }
 
   const containerUnreadCount = (repoId: number): number => {
-    let total = folderUnreadCounts.get(repoId) ?? 0
+    let total = shownUnreadCounts.get(repoId) ?? 0
     const kids = containerChildren.get(repoId)
     if (kids) {
-      for (const kid of kids) total += folderUnreadCounts.get(kid) ?? 0
+      for (const kid of kids) total += shownUnreadCounts.get(kid) ?? 0
     }
     return total
   }
@@ -3437,15 +3681,15 @@ export function SidebarConversationList({
       : (isRootGroup || isWorktree ? 1 : 0) + groupDepth(folderId)
     const runningCount = isContainer
       ? containerRunningCount(folderId)
-      : (folderRunningCounts.get(folderId) ?? 0)
+      : (shownRunningCounts.get(folderId) ?? 0)
     const unreadCount = isContainer
       ? containerUnreadCount(folderId)
-      : (folderUnreadCounts.get(folderId) ?? 0)
+      : (shownUnreadCounts.get(folderId) ?? 0)
     const expanded = isRootGroup
-      ? !rootGroupCollapsed.has(folderId)
+      ? !viewRootGroupCollapsed.has(folderId)
       : opts.collapsed
         ? false
-        : (folderExpanded[folderId] ?? true)
+        : (viewFolderExpanded[folderId] ?? true)
     // While tabs follow the folder, the row that shows a scope wears its mark:
     // a container's own is its "root" row's, and a container folded over its
     // worktrees wears theirs, their rows gone with the fold.
@@ -3954,6 +4198,7 @@ export function SidebarConversationList({
           now,
           locale
         )}
+        inWorkingScope={working}
         onSelect={handleSelect}
         onDoubleClick={handleDoubleClick}
         onRename={handleRename}
@@ -4092,6 +4337,23 @@ export function SidebarConversationList({
             {t("retry")}
           </Button>
         </div>
+      ) : working && rows.length === 0 && !initialLoading ? (
+        // Cowork: nothing in hand. Say when a session shows up here, so an
+        // empty scope does not read as "my sessions are gone".
+        <div
+          data-working-empty=""
+          className="flex flex-1 flex-col items-center justify-center gap-1.5 px-5 text-center"
+        >
+          <p className="text-xs font-medium text-sidebar-foreground">
+            {t("workingEmptyTitle")}
+          </p>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {t("workingEmptyHint")}
+          </p>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {t("workingEmptyManualHint")}
+          </p>
+        </div>
       ) : showEmptyWorkspaceActions ? (
         <div className="flex-1 flex flex-col items-center justify-center px-3 gap-2">
           {/* Cowork (AI QA #93): the same dialog, named for what a newcomer
@@ -4145,7 +4407,17 @@ export function SidebarConversationList({
         <ContextMenu onOpenChange={handleBlankMenuOpenChange}>
           <ContextMenuTrigger asChild>
             <div
-              className="flex-1 min-h-0 relative"
+              className={cn(
+                "flex-1 min-h-0 relative",
+                // Cowork: folders cannot be reordered from the Working scope
+                // (see `beginEntryDrag`), so their headers show no grab hand.
+                working && "[&_.cursor-grab]:cursor-default"
+              )}
+              data-sidebar-list-surface=""
+              onPointerEnter={holdList}
+              onPointerLeave={releaseList}
+              onFocus={holdListOnKeyboardFocus}
+              onBlur={releaseListOnBlur}
               onPointerDown={suppressOuterLongPressInsideRowMenu}
               onPointerDownCapture={handleBlankMenuPointerDown}
               onPointerUpCapture={handleBlankMenuPointerEnd}

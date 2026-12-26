@@ -1,16 +1,25 @@
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { createContext, useContext, useState } from "react"
 import type { ReactNode } from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   AuxPanelProvider,
   useAuxPanelContext,
 } from "@/contexts/aux-panel-context"
 import { SidebarProvider, useSidebarContext } from "@/contexts/sidebar-context"
+import {
+  resetCoworkTeamForTests,
+  useCoworkTeamPolling,
+} from "@/lib/cowork/team"
 
 import { MobileNavDrawers } from "./mobile-nav-drawers"
 
+// 团队功能的命令层换成假的：只数它被问了几次（U1 的前提那一条用）。
+const transport = vi.hoisted(() => ({ call: vi.fn() }))
+vi.mock("@/lib/transport", () => ({
+  getTransport: () => ({ call: transport.call }),
+}))
 vi.mock("@/lib/platform", () => ({ isDesktop: () => false }))
 vi.mock("@/hooks/use-platform", () => ({ detectPlatform: () => "unknown" }))
 
@@ -77,13 +86,13 @@ function Main() {
   )
 }
 
-function renderDrawers() {
+function renderDrawers(sidebar: ReactNode = <FakeSidebar />) {
   render(
     <SidebarProvider>
       <AuxPanelProvider>
         <FakeTerminalProvider>
           <MobileNavDrawers
-            sidebar={<FakeSidebar />}
+            sidebar={sidebar}
             aux={<div>aux</div>}
             terminal={<div>terminal</div>}
           >
@@ -148,5 +157,47 @@ describe("手机布局的侧栏抽屉（#2965）", () => {
     await flush()
 
     expect(screen.getByTestId("state").dataset.sidebar).toBe("false")
+  })
+})
+
+// U1 的前提：抽屉关着时侧栏整个卸掉，挂在侧栏里的探测和轮询跟着停，抽屉关着
+// 的时候一次都不问。所以收件箱的轮询（菜单按钮上的蓝点靠它）挪到了标题栏。
+describe("抽屉关着时侧栏不挂着（U1）", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 390,
+    })
+    transport.call
+      .mockReset()
+      .mockRejectedValue({ error: { code: "not_implemented", message: "" } })
+  })
+  afterEach(() => {
+    cleanup()
+    resetCoworkTeamForTests()
+  })
+
+  function PollingSidebar() {
+    useCoworkTeamPolling()
+    return <FakeSidebar />
+  }
+
+  it("挂在侧栏里的轮询：抽屉关着一次都不问，打开才问，关上就卸掉", async () => {
+    renderDrawers(<PollingSidebar />)
+    await flush()
+    expect(screen.getByTestId("state").dataset.sidebar).toBe("false")
+    expect(screen.queryByText("new-chat")).toBeNull()
+    expect(transport.call).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText("menu"))
+    await flush()
+    expect(screen.getByText("new-chat")).toBeTruthy()
+    expect(transport.call).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByText("new-chat"))
+    await flush()
+    expect(screen.getByTestId("state").dataset.sidebar).toBe("false")
+    expect(screen.queryByText("new-chat")).toBeNull()
   })
 })

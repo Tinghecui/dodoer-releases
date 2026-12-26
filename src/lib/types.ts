@@ -268,9 +268,6 @@ export type ContentBlock =
        * child_conversation_id, error_code? }` here.
        */
       meta?: Record<string, unknown> | null
-      /** 在跑的调用开始的时刻（本机时钟的毫秒），中途打开会话时从快照得到
-       *  （`ToolCallInfo.started_at_ms`）；只在实时的轮次里有（#3245）。 */
-      started_at_ms?: number
     }
   | {
       type: "tool_result"
@@ -4129,9 +4126,6 @@ export type AcpEvent =
        *  Absent for a plain agent delegation. */
       assistant_id?: number | null
       assistant_name?: string | null
-      /** 只在从快照补出来的事件上有：委托开始的时刻（本机时钟的毫秒），由快照的
-       *  已跑时长换算（#3261）。服务器实时发的事件不带。 */
-      started_at_ms?: number
     }
   /**
    * The child sub-session has finished (or errored / timed out / been
@@ -4326,11 +4320,6 @@ export interface ToolCallState {
    * refresh sees the same image. May be absent on older snapshots.
    */
   images?: ToolCallImageWire[]
-  /** 服务器第一次收到这个调用的时间（RFC 3339）。旧版本没有。 */
-  started_at?: string | null
-  /** 只在快照里、只给没结束的调用：出快照那一刻已经跑了多久（毫秒）。
-   *  用本机时钟减去它当计时起点，不拿两台机器的时钟比（#3245）。 */
-  elapsed_ms?: number | null
 }
 
 export type LiveContentBlock =
@@ -4387,11 +4376,6 @@ export interface ActiveDelegationState {
   /** The assistant the child runs as, mirrored for the same reason. */
   assistant_id?: number | null
   assistant_name?: string | null
-  /** 服务器第一次收到这个委托的时间（RFC 3339）。旧版本没有。 */
-  started_at?: string | null
-  /** 只在快照里：出快照那一刻委托已经跑了多久（毫秒）。用本机时钟减去它当
-   *  委托卡计时的起点，不拿两台机器的时钟比（#3261）。 */
-  elapsed_ms?: number | null
 }
 
 /** Lifecycle of a live-feedback note (mirror of Rust `FeedbackStatus`). */
@@ -5165,13 +5149,74 @@ export interface AgentSkillItem {
   path: string
   description: string | null
   read_only: boolean
+  /**
+   * Where the skill comes from. Absent from a backend older than the merged
+   * Skills page, so every reader must cope with `undefined`.
+   */
+  origin?: AgentSkillOrigin
+  /** Which bundled pack owns it, when `origin` is `"builtin"`. */
+  pack?: "experts" | "science" | "office" | "ui" | null
+  /** What the entry points at, when it is a link. */
+  link_target?: string | null
+  /**
+   * Where the skill really is, every link on the way resolved: two entries with
+   * the same one are the same files.
+   */
+  real_path?: string
+  /**
+   * Where the entry itself is: links above it resolved, not the entry's own.
+   * Two paths with the same one are a single entry on disk.
+   */
+  entry_path?: string
+  /** Its files live in the central store (`~/.codeg/skills`). */
+  managed?: boolean
 }
+
+/**
+ * Which skill a caller has in mind, as it was listed. A read, save or delete
+ * that finds anything else in that place refuses instead of touching a
+ * namesake. Mirror of Rust `ExpectedSkill`.
+ */
+export interface ExpectedSkill {
+  path: string
+  realPath?: string
+  /** On a save: what the file held when it was opened. */
+  content?: string
+  /** On a save: see {@link SaveAnyway}. */
+  anyway?: SaveAnyway
+}
+
+/**
+ * What the user was asked about a save and said yes to; without it the save is
+ * refused. Mirror of Rust `SaveAnyway`.
+ */
+export interface SaveAnyway {
+  /** Someone else changed the skill since it was opened. */
+  changed?: boolean
+  /** The save leaves nothing of what it held. */
+  empty?: boolean
+}
+
+export type AgentSkillOrigin = "builtin" | "global" | "folder" | "agent_bundled"
 
 export interface AgentSkillsListResult {
   supported: boolean
   message: string | null
   locations: AgentSkillLocation[]
   skills: AgentSkillItem[]
+}
+
+/**
+ * One agent's own skills in one place (its global directories, or one folder's).
+ * Mirror of Rust `AgentOwnSkills`.
+ */
+export interface AgentOwnSkills {
+  agent_type: AgentType
+  /** The folder asked about; `null` for the agent's global directories. */
+  workspace_path: string | null
+  skills: AgentSkillItem[]
+  /** Why part of this place could not be read. */
+  error: string | null
 }
 
 export interface AgentSkillContent {
@@ -5251,7 +5296,12 @@ export interface CustomSkillItem {
   name: string
   /** Best-effort one-line description from the SKILL.md frontmatter. */
   description: string | null
-  central_path: string
+  centralPath: string
+  /**
+   * The built-in skill this is the user's changed version of: startup moved it
+   * aside (`<id>.user-backup-<time>`) to put the original back.
+   */
+  backupOf?: string | null
 }
 
 /** Per-skill outcome of a batch delete (delete is skill-scoped, not per-agent). */

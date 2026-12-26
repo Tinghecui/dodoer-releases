@@ -38,11 +38,6 @@ export function buildDelegationSeedEnvelopes(
       task_id: d.task_id ?? null,
       assistant_id: d.assistant_id ?? null,
       assistant_name: d.assistant_name ?? null,
-      // #3261：快照给的是已跑时长，用本机时钟换算成开始时刻，刷新后委托卡的
-      // 计时接着从委托真正开始的时候算。
-      ...(typeof d.elapsed_ms === "number"
-        ? { started_at_ms: Date.now() - d.elapsed_ms }
-        : {}),
     })
   }
   return out

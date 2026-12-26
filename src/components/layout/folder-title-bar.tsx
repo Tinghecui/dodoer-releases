@@ -29,6 +29,15 @@ import { MAC_TRAFFIC_LIGHT_INSET } from "@/lib/window-chrome"
 import { cn } from "@/lib/utils"
 import { MOBILE_PORTRAIT_SIDE_SAFE_AREA_CLASS } from "@/lib/mobile-safe-area"
 import { WebOfflineBadge } from "@/components/connection/web-offline-badge"
+import {
+  ChangelogDot,
+  useSettingsButtonHint,
+} from "@/components/cowork/changelog-hint"
+import {
+  TeamInboxDot,
+  useTeamInboxChromeUnread,
+} from "@/components/cowork/team-inbox"
+import { useCoworkText } from "@/lib/cowork/i18n"
 import { useWebOffline } from "@/hooks/use-web-offline"
 import { WindowControls } from "./window-controls"
 
@@ -65,6 +74,18 @@ export function FolderTitleBar() {
   const { isConversations, openConversations } = useWorkbenchRoute()
   const { isMac } = usePlatform()
   const showMacInset = isMac && isDesktop()
+  // Cowork（U1）：抽屉关着时收件箱看不到，有未读就在菜单按钮上出蓝点。团队功能
+  // 的探测和轮询也从这里起：抽屉一关侧栏就卸掉，这条标题栏一直在。
+  const ct = useCoworkText()
+  const inboxUnread = useTeamInboxChromeUnread()
+  const inboxDot = !sidebarOpen && inboxUnread > 0
+  const sidebarToggleLabel = inboxDot
+    ? ct("sidebarInboxUnread", { count: String(inboxUnread) })
+    : tTitleBar(sidebarOpen ? "hideSidebar" : "showSidebar")
+  const settingsHint = useSettingsButtonHint(
+    tTitleBar("openSettings"),
+    sidebarOpen
+  )
 
   const handleOpenSettings = useCallback(() => {
     openSettingsWindow().catch((err) => {
@@ -117,12 +138,13 @@ export function FolderTitleBar() {
         <Button
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0"
+          className="relative h-8 w-8 shrink-0"
           onClick={toggle}
-          title={tTitleBar(sidebarOpen ? "hideSidebar" : "showSidebar")}
-          aria-label={tTitleBar(sidebarOpen ? "hideSidebar" : "showSidebar")}
+          title={sidebarToggleLabel}
+          aria-label={sidebarToggleLabel}
         >
           <Menu className="h-4 w-4" />
+          {inboxDot && <TeamInboxDot />}
         </Button>
         {/* Mobile's counterpart to the search button in the desktop
             `LeftEdgeChrome`: this bar and the sidebar are the only chrome here,
@@ -215,12 +237,13 @@ export function FolderTitleBar() {
         <Button
           variant="ghost"
           size="icon"
-          className="h-8 w-8 shrink-0"
+          className="relative h-8 w-8 shrink-0"
           onClick={handleOpenSettings}
-          title={tTitleBar("openSettings")}
-          aria-label={tTitleBar("openSettings")}
+          title={settingsHint.label}
+          aria-label={settingsHint.label}
         >
           <Settings className="h-4 w-4" />
+          {settingsHint.dot && <ChangelogDot />}
         </Button>
       </div>
       {/* Windows/Linux caption buttons; self-nulls on macOS / web. */}

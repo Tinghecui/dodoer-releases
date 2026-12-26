@@ -209,12 +209,7 @@ function DelegationStepRow({
   const taskLine = model.task?.replace(/\s+/g, " ").trim() || null
   const { ref: taskRef, truncated: taskCut } =
     useTruncation<HTMLSpanElement>(taskLine)
-  const elapsed = useLiveElapsed(
-    step.key,
-    status === "running",
-    // 委托调用拿到 task_id 就结束了，刷新后只有快照补出来的委托开始时刻（#3261）。
-    step.part.startedAtMs ?? model.startedAtMs
-  )
+  const elapsed = useLiveElapsed(step.key, status === "running")
 
   if (pinnedOnly && status !== "running" && status !== "awaiting") return null
 

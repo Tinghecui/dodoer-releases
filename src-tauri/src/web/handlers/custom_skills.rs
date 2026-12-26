@@ -1,6 +1,7 @@
 use axum::Json;
 use serde::Deserialize;
 
+use crate::acp::types::SaveAnyway;
 use crate::app_error::AppCommandError;
 use crate::commands::custom_skills as custom_skills_commands;
 use crate::commands::custom_skills::{CustomDeleteResult, CustomImportResult, CustomSkillItem};
@@ -24,6 +25,17 @@ pub struct CustomApplyLinksParams {
 pub struct CustomContentParams {
     pub id: String,
     pub content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomSaveParams {
+    pub id: String,
+    pub content: String,
+    #[serde(default)]
+    pub opened: Option<String>,
+    #[serde(default)]
+    pub anyway: Option<SaveAnyway>,
 }
 
 #[derive(Deserialize)]
@@ -97,11 +109,16 @@ pub async fn custom_create_skill(
 }
 
 pub async fn custom_save_skill(
-    Json(params): Json<CustomContentParams>,
+    Json(params): Json<CustomSaveParams>,
 ) -> Result<Json<CustomSkillItem>, AppCommandError> {
-    let result = custom_skills_commands::custom_save_skill(params.id, params.content)
-        .await
-        .map_err(AppCommandError::from)?;
+    let result = custom_skills_commands::custom_save_skill(
+        params.id,
+        params.content,
+        params.opened,
+        params.anyway,
+    )
+    .await
+    .map_err(AppCommandError::from)?;
     Ok(Json(result))
 }
 

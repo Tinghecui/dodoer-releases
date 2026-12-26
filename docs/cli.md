@@ -39,8 +39,8 @@ Docker image.
 | `install.sh` / `install.ps1` | Next to `codeg-server` | Yes |
 | Docker image | `/usr/local/bin/codeg-cli` | Yes |
 
-**Install command-line tool.** In the desktop app, Settings → System →
-Command-line access has a button that puts `codeg-cli` on your PATH: on macOS
+**Install command-line tool.** In the desktop app, Settings → Terminal &
+network → Command-line access has a button that puts `codeg-cli` on your PATH: on macOS
 a link in `/usr/local/bin` (macOS asks for an administrator's password when
 the folder needs one), on Windows the installer's `bin` folder on your PATH,
 for an AppImage a link in `~/.local/bin`. A `codeg-cli` already there that is
@@ -114,8 +114,8 @@ docker compose exec codeg codeg-cli -w /projects/app -a claude_code -p "Review t
 
 ### Turning it on and off
 
-Settings → System → **Command-line access**, on by default, shows the endpoint
-file this Codeg publishes and a command to try. Switched off, no `codeg-cli` on
+Settings → Terminal & network → **Command-line access**, on by default, shows
+the endpoint file this Codeg publishes and a command to try. Switched off, no `codeg-cli` on
 this computer can reach this Codeg. `--url` to a server, with the server's
 token, does not depend on it (see [Security](#security)).
 

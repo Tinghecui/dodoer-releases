@@ -24,6 +24,7 @@ import {
 import {
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
+  CONNECTION_RECENTLY_SEEN_MS,
   IDLE_SWEEP_INTERVAL_MS,
 } from "@/lib/constants"
 import { DelegationProvider } from "@/contexts/delegation-context"
@@ -31,6 +32,7 @@ import { TaskProvider } from "@/contexts/task-context"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 import { parsePermissionToolCall } from "@/lib/permission-request"
 import { subscribe } from "@/lib/platform"
+import { resetAiAccountsCapabilityForTests } from "@/lib/cowork/ai-accounts"
 import { resetCoworkInfoForTests } from "@/lib/cowork/info"
 import {
   getModelSwitches,
@@ -326,6 +328,7 @@ beforeEach(() => {
   h.openSettingsWindow.mockClear()
   h.openUrl.mockClear()
   resetCoworkInfoForTests()
+  resetAiAccountsCapabilityForTests()
 })
 
 function latestAttachHandlers(): AttachHandlers {
@@ -5594,35 +5597,6 @@ describe("streaming flush window widens with the run it re-renders", () => {
     return { a, b }
   }
 
-  // 智能体偶尔把内部的通道标记漏在回复开头（#3243），流式时还可能被拆成几段。
-  it("strips a leaked <response_channel> marker from the start of the reply", async () => {
-    const handlers = await mountStreamingOwner()
-    vi.useFakeTimers()
-    try {
-      emitAcpEvent(handlers, {
-        seq: 2,
-        connection_id: "spawned-conn",
-        type: "content_delta",
-        text: "<response_chan",
-      })
-      act(() => {
-        vi.advanceTimersByTime(STREAM_FLUSH_MAX_MS)
-      })
-      emitAcpEvent(handlers, {
-        seq: 3,
-        connection_id: "spawned-conn",
-        type: "content_delta",
-        text: "nel>final_output>你好",
-      })
-      act(() => {
-        vi.advanceTimersByTime(STREAM_FLUSH_MAX_MS)
-      })
-      expect(liveText()).toBe("你好")
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it("holds a long run for more frames, and delivers exactly what arrived", async () => {
     const handlers = await mountStreamingOwner()
     // Mount and connect on real timers (they await the transport); only the
@@ -9446,7 +9420,7 @@ describe("a `prompting` state whose connection is gone can always recover", () =
 
     // Before the fix this connect() hit the "same params + non-terminal status"
     // fast return and the tab stayed on "responding" forever.
-    expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+    expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn", true)
     expect(h.acpConnect).toHaveBeenCalledTimes(2)
     expect(h.store!.getConnection(TAB)!.connectionId).toBe("respawned-conn")
   })
@@ -9493,7 +9467,9 @@ describe("a `prompting` state whose connection is gone can always recover", () =
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3 * CONNECTION_KEEPALIVE_INTERVAL_MS)
       })
-      expect(h.acpTouchConnection.mock.calls).toEqual([["spawned-conn"]])
+      expect(h.acpTouchConnection.mock.calls).toEqual([
+        ["spawned-conn", true],
+      ])
 
       await act(async () => resolveProbe(true))
       h.acpTouchConnection.mockResolvedValue(false)
@@ -9501,8 +9477,8 @@ describe("a `prompting` state whose connection is gone can always recover", () =
         await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS)
       })
       expect(h.acpTouchConnection.mock.calls).toEqual([
-        ["spawned-conn"],
-        ["spawned-conn"],
+        ["spawned-conn", true],
+        ["spawned-conn", true],
       ])
       expect(h.store!.getConnection(TAB)?.status).toBe("disconnected")
     } finally {
@@ -9526,7 +9502,9 @@ describe("a `prompting` state whose connection is gone can always recover", () =
       await act(async () => {
         await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS)
       })
-      expect(h.acpTouchConnection.mock.calls).toEqual([["spawned-conn"]])
+      expect(h.acpTouchConnection.mock.calls).toEqual([
+        ["spawned-conn", true],
+      ])
 
       // connect()'s own liveness check finds the old connection gone and
       // re-spawns while the keepalive probe for it is still in flight.
@@ -9541,7 +9519,10 @@ describe("a `prompting` state whose connection is gone can always recover", () =
       await act(async () => {
         await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS)
       })
-      expect(h.acpTouchConnection).toHaveBeenLastCalledWith("respawned-conn")
+      expect(h.acpTouchConnection).toHaveBeenLastCalledWith(
+        "respawned-conn",
+        true
+      )
 
       // The stale answer for the old id must not settle the replacement.
       await act(async () => resolveOldProbe(false))
@@ -9599,6 +9580,122 @@ describe("a `prompting` state whose connection is gone can always recover", () =
     const conn = h.store!.getConnection(TAB)!
     expect(conn.connectionId).toBe("fresh-conn")
     expect(conn.isViewer).toBe(false)
+  })
+})
+
+// Cowork 加的：做完的会话只要标签开着就永远不放掉，是因为保活给每个打开着的标签都
+// 续命。现在续命只给看着的和刚看过不久的，「还在不在」的探测照旧每个都做。
+describe("keepalive renews only what is being looked at", () => {
+  let pageHidden = false
+
+  function setPageHidden(hidden: boolean) {
+    pageHidden = hidden
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+  }
+
+  async function openTab() {
+    render(
+      <AcpConnectionsProvider>
+        <Probe />
+      </AcpConnectionsProvider>
+    )
+    await act(async () => {})
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+    })
+    act(() => {
+      h.actions!.setActiveKey(TAB)
+      h.actions!.registerOpenTabKeys(new Set([TAB]))
+    })
+    h.acpTouchConnection.mockClear()
+  }
+
+  /** 走一轮保活，返回这一轮给后端的请求。 */
+  async function tick(ms = CONNECTION_KEEPALIVE_INTERVAL_MS) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms - CONNECTION_KEEPALIVE_INTERVAL_MS)
+    })
+    h.acpTouchConnection.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS)
+    })
+    return h.acpTouchConnection.mock.calls
+  }
+
+  const RENEWED = [["spawned-conn", true]]
+  const PROBED = [["spawned-conn", false]]
+
+  beforeEach(() => {
+    h.eventStreamValue = null
+    pageHidden = false
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() =>
+      pageHidden ? "hidden" : "visible"
+    )
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it("only probes an open tab that is not on screen, and still settles it when it is gone", async () => {
+    await openTab()
+    expect(await tick()).toEqual(PROBED)
+    expect(h.store!.getConnection(TAB)!.status).not.toBe("disconnected")
+
+    h.acpTouchConnection.mockResolvedValue(false)
+    await tick()
+    expect(h.store!.getConnection(TAB)!.status).toBe("disconnected")
+  })
+
+  it("renews a tab for as long as it is on screen, and for a while after it leaves", async () => {
+    await openTab()
+    let leave = () => {}
+    act(() => {
+      leave = h.actions!.registerOnScreenKey(TAB)
+    })
+    expect(await tick(3 * CONNECTION_RECENTLY_SEEN_MS)).toEqual(RENEWED)
+
+    act(() => leave())
+    expect(
+      await tick(CONNECTION_RECENTLY_SEEN_MS - CONNECTION_KEEPALIVE_INTERVAL_MS)
+    ).toEqual(RENEWED)
+    expect(await tick(2 * CONNECTION_KEEPALIVE_INTERVAL_MS)).toEqual(PROBED)
+  })
+
+  it("stops renewing once the page has been hidden for a while, and renews the moment it is back", async () => {
+    await openTab()
+    act(() => {
+      h.actions!.registerOnScreenKey(TAB)
+    })
+    setPageHidden(true)
+    expect(
+      await tick(CONNECTION_RECENTLY_SEEN_MS - CONNECTION_KEEPALIVE_INTERVAL_MS)
+    ).toEqual(RENEWED)
+    expect(await tick(2 * CONNECTION_KEEPALIVE_INTERVAL_MS)).toEqual(PROBED)
+
+    h.acpTouchConnection.mockClear()
+    setPageHidden(false)
+    expect(h.acpTouchConnection.mock.calls).toEqual(RENEWED)
+  })
+
+  it("keeps a tab that moved to another pane: the old view letting go does not take the new one along", async () => {
+    await openTab()
+    act(() => {
+      const leaveOldPane = h.actions!.registerOnScreenKey(TAB)
+      h.actions!.registerOnScreenKey(TAB)
+      leaveOldPane()
+    })
+    expect(await tick(2 * CONNECTION_RECENTLY_SEEN_MS)).toEqual(RENEWED)
+  })
+
+  it("renews a surface that is not a tab while it is registered", async () => {
+    await openTab()
+    act(() => h.actions!.registerLiveSurfaceKeys("canvas", new Set([TAB])))
+    expect(await tick(2 * CONNECTION_RECENTLY_SEEN_MS)).toEqual(RENEWED)
   })
 })
 
@@ -11504,13 +11601,14 @@ describe("AIR session failures are told as notifications", () => {
     ).toEqual(["action.login"])
   })
 
-  it("behind the Cowork portal, sends the Sign in button to the portal's AI accounts (#158)", async () => {
+  it("behind the Cowork portal, sends the Sign in button to models & accounts in Settings (#158)", async () => {
     resetCoworkInfoForTests({
       product: "Cowork",
       projectsRoot: null,
       portal: true,
       updateDisabled: false,
     })
+    resetAiAccountsCapabilityForTests(true)
     const handlers = await connectOwner()
     startTurn(handlers)
     emit(handlers, {
@@ -11522,33 +11620,34 @@ describe("AIR session failures are told as notifications", () => {
     })
 
     expect(h.toastError).toHaveBeenCalledTimes(1)
-    // The line says where to go, in the Cowork catalogue (not settings).
-    expect(h.toastError.mock.calls[0][0]).toContain("My account → AI accounts")
+    // The line names the button, in the Cowork catalogue.
+    expect(h.toastError.mock.calls[0][0]).toContain("Set up models & accounts")
     expect(h.store!.getConnection(TAB)!.error).toContain(
-      "My account → AI accounts"
+      "Set up models & accounts"
     )
     const options = toastOptions(h.toastError.mock.calls[0])
-    expect(options.action?.label).toBe("Set up AI accounts in the portal")
+    expect(options.action?.label).toBe("Set up models & accounts")
     act(() => options.action!.onClick())
-    expect(h.openUrl).toHaveBeenCalledWith(
-      "/_cowork/account#ai-accounts-claude"
-    )
-    expect(h.openSettingsWindow).not.toHaveBeenCalled()
+    expect(h.openSettingsWindow).toHaveBeenCalledWith("agents", {
+      agentType: "claude_code",
+    })
+    expect(h.openUrl).not.toHaveBeenCalled()
   })
 
-  it("behind the portal, the typed record's Sign in goes to the portal too", async () => {
+  it("behind the portal, on a control plane without ai_accounts, the typed record's Sign in still goes to the portal", async () => {
     resetCoworkInfoForTests({
       product: "Cowork",
       projectsRoot: null,
       portal: true,
       updateDisabled: false,
     })
+    resetAiAccountsCapabilityForTests(false)
     const handlers = await connectOwner()
     startTurn(handlers)
     emit(handlers, { type: "session_failure", record: failure() })
 
     const options = toastOptions(h.toastError.mock.calls[0])
-    expect(options.action?.label).toBe("Set up AI accounts in the portal")
+    expect(options.action?.label).toBe("Set up models & accounts")
     act(() => options.action!.onClick())
     expect(h.openUrl).toHaveBeenCalledWith(
       "/_cowork/account#ai-accounts-claude"

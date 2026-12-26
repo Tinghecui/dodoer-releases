@@ -75,6 +75,7 @@ jobs:
               - "scripts/desktop-e2e/update/run.mjs"
               - "scripts/desktop-e2e/native/run.mjs"
               - "scripts/desktop-e2e/specs/**"
+              - "scripts/claude-settings-rollback*"
             frontend: &frontend
               - "src/**"
               - "browser-agent/**"
@@ -138,9 +139,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # 退回旧版前跑的脚本（scripts/claude-settings-rollback.mjs，随服务端包发）：改员工的库，也在这里测
       # desktop-e2e 记 Mac 台账的脚本（scripts/desktop-e2e/ledger.mjs）：它只在 main 上的 run 之后跑；也核对 ledger-map.json 写的步骤名还在 spec 里
       - name: CI 脚本的测试
-        run: node --test scripts/ci/*.test.mjs scripts/desktop-e2e/*.test.mjs
+        run: node --test scripts/ci/*.test.mjs scripts/desktop-e2e/*.test.mjs scripts/claude-settings-rollback.test.mjs
 
   frontend-lint:
     name: Frontend lint

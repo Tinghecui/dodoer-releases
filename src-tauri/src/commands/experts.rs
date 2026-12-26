@@ -60,7 +60,10 @@ const EXPERTS_TOML: &str = "experts.toml";
 pub enum ExpertsError {
     #[error("expert not found: {0}")]
     NotFound(String),
-    #[error("agent does not support skills: {0:?}")]
+    #[error(
+        "agent does not support skills: {0:?}{why}",
+        why = crate::acp::claude_skill_dirs::unusable_config_dir_note(.0)
+    )]
     UnsupportedAgent(AgentType),
     #[error("a real directory already exists at '{path}' — delete or rename it first")]
     NameCollision { path: String },
@@ -138,8 +141,11 @@ pub struct ExpertListItem {
 pub enum ExpertLinkState {
     NotLinked,
     LinkedToCodeg,
+    /// Somebody else's link, whether or not what it points at is there now.
     LinkedElsewhere,
     BlockedByRealDirectory,
+    /// Codeg's own link — it was made to point into the central store — with
+    /// nothing at the other end any more. Codeg may clear or replace it.
     Broken,
 }
 
@@ -523,6 +529,40 @@ fn paths_equivalent(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether the link at `link_path`, which resolves to nothing, was made to
+/// point into the central store holding `expected_target`. Only then is it
+/// codeg's: a link of the user's own can dangle too — a drive not mounted, a
+/// checkout not made yet — and stays theirs.
+fn dangles_into_central(link_path: &Path, expected_target: &Path) -> bool {
+    let (Some(target), Some(dir), Some(central)) = (
+        read_link_target(link_path),
+        link_path.parent(),
+        expected_target.parent(),
+    ) else {
+        return false;
+    };
+    let target = dir.join(target);
+    let Some(holder) = target.parent() else {
+        return false;
+    };
+    // By name, or as the same directory spelled another way: a relative link,
+    // a home directory reached through a link.
+    holder == central
+        || matches!(
+            (resolve_real_path(holder), resolve_real_path(central)),
+            (Some(a), Some(b)) if paths_equivalent(&a, &b)
+        )
+}
+
+/// Enabling over codeg's own dangling link puts a good one in its place: take
+/// the dangling one away first. Anything else at `link_path` stays.
+pub(crate) fn clear_dangling_link(link_path: &Path, central: &Path) -> io::Result<()> {
+    if classify_link(link_path, central) == ExpertLinkState::Broken {
+        remove_skill_entry(link_path)?;
+    }
+    Ok(())
+}
+
 /// Resolve a path while following symlinks and Windows junctions.
 /// Returns `None` if the path does not exist or cannot be resolved (e.g.
 /// dangling link).
@@ -559,7 +599,7 @@ pub(crate) fn classify_link(link_path: &Path, expected_target: &Path) -> ExpertL
     let resolved_expected = resolve_real_path(expected_target);
 
     match (resolved_link, resolved_expected) {
-        (None, _) => ExpertLinkState::Broken,
+        (None, _) if dangles_into_central(link_path, expected_target) => ExpertLinkState::Broken,
         (Some(l), Some(e)) if paths_equivalent(&l, &e) => ExpertLinkState::LinkedToCodeg,
         _ => ExpertLinkState::LinkedElsewhere,
     }
@@ -786,6 +826,7 @@ pub async fn experts_list() -> Result<Vec<ExpertListItem>, ExpertsError> {
 pub async fn experts_get_install_status(
     expert_id: String,
 ) -> Result<Vec<ExpertInstallStatus>, ExpertsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let expert_id =
         validate_skill_id(&expert_id).map_err(|e| ExpertsError::InvalidId(e.to_string()))?;
     let _ = find_metadata(&expert_id)?; // ensure it exists in the bundle
@@ -869,6 +910,7 @@ fn link_one_locked(
     if let Some(parent) = link_path.parent() {
         fs::create_dir_all(parent)?;
     }
+    clear_dangling_link(&link_path, &central)?;
 
     let mut copy_mode = false;
     match create_link_raw(&central, &link_path) {
@@ -923,6 +965,7 @@ pub async fn experts_link_to_agent(
     expert_id: String,
     agent_type: AgentType,
 ) -> Result<ExpertInstallStatus, ExpertsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     link_one_locked(&expert_id, agent_type)
 }
@@ -932,6 +975,7 @@ pub async fn experts_unlink_from_agent(
     expert_id: String,
     agent_type: AgentType,
 ) -> Result<(), ExpertsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     unlink_one_locked(&expert_id, agent_type)
 }
@@ -950,6 +994,12 @@ fn unlink_one_locked(expert_id: &str, agent_type: AgentType) -> Result<(), Exper
         .map_err(|_| ExpertsError::UnsupportedAgent(agent_type))?;
 
     let central = expert_central_path(&expert_id);
+    // The other config dir first, under the lock a carry-over takes: a link
+    // left there would be carried straight back, so one that cannot be
+    // removed fails the disable before anything else is touched.
+    let _links = crate::acp::claude_skill_dirs::links_guard();
+    crate::acp::claude_skill_dirs::unlink_in_siblings(agent_type, &expert_id, &central)
+        .map_err(ExpertsError::Io)?;
     let mut removed = false;
     for dir in dirs {
         let candidate = dir.join(&expert_id);
@@ -961,7 +1011,7 @@ fn unlink_one_locked(expert_id: &str, agent_type: AgentType) -> Result<(), Exper
             state,
             ExpertLinkState::LinkedToCodeg | ExpertLinkState::Broken
         ) {
-            // Safe to remove a link to our central store or a broken link.
+            // Ours either way: `Broken` is a dangling link into our store.
             remove_skill_entry(&candidate).map_err(|e| {
                 ExpertsError::Io(format!("remove link {}: {e}", candidate.display()))
             })?;
@@ -995,6 +1045,7 @@ fn unlink_one_locked(expert_id: &str, agent_type: AgentType) -> Result<(), Exper
 /// non-local — see the office/experts shared-dir note).
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn experts_apply_links(ops: Vec<LinkOp>) -> Result<Vec<LinkOpResult>, ExpertsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     let mut out = Vec::with_capacity(ops.len());
     for op in ops {
@@ -1033,6 +1084,7 @@ pub async fn experts_apply_links(ops: Vec<LinkOp>) -> Result<Vec<LinkOpResult>, 
 /// `experts_get_install_status` call per expert.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn experts_list_all_install_statuses() -> Result<Vec<ExpertInstallStatus>, ExpertsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let agents = supported_agents();
     let mut out = Vec::with_capacity(bundled_metadata().len() * agents.len());
     for meta in bundled_metadata() {

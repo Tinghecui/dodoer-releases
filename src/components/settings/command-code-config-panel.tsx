@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { AcpAgentInfo } from "@/lib/types"
 import { copyTextToClipboard } from "@/lib/utils"
+import { sameEnv, usePanelUnsaved } from "@/components/settings/panel-unsaved"
 
 /** The API key Command Code reads from its environment ahead of the login
  * `command-code login` stores — see `acp::command_code` in the backend. */
@@ -57,6 +58,12 @@ export function CommandCodeConfigPanel({
     () => agent.env[COMMAND_CODE_API_KEY_ENV] ?? ""
   )
   const [showKey, setShowKey] = useState(false)
+  usePanelUnsaved(
+    !sameEnv(
+      buildCommandCodeEnv(agent.env, apiKey),
+      buildCommandCodeEnv(agent.env, agent.env[COMMAND_CODE_API_KEY_ENV] ?? "")
+    )
+  )
 
   const handleSave = useCallback(async () => {
     try {

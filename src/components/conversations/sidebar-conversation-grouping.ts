@@ -104,7 +104,7 @@ export function isInProgress(conv: DbConversationSummary): boolean {
 
 /**
  * jenny fork: the attention order used wherever the sidebar lists sessions
- * "by activity" (the bell's activity view and the Recent section): running
+ * "by activity" (the by-time list and the Recent section): running
  * (`in_progress`) first, then unread, then the rest, each band newest
  * activity (`updated_at`) first.
  *
@@ -360,9 +360,9 @@ export function selectPinnedWithReuse(
 /**
  * Whether "Show completed" being off hides `conv` from the sidebar. A
  * conversation waiting on the user (`isAwaiting`: a question, a permission, a
- * plan approval) never hides, even when marked completed: the bell's yellow
- * count must always lead to a row to answer from. An unread one (`isUnread`)
- * never hides either (upstream #1172): the bell's blue count must lead to a
+ * plan approval) never hides, even when marked completed: the Working tab's
+ * yellow count must always lead to a row to answer from. An unread one (`isUnread`)
+ * never hides either (upstream #1172): a folder's unread count must lead to a
  * row the user can accept. Once the wait ends or the row is read, the
  * completed row hides again as before. Every section that honours
  * `showCompleted` goes through this, so they all agree.
@@ -1517,6 +1517,14 @@ export function buildRows(args: {
   /** 没发出去的草稿，按显示它的项目（工作树不单独显示时是它的仓库）分好
    *  （#1639）。列在那个项目会话的最前面。Optional — 不给就没有草稿行。 */
   unsentDrafts?: ReadonlyMap<number, readonly UnsentDraftEntry[]>
+  /**
+   * Cowork: the "Working" scope — the buckets hold only the sessions in hand
+   * (the caller passes them already ordered, no pinned and no Recent, with
+   * `hideEmptyFolders`). A section with nothing in it is then left out
+   * altogether instead of drawing its header over an empty hint, so an empty
+   * scope yields no rows at all. Optional — omitted changes nothing.
+   */
+  workingScope?: boolean
 }): SidebarRow[] {
   const {
     pinned,
@@ -1544,6 +1552,7 @@ export function buildRows(args: {
     groupExpanded = EMPTY_GROUP_EXPANDED,
     hideEmptyFolders = false,
     unsentDrafts = EMPTY_UNSENT_DRAFTS,
+    workingScope = false,
   } = args
   const rows: SidebarRow[] = []
 
@@ -1700,6 +1709,8 @@ export function buildRows(args: {
   }
 
   const pushFolders = () => {
+    // Working scope: no folder holds a session in hand → no section at all.
+    if (workingScope && !orderedFolderIds.some(entryHasRows)) return
     // The Folders section header is always present (a permanent entry point),
     // mirroring the Chat section — so a workspace with chats but no open folders
     // still shows the "Folders" heading and its "add a folder" actions. The
@@ -1755,6 +1766,8 @@ export function buildRows(args: {
   }
 
   const pushChats = () => {
+    // Working scope: no chat in hand → no section at all.
+    if (workingScope && chatConversations.length === 0) return
     // The Chat section header is always present (a permanent entry point),
     // unlike the conditional Pinned/Folders headers.
     rows.push({

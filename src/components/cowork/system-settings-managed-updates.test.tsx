@@ -17,35 +17,8 @@ vi.mock("@/lib/transport", () => ({
 }))
 
 vi.mock("@/lib/api", () => ({
-  getSystemProxySettings: vi.fn(async () => ({
-    enabled: false,
-    proxy_url: null,
-  })),
-  updateSystemProxySettings: vi.fn(),
-  updateSystemLanguageSettings: vi.fn(),
   getSystemAutostartSettings: vi.fn(),
   updateSystemAutostartSettings: vi.fn(),
-  getCliAccessStatus: vi.fn(async () => ({
-    enabled: true,
-    running: true,
-    endpointFile: "/data/cli/endpoint-1.json",
-  })),
-  setCliAccessEnabled: vi.fn(),
-  listenBackupProgress: vi.fn(async () => () => {}),
-  listSafetySnapshots: vi.fn(async () => []),
-  exportBackupDesktop: vi.fn(),
-  exportBackupWeb: vi.fn(),
-  prepareBackupSourceDesktop: vi.fn(),
-  prepareBackupSourceWeb: vi.fn(),
-  releaseBackupSource: vi.fn(),
-  scanExternalConflicts: vi.fn(),
-  backupActiveAgents: vi.fn(async () => []),
-  cancelBackup: vi.fn(),
-  discardPendingRestore: vi.fn(),
-  rollbackToSnapshot: vi.fn(),
-  stageRestoreDesktop: vi.fn(),
-  stageRestoreWeb: vi.fn(),
-  uploadBackupWeb: vi.fn(),
 }))
 
 vi.mock("sonner", () => ({
@@ -56,14 +29,6 @@ vi.mock("@/lib/platform", () => ({
   openUrl: vi.fn(),
   isDesktop: () => false,
   isLocalDesktop: () => false,
-}))
-
-vi.mock("@/components/i18n-provider", () => ({
-  useAppI18n: () => ({
-    languageSettings: { mode: "system", language: "en" },
-    languageSettingsLoaded: true,
-    setLanguageSettings: vi.fn(),
-  }),
 }))
 
 vi.mock("react-markdown", () => ({
@@ -160,11 +125,9 @@ describe("System settings on a server whose updates Cowork manages", () => {
 
     renderPage()
 
-    // The rest of the page is there.
-    expect(
-      await screen.findByRole("heading", { name: "Network Proxy" })
-    ).toBeVisible()
-    expect(screen.getByRole("heading", { name: "Language" })).toBeVisible()
+    // The page has left its spinner. (The nav does not list it here and its
+    // address leads to Appearance — settings-shell; this pins the page alone.)
+    expect(await screen.findByRole("heading", { name: "System" })).toBeVisible()
 
     expect(
       screen.queryByRole("heading", { name: "Software Update" })
@@ -241,9 +204,7 @@ describe("System settings while cowork_info cannot be read", () => {
 
     renderPage()
 
-    expect(
-      await screen.findByRole("heading", { name: "Network Proxy" })
-    ).toBeVisible()
+    expect(await screen.findByRole("heading", { name: "System" })).toBeVisible()
     await waitFor(() => expect(asked("app_update_status")).toBe(true))
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(asked("check_app_update")).toBe(false)
@@ -266,5 +227,8 @@ describe("updatesMayBeManaged", () => {
     desktop.value = true
     expect(updatesMayBeManaged(null, false)).toBe(false)
     expect(updatesMayBeManaged(cowork(true), true)).toBe(false)
+    // The settings shell knows its runtime already and says so itself.
+    desktop.value = false
+    expect(updatesMayBeManaged(cowork(true), true, true)).toBe(false)
   })
 })

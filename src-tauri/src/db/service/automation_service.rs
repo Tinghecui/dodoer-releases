@@ -1226,7 +1226,9 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::test_helpers::fresh_disk_db(dir.path()).await;
-        let slot = Utc::now() - chrono::Duration::minutes(5);
+        // 计划每分钟到点一次：从头到尾用同一个时刻，测试跨过整分钟也不会又到点。
+        let now = Utc::now();
+        let slot = now - chrono::Duration::minutes(5);
         let mut ids = Vec::new();
         for i in 0..24 {
             let a = create(
@@ -1269,7 +1271,7 @@ mod tests {
         let mut claimed = Vec::new();
         let mut errors = Vec::new();
         for id in &ids {
-            match claim_due(&db.conn, *id, Utc::now()).await {
+            match claim_due(&db.conn, *id, now).await {
                 Ok(Some(got)) => {
                     assert_eq!(got, slot);
                     claimed.push(*id);
@@ -1288,7 +1290,7 @@ mod tests {
         claimed.dedup();
         assert_eq!(claimed.len(), 24, "each claimed once");
         for id in &ids {
-            assert_eq!(claim_due(&db.conn, *id, Utc::now()).await.unwrap(), None);
+            assert_eq!(claim_due(&db.conn, *id, now).await.unwrap(), None);
         }
     }
 

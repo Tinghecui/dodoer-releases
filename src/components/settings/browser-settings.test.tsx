@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
   toast: { success: vi.fn(), error: vi.fn() },
   /** 设置窗口地址里的查询串，`?focus=chrome` 由侧栏 Chrome 面板带过来 */
   search: { value: "" },
+  /** 手机布局（不含桌面版的窄窗口） */
+  phone: { value: false },
+  /** 没有本机服务的桌面版（client 模式）没有服务器设置 */
+  server: { value: true },
 }))
 
 vi.mock("next/navigation", () => ({
@@ -27,6 +31,16 @@ vi.mock("@/lib/platform", () => ({ isDesktop: () => mocks.desktop.value }))
 // The Chrome card talks to the app's shell on mount and has tests of its own.
 vi.mock("./chrome-connect-settings", () => ({
   ChromeConnectSettings: () => <div data-testid="chrome-connect" />,
+}))
+// 两个智能体开关有自己的测试，这里只看它们在不在、在哪
+vi.mock("./browser-tools-settings", () => ({
+  BrowserToolsSettingsSection: () => <div data-testid="browser-tools" />,
+}))
+vi.mock("@/hooks/use-hide-desktop-only", () => ({
+  useHideDesktopOnly: () => mocks.phone.value,
+}))
+vi.mock("./settings-scope", () => ({
+  useSettingsTarget: () => ({ kind: mocks.server.value ? "web" : "client" }),
 }))
 vi.mock("sonner", () => ({ toast: mocks.toast }))
 
@@ -98,6 +112,8 @@ beforeEach(() => {
   resetBrowserPrefsForTests()
   mocks.desktop.value = true
   mocks.search.value = ""
+  mocks.phone.value = false
+  mocks.server.value = true
   mocks.browserClearData.mockReset()
   mocks.browserRemoveProfile.mockReset()
   mocks.browserCapabilitiesNow.mockReset()
@@ -111,6 +127,22 @@ beforeEach(() => {
 describe("BrowserSettings", () => {
   it("offers the connection to the person's own Chrome", async () => {
     await renderSection()
+    expect(screen.getByTestId("chrome-connect")).toBeInTheDocument()
+  })
+
+  it("两个智能体开关在最上面，排在别的设置前面", async () => {
+    await renderSection()
+    const tools = screen.getByTestId("browser-tools")
+    const first = screen.getByRole("textbox", { name: "Site pattern" })
+    expect(
+      tools.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+  })
+
+  it("没有服务器可设的桌面版：不列这两个开关，其余照旧", async () => {
+    mocks.server.value = false
+    await renderSection()
+    expect(screen.queryByTestId("browser-tools")).toBeNull()
     expect(screen.getByTestId("chrome-connect")).toBeInTheDocument()
   })
 
@@ -645,6 +677,23 @@ describe("BrowserSettings in a browser session", () => {
     // Nothing on the page needs the answer, and the backend behind a browser
     // session has no browser to describe.
     expect(mocks.browserCapabilitiesNow).not.toHaveBeenCalled()
+  })
+
+  it("网页版也有两个智能体开关", async () => {
+    await renderSection()
+    expect(screen.getByTestId("browser-tools")).toBeInTheDocument()
+  })
+
+  it("手机上只有这两个开关，别的都不画", async () => {
+    mocks.phone.value = true
+    await renderSection()
+    expect(screen.getByTestId("browser-tools")).toBeInTheDocument()
+    expect(screen.queryByRole("textbox", { name: "Site pattern" })).toBeNull()
+    expect(screen.queryByRole("combobox", { name: "Local servers" })).toBeNull()
+    expect(screen.queryByLabelText("Terminal link menu")).toBeNull()
+    expect(
+      screen.queryByText(enMessages.BrowserSettings.descriptionWeb)
+    ).toBeNull()
   })
 
   it("still writes the local-server preference", async () => {

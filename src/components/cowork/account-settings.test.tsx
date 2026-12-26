@@ -1,10 +1,11 @@
 // 「设置 → 账户」（#1986）：门户那几项和账户菜单一样按条件显示；iOS 壳带
 // 服务器管理接口时多一节「服务器」，接口用 mock 的 postMessage 代替。
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import zhCN from "@/i18n/messages/zh-CN.json"
 import type { CoworkInfo } from "@/lib/cowork/info"
 
 const state = vi.hoisted(() => ({ info: null as CoworkInfo | null }))
@@ -13,13 +14,13 @@ vi.mock("@/lib/cowork/info", () => ({ useCoworkInfo: () => state.info }))
 const account = vi.hoisted(() => ({
   openCoworkAccount: vi.fn(),
   coworkSignOut: vi.fn(),
-  coworkCanSignOut: () => true,
+  canSignOut: true,
+  coworkCanSignOut: () => account.canSignOut,
   canOpenInDesktop: false,
   coworkCanOpenInDesktop: () => account.canOpenInDesktop,
-  openCoworkInDesktop: vi.fn(() => Promise.resolve()),
+  openCoworkInDesktop: vi.fn(),
   switchCoworkServer: vi.fn(),
   COWORK_SHELL_LAUNCHER_URL: "https://coteam-shell.invalid/launcher",
-  COWORK_DESKTOP_LINK_URL: "/_cowork/desktop-link",
 }))
 vi.mock("@/lib/cowork/account", () => account)
 
@@ -39,12 +40,21 @@ vi.mock("@/lib/telemetry", () => telemetry)
 const transport = vi.hoisted(() => ({
   call: vi.fn(),
   base: "https://ws-alice.example.test",
+  desktop: false,
 }))
 vi.mock("@/lib/transport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/transport")>()),
   getTransport: () => ({ call: transport.call }),
   getServerBaseUrl: () => transport.base,
+  isDesktop: () => transport.desktop,
 }))
+
+// 桌面窗口里「用系统浏览器开」走的就是这个插件。
+const opener = vi.hoisted(() => ({ openUrl: vi.fn(async () => {}) }))
+vi.mock("@tauri-apps/plugin-opener", () => opener)
+
+const screenSize = vi.hoisted(() => ({ mobile: false }))
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => screenSize.mobile }))
 
 vi.mock("@/lib/cowork/upgrade", () => ({
   useCoworkUpgradeHint: () => null,
@@ -58,8 +68,16 @@ vi.mock("next/navigation", () => ({
 }))
 
 import { resetShellRememberForTests } from "@/lib/cowork/shell-credentials"
-import { resetCoworkTeamForTests } from "@/lib/cowork/team"
+import { resetHandoffsSeenForTests } from "@/lib/cowork/handoffs-seen"
+import { coworkText } from "@/lib/cowork/i18n"
+import {
+  refreshCoworkTeamSummary,
+  resetCoworkTeamForTests,
+} from "@/lib/cowork/team"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { useCoworkTeamStore } from "@/stores/cowork-team-store"
 import { CoworkAccountSettings } from "./account-settings"
+import { teamInboxUnread } from "./team-inbox"
 
 const portalInfo: CoworkInfo = {
   product: "Cowork",
@@ -88,9 +106,20 @@ function installShell(listAnswer: unknown = SERVERS) {
   )
 }
 
+/** 接受、拒绝、重试这几个词和收件箱用同一份（`messages/*.json`）。 */
+const MESSAGES = {
+  SettingsShell: zhCN.SettingsShell,
+  CoworkTeam: {
+    retry: "重试",
+    inboxGroupInviteAccept: "接受",
+    inboxGroupInviteDecline: "拒绝",
+    inboxGroupInviteFailed: "没处理成：{message}",
+  },
+}
+
 function renderPage(locale: "en" | "zh-CN" = "zh-CN") {
   return render(
-    <NextIntlClientProvider locale={locale} messages={{}}>
+    <NextIntlClientProvider locale={locale} messages={MESSAGES}>
       <CoworkAccountSettings />
     </NextIntlClientProvider>
   )
@@ -110,6 +139,9 @@ beforeEach(() => {
   nav.focus = null
   telemetry.on = true
   account.canOpenInDesktop = false
+  account.canSignOut = true
+  transport.desktop = false
+  screenSize.mobile = false
 })
 
 afterEach(() => {
@@ -121,31 +153,30 @@ afterEach(() => {
 })
 
 describe("CoworkAccountSettings — 账户", () => {
-  it("门户模式下有反馈、我的账户、退出登录，点了调对应的函数", async () => {
+  it("门户模式下有反馈、门户、退出登录，点了调对应的函数", async () => {
     state.info = portalInfo
     renderPage("en")
-    await userEvent.click(screen.getByRole("button", { name: "My account" }))
+    await userEvent.click(screen.getByRole("button", { name: "Portal" }))
     expect(account.openCoworkAccount).toHaveBeenCalled()
-    await userEvent.click(
-      screen.getByRole("button", { name: "Sign out / switch account" })
-    )
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }))
     expect(account.coworkSignOut).toHaveBeenCalled()
     expect(
       screen.getByRole("button", { name: "Report a problem" })
     ).toBeInTheDocument()
   })
 
-  it("在桌面版打开、反馈的显示条件和账户菜单一样", () => {
+  it("在桌面版打开、反馈的显示条件和账户菜单一样", async () => {
     state.info = portalInfo
     telemetry.on = false
     account.canOpenInDesktop = true
     renderPage("en")
     expect(
-      screen.getByRole("button", { name: "Open in desktop app" })
-    ).toBeInTheDocument()
-    expect(
       screen.queryByRole("button", { name: "Report a problem" })
     ).not.toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open in desktop app" })
+    )
+    expect(account.openCoworkInDesktop).toHaveBeenCalledTimes(1)
   })
 
   it("浏览器里没有「服务器」一节，也不调壳的接口", () => {
@@ -171,18 +202,15 @@ describe("CoworkAccountSettings — 我是谁、在哪台（#2461）", () => {
     portalUrl: null,
   }
 
-  it("「账户」一节最上面是显示名、用户名、服务器主机名，原来的说明还在", async () => {
+  it("最上面一行是显示名、用户名、服务器主机名，不写复述标题的说明", async () => {
     state.info = portalInfo
     transport.call.mockResolvedValue(STATUS)
     renderPage("en")
     const block = await screen.findByTestId("cowork-account-identity")
     await waitFor(() => expect(block).toHaveTextContent("Alice Chen"))
-    expect(block).toHaveTextContent("alice")
-    expect(block).toHaveTextContent("ws-alice.example.test")
+    expect(block).toHaveTextContent("alice · ws-alice.example.test")
     expect(block).not.toHaveTextContent("Admin")
-    expect(
-      screen.getByText("Your CoTeam account on this server.")
-    ).toBeInTheDocument()
+    expect(screen.queryByText("Your CoTeam account on this server.")).toBeNull()
     // 设置页单独打开时只探这一次
     expect(transport.call).toHaveBeenCalledTimes(1)
   })
@@ -205,6 +233,8 @@ describe("CoworkAccountSettings — 我是谁、在哪台（#2461）", () => {
     const block = await screen.findByTestId("cowork-account-identity")
     await waitFor(() => expect(block).toHaveTextContent("alice"))
     expect(within(block).getAllByText("alice")).toHaveLength(1)
+    // 个人模式没有「项目」一组
+    expect(screen.queryByRole("region", { name: "Projects" })).toBeNull()
   })
 
   it.each([
@@ -241,6 +271,372 @@ describe("CoworkAccountSettings — 我是谁、在哪台（#2461）", () => {
   })
 })
 
+describe("CoworkAccountSettings — 项目、我的设备、登录安全", () => {
+  const INVITE = {
+    project: "billing-api",
+    owner: "lin",
+    ownerLabel: "林一",
+    by: "lin",
+    byLabel: "林一",
+    at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+  }
+  const HANDOFF = {
+    project: "report-tool",
+    ownerLabel: "周安",
+    at: new Date(Date.now() - 26 * 3_600_000).toISOString(),
+    sharedByLabel: null,
+    sharedAt: null,
+    handoffs: [
+      {
+        from: "zhou",
+        fromLabel: "周安",
+        at: new Date(Date.now() - 26 * 3_600_000).toISOString(),
+        doc: "handoff.md",
+      },
+    ],
+  }
+
+  type Op = { op: string; project?: string }
+  type Server = {
+    capabilities?: string[]
+    portalUrl?: string | null
+    invites?: unknown[]
+    handoffs?: () => Promise<unknown>
+    handoffsLatestAt?: string | null
+    accept?: () => Promise<unknown>
+    decline?: () => Promise<unknown>
+  }
+
+  /** 假的控制面：接受或拒绝成功以后，summary 里也就没有那一条了。 */
+  function installTeam(server: Server = {}) {
+    let invites = server.invites ?? []
+    const answered = async (run?: () => Promise<unknown>) => {
+      const result = run ? await run() : { ok: true }
+      invites = []
+      return result
+    }
+    transport.call.mockImplementation(async (_cmd: string, args: Op) => {
+      switch (args.op) {
+        case "status":
+          return {
+            applicable: true,
+            enabled: true,
+            me: { name: "alice", label: "爱丽丝" },
+            leaderOf: [],
+            portalUrl:
+              server.portalUrl === undefined
+                ? "https://portal.example.test/"
+                : server.portalUrl,
+            capabilities: server.capabilities ?? ["project_invites"],
+          }
+        case "summary":
+          return {
+            sharedNew: 0,
+            projectInvites: invites,
+            handoffsLatestAt: server.handoffsLatestAt,
+          }
+        case "handoffs":
+          return server.handoffs ? server.handoffs() : []
+        case "project_invite_accept":
+          return answered(server.accept)
+        case "project_invite_decline":
+          return answered(server.decline)
+        default:
+          throw new Error(`没想到会调 ${args.op}`)
+      }
+    })
+    state.info = portalInfo
+  }
+
+  const opsOf = (op: string) =>
+    transport.call.mock.calls
+      .map((c) => c[1] as Op)
+      .filter((args) => args.op === op)
+
+  const region = (name: string) => screen.findByRole("region", { name })
+
+  async function settled() {
+    await waitFor(() => expect(opsOf("summary").length).toBeGreaterThan(0))
+    await waitFor(() => expect(opsOf("handoffs").length).toBeGreaterThan(0))
+    await act(async () => {})
+  }
+
+  it("邀请和交接各一行：名称、标记、下面一行是谁和什么时候", async () => {
+    installTeam({ invites: [INVITE], handoffs: async () => [HANDOFF] })
+    renderPage()
+    const projects = await region("项目")
+    await waitFor(() =>
+      expect(within(projects).getAllByRole("listitem")).toHaveLength(2)
+    )
+    const [invite, handoff] = within(projects).getAllByRole("listitem")
+    expect(invite).toHaveTextContent("billing-api")
+    expect(within(invite).getByText("邀请")).toBeInTheDocument()
+    expect(invite).toHaveTextContent("林一 邀请 · 2小时前")
+    expect(handoff).toHaveTextContent("report-tool")
+    expect(within(handoff).getByText("交接")).toBeInTheDocument()
+    expect(handoff).toHaveTextContent("周安交接给你 · 昨天")
+  })
+
+  it("有邀请时直接写出接受的后果，不用悬停；和收件箱是同一句；交接那一行没有", async () => {
+    installTeam({ invites: [INVITE], handoffs: async () => [HANDOFF] })
+    renderPage()
+    const projects = await region("项目")
+    await waitFor(() =>
+      expect(within(projects).getAllByRole("listitem")).toHaveLength(2)
+    )
+    const meaning = "接受后，你在这个项目里开的会话项目成员都能看到"
+    const [invite, handoff] = within(projects).getAllByRole("listitem")
+    // 整句都要看得到：不能截断
+    expect(within(invite).getByText(meaning).closest("p")).not.toHaveClass(
+      "truncate"
+    )
+    expect(coworkText("zh-CN", "projectInviteMeaning")).toBe(meaning)
+    expect(handoff).not.toHaveTextContent(meaning)
+    for (const button of within(invite).getAllByRole("button"))
+      expect(button).not.toHaveAttribute("title")
+  })
+
+  it("点「接受」发 project_invite_accept：等的时候有进度、两个按钮都点不了；成功后收件箱那份也没有了，侧栏重读项目", async () => {
+    const original = useAppWorkspaceStore.getState().fetchFolders
+    const fetchFolders = vi.fn(async () => {})
+    useAppWorkspaceStore.setState({ fetchFolders })
+    try {
+      let finish = () => {}
+      installTeam({
+        invites: [INVITE],
+        accept: () =>
+          new Promise((resolve) => (finish = () => resolve({ ok: true }))),
+      })
+      renderPage()
+      const projects = await region("项目")
+      await userEvent.click(
+        within(projects).getByRole("button", { name: "billing-api 接受" })
+      )
+      expect(opsOf("project_invite_accept")).toEqual([
+        { op: "project_invite_accept", project: "billing-api" },
+      ])
+      expect(within(projects).getByText("正在加入…").closest("button")).toBe(
+        within(projects).getAllByRole("button")[0]
+      )
+      for (const b of within(projects).getAllByRole("button"))
+        expect(b).toBeDisabled()
+      expect(fetchFolders).not.toHaveBeenCalled()
+      await act(async () => finish())
+      // 没有邀请也没有交接了：整组收起
+      await waitFor(() =>
+        expect(screen.queryByRole("region", { name: "项目" })).toBeNull()
+      )
+      expect(useCoworkTeamStore.getState().summary?.projectInvites).toEqual([])
+      expect(fetchFolders).toHaveBeenCalledTimes(1)
+    } finally {
+      useAppWorkspaceStore.setState({ fetchFolders: original })
+    }
+  })
+
+  it("接受没成功：邀请留在原处，写出原因，可以再点", async () => {
+    const accept = vi
+      .fn<() => Promise<unknown>>()
+      .mockRejectedValueOnce({ code: "exists", message: "目录已经有了" })
+      .mockResolvedValue({ ok: true })
+    installTeam({ invites: [INVITE], accept })
+    renderPage()
+    const projects = await region("项目")
+    const button = () =>
+      within(projects).getByRole("button", { name: "billing-api 接受" })
+    await userEvent.click(button())
+    expect(await within(projects).findByRole("alert")).toHaveTextContent(
+      "没处理成：目录已经有了"
+    )
+    await userEvent.click(button())
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "项目" })).toBeNull()
+    )
+    expect(accept).toHaveBeenCalledTimes(2)
+  })
+
+  it("点「拒绝」发 project_invite_decline", async () => {
+    installTeam({ invites: [INVITE] })
+    renderPage()
+    const projects = await region("项目")
+    await userEvent.click(
+      within(projects).getByRole("button", { name: "billing-api 拒绝" })
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "项目" })).toBeNull()
+    )
+    expect(opsOf("project_invite_decline")).toHaveLength(1)
+    expect(opsOf("project_invite_accept")).toHaveLength(0)
+  })
+
+  it("没有邀请也没有交接时整组不画；只是被拉进项目、没有交接的也不算", async () => {
+    installTeam({
+      handoffs: async () => [
+        {
+          ...HANDOFF,
+          sharedByLabel: "周安",
+          sharedAt: HANDOFF.at,
+          handoffs: [],
+        },
+      ],
+    })
+    renderPage()
+    await region("登录安全")
+    await settled()
+    expect(screen.queryByRole("region", { name: "项目" })).toBeNull()
+  })
+
+  it("老控制面没有项目邀请这一套：不问 summary 和「交给我的」，整组不画", async () => {
+    installTeam({ capabilities: [], invites: [INVITE] })
+    renderPage()
+    await screen.findByText("爱丽丝")
+    await act(async () => {})
+    expect(opsOf("summary")).toHaveLength(0)
+    expect(opsOf("handoffs")).toHaveLength(0)
+    expect(screen.queryByRole("region", { name: "项目" })).toBeNull()
+  })
+
+  it("这里列出来的交接算看过：收件箱不再提示", async () => {
+    localStorage.clear()
+    resetHandoffsSeenForTests()
+    const server: Server = { handoffsLatestAt: null }
+    installTeam(server)
+    const first = renderPage()
+    await region("登录安全")
+    await settled()
+    first.unmount()
+
+    server.handoffsLatestAt = HANDOFF.at
+    server.handoffs = async () => [HANDOFF]
+    const unread = () => {
+      const s = useCoworkTeamStore.getState()
+      return teamInboxUnread(s.summary, "full", s.handoffsSeenAt)
+    }
+    await refreshCoworkTeamSummary()
+    expect(unread()).toBe(1)
+    renderPage()
+    await within(await region("项目")).findByText("report-tool")
+    await waitFor(() => expect(unread()).toBe(0))
+  })
+
+  it("交接没拉到：写出原因，点重试再拉", async () => {
+    const handoffs = vi
+      .fn<() => Promise<unknown>>()
+      .mockRejectedValueOnce({ code: "busy", message: "服务器忙" })
+      .mockResolvedValue([HANDOFF])
+    installTeam({ handoffs })
+    renderPage()
+    const projects = await region("项目")
+    expect(within(projects).getByRole("alert")).toHaveTextContent("服务器忙")
+    await userEvent.click(
+      within(projects).getByRole("button", { name: "重试" })
+    )
+    expect(await within(projects).findByText("report-tool")).toBeInTheDocument()
+    expect(within(projects).queryByRole("alert")).toBeNull()
+  })
+
+  it("没有 devices 能力时「我的设备」只有一行：在门户里管理", async () => {
+    const open = vi.fn()
+    vi.stubGlobal("open", open)
+    installTeam()
+    renderPage()
+    const devices = await region("我的设备")
+    await screen.findByText("爱丽丝")
+    const buttons = within(devices).getAllByRole("button")
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]).toHaveTextContent("在门户里管理")
+    await userEvent.click(buttons[0])
+    expect(open).toHaveBeenCalledWith(
+      "https://portal.example.test/me",
+      "_blank",
+      "noreferrer"
+    )
+  })
+
+  const ENTRIES = [
+    ["密码 去门户修改", "https://portal.example.test/password"],
+    ["两步验证 去门户设置", "https://portal.example.test/password#two-factor"],
+  ] as const
+
+  it.each(ENTRIES)("网页版：「%s」开新标签页到 %s", async (name, url) => {
+    const open = vi.fn()
+    vi.stubGlobal("open", open)
+    installTeam()
+    renderPage()
+    await screen.findByText("爱丽丝")
+    await userEvent.click(
+      within(await region("登录安全")).getByRole("button", { name })
+    )
+    expect(open).toHaveBeenCalledWith(url, "_blank", "noreferrer")
+    expect(opener.openUrl).not.toHaveBeenCalled()
+  })
+
+  it.each(ENTRIES)("桌面窗口：「%s」用系统浏览器开 %s", async (name, url) => {
+    const open = vi.fn()
+    vi.stubGlobal("open", open)
+    transport.desktop = true
+    installTeam()
+    renderPage()
+    await screen.findByText("爱丽丝")
+    await userEvent.click(
+      within(await region("登录安全")).getByRole("button", { name })
+    )
+    await waitFor(() => expect(opener.openUrl).toHaveBeenCalledWith(url))
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it("手机宽度：按钮文字短成「去门户」「文档」", async () => {
+    screenSize.mobile = true
+    installTeam({ handoffs: async () => [HANDOFF] })
+    renderPage()
+    const projects = await region("项目")
+    expect(
+      within(projects).getByRole("button", { name: "report-tool 文档" })
+    ).toBeInTheDocument()
+    const security = await region("登录安全")
+    expect(
+      within(security)
+        .getAllByRole("button")
+        .map((b) => b.textContent)
+    ).toEqual(["去门户", "去门户"])
+  })
+
+  it("不知道门户地址时（没登录、老控制面）三个入口都改走 /_cowork/account", async () => {
+    installTeam({ portalUrl: null })
+    renderPage()
+    await screen.findByText("爱丽丝")
+    await userEvent.click(
+      within(await region("登录安全")).getByRole("button", {
+        name: "密码 去门户修改",
+      })
+    )
+    expect(account.openCoworkAccount).toHaveBeenCalledTimes(1)
+  })
+
+  it("各组从上到下：项目、我的设备、登录安全，「门户」按钮在最下面", async () => {
+    installTeam({ invites: [INVITE] })
+    installShell()
+    renderPage()
+    await region("项目")
+    await region("服务器")
+    expect(
+      screen.getAllByRole("region").map((r) => {
+        const id = r.getAttribute("aria-labelledby")
+        return id ? document.getElementById(id)?.textContent : null
+      })
+    ).toEqual(["项目", "我的设备", "登录安全", "服务器"])
+    const buttons = screen.getAllByRole("button")
+    expect(buttons[buttons.length - 1]).toHaveTextContent("门户")
+  })
+
+  it("连 CoTeam 的桌面窗口没有门户会话：没有「退出」", async () => {
+    installTeam()
+    account.canSignOut = false
+    renderPage()
+    await screen.findByText("爱丽丝")
+    expect(screen.queryByRole("button", { name: "退出" })).toBeNull()
+  })
+})
+
 describe("CoworkAccountSettings — iOS 壳里的「服务器」", () => {
   async function serversRegion() {
     const region = await screen.findByRole("region", { name: "服务器" })
@@ -267,6 +663,29 @@ describe("CoworkAccountSettings — iOS 壳里的「服务器」", () => {
     state.info = null
     renderPage()
     expect(await serversRegion()).toBeInTheDocument()
+  })
+
+  it("页标题标「跟着你的账户」，「服务器」那张卡单独标「只在这台设备」", async () => {
+    const { account: mine, device } = zhCN.SettingsShell.scopeMark
+    const marks = () =>
+      [...document.querySelectorAll("[data-scope-mark]")].map((mark) => [
+        mark.parentElement?.querySelector("h1, h2")?.textContent,
+        mark.getAttribute("aria-label"),
+      ])
+    installShell()
+    state.info = portalInfo
+    const { unmount } = renderPage()
+    await serversRegion()
+    expect(marks()).toEqual([
+      ["账户", mine],
+      ["服务器", device],
+    ])
+    unmount()
+    // 没有门户时页里只有那份名单，不说「跟着你的账户」
+    state.info = null
+    renderPage()
+    await serversRegion()
+    expect(marks()).toEqual([["服务器", device]])
   })
 
   it("点一台不是当前的就切过去，点当前的不发请求", async () => {

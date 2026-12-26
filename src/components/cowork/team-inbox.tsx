@@ -1,10 +1,13 @@
 "use client"
 
-// CoTeam 的收件箱（#1235 第 6 行）：侧栏顶部铃铛右边一个按钮，带未读数；
+// CoTeam 的收件箱（#1235 第 6 行）：侧栏「新建会话」下面一行，带字和未读数（U1，
+// 原来是顶部铃铛右边一个小图标）；侧栏收着、手机抽屉关着时，左上角「显示侧边栏」
+// 按钮上一个蓝点（`useTeamInboxChromeUnread`、`TeamInboxDot`）。
 // 点开是一条流：新分享、我的会话上的新留言、对我留言的回复、被加入组的提示、
-// 还没接受的进组邀请（#2591，带「接受 / 拒绝」）。铃铛本身（按会话动态排序的开关）不动。
+// 还没接受的进组邀请（#2591，带「接受 / 拒绝」）。
 //
-// 未读数 = 新分享数 + 未读留言数 + 未处理的进组提示数 + 没处理的进组邀请数，全部来自 `summary`。
+// 未读数 = 新分享数 + 未读留言数 + 未处理的进组提示数 + 没处理的进组邀请数，全部来自 `summary`
+// （交接还要和浏览器里记的「看到哪了」比）。
 // 进组邀请要本人点接受或拒绝才算处理，「全部标已读」不替人做这个决定。
 // 留言、回复、进组提示的条目直接用 `summary` 里的；新分享的说明和标题要从
 // `shared` 拿：只在收件箱打开时拉，开着期间每来一次新的 `summary` 再拉（不自己
@@ -13,20 +16,30 @@
 // 点一条：分享 → 主区域只读打开并调 `shared_seen`；自己会话的留言 → 切到那个
 // 会话、打开留言栏并调 `comments_seen`；别人会话里的回复 → 只读打开那个会话并调
 // `comments_seen`。每条可以单独标已读，也可以全部标已读（一次 `inbox_seen`，
-// 老控制面不认时退回逐条）；进组提示是「知道了」，调 `group_notice_dismiss`。标完先在本地把 `summary` 的数字减掉，下一次轮询
-// 再以服务端为准。别人写的字（名字、标题、说明）一律按纯文字画。
+// 老控制面不认时退回逐条；「待我处理」「与我有关」的条目另发 `inbox_item_read`）；
+// 进组提示是「知道了」，调 `group_notice_dismiss`。标完先在本地把 `summary` 的
+// 数字减掉，下一次轮询再以服务端为准。别人写的字（名字、标题、说明）一律按纯文字画。
+//
+// 抢先版 G：项目邀请（`summary.projectInvites`，接受要在服务器上拉项目，等得久，
+// 有进度、失败可重试）也算未读；「交给我的」（`handoffs`）每次打开时拉一次，有
+// 没看过的交接算一条未读，列出来看到了就清（`lib/cowork/handoffs-seen.ts`）。分享
+// 总开关关着时（`teamInboxMode` 为 `invites`）收件箱只有这三样，不拉分享列表、
+// 不画筛选和「全部标已读」。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Check, CheckCheck, Inbox } from "lucide-react"
+import { Check, CheckCheck, Inbox, Loader2 } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
-import { Button } from "@/components/ui/button"
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { formatBadgeCount } from "@/components/conversations/sidebar-unread-badge"
+import { useIsMobile } from "@/hooks/use-mobile"
+import { markHandoffsSeen } from "@/lib/cowork/handoffs-seen"
+import { useCoworkText } from "@/lib/cowork/i18n"
 import {
+  TEAM_INBOX_SEEN_MAX,
   TEAM_SIGNED_OUT_CODE,
   refreshCoworkTeamSummary,
   teamCommentsSeen,
@@ -39,11 +52,13 @@ import {
   teamSharedSeen,
   teamView,
   toCoworkTeamError,
+  useCoworkTeamPolling,
   type CoworkTeamSummary,
   type TeamCommentUnreadSession,
   type TeamGroupInvite,
   type TeamGroupNotice,
   type TeamGroupRef,
+  type TeamProjectInvite,
   type TeamSharedItem,
 } from "@/lib/cowork/team"
 import type { DbConversationSummary } from "@/lib/types"
@@ -53,32 +68,102 @@ import { useTabStore } from "@/stores/tab-store"
 import {
   openSharedItem,
   type SharedSessionTarget,
+  type TeamInboxMode,
+  teamInboxMode,
   USER_NAV_TARGETS,
-  useCoworkTeamAvailable,
+  useCoworkTeamInboxMode,
   useCoworkTeamStore,
   withoutCommentSession,
 } from "@/stores/cowork-team-store"
+import {
+  InboxColumnTabs,
+  InboxItemList,
+  InboxItemsError,
+  openInboxItem,
+  useInboxItems,
+  type InboxColumn,
+} from "./inbox-items-section"
+import {
+  handoffLine,
+  openPortalPage,
+  patchTeamSummary,
+  useHandoffsSeen,
+  useProjectInviteAnswers,
+  useProjectInvitesSupported,
+  useTeamHandoffs,
+} from "./project-inbox"
 import { openOwnSessionComments } from "./session-comments"
 import { sortSharedItems } from "./shared-with-me-list"
+import type { TeamInboxItem } from "@/lib/cowork/inbox-items"
 
-/** 收件箱的未读数：新分享数 + 未读留言数 + 未处理的进组提示数 + 进组邀请数。 */
-export function teamInboxUnread(summary: CoworkTeamSummary | null): number {
+/**
+ * 收件箱的未读数：新分享数 + 未读留言数 + 未处理的进组提示数 + 进组邀请数 +
+ * 项目邀请数 + 没读过的条目数（抢先版收件箱第二步，服务端有才算）+ 有没有没看过
+ * 的交接（几次都算一条；`handoffsSeenAt` 是看到哪了，null 是还不知道，不算）。只收
+ * 邀请时（分享总开关关着）只算两种邀请和交接。
+ */
+export function teamInboxUnread(
+  summary: CoworkTeamSummary | null,
+  mode: TeamInboxMode = "full",
+  handoffsSeenAt: string | null = null
+): number {
   if (!summary) return 0
+  const handed =
+    handoffsSeenAt !== null && (summary.handoffsLatestAt ?? "") > handoffsSeenAt
+  const invites =
+    (summary.groupInvites ?? []).length +
+    (summary.projectInvites ?? []).length +
+    (handed ? 1 : 0)
+  if (mode === "invites") return invites
   return (
     summary.sharedNew +
     summary.commentUnread.total +
     summary.groupNotices.length +
-    (summary.groupInvites ?? []).length
+    invites +
+    (summary.inboxItems?.unread ?? 0)
   )
 }
 
-export type TeamInboxFilter = "all" | "shares" | "comments" | "groups"
+/**
+ * U1：左上角「显示侧边栏」按钮（桌面 `LeftEdgeChrome`、手机 `FolderTitleBar`）
+ * 用的收件箱未读数，和侧栏那一行的数字同源；没有收件箱时是 0。
+ *
+ * 团队功能的探测和 `summary` 轮询也从这里起：这两个按钮和工作区一起挂着，不随
+ * 侧栏卸掉。手机上侧栏是抽屉，抽屉一关整个卸掉，挂在侧栏上的轮询会跟着停，
+ * 蓝点就不准了。
+ */
+export function useTeamInboxChromeUnread(): number {
+  useCoworkTeamPolling()
+  return useCoworkTeamStore((s) => {
+    const mode = teamInboxMode(s)
+    return mode ? teamInboxUnread(s.summary, mode, s.handoffsSeenAt) : 0
+  })
+}
+
+/** 「显示侧边栏」按钮右上角的蓝点：按钮自己要 `relative`。 */
+export function TeamInboxDot() {
+  return (
+    <span
+      data-sidebar-inbox-dot=""
+      aria-hidden="true"
+      className="pointer-events-none absolute top-1 right-1 h-2 w-2 rounded-full bg-[var(--st-unread)] ring-2 ring-background"
+    />
+  )
+}
+
+export type TeamInboxFilter =
+  | "all"
+  | "shares"
+  | "comments"
+  | "groups"
+  | "projects"
 
 const FILTERS: readonly TeamInboxFilter[] = [
   "all",
   "shares",
   "comments",
   "groups",
+  "projects",
 ]
 
 const FILTER_LABEL_KEYS = {
@@ -86,7 +171,7 @@ const FILTER_LABEL_KEYS = {
   shares: "inboxFilterShares",
   comments: "inboxFilterComments",
   groups: "inboxFilterGroups",
-} as const satisfies Record<TeamInboxFilter, string>
+} as const satisfies Record<Exclude<TeamInboxFilter, "projects">, string>
 
 type InboxEntry =
   | { kind: "share"; key: string; item: TeamSharedItem }
@@ -94,6 +179,7 @@ type InboxEntry =
   | { kind: "reply"; key: string; session: TeamCommentUnreadSession }
   | { kind: "group"; key: string; notice: TeamGroupNotice }
   | { kind: "invite"; key: string; invite: TeamGroupInvite }
+  | { kind: "project"; key: string; invite: TeamProjectInvite }
 
 function sessionKey(x: { owner: string; id: string }): string {
   return `${x.owner}/${x.id}`
@@ -104,22 +190,8 @@ function matchesFilter(entry: InboxEntry, filter: TeamInboxFilter): boolean {
   if (filter === "shares") return entry.kind === "share"
   if (filter === "comments")
     return entry.kind === "comment" || entry.kind === "reply"
+  if (filter === "projects") return entry.kind === "project"
   return entry.kind === "group" || entry.kind === "invite"
-}
-
-/**
- * 本地改一下 store 里的 `summary`（标了已读之后先把数字减掉）。返回写进去的
- * 那个对象，收件箱靠它认出「这是自己改的，不用重拉分享列表」。
- */
-function patchSummary(
-  patch: (summary: CoworkTeamSummary) => CoworkTeamSummary
-): CoworkTeamSummary | null {
-  const store = useCoworkTeamStore.getState()
-  const summary = store.summary
-  if (!summary) return null
-  const next = patch(summary)
-  store.setSummary(next)
-  return useCoworkTeamStore.getState().summary === next ? next : null
 }
 
 /**
@@ -271,14 +343,72 @@ export function TeamInbox({
   /** 点开任何一条时先调（#2171：手机上侧栏用它收起抽屉，再打开视图）。 */
   onOpenEntry?: () => void
 }) {
-  const available = useCoworkTeamAvailable()
-  if (!available) return null
+  const mode = useCoworkTeamInboxMode()
+  if (!mode) return null
   return (
     <TeamInboxButton
+      mode={mode}
       onOpenOwnSession={onOpenOwnSession}
       onOpenEntry={onOpenEntry}
     />
   )
+}
+
+/** 「全部标已读」一个 `inbox_seen` 里要标的条目。 */
+interface SeenBatch {
+  comments: TeamCommentUnreadSession[]
+  shares: TeamSharedItem[]
+  notices: TeamGroupNotice[]
+}
+
+/**
+ * 按控制面一次的上限切成几批，每批每类最多 `TEAM_INBOX_SEEN_MAX` 条；没超过就
+ * 一批，什么都没有就一批也没有。
+ */
+function seenBatches(all: SeenBatch): SeenBatch[] {
+  const longest = Math.max(
+    all.comments.length,
+    all.shares.length,
+    all.notices.length
+  )
+  const batches: SeenBatch[] = []
+  for (let from = 0; from < longest; from += TEAM_INBOX_SEEN_MAX) {
+    const to = from + TEAM_INBOX_SEEN_MAX
+    batches.push({
+      comments: all.comments.slice(from, to),
+      shares: all.shares.slice(from, to),
+      notices: all.notices.slice(from, to),
+    })
+  }
+  return batches
+}
+
+/**
+ * 没标成的一批放回 `summary`，还算未读。期间轮询已经带回来的留言会话、进组提示
+ * 以它的为准，不再加一遍。
+ */
+function withBatchBack(batch: SeenBatch) {
+  return (s: CoworkTeamSummary): CoworkTeamSummary => {
+    const sessions = s.commentUnread.sessions
+    const comments = batch.comments.filter(
+      (x) =>
+        !sessions.some(
+          (y) => y.id === x.id && y.mine === x.mine && y.owner === x.owner
+        )
+    )
+    const notices = batch.notices.filter(
+      (x) => !s.groupNotices.some((y) => y.id === x.id)
+    )
+    return {
+      ...s,
+      sharedNew: s.sharedNew + batch.shares.length,
+      commentUnread: {
+        total: comments.reduce((n, x) => n + x.count, s.commentUnread.total),
+        sessions: [...sessions, ...comments],
+      },
+      groupNotices: [...s.groupNotices, ...notices],
+    }
+  }
 }
 
 /** 「全部标已读」里的留言会话：找不出是谁的会话的跳过；有卡片上那条的 id 就带上。 */
@@ -300,16 +430,23 @@ function compactComments(
 }
 
 function TeamInboxButton({
+  mode,
   onOpenOwnSession,
   onOpenEntry,
 }: {
+  mode: TeamInboxMode
   onOpenOwnSession?: (conversationId: number) => void | Promise<void>
   onOpenEntry?: () => void
 }) {
   const t = useTranslations("CoworkTeam")
+  const ct = useCoworkText()
   const locale = useLocale()
+  const isMobile = useIsMobile()
   const summary = useCoworkTeamStore((s) => s.summary)
   const me = useCoworkTeamStore((s) => s.status?.me.name ?? "")
+  const portalUrl = useCoworkTeamStore((s) => s.status?.portalUrl ?? null)
+  const handoffsSupported = useProjectInvitesSupported()
+  const full = mode === "full"
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState<TeamInboxFilter>("all")
   const [shared, setShared] = useState<TeamSharedItem[] | null>(null)
@@ -334,7 +471,8 @@ function TeamInboxButton({
   const [inviteErrors, setInviteErrors] = useState<
     Readonly<Record<string, string>>
   >({})
-  const unread = teamInboxUnread(summary)
+  const handoffsSeenAt = useCoworkTeamStore((s) => s.handoffsSeenAt)
+  const unread = teamInboxUnread(summary, mode, handoffsSeenAt)
 
   // 拉一次分享列表，拉到后把列表交给 `onList`（只在这是最后一次请求时）。
   const fetchShared = useCallback(
@@ -378,26 +516,96 @@ function TeamInboxButton({
     }
   }, [])
 
-  // 打开时拉一次；开着期间轮询来了新的 summary 再拉。
+  // 打开时拉一次；开着期间轮询来了新的 summary 再拉。只收邀请时没有分享。
   useEffect(() => {
-    if (!open) return
+    if (!open || !full) return
     seenSummary.current = useCoworkTeamStore.getState().summary
     loadShared()
-  }, [open, loadShared])
+  }, [open, full, loadShared])
 
   useEffect(() => {
-    if (!open || summary === seenSummary.current) return
+    if (!open || !full || summary === seenSummary.current) return
     seenSummary.current = summary
     if (summary) loadShared()
-  }, [open, summary, loadShared])
+  }, [open, full, summary, loadShared])
+
+  // 换了档（分享总开关开关过）：分享上次的读取失败不再算数，开回来时重新拉，
+  // 不把旧的「已关闭」带回来。
+  const [errorFull, setErrorFull] = useState(full)
+  if (errorFull !== full) {
+    setErrorFull(full)
+    setError(null)
+  }
+
+  // 「交给我的」每次打开拉一次。
+  const {
+    list: handoffs,
+    error: handoffsError,
+    load: loadHandoffs,
+  } = useTeamHandoffs(open && handoffsSupported)
 
   const patch = useCallback(
     (fn: (s: CoworkTeamSummary) => CoworkTeamSummary) => {
-      const local = patchSummary(fn)
+      const local = patchTeamSummary(fn)
       if (local) seenSummary.current = local
     },
     []
   )
+
+  // 收件箱的条目（抢先版收件箱第二步）：「待我处理」「与我有关」两栏。
+  const inbox = useInboxItems(open, patch)
+  const inboxItems = inbox.items
+  const markItemsRead = inbox.markRead
+  const [column, setColumn] = useState<InboxColumn>("related")
+  // 打开时有没处理的请求就先看「待我处理」。
+  const onOpenChange = useCallback(
+    (next: boolean) => {
+      if (next)
+        setColumn(
+          (useCoworkTeamStore.getState().summary?.inboxItems?.todo ?? 0) > 0
+            ? "todo"
+            : "related"
+        )
+      setOpen(next)
+    },
+    [setColumn]
+  )
+  // 收件箱里点开的第几次（条目、回复都算）：查访问来源要等，后点的那一次赢，
+  // 先点的晚回来也不再盖上去。
+  const openSeq = useRef(0)
+  const openItem = useCallback(
+    (item: TeamInboxItem) => {
+      const seq = ++openSeq.current
+      // 别人的会话和回复条目一样：先查清访问来源（分享来的还是组长身份），
+      // 期间用户换了地方就不盖上去。分享列表还在拉时让 resolveReplyVia 现拉。
+      const known = sharedPending.current ? null : allShared.current
+      openInboxItem(item, me, {
+        onOpenOwnSession,
+        onOpenEntry,
+        onOpenOthers: (session) => {
+          const nav = watchUserNavigation()
+          const leaderOf = useCoworkTeamStore.getState().status?.leaderOf ?? []
+          void resolveReplyVia(session, known, leaderOf).then((via) => {
+            const moved = nav.moved()
+            nav.stop()
+            if (moved || seq !== openSeq.current) return
+            useCoworkTeamStore.getState().openSharedSession({ ...session, via })
+          })
+        },
+      })
+      markItemsRead([item])
+      setOpen(false)
+    },
+    [me, onOpenOwnSession, onOpenEntry, markItemsRead]
+  )
+  const markItemRead = useCallback(
+    (item: TeamInboxItem) => markItemsRead([item]),
+    [markItemsRead]
+  )
+  const showTodo = inbox.supported && column === "todo"
+  // 「与我有关」的「全部」下面接着画回执、@、处理过的请求。
+  const relatedShown =
+    inbox.supported && filter === "all" && (inboxItems?.related.length ?? 0) > 0
 
   // 标已读分两步：本地先拿掉（数字减掉、列表里去掉），再发请求。「全部标已读」
   // 先把每条在本地拿掉，再一次发 inbox_seen；老控制面不认时只补发请求，本地
@@ -511,10 +719,21 @@ function TeamInboxButton({
     [patch]
   )
 
+  // 接受或拒绝一份项目邀请：和进组邀请一样，成功了才拿掉，没成功留在原处可重试。
+  const {
+    busy: projectBusy,
+    errors: projectErrors,
+    answer: answerProjectInvite,
+  } = useProjectInviteAnswers(patch)
+
   const entries = useMemo((): InboxEntry[] => {
     const list: InboxEntry[] = []
     for (const invite of summary?.groupInvites ?? [])
       list.push({ kind: "invite", key: `invite:${invite.id}`, invite })
+    for (const invite of summary?.projectInvites ?? [])
+      list.push({ kind: "project", key: `project:${invite.project}`, invite })
+    // 只收邀请（分享总开关关着）：留言、分享、进组提示一概不画。
+    if (!full) return list
     for (const notice of summary?.groupNotices ?? [])
       list.push({ kind: "group", key: `group:${notice.id}`, notice })
     for (const item of shared ?? [])
@@ -530,14 +749,21 @@ function TeamInboxButton({
       })
     }
     return list
-  }, [summary, shared, me])
+  }, [summary, shared, me, full])
 
-  const visible = entries.filter((entry) => matchesFilter(entry, filter))
+  // 只收邀请时不画筛选，条目全部显示。
+  const visible = full
+    ? entries.filter((entry) => matchesFilter(entry, filter))
+    : entries
+  const showHandoffs = !full || filter === "all" || filter === "projects"
+  const handoffList = showHandoffs ? (handoffs ?? []) : []
+  useHandoffsSeen(handoffs, open && showHandoffs && !showTodo)
 
   const openEntry = useCallback(
     (entry: InboxEntry) => {
       // 进组提示、邀请没有「打开」，这里只有分享、留言、回复三种。
       onOpenEntry?.()
+      const seq = ++openSeq.current
       if (entry.kind === "share") {
         openSharedItem(entry.item)
         markShareSeen(entry.item)
@@ -566,7 +792,7 @@ function TeamInboxButton({
         void resolveReplyVia(s, known, leaderOf).then((via) => {
           const moved = nav.moved()
           nav.stop()
-          if (moved) return
+          if (moved || seq !== openSeq.current) return
           useCoworkTeamStore.getState().openSharedSession({
             owner: s.owner,
             ownerLabel: s.ownerLabel,
@@ -586,11 +812,95 @@ function TeamInboxButton({
     (entry: InboxEntry) => {
       if (entry.kind === "share") markShareSeen(entry.item)
       else if (entry.kind === "group") dismissNotice(entry.notice)
-      // 邀请只能本人点接受或拒绝，标已读不动它
-      else if (entry.kind === "invite") return
+      // 邀请（进组、项目）只能本人点接受或拒绝，标已读不动它
+      else if (entry.kind === "invite" || entry.kind === "project") return
       else markCommentsSeen(entry.session)
     },
     [markShareSeen, dismissNotice, markCommentsSeen]
+  )
+
+  // 「全部标已读」把几批 inbox_seen 一批一批发完。条目点的时候就从本地拿掉了，
+  // 每批带的是那一刻卡片上的最后一条（upTo）：途中来的新留言还算新的。
+  const sendBatches = useCallback(
+    async (batches: SeenBatch[], refetching: boolean) => {
+      const release = (batch: SeenBatch) => {
+        for (const x of batch.shares) pendingSeen.current.delete(sessionKey(x))
+      }
+      // 前几批的 summary 还数着没发的那些，盖上去未读数会来回跳：只用最后标成的
+      // 那一批的，全部发完再盖。
+      let latest: CoworkTeamSummary | null = null
+      let failed = false
+      for (let i = 0; i < batches.length; i++) {
+        const batch = batches[i]
+        const { summary: after, error: failure } = await teamInboxSeen({
+          comments: compactComments(batch.comments, commentOwner),
+          shares: batch.shares.map((x) => ({ owner: x.owner, id: x.id })),
+          notices: batch.notices.map((n) => n.id),
+        }).then(
+          (r) => ({ summary: r.summary, error: null }),
+          (err: unknown) => ({ summary: null, error: toCoworkTeamError(err) })
+        )
+        // 标的途中开关关掉、换到只收邀请（或者登录过期、收件箱收起了）：手上的
+        // 都是全部档的，不盖上去、不放回去，也不拉分享列表，后面的不再发。
+        if (teamInboxMode(useCoworkTeamStore.getState()) !== "full") {
+          for (const rest of batches.slice(i)) release(rest)
+          return
+        }
+        // 老控制面不认 inbox_seen：剩下的退回一条一条标（本地已经减过，只补发
+        // 请求）。
+        if (isUnknownTeamOpError(failure)) {
+          for (const rest of batches.slice(i)) {
+            for (const x of rest.shares) sendShareSeen(x)
+            for (const s of rest.comments) sendCommentsSeen(s)
+            for (const n of rest.notices) sendNoticeDismiss(n)
+          }
+          return
+        }
+        release(batch)
+        if (failure === null) {
+          latest = after
+          continue
+        }
+        // 别的失败：这一批没标成，马上连卡片带数字放回未读（不等后面几批），
+        // 已经标成的不动，后面的照样发。
+        failed = true
+        setShared((prev) => {
+          if (!prev) return prev
+          const have = new Set(prev.map(sessionKey))
+          const back = batch.shares.filter((x) => !have.has(sessionKey(x)))
+          return back.length > 0 ? sortSharedItems([...prev, ...back]) : prev
+        })
+        patch(withBatchBack(batch))
+      }
+      // 用服务器标完以后的 summary 刷新：没标成的、标的时候别人刚写的都还算新的。
+      const next = latest
+      if (!next) {
+        // 一批都没标成：上面是照本地的数放回去的，期间轮询回来过的话新分享数会
+        // 多加一遍。再问一次服务器；问不到（断网）就留着放回去的。
+        if (failed) void refreshCoworkTeamSummary().catch(() => false)
+        return
+      }
+      // 分享这边还有逐条标的在路上（现拉后的补标、之前单条点的 shared_seen）时，
+      // 这份 summary 的新分享数可能还数着它们：新分享数用本地的，也不重拉分享
+      // 列表（重拉会顶掉现拉的那次，补标就不做了）。
+      const sharesSettling = refetching || pendingSeen.current.size > 0
+      // 条目走另一个请求（inbox_item_read），这份 summary 可能还数着刚标的：
+      // 条目的两个数用本地的，下一次轮询再以服务器为准。
+      patch((cur) => ({
+        ...next,
+        sharedNew: sharesSettling ? cur.sharedNew : next.sharedNew,
+        ...(cur.inboxItems ? { inboxItems: cur.inboxItems } : {}),
+      }))
+      if (!sharesSettling && mounted.current && next.sharedNew > 0) loadShared()
+    },
+    [
+      commentOwner,
+      patch,
+      sendShareSeen,
+      sendCommentsSeen,
+      sendNoticeDismiss,
+      loadShared,
+    ]
   )
 
   const markAll = useCallback(() => {
@@ -600,8 +910,9 @@ function TeamInboxButton({
     // 分享，标它们会先把数字减到零，再取就会以为没有新分享、跳过现拉。
     const sharedNew = useCoworkTeamStore.getState().summary?.sharedNew ?? 0
     const stale = shared === null || error !== null || sharedPending.current
-    // 手上显示的条目先在本地拿掉，再一次发 inbox_seen（#2986 第 6 行）。
-    // 进组邀请只能本人点接受或拒绝，不在里面。
+    // 手上显示的条目先在本地拿掉，再一次发 inbox_seen（#2986 第 6 行；超过控制面
+    // 一次的上限时分几批）。
+    // 邀请（进组、项目）只能本人点接受或拒绝，不在里面。
     const shares: TeamSharedItem[] = []
     const comments: TeamCommentUnreadSession[] = []
     const notices: TeamGroupNotice[] = []
@@ -613,7 +924,8 @@ function TeamInboxButton({
         notices.push(entry.notice)
       } else if (entry.kind === "comment" || entry.kind === "reply") {
         patch(withoutCommentSession(entry.session))
-        comments.push(entry.session)
+        // 找不出是谁的会话的发不出去
+        if (commentOwner(entry.session)) comments.push(entry.session)
       }
     }
     const refetching = stale && sharedNew > 0
@@ -622,48 +934,11 @@ function TeamInboxButton({
         for (const x of list) if (x.isNew) markShareSeen(x)
       })
     }
-    const wireComments = compactComments(comments, commentOwner)
-    if (
-      wireComments.length === 0 &&
-      shares.length === 0 &&
-      notices.length === 0
-    )
-      return
-    const release = () => {
-      for (const x of shares) pendingSeen.current.delete(sessionKey(x))
-    }
-    teamInboxSeen({
-      comments: wireComments,
-      shares: shares.map((x) => ({ owner: x.owner, id: x.id })),
-      notices: notices.map((n) => n.id),
-    }).then(
-      (r) => {
-        release()
-        // 用服务器标完以后的 summary 刷新：标的时候别人刚写的那条还算新的。
-        const next = r.summary
-        if (!next) return
-        // 分享这边还有逐条标的在路上（上面现拉后的补标、之前单条点的
-        // shared_seen）时，这份 summary 的新分享数可能还数着它们：新分享数
-        // 用本地的，也不重拉分享列表（重拉会顶掉现拉的那次，补标就不做了）。
-        const sharesSettling = refetching || pendingSeen.current.size > 0
-        patch((cur) =>
-          sharesSettling ? { ...next, sharedNew: cur.sharedNew } : next
-        )
-        if (!sharesSettling && mounted.current && next.sharedNew > 0)
-          loadShared()
-      },
-      (err: unknown) => {
-        // 老控制面不认 inbox_seen：退回一条一条标（本地已经减过，只补发请求）。
-        // 别的失败照旧不提示，下一次轮询以服务器为准。
-        if (!isUnknownTeamOpError(toCoworkTeamError(err))) {
-          release()
-          return
-        }
-        for (const x of shares) sendShareSeen(x)
-        for (const s of comments) sendCommentsSeen(s)
-        for (const n of notices) sendNoticeDismiss(n)
-      }
-    )
+    // 条目只标已读；请求要本人处理才算完，标已读不替人处理。条目不在 inbox_seen
+    // 里，走自己的 inbox_item_read：下面没有别的要标时也要发。
+    if (inboxItems) markItemsRead([...inboxItems.todo, ...inboxItems.related])
+    markHandoffsSeen(useCoworkTeamStore.getState().summary?.handoffsLatestAt)
+    void sendBatches(seenBatches({ comments, shares, notices }), refetching)
   }, [
     entries,
     shared,
@@ -673,10 +948,9 @@ function TeamInboxButton({
     hideShare,
     patch,
     commentOwner,
-    sendShareSeen,
-    sendCommentsSeen,
-    sendNoticeDismiss,
-    loadShared,
+    sendBatches,
+    inboxItems,
+    markItemsRead,
   ])
 
   // 几个组长的名字连起来：中日文用顿号，阿拉伯文用阿拉伯逗号，其余用逗号。
@@ -695,33 +969,46 @@ function TeamInboxButton({
   const label = t("inboxTitle")
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
+        <button
+          type="button"
           data-team-inbox-button=""
           aria-label={
             unread > 0 ? t("inboxButtonUnread", { count: unread }) : label
           }
           title={label}
-          className="lg-ib h-6 w-auto min-w-6 shrink-0 gap-0.5 rounded-full px-1 text-[var(--ink2)] hover:bg-[var(--g-hover)] aria-expanded:bg-[var(--g-sel)] dark:hover:bg-[var(--g-hover)]"
+          // 和侧栏「待办任务」「应用」那几行同一个尺寸（sidebar.tsx 的
+          // SidebarNavButton）；弹层开着时这一行是选中的底色。
+          className={cn(
+            "group flex h-8 w-full items-center gap-[0.5625rem] rounded-[0.625rem] pl-[0.625rem] pr-2",
+            "text-[0.8125rem] text-sidebar-foreground outline-none",
+            "transition-colors duration-150 hover:bg-[var(--g-hover)] aria-expanded:bg-[var(--g-sel)]",
+            "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          )}
         >
-          <Inbox aria-hidden="true" className="h-[0.9375rem] w-[0.9375rem]" />
+          <Inbox
+            aria-hidden="true"
+            className="h-[0.9375rem] w-[0.9375rem] shrink-0 text-muted-foreground"
+          />
+          <span className="truncate">{label}</span>
           {unread > 0 && (
             <span
               data-team-inbox-count=""
               aria-hidden="true"
               // 和会话列表的未读数同一种蓝色。
-              className="inline-flex h-[0.9375rem] min-w-[0.9375rem] items-center justify-center rounded-full bg-[var(--st-unread)] px-[0.25rem] text-[0.625rem] font-medium leading-none text-white"
+              className="ml-auto inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full bg-[var(--st-unread)] px-[0.25rem] text-[0.625rem] font-medium leading-none text-white"
             >
               {formatBadgeCount(unread)}
             </span>
           )}
-        </Button>
+        </button>
       </PopoverTrigger>
       <PopoverContent
+        // 宽屏贴着这一行往右开，盖在会话上；手机上右边没地方，在这一行下面开。
+        side={isMobile ? "bottom" : "right"}
         align="start"
+        sideOffset={isMobile ? 4 : 16}
         // 手机竖屏（#2171）：宽度封顶在屏宽以内、离屏幕边留 8 像素；横屏很矮时
         // 整块不超过可用高度，条目区自己滚。
         collisionPadding={8}
@@ -731,60 +1018,101 @@ function TeamInboxButton({
       >
         <div className="flex items-center gap-2 px-1">
           <span className="flex-1 text-[0.8125rem] font-medium">{label}</span>
-          <button
-            type="button"
-            onClick={markAll}
-            // 分享列表没拉到时条目里没有新分享，但数字里有，照样能点。
-            disabled={entries.length === 0 && unread === 0}
-            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[0.6875rem] text-muted-foreground hover:bg-[var(--g-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-          >
-            <CheckCheck aria-hidden="true" className="h-3 w-3" />
-            {t("inboxMarkAllRead")}
-          </button>
-        </div>
-        <div
-          role="group"
-          aria-label={t("inboxFilterLabel")}
-          className="flex gap-0.5 px-1"
-        >
-          {FILTERS.map((option) => (
+          {/* 只收邀请时没有能标已读的：邀请要本人接受或拒绝。 */}
+          {full && (
             <button
-              key={option}
               type="button"
-              aria-pressed={filter === option}
-              onClick={() => setFilter(option)}
-              className={cn(
-                "inline-flex h-6 items-center rounded-full px-2 text-[0.6875rem] text-muted-foreground hover:bg-[var(--g-hover)] hover:text-foreground",
-                filter === option && "bg-[var(--g-sel)] text-foreground"
-              )}
+              onClick={markAll}
+              // 分享列表没拉到时条目里没有新分享，但数字里有，照样能点。
+              disabled={entries.length === 0 && unread === 0}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[0.6875rem] text-muted-foreground hover:bg-[var(--g-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
             >
-              {t(FILTER_LABEL_KEYS[option])}
+              <CheckCheck aria-hidden="true" className="h-3 w-3" />
+              {t("inboxMarkAllRead")}
             </button>
-          ))}
+          )}
         </div>
+        {/* 两栏只在全的一档里有（inbox.supported 已经算上了）。 */}
+        {inbox.supported && (
+          <InboxColumnTabs
+            column={column}
+            todo={summary?.inboxItems?.todo ?? 0}
+            onChange={setColumn}
+          />
+        )}
+        {showTodo && (
+          <div
+            data-team-inbox-todo=""
+            className="max-h-[22rem] min-h-0 overflow-y-auto"
+          >
+            {inbox.error !== null && (
+              <InboxItemsError message={inbox.error} onRetry={inbox.reload} />
+            )}
+            {inboxItems !== null && (
+              <InboxItemList
+                items={inboxItems.todo}
+                empty={ct("inboxTodoEmpty")}
+                onOpen={openItem}
+                onMarkRead={markItemRead}
+                onHandle={inbox.handle}
+              />
+            )}
+          </div>
+        )}
+        {full && (
+          <div
+            role="group"
+            aria-label={t("inboxFilterLabel")}
+            className="flex flex-wrap gap-0.5 px-1"
+            hidden={showTodo}
+          >
+            {FILTERS.map((option) => (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={filter === option}
+                onClick={() => setFilter(option)}
+                className={cn(
+                  "inline-flex h-6 items-center rounded-full px-2 text-[0.6875rem] text-muted-foreground hover:bg-[var(--g-hover)] hover:text-foreground",
+                  filter === option && "bg-[var(--g-sel)] text-foreground"
+                )}
+              >
+                {option === "projects"
+                  ? ct("inboxFilterProjects")
+                  : t(FILTER_LABEL_KEYS[option])}
+              </button>
+            ))}
+          </div>
+        )}
         <div
           data-team-inbox-list=""
           className="max-h-[22rem] min-h-0 overflow-y-auto"
+          hidden={showTodo}
         >
-          {error !== null && filter !== "comments" && filter !== "groups" && (
-            <div className="flex flex-col items-start gap-1 px-2 py-1 text-[0.75rem] text-destructive">
-              <span className="break-words">
-                {t("sharedLoadFailed", { message: error })}
-              </span>
-              <button
-                type="button"
-                onClick={loadShared}
-                className="rounded px-1 text-primary underline-offset-2 hover:underline"
-              >
-                {t("retry")}
-              </button>
-            </div>
-          )}
-          {visible.length === 0 && (
-            <p className="px-2 py-2 text-[0.75rem] text-muted-foreground">
-              {t("inboxEmpty")}
-            </p>
-          )}
+          {/* 只收邀请时没有分享：换档前发出的请求晚回来的错误不画，也就没有去拉分享的「重试」。 */}
+          {full &&
+            error !== null &&
+            (filter === "all" || filter === "shares") && (
+              <div className="flex flex-col items-start gap-1 px-2 py-1 text-[0.75rem] text-destructive">
+                <span className="break-words">
+                  {t("sharedLoadFailed", { message: error })}
+                </span>
+                <button
+                  type="button"
+                  onClick={loadShared}
+                  className="rounded px-1 text-primary underline-offset-2 hover:underline"
+                >
+                  {t("retry")}
+                </button>
+              </div>
+            )}
+          {visible.length === 0 &&
+            handoffList.length === 0 &&
+            !relatedShown && (
+              <p className="px-2 py-2 text-[0.75rem] text-muted-foreground">
+                {t("inboxEmpty")}
+              </p>
+            )}
           <ul className="flex flex-col gap-px">
             {visible.map((entry) => (
               <li
@@ -792,7 +1120,64 @@ function TeamInboxButton({
                 data-inbox-item={entry.key}
                 className="group flex min-w-0 items-start gap-1 rounded-[0.625rem] px-1 py-1 hover:bg-[var(--g-hover)]"
               >
-                {entry.kind === "invite" ? (
+                {entry.kind === "project" ? (
+                  <div className="flex min-w-0 flex-1 flex-col gap-1 px-1">
+                    <p dir="auto" className="text-[0.75rem] break-words">
+                      {entry.invite.owner &&
+                      entry.invite.owner !== entry.invite.by
+                        ? ct("inboxProjectInviteWithOwner", {
+                            by: entry.invite.byLabel,
+                            project: entry.invite.project,
+                            owner: entry.invite.ownerLabel,
+                            meaning: ct("projectInviteMeaning"),
+                          })
+                        : ct("inboxProjectInvite", {
+                            by: entry.invite.byLabel,
+                            project: entry.invite.project,
+                            meaning: ct("projectInviteMeaning"),
+                          })}
+                    </p>
+                    {projectErrors[entry.invite.project] !== undefined && (
+                      <p className="text-[0.6875rem] break-words text-destructive">
+                        {t("inboxGroupInviteFailed", {
+                          message: projectErrors[entry.invite.project],
+                        })}
+                      </p>
+                    )}
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        data-project-invite-accept=""
+                        disabled={
+                          projectBusy[entry.invite.project] !== undefined
+                        }
+                        onClick={() => answerProjectInvite(entry.invite, true)}
+                        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-primary px-2 text-[0.6875rem] text-primary-foreground hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        {projectBusy[entry.invite.project] === "accept" && (
+                          <Loader2
+                            aria-hidden="true"
+                            className="size-3 animate-spin"
+                          />
+                        )}
+                        {projectBusy[entry.invite.project] === "accept"
+                          ? ct("inboxProjectJoining")
+                          : t("inboxGroupInviteAccept")}
+                      </button>
+                      <button
+                        type="button"
+                        data-project-invite-decline=""
+                        disabled={
+                          projectBusy[entry.invite.project] !== undefined
+                        }
+                        onClick={() => answerProjectInvite(entry.invite, false)}
+                        className="inline-flex h-6 shrink-0 items-center rounded-md px-2 text-[0.6875rem] text-muted-foreground hover:bg-[var(--g-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        {t("inboxGroupInviteDecline")}
+                      </button>
+                    </div>
+                  </div>
+                ) : entry.kind === "invite" ? (
                   <div className="flex min-w-0 flex-1 flex-col gap-1 px-1">
                     <p className="text-[0.75rem] break-words">
                       {entry.invite.leaders.length > 0
@@ -875,6 +1260,71 @@ function TeamInboxButton({
               </li>
             ))}
           </ul>
+          {/* 「全部」里先接着画回执、@、处理过的请求，「交给我的」带小标题放最后。 */}
+          {inbox.supported && filter === "all" && inbox.error !== null && (
+            <InboxItemsError message={inbox.error} onRetry={inbox.reload} />
+          )}
+          {relatedShown && inboxItems !== null && (
+            <InboxItemList
+              items={inboxItems.related}
+              onOpen={openItem}
+              onMarkRead={markItemRead}
+            />
+          )}
+          {(handoffList.length > 0 ||
+            (showHandoffs && handoffsError !== null)) && (
+            <section
+              data-team-inbox-handoffs=""
+              aria-label={ct("inboxHandoffsTitle")}
+              className="flex flex-col gap-px pt-1"
+            >
+              <h3 className="px-2 py-1 text-[0.6875rem] font-medium text-muted-foreground">
+                {ct("inboxHandoffsTitle")}
+              </h3>
+              {handoffsError !== null && (
+                <div className="flex flex-col items-start gap-1 px-2 py-1 text-[0.75rem] text-destructive">
+                  <span className="break-words">
+                    {ct("inboxHandoffsFailed", { message: handoffsError })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={loadHandoffs}
+                    className="rounded px-1 text-primary underline-offset-2 hover:underline"
+                  >
+                    {t("retry")}
+                  </button>
+                </div>
+              )}
+              <ul className="flex flex-col gap-px">
+                {handoffList.map((item) => (
+                  <li
+                    key={item.project}
+                    data-inbox-handoff={item.project}
+                    className="flex min-w-0 flex-col items-start gap-0.5 rounded-[0.625rem] px-2 py-1"
+                  >
+                    <span
+                      dir="auto"
+                      className="w-full truncate text-[0.8125rem]"
+                    >
+                      {item.project}
+                    </span>
+                    <span className="text-[0.6875rem] text-muted-foreground">
+                      {handoffLine(item, locale, ct)}
+                    </span>
+                    {item.handoffs[0]?.doc && portalUrl && (
+                      <button
+                        type="button"
+                        onClick={() => openPortalPage(portalUrl, "/me")}
+                        className="rounded text-[0.6875rem] text-primary underline-offset-2 hover:underline"
+                      >
+                        {ct("inboxHandoffDoc")}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </div>
       </PopoverContent>
     </Popover>
@@ -884,7 +1334,10 @@ function TeamInboxButton({
 function InboxEntryText({
   entry,
 }: {
-  entry: Exclude<InboxEntry, { kind: "group" } | { kind: "invite" }>
+  entry: Exclude<
+    InboxEntry,
+    { kind: "group" } | { kind: "invite" } | { kind: "project" }
+  >
 }) {
   const t = useTranslations("CoworkTeam")
   if (entry.kind === "share") {

@@ -1,19 +1,23 @@
 // Where "Sign in" goes for an agent (AI QA #158).
 //
 // Behind the Cowork portal, the credentials of Claude Code, Codex and Grok are
-// the employee's AI accounts in the portal ("My account → AI accounts", cowork
+// the employee's accounts kept by the control plane (cowork
 // `src/runtime/codeg/accounts.ts` projects them into this server's agent
-// settings). The agent's own settings page here has no way to sign in to them,
-// so "Sign in" opens the portal's AI accounts in a new tab instead. Every other
-// agent, and every non-portal deployment, keeps the upstream target: the
-// agent's settings page.
+// settings). They are set up in Settings → Agents, in the "Models & accounts"
+// panel on top (`ai-accounts-panel.tsx`), so "Sign in" opens that page with the
+// agent's section expanded. Only a control plane too old to serve the panel
+// (no `ai_accounts` capability) still sends the user to the portal's page.
+// Every other agent, and every non-portal deployment, keeps the upstream
+// target: the agent's settings page.
 
 import { openSettingsWindow } from "@/lib/api"
 import { isRemoteDesktopWindow, openUrl } from "@/lib/platform"
 import { getServerBaseUrl } from "@/lib/transport"
 import type { AgentType } from "@/lib/types"
 import { COWORK_ACCOUNT_URL } from "./account"
+import { aiAccountsCapable, primeAiAccountsCapability } from "./ai-accounts"
 import { getCachedCoworkInfo, type CoworkInfo } from "./info"
+import { requestModelsAccounts } from "./models-accounts-link"
 
 /** The agents whose credentials the portal manages (cowork's `CODEG_AGENT`:
  *  claude → claude_code, codex → codex, grok → grok; ccr is claude_code). */
@@ -40,17 +44,23 @@ export function coworkAiAccountsUrl(agentType?: AgentType | null): string {
   return cli ? `${COWORK_AI_ACCOUNTS_URL}-${cli}` : COWORK_AI_ACCOUNTS_URL
 }
 
-/** Whether signing `agentType` in is the portal's job here. `info` defaults to
- *  the cached Cowork info; unknown (not loaded yet) reads as "not portal". */
+/** Whether `agentType`'s credentials are CoTeam's here (so "Sign in" is the
+ *  models & accounts panel, not the agent's own form). `info` defaults to the
+ *  cached Cowork info; unknown (not loaded yet) reads as "not portal".
+ *  When they are, this also asks the control plane once whether it serves the
+ *  panel: callers run this while drawing the button, so the answer is in by
+ *  the time it is clicked (a click cannot wait for a request — the browser
+ *  would block the window it opens). */
 export function signInViaPortal(
   agentType: AgentType | null | undefined,
   info: CoworkInfo | null = getCachedCoworkInfo()
 ): boolean {
-  return (
+  const managed =
     info?.portal === true &&
     agentType != null &&
     PORTAL_SIGN_IN_AGENTS.has(agentType)
-  )
+  if (managed) primeAiAccountsCapability()
+  return managed
 }
 
 /** Open the portal's AI accounts in a new tab (the system browser from a
@@ -64,11 +74,36 @@ export function openCoworkAiAccounts(agentType?: AgentType | null): void {
   })
 }
 
-/** "Sign in" for `agentType`: the portal's AI accounts when it manages them
- *  (see {@link signInViaPortal}), otherwise the agent's settings page. */
+/** Settings → Agents on `agentType`, with its section of the models &
+ *  accounts panel expanded when it has one. Works everywhere: without the
+ *  panel (a local desktop workspace, an old control plane) the page still has
+ *  the agent's own settings, or the note that points to the portal. */
+export function openModelsAccountsSettings(agentType?: AgentType | null): void {
+  requestModelsAccounts(agentType)
+  openSettingsWindow("agents", { agentType: agentType ?? null }).catch(
+    (err) => {
+      console.error("[cowork] open agent settings:", err)
+    }
+  )
+}
+
+/** Where CoTeam's accounts are set up: Settings, unless the control plane is
+ *  known to be too old to serve the panel there — then the portal's page, as
+ *  before. Not known yet reads as Settings. */
+export function openModelsAndAccounts(agentType?: AgentType | null): void {
+  if (aiAccountsCapable() === false) {
+    openCoworkAiAccounts(agentType)
+    return
+  }
+  openModelsAccountsSettings(agentType)
+}
+
+/** "Sign in" for `agentType`: models & accounts when CoTeam manages its
+ *  credentials (see {@link signInViaPortal}), otherwise the agent's settings
+ *  page. */
 export function openAgentSignIn(agentType: AgentType | null | undefined): void {
   if (signInViaPortal(agentType)) {
-    openCoworkAiAccounts(agentType)
+    openModelsAndAccounts(agentType)
     return
   }
   openSettingsWindow("agents", { agentType: agentType ?? null }).catch(

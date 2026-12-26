@@ -1,11 +1,14 @@
 "use client"
 
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
+  type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
 } from "react"
@@ -18,6 +21,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  CircleStop,
   Copy,
   Download,
   Eye,
@@ -105,6 +109,7 @@ import {
   acpInstallUvTool,
   acpGetAgentStatus,
   acpListAgents,
+  acpListConnections,
   acpPreflight,
   acpPrepareNpxAgent,
   acpReorderAgents,
@@ -142,6 +147,7 @@ import type {
   OpenCodeCredentialChange,
   OpenCodeIntegration,
   PreflightResult,
+  RunningInstall,
 } from "@/lib/types"
 import {
   HERMES_PROVIDERS,
@@ -194,11 +200,46 @@ import {
 } from "@/lib/opencode-connect"
 import { parseJsoncObject, patchJsoncText } from "@/lib/jsonc-edit"
 import { toErrorMessage } from "@/lib/app-error"
+import { ManagedAccountCard } from "@/components/cowork/managed-account-card"
+import { useManagedEnvKeys, useSelfCcrState } from "@/lib/cowork/ai-accounts"
 import { SYSTEM_INSTRUCTIONS_EDITOR_OFFERED } from "@/lib/cowork/features"
-import { getInstallErrorHintKey } from "@/lib/agent-install-error"
+import { useCoworkText } from "@/lib/cowork/i18n"
+import {
+  getInstallErrorHintKey,
+  isInstallStopped,
+} from "@/lib/agent-install-error"
+import { scrollRowIntoList } from "@/lib/scroll-row-into-list"
+import {
+  agentInstallStatus,
+  agentListGroup,
+  hasInstallEvidence,
+  isAgentPlatformUnsupported,
+  splitAgentList,
+  type AgentInstallFacts,
+} from "@/lib/agent-install-state"
 import { useAgentInstallStream } from "@/hooks/use-agent-install-stream"
 import { useProviderModels } from "@/hooks/use-provider-models"
+import { AgentEnvTextarea } from "@/components/settings/agent-env-textarea"
+import { AskDialog } from "@/components/settings/ask-dialog"
+import { NoModelProviderHint } from "@/components/settings/no-model-provider-hint"
+import {
+  PanelRereadProvider,
+  PanelUnsavedProvider,
+} from "@/components/settings/panel-unsaved"
+import { UnsavedQuestion } from "@/components/settings/unsaved-question"
 import { ClaudePickerModelsField } from "@/components/settings/claude-model-fields"
+import { useClaudeDraft } from "@/components/settings/claude-draft-guard"
+import {
+  ClaudeSettingsCard,
+  type ClaudeSettingsSavedInfo,
+} from "@/components/settings/claude-settings-card"
+import { useClaudeSettingsSupported } from "@/hooks/use-claude-settings"
+import { useLatestCall } from "@/hooks/use-latest-call"
+import { useRunningInstalls } from "@/hooks/use-running-installs"
+import { useStopInstall } from "@/hooks/use-stop-install"
+import { useUnsaved } from "@/hooks/use-unsaved"
+import { useModelProviderChanges } from "@/stores/model-provider-changes-store"
+import { saveClaudeSettings } from "@/lib/claude-settings-api"
 import {
   ModelIdInputWithFetch,
   ModelIdListField,
@@ -384,6 +425,22 @@ type RunningActionKind =
   | "upgrade_latest"
   | "install_uv"
   | "upgrade_system"
+
+const isUninstallKind = (kind: RunningActionKind | undefined): boolean =>
+  kind === "uninstall_binary" || kind === "uninstall_npx"
+
+/** 别处点的那次在做什么 → 这一页哪个按钮该转圈 */
+function runningActionKindOf(
+  agent: AcpAgentInfo,
+  action: RunningInstall["action"]
+): RunningActionKind {
+  const binary = agent.distribution_type === "binary"
+  if (action === "uninstall") {
+    return binary ? "uninstall_binary" : "uninstall_npx"
+  }
+  if (action === "install") return binary ? "download_binary" : "install_npx"
+  return agent.distribution_type === "system" ? "upgrade_system" : "upgrade_npx"
+}
 
 type UiFixAction =
   | FixAction
@@ -3819,6 +3876,18 @@ export function patchEnvByImportantKey(
   return patchEnvText(envText, { [CLAUDE_MODEL_ENV_KEYS[key]]: value })
 }
 
+// Cowork fork（抢先版 7a）：这一项读写的环境变量（第一个是写的，其余是只读的别名）。
+// 门户模式下其中有归 CoTeam 管的，这一项的输入就只读。
+export function importantEnvKeysOf(
+  agentType: AgentType,
+  key: ImportantConfigKey
+): string[] {
+  if (key === "apiBaseUrl" || key === "apiKey" || key === "model") {
+    return importantEnvKeysByAgent(agentType)[key]
+  }
+  return [CLAUDE_MODEL_ENV_KEYS[key]]
+}
+
 function applyImportantFieldToDraft(
   draft: AgentDraft,
   key: ImportantConfigKey,
@@ -3905,7 +3974,17 @@ function parseHermesConfig(configText: string): HermesDraftValues {
   }
 }
 
+// Drafts exactly as `buildAgentDraft` returned them: every edit goes through
+// `setDrafts` with a new object, so membership means "nobody has touched it".
+const untouchedDrafts = new WeakSet<AgentDraft>()
+
 function buildAgentDraft(agent: AcpAgentInfo): AgentDraft {
+  const draft = buildAgentDraftFields(agent)
+  untouchedDrafts.add(draft)
+  return draft
+}
+
+function buildAgentDraftFields(agent: AcpAgentInfo): AgentDraft {
   const configText =
     typeof agent.config_json === "string" && agent.config_json.trim()
       ? agent.config_json
@@ -4109,6 +4188,349 @@ function buildAgentDraft(agent: AcpAgentInfo): AgentDraft {
     hermesSetupCommand: hermesValues?.setupCommand ?? "",
     hermesModelCommand: hermesValues?.modelCommand ?? "",
   }
+}
+
+// 没保存的改动：离开这一页时先问的就是它（设置菜单收尾，第 4 项）。
+//
+// 草稿里的一项，和下面两样都不一样才算没保存：
+//   - 人动它之前的样子（`before`：第一次改的时候留下的那一份草稿）。改了又改回
+//     去的不算。存过的那几项，「动它之前」从存下去的算起（`draftBeforeEdit`）：
+//     存好以后再改回最早的样子，磁盘上已经不是那样了，要算；
+//   - 磁盘上现在的样子（拿 `agents` 里的那一条重新建一份草稿）。每条保存成功以
+//     后都把存下去的写回 `agents`，所以存好了的不算，只存了一半的（存了环境变
+//     量、没存配置）还算。
+// 两样都要：存下去的不一定和框里的一样（整页的保存是按各个框拼出来再发的，绑了
+// 供应商以后「模型」跟着供应商走，人没碰过的那一项就和磁盘对不上了）。
+// 没有按「哪个按钮存哪几项」一处处去记：这一页的保存按钮有二十来个，记漏一个
+// 就会漏问。
+
+// 草稿自己带着「读进来时是什么」的那几项，和它自己带的那一份比：保存时也是这样
+// 决定发不发的，它们存下去以后 `agents` 不一定跟着变。
+const DRAFT_OWN_BASELINE: Partial<Record<keyof AgentDraft, keyof AgentDraft>> =
+  {
+    systemInstructionsText: "systemInstructionsBaseline",
+    claudePickerModels: "claudePickerModelsBaseline",
+    grokCustomReasoningEfforts: "grokCustomReasoningEffortsBaseline",
+    grokCustomExtraModels: "grokCustomExtraModelsBaseline",
+  }
+// 不是人填的：读进来时的样子、只给人看的诊断
+const DRAFT_NOT_TYPED = new Set<keyof AgentDraft>([
+  "systemInstructionsBaseline",
+  "claudePickerModelsBaseline",
+  "grokCustomReasoningEffortsBaseline",
+  "grokCustomExtraModelsBaseline",
+  "codexSandboxBaseline",
+  "codexSandboxShadowed",
+  "codexSandboxHasPermissionsTable",
+  "codexConfigTomlBaseline",
+])
+
+// 环境变量存下去的只有 `KEY=VALUE`：注释、空行、先后都不存，不算改动。还没打完
+// 的一行（没有等号）存不下去，但那是人正在打的字，要算
+function envTextForCompare(envText: string): string {
+  const pairs = Object.entries(parseEnvText(envText)).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  )
+  const unfinished = envText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#") && line.indexOf("=") <= 0)
+  return JSON.stringify([pairs, unfinished])
+}
+
+function draftValueForCompare(key: keyof AgentDraft, value: unknown): string {
+  if (typeof value !== "string") return JSON.stringify(value) ?? ""
+  if (key === "envText") return envTextForCompare(value)
+  // 写法不同、内容一样的 JSON 存下去是同一份；读不出来的按原文比
+  if (key === "configText") return normalizeConfigText(value)
+  return value.trim()
+}
+
+const sameDraftValue = (key: keyof AgentDraft, a: unknown, b: unknown) =>
+  draftValueForCompare(key, a) === draftValueForCompare(key, b)
+
+// 磁盘上的样子，一条 `agents` 只建一次
+const agentDraftsOnDisk = new WeakMap<AcpAgentInfo, AgentDraft>()
+function agentDraftOnDisk(agent: AcpAgentInfo): AgentDraft {
+  let onDisk = agentDraftsOnDisk.get(agent)
+  if (!onDisk) {
+    onDisk = buildAgentDraftFields(agent)
+    agentDraftsOnDisk.set(agent, onDisk)
+  }
+  return onDisk
+}
+
+// 查过、没有没保存改动的草稿。人再改一个字就是另一份草稿了，所以还是这一份就
+// 说明查过以后没动过：这时磁盘上被别处改了（上面的面板换了账户、另一个窗口存
+// 了），不是这里没保存
+const draftsSeenSaved = new WeakSet<AgentDraft>()
+
+// 上一次查这份草稿时，磁盘上是什么样
+const diskSeenBy = new WeakMap<AgentDraft, AgentDraft>()
+
+/** 这份草稿里有没有还没存下去的改动。`before`：人动它之前的样子 */
+function agentDraftUnsaved(
+  draft: AgentDraft,
+  agent: AcpAgentInfo,
+  before: AgentDraft | undefined
+): boolean {
+  if (untouchedDrafts.has(draft) || draftsSeenSaved.has(draft)) return false
+  let onDisk = agentDraftOnDisk(agent)
+  // 环境变量的草稿不全是存着的原样：Grok 的补一行登录方式，Codex 用订阅登录的去掉
+  // 密钥。人把整框换掉存下去，就只和原样对得上
+  const envAsSaved = envMapToText(agent.env)
+  if (sameDraftValue("envText", draft.envText, envAsSaved)) {
+    onDisk = { ...onDisk, envText: envAsSaved }
+  }
+  diskSeenBy.set(draft, onDisk)
+  for (const key of Object.keys(draft) as (keyof AgentDraft)[]) {
+    if (DRAFT_NOT_TYPED.has(key)) continue
+    const own = DRAFT_OWN_BASELINE[key]
+    if (own) {
+      if (!sameDraftValue(key, draft[key], draft[own])) return true
+      continue
+    }
+    if (before && sameDraftValue(key, draft[key], before[key])) continue
+    if (!sameDraftValue(key, draft[key], onDisk[key])) return true
+  }
+  draftsSeenSaved.add(draft)
+  return false
+}
+
+/** 草稿 `was` 又要被改了：它「动之前的样子」现在是什么 */
+function draftBeforeEdit(
+  was: AgentDraft,
+  before: AgentDraft | undefined
+): AgentDraft | undefined {
+  // 整份都没有没保存的：从这一份算起
+  if (untouchedDrafts.has(was) || draftsSeenSaved.has(was)) return was
+  const onDisk = diskSeenBy.get(was)
+  if (!before || !onDisk) return before
+  // 只存了一部分的：和磁盘对上了的那几项从现在的算起，别的不动
+  const inSync = (Object.keys(was) as (keyof AgentDraft)[]).filter(
+    (key) =>
+      sameDraftValue(key, was[key], onDisk[key]) &&
+      !sameDraftValue(key, was[key], before[key])
+  )
+  if (inSync.length === 0) return before
+  return {
+    ...before,
+    ...Object.fromEntries(inSync.map((key) => [key, was[key]])),
+  }
+}
+
+/**
+ * 草稿里供应商管的那几项换成 `provider` 这一行的：地址、密钥、模型，连同环境变量
+ * 和原始配置里对应的键。别的都不动。
+ *
+ * `keepModel`：模型那几项不换。供应商只改了地址或密钥时用，人在这里改了还没存的
+ * 模型留着。
+ */
+function draftOnProvider(
+  draft: AgentDraft,
+  agentType: AgentType,
+  provider: ModelProviderInfo | null,
+  keepModel = false
+): AgentDraft {
+  const apiUrl = provider?.api_url ?? ""
+  const apiKey = provider?.api_key ?? ""
+  const patchEnv = (
+    envText: string,
+    patch: Partial<Record<ImportantConfigKey, string>>
+  ) =>
+    (Object.entries(patch) as [ImportantConfigKey, string][]).reduce(
+      (text, [key, value]) =>
+        patchEnvByImportantKey(agentType, text, key, value),
+      envText
+    )
+
+  if (agentType === "claude_code") {
+    // Provider's model fields are authoritative: missing/empty keys clear
+    // the corresponding draft + env value. The custom model option travels with
+    // the provider's model JSON, authoritative like the six model fields.
+    const row = parseClaudeProviderModel(provider?.model ?? null)
+    const models = keepModel
+      ? {
+          claudeMainModel: draft.claudeMainModel,
+          claudeReasoningModel: draft.claudeReasoningModel,
+          claudeDefaultHaikuModel: draft.claudeDefaultHaikuModel,
+          claudeDefaultSonnetModel: draft.claudeDefaultSonnetModel,
+          claudeDefaultOpusModel: draft.claudeDefaultOpusModel,
+          claudeDefaultFableModel: draft.claudeDefaultFableModel,
+          claudeCustomModelOption: draft.claudeCustomModelOption,
+          claudeCustomModelOptionName: draft.claudeCustomModelOptionName,
+          claudeCustomModelOptionDescription:
+            draft.claudeCustomModelOptionDescription,
+        }
+      : {
+          claudeMainModel: row.main ?? "",
+          claudeReasoningModel: row.reasoning ?? "",
+          claudeDefaultHaikuModel: row.haiku ?? "",
+          claudeDefaultSonnetModel: row.sonnet ?? "",
+          claudeDefaultOpusModel: row.opus ?? "",
+          claudeDefaultFableModel: row.fable ?? "",
+          claudeCustomModelOption: row.customOption ?? "",
+          claudeCustomModelOptionName: row.customOptionName ?? "",
+          claudeCustomModelOptionDescription: row.customOptionDescription ?? "",
+        }
+    return {
+      ...draft,
+      apiBaseUrl: apiUrl,
+      apiKey,
+      ...models,
+      envText: patchEnv(draft.envText, {
+        apiBaseUrl: apiUrl,
+        apiKey,
+        ...models,
+      }),
+      configText: patchImportantConfigText(agentType, draft.configText, {
+        apiBaseUrl: apiUrl,
+        apiKey,
+        model: draft.model,
+        ...models,
+      }).configText,
+    }
+  }
+
+  if (agentType === "codex") {
+    // The provider stores a structured model config. The save publishes
+    // what it makes — the catalog, `model_catalog_json`, root `model` —
+    // from the provider's row; the draft only mirrors the endpoint.
+    const codexAuthJsonText = patchCodexAuthJsonText(draft.codexAuthJsonText, {
+      apiKey,
+      authMode: null,
+    }).authJsonText
+    const codexConfigTomlText = patchCodexConfigTomlText(
+      draft.codexConfigTomlText,
+      { modelProvider: CODEX_DEFAULT_MODEL_PROVIDER, apiBaseUrl: apiUrl }
+    )
+    const list = parseCodexModelConfig(provider?.model ?? null)
+    const models = keepModel
+      ? { model: draft.model, codexModelList: draft.codexModelList }
+      : {
+          model: list.default ?? list.customs[0]?.slug ?? "",
+          codexModelList: list,
+        }
+    return {
+      ...draft,
+      apiBaseUrl: apiUrl,
+      apiKey,
+      ...models,
+      codexAuthJsonText,
+      codexConfigTomlText,
+      codexModelProvider: CODEX_DEFAULT_MODEL_PROVIDER,
+      codexProviderOptions: extractCodexImportantValues(
+        codexAuthJsonText,
+        codexConfigTomlText
+      ).providerOptions,
+      envText: patchEnvText(draft.envText, {
+        OPENAI_API_KEY: apiKey,
+        OPENAI_BASE_URL: apiUrl,
+        ...(keepModel ? {} : { OPENAI_MODEL: models.model }),
+      }),
+    }
+  }
+
+  if (agentType === "gemini") {
+    const model = keepModel ? draft.model : (provider?.model?.trim() ?? "")
+    const envText = patchGeminiEnvText(draft.envText, {
+      apiBaseUrl: apiUrl,
+      geminiApiKey: apiKey,
+    })
+    return {
+      ...draft,
+      apiBaseUrl: apiUrl,
+      apiKey,
+      geminiApiKey: apiKey,
+      model,
+      // Always overwrite GEMINI_MODEL with the provider's value (empty
+      // string clears it).
+      envText: keepModel
+        ? envText
+        : patchEnvText(envText, { GEMINI_MODEL: model }),
+      configText: patchGeminiConfigText(draft.configText, {
+        apiBaseUrl: apiUrl,
+        geminiApiKey: apiKey,
+      }).configText,
+    }
+  }
+
+  return draft
+}
+
+type AgentDrafts = Partial<Record<AgentType, AgentDraft>>
+
+/** 原始配置写得对不对。OpenCode 的可以带注释 */
+function configTextError(agentType: AgentType, text: string): string | null {
+  return agentType === "open_code"
+    ? parseJsoncObject(text).error
+    : parseConfigJsonText(text).error
+}
+
+/**
+ * 重读回来的这一条 `fresh` 上，草稿该是什么样：没有没保存的改动，磁盘上又不一样
+ * 了，就照磁盘重建；手上有没保存的、或者两边一样（只多了注释）的，还是原来那份。
+ * `agent`：重读之前页面上的那一条，有没有没保存的按它算。
+ */
+function draftAfterReread(
+  draft: AgentDraft,
+  before: AgentDraft | undefined,
+  agent: AcpAgentInfo | undefined,
+  fresh: AcpAgentInfo
+): AgentDraft {
+  if (untouchedDrafts.has(draft)) return buildAgentDraft(fresh)
+  if (!agent || agentDraftUnsaved(draft, agent, before)) return draft
+  const onDisk = agentDraftOnDisk(fresh)
+  const same = (Object.keys(onDisk) as (keyof AgentDraft)[]).every((key) =>
+    sameDraftValue(key, draft[key], onDisk[key])
+  )
+  return same ? draft : buildAgentDraft(fresh)
+}
+
+/**
+ * 磁盘上存着的有没有变。装没装、什么版本这些不算；环境变量的先后也不算（刚存完
+ * 的按框里的先后，服务端读回来的按字母）。
+ */
+function savedAgentKey(agent: AcpAgentInfo): string {
+  const saved: Partial<AcpAgentInfo> = { ...agent }
+  delete saved.installed_version
+  delete saved.registry_version
+  delete saved.available
+  delete saved.sort_order
+  return JSON.stringify([
+    envTextForCompare(envMapToText(agent.env)),
+    Object.entries({ ...saved, env: null }).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0
+    ),
+  ])
+}
+
+/**
+ * 草稿，和每份草稿「人动它之前的样子」。放在一个状态里：换草稿的那一下，改之前
+ * 的那一份就留下来了，改草稿的那些地方不用各自去记。
+ */
+function reduceDrafts(
+  state: { drafts: AgentDrafts; before: AgentDrafts },
+  update:
+    | AgentDrafts
+    | ((drafts: AgentDrafts, before: AgentDrafts) => AgentDrafts)
+): { drafts: AgentDrafts; before: AgentDrafts } {
+  const drafts =
+    typeof update === "function" ? update(state.drafts, state.before) : update
+  if (drafts === state.drafts) return state
+  const before = { ...state.before }
+  for (const type of Object.keys(drafts) as AgentType[]) {
+    const was = state.drafts[type]
+    if (was && was !== drafts[type]) {
+      before[type] = draftBeforeEdit(was, before[type])
+    }
+  }
+  return { drafts, before }
+}
+
+/** 几个名字排成一句里的一串：中文、日文用顿号，别的用逗号 */
+function listOfNames(names: string[], locale: string): string {
+  return names.join(/^(zh|ja)\b/.test(locale) ? "、" : ", ")
 }
 
 function compareVersion(a: string, b: string): number {
@@ -4499,7 +4921,7 @@ export function buildVersionCheck(
       status: "fail",
       message: acpText(
         "version.systemMissing",
-        "Not found on this machine. Install it with the official installer, then refresh."
+        "Not found. Install it with the official installer on the machine running CoTeam, then refresh."
       ),
       fixes: agent.install_url
         ? [
@@ -4581,7 +5003,7 @@ export function buildVersionCheck(
   // this platform). uvx runs everywhere — a uvx agent that reaches here (uv
   // treated as ready, i.e. preflight unknown) falls through to an actionable
   // install rather than a dead-end "unsupported" message.
-  if (!agent.available && agent.distribution_type !== "uvx") {
+  if (isAgentPlatformUnsupported(agent)) {
     return {
       check_id: "version_status",
       label: acpText("version.statusLabel", "Version Status"),
@@ -4861,8 +5283,10 @@ interface AgentReorderItemProps {
   onDragStart: (agentType: AgentType) => void
   onDragEnd: () => void
   onSelect: (agentType: AgentType) => void
+  /** 「可以添加的智能体」那一组的行：不参加拖动排序，`startDrag` 是 null */
+  plain?: boolean
   children: (
-    startDrag: (event: PointerEvent<HTMLButtonElement>) => void
+    startDrag: ((event: PointerEvent<HTMLButtonElement>) => void) | null
   ) => ReactNode
 }
 
@@ -4874,6 +5298,7 @@ function AgentReorderItem({
   onDragStart,
   onDragEnd,
   onSelect,
+  plain = false,
   children,
 }: AgentReorderItemProps) {
   const dragControls = useDragControls()
@@ -4887,6 +5312,34 @@ function AgentReorderItem({
     [dragControls]
   )
 
+  const itemClassName = cn(
+    "rounded-lg border bg-card p-3 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+    selected && "border-primary/60 bg-primary/5",
+    dragging === agent.agent_type && "border-primary/60 bg-primary/5"
+  )
+  const selectOnKey = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return
+    if (event.key !== "Enter" && event.key !== " ") return
+    event.preventDefault()
+    onSelect(agent.agent_type)
+  }
+
+  if (plain) {
+    return (
+      <section
+        data-agent-type={agent.agent_type}
+        className={itemClassName}
+        tabIndex={0}
+        onClick={() => {
+          onSelect(agent.agent_type)
+        }}
+        onKeyDown={selectOnKey}
+      >
+        {children(null)}
+      </section>
+    )
+  }
+
   return (
     <Reorder.Item
       as="section"
@@ -4897,11 +5350,7 @@ function AgentReorderItem({
       dragControls={dragControls}
       dragMomentum={false}
       layout="position"
-      className={cn(
-        "rounded-lg border bg-card p-3 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
-        selected && "border-primary/60 bg-primary/5",
-        dragging === agent.agent_type && "border-primary/60 bg-primary/5"
-      )}
+      className={itemClassName}
       tabIndex={0}
       onDragStart={() => {
         onDragStart(agent.agent_type)
@@ -4910,22 +5359,64 @@ function AgentReorderItem({
       onClick={() => {
         onSelect(agent.agent_type)
       }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return
-        if (event.key !== "Enter" && event.key !== " ") return
-        event.preventDefault()
-        onSelect(agent.agent_type)
-      }}
+      onKeyDown={selectOnKey}
     >
       {children(startDrag)}
     </Reorder.Item>
   )
 }
 
-export function AcpAgentSettings() {
+/** 套一层，只为了收各家面板报上来的「有没保存的」（`panel-unsaved.ts`） */
+export function AcpAgentSettings({
+  active = true,
+}: {
+  /** 这一页在不在前面。「模型供应商」标签在前面时它只是藏着，没卸载
+   *  （`agents-page.tsx`）；回到前面时把那边可能改过的重读一遍。 */
+  active?: boolean
+} = {}) {
+  const [unsavedPanels, setUnsavedPanels] = useState<ReadonlySet<string>>(
+    () => new Set()
+  )
+  const report = useCallback((panel: string, dirty: boolean) => {
+    setUnsavedPanels((prev) => {
+      if (prev.has(panel) === dirty) return prev
+      const next = new Set(prev)
+      if (dirty) next.add(panel)
+      else next.delete(panel)
+      return next
+    })
+  }, [])
+  // 从别的标签回来过几次：自己读文件的面板跟着重读（`usePanelReread`）
+  const [rereads, setRereads] = useState(0)
+  const [wasActive, setWasActive] = useState(active)
+  if (active !== wasActive) {
+    setWasActive(active)
+    if (active) setRereads(rereads + 1)
+  }
+  return (
+    <PanelUnsavedProvider value={report}>
+      <PanelRereadProvider value={rereads}>
+        <AgentSettingsPage
+          active={active}
+          panelUnsaved={unsavedPanels.size > 0}
+        />
+      </PanelRereadProvider>
+    </PanelUnsavedProvider>
+  )
+}
+
+function AgentSettingsPage({
+  active,
+  panelUnsaved,
+}: {
+  active: boolean
+  /** 看着的这个智能体，有面板自己管的字没保存 */
+  panelUnsaved: boolean
+}) {
   const ime = useImeGuard()
   const locale = useLocale()
   const t = useTranslations("AcpAgentSettings")
+  const tUnsaved = useTranslations("SkillsPage.mine.unsaved")
   const tCatalogScoped = useTranslations("CodexModelEditor.catalogSource")
   const tCatalog = tCatalogScoped as unknown as CodexCatalogTranslator
   const tModels = useTranslations("ProviderModels")
@@ -4955,6 +5446,16 @@ export function AcpAgentSettings() {
   const [runningActionKind, setRunningActionKind] = useState<
     Partial<Record<AgentType, RunningActionKind>>
   >({})
+  // 停得掉的那一次：自己点的在请求回来之前，别处点的在服务端的名单里
+  const [runningTasks, setRunningTasks] = useState<
+    Partial<Record<AgentType, { id: string; stopping: boolean }>>
+  >({})
+  const {
+    asked: stopAsked,
+    isSent: isInstallSent,
+    send: sendInstall,
+    stop: stopTask,
+  } = useStopInstall()
   const [savingEnv, setSavingEnv] = useState<
     Partial<Record<AgentType, boolean>>
   >({})
@@ -4996,8 +5497,19 @@ export function AcpAgentSettings() {
   const [selectedAgentType, setSelectedAgentType] = useState<AgentType | null>(
     null
   )
-  const [drafts, setDrafts] = useState<Partial<Record<AgentType, AgentDraft>>>(
-    {}
+  // 换看另一个智能体：页面管的草稿还在，不问；面板里的字会没，要问
+  const [switchTo, setSwitchTo] = useState<AgentType | null>(null)
+  const selectAgent = useCallback(
+    (agentType: AgentType) => {
+      if (panelUnsaved && agentType !== selectedAgentType) {
+        setSwitchTo(agentType)
+      } else setSelectedAgentType(agentType)
+    },
+    [panelUnsaved, selectedAgentType]
+  )
+  const [{ drafts, before: draftsBefore }, setDrafts] = useReducer(
+    reduceDrafts,
+    { drafts: {}, before: {} }
   )
   const [configErrors, setConfigErrors] = useState<
     Partial<Record<AgentType, string | null>>
@@ -5032,6 +5544,10 @@ export function AcpAgentSettings() {
   // `ccr` wrapper probe for the Claude Code launcher card; null until loaded.
   const [claudeCcrStatus, setClaudeCcrStatus] =
     useState<ClaudeCcrStatus | null>(null)
+  // Cowork fork: Claude Code has a card of its own on a server that can save
+  // its settings one by one; an older one keeps the panels below.
+  const claudeSettingsSupported = useClaudeSettingsSupported()
+  const claude = useClaudeDraft()
   const [openCodeCatalogLoading, setOpenCodeCatalogLoading] = useState(false)
   // True once the catalog fetch has settled at least once (success OR failure).
   // Gates "Add custom provider" so the catalog-id collision check runs against a
@@ -5067,6 +5583,34 @@ export function AcpAgentSettings() {
   >(null)
   const [dragging, setDragging] = useState<AgentType | null>(null)
   const [reordering, setReordering] = useState(false)
+  // 现在有会话连着的智能体：读不出版本、但启用着而且正在用的，列表里算在用
+  const [sessionAgentTypes, setSessionAgentTypes] = useState<
+    ReadonlySet<AgentType>
+  >(() => new Set())
+  // 「可以添加的智能体」那一组：点过标题以后按点的来，没点过是 null
+  const [addableToggled, setAddableToggled] = useState<boolean | null>(null)
+  // 该不该把选中的那一行滚进视野：选中变了、直达地址进来时记一笔，滚完清掉
+  const scrollToSelectedRef = useRef(false)
+  // 直达地址进来一次加一：指到的本来就选中着时，别的都没变，靠它再滚一次
+  const [deepLinkArrivals, setDeepLinkArrivals] = useState(0)
+  useEffect(() => {
+    let alive = true
+    // 问不到就当没有：只影响读不出版本的那几个排在哪一组
+    Promise.resolve()
+      .then(() => acpListConnections())
+      .then((connections) => {
+        if (!alive || !Array.isArray(connections)) return
+        setSessionAgentTypes(
+          new Set(connections.map((connection) => connection.agent_type))
+        )
+      })
+      .catch((err: unknown) => {
+        console.warn("[Settings] list connections failed:", err)
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
   const pendingOrderRef = useRef<AgentType[] | null>(null)
   const busyActionRef = useRef<Set<AgentType>>(new Set())
   const handledSearchAgentRef = useRef<string | null>(null)
@@ -5099,6 +5643,41 @@ export function AcpAgentSettings() {
       null,
     [selectedAgentType, sortedAgents]
   )
+  // 列表分两组（设置页体检第 7 条）：在用的放上面；没装的收进「可以添加的
+  // 智能体」，默认收起。规则在 lib/agent-install-state.ts，首页的橙点也问它。
+  // 一个智能体装没装的依据：分组和行上的徽标拿的是同一份
+  const installFactsOf = useCallback(
+    (agentType: AgentType): AgentInstallFacts => ({
+      evidence: hasInstallEvidence(checkState[agentType]?.result?.checks),
+      hasSession: sessionAgentTypes.has(agentType),
+    }),
+    [checkState, sessionAgentTypes]
+  )
+  const { inUse: inUseAgents, addable: addableAgents } = useMemo(() => {
+    const { inUse, addable } = splitAgentList(sortedAgents, (agent) =>
+      agentListGroup(agent, installFactsOf(agent.agent_type))
+    )
+    // 这个平台用不了的排在那一组最后面：前面的都是装一下就能用的
+    const unsupported = (agent: AcpAgentInfo) =>
+      agentInstallStatus(agent, installFactsOf(agent.agent_type)) ===
+      "unsupported"
+    return {
+      inUse,
+      addable: [
+        ...addable.filter((agent) => !unsupported(agent)),
+        ...addable.filter(unsupported),
+      ],
+    }
+  }, [installFactsOf, sortedAgents])
+  const addableAgentsRef = useRef(addableAgents)
+  useEffect(() => {
+    addableAgentsRef.current = addableAgents
+  }, [addableAgents])
+  // 没点过那一组的标题时：选中的智能体在里面就展开（直达地址指到没装的、
+  // 或者一个都没装），不在就收着
+  const addableOpen =
+    addableToggled ??
+    addableAgents.some((agent) => agent.agent_type === selectedAgentType)
   const agentTypesKey = useMemo(
     () =>
       [...new Set(agents.map((agent) => agent.agent_type))].sort().join(","),
@@ -5303,26 +5882,43 @@ export function AcpAgentSettings() {
       (agent) => agent.agent_type === requestedAgentType
     )
     if (matched) {
-      setSelectedAgentType(matched.agent_type)
+      selectAgent(matched.agent_type)
+      // 指到的在收起的那一组里也要看得到：回到「跟着选中的走」
+      setAddableToggled(null)
+      // 直达地址进来：滚到它（哪怕它本来就选中着）
+      scrollToSelectedRef.current = true
+      setDeepLinkArrivals((n) => n + 1)
     }
     handledSearchAgentRef.current = requestedAgentType
-  }, [requestedAgentType, sortedAgents])
+  }, [requestedAgentType, selectAgent, sortedAgents])
 
   // Bring the selected agent into view when the selection changes, and again
   // when a reload returns the list: it is unmounted while agents load and
   // comes back scrolled to the top. Changes to the list itself must not
   // scroll it — a drag reorders the agents on every row it passes, and
   // following the selected agent then pulls the list away from the pointer.
+  //
+  // 只在选中变了、列表重新读回来、或者直达地址进来时滚（这几样先记一笔
+  // `scrollToSelectedRef`）。点「可以添加的智能体」的标题展开、收起不算：那
+  // 只是看一眼下面有什么，列表不该跳回选中的那一行。
   useEffect(() => {
+    scrollToSelectedRef.current = true
+  }, [loadingAgents, selectedAgentType])
+  useEffect(() => {
+    if (!scrollToSelectedRef.current) return
     if (loadingAgents || !selectedAgentType) return
     const container = agentListRef.current
     if (!container) return
     const selected = container.querySelector<HTMLElement>(
       `[data-agent-type="${selectedAgentType}"]`
     )
+    // 选中的在「可以添加的智能体」里、那一组还没展开：行还不在，等它展开
+    //（`addableOpen` 变了会再来），那一笔先留着
     if (!selected) return
-    selected.scrollIntoView({ block: "nearest", behavior: "smooth" })
-  }, [loadingAgents, selectedAgentType])
+    scrollToSelectedRef.current = false
+    // 只滚列表自己：小手机上外面还有一层能滚的，带着它滚，人正看的那一段会被推走
+    scrollRowIntoList(container, selected)
+  }, [addableOpen, deepLinkArrivals, loadingAgents, selectedAgentType])
 
   useEffect(() => {
     if (sortedAgents.length === 0) {
@@ -5333,9 +5929,10 @@ export function AcpAgentSettings() {
       if (prev && sortedAgents.some((agent) => agent.agent_type === prev)) {
         return prev
       }
-      return sortedAgents[0].agent_type
+      // 默认选界面上的第一个：在用的排在前面
+      return (inUseAgents[0] ?? sortedAgents[0]).agent_type
     })
-  }, [sortedAgents])
+  }, [inUseAgents, sortedAgents])
 
   // Look up the selected agent's unreviewed latest release once per visit:
   // selecting it (by click, the first auto-select, or `?agent=`) is a visit,
@@ -5389,6 +5986,46 @@ export function AcpAgentSettings() {
       }, 150)
     },
     [t]
+  )
+
+  const takeClaudeSaved = useCallback(
+    ({ staleSessions, modelProviderId, picker }: ClaudeSettingsSavedInfo) => {
+      setAgents((prev) =>
+        prev.map((agent) =>
+          agent.agent_type === "claude_code"
+            ? {
+                ...agent,
+                ...(modelProviderId !== undefined
+                  ? { model_provider_id: modelProviderId }
+                  : {}),
+                ...(picker ? { claude_model_picker: picker } : {}),
+              }
+            : agent
+        )
+      )
+      reportAffectedSessions(staleSessions)
+    },
+    [reportAffectedSessions]
+  )
+
+  // The switch alone: `persistEnv` sends the whole environment with it, and
+  // for Claude Code that would store what its settings file sets as well.
+  const persistClaudeEnabled = useCallback(
+    async (enabled: boolean) => {
+      setSavingEnv((prev) => ({ ...prev, claude_code: true }))
+      try {
+        const saved = await saveClaudeSettings({ configFile: null, enabled })
+        setAgents((prev) =>
+          prev.map((agent) =>
+            agent.agent_type === "claude_code" ? { ...agent, enabled } : agent
+          )
+        )
+        reportAffectedSessions(saved.staleSessions)
+      } finally {
+        setSavingEnv((prev) => ({ ...prev, claude_code: false }))
+      }
+    },
+    [reportAffectedSessions]
   )
 
   const persistEnv = useCallback(
@@ -5567,8 +6204,8 @@ export function AcpAgentSettings() {
         agentType === "claude_code" ||
         agentType === "gemini" ||
         agentType === "open_claw"
+      const originalAgent = agents.find((a) => a.agent_type === agentType)
       if (usesMerge) {
-        const originalAgent = agents.find((a) => a.agent_type === agentType)
         // Diff even when the current config emptied to "" so removed keys still
         // produce null-deletion patches (`configForPersist` would otherwise be
         // "" → a null config_json no-op that leaves the stale key on disk).
@@ -5605,6 +6242,7 @@ export function AcpAgentSettings() {
               ? options.grokConfigTomlText
               : null,
           grok_structured: options?.grokStructured ?? null,
+          config_file_path: originalAgent?.config_file_path ?? null,
         })
         reportAffectedSessions(affected)
         setAgents((prev) =>
@@ -5705,6 +6343,72 @@ export function AcpAgentSettings() {
     [reseedAgentDraft]
   )
 
+  const noteRunningTask = useCallback(
+    (agentType: AgentType, id: string, stopping = false) =>
+      setRunningTasks((prev) =>
+        prev[agentType]?.id === id && prev[agentType]?.stopping === stopping
+          ? prev
+          : { ...prev, [agentType]: { id, stopping } }
+      ),
+    []
+  )
+  const forgetRunningTask = useCallback(
+    (agentType: AgentType) =>
+      setRunningTasks((prev) => ({ ...prev, [agentType]: undefined })),
+    []
+  )
+  /** 这一页自己发的安装、卸载：没回来之前停得掉 */
+  const sendStoppable = useCallback(
+    async <T,>(
+      agentType: AgentType,
+      taskId: string,
+      request: () => Promise<T>
+    ): Promise<T> => {
+      noteRunningTask(agentType, taskId)
+      try {
+        return await sendInstall(taskId, request)
+      } finally {
+        forgetRunningTask(agentType)
+      }
+    },
+    [forgetRunningTask, noteRunningTask, sendInstall]
+  )
+  /** 没做成。答是不是停掉的（这一页或者别的窗口点的停）：那不是出错，说一声就行 */
+  const reportInstallFailure = useCallback(
+    (
+      err: unknown,
+      name: string,
+      titles: { failed: string; stopped: string }
+    ): boolean => {
+      const message = toErrorMessage(err)
+      if (isInstallStopped(message)) {
+        toast.info(titles.stopped)
+        return true
+      }
+      const hintKey = getInstallErrorHintKey(message)
+      toast.error(titles.failed, {
+        description: hintKey ? t(hintKey, { name }) : message,
+      })
+      return false
+    },
+    [t]
+  )
+  /** 做到一半收场的：旧的可能已经没了，显示的版本照实际的来 */
+  const resyncInstalledVersion = useCallback(async (agentType: AgentType) => {
+    try {
+      const detected = await acpDetectAgentLocalVersion(agentType)
+      setAgents((prev) =>
+        prev.map((item) =>
+          item.agent_type === agentType
+            ? { ...item, installed_version: detected ?? null }
+            : item
+        )
+      )
+    } catch (err) {
+      console.error("[Settings] failed to resync installed version:", err)
+    }
+  }, [])
+
   const runBinaryAction = useCallback(
     async (
       agent: AcpAgentInfo,
@@ -5735,14 +6439,16 @@ export function AcpAgentSettings() {
       setStreamAgentType(agent.agent_type)
       await installStream.start(taskId)
       try {
-        if (clearCache) {
-          await acpClearBinaryCache(agent.agent_type)
-        }
-        await acpDownloadAgentBinary(
-          agent.agent_type,
-          taskId,
-          versionOverride ?? null
-        )
+        await sendStoppable(agent.agent_type, taskId, async () => {
+          if (clearCache) {
+            await acpClearBinaryCache(agent.agent_type)
+          }
+          await acpDownloadAgentBinary(
+            agent.agent_type,
+            taskId,
+            versionOverride ?? null
+          )
+        })
         await runPreflight(agent.agent_type)
         const detectedVersion = await acpDetectAgentLocalVersion(
           agent.agent_type
@@ -5766,36 +6472,20 @@ export function AcpAgentSettings() {
           }
         )
       } catch (err) {
-        const message = toErrorMessage(err)
-        toast.error(
-          t("toasts.agentActionFailed", {
+        const stopped = reportInstallFailure(err, agent.name, {
+          failed: t("toasts.agentActionFailed", {
             name: agent.name,
             action: actionLabel,
           }),
-          {
-            description: message,
-          }
-        )
-        if (clearCache) {
+          stopped: t("toasts.installStopped", { name: agent.name }),
+        })
+        if (clearCache || stopped) {
           // The cache was cleared before downloading, so a failure here may
           // have removed the previously working binary — resync local state so
           // the UI doesn't keep showing a phantom version.
-          try {
-            const detected = await acpDetectAgentLocalVersion(agent.agent_type)
-            setAgents((prev) =>
-              prev.map((item) =>
-                item.agent_type === agent.agent_type
-                  ? { ...item, installed_version: detected ?? null }
-                  : item
-              )
-            )
-          } catch (detectErr) {
-            console.error(
-              "[Settings] failed to resync installed version after binary install failure:",
-              detectErr
-            )
-          }
+          await resyncInstalledVersion(agent.agent_type)
         }
+        if (stopped) return
         throw err
       } finally {
         busyActionRef.current.delete(agent.agent_type)
@@ -5807,7 +6497,7 @@ export function AcpAgentSettings() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runPreflight, t, installStream.start]
+    [runPreflight, t, installStream.start, sendStoppable, reportInstallFailure]
   )
 
   const runNpxAction = useCallback(
@@ -5845,12 +6535,17 @@ export function AcpAgentSettings() {
       setStreamAgentType(agent.agent_type)
       await installStream.start(taskId)
       try {
-        const installedVersion = await acpPrepareNpxAgent(
+        const installedVersion = await sendStoppable(
           agent.agent_type,
-          agent.registry_version,
           taskId,
-          cleanFirst,
-          versionOverride ?? null
+          () =>
+            acpPrepareNpxAgent(
+              agent.agent_type,
+              agent.registry_version,
+              taskId,
+              cleanFirst,
+              versionOverride ?? null
+            )
         )
         setAgents((prev) =>
           prev.map((item) =>
@@ -5885,36 +6580,19 @@ export function AcpAgentSettings() {
           }
         )
       } catch (err) {
-        const message = toErrorMessage(err)
-        const hintKey = getInstallErrorHintKey(message)
-        toast.error(
-          t("toasts.agentActionFailed", {
+        const stopped = reportInstallFailure(err, agent.name, {
+          failed: t("toasts.agentActionFailed", {
             name: agent.name,
             action: actionLabel,
           }),
-          {
-            description: hintKey ? t(hintKey, { name: agent.name }) : message,
-          }
-        )
-        if (cleanFirst) {
+          stopped: t("toasts.installStopped", { name: agent.name }),
+        })
+        if (cleanFirst || stopped) {
           // Clean reinstall may have removed the old install before failing —
           // resync local state so the UI doesn't keep showing a phantom version.
-          try {
-            const detected = await acpDetectAgentLocalVersion(agent.agent_type)
-            setAgents((prev) =>
-              prev.map((item) =>
-                item.agent_type === agent.agent_type
-                  ? { ...item, installed_version: detected ?? null }
-                  : item
-              )
-            )
-          } catch (detectErr) {
-            console.error(
-              "[Settings] failed to resync installed version after upgrade failure:",
-              detectErr
-            )
-          }
+          await resyncInstalledVersion(agent.agent_type)
         }
+        if (stopped) return
         throw err
       } finally {
         busyActionRef.current.delete(agent.agent_type)
@@ -5926,7 +6604,7 @@ export function AcpAgentSettings() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runPreflight, t, installStream.start]
+    [runPreflight, t, installStream.start, sendStoppable, reportInstallFailure]
   )
 
   /**
@@ -5973,7 +6651,9 @@ export function AcpAgentSettings() {
       setStreamAgentType(agent.agent_type)
       await installStream.start(taskId)
       try {
-        await acpUninstallAgent(agent.agent_type, taskId)
+        await sendStoppable(agent.agent_type, taskId, () =>
+          acpUninstallAgent(agent.agent_type, taskId)
+        )
         setAgents((prev) =>
           prev.map((item) =>
             item.agent_type === agent.agent_type
@@ -5986,11 +6666,14 @@ export function AcpAgentSettings() {
           description: t("toasts.localVersionRemoved"),
         })
       } catch (err) {
-        const message = toErrorMessage(err)
-        const hintKey = getInstallErrorHintKey(message)
-        toast.error(t("toasts.uninstallFailed", { name: agent.name }), {
-          description: hintKey ? t(hintKey, { name: agent.name }) : message,
+        const stopped = reportInstallFailure(err, agent.name, {
+          failed: t("toasts.uninstallFailed", { name: agent.name }),
+          stopped: t("toasts.uninstallStopped", { name: agent.name }),
         })
+        if (stopped) {
+          await resyncInstalledVersion(agent.agent_type)
+          return
+        }
         throw err
       } finally {
         busyActionRef.current.delete(agent.agent_type)
@@ -6002,7 +6685,7 @@ export function AcpAgentSettings() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runPreflight, t, installStream.start]
+    [runPreflight, t, installStream.start, sendStoppable, reportInstallFailure]
   )
 
   // Install ONLY the uv runtime (uvx) — separate from preparing a uvx agent's
@@ -6023,17 +6706,22 @@ export function AcpAgentSettings() {
       setStreamAgentType(agent.agent_type)
       await installStream.start(taskId)
       try {
-        await acpInstallUvTool(taskId)
+        await sendStoppable(agent.agent_type, taskId, () =>
+          acpInstallUvTool(taskId)
+        )
         await runPreflight(agent.agent_type)
         toast.success(
           t("toasts.agentActionCompleted", { name: "uv", action: actionLabel })
         )
       } catch (err) {
-        const message = toErrorMessage(err)
-        toast.error(
-          t("toasts.agentActionFailed", { name: "uv", action: actionLabel }),
-          { description: message }
-        )
+        const stopped = reportInstallFailure(err, "uv", {
+          failed: t("toasts.agentActionFailed", {
+            name: "uv",
+            action: actionLabel,
+          }),
+          stopped: t("toasts.installStopped", { name: "uv" }),
+        })
+        if (stopped) return
         throw err
       } finally {
         busyActionRef.current.delete(agent.agent_type)
@@ -6045,7 +6733,7 @@ export function AcpAgentSettings() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runPreflight, t, installStream.start]
+    [runPreflight, t, installStream.start, sendStoppable, reportInstallFailure]
   )
 
   // Upgrade an agent Codeg does not install (Kiro CLI) through its own
@@ -6067,7 +6755,9 @@ export function AcpAgentSettings() {
       setStreamAgentType(agent.agent_type)
       await installStream.start(taskId)
       try {
-        const version = await acpUpdateSystemAgent(agent.agent_type, taskId)
+        const version = await sendStoppable(agent.agent_type, taskId, () =>
+          acpUpdateSystemAgent(agent.agent_type, taskId)
+        )
         setAgents((prev) =>
           prev.map((item) =>
             item.agent_type === agent.agent_type
@@ -6097,14 +6787,17 @@ export function AcpAgentSettings() {
           )
         }
       } catch (err) {
-        const message = toErrorMessage(err)
-        toast.error(
-          t("toasts.agentActionFailed", {
+        const stopped = reportInstallFailure(err, agent.name, {
+          failed: t("toasts.agentActionFailed", {
             name: agent.name,
             action: actionLabel,
           }),
-          { description: message }
-        )
+          stopped: t("toasts.installStopped", { name: agent.name }),
+        })
+        if (stopped) {
+          await resyncInstalledVersion(agent.agent_type)
+          return
+        }
         throw err
       } finally {
         busyActionRef.current.delete(agent.agent_type)
@@ -6116,8 +6809,149 @@ export function AcpAgentSettings() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runPreflight, t, installStream.start]
+    [runPreflight, t, installStream.start, sendStoppable, reportInstallFailure]
   )
+
+  // 刷新以前、切走以前、别的窗口里点的安装：接着显示「正在装」，按钮点不动，装完
+  // 重新体检。这一页自己点的不归这里管（`busyActionRef` 里已经有了）。
+  const followedInstallsRef = useRef(new Set<AgentType>())
+  const followInstalls = (running: RunningInstall[]): boolean => {
+    const followed = followedInstallsRef.current
+    const installs = running.flatMap(({ target, ...install }) => {
+      if (target.kind === "agent") {
+        return [{ ...install, agentType: target.agent_type, uv: false }]
+      }
+      // uv 是用它跑的那几个智能体共用的，「安装 uv」在它们各自的页上。这一页自己
+      // 点的不用跟
+      if (target.kind !== "uv" || isInstallSent(install.task_id)) return []
+      return agents
+        .filter((agent) => agent.distribution_type === "uvx")
+        .map(({ agent_type }) => ({
+          ...install,
+          agentType: agent_type,
+          uv: true,
+        }))
+    })
+    for (const { agentType, action, task_id, stopping, uv } of installs) {
+      // 跟着看的：别的窗口点了停，这边也显示
+      if (followed.has(agentType)) noteRunningTask(agentType, task_id, stopping)
+      if (busyActionRef.current.has(agentType)) continue
+      const agent = agents.find((item) => item.agent_type === agentType)
+      // 列表还没读出来：过一会儿再问一次
+      if (!agent) continue
+      followed.add(agentType)
+      busyActionRef.current.add(agentType)
+      noteRunningTask(agentType, task_id, stopping)
+      setBusyBinaryAction((prev) => ({ ...prev, [agentType]: true }))
+      setRunningActionKind((prev) => ({
+        ...prev,
+        [agentType]: uv ? "install_uv" : runningActionKindOf(agent, action),
+      }))
+      // 日志框只有一个，这一页自己在装别的就不抢
+      if (busyActionRef.current.size === 1) {
+        setStreamAgentType(agentType)
+        installStream
+          .start(task_id)
+          .catch((err: unknown) =>
+            console.warn("[Settings] install log unavailable:", err)
+          )
+      }
+    }
+    for (const agentType of followed) {
+      if (installs.some((install) => install.agentType === agentType)) continue
+      followed.delete(agentType)
+      forgetRunningTask(agentType)
+      void finishFollowedInstall(agentType)
+    }
+    // 这一页自己在装的不用一直问，它自己知道什么时候完
+    return (
+      followed.size > 0 ||
+      installs.some((install) => !busyActionRef.current.has(install.agentType))
+    )
+  }
+  const finishFollowedInstall = async (agentType: AgentType) => {
+    try {
+      const version = await acpDetectAgentLocalVersion(agentType)
+      setAgents((prev) =>
+        prev.map((item) =>
+          item.agent_type === agentType
+            ? { ...item, installed_version: version ?? null }
+            : item
+        )
+      )
+      await runPreflight(agentType)
+    } catch (err) {
+      console.error("[Settings] recheck after install failed:", err)
+    } finally {
+      busyActionRef.current.delete(agentType)
+      setBusyBinaryAction((prev) => ({ ...prev, [agentType]: false }))
+      setRunningActionKind((prev) => ({ ...prev, [agentType]: undefined }))
+    }
+  }
+  const checkRunningInstalls = useRunningInstalls(active, followInstalls)
+  // 打开、回到前面、列表读出来时问；自己点的完了也问：没被接的（别处正在装）要跟上
+  // 那一次
+  useEffect(() => {
+    checkRunningInstalls()
+  }, [active, busyBinaryAction, checkRunningInstalls, loadingAgents])
+
+  const stopInstall = async (agent: AcpAgentInfo) => {
+    const task = runningTasks[agent.agent_type]
+    if (!task) return
+    const kind = runningActionKind[agent.agent_type]
+    const name = kind === "install_uv" ? "uv" : agent.name
+    // 这一页自己点的，停没停成由那一次的请求报
+    const own = isInstallSent(task.id)
+    try {
+      const outcome = await stopTask(task.id)
+      if (outcome === "stopping") {
+        toast.warning(t("toasts.installStillStopping", { name }))
+      } else if (!own) {
+        if (outcome === "stopped") {
+          toast.info(
+            t(
+              isUninstallKind(kind)
+                ? "toasts.uninstallStopped"
+                : "toasts.installStopped",
+              { name }
+            )
+          )
+        }
+        checkRunningInstalls()
+      }
+    } catch (err) {
+      toast.error(t("toasts.stopInstallFailed", { name }), {
+        description: toErrorMessage(err),
+      })
+    }
+  }
+  /** 在装、在卸的旁边：停掉它。没有停得掉的不出 */
+  const renderStopInstall = (
+    agent: AcpAgentInfo,
+    size: "xs" | "default" = "xs"
+  ) => {
+    const task = runningTasks[agent.agent_type]
+    if (!task) return null
+    const stopping = task.stopping || stopAsked.has(task.id)
+    return (
+      <Button
+        type="button"
+        size={size}
+        variant="outline"
+        disabled={stopping}
+        onClick={() => void stopInstall(agent)}
+      >
+        {stopping ? <Loader2 className="animate-spin" /> : <CircleStop />}
+        {t(
+          stopping
+            ? "actions.stoppingInstall"
+            : isUninstallKind(runningActionKind[agent.agent_type])
+              ? "actions.stopUninstall"
+              : "actions.stopInstall"
+        )}
+      </Button>
+    )
+  }
 
   const handleFixAction = async (agent: AcpAgentInfo, action: UiFixAction) => {
     if (
@@ -6256,10 +7090,14 @@ export function AcpAgentSettings() {
   )
 
   const handleReorder = useCallback((next: AcpAgentInfo[]) => {
-    const reordered = next.map((agent, index) => ({
-      ...agent,
-      sort_order: index,
-    }))
+    // 拖的只是上面在用的那一组；没装的接在后面一起编号，不然它们会从列表里
+    // 消失、排序号也会和上面的重
+    const reordered = [...next, ...addableAgentsRef.current].map(
+      (agent, index) => ({
+        ...agent,
+        sort_order: index,
+      })
+    )
     setAgents(reordered)
     pendingOrderRef.current = reordered.map((agent) => agent.agent_type)
   }, [])
@@ -6437,6 +7275,204 @@ export function AcpAgentSettings() {
   // envText/enabled the Grok save captured, so gate them too — scoped to Grok so
   // other agents are unaffected.
   const selectedGrokSaving = selectedAgent?.agent_type === "grok" && grokSaving
+  // Cowork fork（抢先版 7a）：门户模式下 CoTeam 写进这个智能体的环境变量（顶上 AI
+  // 账户面板拿到的名单）。保存时服务端保留它们、拒绝绑定模型供应商（cowork.rs
+  // keep_managed_write）；这里对应的输入只读、列出名字、不再给选「模型供应商」。
+  // 非门户、老控制面时名单是空的，界面和原来一样。
+  const selectedManagedEnv = useManagedEnvKeys(selectedAgent?.agent_type)
+  // Codex、Grok 的账户也写在它们自己的配置文件里（服务端保存时同样按磁盘上的
+  // 保留，cowork.rs keep_coteam_codex_toml 等）：认证方式、端点、密钥和原始编辑器只读。
+  const managedByCoteam = selectedManagedEnv.length > 0
+  // `null` while the server has not said whether it has the new card.
+  const claudeCard =
+    selectedAgent?.agent_type === "claude_code"
+      ? claudeSettingsSupported
+      : false
+  const claudePanels =
+    selectedAgent?.agent_type === "claude_code" && claudeCard === false
+  // Codex 根上的 model_provider 是 CoTeam 的 cowork 时，根 model 也归 CoTeam
+  // （keep_coteam_codex_toml 按磁盘上同一条件保留它）：模型列表只读。provider
+  // 看智能体列表里磁盘上的 config.toml，不看草稿：上方面板换号时 CoTeam 改写了
+  // 这个文件，员工有没保存编辑的草稿不会重建。
+  const codexModelsByCoteam =
+    selectedAgent?.agent_type === "codex" &&
+    managedByCoteam &&
+    extractCodexTomlImportantValues(
+      selectedAgent.codex_config_toml ?? ""
+    ).modelProvider.trim() === "cowork"
+  // 上方面板每次拿到账户（加载、换号）后重读一遍智能体列表，上面的 provider 才跟得上
+  // CoTeam 刚写的文件。没有没保存改动的草稿照磁盘重建，只读框才显示新文件，再点保存
+  // 也不会把旧的写回去；有没保存编辑的草稿照旧保留。连换两次号时前一次的重读可能
+  // 后回来，带着两次之间的旧文件：只让最后发出的那次落地，它是最后一次换号写完盘
+  // 以后才发的。
+  const coteamAccountsSeen = useManagedEnvKeys("codex")
+  const coteamAccountsSeenRef = useRef(coteamAccountsSeen)
+  const coteamReloadSeqRef = useRef(0)
+  const latest = {
+    agents,
+    drafts,
+    draftsBefore,
+    modelProviders,
+    panelUnsaved,
+    selectedAgentType,
+  }
+  const latestRef = useRef(latest)
+  useEffect(() => {
+    latestRef.current = latest
+  })
+  // 面板自己管的字是挂上来的那一下从 `agent` 抄的，之后不跟着变：换一个数就重新
+  // 挂一遍，重新抄
+  const [panelRound, setPanelRound] = useState(0)
+  const reloadAgentsKeepingEdits = useCallback((why: string) => {
+    const seq = ++coteamReloadSeqRef.current
+    const read = async () => {
+      for (;;) {
+        const asked = latestRef.current.agents
+        const fresh = await acpListAgents()
+        if (seq !== coteamReloadSeqRef.current) return
+        const page = latestRef.current
+        const now = page.agents
+        const keys = (list: AcpAgentInfo[]) =>
+          new Map(list.map((agent) => [agent.agent_type, savedAgentKey(agent)]))
+        const [askedKeys, nowKeys] = [keys(asked), keys(now)]
+        // 还在路上的时候这里存过东西：这一份可能是存之前读的，照它重建会把刚存的
+        // 换回旧的。再读一次
+        if ([...nowKeys].some(([type, key]) => key !== askedKeys.get(type))) {
+          continue
+        }
+        const was = new Map(now.map((agent) => [agent.agent_type, agent]))
+        setAgents(fresh)
+        publishAgentDisplay(fresh)
+        setDrafts((prev, before) => {
+          let next = prev
+          for (const agent of fresh) {
+            const type = agent.agent_type
+            const draft = prev[type]
+            if (!draft) continue
+            const now = draftAfterReread(
+              draft,
+              before[type],
+              was.get(type),
+              agent
+            )
+            if (now === draft) continue
+            if (next === prev) next = { ...prev }
+            next[type] = now
+          }
+          return next
+        })
+        setConfigErrors((prev) => {
+          const next = { ...prev }
+          for (const agent of fresh) {
+            const type = agent.agent_type
+            const draft = page.drafts[type]
+            const old = was.get(type)
+            if (
+              !draft ||
+              !old ||
+              agentDraftUnsaved(draft, old, page.draftsBefore[type])
+            ) {
+              continue
+            }
+            next[type] = configTextError(type, agent.config_json ?? "")
+          }
+          return next
+        })
+        const shown = fresh.find((a) => a.agent_type === page.selectedAgentType)
+        if (
+          shown &&
+          !page.panelUnsaved &&
+          savedAgentKey(shown) !== nowKeys.get(shown.agent_type)
+        ) {
+          setPanelRound((round) => round + 1)
+        }
+        return
+      }
+    }
+    read().catch((err) => {
+      console.error(`[Settings] reload agents after ${why} failed:`, err)
+    })
+  }, [])
+  // 供应商那一行变了，手上又有没保存的字：地址、密钥（和模型，要是它也变了）跟着
+  // 供应商走，打的字留着。这几项绑着供应商时是只读的，留着旧的就没法在这里改对，
+  // 一点保存又写了回去。没有没保存的那些照磁盘重建，不归这里管。
+  const rowsSeenRef = useRef(modelProviders)
+  useEffect(() => {
+    const was = new Map(rowsSeenRef.current.map((row) => [row.id, row]))
+    rowsSeenRef.current = modelProviders
+    const changed = modelProviders.filter((row) => {
+      const old = was.get(row.id)
+      return (
+        old &&
+        (old.api_url !== row.api_url ||
+          old.api_key !== row.api_key ||
+          old.model !== row.model)
+      )
+    })
+    if (changed.length === 0) return
+    setDrafts((prev, before) => {
+      let next = prev
+      for (const agent of latestRef.current.agents) {
+        const type = agent.agent_type
+        const draft = prev[type]
+        const row = changed.find((one) => one.id === draft?.modelProviderId)
+        if (!draft || !row || !agentDraftUnsaved(draft, agent, before[type])) {
+          continue
+        }
+        if (next === prev) next = { ...prev }
+        next[type] = draftOnProvider(
+          draft,
+          type,
+          row,
+          was.get(row.id)?.model === row.model
+        )
+      }
+      return next
+    })
+  }, [modelProviders])
+  useEffect(() => {
+    if (coteamAccountsSeenRef.current === coteamAccountsSeen) return
+    coteamAccountsSeenRef.current = coteamAccountsSeen
+    reloadAgentsKeepingEdits("AI accounts")
+  }, [coteamAccountsSeen, reloadAgentsKeepingEdits])
+  // 从「模型供应商」标签回到前面（这一页那时只是藏着）：那边加的供应商马上能
+  // 选，那边改了供应商、跟着被改写的智能体文件也读回来。和上面换账户一样，没动
+  // 过的草稿跟着磁盘走，有没保存改动的留着。不走 `refreshAgents`：它先换成「正
+  // 在加载」，下面各个面板里填了一半的东西就卸掉了。
+  // 回来得比那边存完还早的，存完了再读一次（`providersChanged`）。
+  const providersChanged = useModelProviderChanges((state) => state.changes)
+  const providersReadFor = useRef(providersChanged)
+  const wasActiveRef = useRef(active)
+  const beginProvidersRead = useLatestCall()
+  useEffect(() => {
+    const cameBack = active && !wasActiveRef.current
+    wasActiveRef.current = active
+    const changed = providersReadFor.current !== providersChanged
+    // 藏着的时候不读，等回到前面
+    if (!active || (!cameBack && !changed)) return
+    providersReadFor.current = providersChanged
+    const current = beginProvidersRead()
+    listModelProviders()
+      .then((rows) => {
+        if (current()) setModelProviders(rows)
+      })
+      .catch((err) => {
+        console.error("[Settings] reload model providers failed:", err)
+      })
+    reloadAgentsKeepingEdits("coming back to the tab")
+  }, [active, beginProvidersRead, providersChanged, reloadAgentsKeepingEdits])
+  const managedField = (key: ImportantConfigKey) =>
+    !!selectedAgent &&
+    importantEnvKeysOf(selectedAgent.agent_type, key).some((name) =>
+      selectedManagedEnv.includes(name)
+    )
+  // 界面优化 2A：锁着的框收进上面那张 AI 账户卡片，员工点开才摆回原处（照旧只读）。
+  // 记的是点开了哪个智能体，换到别的智能体又是收着的。
+  const [coteamShownFor, setCoteamShownFor] = useState<string | null>(null)
+  const coteamFolded =
+    managedByCoteam && coteamShownFor !== selectedAgent?.agent_type
+  const coteamFoldedField = (key: ImportantConfigKey) =>
+    coteamFolded && managedField(key)
   const selectedIsSavingEnv = selectedAgent
     ? Boolean(savingEnv[selectedAgent.agent_type])
     : false
@@ -6450,6 +7486,21 @@ export function AcpAgentSettings() {
   const selectedClaudeLauncher: ClaudeLauncher = selectedDraft
     ? claudeLauncherOf(selectedDraft.envText)
     : "official"
+  // 收着的块里，不处理新会话就起不来的提醒照样要看得见：Claude 走 ccr 却没装，
+  // Grok 既没有 key 也不是自定义端点（要 grok login，或在上面配账户）。这时那一块
+  // 只收起锁着的框和说明，提醒留在原处，点开也只有这一份。Grok 有没有 key 先看磁盘
+  // 上的：员工有没保存的草稿时，上面换了账户草稿不会重建。
+  const claudeCcrMissing =
+    selectedClaudeLauncher === "ccr" && claudeCcrStatus?.installed === false
+  const grokHasNoKey =
+    selectedAgent?.agent_type === "grok" &&
+    selectedDraft?.grokAuthMode !== "custom" &&
+    !selectedAgent.env[GROK_API_KEY_ENV]?.trim() &&
+    !selectedDraft?.apiKey.trim()
+  const coworkText = useCoworkText()
+  const coteamFixAbove = managedByCoteam
+    ? t("coteamFixAbove", { button: coworkText("aiAccChangeAbove") })
+    : null
 
   const selectedModelProviders = useMemo(() => {
     if (!selectedAgent) return []
@@ -6681,7 +7732,9 @@ export function AcpAgentSettings() {
   }, [selectedAgentKind])
 
   // Re-probe each time Claude Code is selected, so installing ccr while the
-  // page is open shows up without a reload.
+  // page is open shows up without a reload. Cowork fork：顶上 AI 账户面板里 ccr
+  // 装好、启用、停用以后也重新查；连着变几次，只有最后查的那次算数。
+  const selfCcrState = useSelfCcrState()
   useEffect(() => {
     if (selectedAgentKind !== "claude_code") return
     let cancelled = false
@@ -6695,7 +7748,7 @@ export function AcpAgentSettings() {
     return () => {
       cancelled = true
     }
-  }, [selectedAgentKind])
+  }, [selectedAgentKind, selfCcrState])
 
   const selectedLatestRelease =
     selectedAgent && visitLatestRelease?.agentType === selectedAgent.agent_type
@@ -7102,210 +8155,17 @@ export function AcpAgentSettings() {
       const provider = providerId
         ? modelProviders.find((p) => p.id === providerId)
         : null
-      const apiUrl = provider?.api_url ?? ""
-      const apiKey = provider?.api_key ?? ""
       const agentType = selectedAgent.agent_type
-
-      if (agentType === "claude_code") {
-        // Provider's model fields are authoritative: missing/empty keys clear
-        // the corresponding draft + env value.
-        const claudeModel = parseClaudeProviderModel(provider?.model ?? null)
-        const claudeMain = claudeModel.main ?? ""
-        const claudeReasoning = claudeModel.reasoning ?? ""
-        const claudeHaiku = claudeModel.haiku ?? ""
-        const claudeSonnet = claudeModel.sonnet ?? ""
-        const claudeOpus = claudeModel.opus ?? ""
-        const claudeFable = claudeModel.fable ?? ""
-        const claudeCustomOption = claudeModel.customOption ?? ""
-        const claudeCustomOptionName = claudeModel.customOptionName ?? ""
-        const claudeCustomOptionDescription =
-          claudeModel.customOptionDescription ?? ""
-        const nextConfigJson = patchImportantConfigText(
-          agentType,
-          selectedDraft.configText,
-          {
-            apiBaseUrl: apiUrl,
-            apiKey,
-            model: selectedDraft.model,
-            claudeMainModel: claudeMain,
-            claudeReasoningModel: claudeReasoning,
-            claudeDefaultHaikuModel: claudeHaiku,
-            claudeDefaultSonnetModel: claudeSonnet,
-            claudeDefaultOpusModel: claudeOpus,
-            claudeDefaultFableModel: claudeFable,
-            // The custom model option travels with the provider's model JSON,
-            // authoritative like the six model fields: a defined value sets it,
-            // an empty/omitted value clears the key from config.env.
-            claudeCustomModelOption: claudeCustomOption,
-            claudeCustomModelOptionName: claudeCustomOptionName,
-            claudeCustomModelOptionDescription: claudeCustomOptionDescription,
-          }
-        )
+      if (agentType === "claude_code" || agentType === "gemini") {
         setConfigErrors((prev) => ({
           ...prev,
           [agentType]: null,
-        }))
-        updateSelectedDraft((current) => {
-          let nextEnvText = patchEnvByImportantKey(
-            agentType,
-            current.envText,
-            "apiBaseUrl",
-            apiUrl
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "apiKey",
-            apiKey
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeMainModel",
-            claudeMain
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeReasoningModel",
-            claudeReasoning
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeDefaultHaikuModel",
-            claudeHaiku
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeDefaultSonnetModel",
-            claudeSonnet
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeDefaultOpusModel",
-            claudeOpus
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeDefaultFableModel",
-            claudeFable
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeCustomModelOption",
-            claudeCustomOption
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeCustomModelOptionName",
-            claudeCustomOptionName
-          )
-          nextEnvText = patchEnvByImportantKey(
-            agentType,
-            nextEnvText,
-            "claudeCustomModelOptionDescription",
-            claudeCustomOptionDescription
-          )
-          return {
-            ...current,
-            modelProviderId: providerId,
-            apiBaseUrl: apiUrl,
-            apiKey,
-            claudeMainModel: claudeMain,
-            claudeReasoningModel: claudeReasoning,
-            claudeDefaultHaikuModel: claudeHaiku,
-            claudeDefaultSonnetModel: claudeSonnet,
-            claudeDefaultOpusModel: claudeOpus,
-            claudeDefaultFableModel: claudeFable,
-            claudeCustomModelOption: claudeCustomOption,
-            claudeCustomModelOptionName: claudeCustomOptionName,
-            claudeCustomModelOptionDescription: claudeCustomOptionDescription,
-            envText: nextEnvText,
-            configText: nextConfigJson.configText,
-          }
-        })
-      } else if (agentType === "codex") {
-        // The provider stores a structured model config. The save publishes
-        // what it makes — the catalog, `model_catalog_json`, root `model` —
-        // from the provider's row; the draft only mirrors the endpoint.
-        const codexList = parseCodexModelConfig(provider?.model ?? null)
-        const codexModel = codexList.default ?? codexList.customs[0]?.slug ?? ""
-        const nextAuthPatch = patchCodexAuthJsonText(
-          selectedDraft.codexAuthJsonText,
-          { apiKey, authMode: null }
-        )
-        const nextAuthJsonText = nextAuthPatch.authJsonText
-        const nextConfigTomlText = patchCodexConfigTomlText(
-          selectedDraft.codexConfigTomlText,
-          {
-            modelProvider: CODEX_DEFAULT_MODEL_PROVIDER,
-            apiBaseUrl: apiUrl,
-          }
-        )
-        const synced = extractCodexImportantValues(
-          nextAuthJsonText,
-          nextConfigTomlText
-        )
-        updateSelectedDraft((current) => ({
-          ...current,
-          modelProviderId: providerId,
-          apiBaseUrl: apiUrl,
-          apiKey,
-          model: codexModel,
-          codexModelList: codexList,
-          codexAuthJsonText: nextAuthJsonText,
-          codexConfigTomlText: nextConfigTomlText,
-          codexModelProvider: CODEX_DEFAULT_MODEL_PROVIDER,
-          codexProviderOptions: synced.providerOptions,
-          envText: patchEnvText(current.envText, {
-            OPENAI_API_KEY: apiKey,
-            OPENAI_BASE_URL: apiUrl,
-            OPENAI_MODEL: codexModel,
-          }),
-        }))
-      } else if (agentType === "gemini") {
-        const geminiModel = provider?.model?.trim() ?? ""
-        const nextConfigJson = patchGeminiConfigText(selectedDraft.configText, {
-          apiBaseUrl: apiUrl,
-          geminiApiKey: apiKey,
-        })
-        setConfigErrors((prev) => ({
-          ...prev,
-          [agentType]: null,
-        }))
-        updateSelectedDraft((current) => {
-          let nextEnvText = patchGeminiEnvText(current.envText, {
-            apiBaseUrl: apiUrl,
-            geminiApiKey: apiKey,
-          })
-          // Always overwrite GEMINI_MODEL with the provider's value (empty
-          // string clears it).
-          nextEnvText = patchEnvText(nextEnvText, {
-            GEMINI_MODEL: geminiModel,
-          })
-          return {
-            ...current,
-            modelProviderId: providerId,
-            apiBaseUrl: apiUrl,
-            apiKey,
-            geminiApiKey: apiKey,
-            model: geminiModel,
-            envText: nextEnvText,
-            configText: nextConfigJson.configText,
-          }
-        })
-      } else {
-        updateSelectedDraft((current) => ({
-          ...current,
-          modelProviderId: providerId,
         }))
       }
+      updateSelectedDraft((current) => ({
+        ...draftOnProvider(current, agentType, provider ?? null),
+        modelProviderId: providerId,
+      }))
     },
     [selectedAgent, selectedDraft, modelProviders, updateSelectedDraft]
   )
@@ -8600,11 +9460,88 @@ export function AcpAgentSettings() {
     }
   }, [selectedAgent, codexLoginStatus, cancelCodexDeviceLogin])
 
+  // 没保存的改动：离开这一页（左边的菜单、返回、后退、关网页）先问。切标签不
+  // 问，这一页切走了不卸载。页面自己管的草稿换看别的智能体也还在；面板自己管的
+  // 字（`panel-unsaved.ts`）只在看着的这一个里有。
+  const draftsUnsaved = useMemo(
+    () =>
+      agents.filter((agent) => {
+        const draft = drafts[agent.agent_type]
+        return (
+          draft !== undefined &&
+          agentDraftUnsaved(draft, agent, draftsBefore[agent.agent_type])
+        )
+      }),
+    [agents, drafts, draftsBefore]
+  )
+  // 答「不保存」的：草稿回到磁盘上的样子，面板重新挂一遍
+  const [panelsRound, setPanelsRound] = useState(0)
+  const discardUnsaved = useCallback(() => {
+    setDrafts((prev) => {
+      const next = { ...prev }
+      for (const agent of draftsUnsaved) {
+        next[agent.agent_type] = buildAgentDraft(agent)
+      }
+      return next
+    })
+    setConfigErrors((prev) => {
+      const next = { ...prev }
+      for (const agent of draftsUnsaved) {
+        next[agent.agent_type] = parseConfigJsonText(
+          typeof agent.config_json === "string" ? agent.config_json : ""
+        ).error
+      }
+      return next
+    })
+    setPanelsRound((round) => round + 1)
+  }, [draftsUnsaved])
+  const savingAny =
+    grokSaving ||
+    [savingEnv, savingConfig, savingInstructions].some((saving) =>
+      Object.values(saving).some(Boolean)
+    )
+  const unsaved = useUnsaved(
+    draftsUnsaved.length > 0 || panelUnsaved,
+    discardUnsaved,
+    // 正在存的时候要走：等它存完，存上了就不用问了
+    { asking: savingAny, busy: savingAny }
+  )
+  const unsavedQuestion = (
+    <>
+      <UnsavedQuestion
+        name={listOfNames(
+          agents
+            .filter(
+              (agent) =>
+                draftsUnsaved.includes(agent) ||
+                (panelUnsaved && agent.agent_type === selectedAgentType)
+            )
+            .map((agent) => agent.name),
+          locale
+        )}
+        unsaved={unsaved}
+      />
+      <AskDialog
+        ask={
+          switchTo
+            ? {
+                title: tUnsaved("title", { name: selectedAgent?.name ?? "" }),
+                action: tUnsaved("discard"),
+                run: () => setSelectedAgentType(switchTo),
+              }
+            : null
+        }
+        onClose={() => setSwitchTo(null)}
+      />
+    </>
+  )
+
   if (loadingAgents) {
     return (
       <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
         <Loader2 className="h-4 w-4 mr-2 animate-spin" />
         {t("loadingAgents")}
+        {unsavedQuestion}
       </div>
     )
   }
@@ -8615,12 +9552,7 @@ export function AcpAgentSettings() {
   if (loadingError && agents.length === 0) {
     return (
       <div className="h-full flex flex-col p-3 md:p-4">
-        <div className="pb-4">
-          <h2 className="text-base font-semibold">{t("title")}</h2>
-          <p className="text-xs text-muted-foreground mt-1">
-            {t("description")}
-          </p>
-        </div>
+        <p className="pb-4 text-xs text-muted-foreground">{t("description")}</p>
         <SettingsLoadError
           message={loadingError}
           onRetry={() => void refreshAgents()}
@@ -8632,12 +9564,9 @@ export function AcpAgentSettings() {
   return (
     <div className="h-full flex flex-col p-3 md:p-4">
       <div className="flex items-center justify-between gap-3 pb-4">
-        <div>
-          <h2 className="text-base font-semibold">{t("title")}</h2>
-          <p className="text-xs text-muted-foreground mt-1">
-            {t("description")}
-          </p>
-        </div>
+        <p className="min-w-0 text-xs text-muted-foreground">
+          {t("description")}
+        </p>
         <Button
           variant="outline"
           size="sm"
@@ -8682,12 +9611,17 @@ export function AcpAgentSettings() {
           <Reorder.Group
             as="div"
             axis="y"
-            values={sortedAgents}
+            values={inUseAgents}
             onReorder={handleReorder}
             ref={agentListRef}
             className="flex-1 min-h-0 overflow-y-auto space-y-2 p-2"
           >
-            {sortedAgents.map((agent) => {
+            {[...inUseAgents, ...addableAgents].map((agent, rowIndex) => {
+              // 没装的那一组：不拖动；收起时不画行，只在第一个前面画组的标题
+              const plain = rowIndex >= inUseAgents.length
+              if (plain && !addableOpen && rowIndex > inUseAgents.length) {
+                return null
+              }
               const current = checkState[agent.agent_type]
               const isChecking = Boolean(checking[agent.agent_type])
               const draft = drafts[agent.agent_type] ?? buildAgentDraft(agent)
@@ -8695,23 +9629,41 @@ export function AcpAgentSettings() {
               const summary = summarizeChecks(allChecks)
               const displaySummary: CheckStatus | "unchecked" | "checking" =
                 isChecking ? "checking" : summary
-              const statusLabel = agentCheckStatusLabel(displaySummary, t)
-              const statusToneClass = !draft.enabled
-                ? "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
-                : displaySummary === "pass"
-                  ? "border-green-500/40 bg-green-500/10 text-green-600 dark:text-green-400"
-                  : displaySummary === "fail"
-                    ? "border-red-500/40 bg-red-500/10 text-red-500"
-                    : displaySummary === "warn"
-                      ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-600 dark:text-yellow-400"
-                      : displaySummary === "checking"
-                        ? "border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-400"
-                        : "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
+              // 没装不是出错：写「没装」，不用红色的「失败」。装着但用不了的
+              // 才是红的，两样分得开。和分组问的是同一个函数（同一份依据），
+              // 进了「在用」那一组的不会又写「没装」。这个平台用不了的另说：
+              // 没有可装的东西，不写「没装」、不画橙点。
+              const installStatus = agentInstallStatus(
+                agent,
+                installFactsOf(agent.agent_type)
+              )
+              const notInstalled = installStatus === "not_installed"
+              const unsupported = installStatus === "unsupported"
+              const showNotInstalled =
+                (notInstalled || unsupported) && !isChecking
+              const statusLabel = !showNotInstalled
+                ? agentCheckStatusLabel(displaySummary, t)
+                : unsupported
+                  ? t("status.platformUnsupported")
+                  : t("status.notInstalled")
+              const statusToneClass =
+                !draft.enabled || showNotInstalled
+                  ? "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
+                  : displaySummary === "pass"
+                    ? "border-green-500/40 bg-green-500/10 text-green-600 dark:text-green-400"
+                    : displaySummary === "fail"
+                      ? "border-red-500/40 bg-red-500/10 text-red-500"
+                      : displaySummary === "warn"
+                        ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-600 dark:text-yellow-400"
+                        : displaySummary === "checking"
+                          ? "border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-400"
+                          : "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
 
-              return (
+              const rowNode = (
                 <AgentReorderItem
                   key={agent.agent_type}
                   agent={agent}
+                  plain={plain}
                   selected={selectedAgentType === agent.agent_type}
                   reordering={reordering}
                   dragging={dragging}
@@ -8728,21 +9680,20 @@ export function AcpAgentSettings() {
                       })
                     }
                   }}
-                  onSelect={(agentType) => {
-                    setSelectedAgentType(agentType)
-                  }}
+                  onSelect={selectAgent}
                 >
                   {(startDrag) => (
                     <div className="flex items-center justify-between gap-2 overflow-hidden">
                       <div className="min-w-0 flex items-center gap-2">
                         <button
                           type="button"
-                          className="text-muted-foreground cursor-grab active:cursor-grabbing rounded p-0.5 hover:bg-muted"
+                          hidden={!startDrag}
+                          className="text-muted-foreground cursor-grab touch-none active:cursor-grabbing rounded p-0.5 hover:bg-muted"
                           title={t("actions.dragSort")}
                           aria-label={t("actions.dragSortAgent", {
                             name: agent.name,
                           })}
-                          onPointerDown={startDrag}
+                          onPointerDown={startDrag ?? undefined}
                           onClick={(event) => {
                             event.stopPropagation()
                           }}
@@ -8757,7 +9708,15 @@ export function AcpAgentSettings() {
                         <span className="text-sm font-medium truncate">
                           {agent.name}
                         </span>
-                        {draft.enabled && (
+                        {notInstalled && (
+                          // 和首页智能体那一排的橙点同一个意思：没装
+                          <span
+                            data-agent-not-installed
+                            className="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
+                            title={t("status.notInstalled")}
+                          />
+                        )}
+                        {draft.enabled && !notInstalled && !unsupported && (
                           <span
                             className="h-2 w-2 rounded-full bg-emerald-500 shrink-0"
                             aria-label={t("status.agentEnabledAria", {
@@ -8771,6 +9730,13 @@ export function AcpAgentSettings() {
                       <div className="flex items-center gap-2 shrink-0">
                         <Badge
                           variant="outline"
+                          data-agent-status={
+                            !showNotInstalled
+                              ? displaySummary
+                              : unsupported
+                                ? "unsupported"
+                                : "not_installed"
+                          }
                           className={cn(
                             "h-6 px-2 inline-flex items-center gap-1 text-xs leading-none",
                             statusToneClass
@@ -8809,11 +9775,41 @@ export function AcpAgentSettings() {
                   )}
                 </AgentReorderItem>
               )
+              if (rowIndex !== inUseAgents.length) return rowNode
+              // 没装的第一个前面：这一组的标题，点了展开 / 收起
+              return (
+                <Fragment key={agent.agent_type}>
+                  <button
+                    type="button"
+                    aria-expanded={addableOpen}
+                    className="flex w-full items-center gap-1 px-1 py-1 text-left text-xs font-medium text-muted-foreground hover:text-foreground"
+                    onClick={() => {
+                      // 人点的展开 / 收起不滚动列表
+                      scrollToSelectedRef.current = false
+                      setAddableToggled(!addableOpen)
+                    }}
+                  >
+                    {addableOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">
+                      {t("addableAgents")}
+                    </span>
+                    <span className="tabular-nums">{addableAgents.length}</span>
+                  </button>
+                  {addableOpen ? rowNode : null}
+                </Fragment>
+              )
             })}
           </Reorder.Group>
         </div>
 
-        <div className="min-h-0 min-w-0 rounded-lg border bg-card">
+        <div
+          key={panelsRound}
+          className="min-h-0 min-w-0 rounded-lg border bg-card"
+        >
           {selectedAgent && selectedDraft ? (
             <div className="h-full flex flex-col">
               <div className="border-b px-4 py-3">
@@ -8886,12 +9882,15 @@ export function AcpAgentSettings() {
                           ...prev,
                           [selectedAgent.agent_type]: nextDraft,
                         }))
-                        persistEnv(
-                          selectedAgent.agent_type,
-                          nextEnabled,
-                          nextDraft.envText,
-                          nextDraft.modelProviderId
-                        ).catch((err) => {
+                        const persisted = claudeCard
+                          ? persistClaudeEnabled(nextEnabled)
+                          : persistEnv(
+                              selectedAgent.agent_type,
+                              nextEnabled,
+                              nextDraft.envText,
+                              nextDraft.modelProviderId
+                            )
+                        persisted.catch((err) => {
                           console.error(
                             "[Settings] persist enabled failed:",
                             err
@@ -8957,6 +9956,11 @@ export function AcpAgentSettings() {
                       {t("preflight.notRun")}
                     </div>
                   )}
+                  {runningTasks[selectedAgent.agent_type] && (
+                    <div className="flex justify-end">
+                      {renderStopInstall(selectedAgent)}
+                    </div>
+                  )}
                   {installStream.status !== "idle" &&
                     streamAgentType === selectedAgent.agent_type && (
                       <div className="mt-2 rounded-md border bg-muted/50 text-muted-foreground p-3 max-h-[12.5rem] overflow-y-auto font-mono text-2xs leading-relaxed">
@@ -8977,9 +9981,35 @@ export function AcpAgentSettings() {
                     )}
                 </div>
 
-                {selectedAgent.agent_type === "claude_code" && (
-                  <div className="space-y-2 rounded-md border bg-muted/10 p-3">
-                    <div className="space-y-1">
+                {claudeCard && (
+                  <ClaudeSettingsCard
+                    agent={selectedAgent}
+                    managedNames={selectedManagedEnv}
+                    ccrStatus={claudeCcrStatus}
+                    modelProviders={modelProviders}
+                    {...claude.card}
+                    onSaved={takeClaudeSaved}
+                  />
+                )}
+
+                {claudeCard === false && selectedManagedEnv.length > 0 && (
+                  <ManagedAccountCard
+                    agentType={selectedAgent.agent_type}
+                    names={selectedManagedEnv}
+                    withModel={codexModelsByCoteam}
+                    shown={!coteamFolded}
+                    onShownChange={(shown) =>
+                      setCoteamShownFor(shown ? selectedAgent.agent_type : null)
+                    }
+                  />
+                )}
+
+                {claudePanels && (
+                  <div
+                    className="space-y-2 rounded-md border bg-muted/10 p-3"
+                    hidden={coteamFolded && !claudeCcrMissing}
+                  >
+                    <div className="space-y-1" hidden={coteamFolded}>
                       <label className="text-xs font-medium">
                         {t("claude.launcher.title")}
                       </label>
@@ -8992,9 +10022,12 @@ export function AcpAgentSettings() {
                       onValueChange={(value) =>
                         handleClaudeLauncherChange(value as ClaudeLauncher)
                       }
-                      disabled={!claudeCcrStatus}
+                      disabled={
+                        !claudeCcrStatus || selectedManagedEnv.length > 0
+                      }
                       className="grid-cols-2"
                       aria-label={t("claude.launcher.title")}
+                      hidden={coteamFolded}
                     >
                       {CLAUDE_LAUNCHERS.map((launcher) => {
                         // A missing wrapper only blocks SWITCHING to ccr; when
@@ -9050,130 +10083,145 @@ export function AcpAgentSettings() {
                         )}
                       </p>
                     )}
-                    <p className="text-2xs text-muted-foreground">
-                      {t("claude.launcher.newSessionsOnly")}
-                    </p>
+                    {claudeCcrMissing && coteamFixAbove && (
+                      <p className="text-2xs">{coteamFixAbove}</p>
+                    )}
+                    {/* Left out, not hidden: a hidden last child would still
+                        leave the reminder above it `space-y-2`'s gap. */}
+                    {!coteamFolded && (
+                      <p className="text-2xs text-muted-foreground">
+                        {t("claude.launcher.newSessionsOnly")}
+                      </p>
+                    )}
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  <label className="text-xs font-medium">{t("envVars")}</label>
-                  {selectedAgent.agent_type === "zcode" && (
-                    <p className="text-2xs text-muted-foreground">
-                      {t("zcode.runtimeHint")}
-                    </p>
-                  )}
-                  <div className="relative group">
-                    <Textarea
-                      value={selectedDraft.envText}
-                      onChange={(event) => {
-                        updateSelectedDraft((current) => ({
-                          ...current,
-                          envText: event.target.value,
-                        }))
-                      }}
-                      placeholder={"KEY1=VALUE1\nKEY2=VALUE2"}
-                      className="min-h-24"
-                      disabled={selectedGrokSaving}
-                    />
-                    <div className="pointer-events-none absolute inset-0 rounded-md bg-background/10 backdrop-blur-[3px] transition-opacity duration-200 group-focus-within:opacity-0" />
-                  </div>
-                  {/*
-                    Backed by the same `envText` draft as the textarea above,
-                    not self-persisting: saving on toggle would also commit
-                    whatever unsaved edits the textarea happens to hold. One
-                    Save button owns both.
-                  */}
-                  <div className="flex items-start justify-between gap-3 rounded-md border bg-muted/10 p-3">
-                    <div className="space-y-1">
-                      <label className="text-xs font-medium">
-                        {t("hostTools.label")}
-                      </label>
+                {claudeCard === false && (
+                  <div className="space-y-2">
+                    <label className="text-xs font-medium">
+                      {t("envVars")}
+                    </label>
+                    {selectedAgent.agent_type === "zcode" && (
                       <p className="text-2xs text-muted-foreground">
-                        {t("hostTools.description")}
+                        {t("zcode.runtimeHint")}
                       </p>
+                    )}
+                    <div className="relative group">
+                      <AgentEnvTextarea
+                        key={selectedAgent.agent_type}
+                        value={selectedDraft.envText}
+                        managed={selectedManagedEnv}
+                        onChange={(envText) => {
+                          updateSelectedDraft((current) => ({
+                            ...current,
+                            envText,
+                          }))
+                        }}
+                        placeholder={"KEY1=VALUE1\nKEY2=VALUE2"}
+                        className="min-h-24"
+                        disabled={selectedGrokSaving}
+                      />
+                      <div className="pointer-events-none absolute inset-0 rounded-md bg-background/10 backdrop-blur-[3px] transition-opacity duration-200 group-focus-within:opacity-0" />
                     </div>
-                    <Switch
-                      checked={hostToolsAgentModeEnabled(selectedDraft.envText)}
-                      onCheckedChange={(checked) => {
-                        updateSelectedDraft((current) => ({
-                          ...current,
-                          envText: setHostToolsAgentMode(
-                            current.envText,
-                            checked
-                          ),
-                        }))
-                      }}
-                      disabled={selectedGrokSaving}
-                      aria-label={t("hostTools.label")}
-                    />
-                  </div>
-                  {selectedAgent.agent_type === "claude_code" && (
+                    {/*
+                      Backed by the same `envText` draft as the textarea above,
+                      not self-persisting: saving on toggle would also commit
+                      whatever unsaved edits the textarea happens to hold. One
+                      Save button owns both.
+                    */}
                     <div className="flex items-start justify-between gap-3 rounded-md border bg-muted/10 p-3">
                       <div className="space-y-1">
                         <label className="text-xs font-medium">
-                          {t("claude.thinkingSummaries")}
+                          {t("hostTools.label")}
                         </label>
                         <p className="text-2xs text-muted-foreground">
-                          {t("claude.thinkingSummariesHint")}
+                          {t("hostTools.description")}
                         </p>
                       </div>
                       <Switch
-                        checked={claudeThinkingSummariesEnabled(
+                        checked={hostToolsAgentModeEnabled(
                           selectedDraft.envText
                         )}
                         onCheckedChange={(checked) => {
                           updateSelectedDraft((current) => ({
                             ...current,
-                            envText: setClaudeThinkingSummaries(
+                            envText: setHostToolsAgentMode(
                               current.envText,
                               checked
                             ),
                           }))
                         }}
-                        aria-label={t("claude.thinkingSummaries")}
+                        disabled={selectedGrokSaving}
+                        aria-label={t("hostTools.label")}
                       />
                     </div>
-                  )}
-                  <div className="flex justify-end">
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        persistEnv(
-                          selectedAgent.agent_type,
-                          selectedDraft.enabled,
-                          selectedDraft.envText,
-                          selectedDraft.modelProviderId
-                        )
-                          .then(() => {
-                            toast.success(t("toasts.configSaved"), {
-                              description: t("toasts.configSavedHint"),
+                    {selectedAgent.agent_type === "claude_code" && (
+                      <div className="flex items-start justify-between gap-3 rounded-md border bg-muted/10 p-3">
+                        <div className="space-y-1">
+                          <label className="text-xs font-medium">
+                            {t("claude.thinkingSummaries")}
+                          </label>
+                          <p className="text-2xs text-muted-foreground">
+                            {t("claude.thinkingSummariesHint")}
+                          </p>
+                        </div>
+                        <Switch
+                          checked={claudeThinkingSummariesEnabled(
+                            selectedDraft.envText
+                          )}
+                          onCheckedChange={(checked) => {
+                            updateSelectedDraft((current) => ({
+                              ...current,
+                              envText: setClaudeThinkingSummaries(
+                                current.envText,
+                                checked
+                              ),
+                            }))
+                          }}
+                          aria-label={t("claude.thinkingSummaries")}
+                        />
+                      </div>
+                    )}
+                    <div className="flex justify-end">
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          persistEnv(
+                            selectedAgent.agent_type,
+                            selectedDraft.enabled,
+                            selectedDraft.envText,
+                            selectedDraft.modelProviderId
+                          )
+                            .then(() => {
+                              toast.success(t("toasts.configSaved"), {
+                                description: t("toasts.configSavedHint"),
+                              })
                             })
-                          })
-                          .catch((err) => {
-                            console.error("[Settings] save env failed:", err)
-                            const message = toErrorMessage(err)
-                            toast.error(t("toasts.saveEnvFailed"), {
-                              description: message,
+                            .catch((err) => {
+                              console.error("[Settings] save env failed:", err)
+                              const message = toErrorMessage(err)
+                              toast.error(t("toasts.saveEnvFailed"), {
+                                description: message,
+                              })
                             })
-                          })
-                      }}
-                      disabled={selectedIsSavingEnv || selectedGrokSaving}
-                    >
-                      {selectedIsSavingEnv ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          {t("actions.saving")}
-                        </>
-                      ) : (
-                        <>
-                          <Save className="h-3.5 w-3.5" />
-                          {t("actions.saveEnvVars")}
-                        </>
-                      )}
-                    </Button>
+                        }}
+                        disabled={selectedIsSavingEnv || selectedGrokSaving}
+                      >
+                        {selectedIsSavingEnv ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            {t("actions.saving")}
+                          </>
+                        ) : (
+                          <>
+                            <Save className="h-3.5 w-3.5" />
+                            {t("actions.saveEnvVars")}
+                          </>
+                        )}
+                      </Button>
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {SYSTEM_INSTRUCTIONS_EDITOR_OFFERED &&
                   selectedAgent.system_instructions_file_path &&
@@ -9317,12 +10365,13 @@ export function AcpAgentSettings() {
                       </p>
                     </div>
 
-                    <div className="space-y-1.5">
+                    <div className="space-y-1.5" hidden={coteamFolded}>
                       <label className="text-2xs text-muted-foreground">
                         {t("codex.authMode")}
                       </label>
                       <Select
                         value={selectedDraft.codexAuthMode}
+                        disabled={managedByCoteam}
                         onValueChange={(value) => {
                           if (
                             CODEX_AUTH_MODES.includes(value as CodexAuthMode)
@@ -9335,7 +10384,12 @@ export function AcpAgentSettings() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent align="start">
-                          {CODEX_AUTH_MODES.map((mode) => (
+                          {CODEX_AUTH_MODES.filter(
+                            (mode) =>
+                              mode !== "model_provider" ||
+                              selectedManagedEnv.length === 0 ||
+                              selectedDraft.codexAuthMode === "model_provider"
+                          ).map((mode) => (
                             <SelectItem key={mode} value={mode}>
                               {mode === "chatgpt_subscription"
                                 ? t("authModeOfficialSubscription")
@@ -9490,23 +10544,24 @@ export function AcpAgentSettings() {
                             </SelectContent>
                           </Select>
                         ) : (
-                          <p className="text-2xs text-muted-foreground">
-                            {t("noModelProviderAvailable")}
-                          </p>
+                          <NoModelProviderHint
+                            agentType={selectedAgent.agent_type}
+                          />
                         )}
                       </div>
                     )}
 
                     {(selectedDraft.codexAuthMode === "api_key" ||
                       selectedDraft.codexAuthMode === "model_provider") && (
-                      <div className="space-y-1.5">
+                      <div className="space-y-1.5" hidden={coteamFolded}>
                         <label className="text-2xs text-muted-foreground">
                           {t("codex.apiUrlLabel")}
                         </label>
                         <Input
                           value={selectedDraft.apiBaseUrl}
                           readOnly={
-                            selectedDraft.codexAuthMode === "model_provider"
+                            selectedDraft.codexAuthMode === "model_provider" ||
+                            managedByCoteam
                           }
                           onChange={(event) => {
                             handleCodexImportantConfigChange(
@@ -9521,7 +10576,7 @@ export function AcpAgentSettings() {
 
                     {(selectedDraft.codexAuthMode === "api_key" ||
                       selectedDraft.codexAuthMode === "model_provider") && (
-                      <div className="space-y-1.5">
+                      <div className="space-y-1.5" hidden={coteamFolded}>
                         <label className="text-2xs text-muted-foreground">
                           {t("codex.apiKeyLabel")}
                         </label>
@@ -9534,7 +10589,8 @@ export function AcpAgentSettings() {
                             }
                             value={selectedDraft.apiKey}
                             readOnly={
-                              selectedDraft.codexAuthMode === "model_provider"
+                              selectedDraft.codexAuthMode ===
+                                "model_provider" || managedByCoteam
                             }
                             onChange={(event) => {
                               handleCodexImportantConfigChange(
@@ -9573,14 +10629,19 @@ export function AcpAgentSettings() {
 
                     {(selectedDraft.codexAuthMode === "api_key" ||
                       selectedDraft.codexAuthMode === "model_provider") && (
-                      <div className="space-y-1.5">
+                      <div
+                        className="space-y-1.5"
+                        hidden={codexModelsByCoteam && coteamFolded}
+                      >
                         <CodexModelListEditor
                           value={selectedDraft.codexModelList}
                           onChange={handleCodexModelListChange}
                           readOnly={
-                            selectedDraft.codexAuthMode === "model_provider"
+                            selectedDraft.codexAuthMode === "model_provider" ||
+                            codexModelsByCoteam
                           }
                           endpoint={codexCatalogEndpoint}
+                          showDefault={!codexModelsByCoteam}
                         />
                         {selectedDraft.codexAuthMode === "api_key" && (
                           <CodexSavePreview
@@ -9597,10 +10658,10 @@ export function AcpAgentSettings() {
                     )}
 
                     {/* `supports_websockets` on the configured provider — the
-                        only WebSocket knob since codex 0.116.0. Official
-                        Subscription runs on the built-in OpenAI provider,
-                        which already uses WebSockets and cannot be
-                        reconfigured; see codexWebsocketSwitchApplies. */}
+                      only WebSocket knob since codex 0.116.0. Official
+                      Subscription runs on the built-in OpenAI provider,
+                      which already uses WebSockets and cannot be
+                      reconfigured; see codexWebsocketSwitchApplies. */}
                     {codexWebsocketSwitchApplies(
                       selectedDraft.codexAuthMode,
                       selectedDraft.codexModelProvider
@@ -9625,9 +10686,9 @@ export function AcpAgentSettings() {
                     ) : null}
 
                     {/* `[features].default_mode_request_user_input` — without
-                        it codex refuses its own `request_user_input` tool
-                        outside Plan mode, so codeg's question cards never
-                        appear in an ordinary turn (openai/codex#24750). */}
+                      it codex refuses its own `request_user_input` tool
+                      outside Plan mode, so codeg's question cards never
+                      appear in an ordinary turn (openai/codex#24750). */}
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between rounded-md border px-3 py-2">
                         <label className="text-2xs text-muted-foreground">
@@ -9651,9 +10712,9 @@ export function AcpAgentSettings() {
                     </div>
 
                     {/* ---- Sandbox & approvals (config.toml thread defaults) ----
-                        These govern the turns codex starts by itself: /goal,
-                        /review, /compact. Ordinary prompts carry the composer
-                        preset's own policy per turn and ignore these keys. */}
+                      These govern the turns codex starts by itself: /goal,
+                      /review, /compact. Ordinary prompts carry the composer
+                      preset's own policy per turn and ignore these keys. */}
                     <div className="space-y-2 rounded-md border px-3 py-2.5">
                       <div className="space-y-1">
                         <p className="text-2xs font-medium">
@@ -9708,7 +10769,7 @@ export function AcpAgentSettings() {
                               </SelectItem>
                             ))}
                             {/* Listed only so the trigger can name the value
-                                config.toml holds; it cannot be picked. */}
+                              config.toml holds; it cannot be picked. */}
                             {selectedDraft.codexApprovalPolicy ===
                             CODEX_RETIRED_APPROVAL_POLICY ? (
                               <SelectItem
@@ -9721,8 +10782,8 @@ export function AcpAgentSettings() {
                           </SelectContent>
                         </Select>
                         {/* codex refuses to load a config carrying
-                            `untrusted`, so with it in config.toml no Codex
-                            session starts, here or in the Codex CLI. */}
+                          `untrusted`, so with it in config.toml no Codex
+                          session starts, here or in the Codex CLI. */}
                         {selectedDraft.codexApprovalPolicy ===
                         CODEX_RETIRED_APPROVAL_POLICY ? (
                           <p className="text-3xs text-destructive">
@@ -9800,9 +10861,9 @@ export function AcpAgentSettings() {
                           {t("codex.sandboxModeHint")}
                         </p>
                         {/* Sandbox mode is what codeg maps onto the session's
-                            starting approval preset (#442), so it reaches
-                            ordinary prompts even though approval_policy does
-                            not. Worth stating next to the control that does it. */}
+                          starting approval preset (#442), so it reaches
+                          ordinary prompts even though approval_policy does
+                          not. Worth stating next to the control that does it. */}
                         {codexSandboxSeedsAcpPreset(
                           selectedDraft.codexSandboxShadowed
                         ) ? (
@@ -9811,12 +10872,12 @@ export function AcpAgentSettings() {
                           </p>
                         ) : null}
                         {/* codex-acp 1.7.0–1.13.x gave their `read-only`
-                            preset a workspace-write sandbox and re-send that
-                            policy every turn, so an ACP session on one of them
-                            cannot honor a read-only sandbox. 2.0.0 restored it,
-                            but launch prefers an adapter on PATH, which may be
-                            older — so the caveat stays, stated as a version
-                            note rather than a warning about the pinned one. */}
+                          preset a workspace-write sandbox and re-send that
+                          policy every turn, so an ACP session on one of them
+                          cannot honor a read-only sandbox. 2.0.0 restored it,
+                          but launch prefers an adapter on PATH, which may be
+                          older — so the caveat stays, stated as a version
+                          note rather than a warning about the pinned one. */}
                         {showsCodexReadOnlyAcpWarning(
                           selectedDraft.codexSandboxMode,
                           selectedDraft.codexSandboxShadowed
@@ -9909,12 +10970,13 @@ export function AcpAgentSettings() {
                       ) : null}
                     </div>
 
-                    <div className="space-y-1.5">
+                    <div className="space-y-1.5" hidden={coteamFolded}>
                       <label className="text-2xs text-muted-foreground">
                         {t("codex.configTomlNative")}
                       </label>
                       <Textarea
                         value={selectedDraft.codexConfigTomlText}
+                        readOnly={managedByCoteam}
                         onChange={(event) => {
                           handleCodexConfigTomlTextChange(event.target.value)
                         }}
@@ -10100,9 +11162,9 @@ base_url = "https://api.openai.com/v1"`}
                             </SelectContent>
                           </Select>
                         ) : (
-                          <p className="text-2xs text-muted-foreground">
-                            {t("noModelProviderAvailable")}
-                          </p>
+                          <NoModelProviderHint
+                            agentType={selectedAgent.agent_type}
+                          />
                         )}
                       </div>
                     )}
@@ -11161,12 +12223,12 @@ base_url = "https://api.openai.com/v1"`}
                     </div>
 
                     {/*
-                      The editor owns the `permission` key and hands back a
-                      whole rewritten document, so it goes through the same
-                      path as the raw JSON box below — draft-only, like the
-                      model fields above, with the card's Save button doing
-                      the write to opencode.json.
-                    */}
+                    The editor owns the `permission` key and hands back a
+                    whole rewritten document, so it goes through the same
+                    path as the raw JSON box below — draft-only, like the
+                    model fields above, with the card's Save button doing
+                    the write to opencode.json.
+                  */}
                     <OpenCodePermissionsSection
                       configText={selectedDraft.configText}
                       onChange={handleConfigTextChange}
@@ -11174,10 +12236,10 @@ base_url = "https://api.openai.com/v1"`}
                     />
 
                     {/*
-                      Same contract as the permissions editor above: it owns a
-                      disjoint set of top-level keys, rewrites the whole
-                      document, and leaves the write to this card's Save button.
-                    */}
+                    Same contract as the permissions editor above: it owns a
+                    disjoint set of top-level keys, rewrites the whole
+                    document, and leaves the write to this card's Save button.
+                  */}
                     <OpenCodeBehaviorSection
                       configText={selectedDraft.configText}
                       onChange={handleConfigTextChange}
@@ -11293,8 +12355,8 @@ base_url = "https://api.openai.com/v1"`}
                             ))}
                           </SelectGroup>
                           {/* A provider configured outside codeg (e.g. `cline
-                              auth bedrock`) keeps its own row, so opening this
-                              panel can't silently retarget the store. */}
+                            auth bedrock`) keeps its own row, so opening this
+                            panel can't silently retarget the store. */}
                           {!isClineSignInProvider(
                             selectedDraft.clineProvider
                           ) &&
@@ -11408,17 +12470,17 @@ base_url = "https://api.openai.com/v1"`}
                     </div>
 
                     {/* Endpoint, like the key, is cline's own for a sign-in
-                        provider — its account service, not something to point
-                        elsewhere. */}
+                      provider — its account service, not something to point
+                      elsewhere. */}
                     {!isClineSignInProvider(selectedDraft.clineProvider) && (
                       <div className="space-y-1.5">
                         <label className="text-2xs text-muted-foreground">
                           API URL
                         </label>
                         {/* Cline stores this as `settings.baseUrl`, which its
-                            own schema validates as a full URL — and an
-                            OpenAI-compatible endpoint wants the version suffix,
-                            so the placeholder shows the whole shape. */}
+                          own schema validates as a full URL — and an
+                          OpenAI-compatible endpoint wants the version suffix,
+                          so the placeholder shows the whole shape. */}
                         <Input
                           value={selectedDraft.clineBaseUrl}
                           onChange={(event) => {
@@ -11681,8 +12743,8 @@ base_url = "https://api.openai.com/v1"`}
                         </SelectTrigger>
                         <SelectContent align="start">
                           {/* Preserve an existing config's provider in the list
-                              even when it's outside the curated table, so the
-                              dropdown shows the real value instead of going blank. */}
+                            even when it's outside the curated table, so the
+                            dropdown shows the real value instead of going blank. */}
                           {selectedDraft.hermesProvider &&
                             !HERMES_PROVIDERS.some(
                               (p) => p.id === selectedDraft.hermesProvider
@@ -11965,6 +13027,7 @@ base_url = "https://api.openai.com/v1"`}
                   </div>
                 ) : selectedAgent.agent_type === "code_buddy" ? (
                   <CodeBuddyConfigPanel
+                    key={panelRound}
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
                     onSave={(env, enabled) =>
@@ -11978,6 +13041,7 @@ base_url = "https://api.openai.com/v1"`}
                   />
                 ) : selectedAgent.agent_type === "kiro" ? (
                   <KiroConfigPanel
+                    key={panelRound}
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
                     onSave={(env, enabled) =>
@@ -12001,6 +13065,7 @@ base_url = "https://api.openai.com/v1"`}
                   />
                 ) : selectedAgent.agent_type === "trae" ? (
                   <TraeConfigPanel
+                    key={panelRound}
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
                     onSave={(env, enabled) =>
@@ -12023,6 +13088,7 @@ base_url = "https://api.openai.com/v1"`}
                   />
                 ) : selectedAgent.agent_type === "command_code" ? (
                   <CommandCodeConfigPanel
+                    key={panelRound}
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
                     onSave={(env, enabled) =>
@@ -12045,11 +13111,13 @@ base_url = "https://api.openai.com/v1"`}
                   <MiniMaxCodeConfigPanel />
                 ) : selectedAgent.agent_type === "kimi_code" ? (
                   <KimiCodeConfigPanel
+                    key={panelRound}
                     agent={selectedAgent}
                     onSaved={refreshAgents}
                   />
                 ) : selectedAgent.agent_type === "pi" ? (
                   <PiConfigPanel
+                    key={panelRound}
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
                     onSaveEnv={(env, enabled) =>
@@ -12064,6 +13132,7 @@ base_url = "https://api.openai.com/v1"`}
                   />
                 ) : selectedAgent.agent_type === "cursor" ? (
                   <CursorConfigPanel
+                    key={panelRound}
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
                     onSaveEnv={(env, enabled) =>
@@ -12080,6 +13149,7 @@ base_url = "https://api.openai.com/v1"`}
                 ) : selectedAgent.agent_type === "deepseek" ? (
                   <>
                     <DeepSeekConfigPanel
+                      key={panelRound}
                       agent={selectedAgent}
                       saving={Boolean(savingEnv[selectedAgent.agent_type])}
                       onSaveEnv={(env, enabled) =>
@@ -12103,14 +13173,15 @@ base_url = "https://api.openai.com/v1"`}
                       }
                     />
                     {/* Extra model routes (other endpoints, e.g. an OpenAI
-                      Responses gateway). They live in the agent's own
-                      `settings.yaml`, not in the env, so they have their own
-                      section and their own save; their models join the
-                      composer's per-session selector as `<route>::<model>`. */}
+                    Responses gateway). They live in the agent's own
+                    `settings.yaml`, not in the env, so they have their own
+                    section and their own save; their models join the
+                    composer's per-session selector as `<route>::<model>`. */}
                     <DeepSeekRoutesEditor />
                   </>
                 ) : selectedAgent.agent_type === "qoder" ? (
                   <QoderConfigPanel
+                    key={panelRound}
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
                     onSaveEnv={(env, enabled) =>
@@ -12137,6 +13208,7 @@ base_url = "https://api.openai.com/v1"`}
                   />
                 ) : selectedAgent.agent_type === "antigravity" ? (
                   <AntigravityConfigPanel
+                    key={panelRound}
                     agent={selectedAgent}
                     saving={Boolean(savingEnv[selectedAgent.agent_type])}
                     onSaveEnv={(env, enabled) =>
@@ -12259,17 +13331,20 @@ base_url = "https://api.openai.com/v1"`}
                     </div>
 
                     {/* Authentication — method selector + method-specific body.
-                        Mirrors the Cursor panel: an explicit choice between the
-                        `grok login` subscription and an XAI_API_KEY, recognized
-                        on load via inferGrokMode and recorded as GROK_AUTH_MODE. */}
-                    <div className="space-y-2.5 rounded-md border p-2.5">
-                      <div className="space-y-1.5">
+                      Mirrors the Cursor panel: an explicit choice between the
+                      `grok login` subscription and an XAI_API_KEY, recognized
+                      on load via inferGrokMode and recorded as GROK_AUTH_MODE. */}
+                    <div
+                      className="space-y-2.5 rounded-md border p-2.5"
+                      hidden={coteamFolded && !grokHasNoKey}
+                    >
+                      <div className="space-y-1.5" hidden={coteamFolded}>
                         <label className="text-2xs font-medium">
                           {t("grok.authTitle")}
                         </label>
                         <Select
                           value={selectedDraft.grokAuthMode}
-                          disabled={grokSaving}
+                          disabled={grokSaving || managedByCoteam}
                           onValueChange={(value) =>
                             handleGrokAuthModeChange(value as GrokAuthMethod)
                           }
@@ -12333,10 +13408,16 @@ base_url = "https://api.openai.com/v1"`}
                       ) : selectedDraft.grokAuthMode === "api_key" ? (
                         // API key: the non-interactive XAI_API_KEY credential.
                         <div className="space-y-1.5">
-                          <label className="text-2xs text-muted-foreground">
+                          <label
+                            className="text-2xs text-muted-foreground"
+                            hidden={coteamFolded}
+                          >
                             XAI_API_KEY
                           </label>
-                          <div className="flex items-center gap-2">
+                          <div
+                            className="flex items-center gap-2"
+                            hidden={coteamFolded}
+                          >
                             <Input
                               type={
                                 showApiKeys[selectedAgent.agent_type]
@@ -12344,6 +13425,7 @@ base_url = "https://api.openai.com/v1"`}
                                   : "password"
                               }
                               value={selectedDraft.apiKey}
+                              readOnly={managedField("apiKey")}
                               onChange={(event) =>
                                 handleImportantConfigChange(
                                   "apiKey",
@@ -12392,14 +13474,17 @@ base_url = "https://api.openai.com/v1"`}
                               ? t("grok.authKeyConfigured")
                               : t("grok.authKeyMissing")}
                           </p>
+                          {grokHasNoKey && coteamFixAbove && (
+                            <p className="text-2xs">{coteamFixAbove}</p>
+                          )}
                         </div>
                       ) : null}
                     </div>
 
                     {/* Custom model (BYO endpoint) → [model.<id>] + [models].default.
-                        Only shown (and saved) in the `custom` auth method: a model
-                        id registers a custom Grok model as the default; the other
-                        methods omit the codeg-managed block. */}
+                      Only shown (and saved) in the `custom` auth method: a model
+                      id registers a custom Grok model as the default; the other
+                      methods omit the codeg-managed block. */}
                     {selectedDraft.grokAuthMode === "custom" ? (
                       <div className="space-y-2.5 rounded-md border p-2.5">
                         <div>
@@ -12411,7 +13496,7 @@ base_url = "https://api.openai.com/v1"`}
                           </p>
                         </div>
 
-                        <div className="space-y-1.5">
+                        <div className="space-y-1.5" hidden={coteamFolded}>
                           <label className="text-2xs text-muted-foreground">
                             {t("grok.customModelIdLabel")}
                           </label>
@@ -12426,14 +13511,17 @@ base_url = "https://api.openai.com/v1"`}
                             state={grokProviderModels}
                             placeholder={t("grok.customModelIdPlaceholder")}
                             aria-label={t("grok.customModelIdLabel")}
-                            disabled={grokSaving}
+                            disabled={grokSaving || managedByCoteam}
                           />
                           <p className="text-2xs text-muted-foreground">
                             {t("grok.customModelIdHint")}
                           </p>
                         </div>
 
-                        <div className="grid gap-3 md:grid-cols-2">
+                        <div
+                          className="grid gap-3 md:grid-cols-2"
+                          hidden={coteamFolded}
+                        >
                           <div className="space-y-1.5">
                             <label className="text-2xs text-muted-foreground">
                               {t("grok.customBaseUrlLabel")}
@@ -12450,7 +13538,7 @@ base_url = "https://api.openai.com/v1"`}
                               aria-label={t("grok.customBaseUrlLabel")}
                               autoComplete="off"
                               spellCheck={false}
-                              disabled={grokSaving}
+                              disabled={grokSaving || managedByCoteam}
                             />
                           </div>
                           <div className="space-y-1.5">
@@ -12462,7 +13550,7 @@ base_url = "https://api.openai.com/v1"`}
                                 selectedDraft.grokCustomApiBackend ||
                                 GROK_DEFAULT_API_BACKEND
                               }
-                              disabled={grokSaving}
+                              disabled={grokSaving || managedByCoteam}
                               onValueChange={(value) =>
                                 updateSelectedDraft((current) => ({
                                   ...current,
@@ -12491,7 +13579,7 @@ base_url = "https://api.openai.com/v1"`}
                           </div>
                         </div>
 
-                        <div className="space-y-1.5">
+                        <div className="space-y-1.5" hidden={coteamFolded}>
                           <label className="text-2xs text-muted-foreground">
                             {t("grok.customApiKeyLabel")}
                           </label>
@@ -12510,7 +13598,7 @@ base_url = "https://api.openai.com/v1"`}
                               name="grok-custom-api-key"
                               autoComplete="off"
                               spellCheck={false}
-                              disabled={grokSaving}
+                              disabled={grokSaving || managedByCoteam}
                             />
                             <Button
                               type="button"
@@ -12581,10 +13669,10 @@ base_url = "https://api.openai.com/v1"`}
                         />
 
                         {/* [model.<id>].reasoning_efforts — without levels from
-                            here or from Grok's own model catalog (it never asks
-                            the custom base_url), Grok reports no effort support
-                            and the composer has no effort selector for this
-                            model. */}
+                          here or from Grok's own model catalog (it never asks
+                          the custom base_url), Grok reports no effort support
+                          and the composer has no effort selector for this
+                          model. */}
                         <div className="space-y-1.5">
                           <label
                             id="grok-custom-reasoning-efforts-label"
@@ -12669,12 +13757,13 @@ base_url = "https://api.openai.com/v1"`}
                     </div>
 
                     {/* Advanced escape hatch — config.toml keys other than the
-                        controls above. Saved together with those controls by the
-                        single Save below (the structured settings merge onto this
-                        text, format-preservingly, when it was edited). */}
+                      controls above. Saved together with those controls by the
+                      single Save below (the structured settings merge onto this
+                      text, format-preservingly, when it was edited). */}
                     <Collapsible
                       open={grokAdvancedOpen}
                       onOpenChange={setGrokAdvancedOpen}
+                      hidden={coteamFolded}
                     >
                       <CollapsibleTrigger asChild>
                         <Button
@@ -12697,6 +13786,7 @@ base_url = "https://api.openai.com/v1"`}
                         </label>
                         <Textarea
                           value={selectedDraft.grokConfigTomlText}
+                          readOnly={managedByCoteam}
                           onChange={(event) => {
                             const nextText = event.target.value
                             updateSelectedDraft((current) => ({
@@ -12717,10 +13807,10 @@ base_url = "https://api.openai.com/v1"`}
                     </Collapsible>
 
                     {/* A single Save persists every surface together: the
-                        structured controls merge (format-preserving) onto the raw
-                        text when it was edited, else onto the current on-disk file,
-                        then XAI_API_KEY is written. One action → no independent save
-                        that could drop the other surface's unsaved edits. */}
+                      structured controls merge (format-preserving) onto the raw
+                      text when it was edited, else onto the current on-disk file,
+                      then XAI_API_KEY is written. One action → no independent save
+                      that could drop the other surface's unsaved edits. */}
                     <div className="flex justify-end">
                       <Button
                         size="sm"
@@ -12863,7 +13953,7 @@ base_url = "https://api.openai.com/v1"`}
                       registryId={customAgentId(selectedAgent.agent_type) ?? ""}
                     />
                     {/* The one destructive action keeps its own tinting — the
-                        card shape is shared, the color is the warning. */}
+                      card shape is shared, the color is the warning. */}
                     <SettingCard className="border-destructive/30 bg-destructive/5">
                       <SettingRow
                         icon={Trash2}
@@ -12892,7 +13982,7 @@ base_url = "https://api.openai.com/v1"`}
                       />
                     </SettingCard>
                   </>
-                ) : (
+                ) : claudeCard !== false ? null : (
                   <div className="space-y-3 rounded-md border bg-muted/10 p-3">
                     <div>
                       <label className="text-xs font-medium">
@@ -12934,9 +14024,13 @@ base_url = "https://api.openai.com/v1"`}
                             <SelectItem value="custom">
                               {t("authModeCustomEndpoint")}
                             </SelectItem>
-                            <SelectItem value="model_provider">
-                              {t("authModeModelProvider")}
-                            </SelectItem>
+                            {(selectedManagedEnv.length === 0 ||
+                              selectedDraft.claudeAuthMode ===
+                                "model_provider") && (
+                              <SelectItem value="model_provider">
+                                {t("authModeModelProvider")}
+                              </SelectItem>
+                            )}
                           </SelectContent>
                         </Select>
                         <p className="text-2xs text-muted-foreground">
@@ -12982,9 +14076,9 @@ base_url = "https://api.openai.com/v1"`}
                               </SelectContent>
                             </Select>
                           ) : (
-                            <p className="text-2xs text-muted-foreground">
-                              {t("noModelProviderAvailable")}
-                            </p>
+                            <NoModelProviderHint
+                              agentType={selectedAgent.agent_type}
+                            />
                           )}
                         </div>
                       )}
@@ -12995,16 +14089,20 @@ base_url = "https://api.openai.com/v1"`}
                       <>
                         {importantFieldsFor(selectedAgent.agent_type)
                           .apiBaseUrl && (
-                          <div className="space-y-1.5">
+                          <div
+                            className="space-y-1.5"
+                            hidden={coteamFoldedField("apiBaseUrl")}
+                          >
                             <label className="text-2xs text-muted-foreground">
                               API URL
                             </label>
                             <Input
                               value={selectedDraft.apiBaseUrl}
                               readOnly={
-                                selectedAgent.agent_type === "claude_code" &&
-                                selectedDraft.claudeAuthMode ===
-                                  "model_provider"
+                                (selectedAgent.agent_type === "claude_code" &&
+                                  selectedDraft.claudeAuthMode ===
+                                    "model_provider") ||
+                                managedField("apiBaseUrl")
                               }
                               onChange={(event) => {
                                 handleImportantConfigChange(
@@ -13019,7 +14117,10 @@ base_url = "https://api.openai.com/v1"`}
 
                         {importantFieldsFor(selectedAgent.agent_type)
                           .apiKey && (
-                          <div className="space-y-1.5">
+                          <div
+                            className="space-y-1.5"
+                            hidden={coteamFoldedField("apiKey")}
+                          >
                             <label className="text-2xs text-muted-foreground">
                               API Key
                             </label>
@@ -13032,9 +14133,10 @@ base_url = "https://api.openai.com/v1"`}
                                 }
                                 value={selectedDraft.apiKey}
                                 readOnly={
-                                  selectedAgent.agent_type === "claude_code" &&
-                                  selectedDraft.claudeAuthMode ===
-                                    "model_provider"
+                                  (selectedAgent.agent_type === "claude_code" &&
+                                    selectedDraft.claudeAuthMode ===
+                                      "model_provider") ||
+                                  managedField("apiKey")
                                 }
                                 onChange={(event) => {
                                   handleImportantConfigChange(
@@ -13076,7 +14178,10 @@ base_url = "https://api.openai.com/v1"`}
                     {selectedAgent.agent_type === "claude_code" ? (
                       <div className="space-y-2">
                         <div className="grid gap-3 md:grid-cols-2">
-                          <div className="space-y-1.5">
+                          <div
+                            className="space-y-1.5"
+                            hidden={coteamFoldedField("claudeMainModel")}
+                          >
                             <label className="text-2xs text-muted-foreground">
                               {t("claude.mainModel")}
                             </label>
@@ -13084,7 +14189,8 @@ base_url = "https://api.openai.com/v1"`}
                               value={selectedDraft.claudeMainModel}
                               readOnly={
                                 selectedDraft.claudeAuthMode ===
-                                "model_provider"
+                                  "model_provider" ||
+                                managedField("claudeMainModel")
                               }
                               onChange={(value) => {
                                 handleImportantConfigChange(
@@ -13096,7 +14202,10 @@ base_url = "https://api.openai.com/v1"`}
                               placeholder="claude-sonnet-5-5"
                             />
                           </div>
-                          <div className="space-y-1.5">
+                          <div
+                            className="space-y-1.5"
+                            hidden={coteamFoldedField("claudeReasoningModel")}
+                          >
                             <label className="text-2xs text-muted-foreground">
                               {t("claude.reasoningModel")}
                             </label>
@@ -13104,7 +14213,8 @@ base_url = "https://api.openai.com/v1"`}
                               value={selectedDraft.claudeReasoningModel}
                               readOnly={
                                 selectedDraft.claudeAuthMode ===
-                                "model_provider"
+                                  "model_provider" ||
+                                managedField("claudeReasoningModel")
                               }
                               onChange={(value) => {
                                 handleImportantConfigChange(
@@ -13116,7 +14226,12 @@ base_url = "https://api.openai.com/v1"`}
                               placeholder="claude-opus-5-5"
                             />
                           </div>
-                          <div className="space-y-1.5">
+                          <div
+                            className="space-y-1.5"
+                            hidden={coteamFoldedField(
+                              "claudeDefaultHaikuModel"
+                            )}
+                          >
                             <label className="text-2xs text-muted-foreground">
                               {t("claude.haikuDefaultModel")}
                             </label>
@@ -13124,7 +14239,8 @@ base_url = "https://api.openai.com/v1"`}
                               value={selectedDraft.claudeDefaultHaikuModel}
                               readOnly={
                                 selectedDraft.claudeAuthMode ===
-                                "model_provider"
+                                  "model_provider" ||
+                                managedField("claudeDefaultHaikuModel")
                               }
                               onChange={(value) => {
                                 handleImportantConfigChange(
@@ -13136,7 +14252,12 @@ base_url = "https://api.openai.com/v1"`}
                               placeholder="claude-haiku-5-5"
                             />
                           </div>
-                          <div className="space-y-1.5">
+                          <div
+                            className="space-y-1.5"
+                            hidden={coteamFoldedField(
+                              "claudeDefaultSonnetModel"
+                            )}
+                          >
                             <label className="text-2xs text-muted-foreground">
                               {t("claude.sonnetDefaultModel")}
                             </label>
@@ -13144,7 +14265,8 @@ base_url = "https://api.openai.com/v1"`}
                               value={selectedDraft.claudeDefaultSonnetModel}
                               readOnly={
                                 selectedDraft.claudeAuthMode ===
-                                "model_provider"
+                                  "model_provider" ||
+                                managedField("claudeDefaultSonnetModel")
                               }
                               onChange={(value) => {
                                 handleImportantConfigChange(
@@ -13156,7 +14278,10 @@ base_url = "https://api.openai.com/v1"`}
                               placeholder="claude-sonnet-5-5"
                             />
                           </div>
-                          <div className="space-y-1.5">
+                          <div
+                            className="space-y-1.5"
+                            hidden={coteamFoldedField("claudeDefaultOpusModel")}
+                          >
                             <label className="text-2xs text-muted-foreground">
                               {t("claude.opusDefaultModel")}
                             </label>
@@ -13164,7 +14289,8 @@ base_url = "https://api.openai.com/v1"`}
                               value={selectedDraft.claudeDefaultOpusModel}
                               readOnly={
                                 selectedDraft.claudeAuthMode ===
-                                "model_provider"
+                                  "model_provider" ||
+                                managedField("claudeDefaultOpusModel")
                               }
                               onChange={(value) => {
                                 handleImportantConfigChange(
@@ -13176,7 +14302,12 @@ base_url = "https://api.openai.com/v1"`}
                               placeholder="claude-opus-5-5"
                             />
                           </div>
-                          <div className="space-y-1.5">
+                          <div
+                            className="space-y-1.5"
+                            hidden={coteamFoldedField(
+                              "claudeDefaultFableModel"
+                            )}
+                          >
                             <label className="text-2xs text-muted-foreground">
                               {t("claude.fableDefaultModel")}
                             </label>
@@ -13184,7 +14315,8 @@ base_url = "https://api.openai.com/v1"`}
                               value={selectedDraft.claudeDefaultFableModel}
                               readOnly={
                                 selectedDraft.claudeAuthMode ===
-                                "model_provider"
+                                  "model_provider" ||
+                                managedField("claudeDefaultFableModel")
                               }
                               onChange={(value) => {
                                 handleImportantConfigChange(
@@ -13202,7 +14334,12 @@ base_url = "https://api.openai.com/v1"`}
                         </p>
                         <div className="space-y-2 border-t border-border/60 pt-3">
                           <div className="grid gap-3 md:grid-cols-2">
-                            <div className="space-y-1.5 md:col-span-2">
+                            <div
+                              className="space-y-1.5 md:col-span-2"
+                              hidden={coteamFoldedField(
+                                "claudeCustomModelOption"
+                              )}
+                            >
                               <label className="text-2xs text-muted-foreground">
                                 {t("claude.customModelOption")}
                               </label>
@@ -13210,7 +14347,8 @@ base_url = "https://api.openai.com/v1"`}
                                 value={selectedDraft.claudeCustomModelOption}
                                 readOnly={
                                   selectedDraft.claudeAuthMode ===
-                                  "model_provider"
+                                    "model_provider" ||
+                                  managedField("claudeCustomModelOption")
                                 }
                                 onChange={(value) => {
                                   handleImportantConfigChange(
@@ -13222,7 +14360,12 @@ base_url = "https://api.openai.com/v1"`}
                                 placeholder="my-gateway/claude-opus-5-5"
                               />
                             </div>
-                            <div className="space-y-1.5">
+                            <div
+                              className="space-y-1.5"
+                              hidden={coteamFoldedField(
+                                "claudeCustomModelOptionName"
+                              )}
+                            >
                               <label className="text-2xs text-muted-foreground">
                                 {t("claude.customModelOptionName")}
                               </label>
@@ -13232,7 +14375,8 @@ base_url = "https://api.openai.com/v1"`}
                                 }
                                 readOnly={
                                   selectedDraft.claudeAuthMode ===
-                                  "model_provider"
+                                    "model_provider" ||
+                                  managedField("claudeCustomModelOptionName")
                                 }
                                 onChange={(event) => {
                                   handleImportantConfigChange(
@@ -13243,7 +14387,12 @@ base_url = "https://api.openai.com/v1"`}
                                 placeholder="Gateway Opus"
                               />
                             </div>
-                            <div className="space-y-1.5">
+                            <div
+                              className="space-y-1.5"
+                              hidden={coteamFoldedField(
+                                "claudeCustomModelOptionDescription"
+                              )}
+                            >
                               <label className="text-2xs text-muted-foreground">
                                 {t("claude.customModelOptionDescription")}
                               </label>
@@ -13253,7 +14402,10 @@ base_url = "https://api.openai.com/v1"`}
                                 }
                                 readOnly={
                                   selectedDraft.claudeAuthMode ===
-                                  "model_provider"
+                                    "model_provider" ||
+                                  managedField(
+                                    "claudeCustomModelOptionDescription"
+                                  )
                                 }
                                 onChange={(event) => {
                                   handleImportantConfigChange(
@@ -13360,7 +14512,10 @@ base_url = "https://api.openai.com/v1"`}
                           </label>
                           <Input
                             value={selectedDraft.model}
-                            readOnly={selectedDraft.modelProviderId != null}
+                            readOnly={
+                              selectedDraft.modelProviderId != null ||
+                              managedField("model")
+                            }
                             onChange={(event) => {
                               handleImportantConfigChange(
                                 "model",
@@ -13634,15 +14789,23 @@ base_url = "https://api.openai.com/v1"`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel
-              disabled={
-                uninstallConfirmAgent
-                  ? Boolean(busyBinaryAction[uninstallConfirmAgent.agent_type])
-                  : false
-              }
-            >
-              {t("actions.cancel")}
-            </AlertDialogCancel>
+            {uninstallConfirmAgent &&
+            runningTasks[uninstallConfirmAgent.agent_type] ? (
+              // 在卸的时候这个框盖着整页，停也得在这里停
+              renderStopInstall(uninstallConfirmAgent, "default")
+            ) : (
+              <AlertDialogCancel
+                disabled={
+                  uninstallConfirmAgent
+                    ? Boolean(
+                        busyBinaryAction[uninstallConfirmAgent.agent_type]
+                      )
+                    : false
+                }
+              >
+                {t("actions.cancel")}
+              </AlertDialogCancel>
+            )}
             <Button
               variant="destructive"
               onClick={confirmUninstall}
@@ -13811,6 +14974,9 @@ base_url = "https://api.openai.com/v1"`}
           setPluginModalAgent(null)
         }}
       />
+
+      {claude.dialogs}
+      {unsavedQuestion}
     </div>
   )
 }

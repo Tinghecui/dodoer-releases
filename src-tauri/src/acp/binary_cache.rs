@@ -2,10 +2,12 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::acp::cursor_acp_retry_compat;
 use crate::acp::error::AcpError;
 use crate::acp::registry;
+use crate::acp::running_installs::{ensure_not_stopped, or_stop};
 use crate::models::agent::AgentType;
 
 /// Process-local counter appended to rename-aside trash directory names. Guards
@@ -1168,18 +1170,70 @@ pub(crate) fn download_progress_message(current_mb: u64, total_bytes: Option<u64
     }
 }
 
+/// How long a download may go without getting anywhere. There is no limit on
+/// the whole of it: the builds run to hundreds of megabytes, and a slow line
+/// that keeps delivering is not stuck.
+#[derive(Debug, Clone, Copy)]
+struct DownloadLimits {
+    connect: Duration,
+    /// Between two pieces, the answer to the request included.
+    silence: Duration,
+}
+
+impl Default for DownloadLimits {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(30),
+            silence: Duration::from_secs(60),
+        }
+    }
+}
+
+impl DownloadLimits {
+    /// The frontend recognizes "download timed out"
+    /// (`src/lib/agent-install-error.ts`).
+    fn describe(self, what: &str, e: &reqwest::Error) -> AcpError {
+        AcpError::DownloadFailed(if !e.is_timeout() {
+            format!("{what}: {e}")
+        } else if e.is_connect() {
+            format!(
+                "download timed out: no connection within {} seconds",
+                self.connect.as_secs()
+            )
+        } else {
+            format!(
+                "download timed out: nothing arrived for {} seconds",
+                self.silence.as_secs()
+            )
+        })
+    }
+}
+
 async fn download_file_with_progress(
+    url: &str,
+    dest: &PathBuf,
+    on_progress: &impl Fn(&str),
+) -> Result<(), AcpError> {
+    download_within(DownloadLimits::default(), url, dest, on_progress).await
+}
+
+/// Ends early when the settings page stops the install it is part of.
+async fn download_within(
+    limits: DownloadLimits,
     url: &str,
     dest: &PathBuf,
     on_progress: &impl Fn(&str),
 ) -> Result<(), AcpError> {
     use futures_util::StreamExt;
 
-    let response = reqwest::Client::new()
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| AcpError::DownloadFailed(format!("HTTP request failed: {e}")))?;
+    let client = reqwest::Client::builder()
+        .connect_timeout(limits.connect)
+        .read_timeout(limits.silence)
+        .build()
+        .map_err(|e| AcpError::DownloadFailed(format!("HTTP client failed: {e}")))?;
+    let response = or_stop(client.get(url).send())
+        .await?
+        .map_err(|e| limits.describe("HTTP request failed", &e))?;
 
     if !response.status().is_success() {
         return Err(AcpError::DownloadFailed(format!(
@@ -1196,9 +1250,8 @@ async fn download_file_with_progress(
         .map_err(|e| AcpError::DownloadFailed(format!("failed to create archive file: {e}")))?;
 
     use std::io::Write;
-    while let Some(chunk) = stream.next().await {
-        let chunk =
-            chunk.map_err(|e| AcpError::DownloadFailed(format!("failed to read chunk: {e}")))?;
+    while let Some(chunk) = or_stop(stream.next()).await? {
+        let chunk = chunk.map_err(|e| limits.describe("failed to read chunk", &e))?;
         file.write_all(&chunk)
             .map_err(|e| AcpError::DownloadFailed(format!("failed to write archive: {e}")))?;
         downloaded += chunk.len() as u64;
@@ -1219,7 +1272,9 @@ async fn download_file_with_progress(
         on_progress(&format!("Download complete ({final_mb:.1} MB)"));
     }
 
-    Ok(())
+    // Unpacking what comes next cannot be cut short, so a stop that arrived
+    // with the last piece takes effect here.
+    ensure_not_stopped()
 }
 
 /// Unpack a verified download into `extract_dir`.
@@ -1398,6 +1453,87 @@ pub(crate) fn is_binary_file_compatible(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that takes one request, sends `sent` and then says nothing
+    /// more, for as long as the test runs.
+    fn silent_after(sent: &'static [u8]) -> String {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/agent.tar.gz", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept");
+            let _ = socket.read(&mut [0; 4096]);
+            let _ = socket.write_all(sent);
+            let _ = socket.flush();
+            // Until the client hangs up.
+            let _ = socket.read(&mut [0; 1]);
+        });
+        url
+    }
+
+    const HALF: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\nhalf";
+
+    #[tokio::test]
+    async fn a_download_that_goes_silent_gives_up() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let limits = DownloadLimits {
+            silence: Duration::from_millis(300),
+            ..Default::default()
+        };
+        // Before the answer, and halfway through the file.
+        for sent in [b"".as_slice(), HALF] {
+            let dest = tmp.path().join("archive");
+            let err = download_within(limits, &silent_after(sent), &dest, &|_| {})
+                .await
+                .expect_err("silent");
+            assert!(err.to_string().contains("download timed out"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_a_download_leaves_nothing_behind_and_it_can_start_again() {
+        use crate::acp::running_installs::{
+            claim, stop, InstallAction, InstallTarget, StopOutcome,
+        };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let target = InstallTarget::Agent(AgentType::Custom("binary-cache-stop"));
+        temp_env::async_with_vars([("CODEG_HOME", Some(tmp.path()))], async {
+            for task in ["binary-cache-stop-1", "binary-cache-stop-2"] {
+                let url = silent_after(HALF);
+                let slot = claim(target, InstallAction::Install, task).expect("free");
+                let (halfway, reached) = tokio::sync::oneshot::channel();
+                let halfway = std::sync::Mutex::new(Some(halfway));
+                let work = async {
+                    let result = slot
+                        .run(ensure_binary_with_progress(
+                            "stop-me",
+                            "1.0.0",
+                            &url,
+                            "stop-me",
+                            None,
+                            |_| {
+                                if let Some(tell) = halfway.lock().unwrap().take() {
+                                    let _ = tell.send(());
+                                }
+                            },
+                        ))
+                        .await;
+                    drop(slot);
+                    result
+                };
+                let stopping = async {
+                    reached.await.expect("downloading");
+                    stop(task, Duration::from_secs(20)).await
+                };
+                let (result, outcome) = tokio::join!(work, stopping);
+                assert_eq!(outcome, StopOutcome::Stopped);
+                let err = result.expect_err("stopped").to_string();
+                assert!(err.contains("stopped on request"), "{err}");
+                assert!(!binary_dir("stop-me", "1.0.0").unwrap().exists());
+            }
+        })
+        .await;
+    }
 
     /// The common case: nothing at the destination, so the whole tree moves in
     /// one rename and the old root is gone afterwards.

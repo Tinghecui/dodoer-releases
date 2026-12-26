@@ -17,6 +17,7 @@ import {
   shortcutFromKeyboardEvent,
   shortcutsConflict,
 } from "@/lib/keyboard-shortcuts"
+import { ScopeMarkLine } from "@/components/settings/scope-mark"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 
@@ -101,7 +102,7 @@ export function ShortcutSettings() {
     <ScrollArea className="h-full">
       <div className="w-full space-y-4 p-3 md:p-4">
         <section className="rounded-xl border bg-card p-4 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+          <ScopeMarkLine kind="device" className="items-center">
             <div className="flex items-center gap-2">
               <Keyboard className="h-4 w-4 text-muted-foreground" />
               <h2 className="text-sm font-semibold">{t("sectionTitle")}</h2>
@@ -119,7 +120,7 @@ export function ShortcutSettings() {
               <RotateCcw className="h-3.5 w-3.5" />
               {t("resetDefault")}
             </Button>
-          </div>
+          </ScopeMarkLine>
 
           <p className="text-xs text-muted-foreground leading-5">
             {t("recordInstruction")}

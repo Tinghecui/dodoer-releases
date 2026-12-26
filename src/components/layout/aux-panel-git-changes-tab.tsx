@@ -79,12 +79,6 @@ import { CommitUntrackedFilesDialog } from "@/components/layout/commit-untracked
 import { GIT_TOOLBAR_ICON_BUTTON_CLASS } from "@/components/layout/git-toolbar-controls"
 import { WorkspaceDegradedBanner } from "@/components/layout/workspace-degraded-banner"
 import {
-  clearUntrackedCommitSelection,
-  selectUntrackedCommitSelection,
-  updateUntrackedCommitSelection,
-  useUntrackedCommitSelectionStore,
-} from "@/stores/untracked-commit-selection-store"
-import {
   deleteFileTreeEntry,
   gitAddFiles,
   gitCommit,
@@ -842,14 +836,11 @@ export function GitChangesTab() {
   // 弹框是提交框下面的「选择」打开的：只挑文件，不写提交说明（#2590）。
   const [untrackedOfferToSelect, setUntrackedOfferToSelect] = useState(false)
   // Checked there: they wait to be committed with the message.
+  const [includedUntracked, setIncludedUntracked] = useState<string[]>([])
   // Left unchecked there: they start unchecked the next time it asks.
-  // 按文件夹记在 store 里，不放组件 state：辅助面板收起时这里会卸载，
-  // 再打开勾选还得在（#3272）。
-  const folderId = folder?.id ?? null
-  const { included: includedUntracked, excluded: excludedUntracked } =
-    useUntrackedCommitSelectionStore((state) =>
-      selectUntrackedCommitSelection(state, folderId)
-    )
+  const [excludedUntracked, setExcludedUntracked] = useState<
+    ReadonlySet<string>
+  >(() => new Set())
   const commitPaths = useMemo(() => {
     if (includedUntracked.length === 0) return trackedPaths
     // One deleted since drops out; one staged since is a tracked change now.
@@ -917,7 +908,8 @@ export function GitChangesTab() {
         const result = await gitCommit(folder.path, message, files, folder.id)
         setCommitMessage("")
         // The next commit is asked about its untracked files afresh.
-        clearUntrackedCommitSelection(folder.id)
+        setIncludedUntracked([])
+        setExcludedUntracked(new Set())
         // `git_commit_core` also broadcasts `folder://git-commit-succeeded`,
         // and every mounted BranchDropdown (one per conversation tile) toasts
         // on it. Keying all of them to the same folder-scoped id makes sonner
@@ -943,33 +935,6 @@ export function GitChangesTab() {
     },
     [folder, refreshWorkingTreeDiffs, t, tBranch, workspaceState]
   )
-  // 回车没提交时说为什么（#3272）：只有没勾选的新文件、读取失败、没有改动。
-  // 框是空的、正在提交或正在写说明时，原因一眼就看得到，不另说。
-  const explainNoQuickCommit = useCallback(() => {
-    if (commitMessage.trim().length === 0 || committing || generating) return
-    if (error !== null) {
-      toast.info(tGenerate("toasts.commitSkippedLoadFailed"))
-      return
-    }
-    if (commitPaths.length > 0) return
-    if (leftOutUntrackedCount > 0) {
-      toast.info(
-        tGenerate("untracked.nothingSelected", {
-          count: leftOutUntrackedCount,
-        })
-      )
-      return
-    }
-    toast.info(tGenerate("toasts.nothingToCommit"))
-  }, [
-    commitMessage,
-    commitPaths.length,
-    committing,
-    error,
-    generating,
-    leftOutUntrackedCount,
-    tGenerate,
-  ])
   const handleQuickCommit = useCallback(async () => {
     if (committing) return
     await commitFiles(commitMessage, commitPaths)
@@ -1027,6 +992,12 @@ export function GitChangesTab() {
       const offered = untrackedOffer ?? []
       const offeredSet = new Set(offered)
       const pickedSet = new Set(picked)
+      setExcludedUntracked((prev) => {
+        // Still left out when off the list this time (ignored for a while).
+        const next = new Set([...prev].filter((path) => !offeredSet.has(path)))
+        for (const path of offered) if (!pickedSet.has(path)) next.add(path)
+        return next
+      })
       setUntrackedOffer(null)
       // Left unchecked but staged since (by an agent, say): the commit takes
       // everything staged, so it goes along all the same — and is said to.
@@ -1042,24 +1013,12 @@ export function GitChangesTab() {
       // Not one deleted while the dialog was open: `git add` would fail on it.
       const untracked = new Set(untrackedPaths)
       const included = picked.filter((path) => untracked.has(path))
-      if (folderId !== null) {
-        updateUntrackedCommitSelection(folderId, (prev) => {
-          // Still left out when off the list this time (ignored for a while).
-          const excluded = new Set(
-            [...prev.excluded].filter((path) => !offeredSet.has(path))
-          )
-          for (const path of offered) {
-            if (!pickedSet.has(path)) excluded.add(path)
-          }
-          return { included, excluded }
-        })
-      }
+      setIncludedUntracked(included)
       // 「选择」打开的只记下勾了哪些，回车时一起提交，不写提交说明。
       if (untrackedOfferToSelect) return
       void generateFor([...trackedPaths, ...included])
     },
     [
-      folderId,
       generateFor,
       tGenerate,
       trackedPaths,
@@ -1069,12 +1028,9 @@ export function GitChangesTab() {
     ]
   )
   const handleDropIncludedUntracked = useCallback(() => {
-    if (folderId === null) return
-    updateUntrackedCommitSelection(folderId, (prev) => ({
-      included: [],
-      excluded: new Set([...prev.excluded, ...prev.included]),
-    }))
-  }, [folderId])
+    setExcludedUntracked((prev) => new Set([...prev, ...includedUntracked]))
+    setIncludedUntracked([])
+  }, [includedUntracked])
   const handleAttachToSession = useCallback(
     (relativePath: string) => {
       if (!activeSessionTabId || !folder?.path) return
@@ -1348,15 +1304,16 @@ export function GitChangesTab() {
   // previous folder can't act (delete / rollback / batch) against the new one
   // after the deferred render settles and the dialog re-mounts. The draft commit
   // message is dropped for the same reason: it describes the PREVIOUS folder's
-  // changes and must not be committable against the new one. 勾选的未跟踪文件
-  // 按文件夹分开记（#3272），切换文件夹读的是新文件夹那份，不用在这里清；
-  // 这个 effect 挂载时也会跑，在这里清的话面板收起再打开就把勾选清掉了。
+  // changes and must not be committable against the new one — and so are the
+  // untracked files picked to go with it.
   useEffect(() => {
     loadGenRef.current++
     setRollbackTarget(null)
     setDeleteTarget(null)
     setCommitMessage("")
     setUntrackedOffer(null)
+    setIncludedUntracked([])
+    setExcludedUntracked(new Set())
     // A message being written describes the previous folder too. The hook
     // stops it once the deferred folder catches up; stopping here as well
     // leaves no frame in which its answer could land in the cleared box.
@@ -1778,7 +1735,6 @@ export function GitChangesTab() {
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault()
                 if (canQuickCommit) void handleQuickCommit()
-                else explainNoQuickCommit()
               }
             }}
             readOnly={generating}

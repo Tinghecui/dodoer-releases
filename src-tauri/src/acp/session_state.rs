@@ -409,6 +409,11 @@ pub struct SessionState {
     /// 回合没跑完的断开拿它给红叉的悬停写「后台任务没有跑完：…」。新一轮 prompt 开始
     /// （`UserMessage`）、一轮正常结束（`end_turn`）时清空。只在后端用，不序列化。
     pub turn_background_tasks: Vec<TurnBackgroundTask>,
+    /// Cowork 加的（#1043）：上一轮是不是没正常跑完（`TurnComplete` 的 stop_reason 不是
+    /// `end_turn`）。智能体进程被杀时，这一轮常常先以出错收尾、放开回合闸门，然后才断开；
+    /// 断开时拿它判「本轮没跑完」，后台任务记成 `abandoned` 而不是「?」。新一轮 prompt
+    /// 开始（`UserMessage`）、一轮正常结束时清掉。只在后端用，不序列化。
+    pub last_turn_failed: bool,
 
     // ACP 协商出的能力
     pub modes: Option<SessionModeStateInfo>,
@@ -1036,6 +1041,7 @@ impl SessionState {
             background_outstanding: 0,
             background_outstanding_tasks: Vec::new(),
             turn_background_tasks: Vec::new(),
+            last_turn_failed: false,
             background_activity_at: None,
             modes: None,
             current_mode: None,
@@ -1721,6 +1727,10 @@ impl SessionState {
                     }
                     // #1043：这一轮正常跑完了，不会再算「本轮未完成」。
                     self.turn_background_tasks.clear();
+                    self.last_turn_failed = false;
+                } else {
+                    // #1043：出错、被拒、取消收尾的一轮，之后的断开照样算没跑完。
+                    self.last_turn_failed = true;
                 }
                 // Snapshot the just-finished turn's FINAL assistant text — what
                 // `get_delegation_status` returns as the child result. We take
@@ -1875,6 +1885,7 @@ impl SessionState {
                 }
                 // #1043：新的一轮，上一轮的后台任务不再算这一轮的；还在跑的下一次读数会再记进来。
                 self.turn_background_tasks.clear();
+                self.last_turn_failed = false;
             }
             AcpEvent::ConversationLinked {
                 conversation_id,

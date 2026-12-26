@@ -33,6 +33,7 @@ import {
 import { useCustomStyle, useThemeColor } from "@/hooks/use-appearance"
 import { useIsMac } from "@/hooks/use-is-mac"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
+import { ScopeMark } from "@/components/settings/scope-mark"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import {
   ADVANCED_THEME_TOKENS,
@@ -296,30 +297,38 @@ export function CustomStyleSection() {
     >
       <section>
         {/* 按钮套在 h2 里（而不是 h2 套在按钮里）：role=button 会把后代语义压平，
-            标题就从设置页的标题列表里消失了。这里标题行没有嵌套的可交互元素，用原
-            生 button 即可，回车/空格也不用自己接。 */}
-        <h2 className="text-sm font-semibold">
-          <CollapsibleTrigger asChild>
-            <button
-              type="button"
-              className="group/custom-style-toggle flex w-full flex-wrap items-center justify-between gap-3 border-b border-transparent p-4 text-left transition-colors hover:bg-muted/50 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 data-[state=open]:border-border"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <Palette className="h-4 w-4 shrink-0 text-muted-foreground" />
-                {t("customStyle.sectionTitle")}
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-data-[state=open]/custom-style-toggle:rotate-180" />
-              </span>
-              <span
-                className={cn(
-                  "truncate text-2xs font-normal text-muted-foreground",
-                  customStyleSuppressed && "text-foreground"
-                )}
+            标题就从设置页的标题列表里消失了。标记自己也是按钮，放在标题按钮外面；
+            悬停的底色画在这一行上，两边一起变。 */}
+        <div
+          className={cn(
+            "flex items-center border-b border-transparent transition-colors has-[[data-slot=collapsible-trigger]:hover]:bg-muted/50",
+            expanded && "border-border"
+          )}
+        >
+          <h2 className="min-w-0 flex-1 text-sm font-semibold">
+            <CollapsibleTrigger asChild>
+              <button
+                type="button"
+                className="group/custom-style-toggle flex w-full flex-wrap items-center justify-between gap-3 p-4 text-left cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
               >
-                {summary}
-              </span>
-            </button>
-          </CollapsibleTrigger>
-        </h2>
+                <span className="flex min-w-0 items-center gap-2">
+                  <Palette className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  {t("customStyle.sectionTitle")}
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-data-[state=open]/custom-style-toggle:rotate-180" />
+                </span>
+                <span
+                  className={cn(
+                    "truncate text-2xs font-normal text-muted-foreground",
+                    customStyleSuppressed && "text-foreground"
+                  )}
+                >
+                  {summary}
+                </span>
+              </button>
+            </CollapsibleTrigger>
+          </h2>
+          <ScopeMark kind="device" className="me-4" />
+        </div>
 
         {/* ===== 逃生舱状态横幅 =====
             留在折叠区外面：自定义 CSS 把界面弄坏之后，用户就是靠这里的「恢复」

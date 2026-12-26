@@ -52,7 +52,6 @@
     "backToWorkspace": "返回工作区",
     "titleWithServer": "设置 — {server}",
     "nav": {
-      "general": "常规",
       "appearance": "外观",
       "agents": "智能体",
       "mcp": "MCP",
@@ -60,30 +59,36 @@
       "shortcuts": "快捷键",
       "version_control": "版本控制",
       "system": "系统",
+      "terminal": "终端和网络",
+      "data": "数据与同步",
       "chat_channels": "消息渠道",
       "web_service": "Web 服务",
-      "model_providers": "模型供应商",
-      "experts": "专家",
-      "science": "科学研究",
-      "office_tools": "办公工具",
-      "skill_packs": "技能包",
-      "collaboration": "协作",
+      "collaboration": "分工和工具",
       "team_admin": "团队管理",
       "account": "账户",
-      "browser": "浏览器操作",
+      "notifications": "通知",
+      "browser": "内置浏览器",
       "computer_use": "电脑操作",
       "quick_messages": "快捷消息",
-      "logs": "运行日志"
+      "logs": "运行日志",
+      "changelog": "更新日志"
+    },
+    "group": {
+      "mine": "我的",
+      "interface": "界面",
+      "ai": "AI",
+      "environment": "工作环境",
+      "team": "团队",
+      "maintenance": "维护"
+    },
+    "scopeMark": {
+      "device": "只在这台设备",
+      "account": "跟着你的账户",
+      "others": "会影响别人"
     },
     "scope": {
-      "thisApp": "这台电脑上的 app",
-      "thisBrowser": "这个浏览器",
       "server": "服务器",
-      "localServer": "本机服务",
-      "both": "app 和{server}",
-      "bothHint": "app 和本机服务各存一份，在这里改会两边一起改。",
-      "appServerHint": "这台电脑上的 app 和{server}各存一份，在这里改会两边一起改。",
-      "serverHint": "存在这台服务器上（{url}），不在这台电脑上"
+      "localServer": "本机服务"
     }
   },
   "AppearanceSettings": {
@@ -278,17 +283,16 @@
   },
   "SystemSettings": {
     "loading": "加载中...",
-    "sectionTitle": "系统管理",
-    "sectionDescription": "管理应用升级、开机自启、网络代理与语言偏好。",
+    "sectionTitle": "系统",
     "autostartTitle": "开机自启",
     "autostartDescription": "登录这台电脑后自动启动，无需每次手动打开。",
     "autostartSaveFailed": "开机自启设置保存失败：{message}",
     "autostartUnavailable": "无法读取本机的开机自启状态：{message}",
     "cliAccessTitle": "命令行访问",
-    "cliAccessDescription": "允许本机的 codeg-cli 命令通过 dodoer 运行提示词，用于脚本、CI 任务或 dodoer 自带的终端。只有本机能连接，密钥保存在私有文件里。",
+    "cliAccessDescription": "允许运行 dodoer 的机器上的 codeg-cli 命令通过 dodoer 运行提示词，用于脚本、CI 任务或 dodoer 自带的终端。只有那台机器自己能连接，密钥保存在私有文件里。",
     "cliAccessEndpointFile": "发现文件：",
     "cliAccessExample": "示例：",
-    "cliAccessOff": "已关闭：本机的 codeg-cli 连不上 dodoer。",
+    "cliAccessOff": "已关闭：codeg-cli 连不上 dodoer。",
     "cliAccessUnavailable": "命令行访问未能启动：{message}",
     "cliAccessSaveFailed": "无法更改命令行访问：{message}",
     "cliToolInstall": "安装命令行工具",
@@ -319,6 +323,7 @@
     "languageSaveFailed": "语言设置保存失败：{message}",
     "dataTitle": "数据与同步",
     "dataDescription": "「配置同步」在设备之间搬运设置；「备份」打包这台设备上的全部 dodoer 数据。",
+    "dataDescriptionOnServer": "「配置同步」在设备之间搬运设置；「备份」打包你在服务器上的全部 dodoer 数据。",
     "updateTitle": "应用升级",
     "versionTitle": "软件更新",
     "updateDescription": "点击检查后会从配置的发布源拉取最新版本信息，有新版本时可直接下载并安装。",
@@ -439,17 +444,17 @@
     "saveSuccess": "Git 设置已保存。",
     "saveFailed": "保存失败：{message}",
     "githubTitle": "GitHub 账号",
-    "githubDescription": "管理用于身份验证的 GitHub 账号。令牌存储在本地。",
+    "githubDescription": "管理用于身份验证的 GitHub 账号。令牌保存在运行 dodoer 的机器上。",
     "gitlabTitle": "GitLab 账号",
-    "gitlabDescription": "管理用于身份验证的 GitLab 账号。令牌存储在本地。",
+    "gitlabDescription": "管理用于身份验证的 GitLab 账号。令牌保存在运行 dodoer 的机器上。",
     "gitlabTokenHint": "在 GitLab → Preferences → Access tokens 中创建带 api 权限的个人访问令牌。",
     "gitlabNoAccounts": "还没有 GitLab 账号",
     "giteaTitle": "Gitea 账号",
-    "giteaDescription": "管理用于身份验证的 Gitea（及 Forgejo）账号。令牌存储在本地。",
+    "giteaDescription": "管理用于身份验证的 Gitea（及 Forgejo）账号。令牌保存在运行 dodoer 的机器上。",
     "giteaTokenHint": "在 Gitea → Settings → Applications 中创建带 write:repository、write:issue 和 read:user 权限的访问令牌。",
     "giteaNoAccounts": "还没有 Gitea 账号",
     "cnbTitle": "CNB 账号",
-    "cnbDescription": "管理用于身份验证的 CNB（cnb.cool）账号。令牌存储在本地。",
+    "cnbDescription": "管理用于身份验证的 CNB（cnb.cool）账号。令牌保存在运行 dodoer 的机器上。",
     "cnbTokenHint": "在 CNB 的「个人设置 → 访问令牌」中创建访问令牌，勾选 account-profile:r、repo-issue:rw、repo-pr:rw、repo-notes:rw 和 repo-code:rw 权限。缺少 account-profile:r 时，CNB 不会返回令牌所属用户，账号将无法添加。",
     "cnbNoAccounts": "还没有 CNB 账号",
     "noAccounts": "暂无 GitHub 账号。",
@@ -654,80 +659,6 @@
       }
     }
   },
-  "SkillsSettings": {
-    "title": "技能",
-    "description": "左侧选择 Skill，右侧默认预览 Markdown，点击编辑后可修改并保存。",
-    "loadingAgents": "正在加载支持 Skills 的智能体...",
-    "emptyNoManageableAgents": "当前没有可管理 Skills 的智能体。",
-    "partialLoadFailed": "有 {count} 个智能体没读出来：{reason}",
-    "managedTarget": "管理对象",
-    "selectAgentPlaceholder": "请选择智能体",
-    "searchPlaceholder": "搜索名称 / ID / 路径...",
-    "skillsList": "Skills 列表",
-    "loadingSkills": "加载 Skills 中...",
-    "agentNotSupported": "当前智能体暂不支持 Skills 管理。",
-    "emptySkills": "暂无 Skill，可点击“新建 Skill”。",
-    "newSkillTitle": "新建 Skill",
-    "skillInfo": "Skill 信息",
-    "skillIdPlaceholder": "Skill ID（例如：my-skill）",
-    "skillsDirectoryWithPath": "Skills目录：{path}",
-    "skillsDirectoryNeedId": "Skills目录：请输入 Skill ID 以生成完整路径",
-    "markdownContent": "Markdown 内容",
-    "editingStatus": "编辑中",
-    "previewStatus": "预览中",
-    "contentPlaceholder": "输入 Skill 文本内容...",
-    "metadataTitle": "Skills 元信息",
-    "onlyYamlMetadata": "该 Skill 仅包含 YAML 元信息。",
-    "emptyContentHint": "暂无内容。点击“编辑”开始输入。",
-    "loadingSkill": "正在加载 Skill...",
-    "emptyNoAgents": "暂无可用智能体。",
-    "noSelectionHint": "从左侧选择一个 Skill，或点击“新建 Skill”创建。",
-    "systemBadge": "系统",
-    "systemHint": "CLI 内置 Skill · 只读",
-    "scope": {
-      "global": "全局",
-      "folder": "文件夹",
-      "selectFolderPlaceholder": "选择文件夹",
-      "noFolders": "未找到任何文件夹",
-      "pickFolderHint": "选择一个文件夹以查看其 Skills。"
-    },
-    "actions": {
-      "preview": "预览",
-      "edit": "编辑",
-      "openInWindow": "在新窗口打开",
-      "delete": "删除",
-      "deleting": "删除中...",
-      "refresh": "刷新",
-      "newSkill": "新建 Skill",
-      "reset": "重置",
-      "save": "保存",
-      "saving": "保存中...",
-      "cancel": "取消"
-    },
-    "deleteDialog": {
-      "title": "删除 Skill",
-      "confirm": "确认删除当前 Skill 吗？该操作无法撤销。",
-      "confirmWithNamePrefix": "确认删除 Skill",
-      "confirmWithNameSuffix": "吗？该操作无法撤销。"
-    },
-    "toasts": {
-      "loadFailed": "加载 Skill 失败",
-      "openFolderFailed": "打开目录失败",
-      "noSkillDirectory": "当前智能体未找到可用的 Skills 目录",
-      "nameRequired": "Skill 名称不能为空",
-      "updated": "Skill 已更新",
-      "created": "Skill 已创建",
-      "saveFailed": "保存 Skill 失败",
-      "deleted": "Skill 已删除",
-      "deleteFailed": "删除 Skill 失败"
-    },
-    "templates": {
-      "gemini": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill Name\n\nInstructions for the agent when this skill is active.\n\n## Workflow\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openCode": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Steps\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openClaw": "---\nname: example-skill\ndescription: Describe when this skill should be used.\nuser-invocable: true\ndisable-model-invocation: false\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n",
-      "default": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill: example-skill\n\n## When to use\n\n- Describe trigger conditions.\n\n## Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n"
-    }
-  },
   "McpSettings": {
     "loading": "加载中...",
     "summary": {
@@ -861,7 +792,7 @@
     }
   },
   "AcpAgentSettings": {
-    "title": "智能体管理",
+    "title": "智能体",
     "description": "统一管理智能体的连接SDK、启用状态、环境变量、配置管理与版本预检信息。",
     "descriptions": {
       "claude_code": "Anthropic Claude 的 ACP 封装",
@@ -887,6 +818,7 @@
     },
     "loadingAgents": "加载智能体列表中...",
     "agentList": "智能体列表",
+    "addableAgents": "可以添加的智能体",
     "emptyNoAgent": "暂无可用智能体。",
     "configManagement": "配置管理",
     "envVars": "环境变量",
@@ -1076,6 +1008,8 @@
       "unchecked": "未检测",
       "agentEnabledAria": "{name} 已启用",
       "agentEnabledSwitch": "{name} 启用",
+      "notInstalled": "没装",
+      "platformUnsupported": "这个平台用不了",
       "checking": "检测中",
       "pass": "通过",
       "fail": "失败",
@@ -1217,8 +1151,8 @@
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "你的 Google 账号，任意 Antigravity 套餐（含免费版）均可。首次新建会话会自动打开浏览器完成登录，之后令牌会被缓存复用。本机没有浏览器？用下面的免浏览器登录。",
-        "oauth-business": "你的 Gemini Enterprise 账号。需要填 GCP 项目与区域，首次新建会话会打开浏览器。本机没有浏览器？用下面的免浏览器登录。",
+        "oauth-personal": "你的 Google 账号，任意 Antigravity 套餐（含免费版）均可。首次新建会话会自动打开浏览器完成登录，之后令牌会被缓存复用。运行 dodoer 的机器上没有浏览器？用下面的免浏览器登录。",
+        "oauth-business": "你的 Gemini Enterprise 账号。需要填 GCP 项目与区域，首次新建会话会打开浏览器。运行 dodoer 的机器上没有浏览器？用下面的免浏览器登录。",
         "gemini-api-key": "Gemini Developer API 的密钥，以 GEMINI_API_KEY 传给智能体。",
         "agent-platform": "即原 Vertex AI。可用 API Key，或用项目 + 区域配合应用默认凭据（gcloud auth application-default login）。"
       },
@@ -1695,7 +1629,9 @@
     "modelProvider": "模型供应商",
     "modelProviderHint": "使用已配置的模型供应商的 API URL、API Key 和模型。",
     "selectModelProvider": "选择模型供应商",
-    "noModelProviderAvailable": "该代理未配置模型供应商。请前往模型供应商设置添加。",
+    "noModelProviderAvailable": "还没有给这个智能体配模型供应商。在这一页上方的「模型供应商」标签里添加。",
+    "noModelProviderInPortal": "这里没有可选的模型供应商。{agent} 的账户在这一页上方的「{panel}」里配。",
+    "coteamFixAbove": "点「{button}」处理。",
     "claude": {
       "authMode": "认证方式",
       "officialSubscription": "官方订阅",
@@ -1729,6 +1665,61 @@
         "newSessionsOnly": "保存环境变量后对新会话生效；已打开的会话需重新打开。"
       }
     },
+    "claudeSettings": {
+      "add": "添加",
+      "edit": "改",
+      "remove": "删",
+      "undo": "撤销",
+      "show": "显示",
+      "hide": "隐藏",
+      "fromFile": "配置文件",
+      "storedUnused": "工作台里存的 {value} 没生效",
+      "useStored": "改用它",
+      "leftover": "旧账户「{name}」的值还在生效",
+      "leftoverUnnamed": "旧账户的值还在生效",
+      "keep": "留着",
+      "drop": "去掉",
+      "file": "Claude Code 配置文件",
+      "fileUnreadable": "读不出来，没法在这里改：{reason}",
+      "unused": "{file} 里有 {count} 项 ccr 没在用",
+      "dismiss": "不用",
+      "take": "搬过来",
+      "save": "保存",
+      "saveFailed": "没保存成",
+      "clears": "保存会清空 {file}",
+      "clearsBoth": "保存会清空 {file}，{official} 里的 {names} 也会删掉",
+      "drops": "保存会把 {names} 整个删掉",
+      "dropsBoth": "保存会把 {names} 整个删掉，{official} 里的也会删掉",
+      "bothChanged": "{names} 在别处也改过了，看一眼再保存",
+      "textDropped": "在用的配置文件换了一份，原来那份没保存的文字没有留下",
+      "name": "变量名",
+      "value": "值",
+      "valueOf": "{name} 的值",
+      "otherFile": "在用的配置文件已经换了一份。页面重新读过了，看一眼再保存。",
+      "managed": "{name} 由 CoTeam 写入，在上方「模型和账户」里改。",
+      "noEffect": "{name} 走 ccr 时不生效，ccr 会清掉它。",
+      "badName": "「{name}」不能当环境变量的名字。",
+      "badValue": "{name} 要填真正的值。",
+      "brokenValue": "{name} 的值写坏了，没有搬。",
+      "wrongValue": "写坏了，应该是{expected}",
+      "wrongValueAt": "写坏了，{at} 应该是{expected}",
+      "cannotCheck": "这里判断不了它写得对不对。要用就自己写进配置文件。",
+      "unusableName": "不是合法的变量名，起会话时会跳过",
+      "kinds": {
+        "string": "文字",
+        "nonEmpty": "不为空的文字",
+        "textWithoutNul": "不带 NUL 字符的文字",
+        "variableName": "环境变量的名字",
+        "number": "数字",
+        "integer": "整数",
+        "boolean": "true / false",
+        "list": "列表",
+        "object": "对象 '{…}'"
+      },
+      "nothingStored": "{name} 没有存着的值可以改用。",
+      "alreadyInUse": "{name} 已经处理过了，刷新页面再看。",
+      "envInConfig": "环境变量存在表里，不存在配置文件里。"
+    },
     "dialogs": {
       "confirmDeleteProvider": "确认删除 Provider {providerId}？",
       "confirmDeleteProviderDescription": "将同步更新 OpenCode 配置与认证 JSON 文件，删除后不可恢复。",
@@ -1744,6 +1735,7 @@
     },
     "errors": {
       "windowsFileLocked": "{name} 的程序文件正被运行中的会话占用，Windows 下无法替换。请先关闭所有 {name} 会话后重试。",
+      "installInProgress": "{name} 正在安装或卸载，等它完成再试。",
       "nativeJsonMustBeObject": "原生 JSON 配置必须是对象",
       "nativeJsonInvalid": "原生 JSON 配置格式错误：{message}",
       "openCodeConfigUnreadable": "OpenCode 配置文件有语法错误，请先在原生 JSON 编辑器中修复。",
@@ -1844,7 +1836,7 @@
       "localInstalled": "{versionText}。已安装。",
       "systemInstalled": "{versionText}。由其官方安装程序安装和更新，dodoer 直接启动这份安装。",
       "systemInstalledUpdatable": "{versionText}。通过官方安装程序安装；点击「升级」会运行它自带的更新程序。",
-      "systemMissing": "本机未找到。请用官方安装程序安装后再刷新。",
+      "systemMissing": "没找到。请在运行 dodoer 的机器上用官方安装程序安装后再刷新。",
       "platformUnsupported": "{versionText}。当前平台不支持该智能体。",
       "uvxNotReady": "{versionText}。uv 运行时未安装——请在下方 uv 预检项中安装后再使用该智能体。",
       "clickInstall": "{versionText}。请点击右侧安装。",
@@ -1992,7 +1984,7 @@
     "customAgentNameLabel": "显示名称",
     "customAgentVersionLabel": "版本",
     "customAgentSpecLabel": "分发信息（JSON）",
-    "customAgentSpecHint": "与 ACP 注册表 distribution 对象同构：支持 npx、uvx、binary 三种通道，也可整条粘贴注册表条目。npx/uvx 的 cmd 为包安装的可执行命令名，缺省按包名推导，与包名不同时需填写。binary 按平台键区分（本机为 {platform}），cmd 为压缩包内启动路径，sha256 可选用于校验下载。",
+    "customAgentSpecHint": "与 ACP 注册表 distribution 对象同构：支持 npx、uvx、binary 三种通道，也可整条粘贴注册表条目。npx/uvx 的 cmd 为包安装的可执行命令名，缺省按包名推导，与包名不同时需填写。binary 按平台键区分（运行 dodoer 的机器是 {platform}），cmd 为压缩包内启动路径，sha256 可选用于校验下载。",
     "customAgentTemplateLabel": "模板",
     "customAgentKindLabel": "启动方式",
     "customAgentInvalidJson": "不是合法的 JSON",
@@ -2060,8 +2052,7 @@
     "deepseekPermissionRejectOnce": "拒绝"
   },
   "SettingsPages": {
-    "agentsLoading": "加载智能体设置中...",
-    "skillPacksLoading": "正在加载技能包…"
+    "agentsLoading": "加载智能体设置中..."
   },
   "ClearUnreadSettings": {
     "title": "清零未读",
@@ -2096,8 +2087,6 @@
   },
   "GeneralSettings": {
     "loading": "加载中...",
-    "sectionTitle": "常规",
-    "sectionDescription": "集中管理默认终端、渲染加速、@ 提及面板、关闭行为、通知与提示音等通用偏好。",
     "terminalTitle": "默认终端",
     "terminalDescription": "选择 dodoer 打开新终端标签页、以及代智能体执行整条命令行时使用的 Shell。自带 Shell 的智能体（如 Codex、Claude Code）在自己进程内执行命令，不受此设置影响。",
     "terminalSystemDefault": "系统默认",
@@ -2141,7 +2130,7 @@
     "showTab": "显示「{name}」标签页"
   },
   "CollaborationSettings": {
-    "sectionTitle": "协作",
+    "sectionTitle": "分工和工具",
     "sectionDescription": "智能体之间如何协同，以及它们能在会话中动用 dodoer 的哪些工具。"
   },
   "LoginPage": {
@@ -2363,7 +2352,9 @@
     "sidebar": {
       "title": "会话",
       "locateActiveConversation": "定位当前会话",
-      "sortBySessionActivity": "按会话活跃时间排序",
+      "listBy": "列表方式",
+      "listByFolder": "按文件夹",
+      "listByTime": "按时间",
       "expandAllGroups": "展开全部分组",
       "collapseAllGroups": "折叠全部分组",
       "foldNavItems": "收起功能入口",
@@ -2373,6 +2364,10 @@
       "newChat": "新建会话",
       "search": "搜索",
       "noConversationsFound": "未找到会话。",
+      "workingEmptyTitle": "现在没有进行中的会话",
+      "workingEmptyHint": "会话开始运行或在等你回复时会出现在这里，跑完后留到你点「已验收」。",
+      "workingEmptyManualHint": "想自己把会话放在这里：在会话上点右键，选「移到工作中」，或者把它拖到上面这一档上。",
+      "workingManualMark": "你手动放进工作中的",
       "importLocalSessions": "导入本地会话",
       "importing": "导入中...",
       "error": "错误：{message}",
@@ -2443,7 +2438,6 @@
       "statusAwaitingQuestionBadge": "等你回答问题",
       "statusAwaitingPermissionBadge": "等你批准操作",
       "statusAwaitingPlanBadge": "等你确认计划",
-      "awaitingCountBadge": "{count} 个会话在等你回复",
       "runningCountBadge": "{count} 个会话进行中",
       "unreadCountBadge": "{count} 个会话未读",
       "statusUnreadBadge": "已完成，尚未查看",
@@ -2634,6 +2628,9 @@
       "maximize": "最大化",
       "restore": "还原",
       "attachToCurrentSession": "添加到会话",
+      "openInNewTab": "在新标签页打开",
+      "moveToWorking": "移到工作中",
+      "removeFromWorking": "移出工作中",
       "rename": "重命名",
       "status": "状态",
       "delete": "删除",
@@ -2903,6 +2900,8 @@
       "unavailable": "终端会话不可用；它可能已结束，或后端已重启。",
       "sendToChat": "发到聊天",
       "copySelection": "复制",
+      "paste": "粘贴",
+      "pasteUnavailable": "读不到剪贴板，请按 {shortcut} 粘贴。",
       "sendToChatDone": "已把终端选区加到输入框",
       "sendToChatNoSession": "请先打开一个会话，再把选中内容发过去",
       "keybar": {
@@ -3041,7 +3040,7 @@
       "officeFullRender": "完整渲染",
       "officeFullRenderHint": "渲染 Morph 动画、3D 和公式（会运行幻灯片自带的脚本）",
       "officeNotInstalled": "未安装 OfficeCLI",
-      "officeNotInstalledHint": "在 设置 → 办公工具 中安装 OfficeCLI，即可预览 Word、Excel 和 PowerPoint 文件。",
+      "officeNotInstalledHint": "在 设置 → 技能 中安装 OfficeCLI，即可预览 Word、Excel 和 PowerPoint 文件。",
       "officeOpenSettings": "打开设置",
       "officeWatchFailed": "无法启动实时预览",
       "officeFileNotFound": "文件不存在或已被删除",
@@ -3953,7 +3952,7 @@
           "draftAutoSave": "未发送的草稿会自动保存，重新打开会话仍在",
           "forkFromTurn": "任意已完成的回复上都有「从此处分叉」，从那条消息开一条新分支",
           "exportConversation": "右键会话内容区可导出为 Markdown / HTML / 图片",
-          "chatChannels": "在「设置 → 聊天频道」接入 Telegram / 飞书 / 微信，从手机继续操作",
+          "chatChannels": "在「设置 → 消息渠道」接入 Telegram / 飞书 / 微信，从手机继续操作",
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> 切换右侧面板，查看本次会话改动的文件与 Git 变更",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> 打开内置终端，<shortcut>{toggleSidebar}</shortcut> 切换侧边栏",
           "customShortcuts": "所有快捷键都可在「设置 → 快捷键」中自定义",
@@ -3970,8 +3969,8 @@
           "importSessions": "之前在终端里跑过的会话，用文件夹右键菜单的「导入本地会话」就能把那段历史接进 dodoer。",
           "subSessions": "智能体委派出去的子会话会嵌套显示在侧边栏的父会话下面，展开就能跟踪每一个子会话做了什么。",
           "liveFeedback": "「+」菜单里的「实时反馈」能把一条便条塞进智能体正在跑的这一轮，不用打断它。",
-          "skillPacks": "设置 → 技能包 里打包了编程专家、科研和办公三类技能，可以按智能体分别开关。",
-          "modelProviders": "设置 → 模型供应商 支持填自己的 API key 或接口地址，之后直接在输入框里切换模型。",
+          "skillPacks": "设置 → 技能 里有代码开发、科学研究、日常办公、界面四类内置技能，可以按智能体分别开关。",
+          "modelProviders": "设置 → 智能体 → 模型供应商 支持填自己的 API key 或接口地址，之后直接在输入框里切换模型。",
           "workspaceBackground": "设置 → 外观 里可以换工作区背景图、调面板不透明度，还能换应用字体。"
         },
         "quickActions": {
@@ -4041,11 +4040,15 @@
             "debuggingDesc": "先定位根因再提出修复",
             "writingSkillsDesc": "创建、编辑并验证可复用技能"
           },
-          "notEnabled": {
-            "title": "「{skill}」技能尚未对 {agent} 启用",
-            "description": "前往设置启用后即可在此使用。",
-            "action": "去启用",
-            "hint": "技能未启用"
+          "enable": {
+            "locked": "{skill}，未启用，按下启用",
+            "done": "已启用「{skill}」",
+            "undo": "撤销",
+            "failed": "「{skill}」启用不了",
+            "fix": "去处理",
+            "newSessionOnly": "新会话生效",
+            "undoFailed": "「{skill}」没能关掉",
+            "othersFailed": "{agents} 没启用：{reason}"
           },
           "scrollPrev": "显示上一组技能",
           "scrollNext": "显示下一组技能"
@@ -4054,7 +4057,7 @@
       "agentSelector": {
         "noEnabledAgents": "暂无已启用的智能体",
         "openAgentsSettings": "打开智能体设置",
-        "notInstalled": "未安装",
+        "notInstalled": "没装",
         "moreAgents": "更多智能体（{count}）"
       },
       "subAgentOverlay": {
@@ -4527,7 +4530,7 @@
           "allowOnce": "已批准一次",
           "allowAlways": "总是允许",
           "rejected": "已拒绝",
-          "viaChatChannel": "来自聊天频道",
+          "viaChatChannel": "来自消息渠道",
           "byPolicy": "由运行的权限策略决定",
           "byDispatcher": "由调度员代答",
           "byDispatcherShort": "调度员代答"
@@ -4878,7 +4881,9 @@
       "clonePath": "克隆路径: {path}"
     },
     "toasts": {
-      "cloneFailed": "克隆仓库失败"
+      "cloneFailed": "克隆仓库失败",
+      "deepLinkFolderFailed": "打不开链接里的文件夹",
+      "deepLinkConversationNotFound": "链接里的会话找不到了"
     }
   },
   "ProjectBoot": {
@@ -5117,7 +5122,7 @@
     "tabs": {
       "channels": "渠道",
       "commands": "指令",
-      "events": "事件",
+      "events": "Webhook",
       "other": "其他"
     },
     "commands": {
@@ -5143,26 +5148,19 @@
       "helpDesc": "显示帮助"
     },
     "events": {
-      "title": "事件通知",
-      "description": "启用事件后，事件被触发时将推送到渠道。",
       "turnComplete": "对话完成",
-      "turnCompleteDesc": "代理回合结束时",
       "error": "代理错误",
-      "errorDesc": "代理遇到错误时",
       "permissionRequest": "权限请求",
-      "permissionRequestDesc": "智能体请求操作权限时",
       "questionRequest": "智能体提问",
-      "questionRequestDesc": "当智能体向你提问时",
       "userPromptSent": "用户消息",
-      "userPromptSentDesc": "当你发送消息时——通知中会包含消息内容",
+      "userPromptSentDesc": "会把你发的消息原文推给机器人",
       "topLevelOnly": "仅顶层会话",
-      "topLevelOnlyDesc": "委派出来的子会话不再推送「对话完成」和「代理错误」，结果由发起委派的智能体在它完成时一并报告。子会话的权限请求和提问照常通知，因为智能体在等你处理。对渠道和 Webhook 都生效。",
       "saved": "事件过滤已更新。",
       "saveFailed": "保存事件过滤失败。",
       "loadFailed": "加载设置失败。",
       "retry": "重试",
       "webhooksTitle": "Webhook",
-      "webhooksDescription": "事件触发时，向一个或多个地址 POST 一份 JSON。上方的事件过滤同样作用于 Webhook。",
+      "webhooksDescription": "事件触发时，向一个或多个地址 POST 一份 JSON。推送哪些事件，跟「机器人」一列一致，见 设置 → 通知。",
       "webhookUrlPlaceholder": "https://example.com/webhook",
       "addWebhook": "添加 Webhook",
       "removeWebhook": "删除 Webhook",
@@ -5173,7 +5171,7 @@
       "docsTitle": "请求格式",
       "docsMethod": "请求方式",
       "docsContentType": "内容类型",
-      "docsNote": "每个启用的事件都会投递到所有地址。Webhook 不做去抖；上方的事件过滤仍然生效。",
+      "docsNote": "每个启用的事件都会投递到所有地址，Webhook 不做去抖。启用哪些事件见 设置 → 通知。",
       "editWebhook": "编辑 Webhook",
       "enableWebhook": "启用 Webhook",
       "webhookDuplicate": "该地址已配置。",
@@ -5250,231 +5248,42 @@
     "save": "保存",
     "affectedRunningSessions": "{count} 个进行中的会话需重连以应用更改"
   },
-  "SkillMatrix": {
-    "loading": "加载中…",
-    "searchPlaceholder": "按名称、ID 或描述搜索",
-    "empty": "暂无内容。",
-    "emptySearch": "没有匹配当前搜索的结果。",
-    "skillColumn": "技能",
-    "selectAll": "全选可见项",
-    "selectSkill": "选择 {name}",
-    "everything": {
-      "label": "批量",
-      "enable": "全部启用（可见）",
-      "disable": "全部禁用（可见）"
-    },
-    "columnMenu": {
-      "enableAll": "启用全部技能",
-      "disableAll": "禁用全部技能"
-    },
-    "rowMenu": {
-      "label": "对 {name} 批量操作",
-      "enableAll": "对所有智能体启用",
-      "disableAll": "对所有智能体禁用"
-    },
-    "bulk": {
-      "selected": "已选择 {count} 项",
-      "targetAll": "全部智能体",
-      "targetSome": "{count} 个智能体",
-      "enable": "启用",
-      "disable": "禁用",
-      "clear": "清除"
-    },
-    "confirm": {
-      "disableTitle": "禁用这些链接？",
-      "disableBody": "这将移除 {count} 个由 dodoer 管理的技能链接。占用自定义目录的技能不受影响。你可以随时重新启用。",
-      "cancel": "取消",
-      "confirm": "禁用"
-    },
-    "toasts": {
-      "loadFailed": "加载技能状态失败",
-      "applyFailed": "应用更改失败",
-      "enabled": "已启用 {count} 个链接",
-      "disabled": "已禁用 {count} 个链接",
-      "enabledPartial": "已启用 {ok} 个，{failed} 个失败",
-      "disabledPartial": "已禁用 {ok} 个，{failed} 个失败"
-    },
-    "detail": {
-      "enableForAgents": "为智能体启用",
-      "preview": "SKILL.md 预览",
-      "loadingContent": "加载内容中…"
-    },
-    "copyModeHint": "已复制（非链接）——更新后请重新启用以获取最新版本"
-  },
   "ExpertsSettings": {
-    "title": "专家技能",
-    "description": "为 AI 编码代理启用精心挑选、经过实战验证的技能工作流。每个专家都是 superpowers 项目中的独立技能 —— dodoer 维护中央副本，并将其软链接到你选择的代理目录。",
-    "loading": "正在加载专家列表…",
-    "loadingContent": "正在加载内容…",
-    "emptyExperts": "当前没有可用的专家，请查看应用日志。",
-    "emptySelection": "从左侧选择一个专家以查看内容并管理启用状态。",
-    "emptySearch": "没有匹配当前搜索条件的专家。",
-    "searchPlaceholder": "按名称、ID 或描述搜索专家",
-    "enableForAgents": "为代理启用",
-    "noAgents": "未检测到 ACP 代理。",
-    "copyModeWarning": "已复制(非软链接)。dodoer 更新后需要重新启用以获取最新版本。",
-    "previewTitle": "SKILL.md 预览",
-    "categories": {
-      "discovery": "发现与设计",
-      "planning": "规划",
-      "execution": "执行",
-      "quality": "质量与测试",
-      "debugging": "调试",
-      "review": "评审与集成",
-      "meta": "元技能"
-    },
-    "states": {
-      "not_linked": "未启用",
-      "linked_to_codeg": "已启用",
-      "linked_elsewhere": "冲突 — 已有其他链接",
-      "blocked_by_real_directory": "冲突 — 已有同名的自定义 skill 占用",
-      "broken": "链接损坏"
-    },
     "badges": {
       "userModified": "用户修改过"
-    },
-    "actions": {
-      "openCentralDir": "打开中央目录",
-      "refresh": "刷新"
-    },
-    "toasts": {
-      "loadFailed": "加载专家详情失败",
-      "enabled": "已为该代理启用专家",
-      "disabled": "已为该代理禁用专家",
-      "enableFailed": "启用专家失败",
-      "disableFailed": "禁用专家失败",
-      "openFolderFailed": "打开目录失败"
     }
   },
   "ScienceSettings": {
-    "title": "科学研究技能",
-    "description": "为你的 AI 编码智能体启用精选的科学研究技能：假设生成、实验设计、统计、可视化、批判性评估与文献检索。dodoer 管理中央副本，并将每个技能链接到你选择的智能体。",
-    "loading": "正在加载科学研究技能…",
-    "emptySkills": "没有可用的科学研究技能。请检查应用日志。",
-    "searchPlaceholder": "按名称、ID 或描述搜索科学研究技能",
-    "categories": {
-      "ideation": "构思",
-      "design": "研究设计",
-      "analysis": "分析",
-      "visualization": "可视化",
-      "evaluation": "评估",
-      "literature": "文献"
-    },
-    "states": {
-      "not_linked": "未启用",
-      "linked_to_codeg": "已启用",
-      "linked_elsewhere": "冲突 — 已有其他链接",
-      "blocked_by_real_directory": "冲突 — 已有同名的自定义 skill 占用",
-      "broken": "链接损坏"
-    },
     "badges": {
       "userModified": "用户修改过",
       "needsKey": "需要密钥",
       "needsSetup": "可能需环境"
-    },
-    "actions": {
-      "openCentralDir": "打开中央目录",
-      "refresh": "刷新"
-    },
-    "toasts": {
-      "openFolderFailed": "打开目录失败"
     }
   },
   "OfficeToolsSettings": {
-    "title": "Office 工具",
-    "description": "管理 OfficeCLI 技能，用于创建 Excel、Word 和 PowerPoint 文件。安装 OfficeCLI，同步技能，并为每个智能体启用。",
-    "loadingContent": "加载内容中…",
-    "emptySkills": "暂无技能。请先安装 OfficeCLI 并同步技能。",
-    "emptySelection": "选择一个技能查看内容和管理激活状态。",
-    "emptySearch": "没有匹配的技能。",
-    "searchPlaceholder": "按名称、ID 或描述搜索技能",
-    "enableForAgents": "为智能体启用",
-    "noAgents": "未检测到 ACP 智能体。",
-    "installFirst": "请先安装 OfficeCLI 以启用技能。",
-    "syncFirst": "请先同步技能以加载内容。",
-    "noContent": "暂无内容。",
-    "copyModeWarning": "已复制（非链接）。重新同步以获取最新版本。",
-    "previewTitle": "SKILL.md 预览",
     "detection": {
-      "installed": "已安装",
-      "notInstalled": "未安装",
       "notRunnable": "已安装但无法运行",
-      "installHint": "安装 OfficeCLI 以为 AI 智能体启用办公文档生成技能。",
-      "install": "安装",
       "uninstall": "卸载",
       "syncSkills": "同步技能"
-    },
-    "categories": {
-      "general": "通用",
-      "presentations": "演示文稿",
-      "documents": "文档",
-      "spreadsheets": "电子表格"
-    },
-    "states": {
-      "not_linked": "未启用",
-      "linked_to_codeg": "已启用",
-      "linked_elsewhere": "已阻止——存在其他链接",
-      "blocked_by_real_directory": "已阻止——自定义技能占用此名称",
-      "broken": "链接已损坏"
     },
     "badges": {
       "notSynced": "未同步"
     },
-    "actions": {
-      "refresh": "刷新"
-    },
     "toasts": {
-      "loadFailed": "加载技能详情失败",
-      "enabled": "已为此智能体启用技能",
-      "disabled": "已为此智能体禁用技能",
-      "enableFailed": "启用技能失败",
-      "disableFailed": "禁用技能失败",
-      "installSuccess": "OfficeCLI 安装成功",
       "installFailed": "安装 OfficeCLI 失败",
-      "uninstallSuccess": "OfficeCLI 已卸载",
       "uninstallFailed": "卸载 OfficeCLI 失败",
       "syncSuccess": "已成功同步 {synced} 个技能",
       "syncPartial": "已同步 {synced} 个技能，{errors} 个失败",
       "syncFailed": "同步技能失败"
     },
-    "autoPreviewLabel": "自动打开预览",
-    "autoPreviewHint": "智能体在当前回合通过工具创建或修改 Word、Excel、PowerPoint 文件时，自动打开其实时预览。"
-  },
-  "SkillPacksSettings": {
-    "title": "技能包",
-    "description": "由 dodoer 集中管理、并链接到各 AI 智能体的成套技能——编码专家、科学研究与办公文档工具。可在下方按智能体分别启用。",
-    "tabs": {
-      "experts": "专家",
-      "science": "科学研究",
-      "office": "办公工具",
-      "ui": "界面",
-      "custom": "自定义"
-    },
-    "actions": {
-      "openCentralDir": "打开中央目录",
-      "refresh": "刷新"
-    },
-    "toasts": {
-      "openFolderFailed": "打开目录失败"
-    }
+    "autoPreviewLabel": "自动打开预览"
   },
   "GenerativeUiSettings": {
-    "loading": "加载中…",
-    "category": "生成式界面",
     "skillName": "界面渲染",
     "skillDescription": "让智能体在 dodoer 的聊天里用可交互的卡片、表格和图表回复。",
     "usage": "输入 /ui-render 加需求，例如 /ui-render 用表格列出这次改动的文件；Codex 用 $ui-render。也可以直接让智能体用卡片、表格或图表展示。启用后新建的会话里才有这个技能。",
-    "conflict": "中央目录里已有你自己的 ui-render 技能。在「自定义」页给它改个名，才能用 dodoer 内置的版本。",
-    "notReadyHint": "你自己的 ui-render 技能占用了这个名字，请在「自定义」页改名。",
     "badges": {
       "nameTaken": "名称被占用"
-    },
-    "states": {
-      "not_linked": "未启用",
-      "linked_to_codeg": "已启用",
-      "linked_elsewhere": "冲突 — 已有其他链接",
-      "blocked_by_real_directory": "冲突 — 已有同名的自定义 skill 占用",
-      "broken": "链接损坏"
     }
   },
   "QuickMessagesSettings": {
@@ -5783,15 +5592,17 @@
       "restore": "恢复"
     },
     "export": {
-      "description": "把这台设备的 dodoer 数据（数据库与上传文件）打包成一个归档文件。",
+      "description": "把这台设备的 dodoer 数据（数据库、上传文件和技能）打包成一个归档文件。",
+      "descriptionOnServer": "把你在服务器上的 dodoer 数据（数据库、上传文件和技能）打包成一个归档文件。",
       "includeExternal": "包含会话内容",
       "includeExternalHint": "同时打包各 CLI 的会话记录（Claude、Codex、Gemini 等），体积更大。",
       "passphrase": "口令（可选）",
       "passphrasePlaceholder": "留空则生成未加密的归档",
       "passphraseConfirm": "确认口令",
       "passphraseMismatch": "两次输入的口令不一致。",
-      "noPassphraseWarning": "该备份将以明文包含密钥（API key、token）。请妥善保管。",
-      "passphraseLossWarning": "将使用此口令加密。口令一旦丢失，备份将无法恢复。",
+      "noPassphraseWarning": "备份里有登录令牌（GitHub、消息渠道等）和 API 密钥，都是明文，别发给别人。",
+      "passphraseLossWarning": "备份里有登录令牌和 API 密钥，会用这个口令加密，别把备份和口令发给别人。口令一旦丢失，备份将无法恢复。",
+      "portalDisabled": "门户模式下不能导出备份，备份里有登录令牌和 API 密钥。",
       "button": "导出备份",
       "inProgress": "正在创建备份…",
       "success": "备份已创建。",
@@ -5807,6 +5618,7 @@
     },
     "restore": {
       "description": "用备份归档中的内容替换这台设备当前的 dodoer 数据。",
+      "descriptionOnServer": "用备份归档中的内容替换你在服务器上的 dodoer 数据。",
       "selectFile": "选择备份文件",
       "passphrasePrompt": "该备份已加密，请输入其口令。",
       "unlock": "解锁",
@@ -5819,8 +5631,9 @@
         "appVersion": "应用版本：{value}",
         "incompatibleHint": "该备份由更新版本的 dodoer 创建，无法恢复。"
       },
-      "replaceWarning": "恢复将替换当前全部 dodoer 数据（数据库与上传文件）。当前数据会先做快照以便回退。",
-      "keyringNote": "桌面端的 GitHub/聊天 token 存于系统钥匙串，不包含在备份中；恢复后需重新填写。",
+      "replaceWarning": "恢复将替换当前全部 dodoer 数据（数据库、上传文件和技能）。当前数据会先做快照以便回退。",
+      "replaceWarningOnServer": "恢复会替换你在服务器上的全部 dodoer 数据（数据库、上传文件和技能），你在其他设备上看到的也会跟着变。当前数据会先做快照以便回退。",
+      "tokensNote": "备份里有登录令牌（GitHub、消息渠道等），恢复时会一起换上，别把备份发给别人。恢复后登录失效的，重新填一次。",
       "button": "恢复",
       "staging": "正在准备恢复…",
       "staged": "恢复已就绪，正在重启…",
@@ -5828,7 +5641,9 @@
       "restartTimeout": "服务未能及时恢复。待其启动后请刷新页面。",
       "externalSideLocation": "会话记录已恢复到 {path}",
       "confirmTitle": "替换全部数据？",
-      "confirmBody": "这将用备份替换当前的 dodoer 数据库与上传文件，然后重启。当前数据会先做快照。",
+      "confirmTitleOnServer": "替换你在服务器上的全部数据？",
+      "confirmBody": "这将用备份替换当前的 dodoer 数据库、上传文件和技能，然后重启。当前数据会先做快照。",
+      "confirmBodyOnServer": "这将用备份替换你在服务器上的 dodoer 数据库、上传文件和技能，然后重启服务。你在其他设备上看到的也会跟着变。当前数据会先做快照。",
       "cancel": "取消",
       "confirmAction": "替换并重启",
       "external": {
@@ -5852,6 +5667,7 @@
       "result": {
         "title": "恢复已暂存",
         "needsRestart": "将在下次启动时生效。当前数据会先做快照。",
+        "needsRestartOnServer": "将在服务器上的 dodoer 下次启动时生效。当前数据会先做快照。",
         "downgraded": "{agents} 正在运行，会话记录未写回原始位置，已保留在 {path}。",
         "skipped": "保留了 {count} 个已存在的文件",
         "refused": "有 {count} 个会话数据库未写回",
@@ -5871,7 +5687,8 @@
       "rollback": "回退到这份",
       "unsupported": "仅可查看",
       "rollbackConfirmTitle": "回退到这份快照？",
-      "rollbackConfirmBody": "这会用该快照替换当前数据并重启。被替换的数据会先做快照。"
+      "rollbackConfirmBody": "这会用该快照替换当前数据并重启。被替换的数据会先做快照。",
+      "rollbackConfirmBodyOnServer": "这会用该快照替换你在服务器上的当前 dodoer 数据，然后重启服务。你在其他设备上看到的也会跟着变。被替换的数据会先做快照。"
     },
     "history": {
       "title": "全部聊天记录",
@@ -5880,7 +5697,7 @@
       "importButton": "导入记录",
       "exportSuccess": "已导出 {count} 个对话",
       "exportFailed": "导出记录失败：{detail}",
-      "importSuccess": "已导入 {imported} 个对话，{skipped} 个本机已有",
+      "importSuccess": "已导入 {imported} 个对话，{skipped} 个原来就有",
       "importInvalid": "有 {count} 个对话读不出来，已跳过",
       "importFailed": "导入记录失败：{detail}"
     },
@@ -5968,13 +5785,16 @@
     "exportOmitSecrets": "不导出 API 密钥",
     "exportConfirmAction": "导出",
     "portalExportDisabled": "门户模式下不能导出，文件里会有 API 密钥明文。",
+    "exportNoPermission": "没有权限写到这个文件夹，换一个文件夹再导出。",
     "portalUploadDisabled": "门户模式下不能上传到 WebDAV，快照里会有 API 密钥明文。",
     "importConfirmTitle": "导入配置？",
     "importConfirmBody": "文件中的条目将在本机新增或更新，文件未涉及的本地条目会保留。",
+    "importConfirmBodyOnServer": "文件中的条目会新增或更新到你在 dodoer 服务器上的设置里，文件未涉及的条目会保留。",
     "restartHint": "部分改动（外观、语言、服务商列表）需要重启 dodoer 后才会生效。",
     "importConfirmAction": "导入",
     "restoreConfirmTitle": "从远程恢复？",
     "restoreConfirmBody": "将把 {device} 在 {time} 上传的快照应用到本机，快照未涉及的本地条目会保留。",
+    "restoreConfirmBodyOnServer": "将把 {device} 在 {time} 上传的快照应用到你在 dodoer 服务器上的设置，快照未涉及的条目会保留。",
     "restoreConfirmAction": "恢复",
     "cancel": "取消",
     "emptySnapshot": "这份快照里没有任何配置条目。",
@@ -5989,6 +5809,7 @@
     },
     "rollbackTitle": "撤销导入",
     "rollbackHint": "每次导入和每次还原前，都会先保存这台设备当时的配置，最近十份会保留下来。",
+    "rollbackHintOnServer": "每次导入和每次还原前，都会先保存你在服务器上当时的配置，最近十份会保留下来。",
     "rollbackAction": "撤销",
     "rollbackUnknownTime": "时间未知",
     "rollbackConfirmTitle": "回到这份配置？",
@@ -6001,8 +5822,9 @@
     "passphrase": "加密口令",
     "passphraseKeep": "留空则沿用已保存的口令",
     "passphrasePlaceholder": "加密口令",
-    "passphraseHint": "只保存在这台设备的钥匙串里，不会上传。请在你的其他设备上输入同一个口令。",
-    "assistantsRenamed": "有 {count} 个助手与本机已有的助手重名，已自动改名。"
+    "passphraseHint": "保存在这台设备上，不会上传到 WebDAV。请在你的其他设备上输入同一个口令。",
+    "passphraseHintOnServer": "只保存在 dodoer 服务器上，不会上传到 WebDAV。请在你的其他设备上输入同一个口令。",
+    "assistantsRenamed": "有 {count} 个助手与已有的助手重名，已自动改名。"
   },
   "backup": {
     "restore": {
@@ -6041,9 +5863,10 @@
       "passphraseRequired": "该快照已加密，请先设置加密口令再同步。",
       "badPassphrase": "无法解密该快照。请检查口令，也可能是文件已损坏。",
       "badDomain": "无法读取该快照中的 {domain} 部分。",
-      "noRollback": "这台设备上已经没有那份保存的配置了。",
-      "credentialsUnreadable": "无法读取已保存的凭据。请解锁系统钥匙串后重试。",
-      "notEncrypted": "服务器上的快照未加密，但本机已开启加密。请从本机上传以替换它，或关闭加密后再使用。"
+      "noRollback": "那份保存的配置已经不在了。",
+      "credentialsUnreadable": "读不出这台设备上保存的密码或口令。如果系统钥匙串锁着，解锁后再试。",
+      "credentialsUnreadableOnServer": "读不出保存在服务器上的密码或口令。",
+      "notEncrypted": "WebDAV 服务器上的快照未加密，但这里已开启加密。请从这里上传以替换它，或关闭加密后再使用。"
     }
   },
   "WebConnection": {
@@ -6145,7 +5968,8 @@
     "browserEval": {
       "label": "在内置浏览器中执行代码",
       "short": "在你共享的页面上运行它自己写的代码，默认不询问。",
-      "hint": "允许智能体在你共享的页面上运行它自己写的 JavaScript。默认关闭，并且需要先打开上面那个开关。打开它就意味着代码不经询问直接运行，所以决定权就在这个开关上；如果想逐段过目，可在「设置 → 内置浏览器」里改成每次都问你。"
+      "hint": "允许智能体在你共享的页面上运行它自己写的 JavaScript。默认关闭，并且需要先打开上面那个开关。打开它就意味着代码不经询问直接运行，所以决定权就在这个开关上；如果想逐段过目，可在下面「在页面上运行代码」里改成每次都问你。",
+      "hintWeb": "允许智能体在你共享的页面上运行它自己写的 JavaScript。默认关闭，并且需要先打开上面那个开关。打开它就意味着代码不经询问直接运行，所以决定权就在这个开关上。"
     },
     "computer": {
       "label": "查看和操作桌面窗口",
@@ -6164,57 +5988,50 @@
     }
   },
   "MobileNotificationSettings": {
-    "title": "手机通知",
-    "description": "会话跑完、出错停下、或者在等你回答时，这部手机会收到通知。每台服务器要各开一次。",
-    "unavailable": "这台服务器还没配置手机通知。",
     "denied": "请到 iPhone 的「设置 → 通知」里允许 CoTeam 发通知。",
     "enableFailed": "没能打开手机通知：{reason}",
     "disableFailed": "没能关闭手机通知：{reason}",
     "saveFailed": "没能保存：{reason}",
     "noToken": "手机没有给出通知编号，请稍后再试",
     "signedOut": "登录已过期，请刷新页面",
-    "unknownError": "未知错误",
-    "hideContent": "隐藏通知内容",
-    "hideContentHint": "打开以后，通知只写「有会话停下来了」，不带会话标题。"
+    "unknownError": "未知错误"
+  },
+  "NotificationSettings": {
+    "columnDesktop": "桌面",
+    "columnSound": "声音",
+    "columnPhone": "手机",
+    "columnBots": "机器人",
+    "eventPermission": "等你批准",
+    "eventQuestion": "等你回答",
+    "eventDone": "跑完",
+    "eventError": "出错",
+    "eventUserMessage": "你发出消息",
+    "eventBackgroundTask": "后台任务结束",
+    "eventWorkTask": "工作任务待验收",
+    "when": "时机",
+    "anyTime": "任何时候",
+    "hideContent": "隐藏内容",
+    "setUp": "去设置",
+    "sendTest": "发一条试试",
+    "onPhone": "已在手机上开启",
+    "thisPhone": "这部手机",
+    "phoneNotifies": "会通知"
   },
   "DesktopNotificationSettings": {
-    "title": "桌面通知",
-    "description": "智能体需要你时弹出系统通知。设置只对当前设备生效，其它浏览器或机器上是独立的。",
-    "permissionTitle": "通知权限",
-    "permissionGranted": "已授权",
-    "permissionDenied": "已拒绝",
-    "permissionDefault": "尚未请求",
-    "permissionUnsupported": "不可用",
-    "permissionManagedByOs": "由系统管理",
-    "permissionGrantedHint": "当前浏览器会显示来自 dodoer 的通知。",
     "permissionDeniedHint": "当前浏览器正在拦截 dodoer 的通知。只能在浏览器的站点设置里重新开启——网页无法再次弹窗请求。",
-    "permissionDefaultHint": "还没有向当前浏览器请求过权限。在你允许之前不会有任何通知。",
     "permissionUnsupportedHint": "通知需要安全上下文。请通过 HTTPS 或 localhost 访问该服务。",
-    "permissionManagedByOsHint": "桌面版通过系统通知中心发送，而系统不会告诉应用 dodoer 是否被允许。发一条测试通知即可确认。",
-    "identityTitle": "投递身份",
-    "identityHint": "系统把这些通知记在这个 App 名下，生效的是它自己的通知开关。",
     "identityDegradedHint": "无法使用 dodoer 自己的标识，系统改以 {bundleId} 的身份投递，生效的是那个 App 的通知开关。把 dodoer 安装到「应用程序」文件夹即可恢复。",
-    "requestPermission": "允许通知",
     "permissionGrantedToast": "通知已允许。",
     "permissionDeniedToast": "通知被拒绝。请在浏览器的站点设置里重新开启。",
     "openSystemSettings": "打开系统设置",
     "openSystemSettingsFailed": "无法打开系统通知设置。",
-    "sendTest": "发送测试通知",
     "testTitle": "dodoer",
     "testBody": "桌面通知已生效。",
     "testSent": "测试通知已发送。",
     "testFailed": "测试通知发送失败。",
-    "whenTitle": "通知时机",
-    "whenHint": "副屏上的窗口虽然可见，但并未聚焦——如果你从来收不到通知，选「窗口未聚焦时」。",
     "whenAlways": "总是通知",
     "whenUnfocused": "窗口未聚焦时",
-    "whenHidden": "窗口不可见时",
-    "hideBody": "隐藏通知内容",
-    "hideBodyHint": "用一句通用文案代替智能体输出。通知中心会把内容保留在应用之外，会话关掉了也还在。标题仍会显示文件夹名，好让你知道该回到哪个窗口。",
-    "eventsTitle": "事件",
-    "eventsHint": "关掉不想被打断的事件。同一事件在数秒内重复触发时只通知一次。权限请求包含计划审批。",
-    "eventBackgroundTask": "后台任务",
-    "eventWorkTask": "待办任务"
+    "whenHidden": "窗口不可见时"
   },
   "WindowAttentionSettings": {
     "title": "任务栏 / Dock 提醒",
@@ -6230,16 +6047,8 @@
     "levelCritical": "直到切回"
   },
   "NotificationSoundSettings": {
-    "title": "提示音",
-    "description": "智能体事件触发时播放一段简短的提示音。这里的事件与消息渠道推送的完全一致，但设置只对本设备生效。",
-    "enableHint": "默认关闭。提示音只在当前浏览器或应用的工作区窗口中播放。",
     "volume": "音量",
     "preview": "试听",
-    "previewEvent": "试听「{event}」提示音",
-    "onlyWhenUnfocused": "仅在窗口未聚焦时播放",
-    "onlyWhenUnfocusedHint": "正在查看 dodoer 时保持静音。",
-    "eventsTitle": "事件",
-    "eventsHint": "为每个事件选择一种音效，选择「静音」则不播放。同一事件在数秒内重复触发时只播放一次。",
     "toneNone": "静音",
     "toneChime": "叮咚",
     "toneDing": "清铃",
@@ -6334,7 +6143,7 @@
     "agentsHint": "打开后，在这里干活的智能体开的网页会开在你 Chrome 里单独的一个窗口，带着你的登录状态。你自己开的标签仍要点「交给智能体」才给它看；邮箱、支付、网银这类网站它打不开。",
     "agentsOffline": "已打开，但 Chrome 没连上：智能体这时开网页会失败。连上 Chrome，或者关掉这个开关。",
     "agentsFailed": "没能改这个开关：{message}",
-    "agentsServerToolsFailed": "服务器上的浏览器工具没开成（{message}），请到 设置 → 协作 打开「读取和操作内置浏览器」。",
+    "agentsServerToolsFailed": "服务器上的浏览器工具没开成（{message}），请到 设置 → 内置浏览器 打开「读取和操作内置浏览器」。",
     "lendFailed": "没能打开这台电脑的浏览器工具（{message}），服务器上的智能体看不到它的标签。",
     "reachTitle": "服务器上的智能体要看到你的标签，还差这些",
     "reachToolsOff": "这台电脑的浏览器工具关着，它不会把任何标签借给服务器。",
@@ -6412,7 +6221,7 @@
     "cleared": "浏览数据已清除",
     "clearFailed": "无法清除浏览数据：{message}",
     "proxyTitle": "网络代理",
-    "proxyHint": "浏览器标签页使用「系统设置」里的代理。本机地址（localhost）永远不走代理。",
+    "proxyHint": "浏览器标签页使用「终端和网络」里的代理。本机地址（localhost）永远不走代理。",
     "proxyOn": "正在使用 {url}",
     "proxyOff": "直接连接",
     "proxyNextTab": "代理变更对此后打开的标签页生效。",
@@ -6723,7 +6532,7 @@
   "LogsSettings": {
     "loading": "加载中…",
     "sectionTitle": "运行日志",
-    "sectionDescription": "查看和配置应用诊断日志。日志会写入本地文件，并保留在内存中以便实时查看。",
+    "sectionDescription": "查看和配置应用诊断日志。日志会写入文件，并保留在内存中以便实时查看。",
     "captureTitle": "日志级别",
     "captureDescription": "控制记录的详细程度。级别越高（Debug、Trace）记录越多，但日志也越大。“关闭”将停止记录日志。",
     "captureLabel": "采集级别",
@@ -7280,89 +7089,6 @@
     "deliverPrBackDone": "已推回 PR",
     "deliverPrBackDoneMr": "已推回合并请求"
   },
-  "CustomSkillsSettings": {
-    "loading": "正在加载自定义技能…",
-    "category": "自定义",
-    "searchPlaceholder": "按名称、ID 或描述搜索自定义技能",
-    "states": {
-      "not_linked": "未启用",
-      "linked_to_codeg": "已启用",
-      "linked_elsewhere": "链接到其他位置",
-      "blocked_by_real_directory": "被同名真实目录占用",
-      "broken": "链接已失效"
-    },
-    "actions": {
-      "new": "新建",
-      "import": "导入",
-      "importFromAgent": "从智能体导入",
-      "cancel": "取消",
-      "save": "保存"
-    },
-    "rowMenu": {
-      "edit": "编辑",
-      "duplicate": "复制为新技能",
-      "delete": "删除"
-    },
-    "bulk": {
-      "delete": "删除所选"
-    },
-    "editor": {
-      "createTitle": "新建自定义技能",
-      "editTitle": "编辑自定义技能",
-      "description": "自定义技能存放在共享库（~/.codeg/skills），可为任意智能体启用。",
-      "idLabel": "技能 ID",
-      "idPlaceholder": "例如 my-workflow",
-      "contentLabel": "SKILL.md",
-      "contentPlaceholder": "在此编写技能的 SKILL.md…",
-      "preview": "预览",
-      "edit": "编辑",
-      "emptyBody": "暂无内容。"
-    },
-    "duplicate": {
-      "title": "复制技能",
-      "description": "以「{id}」为模板，用新 ID 创建一份副本。",
-      "newIdPlaceholder": "新技能 ID",
-      "confirm": "复制"
-    },
-    "import": {
-      "title": "选择要导入的技能文件夹"
-    },
-    "importFromAgent": {
-      "title": "从智能体导入技能",
-      "description": "把某个智能体自己的技能复制到共享库，即可为任意智能体启用。",
-      "agentLabel": "智能体",
-      "agentPlaceholder": "选择一个智能体",
-      "selectAll": "全选（{count}）",
-      "loading": "正在加载该智能体的技能…",
-      "unsupported": "该智能体未提供技能目录。",
-      "empty": "该智能体没有可导入的技能。",
-      "alreadyInLibrary": "已在库中",
-      "confirm": "导入所选（{count}）"
-    },
-    "delete": {
-      "title": "删除自定义技能？",
-      "body": "将从中央库移除 {count} 个自定义技能，并解除它们在所有智能体中的链接。此操作不可撤销。",
-      "confirm": "删除"
-    },
-    "toasts": {
-      "loadFailed": "加载技能失败",
-      "idRequired": "请输入技能 ID",
-      "created": "已创建自定义技能",
-      "updated": "已更新自定义技能",
-      "saveFailed": "保存技能失败",
-      "imported": "已导入技能",
-      "importFailed": "导入技能失败",
-      "duplicated": "已复制技能",
-      "duplicateFailed": "复制技能失败",
-      "deleted": "已删除 {count} 个技能",
-      "deletedPartial": "已删除 {ok} 个，{failed} 个失败",
-      "deleteFailed": "删除技能失败",
-      "importedFromAgent": "已导入 {count} 个技能",
-      "importedFromAgentPartial": "已导入 {ok} 个，{failed} 个失败",
-      "importFromAgentAllSkipped": "无需导入——{count} 个已在库中",
-      "importFromAgentFailed": "从智能体导入失败"
-    }
-  },
   "CodexModelEditor": {
     "customizedNotice": "你已自定义模型列表，dodoer 将接管 codex 的完整模型表。codex 日后新增的官方模型不会自动出现——点击下方刷新并重新保存即可同步。清空全部自定义即可交回 codex 自动更新。",
     "modelsTitle": "模型",
@@ -7450,7 +7176,7 @@
       "publishedTitle": "Codex 正在使用",
       "apply": "应用",
       "refreshNow": "立即刷新",
-      "pendingLocalChanges": "本机的设置还没应用到 Codex。",
+      "pendingLocalChanges": "你的设置还没应用到 Codex。",
       "countsShort": "可用 {usable}/{total}",
       "checkedAt": "上次检查 {time}",
       "nextRefresh": "下次自动刷新约 {time}",
@@ -8336,7 +8062,10 @@
       "webNotOwnedHint": "{address} 这个端口不是你的程序开的，为了安全不能经服务器打开。",
       "webPublicTitle": "{name} 不经过服务器",
       "webPublicHint": "{address} 不在服务器本机上，请在浏览器里打开。",
-      "webOpenInBrowser": "在浏览器打开"
+      "webOpenInBrowser": "在浏览器打开",
+      "webExpiredTitle": "{name} 的页面没能重新打开",
+      "webExpiredHint": "服务器上这个页面的访问授权失效了，自动重新打开也没成功。点「重新打开」再试一次；还不行就刷新整个页面。",
+      "webReopen": "重新打开"
     },
     "log": {
       "title": "{name} 的日志",
@@ -8807,6 +8536,9 @@
     "scopeMine": "我的",
     "scopeShared": "分享给我",
     "scopeTeam": "团队",
+    "scopeWorking": "工作中",
+    "workingCount": "{count} 个会话在工作中",
+    "workingCountAwaiting": "{count} 个会话在工作中，其中 {awaiting} 个在等你回复",
     "sharedNewCount": "{count} 个新分享",
     "sharedFilterPlaceholder": "按标题筛选",
     "sharedEmpty": "还没有人分享会话给你",
@@ -9033,5 +8765,156 @@
   "DesktopOnly": {
     "message": "这个功能请在电脑上使用",
     "back": "返回"
+  },
+  "SkillsPage": {
+    "tabs": {
+      "builtin": "内置技能",
+      "mine": "我自己的"
+    },
+    "search": "搜索",
+    "refresh": "刷新",
+    "more": "更多",
+    "openCentralDir": "打开中央目录",
+    "openFolderFailed": "打开目录失败",
+    "groups": {
+      "coding": "代码开发",
+      "science": "科学研究",
+      "office": "日常办公",
+      "ui": "界面"
+    },
+    "otherAgents": "其他智能体",
+    "states": {
+      "blocked_by_real_directory": "被同名文件夹占住",
+      "linked_elsewhere": "指向别处的链接",
+      "broken": "链接失效",
+      "copy": "副本"
+    },
+    "showFolder": "查看那个文件夹",
+    "moreFor": "{name} 的更多操作",
+    "installOfficecli": "安装 OfficeCLI",
+    "confirmUninstall": "卸载 OfficeCLI？",
+    "rowSwitch": "{skill}，用于 {agents}",
+    "rowPartial": "{total} 个里开了 {enabled} 个",
+    "agentSwitch": "{skill}：{agent}",
+    "groupSwitch": "{group}的全部技能，用于 {agents}",
+    "expand": "展开 {skill}",
+    "close": "关闭",
+    "closeSearch": "收起搜索",
+    "failures": {
+      "folder": "这里已经有一个同名文件夹",
+      "link": "这里已经有一个指向别处的链接",
+      "permission": "没有权限写入",
+      "diskFull": "磁盘满了",
+      "unknown": "没成功",
+      "exists": "已经有一个用这个 ID 的技能",
+      "reserved": "这个 ID 是内置技能的",
+      "badName": "ID 只能用英文字母、数字、「-」「_」「.」，不能以「.」开头",
+      "gone": "这一份已经不在了",
+      "changed": "这个技能在别处改过了",
+      "empty": "内容是空的",
+      "tooLarge": "内容太大了",
+      "linkedOut": "它是指向别处的链接，在这里改不了",
+      "notSynced": "办公技能还没同步",
+      "readDenied": "没有权限读取",
+      "unreadable": "读不出来",
+      "at": "{reason}：{path}"
+    },
+    "notices": {
+      "enabledPartial": "已启用 {ok} 个，{failed} 个没成功",
+      "disabledPartial": "已禁用 {ok} 个，{failed} 个没成功",
+      "failed": "{failed} 个没成功"
+    },
+    "confirmDisable": {
+      "title": "禁用 {count} 个技能？",
+      "body": "你自己的同名文件夹不受影响，随时可以重新启用。"
+    },
+    "applyFailed": "应用更改失败",
+    "loadFailed": "加载技能失败",
+    "loading": "加载中…",
+    "loadingContent": "加载内容中…",
+    "emptySearch": "没有匹配当前搜索的结果。",
+    "enableAll": "启用全部技能",
+    "disableAll": "禁用全部技能",
+    "enable": "启用",
+    "disable": "禁用",
+    "cancel": "取消",
+    "copyToEdit": "复制一份来改",
+    "openBackup": "用户修改过：打开「{skill}」的备份",
+    "openNameTaken": "名称被占用：打开你自己的「{skill}」",
+    "copyDialog": {
+      "title": "复制「{name}」",
+      "confirm": "复制"
+    },
+    "mine": {
+      "new": "新建",
+      "newSkill": "新建技能",
+      "importDisk": "从磁盘导入",
+      "importDiskTitle": "选择要导入的技能文件夹",
+      "importAgent": "从智能体导入",
+      "importSelected": "导入所选（{count}）",
+      "importEmpty": "该智能体没有可导入的技能。",
+      "importUnsupported": "该智能体未提供技能目录。",
+      "alreadyImported": "已经有了",
+      "importFailed": "导入技能失败",
+      "imported": "已导入 {count} 个技能",
+      "importedPartial": "已导入 {ok} 个，{failed} 个没成功",
+      "agent": "智能体",
+      "selectAll": "全选（{count}）",
+      "select": "多选",
+      "stopSelecting": "退出多选",
+      "selectOne": "选择 {name}",
+      "selected": "已选择 {count} 项",
+      "byAgent": "按智能体",
+      "edit": "编辑",
+      "preview": "预览",
+      "reset": "重置",
+      "save": "保存",
+      "saved": "已保存",
+      "saveFailed": "没存上：{reason}",
+      "delete": "删除",
+      "copy": "复制一份",
+      "share": "给其他智能体也用",
+      "shareAfterSave": "还在保存，存完就分享",
+      "shareNotSaved": "没存上，没有分享",
+      "openInWindow": "在新窗口打开",
+      "usedBy": "用于",
+      "place": "放在",
+      "skillId": "技能 ID",
+      "newName": "新技能 ID",
+      "create": "创建",
+      "noFolderSkills": "{agent} 不从文件夹里读技能",
+      "source": "来源",
+      "sources": {
+        "all": "全部来源",
+        "global": "全局",
+        "folders": "文件夹",
+        "agents": "智能体",
+        "builtin": "内置",
+        "bundled": "{agent} 自带"
+      },
+      "backupName": "{name}（我改过的）",
+      "partialLoadFailed": "有 {count} 个智能体没读出来：{reason}",
+      "retry": "重试",
+      "empty": "还没有自己的技能",
+      "confirmDelete": {
+        "one": "删除「{name}」？",
+        "many": "删除 {count} 个技能？",
+        "libraryBody": "用到它的智能体里也会一起拿掉，不能撤销。",
+        "ownBody": "会从磁盘上删掉下面这些，不能撤销。"
+      },
+      "deleteFailed": "{count} 个没删掉",
+      "unsaved": {
+        "title": "「{name}」有没保存的改动",
+        "stay": "继续编辑",
+        "discard": "不保存，离开"
+      },
+      "saveAnyway": "仍然保存",
+      "saveEmpty": "清空并保存",
+      "saveAsk": {
+        "changed": "「{name}」在别处改过了",
+        "changedUnreadable": "「{name}」在别处改过了，现在那份读不出来（编码不是 UTF-8）",
+        "empty": "把「{name}」清空？"
+      }
+    }
   }
 }

@@ -52,7 +52,6 @@
     "backToWorkspace": "Zurück zum Arbeitsbereich",
     "titleWithServer": "Einstellungen — {server}",
     "nav": {
-      "general": "Allgemein",
       "appearance": "Darstellung",
       "agents": "Agenten",
       "mcp": "MCP",
@@ -60,30 +59,36 @@
       "shortcuts": "Kurzbefehle",
       "version_control": "Versionskontrolle",
       "system": "Systemeinstellungen",
+      "terminal": "Terminal & Netzwerk",
+      "data": "Daten & Synchronisierung",
       "chat_channels": "Chat-Kanäle",
       "web_service": "Webdienst",
-      "model_providers": "Modellanbieter",
-      "experts": "Experten",
-      "science": "Wissenschaft",
-      "office_tools": "Office-Tools",
-      "skill_packs": "Skill-Pakete",
-      "collaboration": "Zusammenarbeit",
+      "collaboration": "Aufgabenteilung & Tools",
       "team_admin": "Teamverwaltung",
       "account": "Konto",
-      "browser": "Browsernutzung",
+      "notifications": "Benachrichtigungen",
+      "browser": "Integrierter Browser",
       "computer_use": "Computernutzung",
       "quick_messages": "Schnellnachrichten",
-      "logs": "Laufzeitprotokolle"
+      "logs": "Laufzeitprotokolle",
+      "changelog": "Neuigkeiten"
+    },
+    "group": {
+      "mine": "Persönlich",
+      "interface": "Oberfläche",
+      "ai": "KI",
+      "environment": "Arbeitsumgebung",
+      "team": "Team",
+      "maintenance": "Wartung"
+    },
+    "scopeMark": {
+      "device": "Nur auf diesem Gerät",
+      "account": "Gilt für dein Konto",
+      "others": "Betrifft auch andere"
     },
     "scope": {
-      "thisApp": "App auf diesem Computer",
-      "thisBrowser": "Dieser Browser",
       "server": "Server",
-      "localServer": "Lokaler Dienst",
-      "both": "App und {server}",
-      "bothHint": "App und lokaler Dienst speichern je eine Kopie; eine Änderung hier gilt für beide.",
-      "appServerHint": "Die App auf diesem Computer und {server} speichern je eine Kopie; eine Änderung hier gilt für beide.",
-      "serverHint": "Auf diesem Server ({url}) gespeichert, nicht auf diesem Computer"
+      "localServer": "Lokaler Dienst"
     }
   },
   "AppearanceSettings": {
@@ -278,17 +283,16 @@
   },
   "SystemSettings": {
     "loading": "Wird geladen...",
-    "sectionTitle": "Systemverwaltung",
-    "sectionDescription": "Verwalte App-Updates, den Autostart beim Anmelden, den Netzwerk-Proxy und die Spracheinstellungen.",
+    "sectionTitle": "Systemeinstellungen",
     "autostartTitle": "Beim Anmelden starten",
     "autostartDescription": "Startet automatisch, nachdem Sie sich an diesem Computer angemeldet haben.",
     "autostartSaveFailed": "Autostart-Einstellungen konnten nicht gespeichert werden: {message}",
     "autostartUnavailable": "Der Autostart-Eintrag dieses Computers konnte nicht gelesen werden: {message}",
     "cliAccessTitle": "Befehlszeilenzugriff",
-    "cliAccessDescription": "Erlaubt dem Befehl codeg-cli auf diesem Computer, Prompts über dodoer auszuführen – aus Skripten, CI-Jobs oder dodoers eigenen Terminals. Nur dieser Computer kann sich verbinden, mit einem Schlüssel in einer privaten Datei.",
+    "cliAccessDescription": "Erlaubt dem Befehl codeg-cli auf dem Rechner, auf dem dodoer läuft, Prompts über dodoer auszuführen – aus Skripten, CI-Jobs oder dodoers eigenen Terminals. Nur von dort aus ist eine Verbindung möglich, mit einem Schlüssel in einer privaten Datei.",
     "cliAccessEndpointFile": "Endpunktdatei:",
     "cliAccessExample": "Beispiel:",
-    "cliAccessOff": "Aus: codeg-cli auf diesem Computer kann dodoer nicht erreichen.",
+    "cliAccessOff": "Aus: codeg-cli kann dodoer nicht erreichen.",
     "cliAccessUnavailable": "Der Befehlszeilenzugriff konnte nicht starten: {message}",
     "cliAccessSaveFailed": "Der Befehlszeilenzugriff konnte nicht geändert werden: {message}",
     "cliToolInstall": "Kommandozeilenwerkzeug installieren",
@@ -319,6 +323,7 @@
     "languageSaveFailed": "Spracheinstellungen konnten nicht gespeichert werden: {message}",
     "dataTitle": "Daten & Synchronisierung",
     "dataDescription": "Die Konfigurationssynchronisierung überträgt deine Einstellungen zwischen Geräten; die Sicherung packt alle dodoer-Daten dieses Geräts zusammen.",
+    "dataDescriptionOnServer": "Die Konfigurationssynchronisierung überträgt deine Einstellungen zwischen Geräten; die Sicherung packt alle deine auf dem Server gespeicherten dodoer-Daten zusammen.",
     "updateTitle": "App-Update",
     "versionTitle": "Softwareupdate",
     "updateDescription": "Prüft die konfigurierte Release-Quelle auf neue Versionen und installiert sie bei Verfügbarkeit direkt.",
@@ -439,17 +444,17 @@
     "saveSuccess": "Git-Einstellungen gespeichert.",
     "saveFailed": "Speichern fehlgeschlagen: {message}",
     "githubTitle": "GitHub-Konten",
-    "githubDescription": "GitHub-Konten für die Authentifizierung verwalten. Token werden lokal gespeichert.",
+    "githubDescription": "GitHub-Konten für die Authentifizierung verwalten. Token werden auf dem Rechner gespeichert, auf dem dodoer läuft.",
     "gitlabTitle": "GitLab-Konten",
-    "gitlabDescription": "GitLab-Konten für die Authentifizierung verwalten. Token werden lokal gespeichert.",
+    "gitlabDescription": "GitLab-Konten für die Authentifizierung verwalten. Token werden auf dem Rechner gespeichert, auf dem dodoer läuft.",
     "gitlabTokenHint": "Erstellen Sie unter GitLab → Preferences → Access tokens einen Personal Access Token mit dem Scope api.",
     "gitlabNoAccounts": "Noch kein GitLab-Konto",
     "giteaTitle": "Gitea-Konten",
-    "giteaDescription": "Gitea- (und Forgejo-)Konten für die Authentifizierung verwalten. Token werden lokal gespeichert.",
+    "giteaDescription": "Gitea- (und Forgejo-)Konten für die Authentifizierung verwalten. Token werden auf dem Rechner gespeichert, auf dem dodoer läuft.",
     "giteaTokenHint": "Erstellen Sie unter Gitea → Settings → Applications einen Access Token mit den Scopes write:repository, write:issue und read:user.",
     "giteaNoAccounts": "Noch kein Gitea-Konto",
     "cnbTitle": "CNB-Konten",
-    "cnbDescription": "Verwalte CNB-Konten (cnb.cool) für die Authentifizierung. Tokens werden lokal gespeichert.",
+    "cnbDescription": "Verwalte CNB-Konten (cnb.cool) für die Authentifizierung. Tokens werden auf dem Rechner gespeichert, auf dem dodoer läuft.",
     "cnbTokenHint": "Erstelle unter CNB → Persönliche Einstellungen → Zugriffstokens ein Zugriffstoken mit den Scopes account-profile:r, repo-issue:rw, repo-pr:rw, repo-notes:rw und repo-code:rw. Ohne account-profile:r nennt CNB nicht, zu welchem Benutzer das Token gehört, und das Konto lässt sich nicht hinzufügen.",
     "cnbNoAccounts": "Noch kein CNB-Konto",
     "noAccounts": "Keine GitHub-Konten konfiguriert.",
@@ -654,80 +659,6 @@
       }
     }
   },
-  "SkillsSettings": {
-    "title": "Skills",
-    "description": "Wähle links einen Skill aus. Rechts wird standardmäßig eine Markdown-Vorschau angezeigt; wechsle zum Bearbeiten, um zu ändern und zu speichern.",
-    "loadingAgents": "Agenten mit Skill-Unterstützung werden geladen...",
-    "emptyNoManageableAgents": "Keine Agenten für Skill-Verwaltung verfügbar.",
-    "partialLoadFailed": "{count, plural, one {# Agent konnte} other {# Agenten konnten}} nicht gelesen werden: {reason}",
-    "managedTarget": "Verwaltetes Ziel",
-    "selectAgentPlaceholder": "Agent auswählen",
-    "searchPlaceholder": "Nach Name / ID / Pfad suchen...",
-    "skillsList": "Skill-Liste",
-    "loadingSkills": "Skills werden geladen...",
-    "agentNotSupported": "Der aktuelle Agent unterstützt keine Skill-Verwaltung.",
-    "emptySkills": "Noch keine Skills. Klicke auf „Neuer Skill“, um einen zu erstellen.",
-    "newSkillTitle": "Neuer Skill",
-    "skillInfo": "Skill-Info",
-    "skillIdPlaceholder": "skill-id (Buchstaben/Zahlen/-/_/.)",
-    "skillsDirectoryWithPath": "Skill-Verzeichnis: {path}",
-    "skillsDirectoryNeedId": "Skill-Verzeichnis: Skill-ID eingeben, um den vollständigen Pfad zu erzeugen",
-    "markdownContent": "Markdown-Inhalt",
-    "editingStatus": "Bearbeiten",
-    "previewStatus": "Vorschau",
-    "contentPlaceholder": "Markdown-Inhalt des Skills eingeben...",
-    "metadataTitle": "Skill-Metadaten",
-    "onlyYamlMetadata": "Dieser Skill enthält nur YAML-Metadaten.",
-    "emptyContentHint": "Noch kein Inhalt. Klicke auf „Bearbeiten“, um zu starten.",
-    "loadingSkill": "Skill wird geladen...",
-    "emptyNoAgents": "Kein verfügbarer Agent.",
-    "noSelectionHint": "Wählen Sie links einen Skill oder klicken Sie auf „Neuer Skill“, um einen zu erstellen.",
-    "systemBadge": "System",
-    "systemHint": "Integrierter CLI-Skill · schreibgeschützt",
-    "scope": {
-      "global": "Global",
-      "folder": "Ordner",
-      "selectFolderPlaceholder": "Ordner auswählen",
-      "noFolders": "Keine Ordner gefunden",
-      "pickFolderHint": "Wählen Sie einen Ordner, um dessen Skills anzuzeigen."
-    },
-    "actions": {
-      "preview": "Vorschau",
-      "edit": "Bearbeiten",
-      "openInWindow": "In neuem Fenster öffnen",
-      "delete": "Löschen",
-      "deleting": "Wird gelöscht...",
-      "refresh": "Aktualisieren",
-      "newSkill": "Neuer Skill",
-      "reset": "Zurücksetzen",
-      "save": "Speichern",
-      "saving": "Wird gespeichert...",
-      "cancel": "Abbrechen"
-    },
-    "deleteDialog": {
-      "title": "Skill löschen",
-      "confirm": "Aktuellen Skill löschen? Diese Aktion kann nicht rückgängig gemacht werden.",
-      "confirmWithNamePrefix": "Skill",
-      "confirmWithNameSuffix": "löschen? Diese Aktion kann nicht rückgängig gemacht werden."
-    },
-    "toasts": {
-      "loadFailed": "Skill konnte nicht geladen werden",
-      "openFolderFailed": "Ordner konnte nicht geöffnet werden",
-      "noSkillDirectory": "Kein verfügbares Skill-Verzeichnis für den aktuellen Agenten gefunden",
-      "nameRequired": "Skill-Name darf nicht leer sein",
-      "updated": "Skill aktualisiert",
-      "created": "Skill erstellt",
-      "saveFailed": "Skill konnte nicht gespeichert werden",
-      "deleted": "Skill gelöscht",
-      "deleteFailed": "Skill konnte nicht gelöscht werden"
-    },
-    "templates": {
-      "gemini": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill Name\n\nInstructions for the agent when this skill is active.\n\n## Workflow\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openCode": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Steps\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openClaw": "---\nname: example-skill\ndescription: Describe when this skill should be used.\nuser-invocable: true\ndisable-model-invocation: false\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n",
-      "default": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill: example-skill\n\n## When to use\n\n- Describe trigger conditions.\n\n## Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n"
-    }
-  },
   "McpSettings": {
     "loading": "Wird geladen...",
     "summary": {
@@ -861,7 +792,7 @@
     }
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK-Verwaltung",
+    "title": "Agenten",
     "description": "Verwalten Sie Agent-SDK-Verbindung, Aktivierungsstatus, Umgebungsvariablen, Konfigurationsverwaltung und Versions-Preflight-Infos zentral an einem Ort.",
     "descriptions": {
       "claude_code": "ACP-Wrapper für Claude von Anthropic",
@@ -887,6 +818,7 @@
     },
     "loadingAgents": "Agentenliste wird geladen...",
     "agentList": "Agentenliste",
+    "addableAgents": "Agenten zum Hinzufügen",
     "emptyNoAgent": "Keine verfügbaren Agenten.",
     "configManagement": "Konfigurationsverwaltung",
     "envVars": "Umgebungsvariablen",
@@ -1076,6 +1008,8 @@
       "unchecked": "Nicht geprüft",
       "agentEnabledAria": "{name} aktiviert",
       "agentEnabledSwitch": "{name} Aktivierungsschalter",
+      "notInstalled": "Nicht installiert",
+      "platformUnsupported": "Auf dieser Plattform nicht verfügbar",
       "checking": "Wird geprüft",
       "pass": "Bestanden",
       "fail": "Fehlgeschlagen",
@@ -1217,8 +1151,8 @@
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. Kein Browser auf diesem Rechner? Nutze die browserfreie Anmeldung unten.",
-        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. Kein Browser auf diesem Rechner? Nutze die browserfreie Anmeldung unten.",
+        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. Kein Browser auf dem Rechner, auf dem dodoer läuft? Nutze die browserfreie Anmeldung unten.",
+        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. Kein Browser auf dem Rechner, auf dem dodoer läuft? Nutze die browserfreie Anmeldung unten.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "Formerly Vertex AI. Use an API key, or a project and location with Application Default Credentials (gcloud auth application-default login)."
       },
@@ -1695,7 +1629,9 @@
     "modelProvider": "Modellanbieter",
     "modelProviderHint": "API-URL, API-Key und Modell eines konfigurierten Modellanbieters verwenden.",
     "selectModelProvider": "Modellanbieter auswählen",
-    "noModelProviderAvailable": "Kein Modellanbieter für diesen Agent konfiguriert. Gehen Sie zu den Modellanbieter-Einstellungen, um einen hinzuzufügen.",
+    "noModelProviderAvailable": "Für diesen Agenten ist kein Modellanbieter konfiguriert. Füge oben auf dieser Seite im Tab „Modellanbieter“ einen hinzu.",
+    "noModelProviderInPortal": "Hier gibt es keinen Modellanbieter zur Auswahl. Richte Konten für {agent} oben auf dieser Seite unter „{panel}“ ein.",
+    "coteamFixAbove": "Klicke auf „{button}“, um das zu beheben.",
     "claude": {
       "authMode": "Authentifizierungsmodus",
       "officialSubscription": "Offizielles Abonnement",
@@ -1729,6 +1665,61 @@
         "newSessionsOnly": "Gilt nach dem Speichern der Umgebungsvariablen für neue Sitzungen; offene Sitzungen müssen neu geöffnet werden."
       }
     },
+    "claudeSettings": {
+      "add": "Hinzufügen",
+      "edit": "Ändern",
+      "remove": "Entfernen",
+      "undo": "Rückgängig",
+      "show": "Anzeigen",
+      "hide": "Ausblenden",
+      "fromFile": "Einstellungsdatei",
+      "storedUnused": "Der gespeicherte Wert {value} gilt nicht",
+      "useStored": "Stattdessen verwenden",
+      "leftover": "Werte des früheren Kontos „{name}“ gelten noch",
+      "leftoverUnnamed": "Werte eines früheren Kontos gelten noch",
+      "keep": "Behalten",
+      "drop": "Entfernen",
+      "file": "Claude-Code-Einstellungsdatei",
+      "fileUnreadable": "Sie lässt sich nicht lesen und daher hier nicht ändern: {reason}",
+      "unused": "{count, plural, one {# Einstellung in {file} wird von ccr nicht verwendet} other {# Einstellungen in {file} werden von ccr nicht verwendet}}",
+      "dismiss": "Nicht nötig",
+      "take": "Übernehmen",
+      "save": "Speichern",
+      "saveFailed": "Nicht gespeichert",
+      "clears": "Beim Speichern wird {file} geleert",
+      "clearsBoth": "Beim Speichern wird {file} geleert und {names} aus {official} entfernt",
+      "drops": "Beim Speichern wird {names} vollständig entfernt",
+      "dropsBoth": "Beim Speichern wird {names} vollständig entfernt, auch aus {official}",
+      "bothChanged": "Auch anderswo geändert: {names}. Vor dem Speichern prüfen.",
+      "textDropped": "Jetzt gilt eine andere Einstellungsdatei; der nicht gespeicherte Text gehörte zur vorherigen und ist weg",
+      "name": "Variablenname",
+      "value": "Wert",
+      "valueOf": "Wert von {name}",
+      "otherFile": "Claude Code liest jetzt eine andere Einstellungsdatei. Die Seite wurde neu gelesen: Bitte prüfen und noch einmal speichern.",
+      "managed": "{name} wird von CoTeam geschrieben. Oben unter „Modelle & Konten“ ändern.",
+      "noEffect": "{name} hat mit ccr keine Wirkung, ccr entfernt es.",
+      "badName": "„{name}“ kann kein Name einer Umgebungsvariablen sein.",
+      "badValue": "Bitte den tatsächlichen Wert von {name} eingeben.",
+      "brokenValue": "Der Wert von {name} ist ungültig und wurde nicht übernommen.",
+      "wrongValue": "Ungültig, erwartet: {expected}",
+      "wrongValueAt": "Ungültig, erwartet bei {at}: {expected}",
+      "cannotCheck": "Lässt sich hier nicht prüfen. Zum Verwenden bitte selbst in die Einstellungsdatei eintragen.",
+      "unusableName": "Kein gültiger Variablenname; wird beim Start einer Sitzung übersprungen",
+      "kinds": {
+        "string": "Text",
+        "nonEmpty": "nicht leerer Text",
+        "textWithoutNul": "Text ohne NUL-Zeichen",
+        "variableName": "Name einer Umgebungsvariablen",
+        "number": "Zahl",
+        "integer": "ganze Zahl",
+        "boolean": "true / false",
+        "list": "Liste",
+        "object": "Objekt '{…}'"
+      },
+      "nothingStored": "Für {name} ist kein Wert gespeichert, der verwendet werden könnte.",
+      "alreadyInUse": "{name} ist bereits erledigt. Bitte die Seite neu laden.",
+      "envInConfig": "Umgebungsvariablen werden in der Tabelle gespeichert, nicht in der Einstellungsdatei."
+    },
     "dialogs": {
       "confirmDeleteProvider": "Provider {providerId} löschen?",
       "confirmDeleteProviderDescription": "OpenCode-Konfiguration und auth JSON werden zusammen aktualisiert. Diese Aktion kann nicht rückgängig gemacht werden.",
@@ -1744,6 +1735,7 @@
     },
     "errors": {
       "windowsFileLocked": "Die Dateien von {name} werden von einer laufenden Sitzung verwendet, daher kann Windows sie nicht ersetzen. Schließe alle {name}-Sitzungen und versuche es erneut.",
+      "installInProgress": "{name} wird gerade installiert oder deinstalliert. Warte, bis der Vorgang abgeschlossen ist.",
       "nativeJsonMustBeObject": "Native JSON-Konfiguration muss ein Objekt sein",
       "nativeJsonInvalid": "Formatfehler in nativer JSON-Konfiguration: {message}",
       "openCodeConfigUnreadable": "Die OpenCode-Konfigurationsdatei enthält einen Syntaxfehler. Behebe ihn zuerst im nativen JSON-Editor.",
@@ -1844,7 +1836,7 @@
       "localInstalled": "{versionText}. Installiert.",
       "systemInstalled": "{versionText}. Wird von seinem eigenen Installer installiert und aktualisiert; dodoer startet es unverändert.",
       "systemInstalledUpdatable": "{versionText}. Mit dem offiziellen Installer installiert; Aktualisieren führt dessen eigenen Updater aus.",
-      "systemMissing": "Auf diesem Rechner nicht gefunden. Mit dem offiziellen Installer installieren und dann aktualisieren.",
+      "systemMissing": "Nicht gefunden. Installiere es mit dem offiziellen Installer auf dem Rechner, auf dem dodoer läuft, und aktualisiere dann.",
       "platformUnsupported": "{versionText}. Aktuelle Plattform unterstützt diesen Agenten nicht.",
       "uvxNotReady": "{versionText}. Die uv-Laufzeit ist nicht installiert – installieren Sie sie über die uv-Prüfung unten, um diesen Agenten zu verwenden.",
       "clickInstall": "{versionText}. Rechts auf Installieren klicken.",
@@ -1992,7 +1984,7 @@
     "customAgentNameLabel": "Anzeigename",
     "customAgentVersionLabel": "Version",
     "customAgentSpecLabel": "Distribution (JSON)",
-    "customAgentSpecHint": "Gleiche Form wie das distribution-Objekt der ACP-Registry: Kanäle npx, uvx und binary, oder ein kompletter Registry-Eintrag zum Einfügen. Bei npx/uvx ist cmd der vom Paket installierte Befehl — bei Weglassen aus dem Paketnamen abgeleitet, bei Abweichung also angeben. binary ist nach Plattformschlüssel gegliedert (diese Maschine: {platform}); cmd ist der Startpfad im Archiv, sha256 prüft optional den Download.",
+    "customAgentSpecHint": "Gleiche Form wie das distribution-Objekt der ACP-Registry: Kanäle npx, uvx und binary, oder ein kompletter Registry-Eintrag zum Einfügen. Bei npx/uvx ist cmd der vom Paket installierte Befehl — bei Weglassen aus dem Paketnamen abgeleitet, bei Abweichung also angeben. binary ist nach Plattformschlüssel gegliedert (der Rechner, auf dem dodoer läuft: {platform}); cmd ist der Startpfad im Archiv, sha256 prüft optional den Download.",
     "customAgentTemplateLabel": "Vorlagen",
     "customAgentKindLabel": "Starten über",
     "customAgentInvalidJson": "Kein gültiges JSON",
@@ -2060,8 +2052,7 @@
     "deepseekPermissionRejectOnce": "Ablehnen"
   },
   "SettingsPages": {
-    "agentsLoading": "Agent-Einstellungen werden geladen...",
-    "skillPacksLoading": "Skill-Pakete werden geladen…"
+    "agentsLoading": "Agent-Einstellungen werden geladen..."
   },
   "ClearUnreadSettings": {
     "title": "Ungelesen zurücksetzen",
@@ -2096,8 +2087,6 @@
   },
   "GeneralSettings": {
     "loading": "Wird geladen...",
-    "sectionTitle": "Allgemein",
-    "sectionDescription": "Zentrale Einstellungen für das Standardterminal, die Rendering-Beschleunigung, das @-Erwähnungspanel, das Verhalten beim Schließen des Fensters sowie Benachrichtigungen und Töne.",
     "terminalTitle": "Standardterminal",
     "terminalDescription": "Wählen Sie die Shell, die dodoer für neue Terminal-Tabs startet und für vollständige Befehlszeilen, deren Ausführung ein Agent bei dodoer anfragt. Agenten mit einer eigenen Shell (Codex, Claude Code) führen Befehle im eigenen Prozess aus — dorthin reicht diese Einstellung nicht.",
     "terminalSystemDefault": "Systemstandard",
@@ -2141,7 +2130,7 @@
     "showTab": "Tab „{name}“ anzeigen"
   },
   "CollaborationSettings": {
-    "sectionTitle": "Zusammenarbeit",
+    "sectionTitle": "Aufgabenteilung & Tools",
     "sectionDescription": "Wie Agenten zusammenarbeiten und auf welche von dodoers eigenen Werkzeugen sie innerhalb einer Unterhaltung zugreifen dürfen."
   },
   "LoginPage": {
@@ -2363,7 +2352,9 @@
     "sidebar": {
       "title": "Konversationen",
       "locateActiveConversation": "Aktive Konversation finden",
-      "sortBySessionActivity": "Nach Sitzungsaktivität sortieren",
+      "listBy": "Liste",
+      "listByFolder": "Nach Ordner",
+      "listByTime": "Nach Zeit",
       "expandAllGroups": "Alle Gruppen erweitern",
       "collapseAllGroups": "Alle Gruppen einklappen",
       "foldNavItems": "Schnellzugriffe ausblenden",
@@ -2373,6 +2364,10 @@
       "newChat": "Neue Konversation",
       "search": "Suchen",
       "noConversationsFound": "Keine Konversationen gefunden.",
+      "workingEmptyTitle": "Keine aktiven Sitzungen",
+      "workingEmptyHint": "Sitzungen erscheinen hier, solange sie laufen oder auf deine Antwort warten, und bleiben, bis du sie als „Abgenommen“ markierst.",
+      "workingEmptyManualHint": "Um eine Sitzung selbst hier abzulegen, klicke sie mit der rechten Maustaste an und wähle „Nach Aktiv verschieben“, oder ziehe sie auf diesen Tab.",
+      "workingManualMark": "Von dir zu Aktiv hinzugefügt",
       "importLocalSessions": "Lokale Sitzungen importieren",
       "importing": "Importiere...",
       "error": "Fehler: {message}",
@@ -2443,7 +2438,6 @@
       "statusAwaitingQuestionBadge": "Wartet auf deine Antwort",
       "statusAwaitingPermissionBadge": "Wartet auf deine Genehmigung",
       "statusAwaitingPlanBadge": "Plan wartet auf deine Genehmigung",
-      "awaitingCountBadge": "{count, plural, one {# Sitzung wartet} other {# Sitzungen warten}} auf deine Antwort",
       "runningCountBadge": "{count, plural, one {# laufende Sitzung} other {# laufende Sitzungen}}",
       "unreadCountBadge": "{count, plural, one {# ungelesene Sitzung} other {# ungelesene Sitzungen}}",
       "statusUnreadBadge": "Fertig – noch nicht angesehen",
@@ -2634,6 +2628,9 @@
       "maximize": "Maximieren",
       "restore": "Wiederherstellen",
       "attachToCurrentSession": "Zur Sitzung hinzufügen",
+      "openInNewTab": "In neuem Tab öffnen",
+      "moveToWorking": "Nach Aktiv verschieben",
+      "removeFromWorking": "Aus Aktiv entfernen",
       "rename": "Umbenennen",
       "status": "Zustand",
       "delete": "Löschen",
@@ -2903,6 +2900,8 @@
       "unavailable": "Terminalsitzung nicht verfügbar. Sie wurde möglicherweise beendet oder das Backend neu gestartet.",
       "sendToChat": "An Chat senden",
       "copySelection": "Kopieren",
+      "paste": "Einfügen",
+      "pasteUnavailable": "Die Zwischenablage konnte nicht gelesen werden. Drücke {shortcut} zum Einfügen.",
       "sendToChatDone": "Terminal-Auswahl zum Eingabefeld hinzugefügt",
       "sendToChatNoSession": "Öffne zuerst eine Unterhaltung und sende dann die Auswahl",
       "keybar": {
@@ -3041,7 +3040,7 @@
       "officeFullRender": "Vollständige Darstellung",
       "officeFullRenderHint": "Stellt Morph-Animationen, 3D und Formeln dar (führt die Skripte der Folie aus)",
       "officeNotInstalled": "OfficeCLI ist nicht installiert",
-      "officeNotInstalledHint": "Installiere OfficeCLI unter Einstellungen → Office-Tools, um Word-, Excel- und PowerPoint-Dateien vorzuschauen.",
+      "officeNotInstalledHint": "Installiere OfficeCLI unter Einstellungen → Skills, um Word-, Excel- und PowerPoint-Dateien vorzuschauen.",
       "officeOpenSettings": "Einstellungen öffnen",
       "officeWatchFailed": "Live-Vorschau konnte nicht gestartet werden",
       "officeFileNotFound": "Die Datei existiert nicht oder wurde gelöscht",
@@ -3292,7 +3291,7 @@
       "diffBinary": "Dies ist eine Binärdatei. Ihr Inhalt kann nicht als Text angezeigt werden.",
       "diffLoadFailed": "Die Vorschau dieser Datei konnte nicht geladen werden: {message}",
       "errors": {
-        "gitIdentityMissing": "Git-Name und -E-Mail sind noch nicht festgelegt, daher konnte nicht committet werden. Trage sie unter Einstellungen → Versionsverwaltung ein und committe erneut.",
+        "gitIdentityMissing": "Git-Name und -E-Mail sind noch nicht festgelegt, daher konnte nicht committet werden. Trage sie unter Einstellungen → Versionskontrolle ein und committe erneut.",
         "openSettings": "Einstellungen öffnen"
       }
     },
@@ -3956,7 +3955,7 @@
           "chatChannels": "Verbinde Telegram / Lark / WeChat unter Einstellungen → Chat-Kanäle, um vom Handy aus weiterzuarbeiten.",
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> blendet das rechte Panel ein – mit den geänderten Dateien und Git-Änderungen dieser Sitzung.",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> öffnet das eingebaute Terminal, <shortcut>{toggleSidebar}</shortcut> schaltet die Seitenleiste um.",
-          "customShortcuts": "Alle Tastenkürzel lassen sich unter Einstellungen → Tastenkürzel frei belegen.",
+          "customShortcuts": "Alle Tastenkürzel lassen sich unter Einstellungen → Kurzbefehle frei belegen.",
           "webService": "Aktiviere Einstellungen → Webdienst, damit Teammitglieder dasselbe dodoer im Browser nutzen können.",
           "fusionMode": "Öffne eine Datei oder ein Diff, um es automatisch neben der Konversation zu sehen.",
           "quickMessages": "Klicke auf die +-Schaltfläche neben der Eingabe und wähle Schnellnachrichten, um ein gespeichertes Snippet einzufügen (verwaltbar unter Einstellungen → Schnellnachrichten).",
@@ -3970,8 +3969,8 @@
           "importSessions": "Schon Sitzungen im Terminal gelaufen? Im Menü eines Ordners holt Lokale Sitzungen importieren diesen Verlauf nach dodoer.",
           "subSessions": "Delegiert ein Agent, erscheint die Untersitzung in der Seitenleiste verschachtelt darunter – klapp die Zeile auf, um jeder einzeln zu folgen.",
           "liveFeedback": "Live-Feedback im +-Menü schiebt eine Notiz in den Zug, den der Agent gerade ausführt – ohne ihn zu unterbrechen.",
-          "skillPacks": "Einstellungen → Skill-Pakete bündelt Coding-Experten, wissenschaftliche Recherche und Office-Skills – pro Agent aktivierbar.",
-          "modelProviders": "Einstellungen → Modellanbieter nimmt deinen eigenen API-Key oder Endpunkt entgegen; das Modell wählst du danach direkt im Eingabefeld.",
+          "skillPacks": "Einstellungen → Skills hat vier Gruppen eingebauter Skills: Code-Entwicklung, Forschung, Büroarbeit und Oberfläche – pro Agent aktivierbar.",
+          "modelProviders": "Einstellungen → Agenten → Modellanbieter nimmt deinen eigenen API-Key oder Endpunkt entgegen; das Modell wählst du danach direkt im Eingabefeld.",
           "workspaceBackground": "Einstellungen → Darstellung setzt ein Hintergrundbild für den Arbeitsbereich, die Panel-Deckkraft und die Schriftarten der App."
         },
         "quickActions": {
@@ -4041,11 +4040,15 @@
             "debuggingDesc": "Erst die Ursache finden, dann Fixes vorschlagen",
             "writingSkillsDesc": "Wiederverwendbare Skills erstellen, bearbeiten & prüfen"
           },
-          "notEnabled": {
-            "title": "Skill „{skill}“ ist für {agent} noch nicht aktiviert",
-            "description": "Aktiviere ihn in den Einstellungen, um ihn hier zu nutzen.",
-            "action": "Aktivieren",
-            "hint": "Skill nicht aktiviert"
+          "enable": {
+            "locked": "{skill}, nicht aktiviert, zum Aktivieren drücken",
+            "done": "„{skill}“ aktiviert",
+            "undo": "Rückgängig",
+            "failed": "„{skill}“ lässt sich nicht aktivieren",
+            "fix": "Beheben",
+            "newSessionOnly": "Gilt für neue Unterhaltungen",
+            "undoFailed": "„{skill}“ ließ sich nicht wieder deaktivieren",
+            "othersFailed": "Nicht aktiviert für {agents}: {reason}"
           },
           "scrollPrev": "Vorherige Skills anzeigen",
           "scrollNext": "Weitere Skills anzeigen"
@@ -4878,7 +4881,9 @@
       "clonePath": "Klonpfad: {path}"
     },
     "toasts": {
-      "cloneFailed": "Repository konnte nicht geklont werden"
+      "cloneFailed": "Repository konnte nicht geklont werden",
+      "deepLinkFolderFailed": "Der verlinkte Ordner konnte nicht geöffnet werden",
+      "deepLinkConversationNotFound": "Die verlinkte Unterhaltung wurde nicht gefunden"
     }
   },
   "ProjectBoot": {
@@ -5097,7 +5102,7 @@
     "tabs": {
       "channels": "Kanäle",
       "commands": "Befehle",
-      "events": "Ereignisse",
+      "events": "Webhooks",
       "other": "Sonstiges"
     },
     "commands": {
@@ -5123,26 +5128,19 @@
       "helpDesc": "Hilfe anzeigen"
     },
     "events": {
-      "title": "Ereignisbenachrichtigungen",
-      "description": "Nach Aktivierung werden ausgelöste Ereignisse an den Kanal gesendet.",
       "turnComplete": "Runde abgeschlossen",
-      "turnCompleteDesc": "Wenn eine Agentenrunde endet",
       "error": "Agentenfehler",
-      "errorDesc": "Wenn ein Agent einen Fehler feststellt",
       "permissionRequest": "Berechtigungsanfrage",
-      "permissionRequestDesc": "Wenn ein Agent eine Berechtigung anfordert",
       "questionRequest": "Frage des Agenten",
-      "questionRequestDesc": "Wenn ein Agent dir eine Frage stellt",
       "userPromptSent": "Benutzernachricht",
-      "userPromptSentDesc": "Wenn du eine Nachricht sendest – der Nachrichtentext ist in der Benachrichtigung enthalten",
+      "userPromptSentDesc": "Der Text deiner Nachrichten wird unverändert an die Bots gesendet",
       "topLevelOnly": "Nur Hauptsitzungen",
-      "topLevelOnlyDesc": "Per Delegation gestartete Untersitzungen senden weder „Runde abgeschlossen“ noch „Agentenfehler“; der delegierende Agent meldet ihr Ergebnis, wenn er fertig ist. Ihre Berechtigungsanfragen und Fragen werden weiter gemeldet, weil der Agent auf dich wartet. Gilt für Kanäle und Webhooks.",
       "saved": "Ereignisfilter aktualisiert.",
       "saveFailed": "Fehler beim Speichern des Ereignisfilters.",
       "loadFailed": "Einstellungen konnten nicht geladen werden.",
       "retry": "Erneut versuchen",
       "webhooksTitle": "Webhooks",
-      "webhooksDescription": "Sendet bei einem aktivierten Ereignis eine JSON-Nutzlast per POST an eine oder mehrere URLs. Der Ereignisfilter oben gilt auch für Webhooks.",
+      "webhooksDescription": "Sendet bei einem aktivierten Ereignis eine JSON-Nutzlast per POST an eine oder mehrere URLs. Für Webhooks gelten die Ereignisse der Spalte „Bots“ unter Einstellungen → Benachrichtigungen.",
       "webhookUrlPlaceholder": "https://example.com/webhook",
       "addWebhook": "Webhook hinzufügen",
       "removeWebhook": "Webhook entfernen",
@@ -5153,7 +5151,7 @@
       "docsTitle": "Anfrageformat",
       "docsMethod": "Methode",
       "docsContentType": "Content-Type",
-      "docsNote": "Jedes aktivierte Ereignis wird an alle URLs gesendet. Webhooks werden nicht entprellt; der Ereignisfilter oben gilt weiterhin.",
+      "docsNote": "Jedes aktivierte Ereignis wird ohne Entprellung an alle URLs gesendet. Ereignisse auswählen: Einstellungen → Benachrichtigungen.",
       "editWebhook": "Webhook bearbeiten",
       "enableWebhook": "Webhook aktivieren",
       "webhookDuplicate": "Diese URL ist bereits konfiguriert.",
@@ -5230,231 +5228,42 @@
     "save": "Speichern",
     "affectedRunningSessions": "{count, plural, one {# laufende Sitzung muss zum Anwenden neu verbunden werden} other {# laufende Sitzungen müssen zum Anwenden neu verbunden werden}}"
   },
-  "SkillMatrix": {
-    "loading": "Wird geladen…",
-    "searchPlaceholder": "Nach Name, ID oder Beschreibung suchen",
-    "empty": "Nichts anzuzeigen.",
-    "emptySearch": "Keine Treffer für die aktuelle Suche.",
-    "skillColumn": "Skill",
-    "selectAll": "Alle sichtbaren auswählen",
-    "selectSkill": "{name} auswählen",
-    "everything": {
-      "label": "Sammelaktion",
-      "enable": "Alle aktivieren (sichtbar)",
-      "disable": "Alle deaktivieren (sichtbar)"
-    },
-    "columnMenu": {
-      "enableAll": "Alle Skills aktivieren",
-      "disableAll": "Alle Skills deaktivieren"
-    },
-    "rowMenu": {
-      "label": "Sammelaktionen für {name}",
-      "enableAll": "Für alle Agenten aktivieren",
-      "disableAll": "Für alle Agenten deaktivieren"
-    },
-    "bulk": {
-      "selected": "{count} ausgewählt",
-      "targetAll": "Alle Agenten",
-      "targetSome": "{count} Agenten",
-      "enable": "Aktivieren",
-      "disable": "Deaktivieren",
-      "clear": "Leeren"
-    },
-    "confirm": {
-      "disableTitle": "Diese Verknüpfungen deaktivieren?",
-      "disableBody": "Dadurch werden {count} von dodoer verwaltete Skill-Verknüpfungen entfernt. Skills, die ein eigenes Verzeichnis belegen, bleiben unberührt. Du kannst sie jederzeit wieder aktivieren.",
-      "cancel": "Abbrechen",
-      "confirm": "Deaktivieren"
-    },
-    "toasts": {
-      "loadFailed": "Skill-Status konnte nicht geladen werden",
-      "applyFailed": "Änderungen konnten nicht angewendet werden",
-      "enabled": "{count} Verknüpfungen aktiviert",
-      "disabled": "{count} Verknüpfungen deaktiviert",
-      "enabledPartial": "{ok} aktiviert, {failed} fehlgeschlagen",
-      "disabledPartial": "{ok} deaktiviert, {failed} fehlgeschlagen"
-    },
-    "detail": {
-      "enableForAgents": "Für Agenten aktivieren",
-      "preview": "SKILL.md-Vorschau",
-      "loadingContent": "Inhalt wird geladen…"
-    },
-    "copyModeHint": "Kopiert (nicht verknüpft) – nach Updates erneut aktivieren, um die neueste Version zu erhalten"
-  },
   "ExpertsSettings": {
-    "title": "Experten-Skills",
-    "description": "Aktivieren Sie kuratierte, praxiserprobte Skill-Workflows für Ihre KI-Coding-Agents. Jeder Experte ist ein eigenständiger Skill aus dem superpowers-Projekt — dodoer verwaltet die zentrale Kopie und verknüpft sie mit den von Ihnen ausgewählten Agents.",
-    "loading": "Experten werden geladen…",
-    "loadingContent": "Inhalt wird geladen…",
-    "emptyExperts": "Keine Experten verfügbar. Prüfen Sie die Anwendungsprotokolle.",
-    "emptySelection": "Wählen Sie einen Experten aus, um seinen Inhalt anzuzeigen und die Aktivierung zu verwalten.",
-    "emptySearch": "Keine Experten entsprechen der aktuellen Suche.",
-    "searchPlaceholder": "Experten nach Name, ID oder Beschreibung suchen",
-    "enableForAgents": "Für Agents aktivieren",
-    "noAgents": "Keine ACP-Agents erkannt.",
-    "copyModeWarning": "Kopiert (nicht verknüpft). Nach dodoer-Updates erneut aktivieren, um die neueste Version zu erhalten.",
-    "previewTitle": "SKILL.md-Vorschau",
-    "categories": {
-      "discovery": "Entdeckung & Design",
-      "planning": "Planung",
-      "execution": "Ausführung",
-      "quality": "Qualität & Tests",
-      "debugging": "Debugging",
-      "review": "Review & Integration",
-      "meta": "Meta"
-    },
-    "states": {
-      "not_linked": "Nicht aktiviert",
-      "linked_to_codeg": "Aktiviert",
-      "linked_elsewhere": "Blockiert — ein anderer Link existiert",
-      "blocked_by_real_directory": "Blockiert — ein benutzerdefinierter Skill belegt diesen Namen",
-      "broken": "Defekter Link"
-    },
     "badges": {
       "userModified": "Vom Benutzer geändert"
-    },
-    "actions": {
-      "openCentralDir": "Zentralen Ordner öffnen",
-      "refresh": "Aktualisieren"
-    },
-    "toasts": {
-      "loadFailed": "Laden der Expertendetails fehlgeschlagen",
-      "enabled": "Experte für diesen Agent aktiviert",
-      "disabled": "Experte für diesen Agent deaktiviert",
-      "enableFailed": "Aktivieren des Experten fehlgeschlagen",
-      "disableFailed": "Deaktivieren des Experten fehlgeschlagen",
-      "openFolderFailed": "Ordner konnte nicht geöffnet werden"
     }
   },
   "ScienceSettings": {
-    "title": "Wissenschaftliche Skills",
-    "description": "Aktiviere kuratierte wissenschaftliche Skills für deine KI-Coding-Agents — Hypothesengenerierung, Versuchsplanung, Statistik, Visualisierung, kritische Bewertung und Literatursuche. dodoer verwaltet eine zentrale Kopie und verlinkt jeden Skill in die von dir gewählten Agents.",
-    "loading": "Wissenschaftliche Skills werden geladen…",
-    "emptySkills": "Keine wissenschaftlichen Skills verfügbar. Prüfe die Anwendungsprotokolle.",
-    "searchPlaceholder": "Wissenschaftliche Skills nach Name, ID oder Beschreibung suchen",
-    "categories": {
-      "ideation": "Ideenfindung",
-      "design": "Studiendesign",
-      "analysis": "Analyse",
-      "visualization": "Visualisierung",
-      "evaluation": "Bewertung",
-      "literature": "Literatur"
-    },
-    "states": {
-      "not_linked": "Nicht aktiviert",
-      "linked_to_codeg": "Aktiviert",
-      "linked_elsewhere": "Blockiert — ein anderer Link existiert",
-      "blocked_by_real_directory": "Blockiert — ein benutzerdefinierter Skill belegt diesen Namen",
-      "broken": "Defekter Link"
-    },
     "badges": {
       "userModified": "Vom Benutzer geändert",
       "needsKey": "API-Schlüssel nötig",
       "needsSetup": "Ggf. Einrichtung nötig"
-    },
-    "actions": {
-      "openCentralDir": "Zentralen Ordner öffnen",
-      "refresh": "Aktualisieren"
-    },
-    "toasts": {
-      "openFolderFailed": "Ordner konnte nicht geöffnet werden"
     }
   },
   "OfficeToolsSettings": {
-    "title": "Office-Tools",
-    "description": "Verwalten Sie OfficeCLI-Skills zum Erstellen von Excel-, Word- und PowerPoint-Dateien. Installieren Sie OfficeCLI, synchronisieren Sie Skills und aktivieren Sie sie pro Agent.",
-    "loadingContent": "Inhalt wird geladen…",
-    "emptySkills": "Keine Skills verfügbar. Installieren Sie OfficeCLI und synchronisieren Sie die Skills.",
-    "emptySelection": "Wählen Sie einen Skill aus, um den Inhalt anzuzeigen und die Aktivierung zu verwalten.",
-    "emptySearch": "Keine übereinstimmenden Skills gefunden.",
-    "searchPlaceholder": "Skills nach Name, ID oder Beschreibung suchen",
-    "enableForAgents": "Für Agenten aktivieren",
-    "noAgents": "Keine ACP-Agenten erkannt.",
-    "installFirst": "Installieren Sie zuerst OfficeCLI, um Skills zu aktivieren.",
-    "syncFirst": "Synchronisieren Sie zuerst die Skills, um den Inhalt zu laden.",
-    "noContent": "Kein Inhalt verfügbar.",
-    "copyModeWarning": "Kopiert (nicht verknüpft). Erneut synchronisieren, um die neueste Version zu erhalten.",
-    "previewTitle": "SKILL.md-Vorschau",
     "detection": {
-      "installed": "Installiert",
-      "notInstalled": "Nicht installiert",
       "notRunnable": "Installiert, aber nicht lauffähig",
-      "installHint": "Installieren Sie OfficeCLI, um Office-Dokumentenerstellungs-Skills für Ihre KI-Agenten zu aktivieren.",
-      "install": "Installieren",
       "uninstall": "Deinstallieren",
       "syncSkills": "Skills synchronisieren"
-    },
-    "categories": {
-      "general": "Allgemein",
-      "presentations": "Präsentationen",
-      "documents": "Dokumente",
-      "spreadsheets": "Tabellenkalkulationen"
-    },
-    "states": {
-      "not_linked": "Nicht aktiviert",
-      "linked_to_codeg": "Aktiviert",
-      "linked_elsewhere": "Blockiert — ein anderer Link existiert",
-      "blocked_by_real_directory": "Blockiert — ein benutzerdefinierter Skill belegt diesen Namen",
-      "broken": "Defekter Link"
     },
     "badges": {
       "notSynced": "Nicht synchronisiert"
     },
-    "actions": {
-      "refresh": "Aktualisieren"
-    },
     "toasts": {
-      "loadFailed": "Skill-Details konnten nicht geladen werden",
-      "enabled": "Skill für diesen Agenten aktiviert",
-      "disabled": "Skill für diesen Agenten deaktiviert",
-      "enableFailed": "Skill konnte nicht aktiviert werden",
-      "disableFailed": "Skill konnte nicht deaktiviert werden",
-      "installSuccess": "OfficeCLI erfolgreich installiert",
       "installFailed": "OfficeCLI konnte nicht installiert werden",
-      "uninstallSuccess": "OfficeCLI deinstalliert",
       "uninstallFailed": "OfficeCLI konnte nicht deinstalliert werden",
       "syncSuccess": "{synced} Skills erfolgreich synchronisiert",
       "syncPartial": "{synced} synchronisiert, {errors} fehlgeschlagen",
       "syncFailed": "Skills konnten nicht synchronisiert werden"
     },
-    "autoPreviewLabel": "Vorschau automatisch öffnen",
-    "autoPreviewHint": "Wenn die Werkzeuge eines Agenten während seines aktuellen Durchgangs eine Word-, Excel- oder PowerPoint-Datei erstellen oder bearbeiten, wird die Live-Vorschau automatisch geöffnet."
-  },
-  "SkillPacksSettings": {
-    "title": "Skill-Pakete",
-    "description": "Kuratierte Skill-Pakete, die dodoer zentral verwaltet und mit deinen KI-Agenten verknüpft – Programmierexperten, wissenschaftliche Forschung und Office-Dokumenttools. Unten pro Agent aktivierbar.",
-    "tabs": {
-      "experts": "Experten",
-      "science": "Wissenschaft",
-      "office": "Office-Tools",
-      "ui": "Oberfläche",
-      "custom": "Benutzerdefiniert"
-    },
-    "actions": {
-      "openCentralDir": "Zentralen Ordner öffnen",
-      "refresh": "Aktualisieren"
-    },
-    "toasts": {
-      "openFolderFailed": "Ordner konnte nicht geöffnet werden"
-    }
+    "autoPreviewLabel": "Vorschau automatisch öffnen"
   },
   "GenerativeUiSettings": {
-    "loading": "Wird geladen…",
-    "category": "Generative Oberfläche",
     "skillName": "UI-Rendering",
     "skillDescription": "Lässt den Agenten im Chat von dodoer mit interaktiven Karten, Tabellen und Diagrammen antworten.",
     "usage": "Gib /ui-render gefolgt von deiner Anfrage ein, zum Beispiel /ui-render zeig die geänderten Dateien als Tabelle. In Codex verwendest du $ui-render. Du kannst den Agenten auch einfach bitten, etwas als Karten, Tabelle oder Diagramm darzustellen. Der Skill steht in Unterhaltungen bereit, die nach dem Aktivieren beginnen.",
-    "conflict": "In deinem zentralen Skill-Ordner gibt es bereits einen eigenen Skill namens ui-render. Benenne ihn im Tab Benutzerdefiniert um, um den integrierten zu verwenden.",
-    "notReadyHint": "Ein eigener Skill namens ui-render belegt den Namen. Benenne ihn im Tab Benutzerdefiniert um.",
     "badges": {
       "nameTaken": "Name belegt"
-    },
-    "states": {
-      "not_linked": "Nicht aktiviert",
-      "linked_to_codeg": "Aktiviert",
-      "linked_elsewhere": "Blockiert — ein anderer Link existiert",
-      "blocked_by_real_directory": "Blockiert — ein benutzerdefinierter Skill belegt diesen Namen",
-      "broken": "Defekter Link"
     }
   },
   "QuickMessagesSettings": {
@@ -5783,15 +5592,17 @@
       "restore": "Wiederherstellung"
     },
     "export": {
-      "description": "Packt die dodoer-Daten dieses Geräts – Datenbank und hochgeladene Dateien – in ein Archiv.",
+      "description": "Packt die dodoer-Daten dieses Geräts – Datenbank, hochgeladene Dateien und Skills – in ein Archiv.",
+      "descriptionOnServer": "Packt deine dodoer-Daten auf dem Server – Datenbank, hochgeladene Dateien und Skills – in ein Archiv.",
       "includeExternal": "Gesprächsinhalte einschließen",
       "includeExternalHint": "Archiviert auch die CLI-Transkripte (Claude, Codex, Gemini, …). Erhöht die Größe.",
       "passphrase": "Passphrase (optional)",
       "passphrasePlaceholder": "Leer lassen für ein unverschlüsseltes Archiv",
       "passphraseConfirm": "Passphrase bestätigen",
       "passphraseMismatch": "Die Passphrasen stimmen nicht überein.",
-      "noPassphraseWarning": "Diese Sicherung enthält Geheimnisse (API-Schlüssel, Tokens) im Klartext. Bewahre sie sicher auf.",
-      "passphraseLossWarning": "Mit dieser Passphrase verschlüsselt. Wenn du sie verlierst, kann die Sicherung nicht wiederhergestellt werden.",
+      "noPassphraseWarning": "Die Sicherung enthält Anmelde-Tokens (GitHub, Chat-Kanäle und andere) und API-Schlüssel im Klartext. Gib sie nicht weiter.",
+      "passphraseLossWarning": "Die Sicherung enthält Anmelde-Tokens und API-Schlüssel und wird mit dieser Passphrase verschlüsselt. Gib weder die Sicherung noch die Passphrase weiter. Wenn du die Passphrase verlierst, kann die Sicherung nicht wiederhergestellt werden.",
+      "portalDisabled": "Der Export von Sicherungen ist im Portalmodus nicht verfügbar: Die Sicherung würde Anmelde-Tokens und API-Schlüssel enthalten.",
       "button": "Sicherung exportieren",
       "inProgress": "Sicherung wird erstellt…",
       "success": "Sicherung erstellt.",
@@ -5807,6 +5618,7 @@
     },
     "restore": {
       "description": "Ersetzt die dodoer-Daten dieses Geräts durch den Inhalt einer Sicherung.",
+      "descriptionOnServer": "Ersetzt deine dodoer-Daten auf dem Server durch den Inhalt einer Sicherung.",
       "selectFile": "Sicherungsdatei auswählen",
       "passphrasePrompt": "Diese Sicherung ist verschlüsselt. Gib ihre Passphrase ein.",
       "unlock": "Entsperren",
@@ -5819,8 +5631,9 @@
         "appVersion": "App-Version: {value}",
         "incompatibleHint": "Diese Sicherung wurde mit einer neueren Version von dodoer erstellt und kann nicht wiederhergestellt werden."
       },
-      "replaceWarning": "Beim Wiederherstellen werden alle aktuellen dodoer-Daten (Datenbank und Uploads) ersetzt. Deine aktuellen Daten werden zuvor als Snapshot gesichert.",
-      "keyringNote": "GitHub-/Chat-Tokens der Desktop-App liegen im Schlüsselbund des Betriebssystems und sind nicht enthalten; gib sie nach dem Wiederherstellen erneut ein.",
+      "replaceWarning": "Beim Wiederherstellen werden alle aktuellen dodoer-Daten (Datenbank, Uploads und Skills) ersetzt. Deine aktuellen Daten werden zuvor als Snapshot gesichert.",
+      "replaceWarningOnServer": "Beim Wiederherstellen werden alle deine dodoer-Daten auf dem Server (Datenbank, Uploads und Skills) ersetzt; damit ändert sich auch, was du auf deinen anderen Geräten siehst. Deine aktuellen Daten werden zuvor als Snapshot gesichert.",
+      "tokensNote": "Die Sicherung enthält Anmelde-Tokens (GitHub, Chat-Kanäle und andere), die mit wiederhergestellt werden. Gib die Sicherung nicht weiter. Funktioniert danach eine Anmeldung nicht mehr, gib ihr Token erneut ein.",
       "button": "Wiederherstellen",
       "staging": "Wiederherstellung wird vorbereitet…",
       "staged": "Wiederherstellung vorbereitet. Neustart…",
@@ -5828,7 +5641,9 @@
       "restartTimeout": "Der Server kam nicht rechtzeitig zurück. Lade die Seite neu, sobald er läuft.",
       "externalSideLocation": "Gesprächstranskripte wurden nach {path} wiederhergestellt",
       "confirmTitle": "Alle Daten ersetzen?",
-      "confirmBody": "Dadurch werden deine aktuelle dodoer-Datenbank und Uploads durch die Sicherung ersetzt und anschließend neu gestartet. Deine aktuellen Daten werden zuvor als Snapshot gesichert.",
+      "confirmTitleOnServer": "Alle deine Daten auf dem Server ersetzen?",
+      "confirmBody": "Dadurch werden deine aktuelle dodoer-Datenbank, Uploads und Skills durch die Sicherung ersetzt und anschließend neu gestartet. Deine aktuellen Daten werden zuvor als Snapshot gesichert.",
+      "confirmBodyOnServer": "Dadurch werden deine dodoer-Datenbank, Uploads und Skills auf dem Server durch die Sicherung ersetzt, anschließend startet der Server neu. Damit ändert sich auch, was du auf deinen anderen Geräten siehst. Deine aktuellen Daten werden zuvor als Snapshot gesichert.",
       "cancel": "Abbrechen",
       "confirmAction": "Ersetzen & neu starten",
       "external": {
@@ -5852,6 +5667,7 @@
       "result": {
         "title": "Wiederherstellung vorbereitet",
         "needsRestart": "Sie wird beim nächsten Start angewendet. Von deinen aktuellen Daten wird vorher eine Momentaufnahme angelegt.",
+        "needsRestartOnServer": "Sie wird angewendet, wenn dodoer auf dem Server das nächste Mal startet. Von deinen aktuellen Daten wird vorher eine Momentaufnahme angelegt.",
         "downgraded": "{agents} liefen, daher wurden die Gesprächsverläufe nicht an ihren ursprünglichen Ort zurückgeschrieben, sondern unter {path} abgelegt.",
         "skipped": "{count} vorhandene Datei(en) wurden beibehalten",
         "refused": "{count} Sitzungsdatenbank(en) wurden nicht zurückgeschrieben",
@@ -5871,7 +5687,8 @@
       "rollback": "Hierauf zurücksetzen",
       "unsupported": "Nur ansehen",
       "rollbackConfirmTitle": "Auf diese Momentaufnahme zurücksetzen?",
-      "rollbackConfirmBody": "Damit werden deine aktuellen Daten durch die Momentaufnahme ersetzt und die App startet neu. Von den ersetzten Daten wird vorher eine Momentaufnahme angelegt."
+      "rollbackConfirmBody": "Damit werden deine aktuellen Daten durch die Momentaufnahme ersetzt und die App startet neu. Von den ersetzten Daten wird vorher eine Momentaufnahme angelegt.",
+      "rollbackConfirmBodyOnServer": "Dadurch werden deine aktuellen dodoer-Daten auf dem Server durch die Momentaufnahme ersetzt und der Server startet neu. Damit ändert sich auch, was du auf deinen anderen Geräten siehst. Von den ersetzten Daten wird vorher eine Momentaufnahme angelegt."
     },
     "history": {
       "title": "Gesprächsverlauf",
@@ -5968,13 +5785,16 @@
     "exportOmitSecrets": "API-Schlüssel nicht exportieren",
     "exportConfirmAction": "Exportieren",
     "portalExportDisabled": "Export ist im Portalmodus nicht verfügbar: Die Datei würde API-Schlüssel im Klartext enthalten.",
+    "exportNoPermission": "Du darfst in diesen Ordner nicht schreiben. Wähle einen anderen Ordner und exportiere erneut.",
     "portalUploadDisabled": "Hochladen zu WebDAV ist im Portalmodus nicht verfügbar: Der Snapshot würde API-Schlüssel im Klartext enthalten.",
     "importConfirmTitle": "Konfiguration importieren?",
     "importConfirmBody": "Einträge aus der Datei werden auf diesem Gerät hinzugefügt oder aktualisiert. Vorhandene Einträge, die in der Datei nicht vorkommen, bleiben erhalten.",
+    "importConfirmBodyOnServer": "Einträge aus der Datei werden in deinen Einstellungen auf dem dodoer-Server hinzugefügt oder aktualisiert. Vorhandene Einträge, die in der Datei nicht vorkommen, bleiben erhalten.",
     "restartHint": "Einige Änderungen – Darstellung, Sprache und die Anbieterliste – werden erst nach einem Neustart von dodoer wirksam.",
     "importConfirmAction": "Importieren",
     "restoreConfirmTitle": "Vom Server wiederherstellen?",
     "restoreConfirmBody": "Der Snapshot von {device} vom {time} wird auf dieses Gerät angewendet. Vorhandene Einträge, die im Snapshot fehlen, bleiben erhalten.",
+    "restoreConfirmBodyOnServer": "Der Snapshot von {device} vom {time} wird auf deine Einstellungen auf dem dodoer-Server angewendet. Vorhandene Einträge, die im Snapshot fehlen, bleiben erhalten.",
     "restoreConfirmAction": "Wiederherstellen",
     "cancel": "Abbrechen",
     "emptySnapshot": "Dieser Snapshot enthält keine Konfigurationseinträge.",
@@ -5989,6 +5809,7 @@
     },
     "rollbackTitle": "Import rückgängig machen",
     "rollbackHint": "Jeder Import und jede Wiederherstellung sichern vorher den Stand dieses Geräts. Die letzten zehn bleiben erhalten.",
+    "rollbackHintOnServer": "Jeder Import und jede Wiederherstellung sichern vorher den Stand deiner Einstellungen auf dem Server. Die letzten zehn bleiben erhalten.",
     "rollbackAction": "Rückgängig",
     "rollbackUnknownTime": "Zeit unbekannt",
     "rollbackConfirmTitle": "Zu dieser Konfiguration zurückkehren?",
@@ -6001,7 +5822,8 @@
     "passphrase": "Passphrase",
     "passphraseKeep": "Leer lassen, um die gespeicherte Passphrase zu behalten",
     "passphrasePlaceholder": "Passphrase zur Verschlüsselung",
-    "passphraseHint": "Bleibt im Schlüsselbund dieses Geräts und wird nie hochgeladen. Gib auf deinen anderen Geräten dieselbe Passphrase ein.",
+    "passphraseHint": "Bleibt auf diesem Gerät und wird nie zu WebDAV hochgeladen. Gib auf deinen anderen Geräten dieselbe Passphrase ein.",
+    "passphraseHintOnServer": "Bleibt auf dem dodoer-Server und wird nie zu WebDAV hochgeladen. Gib auf deinen anderen Geräten dieselbe Passphrase ein.",
     "assistantsRenamed": "{count, plural, one {# Assistent wurde umbenannt: Hier gab es schon einen mit seinem Namen.} other {# Assistenten wurden umbenannt: Hier gab es schon welche mit ihren Namen.}}"
   },
   "backup": {
@@ -6041,9 +5863,10 @@
       "passphraseRequired": "Dieser Snapshot ist verschlüsselt. Lege vor dem Synchronisieren die Passphrase fest.",
       "badPassphrase": "Der Snapshot konnte nicht entschlüsselt werden. Prüfe die Passphrase – die Datei kann auch beschädigt sein.",
       "badDomain": "Der Abschnitt {domain} dieses Snapshots konnte nicht gelesen werden.",
-      "noRollback": "Diese gespeicherte Konfiguration ist auf diesem Gerät nicht mehr vorhanden.",
-      "credentialsUnreadable": "Die gespeicherten Zugangsdaten konnten nicht gelesen werden. Entsperre den Systemschlüsselbund und versuche es erneut.",
-      "notEncrypted": "Der Snapshot auf dem Server ist nicht verschlüsselt, auf diesem Gerät ist die Verschlüsselung aber aktiviert. Lade von diesem Gerät hoch, um ihn zu ersetzen, oder deaktiviere die Verschlüsselung, um ihn zu verwenden."
+      "noRollback": "Diese gespeicherte Konfiguration ist nicht mehr vorhanden.",
+      "credentialsUnreadable": "Die auf diesem Gerät gespeicherten Zugangsdaten konnten nicht gelesen werden. Falls der Systemschlüsselbund gesperrt ist, entsperre ihn und versuche es erneut.",
+      "credentialsUnreadableOnServer": "Die auf dem Server gespeicherten Zugangsdaten konnten nicht gelesen werden.",
+      "notEncrypted": "Der Snapshot auf dem WebDAV-Server ist nicht verschlüsselt, hier ist die Verschlüsselung aber aktiviert. Lade von hier hoch, um ihn zu ersetzen, oder deaktiviere die Verschlüsselung, um ihn zu verwenden."
     }
   },
   "WebConnection": {
@@ -6145,7 +5968,8 @@
     "browserEval": {
       "label": "Code im integrierten Browser ausführen",
       "short": "Führt eigenen Code auf einer freigegebenen Seite aus — ohne Nachfrage.",
-      "hint": "Erlaubt Agenten, eigenes JavaScript auf einer von dir geteilten Seite auszuführen. Standardmäßig aus und nur zusammen mit dem Schalter darüber. Einschalten heißt, dass Codeausschnitte ohne Nachfrage laufen – die Entscheidung fällt also an diesem Schalter; unter Einstellungen → Integrierter Browser kannst du dir stattdessen jeden Ausschnitt zeigen lassen."
+      "hint": "Erlaubt Agenten, eigenes JavaScript auf einer von dir geteilten Seite auszuführen. Standardmäßig aus und nur zusammen mit dem Schalter darüber. Einschalten heißt, dass Codeausschnitte ohne Nachfrage laufen – die Entscheidung fällt also an diesem Schalter; unten bei „Code auf einer Seite ausführen“ kannst du dir stattdessen jeden Ausschnitt zeigen lassen.",
+      "hintWeb": "Erlaubt Agenten, eigenes JavaScript auf einer von dir geteilten Seite auszuführen. Standardmäßig aus und nur zusammen mit dem Schalter darüber. Einschalten heißt, dass Codeausschnitte ohne Nachfrage laufen – die Entscheidung fällt also an diesem Schalter."
     },
     "computer": {
       "label": "Fenster des Desktops sehen und bedienen",
@@ -6164,57 +5988,50 @@
     }
   },
   "MobileNotificationSettings": {
-    "title": "Handy-Benachrichtigungen",
-    "description": "Wenn eine Sitzung fertig ist, wegen eines Fehlers stoppt oder auf deine Antwort wartet, bekommt dieses Handy eine Benachrichtigung. Für jeden Server einzeln einschalten.",
-    "unavailable": "Auf diesem Server sind Handy-Benachrichtigungen noch nicht eingerichtet.",
     "denied": "Erlaube CoTeam in den iPhone-Einstellungen → Mitteilungen, Benachrichtigungen zu senden.",
     "enableFailed": "Handy-Benachrichtigungen konnten nicht eingeschaltet werden: {reason}",
     "disableFailed": "Handy-Benachrichtigungen konnten nicht ausgeschaltet werden: {reason}",
     "saveFailed": "Speichern fehlgeschlagen: {reason}",
     "noToken": "das Handy hat keine Benachrichtigungs-ID geliefert, bitte später erneut versuchen",
     "signedOut": "deine Anmeldung ist abgelaufen, bitte die Seite neu laden",
-    "unknownError": "unbekannter Fehler",
-    "hideContent": "Inhalt der Benachrichtigung ausblenden",
-    "hideContentHint": "Wenn eingeschaltet, steht in der Benachrichtigung nur „Eine Sitzung wurde angehalten“, ohne den Sitzungstitel."
+    "unknownError": "unbekannter Fehler"
+  },
+  "NotificationSettings": {
+    "columnDesktop": "Desktop",
+    "columnSound": "Ton",
+    "columnPhone": "Handy",
+    "columnBots": "Bots",
+    "eventPermission": "Wartet auf deine Freigabe",
+    "eventQuestion": "Wartet auf deine Antwort",
+    "eventDone": "Fertig",
+    "eventError": "Fehler",
+    "eventUserMessage": "Du hast eine Nachricht gesendet",
+    "eventBackgroundTask": "Hintergrundaufgabe beendet",
+    "eventWorkTask": "Arbeitsaufgabe zur Prüfung",
+    "when": "Wann",
+    "anyTime": "Jederzeit",
+    "hideContent": "Inhalt verbergen",
+    "setUp": "Einrichten",
+    "sendTest": "Test senden",
+    "onPhone": "Auf dem Handy aktiviert",
+    "thisPhone": "Dieses Handy",
+    "phoneNotifies": "Benachrichtigt"
   },
   "DesktopNotificationSettings": {
-    "title": "Desktop-Benachrichtigungen",
-    "description": "Zeigt eine Systembenachrichtigung, wenn ein Agent dich braucht. Die Einstellung gilt pro Gerät — in einem anderen Browser oder auf einem anderen Rechner ist sie unabhängig.",
-    "permissionTitle": "Berechtigung",
-    "permissionGranted": "Erlaubt",
-    "permissionDenied": "Blockiert",
-    "permissionDefault": "Nicht angefragt",
-    "permissionUnsupported": "Nicht verfügbar",
-    "permissionManagedByOs": "Vom System verwaltet",
-    "permissionGrantedHint": "Dieser Browser zeigt Benachrichtigungen von dodoer an.",
     "permissionDeniedHint": "Dieser Browser blockiert Benachrichtigungen von dodoer. Nur die Website-Einstellungen des Browsers können das aufheben — eine Seite kann nicht erneut fragen.",
-    "permissionDefaultHint": "Dieser Browser wurde noch nicht gefragt. Bis du zustimmst, bleiben Benachrichtigungen aus.",
     "permissionUnsupportedHint": "Benachrichtigungen brauchen einen sicheren Kontext. Rufe diesen Server über HTTPS oder auf localhost auf.",
-    "permissionManagedByOsHint": "Die Desktop-App sendet über die Mitteilungszentrale des Systems, die nicht zurückmeldet, ob dodoer erlaubt ist. Sende einen Test, um es herauszufinden.",
-    "identityTitle": "Zugestellt als",
-    "identityHint": "Das System ordnet diese Mitteilungen dieser App zu – es gelten deren eigene Schalter.",
     "identityDegradedHint": "dodoers eigene Kennung konnte nicht belegt werden, daher stellt das System sie als {bundleId} zu, und die Schalter jener App gelten. Installiere dodoer in den Programme-Ordner, um die eigene Identität wiederherzustellen.",
-    "requestPermission": "Benachrichtigungen erlauben",
     "permissionGrantedToast": "Benachrichtigungen erlaubt.",
     "permissionDeniedToast": "Benachrichtigungen wurden blockiert. Aktiviere sie in den Website-Einstellungen deines Browsers erneut.",
     "openSystemSettings": "Systemeinstellungen öffnen",
     "openSystemSettingsFailed": "Die Benachrichtigungseinstellungen des Systems konnten nicht geöffnet werden.",
-    "sendTest": "Test senden",
     "testTitle": "dodoer",
     "testBody": "Desktop-Benachrichtigungen funktionieren.",
     "testSent": "Testbenachrichtigung gesendet.",
     "testFailed": "Die Testbenachrichtigung konnte nicht gesendet werden.",
-    "whenTitle": "Benachrichtigen wenn",
-    "whenHint": "Ein Fenster auf dem zweiten Monitor ist sichtbar, aber nicht fokussiert — wähle „Fenster ist nicht fokussiert“, wenn nie etwas ankommt.",
     "whenAlways": "Immer",
     "whenUnfocused": "Fenster ist nicht fokussiert",
-    "whenHidden": "Fenster ist nicht sichtbar",
-    "hideBody": "Inhalt ausblenden",
-    "hideBodyHint": "Zeigt eine allgemeine Zeile statt der Agentenausgabe. Die Mitteilungszentrale behält den Inhalt außerhalb der App, auch nachdem die Unterhaltung geschlossen wurde. Der Titel nennt weiterhin den Ordner, damit du weißt, zu welchem Fenster du zurückmusst.",
-    "eventsTitle": "Ereignisse",
-    "eventsHint": "Schalte Ereignisse ab, die dich nicht unterbrechen sollen. Wiederholungen desselben Ereignisses innerhalb weniger Sekunden werden zu einer Benachrichtigung zusammengefasst. Berechtigungsanfragen umfassen auch Plan-Genehmigungen.",
-    "eventBackgroundTask": "Hintergrundaufgabe",
-    "eventWorkTask": "Arbeitsaufgabe"
+    "whenHidden": "Fenster ist nicht sichtbar"
   },
   "WindowAttentionSettings": {
     "title": "Taskleisten- und Dock-Hinweise",
@@ -6230,16 +6047,8 @@
     "levelCritical": "Bis du zurück bist"
   },
   "NotificationSoundSettings": {
-    "title": "Benachrichtigungstöne",
-    "description": "Spielt einen kurzen Ton ab, wenn ein Agent-Ereignis eintritt. Es sind dieselben Ereignisse, die an die Chat-Kanäle gesendet werden; diese Einstellung gilt nur für dieses Gerät.",
-    "enableHint": "Standardmäßig aus. Töne werden nur im Arbeitsbereich-Fenster dieses Browsers oder dieser App abgespielt.",
     "volume": "Lautstärke",
     "preview": "Anhören",
-    "previewEvent": "Ton für {event} anhören",
-    "onlyWhenUnfocused": "Nur wenn das Fenster nicht im Fokus ist",
-    "onlyWhenUnfocusedHint": "Bleibt stumm, solange du dodoer ansiehst.",
-    "eventsTitle": "Ereignisse",
-    "eventsHint": "Wähle pro Ereignis einen Ton oder „Stumm“, um es zu überspringen. Wiederholt sich dasselbe Ereignis innerhalb weniger Sekunden, erklingt es nur einmal.",
     "toneNone": "Stumm",
     "toneChime": "Glockenspiel",
     "toneDing": "Klingel",
@@ -6334,7 +6143,7 @@
     "agentsHint": "Eingeschaltet öffnen sich die Seiten, die Agenten hier öffnen, in einem eigenen Fenster deines Chrome, mit deiner Anmeldung. Tabs, die du selbst geöffnet hast, brauchen weiterhin „An Agenten übergeben“; Mail-, Zahlungs- und Bankseiten bleiben tabu.",
     "agentsOffline": "Eingeschaltet, aber Chrome ist nicht verbunden: Agenten können keine Seiten öffnen, bis du es verbindest oder dies ausschaltest.",
     "agentsFailed": "Der Schalter ließ sich nicht umlegen: {message}",
-    "agentsServerToolsFailed": "Die Browser-Werkzeuge des Servers ließen sich nicht einschalten ({message}). Schalte „Integrierten Browser lesen und steuern“ unter Einstellungen → Zusammenarbeit ein.",
+    "agentsServerToolsFailed": "Die Browser-Werkzeuge des Servers ließen sich nicht einschalten ({message}). Schalte „Integrierten Browser lesen und steuern“ unter Einstellungen → Integrierter Browser ein.",
     "lendFailed": "Die Browser-Werkzeuge dieses Computers wurden nicht eingeschaltet ({message}); die Agenten des Servers sehen seine Tabs nicht.",
     "reachTitle": "Damit die Agenten des Servers deine Tabs sehen",
     "reachToolsOff": "Die Browser-Werkzeuge dieses Computers sind aus, daher leiht er dem Server keine Tabs.",
@@ -6412,7 +6221,7 @@
     "cleared": "Browserdaten gelöscht",
     "clearFailed": "Browserdaten konnten nicht gelöscht werden: {message}",
     "proxyTitle": "Netzwerk-Proxy",
-    "proxyHint": "Browser-Tabs verwenden den Proxy aus den Systemeinstellungen. Adressen auf diesem Rechner (localhost) laufen nie über den Proxy.",
+    "proxyHint": "Browser-Tabs verwenden den Proxy aus „Terminal & Netzwerk“. Adressen auf diesem Rechner (localhost) laufen nie über den Proxy.",
     "proxyOn": "Verwendet {url}",
     "proxyOff": "Direkte Verbindung",
     "proxyNextTab": "Ein geänderter Proxy gilt für ab jetzt geöffnete Tabs.",
@@ -6723,7 +6532,7 @@
   "LogsSettings": {
     "loading": "Wird geladen…",
     "sectionTitle": "Laufzeitprotokolle",
-    "sectionDescription": "Diagnoseprotokolle der Anwendung anzeigen und konfigurieren. Protokolle werden in lokale Dateien geschrieben und für die Live-Ansicht im Speicher gehalten.",
+    "sectionDescription": "Diagnoseprotokolle der Anwendung anzeigen und konfigurieren. Protokolle werden in Dateien geschrieben und für die Live-Ansicht im Speicher gehalten.",
     "captureTitle": "Protokollebene",
     "captureDescription": "Steuert, wie viele Details erfasst werden. Höhere Stufen (Debug, Trace) zeichnen mehr auf, erzeugen aber größere Protokolle. „Aus“ deaktiviert die Protokollierung.",
     "captureLabel": "Erfassungsebene",
@@ -7280,89 +7089,6 @@
     "deliverPrBackDone": "In den Pull Request gepusht",
     "deliverPrBackDoneMr": "In den Merge Request gepusht"
   },
-  "CustomSkillsSettings": {
-    "loading": "Benutzerdefinierte Skills werden geladen…",
-    "category": "Benutzerdefiniert",
-    "searchPlaceholder": "Benutzerdefinierte Skills nach Name, ID oder Beschreibung suchen",
-    "states": {
-      "not_linked": "Nicht aktiviert",
-      "linked_to_codeg": "Aktiviert",
-      "linked_elsewhere": "Anderweitig verknüpft",
-      "blocked_by_real_directory": "Durch echten Ordner blockiert",
-      "broken": "Defekter Link"
-    },
-    "actions": {
-      "new": "Neu",
-      "import": "Importieren",
-      "importFromAgent": "Von Agent importieren",
-      "cancel": "Abbrechen",
-      "save": "Speichern"
-    },
-    "rowMenu": {
-      "edit": "Bearbeiten",
-      "duplicate": "Duplizieren",
-      "delete": "Löschen"
-    },
-    "bulk": {
-      "delete": "Auswahl löschen"
-    },
-    "editor": {
-      "createTitle": "Neuer benutzerdefinierter Skill",
-      "editTitle": "Benutzerdefinierten Skill bearbeiten",
-      "description": "Benutzerdefinierte Skills liegen im gemeinsamen Speicher (~/.codeg/skills) und können für jeden Agenten aktiviert werden.",
-      "idLabel": "Skill-ID",
-      "idPlaceholder": "z. B. my-workflow",
-      "contentLabel": "SKILL.md",
-      "contentPlaceholder": "Hier die SKILL.md des Skills schreiben…",
-      "preview": "Vorschau",
-      "edit": "Bearbeiten",
-      "emptyBody": "Noch kein Inhalt."
-    },
-    "duplicate": {
-      "title": "Skill duplizieren",
-      "description": "Eine Kopie von „{id}“ mit einer neuen ID erstellen.",
-      "newIdPlaceholder": "Neue Skill-ID",
-      "confirm": "Duplizieren"
-    },
-    "import": {
-      "title": "Skill-Ordner zum Importieren wählen"
-    },
-    "importFromAgent": {
-      "title": "Skills von einem Agenten importieren",
-      "description": "Kopiere die eigenen Skills eines Agenten in den gemeinsamen Speicher, um sie für jeden Agenten zu aktivieren.",
-      "agentLabel": "Agent",
-      "agentPlaceholder": "Agent auswählen",
-      "selectAll": "Alle auswählen ({count})",
-      "loading": "Skills des Agenten werden geladen…",
-      "unsupported": "Dieser Agent stellt kein Skill-Verzeichnis bereit.",
-      "empty": "Dieser Agent hat keine importierbaren Skills.",
-      "alreadyInLibrary": "In Bibliothek",
-      "confirm": "Auswahl importieren ({count})"
-    },
-    "delete": {
-      "title": "Benutzerdefinierte Skills löschen?",
-      "body": "Dadurch werden {count} benutzerdefinierte Skill(s) aus dem zentralen Speicher entfernt und von allen Agenten getrennt. Dies kann nicht rückgängig gemacht werden.",
-      "confirm": "Löschen"
-    },
-    "toasts": {
-      "loadFailed": "Skill konnte nicht geladen werden",
-      "idRequired": "Bitte eine Skill-ID eingeben",
-      "created": "Benutzerdefinierter Skill erstellt",
-      "updated": "Benutzerdefinierter Skill aktualisiert",
-      "saveFailed": "Skill konnte nicht gespeichert werden",
-      "imported": "Skill importiert",
-      "importFailed": "Skill konnte nicht importiert werden",
-      "duplicated": "Skill dupliziert",
-      "duplicateFailed": "Skill konnte nicht dupliziert werden",
-      "deleted": "{count} Skill(s) gelöscht",
-      "deletedPartial": "{ok} gelöscht, {failed} fehlgeschlagen",
-      "deleteFailed": "Skills konnten nicht gelöscht werden",
-      "importedFromAgent": "{count} Skill(s) importiert",
-      "importedFromAgentPartial": "{ok} importiert, {failed} fehlgeschlagen",
-      "importFromAgentAllSkipped": "Nichts zu importieren – {count} bereits in der Bibliothek",
-      "importFromAgentFailed": "Import vom Agenten fehlgeschlagen"
-    }
-  },
   "CodexModelEditor": {
     "customizedNotice": "Du hast die Modellliste angepasst, daher verwaltet dodoer jetzt die gesamte Modelltabelle von codex. Offizielle Modelle, die codex später hinzufügt, erscheinen nicht automatisch – klicke unten auf Aktualisieren und speichere erneut, um sie zu übernehmen. Entferne alle Anpassungen, damit codex sich wieder automatisch aktualisiert.",
     "modelsTitle": "Modelle",
@@ -7450,7 +7176,7 @@
       "publishedTitle": "Von Codex verwendet",
       "apply": "Anwenden",
       "refreshNow": "Jetzt aktualisieren",
-      "pendingLocalChanges": "Die Einstellungen dieses Geräts sind in Codex noch nicht angewendet.",
+      "pendingLocalChanges": "Deine Einstellungen sind in Codex noch nicht angewendet.",
       "countsShort": "{usable}/{total} nutzbar",
       "checkedAt": "geprüft {time}",
       "nextRefresh": "nächste Aktualisierung ~{time}",
@@ -8336,7 +8062,10 @@
       "webNotOwnedHint": "Der Port von {address} wurde nicht von deinen Programmen geöffnet und kann aus Sicherheitsgründen nicht über den Server geöffnet werden.",
       "webPublicTitle": "{name} läuft nicht über den Server",
       "webPublicHint": "{address} liegt nicht auf dem Server selbst. Öffne es im Browser.",
-      "webOpenInBrowser": "Im Browser öffnen"
+      "webOpenInBrowser": "Im Browser öffnen",
+      "webExpiredTitle": "Die Seite von {name} konnte nicht erneut geöffnet werden",
+      "webExpiredHint": "Der Zugriff auf dem Server ist abgelaufen, und das automatische erneute Öffnen hat nicht geholfen. Klicke auf „Erneut öffnen“, um es noch einmal zu versuchen; klappt das auch nicht, lade diese Seite neu.",
+      "webReopen": "Erneut öffnen"
     },
     "log": {
       "title": "Protokoll von {name}",
@@ -8807,6 +8536,9 @@
     "scopeMine": "Meine",
     "scopeShared": "Geteilt",
     "scopeTeam": "Team",
+    "scopeWorking": "Aktiv",
+    "workingCount": "{count, plural, one {# aktive Sitzung} other {# aktive Sitzungen}}",
+    "workingCountAwaiting": "{count, plural, one {# aktive Sitzung} other {# aktive Sitzungen}}, {awaiting} warten auf dich",
     "sharedNewCount": "{count, plural, one {# neue Freigabe} other {# neue Freigaben}}",
     "sharedFilterPlaceholder": "Nach Titel filtern",
     "sharedEmpty": "Noch hat niemand ein Gespräch mit dir geteilt",
@@ -9033,5 +8765,156 @@
   "DesktopOnly": {
     "message": "Diese Funktion bitte am Computer verwenden",
     "back": "Zurück"
+  },
+  "SkillsPage": {
+    "tabs": {
+      "builtin": "Integriert",
+      "mine": "Eigene"
+    },
+    "search": "Suchen",
+    "refresh": "Aktualisieren",
+    "more": "Mehr",
+    "openCentralDir": "Zentralen Ordner öffnen",
+    "openFolderFailed": "Ordner konnte nicht geöffnet werden",
+    "groups": {
+      "coding": "Code-Entwicklung",
+      "science": "Forschung",
+      "office": "Büroarbeit",
+      "ui": "Oberfläche"
+    },
+    "otherAgents": "Andere Agenten",
+    "states": {
+      "blocked_by_real_directory": "Ein gleichnamiger Ordner ist im Weg",
+      "linked_elsewhere": "Link zeigt woandershin",
+      "broken": "Defekter Link",
+      "copy": "Kopie"
+    },
+    "showFolder": "Diesen Ordner anzeigen",
+    "moreFor": "Mehr für {name}",
+    "installOfficecli": "OfficeCLI installieren",
+    "confirmUninstall": "OfficeCLI deinstallieren?",
+    "rowSwitch": "{skill}, für {agents}",
+    "rowPartial": "{enabled} von {total} aktiv",
+    "agentSwitch": "{skill}: {agent}",
+    "groupSwitch": "Alle Skills in {group}, für {agents}",
+    "expand": "{skill} aufklappen",
+    "close": "Schließen",
+    "closeSearch": "Suche schließen",
+    "failures": {
+      "folder": "Hier gibt es schon einen Ordner mit demselben Namen",
+      "link": "Hier gibt es schon eine Verknüpfung, die woandershin zeigt",
+      "permission": "Keine Schreibberechtigung",
+      "diskFull": "Der Datenträger ist voll",
+      "unknown": "Hat nicht geklappt",
+      "exists": "Es gibt schon einen Skill mit dieser ID",
+      "reserved": "Diese ID gehört zu einem integrierten Skill",
+      "badName": "Nur Buchstaben, Ziffern, „-“, „_“ und „.“; nicht mit „.“ beginnen",
+      "gone": "Dieser Skill ist nicht mehr da",
+      "changed": "Dieser Skill wurde an anderer Stelle geändert",
+      "empty": "Der Inhalt ist leer",
+      "tooLarge": "Der Inhalt ist zu groß",
+      "linkedOut": "Eine Verknüpfung, die woandershin zeigt; hier nicht bearbeitbar",
+      "notSynced": "Die Office-Skills wurden noch nicht synchronisiert",
+      "readDenied": "Kein Lesezugriff",
+      "unreadable": "Konnte nicht gelesen werden",
+      "at": "{reason}: {path}"
+    },
+    "notices": {
+      "enabledPartial": "{ok} aktiviert, {failed} fehlgeschlagen",
+      "disabledPartial": "{ok} deaktiviert, {failed} fehlgeschlagen",
+      "failed": "{failed} fehlgeschlagen"
+    },
+    "confirmDisable": {
+      "title": "{count, plural, one {# Skill deaktivieren?} other {# Skills deaktivieren?}}",
+      "body": "Eigene Ordner mit demselben Namen bleiben unberührt. Du kannst sie jederzeit wieder aktivieren."
+    },
+    "applyFailed": "Änderungen konnten nicht angewendet werden",
+    "loadFailed": "Skill konnte nicht geladen werden",
+    "loading": "Wird geladen…",
+    "loadingContent": "Inhalt wird geladen…",
+    "emptySearch": "Keine Treffer für die aktuelle Suche.",
+    "enableAll": "Alle Skills aktivieren",
+    "disableAll": "Alle Skills deaktivieren",
+    "enable": "Aktivieren",
+    "disable": "Deaktivieren",
+    "cancel": "Abbrechen",
+    "copyToEdit": "Zum Bearbeiten duplizieren",
+    "openBackup": "Vom Benutzer geändert: Sicherung von {skill} öffnen",
+    "openNameTaken": "Name belegt: eigenes {skill} öffnen",
+    "copyDialog": {
+      "title": "„{name}“ duplizieren",
+      "confirm": "Duplizieren"
+    },
+    "mine": {
+      "new": "Neu",
+      "newSkill": "Neuer Skill",
+      "importDisk": "Von Festplatte importieren",
+      "importDiskTitle": "Skill-Ordner zum Importieren wählen",
+      "importAgent": "Von Agent importieren",
+      "importSelected": "Auswahl importieren ({count})",
+      "importEmpty": "Dieser Agent hat keine importierbaren Skills.",
+      "importUnsupported": "Dieser Agent stellt kein Skill-Verzeichnis bereit.",
+      "alreadyImported": "Schon vorhanden",
+      "importFailed": "Skill konnte nicht importiert werden",
+      "imported": "{count} Skill(s) importiert",
+      "importedPartial": "{ok} importiert, {failed} fehlgeschlagen",
+      "agent": "Agent",
+      "selectAll": "Alle auswählen ({count})",
+      "select": "Mehrere auswählen",
+      "stopSelecting": "Auswahl beenden",
+      "selectOne": "{name} auswählen",
+      "selected": "{count} ausgewählt",
+      "byAgent": "Nach Agent",
+      "edit": "Bearbeiten",
+      "preview": "Vorschau",
+      "reset": "Zurücksetzen",
+      "save": "Speichern",
+      "saved": "Gespeichert",
+      "saveFailed": "Nicht gespeichert: {reason}",
+      "delete": "Löschen",
+      "copy": "Duplizieren",
+      "share": "Auch in anderen Agenten nutzen",
+      "shareAfterSave": "Wird noch gespeichert und danach geteilt",
+      "shareNotSaved": "Nicht gespeichert, daher nicht geteilt",
+      "openInWindow": "In neuem Fenster öffnen",
+      "usedBy": "Verwendet von",
+      "place": "Speicherort",
+      "skillId": "Skill-ID",
+      "newName": "Neue Skill-ID",
+      "create": "Erstellen",
+      "noFolderSkills": "{agent} liest keine Skills aus Ordnern",
+      "source": "Herkunft",
+      "sources": {
+        "all": "Alle Quellen",
+        "global": "Global",
+        "folders": "Ordner",
+        "agents": "Agent",
+        "builtin": "Integriert",
+        "bundled": "Teil von {agent}"
+      },
+      "backupName": "{name} (meine Änderungen)",
+      "partialLoadFailed": "{count, plural, one {# Agent konnte} other {# Agenten konnten}} nicht gelesen werden: {reason}",
+      "retry": "Erneut versuchen",
+      "empty": "Noch keine eigenen Skills",
+      "confirmDelete": {
+        "one": "„{name}“ löschen?",
+        "many": "{count, plural, one {# Skill löschen?} other {# Skills löschen?}}",
+        "libraryBody": "Wird auch aus allen Agenten entfernt, die ihn nutzen. Das lässt sich nicht rückgängig machen.",
+        "ownBody": "Folgendes wird von der Festplatte gelöscht. Das lässt sich nicht rückgängig machen."
+      },
+      "deleteFailed": "{count, plural, one {# Skill konnte nicht gelöscht werden} other {# Skills konnten nicht gelöscht werden}}",
+      "unsaved": {
+        "title": "„{name}“ hat nicht gespeicherte Änderungen",
+        "stay": "Weiter bearbeiten",
+        "discard": "Ohne Speichern verlassen"
+      },
+      "saveAnyway": "Trotzdem speichern",
+      "saveEmpty": "Leeren und speichern",
+      "saveAsk": {
+        "changed": "„{name}“ wurde an anderer Stelle geändert",
+        "changedUnreadable": "„{name}“ wurde an anderer Stelle geändert, und der jetzige Inhalt ist nicht lesbar (kein UTF-8)",
+        "empty": "„{name}“ leeren?"
+      }
+    }
   }
 }

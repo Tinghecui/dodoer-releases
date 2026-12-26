@@ -356,7 +356,14 @@ export function backgroundMarkOf(
       : NO_MARK
   }
   if (pending.state === "uncertain") {
-    return status === "completed" || status === "cancelled"
+    // #1043：进程被杀时这一轮可能先以出错收尾、再断开，服务器（老版本）记成「?」。
+    // 红叉的行不画「?」，带名字的任务照样交给红叉的悬停写「后台任务没有跑完：…」。
+    if (status === "cancelled") {
+      return pending.names.length > 0
+        ? { waiting: null, uncertain: null, abandoned: pending }
+        : NO_MARK
+    }
+    return status === "completed"
       ? NO_MARK
       : { waiting: null, uncertain: pending }
   }

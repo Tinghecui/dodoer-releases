@@ -126,6 +126,7 @@ import { textToInlineContent } from "@/components/chat/composer/plain-text-conte
 import { isEmbeddedReferenceUri } from "@/components/chat/composer/reference-uri"
 import {
   applyExpertReference,
+  removeExpertReference,
   blankLineAfter,
   isComposerEmpty,
   restampSkillPrefixes,
@@ -195,6 +196,12 @@ export type ComposerInjectContent =
        *   is about to write.
        */
       mode?: "replace" | "append"
+      /**
+       * When it was asked for (`performance.now()`), for a `"replace"` that
+       * lands late: the card's skill had to be enabled first. A draft edited
+       * since then is not replaced; just the `skill` goes into it.
+       */
+      since?: number
     }
   | {
       /**
@@ -205,6 +212,10 @@ export type ComposerInjectContent =
        * the user has started writing since is never replaced.
        */
       handBack: PromptInputBlock[]
+    }
+  | {
+      /** The id of a `skill` put in earlier whose enabling was undone. */
+      dropSkill: string
     }
 
 interface MessageInputProps {
@@ -550,6 +561,8 @@ export function MessageInput({
   // True while the history itself writes the document, so the resulting
   // onChange is not mistaken for a user edit that ends navigation.
   const applyingHistoryRef = useRef(false)
+  /** When the draft last changed (`performance.now()`). */
+  const editedAtRef = useRef(0)
   // A conversation switch ends navigation: the recalled entries and the stashed
   // draft belong to the session that was on screen. The next Up re-seeds from
   // the new session's own prompts.
@@ -1185,6 +1198,12 @@ export function MessageInput({
           )
           setComposerEmpty(isComposerEmpty(editor))
         }
+      } else if ("dropSkill" in payload) {
+        const editor = handle?.getEditor()
+        if (editor) {
+          removeExpertReference(editor, payload.dropSkill)
+          setComposerEmpty(isComposerEmpty(editor))
+        }
       } else if (handle) {
         if (payload.mode === "append") {
           // Land at the end of whatever is already drafted, separated by a blank
@@ -1199,11 +1218,16 @@ export function MessageInput({
             `${blankLineAfter(existing)}${payload.text}\n\n`
           )
         } else {
-          handle.setText(payload.text)
+          const editor = handle.getEditor()
+          const writtenSince =
+            payload.since !== undefined &&
+            editedAtRef.current > payload.since &&
+            !!editor &&
+            !isComposerEmpty(editor)
+          if (!writtenSince) handle.setText(payload.text)
           // Prepend the skill as the leading invocation badge, so the sent
           // message opens with `${prefix}${id}`.
           if (payload.skill) {
-            const editor = handle.getEditor()
             if (editor) {
               applyExpertReference(editor, {
                 refType: "skill",
@@ -1259,6 +1283,7 @@ export function MessageInput({
         historyIndexRef.current = null
         historyDraftRef.current = null
       }
+      editedAtRef.current = performance.now()
       scheduleDraftSave()
     }
     syncComposerEmpty()

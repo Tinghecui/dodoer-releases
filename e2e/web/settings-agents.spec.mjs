@@ -332,17 +332,94 @@ test("J3 自定义智能体", async ({ page }) => {
   }
 })
 
-// Q18（#2993）：门户模式下设置 → 智能体页顶上写明 Claude Code、Codex、Grok 的 AI 账户由 CoTeam 管，
-// 点 Codex 的按钮，新开的门户页地址带着 Codex 那一栏的锚点。只读，不改任何设置；新开的页面用完关掉。
-test("Q18 智能体页写明 AI 账户由 CoTeam 管、一键去对应那一栏", async ({
+// Q18（#2993、抢先版 7a）：门户模式下设置 → 智能体页顶上管 Claude Code、Codex、Grok 的 AI 账户。
+// 控制面有 ai_accounts 能力（#3017）时是面板：三家各一个按钮，点开一家看到它的账户和「添加自定义网关」，
+// Claude Code 那一栏带 ccr；控制面老（现搭的真 Cowork 装的是发了版的控制面）时照旧是去门户的说明，
+// 点 Codex 新开的门户页落在 Codex 那一栏。只读：只展开、不切换不保存；新开的页面用完关掉。
+test("Q18 智能体页管 AI 账户：有面板就在这里管，没有就一键去门户那一栏", async ({
   page,
 }) => {
   test.skip(!COWORK, "只在现搭的真 Cowork 上走（要有门户）")
   watchPageErrors(page)
   await enterWorkspace(page)
   await openAgentSettings(page)
+  const panel = page.getByTestId("cowork-ai-accounts")
   const notice = page.getByTestId("cowork-agent-accounts-notice")
+  await expect(panel.or(notice)).toBeVisible({ timeout: 20_000 })
+  if (await panel.isVisible()) await aiAccountsPanel(page, panel)
+  else await portalNotice(page, notice)
+})
 
+// 面板上三家的按钮写着「Claude Code · 在用的账户名」
+const toolButton = (panel, name) =>
+  panel.getByRole("button", { name: new RegExp(`^${name} · `) })
+
+async function aiAccountsPanel(page, panel) {
+  await point(
+    "智能体页顶上是 AI 账户面板，Claude Code、Codex、Grok 各一个按钮",
+    "控制面有 ai_accounts 能力时智能体页顶上没有三家的 AI 账户按钮",
+    async () => {
+      await expect(panel).toContainText("AI 账户")
+      for (const name of ["Claude Code", "Codex", "Grok"])
+        await expect(toolButton(panel, name)).toBeVisible({ timeout: 20_000 })
+    }
+  )
+
+  await point(
+    "点 Codex 展开 Codex 那一栏，能添加自定义网关",
+    "AI 账户面板点 Codex 没展开 Codex 的账户",
+    async () => {
+      await toolButton(panel, "Codex").click()
+      await expect(toolButton(panel, "Codex")).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      )
+      const codex = panel.getByTestId("cowork-ai-accounts-codex")
+      await expect(codex).toBeVisible()
+      await expect(
+        codex.getByRole("button", { name: "添加自定义网关", exact: true })
+      ).toBeVisible()
+    }
+  )
+
+  await point(
+    "点 Claude Code 换成 Claude Code 那一栏，下面带 ccr",
+    "AI 账户面板点 Claude Code 没换过去，或者没有 ccr 那一块",
+    async () => {
+      await toolButton(panel, "Claude Code").click()
+      await expect(panel.getByTestId("cowork-ai-accounts-codex")).toHaveCount(0)
+      const ccr = panel.getByTestId("cowork-ai-accounts-ccr")
+      await expect(ccr).toContainText("ccr（Claude 走中继）", {
+        timeout: 20_000,
+      })
+      await expect(ccr).toContainText(/没装|已装/, { timeout: 20_000 })
+    }
+  )
+  await shot(page, "Q18", "ai-accounts-panel")
+
+  // 「去门户绑定」只在门户配了中继、自己还没绑时有
+  const bind = panel.getByRole("button", { name: "去门户绑定", exact: true })
+  if (!(await bind.isVisible())) return
+  await point(
+    "ccr 没绑定时点「去门户绑定」，新打开的页面地址以 #ai-accounts-claude 结尾",
+    "AI 账户面板点「去门户绑定」时没落到门户 Claude 那一栏",
+    async () => {
+      const [w] = await Promise.all([
+        page.context().waitForEvent("page", { timeout: 15_000 }),
+        bind.click(),
+      ])
+      try {
+        await expect
+          .poll(() => w.url(), { timeout: 20_000 })
+          .toMatch(/#ai-accounts-claude$/)
+      } finally {
+        await w.close().catch(() => {})
+      }
+    }
+  )
+}
+
+async function portalNotice(page, notice) {
   await point(
     "智能体页顶上有「Claude Code、Codex、Grok 的 AI 账户由 CoTeam 管理」的说明，带 Claude Code、Codex、Grok 三个按钮",
     "门户模式下智能体页顶上没有说明 AI 账户由 CoTeam 管",
@@ -376,4 +453,4 @@ test("Q18 智能体页写明 AI 账户由 CoTeam 管、一键去对应那一栏"
       }
     }
   )
-})
+}

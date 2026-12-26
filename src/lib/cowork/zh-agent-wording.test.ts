@@ -26,11 +26,8 @@ const KEPT_NAMES = [
   /\{[^}]*\}/g,
 ]
 
-// 这两处的 agent 不是界面上对智能体的叫法：Kiro 自己的「agent」配置、英文技能模板正文
-const SKIPPED_KEYS = new Set([
-  "AcpAgentSettings.kiro.configDescription",
-  "SkillsSettings.templates.gemini",
-])
+// 这一处的 agent 不是界面上对智能体的叫法，是 Kiro 自己的「agent」配置
+const SKIPPED_KEYS = new Set(["AcpAgentSettings.kiro.configDescription"])
 
 function stillSaysAgent(value: string): boolean {
   let rest = value

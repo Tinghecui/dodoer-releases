@@ -2,8 +2,9 @@
 // window is editing. Since the split a settings window reaches two things —
 // the app on this computer and a daemon (the app's own child, or a server
 // the window is bound to) — and its pages are filed by which one keeps what
-// they change. The nav groups and the scope badges read this; where a call
-// actually goes is still decided by the transport (`lib/transport`).
+// they change. The scope marks read this, and so does the nav of an app that
+// runs no daemon at all; where a call actually goes is still decided by the
+// transport (`lib/transport`).
 
 import type { TransportEnvironment } from "@/lib/transport/detect"
 import type { LocalDaemonInfo } from "@/lib/transport/local-daemon"
@@ -54,36 +55,10 @@ export function settingsTargetFor(
  * - `app`: the app on this computer (or, in a browser, this browser);
  * - `server`: the daemon the window is talking to.
  *
- * A page is filed by most of what it holds; the sections that go the other
- * way carry a `SettingScopeBadge` (General's terminal options are the
- * daemon's, System's proxy and language are kept by both).
+ * A page is filed by most of what it holds. Only an app without a daemon asks
+ * (`SETTINGS_PAGE_SCOPE`); who a setting reaches is what `ScopeMark` shows.
  */
 export type SettingsScope = "app" | "server"
-
-/**
- * 一节设置旁边的标签怎么写：
- * - `server`：只存在窗口连着的服务那边；
- * - `both`：app 和本机服务子进程各存一份（只有子进程模式有两份）；
- * - `app-server`：这台电脑上的 app 和远端服务器各存一份。
- *
- * 传进来的 `scope`：`server` 只存服务那边；`both` 是 app 和本机服务子进程
- * 各存一份，远端窗口里只发给服务器（代理）；`app-everywhere` 是 app 级的
- * 设置（界面语言），远端窗口里也会存到这台电脑上。
- */
-export type ScopeBadgeKind = "hidden" | "server" | "both" | "app-server"
-
-export function scopeBadgeKind(
-  target: SettingsTarget,
-  scope: "server" | "both" | "app-everywhere"
-): ScopeBadgeKind {
-  if (target.kind === "embedded" || target.kind === "client") return "hidden"
-  if (scope === "server") return "server"
-  if (target.kind === "child") return "both"
-  if (scope === "app-everywhere" && target.kind === "remote") {
-    return "app-server"
-  }
-  return "server"
-}
 
 /**
  * Whether the window has a daemon whose settings it can edit. An app running
@@ -93,4 +68,13 @@ export function scopeBadgeKind(
  */
 export function hasServerSettings(target: SettingsTarget): boolean {
   return target.kind !== "client"
+}
+
+/**
+ * 这个窗口改的、备份的、恢复时换掉的数据在一台服务器上，不在手里这台设备上：
+ * 网页版，和连着服务器的桌面窗口。说「东西在哪」的文字都问这一个函数，免得同
+ * 一页上下两句说的不是一个地方。
+ */
+export function dataIsOnServer(target: Pick<SettingsTarget, "kind">): boolean {
+  return target.kind === "web" || target.kind === "remote"
 }

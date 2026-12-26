@@ -23,6 +23,8 @@ const api = vi.hoisted(() => ({
   acpValidatePiCommand: vi.fn(),
   acpPiListTrustEntries: vi.fn(),
   listProviderModels: vi.fn(),
+  acpRunningInstalls: vi.fn(),
+  acpInstallPiBinary: vi.fn(),
   onSaveEnv: vi.fn(),
 }))
 
@@ -34,7 +36,8 @@ vi.mock("@/lib/api", () => ({
   acpPiListTrustEntries: api.acpPiListTrustEntries,
   listProviderModels: api.listProviderModels,
   acpPiSetProjectTrust: vi.fn(),
-  acpInstallPiBinary: vi.fn(),
+  acpInstallPiBinary: api.acpInstallPiBinary,
+  acpRunningInstalls: api.acpRunningInstalls,
   acpUninstallPiBinary: vi.fn(),
 }))
 
@@ -134,7 +137,53 @@ beforeEach(() => {
     version: null,
   })
   api.acpPiListTrustEntries.mockResolvedValue([])
+  api.acpRunningInstalls.mockResolvedValue([])
   api.onSaveEnv.mockResolvedValue(undefined)
+})
+
+// 设置菜单收尾第 6 项：换看别的智能体、切走再回来，`pi` 还在装
+describe("pi 程序正在装时回到这个面板", () => {
+  const piProgram = {
+    target: { kind: "pi_program" },
+    action: "install",
+    task_id: "t-1",
+  }
+
+  it("接着显示在装，点不动；装完重新看一遍", async () => {
+    api.acpRunningInstalls.mockResolvedValue([piProgram])
+    await renderPanel()
+    const installing = await screen.findByRole("button", {
+      name: enMessages.AcpAgentSettings.pi.installing,
+    })
+    expect(installing).toBeDisabled()
+
+    api.acpRunningInstalls.mockResolvedValue([])
+    api.acpValidatePiCommand.mockResolvedValue({
+      found: true,
+      resolvedPath: "/usr/bin/pi",
+      version: "1.0.0",
+    })
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: enMessages.AcpAgentSettings.actions.uninstall },
+        { timeout: 4000 }
+      )
+    ).toBeEnabled()
+    expect(api.acpInstallPiBinary).not.toHaveBeenCalled()
+  })
+
+  it("只是在装 Pi 的适配器：`pi` 程序照样能装", async () => {
+    api.acpRunningInstalls.mockResolvedValue([
+      { ...piProgram, target: { kind: "agent", agent_type: "pi" } },
+    ])
+    await renderPanel()
+    expect(
+      await screen.findByRole("button", {
+        name: enMessages.AcpAgentSettings.pi.installBinary,
+      })
+    ).toBeEnabled()
+  })
 })
 
 describe("Pi default thinking level", () => {

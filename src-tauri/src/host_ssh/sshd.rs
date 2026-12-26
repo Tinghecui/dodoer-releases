@@ -821,12 +821,18 @@ mod tests {
         assert_eq!(sshd.endpoint().await, None);
         assert!(!state.path().join(PID_FILE).exists());
         assert!(!dir.exists());
-        assert!(
-            tokio::net::TcpStream::connect(("127.0.0.1", endpoint.port))
+        // `stop` waits for the watcher; `sshd` was signalled with it and closes
+        // its listener on its own time, a moment later on a busy machine.
+        let closed = tokio::time::timeout(Duration::from_secs(30), async {
+            while tokio::net::TcpStream::connect(("127.0.0.1", endpoint.port))
                 .await
-                .is_err(),
-            "nothing listens once stopped"
-        );
+                .is_ok()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(closed.is_ok(), "nothing listens once stopped");
     }
 
     /// A killed app leaves the pid file and the folder; the next launch

@@ -374,7 +374,7 @@ impl ChatAuthoringAccess for DbChatAuthoring {
             return AuthoringOutcome::rejected(
                 KIND_AUTOMATION,
                 "Creating automations from chat is turned off in codeg's settings \
-                 (Settings → General → Create from chat). Ask the user to enable it.",
+                 (Settings → Delegation & tools → Create automations). Ask the user to enable it.",
             );
         }
         let folder = match self.resolve_folder(&ctx, spec.folder_path.as_deref()).await {
@@ -488,7 +488,7 @@ impl ChatAuthoringAccess for DbChatAuthoring {
             return AuthoringOutcome::rejected(
                 KIND_WORK_TASK,
                 "Creating board tasks from chat is turned off in codeg's settings \
-                 (Settings → General → Create from chat). Ask the user to enable it.",
+                 (Settings → Delegation & tools → Create to-do tasks). Ask the user to enable it.",
             );
         }
         let folder = match self.resolve_folder(&ctx, spec.folder_path.as_deref()).await {

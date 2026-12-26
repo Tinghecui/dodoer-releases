@@ -176,6 +176,7 @@ import {
 import {
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
+  CONNECTION_RECENTLY_SEEN_MS,
   IDLE_SWEEP_INTERVAL_MS,
 } from "@/lib/constants"
 import {
@@ -208,7 +209,7 @@ import {
 import { useCoworkText } from "@/lib/cowork/i18n"
 import {
   appendModelSwitch,
-  isTimelineSwitch,
+  isKeptSwitch,
   modelSwitchSentence,
 } from "@/lib/cowork/model-switch"
 import { openAgentSignIn, signInViaPortal } from "@/lib/cowork/sign-in"
@@ -1083,6 +1084,10 @@ export const RATE_LIMITED_CONNECT_RETRY_MS = 5_000
  *  最多问这么多次（约一分钟，后端接一个对话要起智能体，几个之间还隔两秒）。 */
 export const CONNECTION_REDISCOVERY_INTERVAL_MS = 3_000
 export const CONNECTION_REDISCOVERY_ATTEMPTS = 20
+export const CONNECTION_REDISCOVERY_SLOW_INTERVAL_MS =
+  CONNECTION_KEEPALIVE_INTERVAL_MS
+export const RECONNECT_AFTER_QUIET_MS = 30_000
+export const AUTO_RECONNECT_MIN_GAP_MS = 2 * 60_000
 
 /** #2101：记着多少条「attach 流报没了」的连接，等它的「已重启」广播（见
  *  `goneConnectionKeysRef`）。广播在断开后几秒内就到，几条足够。 */
@@ -3405,8 +3410,7 @@ function connectionsReducer(
       const conn = state.get(action.contextKey)
       if (!conn) return state
       const s = action.switch
-      const settled =
-        s.phase === "applied" || s.phase === "failed" || s.phase === "cancelled"
+      const settled = s.phase !== "pending" && s.phase !== "after_turn"
       // Like the backend: a settled phase only ends the switch it belongs to,
       // a newer pick may already be under way.
       const modelSwitch = !settled
@@ -4043,6 +4047,12 @@ export interface AcpActionsValue {
    */
   registerLiveSurfaceKeys(source: string, keys: Set<string>): void
   /**
+   * Cowork 加的：这个标签页现在显示在屏幕上。保活只给显示着的、刚看过不久的
+   * （`CONNECTION_RECENTLY_SEEN_MS`）和手上有活的续命，别的打开着的标签只探测。返回
+   * 注销用的函数。不是标签页的界面登记了 `registerLiveSurfaceKeys` 就算显示着。
+   */
+  registerOnScreenKey(contextKey: string): () => void
+  /**
    * Register a sink that mirrors this contextKey's `liveMessage` into the
    * conversation-runtime store from `dispatch` (outside React), replacing the
    * panel's per-token mirror effect. Returns an unregister fn (idempotent —
@@ -4510,6 +4520,23 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // CONNECTION_IDLE_TIMEOUT_MS while the card is still on screen. Keyed by
   // source so two registrars never clobber each other's set.
   const extraLiveKeysRef = useRef(new Map<string, Set<string>>())
+
+  // Cowork 加的：现在显示在屏幕上的标签页。一次登记一个对象，不按 key 记：同一个
+  // 标签换分栏时会先挂上新的、再卸掉旧的，旧的那次注销不能把新的也带走。
+  const onScreenTabsRef = useRef(new Set<{ contextKey: string }>())
+  // 每个会话最后一次显示在看得见的页面上的时刻，保活按它决定续不续命。
+  const lastSeenAtRef = useRef(new Map<string, number>())
+
+  const noteSeen = useCallback(() => {
+    if (document.visibilityState === "hidden") return
+    const now = Date.now()
+    for (const { contextKey } of onScreenTabsRef.current) {
+      lastSeenAtRef.current.set(contextKey, now)
+    }
+    for (const keys of extraLiveKeysRef.current.values()) {
+      for (const key of keys) lastSeenAtRef.current.set(key, now)
+    }
+  }, [])
 
   /** Every contextKey a visible surface is currently holding open. */
   const heldOpenKeys = useCallback((): Set<string> => {
@@ -5232,8 +5259,22 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     (source: string, keys: Set<string>) => {
       if (keys.size === 0) extraLiveKeysRef.current.delete(source)
       else extraLiveKeysRef.current.set(source, keys)
+      noteSeen()
     },
-    []
+    [noteSeen]
+  )
+
+  const registerOnScreenKey = useCallback(
+    (contextKey: string) => {
+      const entry = { contextKey }
+      onScreenTabsRef.current.add(entry)
+      noteSeen()
+      return () => {
+        noteSeen()
+        onScreenTabsRef.current.delete(entry)
+      }
+    },
+    [noteSeen]
   )
 
   const registerLiveMessageSink = useCallback(
@@ -5990,8 +6031,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // still has to catch up, but a toast for a notice from ten minutes ago
       // is noise, and it already fired once if this client was watching.
       const quiet = echo || envelopeEffectsMutedRef.current > 0
-      // Audible cue for the events the user opted into (Settings → General →
-      // notification sounds). One call for the whole catalogue rather than a
+      // Audible cue for the events the user opted into (Settings →
+      // Notifications, the Sound column). One call for the whole catalogue rather than a
       // line per case: the mapping — including which events are cues at all —
       // lives in `soundEventIdForEnvelope`, alongside the preference schema it
       // mirrors. Off unless configured, and self-throttling, so this is a
@@ -6511,7 +6552,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         case "model_switch": {
           flushStreamingQueue(contextKey)
           dispatch({ type: "MODEL_SWITCH", contextKey, switch: e.switch })
-          if (!isTimelineSwitch(e.switch)) break
+          if (!isKeptSwitch(e.switch)) break
           // The conversation's timeline line. A connection not bound to its
           // conversation yet (a resumed session before its first prompt)
           // finds it by session id; a new draft with no row has no timeline.
@@ -7783,9 +7824,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
    * healthy streaming session.
    */
   const isConnectionLiveOnBackend = useCallback(
-    async (connectionId: string): Promise<boolean> => {
+    async (connectionId: string, renew = true): Promise<boolean> => {
       try {
-        return await acpTouchConnection(connectionId)
+        return await acpTouchConnection(connectionId, renew)
       } catch {
         return true
       }
@@ -7855,14 +7896,24 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // `connect()` treats it as already connected, so the tab sits on
   // "responding" with a dead Stop button. `false` means the backend has no
   // live connection under that id, which is exactly the condition to settle.
+  // Cowork 加的：探测照旧对每个打开着的标签做，续命只给看着的、刚看过不久的
+  // （`lastSeenAtRef`），和手上有活、在等人回答的。以前打开着就一直续，窗口不关，
+  // 做完的会话永远收不掉。忙的照旧续：后端的回收也放过它们，但任务表那一半只信一小时，
+  // 智能体自己发起的一轮跑得比这久、又卡在一条不出声的命令上时，就会被半路收掉。
   useEffect(() => {
     const pending = new Map<string, Set<string>>()
     let disposed = false
-    const timer = setInterval(() => {
+    const tick = () => {
+      noteSeen()
+      const now = Date.now()
       const currentActiveKey = storeRef.current.activeKey
       const currentOpenTabKeys = heldOpenKeys()
       const seen = new Set<string>()
-      const toTouch: { contextKey: string; connectionId: string }[] = []
+      const toTouch: {
+        contextKey: string
+        connectionId: string
+        renew: boolean
+      }[] = []
       const consider = (contextKey: string) => {
         if (seen.has(contextKey)) return
         seen.add(contextKey)
@@ -7873,17 +7924,28 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // released by `detachDelegationChild`; settling one here would fight
         // that lifecycle.
         if (conn.isDelegationChild) return
-        toTouch.push({ contextKey, connectionId: conn.connectionId })
+        const lastSeenAt = lastSeenAtRef.current.get(contextKey)
+        const renew =
+          (lastSeenAt !== undefined &&
+            now - lastSeenAt < CONNECTION_RECENTLY_SEEN_MS) ||
+          isConnectionBusy(conn) ||
+          conn.pendingPermission !== null ||
+          conn.pendingAskQuestion !== null ||
+          conn.pendingPlanApproval !== null
+        toTouch.push({ contextKey, connectionId: conn.connectionId, renew })
       }
       if (currentActiveKey) consider(currentActiveKey)
       for (const contextKey of currentOpenTabKeys) consider(contextKey)
-      for (const { contextKey, connectionId } of toTouch) {
+      for (const contextKey of lastSeenAtRef.current.keys()) {
+        if (!seen.has(contextKey)) lastSeenAtRef.current.delete(contextKey)
+      }
+      for (const { contextKey, connectionId, renew } of toTouch) {
         // A slow IPC must not leave another unresolved probe on every tick.
         const contexts = pending.get(connectionId) ?? new Set<string>()
         if (contexts.has(contextKey)) continue
         contexts.add(contextKey)
         pending.set(connectionId, contexts)
-        void isConnectionLiveOnBackend(connectionId)
+        void isConnectionLiveOnBackend(connectionId, renew)
           .then((live) => {
             if (!disposed && !live) markConnectionGone(contextKey, connectionId)
           })
@@ -7892,13 +7954,21 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             if (contexts.size === 0) pending.delete(connectionId)
           })
       }
-    }, CONNECTION_KEEPALIVE_INTERVAL_MS)
+    }
+    const timer = setInterval(tick, CONNECTION_KEEPALIVE_INTERVAL_MS)
+    // 页面回到前台就马上走一次：看着的立刻续上，隐藏期间没了的立刻发现，不用再等
+    // 半分钟。
+    const onVisible = () => {
+      if (document.visibilityState !== "hidden") tick()
+    }
+    document.addEventListener("visibilitychange", onVisible)
 
     return () => {
       disposed = true
       clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
     }
-  }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone])
+  }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone, noteSeen])
 
   // ── Idle sweep timer ──
   // Complements the backend keepalive: this sweep targets connections
@@ -9867,6 +9937,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       touchActivity,
       registerOpenTabKeys,
       registerLiveSurfaceKeys,
+      registerOnScreenKey,
       registerLiveMessageSink,
       clearAcpLoadError,
       attachDelegationChild,
@@ -9897,6 +9968,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       touchActivity,
       registerOpenTabKeys,
       registerLiveSurfaceKeys,
+      registerOnScreenKey,
       registerLiveMessageSink,
       clearAcpLoadError,
       attachDelegationChild,

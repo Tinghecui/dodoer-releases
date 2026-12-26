@@ -43,12 +43,15 @@ import { useProviderModels } from "@/hooks/use-provider-models"
 
 interface AddModelProviderDialogProps {
   open: boolean
+  /** 能选哪几种智能体；不给是全部 */
+  agentTypes?: readonly AgentType[]
   onOpenChange: (open: boolean) => void
   onProviderAdded: () => void
 }
 
 export function AddModelProviderDialog({
   open,
+  agentTypes = MODEL_PROVIDER_AGENT_TYPES,
   onOpenChange,
   onProviderAdded,
 }: AddModelProviderDialogProps) {
@@ -62,9 +65,10 @@ export function AddModelProviderDialog({
   const [name, setName] = useState("")
   const [apiUrl, setApiUrl] = useState("")
   const [apiKey, setApiKey] = useState("")
-  const [agentType, setAgentType] = useState<AgentType>(
-    MODEL_PROVIDER_AGENT_TYPES[0]
-  )
+  // 选过的不在能选的里面（归不归 CoTeam 管，开着页面才问到）就用第一种
+  const [pickedType, setPickedType] = useState<AgentType | null>(null)
+  const agentType =
+    pickedType && agentTypes.includes(pickedType) ? pickedType : agentTypes[0]
   const [singleModel, setSingleModel] = useState("")
   const [claudeModel, setClaudeModel] = useState<ClaudeProviderModel>({})
   const [codexModel, setCodexModel] = useState<CodexModelConfig>({
@@ -75,7 +79,7 @@ export function AddModelProviderDialog({
     setName("")
     setApiUrl("")
     setApiKey("")
-    setAgentType(MODEL_PROVIDER_AGENT_TYPES[0])
+    setPickedType(null)
     setSingleModel("")
     setClaudeModel({})
     setCodexModel({ customs: [] })
@@ -91,7 +95,7 @@ export function AddModelProviderDialog({
   )
 
   const handleAgentTypeChange = useCallback((next: AgentType) => {
-    setAgentType(next)
+    setPickedType(next)
     setSingleModel("")
     setClaudeModel({})
     setCodexModel({ customs: [] })
@@ -244,7 +248,7 @@ export function AddModelProviderDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {MODEL_PROVIDER_AGENT_TYPES.map((at) => (
+                {agentTypes.map((at) => (
                   <SelectItem key={at} value={at}>
                     {getAgentLabel(at)}
                   </SelectItem>

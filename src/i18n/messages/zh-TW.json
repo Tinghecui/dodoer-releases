@@ -49,10 +49,8 @@
   },
   "SettingsShell": {
     "title": "設定",
-    "backToWorkspace": "返回工作區",
     "titleWithServer": "設定 — {server}",
     "nav": {
-      "general": "一般",
       "appearance": "外觀",
       "agents": "智能體",
       "mcp": "MCP",
@@ -60,30 +58,36 @@
       "shortcuts": "快捷鍵",
       "version_control": "版本控制",
       "system": "系統",
+      "terminal": "終端和網路",
+      "data": "資料與同步",
       "chat_channels": "訊息頻道",
       "web_service": "Web 服務",
-      "model_providers": "模型供應商",
-      "experts": "專家",
-      "science": "科學研究",
-      "office_tools": "辦公工具",
-      "skill_packs": "技能包",
-      "collaboration": "協作",
+      "collaboration": "分工和工具",
       "team_admin": "團隊管理",
       "account": "帳戶",
-      "browser": "瀏覽器操作",
+      "notifications": "通知",
+      "browser": "內建瀏覽器",
       "computer_use": "電腦操作",
       "quick_messages": "快捷訊息",
-      "logs": "執行日誌"
+      "logs": "執行日誌",
+      "changelog": "更新日誌"
+    },
+    "group": {
+      "mine": "我的",
+      "interface": "介面",
+      "ai": "AI",
+      "environment": "工作環境",
+      "team": "團隊",
+      "maintenance": "維護"
+    },
+    "scopeMark": {
+      "device": "只在這台裝置",
+      "account": "跟著你的帳戶",
+      "others": "會影響別人"
     },
     "scope": {
-      "thisApp": "這台電腦上的 app",
-      "thisBrowser": "這個瀏覽器",
       "server": "伺服器",
-      "localServer": "本機服務",
-      "both": "app 和{server}",
-      "bothHint": "app 和本機服務各存一份，在這裡改會兩邊一起改。",
-      "appServerHint": "這台電腦上的 app 和{server}各存一份，在這裡改會兩邊一起改。",
-      "serverHint": "存在這台伺服器上（{url}），不在這台電腦上"
+      "localServer": "本機服務"
     }
   },
   "AppearanceSettings": {
@@ -278,17 +282,16 @@
   },
   "SystemSettings": {
     "loading": "載入中...",
-    "sectionTitle": "系統管理",
-    "sectionDescription": "管理應用升級、開機自動啟動、網路代理與語言偏好。",
+    "sectionTitle": "系統",
     "autostartTitle": "開機自動啟動",
     "autostartDescription": "登入這台電腦後自動啟動，不必每次手動開啟。",
     "autostartSaveFailed": "開機自動啟動設定儲存失敗：{message}",
     "autostartUnavailable": "無法讀取本機的開機自動啟動狀態：{message}",
     "cliAccessTitle": "命令列存取",
-    "cliAccessDescription": "允許本機的 codeg-cli 指令透過 dodoer 執行提示詞，用於指令碼、CI 工作或 dodoer 內建的終端機。只有本機能連線，金鑰保存在私有檔案中。",
+    "cliAccessDescription": "允許執行 dodoer 的機器上的 codeg-cli 指令透過 dodoer 執行提示詞，用於指令碼、CI 工作或 dodoer 內建的終端機。只有那台機器自己能連線，金鑰保存在私有檔案中。",
     "cliAccessEndpointFile": "探索檔案：",
     "cliAccessExample": "範例：",
-    "cliAccessOff": "已關閉：本機的 codeg-cli 無法連線到 dodoer。",
+    "cliAccessOff": "已關閉：codeg-cli 無法連線到 dodoer。",
     "cliAccessUnavailable": "命令列存取無法啟動：{message}",
     "cliAccessSaveFailed": "無法變更命令列存取：{message}",
     "cliToolInstall": "安裝命令列工具",
@@ -319,6 +322,7 @@
     "languageSaveFailed": "語言設定儲存失敗：{message}",
     "dataTitle": "資料與同步",
     "dataDescription": "「設定同步」在裝置之間搬運設定；「備份」打包這台裝置上的全部 dodoer 資料。",
+    "dataDescriptionOnServer": "「設定同步」在裝置之間搬運設定；「備份」打包你在伺服器上的全部 dodoer 資料。",
     "updateTitle": "應用升級",
     "versionTitle": "軟體更新",
     "updateDescription": "點擊檢查後會從設定的發佈來源拉取最新版本資訊，有新版本時可直接下載並安裝。",
@@ -439,17 +443,17 @@
     "saveSuccess": "Git 設定已儲存。",
     "saveFailed": "儲存失敗：{message}",
     "githubTitle": "GitHub 帳號",
-    "githubDescription": "管理用於身份驗證的 GitHub 帳號。權杖儲存在本機。",
+    "githubDescription": "管理用於身份驗證的 GitHub 帳號。權杖儲存在執行 dodoer 的機器上。",
     "gitlabTitle": "GitLab 帳號",
-    "gitlabDescription": "管理用於身份驗證的 GitLab 帳號。權杖儲存在本機。",
+    "gitlabDescription": "管理用於身份驗證的 GitLab 帳號。權杖儲存在執行 dodoer 的機器上。",
     "gitlabTokenHint": "在 GitLab → Preferences → Access tokens 中建立具備 api 權限的個人存取權杖。",
     "gitlabNoAccounts": "還沒有 GitLab 帳號",
     "giteaTitle": "Gitea 帳號",
-    "giteaDescription": "管理用於身份驗證的 Gitea（及 Forgejo）帳號。權杖儲存在本機。",
+    "giteaDescription": "管理用於身份驗證的 Gitea（及 Forgejo）帳號。權杖儲存在執行 dodoer 的機器上。",
     "giteaTokenHint": "在 Gitea → Settings → Applications 中建立具備 write:repository、write:issue 與 read:user 權限的存取權杖。",
     "giteaNoAccounts": "還沒有 Gitea 帳號",
     "cnbTitle": "CNB 帳號",
-    "cnbDescription": "管理用於身分驗證的 CNB（cnb.cool）帳號。權杖儲存在本機。",
+    "cnbDescription": "管理用於身分驗證的 CNB（cnb.cool）帳號。權杖儲存在執行 dodoer 的機器上。",
     "cnbTokenHint": "在 CNB 的「個人設定 → 存取權杖」中建立存取權杖，勾選 account-profile:r、repo-issue:rw、repo-pr:rw、repo-notes:rw 與 repo-code:rw 權限。缺少 account-profile:r 時，CNB 不會回傳權杖所屬使用者，帳號將無法新增。",
     "cnbNoAccounts": "還沒有 CNB 帳號",
     "noAccounts": "尚未設定 GitHub 帳號。",
@@ -654,80 +658,6 @@
       }
     }
   },
-  "SkillsSettings": {
-    "title": "技能",
-    "description": "左側選擇 Skill，右側預設預覽 Markdown，點擊編輯後可修改並儲存。",
-    "loadingAgents": "正在載入支援 Skills 的智能體...",
-    "emptyNoManageableAgents": "目前沒有可管理 Skills 的智能體。",
-    "partialLoadFailed": "有 {count} 個智能體沒讀出來：{reason}",
-    "managedTarget": "管理對象",
-    "selectAgentPlaceholder": "請選擇智能體",
-    "searchPlaceholder": "搜尋名稱 / ID / 路徑...",
-    "skillsList": "Skills 列表",
-    "loadingSkills": "載入 Skills 中...",
-    "agentNotSupported": "目前智能體暫不支援 Skills 管理。",
-    "emptySkills": "暫無 Skill，可點擊「新增 Skill」。",
-    "newSkillTitle": "新增 Skill",
-    "skillInfo": "Skill 資訊",
-    "skillIdPlaceholder": "Skill ID（例如：my-skill）",
-    "skillsDirectoryWithPath": "Skills目錄：{path}",
-    "skillsDirectoryNeedId": "Skills目錄：請輸入 Skill ID 以產生完整路徑",
-    "markdownContent": "Markdown 內容",
-    "editingStatus": "編輯中",
-    "previewStatus": "預覽中",
-    "contentPlaceholder": "輸入 Skill 文字內容...",
-    "metadataTitle": "Skills 中繼資訊",
-    "onlyYamlMetadata": "該 Skill 僅包含 YAML 中繼資訊。",
-    "emptyContentHint": "暫無內容。點擊「編輯」開始輸入。",
-    "loadingSkill": "正在載入 Skill...",
-    "emptyNoAgents": "暫無可用智能體。",
-    "noSelectionHint": "從左側選擇一個 Skill，或點擊「新建 Skill」建立。",
-    "systemBadge": "系統",
-    "systemHint": "CLI 內建 Skill · 唯讀",
-    "scope": {
-      "global": "全域",
-      "folder": "資料夾",
-      "selectFolderPlaceholder": "選擇資料夾",
-      "noFolders": "找不到任何資料夾",
-      "pickFolderHint": "選擇一個資料夾以檢視其 Skills。"
-    },
-    "actions": {
-      "preview": "預覽",
-      "edit": "編輯",
-      "openInWindow": "在新視窗打開",
-      "delete": "刪除",
-      "deleting": "刪除中...",
-      "refresh": "刷新",
-      "newSkill": "新增 Skill",
-      "reset": "重置",
-      "save": "儲存",
-      "saving": "儲存中...",
-      "cancel": "取消"
-    },
-    "deleteDialog": {
-      "title": "刪除 Skill",
-      "confirm": "確認刪除目前 Skill 嗎？此操作無法復原。",
-      "confirmWithNamePrefix": "確認刪除 Skill",
-      "confirmWithNameSuffix": "嗎？此操作無法復原。"
-    },
-    "toasts": {
-      "loadFailed": "載入 Skill 失敗",
-      "openFolderFailed": "打開目錄失敗",
-      "noSkillDirectory": "目前智能體未找到可用的 Skills 目錄",
-      "nameRequired": "Skill 名稱不能為空",
-      "updated": "Skill 已更新",
-      "created": "Skill 已建立",
-      "saveFailed": "儲存 Skill 失敗",
-      "deleted": "Skill 已刪除",
-      "deleteFailed": "刪除 Skill 失敗"
-    },
-    "templates": {
-      "gemini": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill Name\n\nInstructions for the agent when this skill is active.\n\n## Workflow\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openCode": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Steps\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openClaw": "---\nname: example-skill\ndescription: Describe when this skill should be used.\nuser-invocable: true\ndisable-model-invocation: false\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n",
-      "default": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill: example-skill\n\n## When to use\n\n- Describe trigger conditions.\n\n## Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n"
-    }
-  },
   "McpSettings": {
     "loading": "載入中...",
     "summary": {
@@ -861,7 +791,7 @@
     }
   },
   "AcpAgentSettings": {
-    "title": "智能體管理",
+    "title": "智能體",
     "description": "統一管理智能體的連接SDK、啟用狀態、環境變數、配置管理與版本預檢資訊。",
     "descriptions": {
       "claude_code": "Anthropic Claude 的 ACP 封裝",
@@ -887,6 +817,7 @@
     },
     "loadingAgents": "載入智能體列表中...",
     "agentList": "智能體列表",
+    "addableAgents": "可以新增的智能體",
     "emptyNoAgent": "暫無可用智能體。",
     "configManagement": "配置管理",
     "envVars": "環境變數",
@@ -1076,6 +1007,8 @@
       "unchecked": "未檢測",
       "agentEnabledAria": "{name} 已啟用",
       "agentEnabledSwitch": "{name} 啟用",
+      "notInstalled": "沒裝",
+      "platformUnsupported": "這個平台用不了",
       "checking": "檢測中",
       "pass": "通過",
       "fail": "失敗",
@@ -1217,8 +1150,8 @@
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "你的 Google 账号，任意 Antigravity 套餐（含免费版）均可。首次新建会话会自动打开浏览器完成登录，之后令牌会被缓存复用。本機沒有瀏覽器？用下面的免瀏覽器登入。",
-        "oauth-business": "你的 Gemini Enterprise 账号。需要填 GCP 项目与区域，首次新建会话会打开浏览器。本機沒有瀏覽器？用下面的免瀏覽器登入。",
+        "oauth-personal": "你的 Google 账号，任意 Antigravity 套餐（含免费版）均可。首次新建会话会自动打开浏览器完成登录，之后令牌会被缓存复用。執行 dodoer 的機器上沒有瀏覽器？用下面的免瀏覽器登入。",
+        "oauth-business": "你的 Gemini Enterprise 账号。需要填 GCP 项目与区域，首次新建会话会打开浏览器。執行 dodoer 的機器上沒有瀏覽器？用下面的免瀏覽器登入。",
         "gemini-api-key": "Gemini Developer API 的密钥，以 GEMINI_API_KEY 传给智能体。",
         "agent-platform": "即原 Vertex AI。可用 API Key，或用项目 + 区域配合应用默认凭据（gcloud auth application-default login）。"
       },
@@ -1695,7 +1628,8 @@
     "modelProvider": "模型供應商",
     "modelProviderHint": "使用已配置的模型供應商的 API URL、API Key 和模型。",
     "selectModelProvider": "選擇模型供應商",
-    "noModelProviderAvailable": "該代理未配置模型供應商。請前往模型供應商設定添加。",
+    "noModelProviderAvailable": "還沒有為這個智能體設定模型供應商。在這一頁上方的「模型供應商」分頁裡新增。",
+    "coteamFixAbove": "點「{button}」處理。",
     "claude": {
       "authMode": "認證方式",
       "officialSubscription": "官方訂閱",
@@ -1728,6 +1662,61 @@
         "ccrMissingSelected": "環境變數指向 ccr，但在 {path} 找不到。安裝 ccr 或切回官方 Claude Code 之前，新工作階段將無法啟動。",
         "newSessionsOnly": "儲存環境變數後對新工作階段生效；已開啟的工作階段需重新開啟。"
       }
+    },
+    "claudeSettings": {
+      "add": "新增",
+      "edit": "改",
+      "remove": "刪",
+      "undo": "復原",
+      "show": "顯示",
+      "hide": "隱藏",
+      "fromFile": "設定檔",
+      "storedUnused": "工作台裡存的 {value} 沒生效",
+      "useStored": "改用它",
+      "leftover": "舊帳戶「{name}」的值還在生效",
+      "leftoverUnnamed": "舊帳戶的值還在生效",
+      "keep": "留著",
+      "drop": "去掉",
+      "file": "Claude Code 設定檔",
+      "fileUnreadable": "讀不出來，沒辦法在這裡改：{reason}",
+      "unused": "{file} 裡有 {count} 項 ccr 沒在用",
+      "dismiss": "不用",
+      "take": "搬過來",
+      "save": "儲存",
+      "saveFailed": "沒有儲存成功",
+      "clears": "儲存會清空 {file}",
+      "clearsBoth": "儲存會清空 {file}，{official} 裡的 {names} 也會刪掉",
+      "drops": "儲存會把 {names} 整個刪掉",
+      "dropsBoth": "儲存會把 {names} 整個刪掉，{official} 裡的也會刪掉",
+      "bothChanged": "{names} 在別處也改過了，看一眼再儲存",
+      "textDropped": "使用中的設定檔換了一份，原來那份還沒儲存的文字沒有留下",
+      "name": "變數名稱",
+      "value": "值",
+      "valueOf": "{name} 的值",
+      "otherFile": "使用中的設定檔已經換了一份。頁面重新讀過了，看一下再儲存。",
+      "managed": "{name} 由 CoTeam 寫入，請在上方「模型和帳戶」裡修改。",
+      "noEffect": "{name} 走 ccr 時不生效，ccr 會清掉它。",
+      "badName": "「{name}」不能當環境變數的名稱。",
+      "badValue": "{name} 要填真正的值。",
+      "brokenValue": "{name} 的值寫壞了，沒有搬。",
+      "wrongValue": "寫壞了，應該是{expected}",
+      "wrongValueAt": "寫壞了，{at} 應該是{expected}",
+      "cannotCheck": "這裡判斷不了它寫得對不對。要用就自己寫進設定檔。",
+      "unusableName": "不是合法的變數名稱，啟動會話時會略過",
+      "kinds": {
+        "string": "文字",
+        "nonEmpty": "不為空的文字",
+        "textWithoutNul": "不含 NUL 字元的文字",
+        "variableName": "環境變數的名稱",
+        "number": "數字",
+        "integer": "整數",
+        "boolean": "true / false",
+        "list": "清單",
+        "object": "物件 '{…}'"
+      },
+      "nothingStored": "{name} 沒有存著的值可以改用。",
+      "alreadyInUse": "{name} 已經處理過了，重新整理頁面再看。",
+      "envInConfig": "環境變數存在表裡，不存在設定檔裡。"
     },
     "dialogs": {
       "confirmDeleteProvider": "確認刪除 Provider {providerId}？",
@@ -1844,7 +1833,7 @@
       "localInstalled": "{versionText}。已安裝。",
       "systemInstalled": "{versionText}。由其官方安裝程式安裝與更新，dodoer 直接啟動這份安裝。",
       "systemInstalledUpdatable": "{versionText}。透過官方安裝程式安裝；點擊「升級」會執行它內建的更新程式。",
-      "systemMissing": "本機未找到。請用官方安裝程式安裝後再重新整理。",
+      "systemMissing": "沒找到。請在執行 dodoer 的機器上用官方安裝程式安裝後再重新整理。",
       "platformUnsupported": "{versionText}。目前平台不支援該智能體。",
       "uvxNotReady": "{versionText}。uv 執行階段未安裝——請在下方 uv 預檢項中安裝後再使用該智能體。",
       "clickInstall": "{versionText}。請點擊右側安裝。",
@@ -1992,7 +1981,7 @@
     "customAgentNameLabel": "顯示名稱",
     "customAgentVersionLabel": "版本",
     "customAgentSpecLabel": "散發資訊（JSON）",
-    "customAgentSpecHint": "與 ACP 註冊表 distribution 物件同構：支援 npx、uvx、binary 三種通道，也可整筆貼上註冊表條目。npx/uvx 的 cmd 為套件安裝的可執行命令名稱，預設按套件名稱推導，與套件名稱不同時需填寫。binary 按平台鍵區分（本機為 {platform}），cmd 為壓縮檔內啟動路徑，sha256 可選用於驗證下載。",
+    "customAgentSpecHint": "與 ACP 註冊表 distribution 物件同構：支援 npx、uvx、binary 三種通道，也可整筆貼上註冊表條目。npx/uvx 的 cmd 為套件安裝的可執行命令名稱，預設按套件名稱推導，與套件名稱不同時需填寫。binary 按平台鍵區分（執行 dodoer 的機器是 {platform}），cmd 為壓縮檔內啟動路徑，sha256 可選用於驗證下載。",
     "customAgentTemplateLabel": "範本",
     "customAgentKindLabel": "啟動方式",
     "customAgentInvalidJson": "不是合法的 JSON",
@@ -2060,8 +2049,7 @@
     "deepseekPermissionRejectOnce": "拒絕"
   },
   "SettingsPages": {
-    "agentsLoading": "載入智能體設定中...",
-    "skillPacksLoading": "正在載入技能包…"
+    "agentsLoading": "載入智能體設定中..."
   },
   "ClearUnreadSettings": {
     "title": "清零未讀",
@@ -2096,8 +2084,6 @@
   },
   "GeneralSettings": {
     "loading": "載入中...",
-    "sectionTitle": "一般",
-    "sectionDescription": "集中管理預設終端機、渲染加速、@ 提及面板、關閉行為、通知與提示音等通用偏好。",
     "terminalTitle": "預設終端",
     "terminalDescription": "選擇 dodoer 開啟新終端分頁、以及代智慧代理執行整條命令列時使用的 Shell。自帶 Shell 的智慧代理（如 Codex、Claude Code）會在自己的行程內執行命令，不受此設定影響。",
     "terminalSystemDefault": "系統預設",
@@ -2141,7 +2127,7 @@
     "showTab": "顯示「{name}」分頁"
   },
   "CollaborationSettings": {
-    "sectionTitle": "協作",
+    "sectionTitle": "分工和工具",
     "sectionDescription": "智能體之間如何協同，以及它們能在對話中動用 dodoer 的哪些工具。"
   },
   "LoginPage": {
@@ -2184,16 +2170,13 @@
       "select": "選擇",
       "selectDescription": "勾選的檔案會在按 Enter 提交時與已追蹤的變更一起提交；未勾選的留在本機，不提交。",
       "selectConfirm": "完成",
-      "stagedMeanwhile": "部分取消勾選的檔案在此期間已被暫存，會隨已追蹤變更一起提交",
-      "nothingSelected": "沒有要提交的變更：另有 {count} 個新檔案沒勾選，點「選擇」勾上"
+      "stagedMeanwhile": "部分取消勾選的檔案在此期間已被暫存，會隨已追蹤變更一起提交"
     },
     "toasts": {
       "failed": "無法產生提交訊息",
       "openSettings": "設定",
       "autoCommitSkipped": "未自動提交：產生期間變更有變化，請檢查提交訊息後再提交。",
-      "autoCommitSkippedLoadFailed": "未自動提交：變更讀取失敗。請重試讀取、確認清單後再提交。",
-      "nothingToCommit": "沒有要提交的變更",
-      "commitSkippedLoadFailed": "未提交：變更讀取失敗。請重試讀取、確認列表後再提交。"
+      "autoCommitSkippedLoadFailed": "未自動提交：變更讀取失敗。請重試讀取、確認清單後再提交。"
     },
     "errors": {
       "noChanges": "沒有可描述的變更。",
@@ -2363,7 +2346,9 @@
     "sidebar": {
       "title": "會話",
       "locateActiveConversation": "定位目前會話",
-      "sortBySessionActivity": "依會話活躍時間排序",
+      "listBy": "列表方式",
+      "listByFolder": "按資料夾",
+      "listByTime": "按時間",
       "expandAllGroups": "展開全部分組",
       "collapseAllGroups": "折疊全部分組",
       "foldNavItems": "收合功能入口",
@@ -2373,6 +2358,10 @@
       "newChat": "新增會話",
       "search": "搜尋",
       "noConversationsFound": "找不到會話。",
+      "workingEmptyTitle": "目前沒有進行中的會話",
+      "workingEmptyHint": "會話開始執行或在等你回覆時會出現在這裡，跑完後留到你點「已驗收」。",
+      "workingEmptyManualHint": "想自己把對話放在這裡：在對話上按右鍵，選「移到工作中」，或把它拖到上面這一檔上。",
+      "workingManualMark": "你手動放進工作中的",
       "importLocalSessions": "匯入本地會話",
       "importing": "匯入中...",
       "error": "錯誤：{message}",
@@ -2443,7 +2432,6 @@
       "statusAwaitingQuestionBadge": "等你回答問題",
       "statusAwaitingPermissionBadge": "等你核准操作",
       "statusAwaitingPlanBadge": "等你確認計畫",
-      "awaitingCountBadge": "{count} 個會話在等你回覆",
       "runningCountBadge": "{count} 個會話進行中",
       "unreadCountBadge": "{count} 個會話未讀",
       "statusUnreadBadge": "已完成，尚未檢視",
@@ -2634,6 +2622,9 @@
       "maximize": "最大化",
       "restore": "還原",
       "attachToCurrentSession": "添加到會話",
+      "openInNewTab": "在新分頁開啟",
+      "moveToWorking": "移到工作中",
+      "removeFromWorking": "移出工作中",
       "rename": "重新命名",
       "status": "狀態",
       "delete": "刪除",
@@ -2903,6 +2894,8 @@
       "unavailable": "終端工作階段無法使用。它可能已結束，或後端已重新啟動。",
       "sendToChat": "發到聊天",
       "copySelection": "複製",
+      "paste": "貼上",
+      "pasteUnavailable": "讀不到剪貼簿，請按 {shortcut} 貼上。",
       "sendToChatDone": "已把終端機選取內容加到輸入框",
       "sendToChatNoSession": "請先開啟一個對話，再把選取內容送過去",
       "keybar": {
@@ -3041,7 +3034,7 @@
       "officeFullRender": "完整渲染",
       "officeFullRenderHint": "渲染 Morph 動畫、3D 與公式（會執行投影片自帶的指令碼）",
       "officeNotInstalled": "未安裝 OfficeCLI",
-      "officeNotInstalledHint": "在 設定 → 辦公工具 中安裝 OfficeCLI，即可預覽 Word、Excel 與 PowerPoint 檔案。",
+      "officeNotInstalledHint": "在 設定 → 技能 中安裝 OfficeCLI，即可預覽 Word、Excel 與 PowerPoint 檔案。",
       "officeOpenSettings": "開啟設定",
       "officeWatchFailed": "無法啟動即時預覽",
       "officeFileNotFound": "檔案不存在或已被刪除",
@@ -3953,7 +3946,7 @@
           "draftAutoSave": "未發送的草稿會自動儲存，重新開啟會話仍在",
           "forkFromTurn": "任一已完成的回覆上都有「從此處分叉」，從那則訊息開一條新分支",
           "exportConversation": "右鍵會話內容區可匯出為 Markdown / HTML / 圖片",
-          "chatChannels": "在「設定 → 聊天頻道」接入 Telegram / 飛書 / 微信，從手機繼續操作",
+          "chatChannels": "在「設定 → 訊息頻道」接入 Telegram / 飛書 / 微信，從手機繼續操作",
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> 切換右側面板，檢視本次會話改動的檔案與 Git 變更",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> 開啟內建終端機，<shortcut>{toggleSidebar}</shortcut> 切換側邊欄",
           "customShortcuts": "所有快捷鍵都可在「設定 → 快捷鍵」中自訂",
@@ -3970,8 +3963,8 @@
           "importSessions": "之前在終端機裡跑過的會話，用資料夾右鍵選單的「匯入本地會話」就能把那段歷史接進 dodoer。",
           "subSessions": "智能體委派出去的子會話會巢狀顯示在側邊欄的父會話底下，展開就能追蹤每一個子會話做了什麼。",
           "liveFeedback": "「+」選單裡的「即時回饋」能把一則便條塞進智能體正在跑的這一輪，不用打斷它。",
-          "skillPacks": "設定 → 技能包 裡打包了程式專家、科研與辦公三類技能，可以按智能體分別開關。",
-          "modelProviders": "設定 → 模型供應商 支援填自己的 API key 或端點位址，之後直接在輸入框裡切換模型。",
+          "skillPacks": "設定 → 技能 裡有程式開發、科學研究、日常辦公、介面四類內建技能，可以按智能體分別開關。",
+          "modelProviders": "設定 → 智能體 → 模型供應商 支援填自己的 API key 或端點位址，之後直接在輸入框裡切換模型。",
           "workspaceBackground": "設定 → 外觀 裡可以換工作區背景圖、調面板不透明度，還能換應用程式字型。"
         },
         "quickActions": {
@@ -4041,11 +4034,15 @@
             "debuggingDesc": "先定位根因再提出修復",
             "writingSkillsDesc": "建立、編輯並驗證可重用技能"
           },
-          "notEnabled": {
-            "title": "「{skill}」技能尚未對 {agent} 啟用",
-            "description": "前往設定啟用後即可在此使用。",
-            "action": "前往啟用",
-            "hint": "技能未啟用"
+          "enable": {
+            "locked": "{skill}，未啟用，按下啟用",
+            "done": "已啟用「{skill}」",
+            "undo": "復原",
+            "failed": "「{skill}」無法啟用",
+            "fix": "前往處理",
+            "newSessionOnly": "新對話生效",
+            "undoFailed": "「{skill}」未能關閉",
+            "othersFailed": "{agents} 沒啟用：{reason}"
           },
           "scrollPrev": "顯示上一組技能",
           "scrollNext": "顯示下一組技能"
@@ -4054,7 +4051,7 @@
       "agentSelector": {
         "noEnabledAgents": "暫無已啟用的智能體",
         "openAgentsSettings": "開啟智能體設定",
-        "notInstalled": "未安裝",
+        "notInstalled": "沒裝",
         "moreAgents": "更多智能體（{count}）"
       },
       "subAgentOverlay": {
@@ -4527,7 +4524,7 @@
           "allowOnce": "已核准一次",
           "allowAlways": "一律允許",
           "rejected": "已拒絕",
-          "viaChatChannel": "來自聊天頻道",
+          "viaChatChannel": "來自訊息頻道",
           "byPolicy": "由執行的權限原則決定",
           "byDispatcher": "由調度員代答",
           "byDispatcherShort": "調度員代答"
@@ -4684,7 +4681,7 @@
         "dialogTitle": "信任此專案的 pi 資源？",
         "dialogDescription": "只有在你信任該目錄後，pi 才會載入儲存庫自帶的 .pi 檔案。請僅在你信任此儲存庫內容時才信任。",
         "executionWarning": "擴充功能就是程式碼。信任該目錄後，儲存庫中的擴充功能會在 pi 啟動時以你的權限執行——早於你送出任何訊息。",
-        "scopeNote": "此決定儲存在 pi 的 trust.json 中，對該目錄下的所有子目錄同樣生效，你在終端機自行執行 pi 時也會沿用。之後可在「設定 → 智慧代理 → Pi」中修改。",
+        "scopeNote": "此決定儲存在 pi 的 trust.json 中，對該目錄下的所有子目錄同樣生效，你在終端機自行執行 pi 時也會沿用。之後可在「設定 → 智能體 → Pi」中修改。",
         "trust": "信任專案",
         "decline": "保持不載入",
         "disabledDuringTurn": "目前回合結束後可用",
@@ -4878,7 +4875,9 @@
       "clonePath": "克隆路徑: {path}"
     },
     "toasts": {
-      "cloneFailed": "複製倉庫失敗"
+      "cloneFailed": "複製倉庫失敗",
+      "deepLinkFolderFailed": "無法開啟連結裡的資料夾",
+      "deepLinkConversationNotFound": "找不到連結裡的會話"
     }
   },
   "ProjectBoot": {
@@ -5097,7 +5096,7 @@
     "tabs": {
       "channels": "頻道",
       "commands": "指令",
-      "events": "事件",
+      "events": "Webhook",
       "other": "其他"
     },
     "commands": {
@@ -5123,26 +5122,19 @@
       "helpDesc": "顯示說明"
     },
     "events": {
-      "title": "事件通知",
-      "description": "啟用事件後，事件被觸發時將推送到頻道。",
       "turnComplete": "對話完成",
-      "turnCompleteDesc": "代理回合結束時",
       "error": "代理錯誤",
-      "errorDesc": "代理遇到錯誤時",
       "permissionRequest": "權限請求",
-      "permissionRequestDesc": "智慧代理請求操作權限時",
       "questionRequest": "智慧代理提問",
-      "questionRequestDesc": "當智慧代理向你提問時",
       "userPromptSent": "使用者訊息",
-      "userPromptSentDesc": "當你傳送訊息時——通知中會包含訊息內容",
+      "userPromptSentDesc": "會把你傳送的訊息原文推送給機器人",
       "topLevelOnly": "僅頂層對話",
-      "topLevelOnlyDesc": "委派出來的子對話不再推送「對話完成」和「代理錯誤」，結果由發起委派的智慧代理在它完成時一併回報。子對話的權限請求和提問照常通知，因為智慧代理在等你處理。對頻道和 Webhook 都生效。",
       "saved": "事件篩選已更新。",
       "saveFailed": "儲存事件篩選失敗。",
       "loadFailed": "載入設定失敗。",
       "retry": "重試",
       "webhooksTitle": "Webhook",
-      "webhooksDescription": "事件觸發時，向一個或多個位址 POST 一份 JSON。上方的事件篩選同樣作用於 Webhook。",
+      "webhooksDescription": "事件觸發時，向一個或多個位址 POST 一份 JSON。推送哪些事件，跟「機器人」一欄一致，見 設定 → 通知。",
       "webhookUrlPlaceholder": "https://example.com/webhook",
       "addWebhook": "新增 Webhook",
       "removeWebhook": "刪除 Webhook",
@@ -5153,7 +5145,7 @@
       "docsTitle": "請求格式",
       "docsMethod": "請求方式",
       "docsContentType": "內容類型",
-      "docsNote": "每個啟用的事件都會投遞到所有位址。Webhook 不做去抖；上方的事件篩選仍然生效。",
+      "docsNote": "每個啟用的事件都會投遞到所有位址，Webhook 不做去抖。啟用哪些事件見 設定 → 通知。",
       "editWebhook": "編輯 Webhook",
       "enableWebhook": "啟用 Webhook",
       "webhookDuplicate": "該位址已設定。",
@@ -5230,231 +5222,42 @@
     "save": "儲存",
     "affectedRunningSessions": "{count} 個進行中的工作階段需重新連線以套用變更"
   },
-  "SkillMatrix": {
-    "loading": "載入中…",
-    "searchPlaceholder": "依名稱、ID 或描述搜尋",
-    "empty": "暫無內容。",
-    "emptySearch": "沒有符合目前搜尋的結果。",
-    "skillColumn": "技能",
-    "selectAll": "全選可見項目",
-    "selectSkill": "選擇 {name}",
-    "everything": {
-      "label": "批次",
-      "enable": "全部啟用（可見）",
-      "disable": "全部停用（可見）"
-    },
-    "columnMenu": {
-      "enableAll": "啟用全部技能",
-      "disableAll": "停用全部技能"
-    },
-    "rowMenu": {
-      "label": "對 {name} 批次操作",
-      "enableAll": "對所有智能體啟用",
-      "disableAll": "對所有智能體停用"
-    },
-    "bulk": {
-      "selected": "已選擇 {count} 項",
-      "targetAll": "全部智能體",
-      "targetSome": "{count} 個智能體",
-      "enable": "啟用",
-      "disable": "停用",
-      "clear": "清除"
-    },
-    "confirm": {
-      "disableTitle": "停用這些連結？",
-      "disableBody": "這將移除 {count} 個由 dodoer 管理的技能連結。佔用自訂目錄的技能不受影響。你可以隨時重新啟用。",
-      "cancel": "取消",
-      "confirm": "停用"
-    },
-    "toasts": {
-      "loadFailed": "載入技能狀態失敗",
-      "applyFailed": "套用變更失敗",
-      "enabled": "已啟用 {count} 個連結",
-      "disabled": "已停用 {count} 個連結",
-      "enabledPartial": "已啟用 {ok} 個，{failed} 個失敗",
-      "disabledPartial": "已停用 {ok} 個，{failed} 個失敗"
-    },
-    "detail": {
-      "enableForAgents": "為智能體啟用",
-      "preview": "SKILL.md 預覽",
-      "loadingContent": "載入內容中…"
-    },
-    "copyModeHint": "已複製（非連結）——更新後請重新啟用以取得最新版本"
-  },
   "ExpertsSettings": {
-    "title": "專家技能",
-    "description": "為 AI 編碼代理啟用精心挑選、經過實戰驗證的技能工作流程。每個專家都是 superpowers 專案中的獨立技能 —— dodoer 維護中央副本，並將其軟連結到你選擇的代理目錄。",
-    "loading": "正在載入專家清單…",
-    "loadingContent": "正在載入內容…",
-    "emptyExperts": "目前沒有可用的專家，請查看應用程式日誌。",
-    "emptySelection": "從左側選擇一個專家以檢視內容並管理啟用狀態。",
-    "emptySearch": "沒有符合目前搜尋條件的專家。",
-    "searchPlaceholder": "依名稱、ID 或描述搜尋專家",
-    "enableForAgents": "為代理啟用",
-    "noAgents": "未偵測到 ACP 代理。",
-    "copyModeWarning": "已複製(非軟連結)。dodoer 更新後需要重新啟用以取得最新版本。",
-    "previewTitle": "SKILL.md 預覽",
-    "categories": {
-      "discovery": "探索與設計",
-      "planning": "規劃",
-      "execution": "執行",
-      "quality": "品質與測試",
-      "debugging": "除錯",
-      "review": "審查與整合",
-      "meta": "後設技能"
-    },
-    "states": {
-      "not_linked": "未啟用",
-      "linked_to_codeg": "已啟用",
-      "linked_elsewhere": "衝突 — 已有其他連結",
-      "blocked_by_real_directory": "衝突 — 已有同名的自訂 skill 佔用",
-      "broken": "連結損壞"
-    },
     "badges": {
       "userModified": "使用者修改過"
-    },
-    "actions": {
-      "openCentralDir": "開啟中央目錄",
-      "refresh": "重新整理"
-    },
-    "toasts": {
-      "loadFailed": "載入專家詳情失敗",
-      "enabled": "已為該代理啟用專家",
-      "disabled": "已為該代理停用專家",
-      "enableFailed": "啟用專家失敗",
-      "disableFailed": "停用專家失敗",
-      "openFolderFailed": "開啟目錄失敗"
     }
   },
   "ScienceSettings": {
-    "title": "科學研究技能",
-    "description": "為你的 AI 編碼智能體啟用精選的科學研究技能：假設生成、實驗設計、統計、視覺化、批判性評估與文獻檢索。dodoer 管理中央副本，並將每個技能連結到你選擇的智能體。",
-    "loading": "正在載入科學研究技能…",
-    "emptySkills": "沒有可用的科學研究技能。請檢查應用程式日誌。",
-    "searchPlaceholder": "依名稱、ID 或描述搜尋科學研究技能",
-    "categories": {
-      "ideation": "構思",
-      "design": "研究設計",
-      "analysis": "分析",
-      "visualization": "視覺化",
-      "evaluation": "評估",
-      "literature": "文獻"
-    },
-    "states": {
-      "not_linked": "未啟用",
-      "linked_to_codeg": "已啟用",
-      "linked_elsewhere": "衝突 — 已有其他連結",
-      "blocked_by_real_directory": "衝突 — 已有同名的自訂 skill 佔用",
-      "broken": "連結損壞"
-    },
     "badges": {
       "userModified": "使用者修改過",
       "needsKey": "需要金鑰",
       "needsSetup": "可能需環境"
-    },
-    "actions": {
-      "openCentralDir": "開啟中央目錄",
-      "refresh": "重新整理"
-    },
-    "toasts": {
-      "openFolderFailed": "開啟目錄失敗"
     }
   },
   "OfficeToolsSettings": {
-    "title": "Office 工具",
-    "description": "管理 OfficeCLI 技能，用於建立 Excel、Word 和 PowerPoint 檔案。安裝 OfficeCLI，同步技能，並為每個智慧體啟用。",
-    "loadingContent": "載入內容中…",
-    "emptySkills": "暫無技能。請先安裝 OfficeCLI 並同步技能。",
-    "emptySelection": "選擇一個技能查看內容和管理啟用狀態。",
-    "emptySearch": "沒有匹配的技能。",
-    "searchPlaceholder": "按名稱、ID 或描述搜尋技能",
-    "enableForAgents": "為智慧體啟用",
-    "noAgents": "未偵測到 ACP 智慧體。",
-    "installFirst": "請先安裝 OfficeCLI 以啟用技能。",
-    "syncFirst": "請先同步技能以載入內容。",
-    "noContent": "暫無內容。",
-    "copyModeWarning": "已複製（非連結）。重新同步以取得最新版本。",
-    "previewTitle": "SKILL.md 預覽",
     "detection": {
-      "installed": "已安裝",
-      "notInstalled": "未安裝",
       "notRunnable": "已安裝但無法執行",
-      "installHint": "安裝 OfficeCLI 以為 AI 智慧體啟用辦公文件生成技能。",
-      "install": "安裝",
       "uninstall": "解除安裝",
       "syncSkills": "同步技能"
-    },
-    "categories": {
-      "general": "通用",
-      "presentations": "簡報",
-      "documents": "文件",
-      "spreadsheets": "試算表"
-    },
-    "states": {
-      "not_linked": "未啟用",
-      "linked_to_codeg": "已啟用",
-      "linked_elsewhere": "已阻止——存在其他連結",
-      "blocked_by_real_directory": "已阻止——自訂技能佔用此名稱",
-      "broken": "連結已損壞"
     },
     "badges": {
       "notSynced": "未同步"
     },
-    "actions": {
-      "refresh": "重新整理"
-    },
     "toasts": {
-      "loadFailed": "載入技能詳情失敗",
-      "enabled": "已為此智慧體啟用技能",
-      "disabled": "已為此智慧體停用技能",
-      "enableFailed": "啟用技能失敗",
-      "disableFailed": "停用技能失敗",
-      "installSuccess": "OfficeCLI 安裝成功",
       "installFailed": "安裝 OfficeCLI 失敗",
-      "uninstallSuccess": "OfficeCLI 已解除安裝",
       "uninstallFailed": "解除安裝 OfficeCLI 失敗",
       "syncSuccess": "已成功同步 {synced} 個技能",
       "syncPartial": "已同步 {synced} 個技能，{errors} 個失敗",
       "syncFailed": "同步技能失敗"
     },
-    "autoPreviewLabel": "自動開啟預覽",
-    "autoPreviewHint": "智慧代理在目前回合透過工具建立或修改 Word、Excel、PowerPoint 檔案時，自動開啟其即時預覽。"
-  },
-  "SkillPacksSettings": {
-    "title": "技能包",
-    "description": "由 dodoer 集中管理、並連結到各 AI 智慧代理的成套技能——程式設計專家、科學研究與辦公文件工具。可在下方依代理分別啟用。",
-    "tabs": {
-      "experts": "專家",
-      "science": "科學研究",
-      "office": "辦公工具",
-      "ui": "介面",
-      "custom": "自訂"
-    },
-    "actions": {
-      "openCentralDir": "開啟中央目錄",
-      "refresh": "重新整理"
-    },
-    "toasts": {
-      "openFolderFailed": "開啟目錄失敗"
-    }
+    "autoPreviewLabel": "自動開啟預覽"
   },
   "GenerativeUiSettings": {
-    "loading": "載入中…",
-    "category": "生成式介面",
     "skillName": "介面渲染",
     "skillDescription": "讓代理在 dodoer 的對話中用可互動的卡片、表格和圖表回覆。",
     "usage": "在輸入框輸入 /ui-render 加上需求，例如 /ui-render 用表格列出這次變更的檔案；Codex 用 $ui-render。也可以直接請代理用卡片、表格或圖表呈現。啟用後新建的對話中才有這個技能。",
-    "conflict": "中央目錄中已有你自己的 ui-render 技能。請在「自訂」頁替它改名，才能使用 dodoer 內建的版本。",
-    "notReadyHint": "你自己的 ui-render 技能佔用了這個名稱，請在「自訂」頁改名。",
     "badges": {
       "nameTaken": "名稱已被佔用"
-    },
-    "states": {
-      "not_linked": "未啟用",
-      "linked_to_codeg": "已啟用",
-      "linked_elsewhere": "衝突 — 已有其他連結",
-      "blocked_by_real_directory": "衝突 — 已有同名的自訂 skill 佔用",
-      "broken": "連結損壞"
     }
   },
   "QuickMessagesSettings": {
@@ -5783,15 +5586,17 @@
       "restore": "還原"
     },
     "export": {
-      "description": "把這台裝置的 dodoer 資料（資料庫與上傳檔案）打包成一個封存檔。",
+      "description": "把這台裝置的 dodoer 資料（資料庫、上傳檔案和技能）打包成一個封存檔。",
+      "descriptionOnServer": "把你在伺服器上的 dodoer 資料（資料庫、上傳檔案和技能）打包成一個封存檔。",
       "includeExternal": "包含對話內容",
       "includeExternalHint": "一併打包各 CLI 的對話記錄（Claude、Codex、Gemini 等），體積更大。",
       "passphrase": "通行碼（選填）",
       "passphrasePlaceholder": "留空則產生未加密的封存檔",
       "passphraseConfirm": "確認通行碼",
       "passphraseMismatch": "兩次輸入的通行碼不一致。",
-      "noPassphraseWarning": "此備份將以明文包含密鑰（API key、token）。請妥善保管。",
-      "passphraseLossWarning": "將以此通行碼加密。通行碼一旦遺失，備份將無法還原。",
+      "noPassphraseWarning": "備份裡有登入權杖（GitHub、訊息頻道等）和 API 金鑰，都是明文，別傳給別人。",
+      "passphraseLossWarning": "備份裡有登入權杖和 API 金鑰，會以此通行碼加密，別把備份和通行碼傳給別人。通行碼一旦遺失，備份將無法還原。",
+      "portalDisabled": "入口網站模式下不能匯出備份，備份裡有登入權杖和 API 金鑰。",
       "button": "匯出備份",
       "inProgress": "正在建立備份…",
       "success": "備份已建立。",
@@ -5807,6 +5612,7 @@
     },
     "restore": {
       "description": "用備份封存檔中的內容取代這台裝置目前的 dodoer 資料。",
+      "descriptionOnServer": "用備份封存檔中的內容取代你在伺服器上的 dodoer 資料。",
       "selectFile": "選擇備份檔案",
       "passphrasePrompt": "此備份已加密，請輸入其通行碼。",
       "unlock": "解鎖",
@@ -5819,8 +5625,9 @@
         "appVersion": "應用程式版本：{value}",
         "incompatibleHint": "此備份由較新版本的 dodoer 建立，無法還原。"
       },
-      "replaceWarning": "還原將取代目前全部 dodoer 資料（資料庫與上傳檔案）。目前資料會先做快照以便復原。",
-      "keyringNote": "桌面端的 GitHub/聊天 token 存於系統鑰匙圈，不包含在備份中；還原後需重新填寫。",
+      "replaceWarning": "還原將取代目前全部 dodoer 資料（資料庫、上傳檔案和技能）。目前資料會先做快照以便復原。",
+      "replaceWarningOnServer": "還原會取代你在伺服器上的全部 dodoer 資料（資料庫、上傳檔案和技能），你在其他裝置上看到的也會跟著變。目前資料會先做快照以便復原。",
+      "tokensNote": "備份裡有登入權杖（GitHub、訊息頻道等），還原時會一併換上，別把備份傳給別人。還原後登入失效的，請重新填寫。",
       "button": "還原",
       "staging": "正在準備還原…",
       "staged": "還原已就緒，正在重新啟動…",
@@ -5828,7 +5635,9 @@
       "restartTimeout": "服務未能及時恢復。待其啟動後請重新整理頁面。",
       "externalSideLocation": "對話記錄已還原至 {path}",
       "confirmTitle": "取代全部資料？",
-      "confirmBody": "這將以備份取代目前的 dodoer 資料庫與上傳檔案，然後重新啟動。目前資料會先做快照。",
+      "confirmTitleOnServer": "取代你在伺服器上的全部資料？",
+      "confirmBody": "這將以備份取代目前的 dodoer 資料庫、上傳檔案和技能，然後重新啟動。目前資料會先做快照。",
+      "confirmBodyOnServer": "這將以備份取代你在伺服器上的 dodoer 資料庫、上傳檔案和技能，然後重新啟動服務。你在其他裝置上看到的也會跟著變。目前資料會先做快照。",
       "cancel": "取消",
       "confirmAction": "取代並重新啟動",
       "external": {
@@ -5852,6 +5661,7 @@
       "result": {
         "title": "還原已暫存",
         "needsRestart": "將在下次啟動時生效。目前資料會先建立快照。",
+        "needsRestartOnServer": "將在伺服器上的 dodoer 下次啟動時生效。目前資料會先建立快照。",
         "downgraded": "{agents} 正在執行，工作階段記錄未寫回原始位置，已保留在 {path}。",
         "skipped": "保留了 {count} 個已存在的檔案",
         "refused": "有 {count} 個工作階段資料庫未寫回",
@@ -5871,7 +5681,8 @@
       "rollback": "回復到這份",
       "unsupported": "僅可檢視",
       "rollbackConfirmTitle": "回復到這份快照？",
-      "rollbackConfirmBody": "這會用該快照取代目前資料並重新啟動。被取代的資料會先建立快照。"
+      "rollbackConfirmBody": "這會用該快照取代目前資料並重新啟動。被取代的資料會先建立快照。",
+      "rollbackConfirmBodyOnServer": "這會用該快照取代你在伺服器上目前的 dodoer 資料，然後重新啟動服務。你在其他裝置上看到的也會跟著變。被取代的資料會先建立快照。"
     },
     "history": {
       "title": "全部聊天記錄",
@@ -5880,7 +5691,7 @@
       "importButton": "匯入記錄",
       "exportSuccess": "已匯出 {count} 個對話",
       "exportFailed": "匯出記錄失敗：{detail}",
-      "importSuccess": "已匯入 {imported} 個對話，{skipped} 個本機已有",
+      "importSuccess": "已匯入 {imported} 個對話，{skipped} 個原來就有",
       "importInvalid": "有 {count} 個對話讀不出來，已略過",
       "importFailed": "匯入記錄失敗：{detail}"
     },
@@ -5968,13 +5779,16 @@
     "exportOmitSecrets": "不匯出 API 金鑰",
     "exportConfirmAction": "匯出",
     "portalExportDisabled": "入口網站模式下不能匯出，檔案裡會有 API 金鑰明文。",
+    "exportNoPermission": "沒有權限寫入這個資料夾，換一個資料夾再匯出。",
     "portalUploadDisabled": "入口網站模式下不能上傳到 WebDAV，快照裡會有 API 金鑰明文。",
     "importConfirmTitle": "匯入設定？",
     "importConfirmBody": "檔案中的項目將在本機新增或更新，檔案未涉及的本機項目會保留。",
+    "importConfirmBodyOnServer": "檔案中的項目會新增或更新到你在 dodoer 伺服器上的設定裡，檔案未涉及的項目會保留。",
     "restartHint": "部分變更（外觀、語言、服務商列表）需要重新啟動 dodoer 後才會生效。",
     "importConfirmAction": "匯入",
     "restoreConfirmTitle": "從遠端還原？",
     "restoreConfirmBody": "將把 {device} 於 {time} 上傳的快照套用到本機，快照未涉及的本機項目會保留。",
+    "restoreConfirmBodyOnServer": "將把 {device} 於 {time} 上傳的快照套用到你在 dodoer 伺服器上的設定，快照未涉及的項目會保留。",
     "restoreConfirmAction": "還原",
     "cancel": "取消",
     "emptySnapshot": "這份快照裡沒有任何設定項目。",
@@ -5989,6 +5803,7 @@
     },
     "rollbackTitle": "復原匯入",
     "rollbackHint": "每次匯入與每次還原前，都會先保存這台裝置當時的設定，最近十份會保留下來。",
+    "rollbackHintOnServer": "每次匯入與每次還原前，都會先保存你在伺服器上當時的設定，最近十份會保留下來。",
     "rollbackAction": "復原",
     "rollbackUnknownTime": "時間不明",
     "rollbackConfirmTitle": "回到這份設定？",
@@ -6001,8 +5816,9 @@
     "passphrase": "通行密語",
     "passphraseKeep": "留空則沿用已保存的通行密語",
     "passphrasePlaceholder": "加密通行密語",
-    "passphraseHint": "只保存在這台裝置的鑰匙圈中，不會上傳。請在你的其他裝置上輸入同一組。",
-    "assistantsRenamed": "有 {count} 個助手與本機已有的助手重名，已自動改名。"
+    "passphraseHint": "保存在這台裝置上，不會上傳到 WebDAV。請在你的其他裝置上輸入同一組。",
+    "passphraseHintOnServer": "只保存在 dodoer 伺服器上，不會上傳到 WebDAV。請在你的其他裝置上輸入同一組。",
+    "assistantsRenamed": "有 {count} 個助手與已有的助手重名，已自動改名。"
   },
   "backup": {
     "restore": {
@@ -6041,9 +5857,8 @@
       "passphraseRequired": "該快照已加密，請先設定加密通行密語再同步。",
       "badPassphrase": "無法解密該快照。請檢查通行密語，也可能是檔案已損毀。",
       "badDomain": "無法讀取該快照中的 {domain} 部分。",
-      "noRollback": "這台裝置上已經沒有那份保存的設定了。",
-      "credentialsUnreadable": "無法讀取已儲存的憑證。請解鎖系統鑰匙圈後重試。",
-      "notEncrypted": "伺服器上的快照未加密，但本機已開啟加密。請從本機上傳以取代它，或關閉加密後再使用。"
+      "noRollback": "那份保存的設定已經不在了。",
+      "notEncrypted": "WebDAV 伺服器上的快照未加密，但這裡已開啟加密。請從這裡上傳以取代它，或關閉加密後再使用。"
     }
   },
   "WebConnection": {
@@ -6145,7 +5960,8 @@
     "browserEval": {
       "label": "在內建瀏覽器中執行程式碼",
       "short": "在你共享的頁面上執行它自己寫的程式碼，預設不詢問。",
-      "hint": "允許智慧代理在你分享的頁面上執行它自己寫的 JavaScript。預設關閉，而且需要先開啟上面那個開關。開啟它就意味著程式碼不經詢問直接執行，所以決定權就在這個開關上；如果想逐段過目，可在「設定 → 內建瀏覽器」裡改成每次都問你。"
+      "hint": "允許智慧代理在你分享的頁面上執行它自己寫的 JavaScript。預設關閉，而且需要先開啟上面那個開關。開啟它就意味著程式碼不經詢問直接執行，所以決定權就在這個開關上；如果想逐段過目，可在下面「在頁面上執行程式碼」裡改成每次都問你。",
+      "hintWeb": "允許智慧代理在你分享的頁面上執行它自己寫的 JavaScript。預設關閉，而且需要先開啟上面那個開關。開啟它就意味著程式碼不經詢問直接執行，所以決定權就在這個開關上。"
     },
     "computer": {
       "label": "查看和操作桌面視窗",
@@ -6164,57 +5980,50 @@
     }
   },
   "MobileNotificationSettings": {
-    "title": "手機通知",
-    "description": "工作階段跑完、出錯停下、或者在等你回答時，這部手機會收到通知。每台伺服器要各開一次。",
-    "unavailable": "這台伺服器還沒設定手機通知。",
     "denied": "請到 iPhone 的「設定 → 通知」裡允許 CoTeam 發通知。",
     "enableFailed": "沒能開啟手機通知：{reason}",
     "disableFailed": "沒能關閉手機通知：{reason}",
     "saveFailed": "沒能儲存：{reason}",
     "noToken": "手機沒有給出通知編號，請稍後再試",
     "signedOut": "登入已過期，請重新整理頁面",
-    "unknownError": "未知錯誤",
-    "hideContent": "隱藏通知內容",
-    "hideContentHint": "開啟以後，通知只寫「有工作階段停下來了」，不帶工作階段標題。"
+    "unknownError": "未知錯誤"
+  },
+  "NotificationSettings": {
+    "columnDesktop": "桌面",
+    "columnSound": "聲音",
+    "columnPhone": "手機",
+    "columnBots": "機器人",
+    "eventPermission": "等你批准",
+    "eventQuestion": "等你回答",
+    "eventDone": "跑完",
+    "eventError": "出錯",
+    "eventUserMessage": "你發出訊息",
+    "eventBackgroundTask": "背景任務結束",
+    "eventWorkTask": "工作任務待驗收",
+    "when": "時機",
+    "anyTime": "任何時候",
+    "hideContent": "隱藏內容",
+    "setUp": "去設定",
+    "sendTest": "發一則試試",
+    "onPhone": "已在手機上開啟",
+    "thisPhone": "這部手機",
+    "phoneNotifies": "會通知"
   },
   "DesktopNotificationSettings": {
-    "title": "桌面通知",
-    "description": "智慧體需要你時彈出系統通知。設定只對目前裝置生效，其他瀏覽器或電腦上是獨立的。",
-    "permissionTitle": "通知權限",
-    "permissionGranted": "已授權",
-    "permissionDenied": "已拒絕",
-    "permissionDefault": "尚未請求",
-    "permissionUnsupported": "不可用",
-    "permissionManagedByOs": "由系統管理",
-    "permissionGrantedHint": "目前瀏覽器會顯示來自 dodoer 的通知。",
     "permissionDeniedHint": "目前瀏覽器正在摞截 dodoer 的通知。只能在瀏覽器的網站設定裡重新開啟——網頁無法再次彈窗請求。",
-    "permissionDefaultHint": "還沒有向目前瀏覽器請求過權限。在你允許之前不會有任何通知。",
     "permissionUnsupportedHint": "通知需要安全上下文。請透過 HTTPS 或 localhost 存取該服務。",
-    "permissionManagedByOsHint": "桌面版透過系統通知中心發送，而系統不會告訴應用 dodoer 是否被允許。發一則測試通知即可確認。",
-    "identityTitle": "投遞身分",
-    "identityHint": "系統會把這些通知記在這個 App 名下，生效的是它自己的通知開關。",
     "identityDegradedHint": "無法使用 dodoer 自己的識別碼，系統改以 {bundleId} 的身分投遞，生效的是那個 App 的通知開關。將 dodoer 安裝到「應用程式」資料夾即可恢復。",
-    "requestPermission": "允許通知",
     "permissionGrantedToast": "通知已允許。",
     "permissionDeniedToast": "通知被拒絕。請在瀏覽器的網站設定裡重新開啟。",
     "openSystemSettings": "開啟系統設定",
     "openSystemSettingsFailed": "無法開啟系統通知設定。",
-    "sendTest": "發送測試通知",
     "testTitle": "dodoer",
     "testBody": "桌面通知已生效。",
     "testSent": "測試通知已發送。",
     "testFailed": "測試通知發送失敗。",
-    "whenTitle": "通知時機",
-    "whenHint": "副螢幕上的視窗雖然可見，但並未取得焦點——如果你從來收不到通知，選「視窗未取得焦點時」。",
     "whenAlways": "總是通知",
     "whenUnfocused": "視窗未取得焦點時",
-    "whenHidden": "視窗不可見時",
-    "hideBody": "隱藏通知內容",
-    "hideBodyHint": "用一句通用文案代替智慧體輸出。通知中心會把內容保留在應用之外，對話關掉了也還在。標題仍會顯示資料夾名稱，好讓你知道該回到哪個視窗。",
-    "eventsTitle": "事件",
-    "eventsHint": "關掉不想被打斷的事件。同一事件在數秒內重複觸發時只通知一次。權限請求包含計畫核准。",
-    "eventBackgroundTask": "背景任務",
-    "eventWorkTask": "待辦任務"
+    "whenHidden": "視窗不可見時"
   },
   "WindowAttentionSettings": {
     "title": "工作列 / Dock 提醒",
@@ -6230,16 +6039,8 @@
     "levelCritical": "直到切回"
   },
   "NotificationSoundSettings": {
-    "title": "提示音",
-    "description": "智慧體事件觸發時播放一段簡短的提示音。這裡的事件與訊息通道推送的完全一致，但設定只對本裝置生效。",
-    "enableHint": "預設關閉。提示音只在目前瀏覽器或應用程式的工作區視窗中播放。",
     "volume": "音量",
     "preview": "試聽",
-    "previewEvent": "試聽「{event}」提示音",
-    "onlyWhenUnfocused": "僅在視窗未聚焦時播放",
-    "onlyWhenUnfocusedHint": "正在檢視 dodoer 時保持靜音。",
-    "eventsTitle": "事件",
-    "eventsHint": "為每個事件選擇一種音效，選擇「靜音」則不播放。同一事件在數秒內重複觸發時只播放一次。",
     "toneNone": "靜音",
     "toneChime": "叮咚",
     "toneDing": "清鈴",
@@ -6334,7 +6135,7 @@
     "agentsHint": "打開後，在這裡工作的智慧體開的網頁會開在你 Chrome 裡單獨的一個視窗，帶著你的登入狀態。你自己開的分頁仍要點「交給智慧體」才給它看；郵件、支付、網銀這類網站它打不開。",
     "agentsOffline": "已打開，但 Chrome 沒連上：智慧體這時開網頁會失敗。連上 Chrome，或者關掉這個開關。",
     "agentsFailed": "沒能更改這個開關：{message}",
-    "agentsServerToolsFailed": "伺服器上的瀏覽器工具沒開成（{message}），請到 設定 → 協作 打開「讀取和操作內建瀏覽器」。",
+    "agentsServerToolsFailed": "伺服器上的瀏覽器工具沒開成（{message}），請到 設定 → 內建瀏覽器 打開「讀取和操作內建瀏覽器」。",
     "lendFailed": "沒能打開這台電腦的瀏覽器工具（{message}），伺服器上的智慧體看不到它的分頁。",
     "reachTitle": "伺服器上的智慧體要看到你的分頁，還差這些",
     "reachToolsOff": "這台電腦的瀏覽器工具關著，它不會把任何分頁借給伺服器。",
@@ -6412,7 +6213,7 @@
     "cleared": "已清除瀏覽資料",
     "clearFailed": "無法清除瀏覽資料：{message}",
     "proxyTitle": "網路代理",
-    "proxyHint": "瀏覽器分頁使用「系統設定」中的代理。本機位址（localhost）永遠不走代理。",
+    "proxyHint": "瀏覽器分頁使用「終端和網路」中的代理。本機位址（localhost）永遠不走代理。",
     "proxyOn": "正在使用 {url}",
     "proxyOff": "直接連線",
     "proxyNextTab": "代理變更對此後開啟的分頁生效。",
@@ -6723,7 +6524,7 @@
   "LogsSettings": {
     "loading": "載入中…",
     "sectionTitle": "執行日誌",
-    "sectionDescription": "檢視與設定應用程式診斷日誌。日誌會寫入本機檔案，並保留在記憶體中以便即時檢視。",
+    "sectionDescription": "檢視與設定應用程式診斷日誌。日誌會寫入檔案，並保留在記憶體中以便即時檢視。",
     "captureTitle": "日誌等級",
     "captureDescription": "控制記錄的詳細程度。等級越高（Debug、Trace）記錄越多，但日誌也越大。「關閉」會停止記錄日誌。",
     "captureLabel": "擷取等級",
@@ -7280,89 +7081,6 @@
     "deliverPrBackDone": "已推回 PR",
     "deliverPrBackDoneMr": "已推回合併請求"
   },
-  "CustomSkillsSettings": {
-    "loading": "正在載入自訂技能…",
-    "category": "自訂",
-    "searchPlaceholder": "依名稱、ID 或描述搜尋自訂技能",
-    "states": {
-      "not_linked": "未啟用",
-      "linked_to_codeg": "已啟用",
-      "linked_elsewhere": "連結到其他位置",
-      "blocked_by_real_directory": "被同名實體目錄佔用",
-      "broken": "連結已失效"
-    },
-    "actions": {
-      "new": "新增",
-      "import": "匯入",
-      "importFromAgent": "從智能體匯入",
-      "cancel": "取消",
-      "save": "儲存"
-    },
-    "rowMenu": {
-      "edit": "編輯",
-      "duplicate": "複製為新技能",
-      "delete": "刪除"
-    },
-    "bulk": {
-      "delete": "刪除所選"
-    },
-    "editor": {
-      "createTitle": "新增自訂技能",
-      "editTitle": "編輯自訂技能",
-      "description": "自訂技能存放於共用庫（~/.codeg/skills），可為任意智能體啟用。",
-      "idLabel": "技能 ID",
-      "idPlaceholder": "例如 my-workflow",
-      "contentLabel": "SKILL.md",
-      "contentPlaceholder": "在此撰寫技能的 SKILL.md…",
-      "preview": "預覽",
-      "edit": "編輯",
-      "emptyBody": "尚無內容。"
-    },
-    "duplicate": {
-      "title": "複製技能",
-      "description": "以「{id}」為範本，以新 ID 建立一份副本。",
-      "newIdPlaceholder": "新技能 ID",
-      "confirm": "複製"
-    },
-    "import": {
-      "title": "選擇要匯入的技能資料夾"
-    },
-    "importFromAgent": {
-      "title": "從智能體匯入技能",
-      "description": "將某個智能體自己的技能複製到共享庫，即可為任意智能體啟用。",
-      "agentLabel": "智能體",
-      "agentPlaceholder": "選擇一個智能體",
-      "selectAll": "全選（{count}）",
-      "loading": "正在載入該智能體的技能…",
-      "unsupported": "此智能體未提供技能目錄。",
-      "empty": "此智能體沒有可匯入的技能。",
-      "alreadyInLibrary": "已在庫中",
-      "confirm": "匯入所選（{count}）"
-    },
-    "delete": {
-      "title": "刪除自訂技能？",
-      "body": "將從中央庫移除 {count} 個自訂技能，並解除它們在所有智能體中的連結。此操作無法復原。",
-      "confirm": "刪除"
-    },
-    "toasts": {
-      "loadFailed": "載入技能失敗",
-      "idRequired": "請輸入技能 ID",
-      "created": "已建立自訂技能",
-      "updated": "已更新自訂技能",
-      "saveFailed": "儲存技能失敗",
-      "imported": "已匯入技能",
-      "importFailed": "匯入技能失敗",
-      "duplicated": "已複製技能",
-      "duplicateFailed": "複製技能失敗",
-      "deleted": "已刪除 {count} 個技能",
-      "deletedPartial": "已刪除 {ok} 個，{failed} 個失敗",
-      "deleteFailed": "刪除技能失敗",
-      "importedFromAgent": "已匯入 {count} 個技能",
-      "importedFromAgentPartial": "已匯入 {ok} 個，{failed} 個失敗",
-      "importFromAgentAllSkipped": "無需匯入——{count} 個已在庫中",
-      "importFromAgentFailed": "從智能體匯入失敗"
-    }
-  },
   "CodexModelEditor": {
     "customizedNotice": "你已自訂模型清單，dodoer 將接管 codex 的完整模型表。codex 日後新增的官方模型不會自動出現——點擊下方重新整理並再次儲存即可同步。清空所有自訂即可交回 codex 自動更新。",
     "modelsTitle": "模型",
@@ -7450,7 +7168,7 @@
       "publishedTitle": "Codex 正在使用",
       "apply": "套用",
       "refreshNow": "立即重新整理",
-      "pendingLocalChanges": "本機的設定尚未套用到 Codex。",
+      "pendingLocalChanges": "你的設定尚未套用到 Codex。",
       "countsShort": "可用 {usable}/{total}",
       "checkedAt": "上次檢查 {time}",
       "nextRefresh": "下次自動重新整理約 {time}",
@@ -8336,7 +8054,10 @@
       "webNotOwnedHint": "{address} 這個連接埠不是你的程式開的，為了安全不能經伺服器開啟。",
       "webPublicTitle": "{name} 不經過伺服器",
       "webPublicHint": "{address} 不在伺服器本機上，請在瀏覽器裡開啟。",
-      "webOpenInBrowser": "在瀏覽器開啟"
+      "webOpenInBrowser": "在瀏覽器開啟",
+      "webExpiredTitle": "{name} 的頁面沒能重新開啟",
+      "webExpiredHint": "伺服器上這個頁面的存取授權失效了，自動重新開啟也沒成功。點「重新開啟」再試一次；還不行就重新整理整個頁面。",
+      "webReopen": "重新開啟"
     },
     "log": {
       "title": "{name} 的日誌",
@@ -8807,6 +8528,9 @@
     "scopeMine": "我的",
     "scopeShared": "分享給我",
     "scopeTeam": "團隊",
+    "scopeWorking": "工作中",
+    "workingCount": "{count} 個會話在工作中",
+    "workingCountAwaiting": "{count} 個會話在工作中，其中 {awaiting} 個在等你回覆",
     "sharedNewCount": "{count} 個新分享",
     "sharedFilterPlaceholder": "按標題篩選",
     "sharedEmpty": "還沒有人分享會話給你",
@@ -9033,5 +8757,155 @@
   "DesktopOnly": {
     "message": "這個功能請在電腦上使用",
     "back": "返回"
+  },
+  "SkillsPage": {
+    "tabs": {
+      "builtin": "內建技能",
+      "mine": "我自己的"
+    },
+    "search": "搜尋",
+    "refresh": "重新整理",
+    "more": "更多",
+    "openCentralDir": "開啟中央目錄",
+    "openFolderFailed": "開啟目錄失敗",
+    "groups": {
+      "coding": "程式開發",
+      "science": "科學研究",
+      "office": "日常辦公",
+      "ui": "介面"
+    },
+    "otherAgents": "其他智能體",
+    "states": {
+      "blocked_by_real_directory": "被同名資料夾佔用",
+      "linked_elsewhere": "指向別處的連結",
+      "broken": "連結失效",
+      "copy": "副本"
+    },
+    "showFolder": "查看那個資料夾",
+    "moreFor": "{name} 的更多操作",
+    "installOfficecli": "安裝 OfficeCLI",
+    "confirmUninstall": "解除安裝 OfficeCLI？",
+    "rowSwitch": "{skill}，用於 {agents}",
+    "rowPartial": "{total} 個裡開了 {enabled} 個",
+    "agentSwitch": "{skill}：{agent}",
+    "groupSwitch": "{group}的全部技能，用於 {agents}",
+    "expand": "展開 {skill}",
+    "close": "關閉",
+    "closeSearch": "收起搜尋",
+    "failures": {
+      "folder": "這裡已經有一個同名資料夾",
+      "link": "這裡已經有一個指向別處的連結",
+      "permission": "沒有寫入權限",
+      "diskFull": "磁碟已滿",
+      "unknown": "沒有成功",
+      "exists": "已經有一個用這個 ID 的技能",
+      "reserved": "這個 ID 是內建技能的",
+      "badName": "ID 只能用英文字母、數字、「-」「_」「.」，不能以「.」開頭",
+      "gone": "這一份已經不在了",
+      "changed": "這個技能在別處改過了",
+      "empty": "內容是空的",
+      "tooLarge": "內容太大了",
+      "linkedOut": "它是指向別處的連結，在這裡改不了",
+      "notSynced": "辦公技能還沒同步",
+      "readDenied": "沒有權限讀取",
+      "unreadable": "讀不出來",
+      "at": "{reason}：{path}"
+    },
+    "notices": {
+      "enabledPartial": "已啟用 {ok} 個，{failed} 個沒成功",
+      "disabledPartial": "已停用 {ok} 個，{failed} 個沒成功",
+      "failed": "{failed} 個沒成功"
+    },
+    "confirmDisable": {
+      "title": "停用 {count} 個技能？",
+      "body": "你自己的同名資料夾不受影響，隨時可以重新啟用。"
+    },
+    "applyFailed": "套用變更失敗",
+    "loadFailed": "載入技能失敗",
+    "loading": "載入中…",
+    "loadingContent": "載入內容中…",
+    "emptySearch": "沒有符合目前搜尋的結果。",
+    "enableAll": "啟用全部技能",
+    "disableAll": "停用全部技能",
+    "enable": "啟用",
+    "disable": "停用",
+    "cancel": "取消",
+    "copyToEdit": "複製一份來改",
+    "openBackup": "使用者修改過：打開「{skill}」的備份",
+    "openNameTaken": "名稱已被佔用：打開你自己的「{skill}」",
+    "copyDialog": {
+      "title": "複製「{name}」",
+      "confirm": "複製"
+    },
+    "mine": {
+      "new": "新增",
+      "newSkill": "新增技能",
+      "importDisk": "從磁碟匯入",
+      "importDiskTitle": "選擇要匯入的技能資料夾",
+      "importAgent": "從智能體匯入",
+      "importSelected": "匯入所選（{count}）",
+      "importEmpty": "此智能體沒有可匯入的技能。",
+      "importUnsupported": "此智能體未提供技能目錄。",
+      "alreadyImported": "已經有了",
+      "importFailed": "匯入技能失敗",
+      "imported": "已匯入 {count} 個技能",
+      "importedPartial": "已匯入 {ok} 個，{failed} 個沒成功",
+      "agent": "智能體",
+      "selectAll": "全選（{count}）",
+      "select": "多選",
+      "stopSelecting": "退出多選",
+      "selectOne": "選擇 {name}",
+      "selected": "已選擇 {count} 項",
+      "byAgent": "按智能體",
+      "edit": "編輯",
+      "preview": "預覽",
+      "reset": "重置",
+      "save": "儲存",
+      "saved": "已儲存",
+      "saveFailed": "沒存上：{reason}",
+      "delete": "刪除",
+      "copy": "複製一份",
+      "share": "給其他智能體也用",
+      "shareAfterSave": "還在儲存，存完就分享",
+      "shareNotSaved": "沒存上，沒有分享",
+      "openInWindow": "在新視窗打開",
+      "usedBy": "用於",
+      "place": "放在",
+      "skillId": "技能 ID",
+      "newName": "新技能 ID",
+      "create": "建立",
+      "noFolderSkills": "{agent} 不從資料夾裡讀技能",
+      "source": "來源",
+      "sources": {
+        "all": "全部來源",
+        "global": "全域",
+        "folders": "資料夾",
+        "agents": "智能體",
+        "builtin": "內建",
+        "bundled": "{agent} 自帶"
+      },
+      "backupName": "{name}（我改過的）",
+      "partialLoadFailed": "有 {count} 個智能體沒讀出來：{reason}",
+      "retry": "重試",
+      "empty": "還沒有自己的技能",
+      "confirmDelete": {
+        "one": "刪除「{name}」？",
+        "many": "刪除 {count} 個技能？",
+        "libraryBody": "用到它的智能體裡也會一起拿掉，不能復原。",
+        "ownBody": "會從磁碟上刪掉下面這些，不能復原。"
+      },
+      "deleteFailed": "{count} 個沒刪掉",
+      "unsaved": {
+        "title": "「{name}」有沒儲存的變更",
+        "stay": "繼續編輯",
+        "discard": "不儲存，離開"
+      },
+      "saveAnyway": "仍然儲存",
+      "saveEmpty": "清空並儲存",
+      "saveAsk": {
+        "changed": "「{name}」在別處改過了",
+        "empty": "把「{name}」清空？"
+      }
+    }
   }
 }

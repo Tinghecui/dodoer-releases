@@ -6,6 +6,7 @@ import { sanitizeComposerDraftDoc } from "./composer-draft-sanitize"
 import {
   moveDraftImages,
   subscribeDraftImageIndex,
+  subscribeForeignDraftImageIndex,
   sweepOrphanDraftImages,
 } from "./draft-images"
 
@@ -27,6 +28,24 @@ const pendingPersistDrafts = new Map<string, string>()
 const pendingPersistDocs = new Map<string, JSONContent>()
 let idlePersistHandle: number | null = null
 let persistenceListenersBound = false
+
+// ── 同一个浏览器里的几个标签页共用一份草稿 ──
+//
+// 本机存储是几个标签页共用的，内存缓存和输入框是各自的。一页把草稿发出去、
+// 清掉了，另一页的缓存和输入框里还留着那段字，过几个小时再打开就像没发过
+// 一样，再点一次发送就把做过的活重派一遍；重新挂上时还会写回本机存储，让发的
+// 那一页刷新后也看到。所以每页记着自己最后知道的存储原文，发现被别的标签页
+// 改了就跟着变（`adoptForeignDraft`）；这一页有没写进去的内容时不跟，以免丢字。
+
+/** 草稿 key → 这一页最后读到、写进去的 v2 原文；null 是「没有」。 */
+const knownStoredDocs = new Map<string, string | null>()
+/** 最近一次没写进本机存储的草稿（满了之类）：只有这一页有，不能跟着别处变。 */
+const unpersistedDocs = new Set<string>()
+/** 哪一份新会话草稿、哪一版刚发出去：只当通知用，别的标签页靠它的 `storage`
+ *  事件知道。 */
+const SENT_SIGNAL_KEY = "codeg:message-input-draft-sent:v1"
+const foreignDraftListeners = new Map<string, Set<() => void>>()
+let foreignListenersBound = false
 
 /**
  * #2047：草稿存储的变更通知。侧栏「未发送的草稿」那一行按存下的草稿列出来，
@@ -111,12 +130,13 @@ function flushPendingDraftPersistence(): void {
   for (const [draftKey, doc] of docEntries) {
     let persisted = false
     try {
-      localStorage.setItem(
-        storageKeyForDraftKeyV2(draftKey),
-        JSON.stringify({ doc } satisfies PersistedDraftStateV2)
-      )
+      const raw = JSON.stringify({ doc } satisfies PersistedDraftStateV2)
+      localStorage.setItem(storageKeyForDraftKeyV2(draftKey), raw)
+      knownStoredDocs.set(draftKey, raw)
+      unpersistedDocs.delete(draftKey)
       persisted = true
     } catch {
+      unpersistedDocs.add(draftKey)
       // Keep the legacy v1 draft as a fallback when the v2 write fails
       // (quota / permission / serialization), so the draft is not lost.
     }
@@ -179,10 +199,17 @@ function scheduleDraftPersistence(): void {
   flushPendingDraftPersistence()
 }
 
+/** Draft key prefix of a saved conversation. */
+const CONVERSATION_DRAFT_PREFIX = "conv:"
+
+function isConversationDraftKey(draftKey: string): boolean {
+  return draftKey.startsWith(CONVERSATION_DRAFT_PREFIX)
+}
+
 export function buildConversationDraftStorageKey(
   conversationId: number
 ): string {
-  return `conv:${conversationId}`
+  return `${CONVERSATION_DRAFT_PREFIX}${conversationId}`
 }
 
 /** Draft key prefix for an unbound (new-conversation) tab. Split groups each own
@@ -302,6 +329,8 @@ export function sweepOrphanDraftKeys(
       draftDocCache.delete(draftKey)
       pendingPersistDrafts.delete(draftKey)
       pendingPersistDocs.delete(draftKey)
+      knownStoredDocs.delete(draftKey)
+      unpersistedDocs.delete(draftKey)
     }
     if (stale.length > 0) notifyDraftChanged()
     // #2093：存下的图片按同样的规则扫（只管新会话草稿的 key）
@@ -365,6 +394,160 @@ export function clearMessageInputDraft(draftKey: string): void {
   }
 }
 
+/** The composer document inside a stored v2 entry, or null for no entry or one
+ *  that holds no document. Throws on JSON that does not parse. */
+function parseStoredDoc(raw: string | null): JSONContent | null {
+  if (!raw) return null
+  const parsed = JSON.parse(raw) as Partial<PersistedDraftStateV2>
+  // Down-migrate a draft saved by the old rich-text composer: a stale
+  // heading/list/codeBlock/mark would otherwise make `setContent` silently
+  // discard the WHOLE doc (losing the user's text and badges). A draft already
+  // in the plain-text schema passes through untouched.
+  return isTiptapDoc(parsed?.doc) ? sanitizeComposerDraftDoc(parsed.doc) : null
+}
+
+/**
+ * 别的标签页改过、发掉了这份草稿的话，把这一页的缓存换成存储里现在的样子，并
+ * 通知挂着的输入框。`sent`：对方通知说发出去了、发的就是这一页知道的那一版。
+ *
+ * 新会话草稿的 key 还会被「扫孤儿」「关标签」清掉，那不是发出去了，跟着清会丢
+ * 字：没有 `sent` 时只认它被改成了别的内容，不认它没了。会话的草稿只有输入框
+ * 自己会清（发出去了、删光了），没了就是没了。
+ */
+function adoptForeignDraft(draftKey: string, sent = false): void {
+  if (typeof window === "undefined") return
+  const known = knownStoredDocs.get(draftKey)
+  if (known === undefined) return
+  // 这一页有还没写进去的内容：以这一页的为准，接着它会写进存储
+  if (pendingPersistDocs.has(draftKey) || unpersistedDocs.has(draftKey)) return
+  try {
+    const raw = localStorage.getItem(storageKeyForDraftKeyV2(draftKey))
+    if (raw === known) return
+    if (raw === null && !sent && !isConversationDraftKey(draftKey)) return
+    const doc = parseStoredDoc(raw)
+    knownStoredDocs.set(draftKey, raw)
+    if (doc) draftDocCache.set(draftKey, doc)
+    else draftDocCache.delete(draftKey)
+    if (raw === null) draftTextCache.delete(draftKey)
+  } catch {
+    // 读不了、读到坏的：这一页的照旧
+    return
+  }
+  notifyDraftChanged()
+  notifyForeignDraft(draftKey)
+}
+
+function notifyForeignDraft(draftKey: string): void {
+  // 读草稿时也会走到这里，那时可能正在渲染，放到微任务里通知
+  queueMicrotask(() => {
+    const listeners = Array.from(foreignDraftListeners.get(draftKey) ?? [])
+    for (const listener of listeners) listener()
+  })
+}
+
+function bindForeignListeners(): void {
+  if (foreignListenersBound || typeof window === "undefined") return
+  foreignListenersBound = true
+  const checkAll = () => {
+    for (const draftKey of Array.from(foreignDraftListeners.keys()))
+      adoptForeignDraft(draftKey)
+  }
+  window.addEventListener("storage", (event) => {
+    if (event.key === null) {
+      // 整个存储被清空，不是哪份草稿发出去了：这一页留着的就只剩这一份
+      for (const draftKey of draftDocCache.keys()) unpersistedDocs.add(draftKey)
+      return
+    }
+    if (event.key === SENT_SIGNAL_KEY) {
+      const sent = readSentSignal(event.newValue)
+      // 发出去的不是这一页知道的那一版：这一页的字还没发，留着
+      const known = sent && knownStoredDocs.get(sent.key)
+      if (known && fingerprint(known) === sent.version)
+        adoptForeignDraft(sent.key, true)
+      return
+    }
+    const head = `${STORAGE_PREFIX_V2}:`
+    if (event.key?.startsWith(head))
+      adoptForeignDraft(event.key.slice(head.length))
+  })
+  // 图片草稿单独存（draft-images）：别的标签页发出去、清掉了也通知
+  subscribeForeignDraftImageIndex(() => {
+    for (const draftKey of Array.from(foreignDraftListeners.keys()))
+      notifyForeignDraft(draftKey)
+  })
+  // 页面被冻住、从前进后退缓存里回来时，中间的 `storage` 事件可能没收到，
+  // 看得见的时候再对一次
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkAll()
+  })
+  window.addEventListener("pageshow", checkAll)
+}
+
+/** 别的标签页改了、发掉了 `draftKey` 这份草稿时调 `listener`（这一页自己存、
+ *  清的不算）。要不要跟着变由输入框决定，它可能有还没存的字。返回退订函数。 */
+export function subscribeForeignDraft(
+  draftKey: string,
+  listener: () => void
+): () => void {
+  bindForeignListeners()
+  const listeners = foreignDraftListeners.get(draftKey) ?? new Set()
+  listeners.add(listener)
+  foreignDraftListeners.set(draftKey, listeners)
+  return () => {
+    listeners.delete(listener)
+    if (
+      listeners.size === 0 &&
+      foreignDraftListeners.get(draftKey) === listeners
+    )
+      foreignDraftListeners.delete(draftKey)
+  }
+}
+
+/** 认一版草稿用的指纹：通知里不留发出去的原文。 */
+function fingerprint(raw: string): string {
+  let hash = 5381
+  for (let i = 0; i < raw.length; i++)
+    hash = ((hash * 33) ^ raw.charCodeAt(i)) >>> 0
+  return `${raw.length}:${hash}`
+}
+
+function readSentSignal(
+  value: string | null
+): { key: string; version: string } | null {
+  try {
+    const { key, version } = (JSON.parse(value ?? "null") ?? {}) as {
+      key?: unknown
+      version?: unknown
+    }
+    return typeof key === "string" && typeof version === "string"
+      ? { key, version }
+      : null
+  } catch {
+    return null
+  }
+}
+
+/** 这份草稿已经交出去了（发送、进排队区）：当场清掉存下的文字。新会话的草稿
+ *  另外通知别的标签页是哪一版发出去了；会话的草稿它们看存储就知道。 */
+export function clearSentMessageInputDraft(draftKey: string): void {
+  const raw = knownStoredDocs.get(draftKey)
+  clearMessageInputDraftV2(draftKey)
+  if (typeof window === "undefined" || !raw) return
+  if (isConversationDraftKey(draftKey)) return
+  try {
+    localStorage.setItem(
+      SENT_SIGNAL_KEY,
+      JSON.stringify({
+        key: draftKey,
+        version: fingerprint(raw),
+        at: Date.now(),
+      })
+    )
+  } catch {
+    /* 通知不到别的标签页，这一页照样清掉了 */
+  }
+}
+
 /**
  * Result of loading a v2 draft: a parsed composer document, a legacy v1 Markdown
  * string to hydrate via `setText` (migration), or null when no draft exists.
@@ -382,23 +565,19 @@ export type LoadedDraftV2 =
  * so an unedited migration is never lost.
  */
 export function loadMessageInputDraftV2(draftKey: string): LoadedDraftV2 {
+  // 别的标签页发出去、改过了，这一页的缓存就是旧的
+  adoptForeignDraft(draftKey)
   const cached = draftDocCache.get(draftKey)
   if (cached) return { kind: "doc", doc: cached }
 
   if (typeof window !== "undefined") {
     try {
       const raw = localStorage.getItem(storageKeyForDraftKeyV2(draftKey))
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<PersistedDraftStateV2>
-        if (isTiptapDoc(parsed?.doc)) {
-          // Down-migrate a draft saved by the old rich-text composer: a stale
-          // heading/list/codeBlock/mark would otherwise make `setContent`
-          // silently discard the WHOLE doc (losing the user's text and badges).
-          // A draft already in the plain-text schema passes through untouched.
-          const doc = sanitizeComposerDraftDoc(parsed.doc)
-          draftDocCache.set(draftKey, doc)
-          return { kind: "doc", doc }
-        }
+      knownStoredDocs.set(draftKey, raw)
+      const doc = parseStoredDoc(raw)
+      if (doc) {
+        draftDocCache.set(draftKey, doc)
+        return { kind: "doc", doc }
       }
     } catch {
       // Fall through to the legacy v1 draft.
@@ -434,6 +613,7 @@ export function saveMessageInputDraftV2(
 export function clearMessageInputDraftV2(draftKey: string): void {
   draftDocCache.delete(draftKey)
   pendingPersistDocs.delete(draftKey)
+  unpersistedDocs.delete(draftKey)
   notifyDraftChanged()
   // Also drop any legacy v1 draft so a cleared composer stays cleared.
   clearMessageInputDraft(draftKey)
@@ -441,6 +621,7 @@ export function clearMessageInputDraftV2(draftKey: string): void {
 
   try {
     localStorage.removeItem(storageKeyForDraftKeyV2(draftKey))
+    knownStoredDocs.set(draftKey, null)
   } catch {
     /* ignore */
   }

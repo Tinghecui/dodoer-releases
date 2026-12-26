@@ -1,6 +1,14 @@
 "use client"
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { useTranslations } from "next-intl"
 import { isImeCompositionKey } from "@/lib/ime-composition"
 import { Button } from "@/components/ui/button"
@@ -78,6 +86,7 @@ import {
   type ConversationFolderPickerOverride,
 } from "@/components/chat/conversation-context-bar"
 import { ComposerContextUsage } from "@/components/chat/composer-context-usage"
+import { ComposerMaybeSentHint } from "@/components/chat/composer-maybe-sent-hint"
 import { ComposerOfflineHint } from "@/components/chat/composer-offline-hint"
 import { ComposerConnectionStatus } from "@/components/chat/composer-connection-status"
 import { ConversationDeviceBadge } from "@/components/cowork/conversation-device-badge"
@@ -99,14 +108,18 @@ import {
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
 import {
   clearMessageInputDraftV2,
+  clearSentMessageInputDraft,
   loadMessageInputDraftV2,
   registerPendingDraftSave,
   saveMessageInputDraftV2,
   setLiveComposerContent,
   setLiveComposerUnsavedAttachments,
+  subscribeForeignDraft,
+  type LoadedDraftV2,
 } from "@/lib/message-input-draft"
 import {
   clearDraftImages,
+  hasStoredDraftImages,
   loadDraftImages,
   saveDraftImages,
   type StoredDraftImage,
@@ -126,6 +139,7 @@ import { textToInlineContent } from "@/components/chat/composer/plain-text-conte
 import { isEmbeddedReferenceUri } from "@/components/chat/composer/reference-uri"
 import {
   applyExpertReference,
+  removeExpertReference,
   blankLineAfter,
   isComposerEmpty,
   restampSkillPrefixes,
@@ -195,6 +209,12 @@ export type ComposerInjectContent =
        *   is about to write.
        */
       mode?: "replace" | "append"
+      /**
+       * When it was asked for (`performance.now()`), for a `"replace"` that
+       * lands late: the card's skill had to be enabled first. A draft edited
+       * since then is not replaced; just the `skill` goes into it.
+       */
+      since?: number
     }
   | {
       /**
@@ -205,6 +225,10 @@ export type ComposerInjectContent =
        * the user has started writing since is never replaced.
        */
       handBack: PromptInputBlock[]
+    }
+  | {
+      /** The id of a `skill` put in earlier whose enabling was undone. */
+      dropSkill: string
     }
 
 interface MessageInputProps {
@@ -406,6 +430,13 @@ function stripEmbeddedReferences(doc: JSONContent): JSONContent {
   return { ...doc, content }
 }
 
+/** 一组图片附件的样子（哪几张、传好了没有），用来看它和存下的那份一不一样。 */
+function imageSignature(
+  images: readonly { id: string; uri: string | null }[]
+): string {
+  return JSON.stringify(images.map((image) => [image.id, image.uri]))
+}
+
 /** The notice for a send held while the agent is still responding (see
  *  `handleSend`), under one id: pressing Enter into the hold again updates the
  *  toast on screen instead of stacking another copy of it. */
@@ -550,6 +581,8 @@ export function MessageInput({
   // True while the history itself writes the document, so the resulting
   // onChange is not mistaken for a user edit that ends navigation.
   const applyingHistoryRef = useRef(false)
+  /** When the draft last changed (`performance.now()`). */
+  const editedAtRef = useRef(0)
   // A conversation switch ends navigation: the recalled entries and the stashed
   // draft belong to the session that was on screen. The next Up re-seeds from
   // the new session's own prompts.
@@ -626,12 +659,19 @@ export function MessageInput({
   const [draftImagesSyncKey, setDraftImagesSyncKey] = useState<string | null>(
     null
   )
+  // 输入框里和存储对得上的那几张图片（读回来的、存下的）：别的标签页把这份
+  // 草稿发出去、图片清掉了，只去掉这几张；没存下的只有这里有，留着。
+  const storedImagesRef = useRef({ signature: "[]", ids: new Set<string>() })
   const isEditingQueueItemRef = useRef(isEditingQueueItem)
   isEditingQueueItemRef.current = isEditingQueueItem
   const restoreDraftImages = useCallback(
     (key: string, isStale: () => boolean) => {
       void loadDraftImages(key).then((images) => {
         if (isStale() || isEditingQueueItemRef.current) return
+        storedImagesRef.current = {
+          signature: imageSignature(images),
+          ids: new Set(images.map((image) => image.id)),
+        }
         if (images.length > 0) {
           setAttachments((prev) => {
             const ids = new Set(prev.map((item) => item.id))
@@ -649,6 +689,7 @@ export function MessageInput({
   useEffect(() => {
     if (!effectiveDraftStorageKey) return
     setDraftImagesSyncKey(null)
+    storedImagesRef.current = { signature: "[]", ids: new Set() }
     // 正在编辑排队消息：编辑结束时再读（见下面还原草稿的 effect）
     if (isEditingQueueItemRef.current) return
     let stale = false
@@ -735,19 +776,108 @@ export function MessageInput({
   // Markdown) ~300ms after the last change so inline reference badges survive a
   // reload — a Markdown round-trip would downgrade them to plain links.
   const draftSaveTimerRef = useRef<number | null>(null)
+  // 上一次和存储对上时（读回来、存下、清掉）输入框里是什么。现在还和它一样，
+  // 说明这里没有没存过的字，别的标签页把这份草稿改了、发出去了就能跟着变
+  // （见 `followStoredDraft`）；不一样就不动。`kept`：别的标签页改过，但这里有
+  // 存不下的内容（内嵌的文件），没跟——存储里那份就不是这里的了，发送时不清它。
+  const settledDraftRef = useRef<{
+    key: string
+    text: string
+    kept?: boolean
+  } | null>(null)
+  // 正在把存储里的草稿放进输入框：这不是用户打的字，不用再存一遍。再存一遍的话，
+  // 别的标签页这 300ms 里刚发出去的会被写回本机存储。
+  const applyingStoredDraftRef = useRef<"restore" | "follow" | null>(null)
+  /** 从草稿读回来（不是在这里打的）的字，给「可能已经发过」的提示去比；没有就是 null。 */
+  const [restoredText, setRestoredText] = useState<string | null>(null)
+  /** 输入框现在的内容，写成存草稿的那种样子；空的是空字符串。 */
+  const draftSnapshot = useCallback((): string => {
+    const ed = editorRef.current
+    if (!ed || ed.isEmpty()) return ""
+    return JSON.stringify(stripEmbeddedReferences(ed.getJSON()))
+  }, [])
+  /** 把读到的草稿放进输入框（没有草稿就清空），记下这时和存储是对上的。 */
+  const showStoredDraft = useCallback(
+    (
+      key: string,
+      loaded: LoadedDraftV2,
+      reason: "restore" | "follow" = "restore"
+    ) => {
+      const ed = editorRef.current
+      if (!ed) return
+      if (loaded?.kind === "legacyMarkdown") {
+        // 旧版存的纯文字：照常当成改动存一遍，存成新格式
+        ed.setText(loaded.markdown)
+      } else {
+        applyingStoredDraftRef.current = reason
+        try {
+          if (loaded) ed.setDoc(loaded.doc)
+          else ed.clear()
+        } finally {
+          applyingStoredDraftRef.current = null
+        }
+        settledDraftRef.current = { key, text: draftSnapshot() }
+      }
+      setRestoredText(ed.isEmpty() ? null : ed.getText())
+    },
+    [draftSnapshot]
+  )
+  /**
+   * 别的标签页把这份草稿发出去、删光、改掉了：这里没有没存过的字，就跟着变，
+   * 发出去的不再留在这个输入框里。这里正在打字、在编辑排队消息、在翻历史时不动，
+   * 等那件事做完再对。
+   */
+  const followStoredDraft = useCallback(() => {
+    const key = effectiveDraftStorageKey
+    const ed = editorRef.current
+    if (!key || !ed) return
+    if (
+      isEditingQueueItemRef.current ||
+      historyIndexRef.current !== null ||
+      draftSaveTimerRef.current != null
+    )
+      return
+    const stored = storedImagesRef.current
+    if (stored.ids.size > 0 && !hasStoredDraftImages(key)) {
+      storedImagesRef.current = { signature: "[]", ids: new Set() }
+      setAttachments((prev) => prev.filter((item) => !stored.ids.has(item.id)))
+    }
+    const settled = settledDraftRef.current
+    const now = draftSnapshot()
+    if (settled?.key !== key || settled.text !== now) return
+    const loaded = loadMessageInputDraftV2(key)
+    if (loaded?.kind === "legacyMarkdown") return
+    if ((loaded ? JSON.stringify(loaded.doc) : "") === now) return
+    if (now && now !== JSON.stringify(ed.getJSON())) {
+      settledDraftRef.current = { ...settled, kept: true }
+      return
+    }
+    showStoredDraft(key, loaded, "follow")
+  }, [effectiveDraftStorageKey, draftSnapshot, setAttachments, showStoredDraft])
+  useEffect(() => {
+    if (!effectiveDraftStorageKey) return
+    return subscribeForeignDraft(effectiveDraftStorageKey, followStoredDraft)
+  }, [effectiveDraftStorageKey, followStoredDraft])
   /** Persist (or clear) the draft from the document as it stands right now. */
   const writeDraftNow = useCallback(() => {
     const ed = editorRef.current
-    if (!ed || !effectiveDraftStorageKey) return
-    if (ed.isEmpty()) {
-      clearMessageInputDraftV2(effectiveDraftStorageKey)
-    } else {
-      saveMessageInputDraftV2(
-        effectiveDraftStorageKey,
-        stripEmbeddedReferences(ed.getJSON())
-      )
+    const key = effectiveDraftStorageKey
+    if (!ed || !key) return
+    const text = draftSnapshot()
+    setRestoredText((prev) => (prev === null || !text ? null : ed.getText()))
+    const settled = settledDraftRef.current
+    if (settled?.key === key && settled.text === text) {
+      // 打了又删回原样：没有新的字要存，看看这期间别的标签页有没有动过
+      followStoredDraft()
+      return
     }
-  }, [effectiveDraftStorageKey])
+    settledDraftRef.current = { key, text }
+    if (!text) {
+      clearMessageInputDraftV2(key)
+    } else {
+      saveMessageInputDraftV2(key, stripEmbeddedReferences(ed.getJSON()))
+    }
+  }, [effectiveDraftStorageKey, draftSnapshot, followStoredDraft])
   const scheduleDraftSave = useCallback(() => {
     if (typeof window === "undefined") return
     if (!effectiveDraftStorageKey || isEditingQueueItem) return
@@ -784,13 +914,14 @@ export function MessageInput({
     writeDraftNow()
   }, [composerId, effectiveDraftStorageKey, writeDraftNow])
 
-  useEffect(() => {
-    return () => {
-      if (draftSaveTimerRef.current != null && typeof window !== "undefined") {
-        window.clearTimeout(draftSaveTimerRef.current)
-      }
-    }
-  }, [])
+  // 输入框卸掉时（标签被挤掉、预览标签换成别的会话），还在 300ms 防抖里的那次
+  // 保存当场做掉：不然刚打的字丢了，刚发出去的又留在存储里。要用 layout effect
+  // 的清理：这时编辑器还在，普通 effect 清理时已经拿不到了。
+  const flushDraftSaveRef = useRef(flushDraftSave)
+  useLayoutEffect(() => {
+    flushDraftSaveRef.current = flushDraftSave
+  }, [flushDraftSave])
+  useLayoutEffect(() => () => flushDraftSaveRef.current(), [])
   // 换了草稿 key 或卸载时撤掉登记（定时器本身照原来的处理）
   useEffect(() => {
     if (!effectiveDraftStorageKey) return
@@ -836,12 +967,10 @@ export function MessageInput({
           ed.setText(editingDraftText)
         }
       } else if (effectiveDraftStorageKey) {
-        const loaded = loadMessageInputDraftV2(effectiveDraftStorageKey)
-        if (loaded?.kind === "doc") {
-          ed.setDoc(loaded.doc)
-        } else if (loaded?.kind === "legacyMarkdown") {
-          ed.setText(loaded.markdown)
-        }
+        const key = effectiveDraftStorageKey
+        const loaded = loadMessageInputDraftV2(key)
+        if (loaded) showStoredDraft(key, loaded)
+        else settledDraftRef.current = { key, text: "" }
       }
       const editor = ed.getEditor()
       setComposerEmpty(editor ? isComposerEmpty(editor) : true)
@@ -855,6 +984,7 @@ export function MessageInput({
     editingDraftBlocks,
     effectiveDraftStorageKey,
     hydrateFromBlocks,
+    showStoredDraft,
   ])
 
   // Focus the composer the moment the editor exists and this tab is active, so
@@ -1131,13 +1261,11 @@ export function MessageInput({
         clearAttachments()
         historyIndexRef.current = null
         historyDraftRef.current = null
-        const loaded = effectiveDraftStorageKey
-          ? loadMessageInputDraftV2(effectiveDraftStorageKey)
-          : null
-        if (loaded?.kind === "doc") {
-          ed.setDoc(loaded.doc)
-        } else if (loaded?.kind === "legacyMarkdown") {
-          ed.setText(loaded.markdown)
+        if (effectiveDraftStorageKey) {
+          showStoredDraft(
+            effectiveDraftStorageKey,
+            loadMessageInputDraftV2(effectiveDraftStorageKey)
+          )
         } else {
           ed.clear()
         }
@@ -1156,6 +1284,7 @@ export function MessageInput({
     clearAttachments,
     effectiveDraftStorageKey,
     restoreDraftImages,
+    showStoredDraft,
   ])
 
   useEffect(() => {
@@ -1184,6 +1313,14 @@ export function MessageInput({
             { append: true }
           )
           setComposerEmpty(isComposerEmpty(editor))
+          // 退回来的这条不一定真没送到，送到过的话要写明
+          setRestoredText(handle?.getText() || null)
+        }
+      } else if ("dropSkill" in payload) {
+        const editor = handle?.getEditor()
+        if (editor) {
+          removeExpertReference(editor, payload.dropSkill)
+          setComposerEmpty(isComposerEmpty(editor))
         }
       } else if (handle) {
         if (payload.mode === "append") {
@@ -1199,11 +1336,16 @@ export function MessageInput({
             `${blankLineAfter(existing)}${payload.text}\n\n`
           )
         } else {
-          handle.setText(payload.text)
+          const editor = handle.getEditor()
+          const writtenSince =
+            payload.since !== undefined &&
+            editedAtRef.current > payload.since &&
+            !!editor &&
+            !isComposerEmpty(editor)
+          if (!writtenSince) handle.setText(payload.text)
           // Prepend the skill as the leading invocation badge, so the sent
           // message opens with `${prefix}${id}`.
           if (payload.skill) {
-            const editor = handle.getEditor()
             if (editor) {
               applyExpertReference(editor, {
                 refType: "skill",
@@ -1259,9 +1401,12 @@ export function MessageInput({
         historyIndexRef.current = null
         historyDraftRef.current = null
       }
-      scheduleDraftSave()
+      editedAtRef.current = performance.now()
+      if (!applyingStoredDraftRef.current) scheduleDraftSave()
     }
     syncComposerEmpty()
+    // 跟着别的标签页变的，不是在这里打的「/」，不弹菜单
+    if (applyingStoredDraftRef.current === "follow") return
     detectSlashTriggerRef.current?.()
   }, [syncComposerEmpty, scheduleDraftSave])
 
@@ -1318,9 +1463,11 @@ export function MessageInput({
         ?.commands.focus(direction === "older" ? "start" : "end")
       applyingHistoryRef.current = false
       historyIndexRef.current = step.index
+      // 翻回自己的草稿了：翻历史这期间别的标签页可能把它发出去了
+      if (step.index === null) followStoredDraft()
       return true
     },
-    [flushDraftSave, getSentHistory, isEditingQueueItem]
+    [flushDraftSave, followStoredDraft, getSentHistory, isEditingQueueItem]
   )
 
   const handleComposerReady = useCallback(() => {
@@ -1428,7 +1575,17 @@ export function MessageInput({
       name: image.name,
       mimeType: image.mimeType,
     }))
+    // 和存着的一样就不用再存：刚读回来的又写一遍，会把别的标签页这期间发出去、
+    // 清掉的写回来
+    const signature = imageSignature(images)
+    if (storedImagesRef.current.signature === signature) return
+    const stored = {
+      signature,
+      ids: new Set(images.map((image) => image.id)),
+    }
+    storedImagesRef.current = stored
     void saveDraftImages(key, images).then(({ dropped, failed }) => {
+      for (const image of failed ? images : dropped) stored.ids.delete(image.id)
       const warned = warnedDraftImageIdsRef.current
       const fresh = (failed ? images : dropped).filter(
         (image) => !warned.has(image.id)
@@ -2203,7 +2360,18 @@ export function MessageInput({
     closeSlashMenu()
     historyIndexRef.current = null
     historyDraftRef.current = null
+    setRestoredText(null)
   }, [clearAttachments, closeSlashMenu])
+
+  /** 这条已经交出去了（发送、排队、插进这一轮）：存着的草稿当场清掉。不能等清空
+   *  输入框以后 300ms 的那次保存——这中间切走、关标签，它就又回到输入框里。 */
+  const clearSentDraftStorage = useCallback(() => {
+    const key = effectiveDraftStorageKey
+    if (!key) return
+    if (!settledDraftRef.current?.kept) clearSentMessageInputDraft(key)
+    settledDraftRef.current = { key, text: "" }
+    clearDraftImages(key)
+  }, [effectiveDraftStorageKey])
 
   // Async steering must compare against the current draft, including images
   // added or removed while delivery was awaiting confirmation.
@@ -2274,7 +2442,7 @@ export function MessageInput({
       onEnqueue(draft, showModeSelector ? effectiveModeId : null)
       // 图片跟着这条进了排队区，存着的草稿图片同步清掉（#2753）：草稿图片
       // 还在读的时候同步保存那一步会跳过，读回来会把图又放回输入框。
-      if (effectiveDraftStorageKey) clearDraftImages(effectiveDraftStorageKey)
+      clearSentDraftStorage()
       resetComposer()
       return
     }
@@ -2290,10 +2458,7 @@ export function MessageInput({
     }
 
     onSend(draft, showModeSelector ? effectiveModeId : null)
-    if (effectiveDraftStorageKey) {
-      clearMessageInputDraftV2(effectiveDraftStorageKey)
-      clearDraftImages(effectiveDraftStorageKey)
-    }
+    clearSentDraftStorage()
     resetComposer()
   }, [
     disabled,
@@ -2312,7 +2477,7 @@ export function MessageInput({
     onSend,
     effectiveModeId,
     showModeSelector,
-    effectiveDraftStorageKey,
+    clearSentDraftStorage,
     resetComposer,
   ])
 
@@ -2353,6 +2518,7 @@ export function MessageInput({
         editorRef.current?.getEditor() === sentEditor &&
         JSON.stringify(current.buildDraft()) === JSON.stringify(draft)
       ) {
+        clearSentDraftStorage()
         resetComposer()
       }
     }
@@ -2401,6 +2567,7 @@ export function MessageInput({
     showModeSelector,
     effectiveModeId,
     effectiveDraftStorageKey,
+    clearSentDraftStorage,
     resetComposer,
     steerChannel,
     t,
@@ -3099,6 +3266,13 @@ export function MessageInput({
             >
               {/* #2161：离线时写明「离线，联网后发送」。 */}
               <ComposerOfflineHint />
+              {restoredText !== null && (
+                <ComposerMaybeSentHint
+                  tabId={attachmentTabId ?? null}
+                  conversationId={contextConversationId ?? null}
+                  text={restoredText}
+                />
+              )}
               {/* Cowork fork: the device this conversation's agent works on. */}
               <ConversationDeviceBadge tabId={attachmentTabId ?? null} />
               <ComposerContextUsage

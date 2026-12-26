@@ -2,9 +2,9 @@
 
 /**
  * The extra tools codeg hands an agent inside a conversation, as one panel:
- * live feedback, ask-user-question, get-session-info, the built-in browser
- * (and, inside it, running code), and the two create-from-chat writers. All of
- * them are injected by `codeg-mcp` when an agent starts, so what the user is
+ * live feedback, ask-user-question, get-session-info, computer use, and the
+ * two create-from-chat writers (the built-in browser's two switches are on the
+ * browser page, `browser-tools-settings.tsx`). All of them are injected by `codeg-mcp` when an agent starts, so what the user is
  * really deciding here is one thing — how much of the app an agent may reach
  * from a conversation.
  *
@@ -19,10 +19,10 @@
  * and had drifted into calling three of them by different names.
  *
  * Persistence stays split the way the backend has it — `feedback.enabled`,
- * `question.enabled`, `session_info.enabled`, `browser_tools.*`,
+ * `question.enabled`, `session_info.enabled`,
  * `computer_tools.enabled`, `chat_authoring.*` and `dispatch.allow_answer`
  * (#1730, which also carries the three dispatcher-watch settings of #1910)
- * remain seven endpoints. Save
+ * remain six endpoints. Save
  * writes only the groups whose value actually moved, so a
  * failing endpoint can't roll back its neighbours, and a group whose *load*
  * failed (its switch is showing a default, not what is stored) is left alone
@@ -48,7 +48,6 @@ import {
 } from "@/lib/agent-tool-groups"
 import { subscribe } from "@/lib/platform"
 import {
-  BROWSER_TOOLS_SETTINGS_CHANGED_EVENT,
   CHAT_AUTHORING_SETTINGS_CHANGED_EVENT,
   DISPATCH_SETTINGS_CHANGED_EVENT,
 } from "@/lib/types"
@@ -62,19 +61,16 @@ import {
   type ComputerToolsSettings,
 } from "@/lib/computer/types"
 import {
-  getBrowserToolsSettings,
   getChatAuthoringSettings,
   getDispatchSettings,
   getFeedbackSettings,
   getQuestionSettings,
   getSessionInfoSettings,
-  setBrowserToolsSettings,
   setChatAuthoringSettings,
   setDispatchSettings,
   setFeedbackSettings,
   setQuestionSettings,
   setSessionInfoSettings,
-  type BrowserToolsSettings,
   type ChatAuthoringSettings,
   type DispatchSettings,
   type DispatchSettingsPatch,
@@ -82,15 +78,13 @@ import {
 import { toErrorMessage } from "@/lib/app-error"
 import { primeFeedbackEnabled } from "@/hooks/use-feedback-enabled"
 
-/** One field per switch, flattened across the five backend groups. */
+/** One field per switch, flattened across the backend groups. */
 interface AgentToolValues {
   feedback: boolean
   question: boolean
   sessionInfo: boolean
   /** 「允许调度员代答」（#1730，`dispatch.allow_answer`）。 */
   dispatchAnswer: boolean
-  browserTools: boolean
-  browserEval: boolean
   computer: boolean
   automations: boolean
   workTasks: boolean
@@ -107,17 +101,15 @@ const DEFAULTS: AgentToolValues = {
   question: true,
   sessionInfo: true,
   dispatchAnswer: true,
-  browserTools: false,
-  browserEval: false,
   computer: false,
   automations: false,
   workTasks: false,
 }
 
 /** The rows, in the order they read: what an agent may say to you, what it may
- *  look up, what it may do with the browser, what it may write.
+ *  look up, what it may write.
  *
- *  Presentation (name, one-liner, paragraph, icon, which switch gates which)
+ *  Presentation (name, one-liner, paragraph, icon)
  *  comes from `lib/agent-tool-groups`, which the status-bar codeg-mcp popover
  *  reads too — the two surfaces had drifted into calling three of the same
  *  switches by different names, and one table is the only fix that stays
@@ -132,8 +124,6 @@ const TOOL_ROWS = [
     slug: "dispatch_answer",
     id: "agent-tools-dispatch-answer",
   },
-  { key: "browserTools", slug: "browser", id: "agent-tools-browser" },
-  { key: "browserEval", slug: "browser_eval", id: "agent-tools-browser-eval" },
   { key: "computer", slug: "computer", id: "agent-tools-computer" },
   { key: "automations", slug: "automations", id: "agent-tools-automations" },
   { key: "workTasks", slug: "taskboard", id: "agent-tools-work-tasks" },
@@ -142,12 +132,6 @@ const TOOL_ROWS = [
   slug: string
   id: string
 }>
-
-/** Slug → the form field it edits, for resolving a `requires` relation (which
- *  is expressed in slugs, because the backend sends it that way) back to a
- *  row of this form. */
-const FIELD_OF_SLUG: Record<string, keyof AgentToolValues | undefined> =
-  Object.fromEntries(TOOL_ROWS.map((row) => [row.slug, row.key]))
 
 /**
  * 调度员巡检三项（#1910），和「允许调度员代答」同一个接口。两个分钟数按输入框
@@ -250,7 +234,6 @@ export function AgentToolsSettingsSection() {
    * about another's read. */
   const remoteGenRef = useRef({
     chat: 0,
-    browser: 0,
     computer: 0,
     dispatch: 0,
   })
@@ -259,23 +242,15 @@ export function AgentToolsSettingsSection() {
     let cancelled = false
     void (async () => {
       const gen = { ...remoteGenRef.current }
-      const [
-        feedback,
-        question,
-        sessionInfo,
-        browserTools,
-        computer,
-        chat,
-        dispatch,
-      ] = await Promise.allSettled([
-        getFeedbackSettings(),
-        getQuestionSettings(),
-        getSessionInfoSettings(),
-        getBrowserToolsSettings(),
-        getComputerToolsSettings(),
-        getChatAuthoringSettings(),
-        getDispatchSettings(),
-      ])
+      const [feedback, question, sessionInfo, computer, chat, dispatch] =
+        await Promise.allSettled([
+          getFeedbackSettings(),
+          getQuestionSettings(),
+          getSessionInfoSettings(),
+          getComputerToolsSettings(),
+          getChatAuthoringSettings(),
+          getDispatchSettings(),
+        ])
       if (cancelled) return
 
       // One endpoint being down shouldn't blank the other four switches, so
@@ -297,13 +272,6 @@ export function AgentToolsSettingsSection() {
         next.sessionInfo = sessionInfo.value.enabled
       else {
         failures.push(toErrorMessage(sessionInfo.reason))
-      }
-      if (browserTools.status === "fulfilled") {
-        next.browserTools = browserTools.value.enabled
-        next.browserEval = browserTools.value.eval
-      } else {
-        failures.push(toErrorMessage(browserTools.reason))
-        failed.push("browserTools", "browserEval")
       }
       if (computer.status === "fulfilled")
         next.computer = computer.value.enabled
@@ -336,9 +304,6 @@ export function AgentToolsSettingsSection() {
         ...(moved.chat !== gen.chat
           ? { automations: prev.automations, workTasks: prev.workTasks }
           : {}),
-        ...(moved.browser !== gen.browser
-          ? { browserTools: prev.browserTools, browserEval: prev.browserEval }
-          : {}),
         ...(moved.computer !== gen.computer ? { computer: prev.computer } : {}),
         ...(moved.dispatch !== gen.dispatch
           ? { dispatchAnswer: prev.dispatchAnswer }
@@ -358,9 +323,6 @@ export function AgentToolsSettingsSection() {
       const told: Array<keyof AgentToolValues> = [
         ...(moved.chat !== gen.chat
           ? (["automations", "workTasks"] as const)
-          : []),
-        ...(moved.browser !== gen.browser
-          ? (["browserTools", "browserEval"] as const)
           : []),
         ...(moved.computer !== gen.computer ? (["computer"] as const) : []),
       ]
@@ -417,50 +379,6 @@ export function AgentToolsSettingsSection() {
       })
       // Transport not ready is not a reason to break the form; it just means
       // this window keeps whatever it loaded.
-      .catch(() => {})
-    return () => {
-      disposed = true
-      unsubscribe?.()
-    }
-  }, [])
-
-  /**
-   * The same convergence for the two browser switches, which are two keys of
-   * one record and now have the same two editors: this form, which writes the
-   * pair, and the popover, which writes one key. Without it a form left open
-   * since before a popover toggle submits its stale value for the switch the
-   * user never touched and silently reverts it.
-   */
-  useEffect(() => {
-    let disposed = false
-    let unsubscribe: (() => void) | undefined
-    void subscribe<BrowserToolsSettings>(
-      BROWSER_TOOLS_SETTINGS_CHANGED_EVENT,
-      (remote) => {
-        remoteGenRef.current.browser += 1
-        setUnread(known(["browserTools", "browserEval"]))
-        const incoming = {
-          browserTools: remote.enabled,
-          browserEval: remote.eval,
-        }
-        const current = valuesRef.current
-        const base = baselineRef.current
-        setValues((prev) => ({
-          ...prev,
-          ...(current.browserTools === base.browserTools
-            ? { browserTools: incoming.browserTools }
-            : {}),
-          ...(current.browserEval === base.browserEval
-            ? { browserEval: incoming.browserEval }
-            : {}),
-        }))
-        setBaseline((prev) => ({ ...prev, ...incoming }))
-      }
-    )
-      .then((fn) => {
-        if (disposed) fn()
-        else unsubscribe = fn
-      })
       .catch(() => {})
     return () => {
       disposed = true
@@ -570,8 +488,6 @@ export function AgentToolsSettingsSection() {
     values.question !== baseline.question ||
     values.sessionInfo !== baseline.sessionInfo ||
     values.dispatchAnswer !== baseline.dispatchAnswer ||
-    values.browserTools !== baseline.browserTools ||
-    values.browserEval !== baseline.browserEval ||
     values.computer !== baseline.computer ||
     values.automations !== baseline.automations ||
     values.workTasks !== baseline.workTasks
@@ -629,23 +545,6 @@ export function AgentToolsSettingsSection() {
             dispatchOutcome.watch = watchFrom(applied)
             return { dispatchAnswer: applied.allow_answer }
           })
-        )
-      }
-      if (
-        values.browserTools !== baseline.browserTools ||
-        values.browserEval !== baseline.browserEval
-      ) {
-        writes.push(
-          setBrowserToolsSettings({
-            enabled: values.browserTools,
-            // What the row shows while the group is off, sent as what it
-            // shows. The backend drops it too; agreeing with it here is what
-            // keeps the switch from springing back on after a save.
-            eval: values.browserEval && values.browserTools,
-          }).then((applied) => ({
-            browserTools: applied.enabled,
-            browserEval: applied.eval,
-          }))
         )
       }
       if (values.computer !== baseline.computer) {
@@ -730,14 +629,11 @@ export function AgentToolsSettingsSection() {
           const meta = AGENT_TOOL_GROUPS[row.slug]
           if (!meta) return null
           if (row.key === "dispatchAnswer" && dispatchMissing) return null
-          // A row that only means anything while another is on: shown off and
-          // not touchable until it is.
-          const gate = meta.requires ? FIELD_OF_SLUG[meta.requires] : undefined
           // 电脑操作只在开放了它的地方有：服务器没开放时关着的显示关、置灰；
           // 开着的还能关掉（只能关、不能开），免得服务器以后开放时自己生效。
           const unserved = row.slug === "computer" && !computerServed
           const lockedOff = unserved && !values[row.key]
-          const available = (!gate || values[gate]) && !lockedOff
+          const available = !lockedOff
           return (
             <Fragment key={row.key}>
               <SettingRow

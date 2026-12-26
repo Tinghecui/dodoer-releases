@@ -21,6 +21,7 @@ vi.mock("next-intl", () => ({
 const acp = vi.hoisted(() => ({
   setActiveKey: (() => {}) as (key: string | null) => void,
   releaseActiveKey: (() => {}) as (key: string) => void,
+  registerSurfaceReconnect: () => () => {},
   touchActivity: (() => {}) as (key: string) => void,
   detach: (() => Promise.resolve()) as (key: string) => Promise<void>,
 }))

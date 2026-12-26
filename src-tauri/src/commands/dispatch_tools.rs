@@ -158,12 +158,15 @@ impl SessionLauncher for ManagerLauncher {
             .map_err(|e| e.to_string())?;
         // 新会话和页面上新开的一样，套这个智能体的默认模型和模式
         // （`session_prefs`）；调度员指定了模型时用它指定的。
+        let named =
+            crate::acp::claude_named_model::of_launch(agent, &runtime_env, Some(working_dir));
         let prefs = crate::acp::session_prefs::resolve_connect_prefs(
             &self.db.conn,
             agent,
             None,
             None,
             std::collections::BTreeMap::new(),
+            named.as_ref(),
         )
         .await;
         let mut config = prefs.config_values;

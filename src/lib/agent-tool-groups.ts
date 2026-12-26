@@ -18,7 +18,8 @@ import {
  * Two surfaces render this list: the codeg-mcp popover in the bottom-right of
  * the workspace (`components/layout/status-bar-mcp.tsx`) and the "tools an
  * agent may use" panel in Collaboration settings
- * (`components/settings/agent-tools-settings.tsx`). They used to hold a table
+ * (`components/settings/agent-tools-settings.tsx`; the two browser rows are on
+ * the browser page, `components/settings/browser-tools-settings.tsx`). They used to hold a table
  * each, in two message namespaces, and had drifted into calling three of the
  * same switches by different names — which reads as three switches that are
  * not the same switch. One table, one namespace: the drift is not a bug to fix
@@ -51,7 +52,11 @@ type AgentToolCopy =
 /** Spelled as a union of literal keys rather than `string`, because that is
  *  what `useTranslations` checks against: a widened `string` compiles here
  *  and fails at every call site. */
-type AgentToolMessageKey = `${AgentToolCopy}.${"label" | "short" | "hint"}`
+type AgentToolMessageKey =
+  | `${AgentToolCopy}.${"label" | "short" | "hint"}`
+  // 网页版的说法：少了「可在下面改成每次都问」那半句，那一页在网页版没有
+  // 这个选项（设置页体检第 1 条）
+  | "browserEval.hintWeb"
 
 export interface AgentToolGroupPresentation {
   /** The switch's name. Both surfaces show this one. */
@@ -143,6 +148,18 @@ export const AGENT_TOOL_GROUPS: Record<
     hint: "taskboard.hint",
     icon: ListTodo,
   },
+}
+
+/**
+ * 设置面板里这个开关下面那段说明用哪个键。只有 `browser_eval` 分环境：桌面
+ * 版指到同一页下面的「在页面上运行代码」那一项，网页版没有那一项，不提。
+ */
+export function agentToolHintKey(
+  slug: string,
+  desktop: boolean
+): AgentToolMessageKey | undefined {
+  if (slug === "browser_eval" && !desktop) return "browserEval.hintWeb"
+  return AGENT_TOOL_GROUPS[slug]?.hint
 }
 
 /** The i18n namespace every key above lives in. */

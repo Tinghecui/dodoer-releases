@@ -446,6 +446,20 @@ async fn an_aborted_handoff_resumes_without_losing_a_line() {
     h.shutdown().await;
 }
 
+/// 在对话里打 `/model <型号>` 和在页面上选一样，算亲手选的；别的话不算，别的智能体也不算。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_typed_model_command_counts_as_a_pick() {
+    let mut h = Harness::start().await;
+    h.turn("/model sonnet").await;
+    assert!(!h.state.read().await.model_picked, "另一种智能体");
+    h.state.write().await.agent_type = AgentType::ClaudeCode;
+    h.turn("用 /model sonnet 换").await;
+    assert!(!h.state.read().await.model_picked, "只是提到");
+    h.turn("/model sonnet").await;
+    assert!(h.state.read().await.model_picked);
+    h.shutdown().await;
+}
+
 /// 交出时读端已经停了：这时排在会话队列里的一条配置项更新让配置项「漂了」，也不能马上
 /// 发请求把它改回来（应答读不到，空闲循环就卡死了）。留到交接中止、读端恢复以后再改回来。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

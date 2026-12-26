@@ -41,3 +41,17 @@ export async function takePendingDeepLink(): Promise<PendingDeepLink | null> {
     return null
   }
 }
+
+/**
+ * The in-app address that opens one conversation: the query string
+ * `DeepLinkBootstrap` reads on load. Relative to the origin, so it opens on
+ * whatever host this page was served from.
+ */
+export function conversationDeepLinkPath(target: PendingDeepLink): string {
+  const params = new URLSearchParams({
+    folderId: String(target.folderId),
+    conversationId: String(target.conversationId),
+    agent: target.agent,
+  })
+  return `/workspace?${params.toString()}`
+}

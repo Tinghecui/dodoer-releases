@@ -21,6 +21,7 @@ pub mod chat_authoring;
 pub mod chat_channel;
 /// How long Claude Code keeps its transcripts (Backup panel notice).
 pub mod claude_retention;
+pub mod claude_settings;
 /// The `codeg-cli` access switch (desktop; the server's is a web handler).
 #[cfg(feature = "tauri-runtime")]
 pub mod cli_access;

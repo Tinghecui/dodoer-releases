@@ -32,7 +32,7 @@ import {
   Trash2,
   X,
 } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { create } from "zustand"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -53,7 +53,17 @@ import {
   type TeamComment,
   type TeamCommentsPage,
   type CoworkTeamSummary,
+  type TeamUser,
 } from "@/lib/cowork/team"
+import { useCoworkText } from "@/lib/cowork/i18n"
+import { useInboxItemsSupported } from "@/lib/cowork/inbox-items"
+import {
+  CommentMentionPicker,
+  applyMention,
+  mentionMatches,
+  mentionQuery,
+  useMentionCandidates,
+} from "./comment-mention-picker"
 import { noteTeamError, teamErrorText } from "@/lib/cowork/team-errors"
 import {
   loadMessageInputDraft,
@@ -188,6 +198,8 @@ interface SessionCommentsApi {
   setTarget: (target: CommentTarget | null) => void
   add: (body: string) => Promise<boolean>
   addError: CommentActionError | null
+  /** 上一条留言里 @ 了、但看不到这个会话、所以没通知到的人（抢先版收件箱第二步）。 */
+  mentionSkipped?: TeamUser[]
   sending: boolean
   remove: (commentId: string) => void
   /** 马上重新拉一次留言（读取失败时的「重试」）。 */
@@ -322,6 +334,7 @@ export function useSessionComments(
   const [error, setError] = useState<string | null>(null)
   const [target, setTargetState] = useState<CommentTarget | null>(null)
   const [addError, setAddError] = useState<CommentActionError | null>(null)
+  const [mentionSkipped, setMentionSkipped] = useState<TeamUser[]>([])
   const [sending, setSending] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const unreadSummary = useUnreadSummary(owner, id, mine)
@@ -426,6 +439,7 @@ export function useSessionComments(
       if (!text) return false
       setSending(true)
       setAddError(null)
+      setMentionSkipped([])
       const sentTarget = target
       const options: { seq?: number; replyTo?: string; seenUpTo?: number } = {}
       if (sentTarget?.kind === "entry") options.seq = sentTarget.seq
@@ -434,8 +448,9 @@ export function useSessionComments(
       const seen = shown.current
       options.seenUpTo = seen?.key === `${owner}/${id}` ? seen.maxId : 0
       try {
-        await teamCommentAdd(owner, id, text, options)
+        const added = await teamCommentAdd(owner, id, text, options)
         if (!alive.current) return true
+        setMentionSkipped(added.mentionSkipped ?? [])
         // 只清掉这次发出去的目标；发送期间改选的新目标留着。
         if (targetRef.current === sentTarget) setTarget(null)
         setReloadKey((k) => k + 1)
@@ -549,6 +564,7 @@ export function useSessionComments(
     setTarget,
     add,
     addError,
+    mentionSkipped,
     sending,
     remove,
     retry,
@@ -829,6 +845,32 @@ export function CommentComposer({
       notifyCommentDraft(key, shrink)
     })
   }, [api, text, draftKey])
+  // @ 人（抢先版收件箱第二步 4d）：光标前面正在打一个 @ 时弹出能提到的人；
+  // Esc 收起这一次。选了以后光标放到插进去的名字后面。老控制面不认 @（不会
+  // 通知任何人），不弹。
+  const ct = useCoworkText()
+  const locale = useLocale()
+  const mentionsOn = useInboxItemsSupported()
+  const [caret, setCaret] = useState<number | null>(null)
+  const [mentionClosed, setMentionClosed] = useState<string | null>(null)
+  const pendingCaret = useRef<number | null>(null)
+  const mention =
+    mentionsOn && caret !== null ? mentionQuery(text, caret) : null
+  const mentionKey = mention ? `${mention.start}:${mention.query}` : null
+  const mentionUsers = useMentionCandidates(mention !== null)
+  const mentionPicks =
+    mention && mentionUsers && mentionKey !== mentionClosed
+      ? mentionMatches(mentionUsers, mention.query)
+      : []
+  const pickMention = (user: TeamUser) => {
+    if (!mention || caret === null) return
+    const next = applyMention(text, caret, mention.start, user.name)
+    pendingCaret.current = next.caret
+    setText(draftKey, () => next.text)
+    setCaret(next.caret)
+  }
+  const trackCaret = (el: HTMLTextAreaElement) => setCaret(el.selectionStart)
+  const skipped = api.mentionSkipped ?? []
   const target = api.target
   // 点了「回复」「对这条留言」（包括再点一次同一条）：光标进留言框、放到字末尾，
   // 接着打的字才不会丢。每次点都是一个新的目标对象，按对象比；取消（null）和
@@ -844,6 +886,15 @@ export function CommentComposer({
     const end = el.value.length
     el.setSelectionRange(end, end)
   }, [target])
+  // 选了一个 @ 以后：文字换好了再把光标放回去。
+  useEffect(() => {
+    const at = pendingCaret.current
+    const el = textareaRef.current
+    if (at === null || !el) return
+    pendingCaret.current = null
+    el.focus()
+    el.setSelectionRange(at, at)
+  }, [text])
   return (
     <div data-comment-composer="" className="flex flex-col gap-1.5">
       {target && (
@@ -864,6 +915,9 @@ export function CommentComposer({
           </button>
         </div>
       )}
+      {mentionPicks.length > 0 && (
+        <CommentMentionPicker users={mentionPicks} onPick={pickMention} />
+      )}
       <div className="flex items-end gap-2">
         <Textarea
           ref={textareaRef}
@@ -871,8 +925,15 @@ export function CommentComposer({
           onChange={(e) => {
             const value = e.target.value
             setText(draftKey, () => value)
+            trackCaret(e.target)
           }}
+          onSelect={(e) => trackCaret(e.currentTarget)}
           onKeyDown={(e) => {
+            if (e.key === "Escape" && mentionPicks.length > 0) {
+              e.preventDefault()
+              setMentionClosed(mentionKey)
+              return
+            }
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
               e.preventDefault()
               send()
@@ -912,6 +973,23 @@ export function CommentComposer({
           {`${length}/${COMMENT_MAX_CHARS}`}
         </span>
       </div>
+      {skipped.length > 0 && (
+        <p
+          data-comment-mention-skipped=""
+          className="break-words text-[0.75rem] text-muted-foreground"
+        >
+          {ct(
+            skipped.length === 1
+              ? "commentMentionSkippedOne"
+              : "commentMentionSkippedMany",
+            {
+              names: skipped
+                .map((u) => u.label)
+                .join(/^(zh|ja)/.test(locale) ? "、" : ", "),
+            }
+          )}
+        </p>
+      )}
       {api.addError !== null && (
         <p className="break-words text-[0.75rem] text-destructive">
           {api.addError.kind === "replyGone"

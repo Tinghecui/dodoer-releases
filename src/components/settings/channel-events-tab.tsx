@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { toast } from "sonner"
 
+import { useSettingsPathLinks } from "@/components/settings/settings-path-links"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,56 +29,17 @@ import {
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import {
-  getChatEventFilter,
-  getChatEventTopLevelOnly,
-  getChatEventWebhooks,
-  setChatEventFilter,
-  setChatEventTopLevelOnly,
-  setChatEventWebhooks,
-} from "@/lib/api"
+import { getChatEventWebhooks, setChatEventWebhooks } from "@/lib/api"
+import type { ChatEventId } from "@/lib/chat-event-filter"
 import type { WebhookConfig } from "@/lib/types"
 
 const ALL_EVENT_TYPES = [
-  {
-    id: "user_prompt_sent",
-    labelKey: "userPromptSent",
-    descKey: "userPromptSentDesc",
-  },
-  {
-    id: "turn_complete",
-    labelKey: "turnComplete",
-    descKey: "turnCompleteDesc",
-  },
-  { id: "error", labelKey: "error", descKey: "errorDesc" },
-  {
-    id: "permission_request",
-    labelKey: "permissionRequest",
-    descKey: "permissionRequestDesc",
-  },
-  {
-    id: "question_request",
-    labelKey: "questionRequest",
-    descKey: "questionRequestDesc",
-  },
-] as const
-
-const ALL_IDS = ALL_EVENT_TYPES.map((e) => e.id)
-
-// Events that export user-authored content (the prompt text itself) to external
-// sinks — IM channels, webhooks, the outbound message log. They are OFF in the
-// default ("all events") filter: a null/absent filter does NOT include them, so
-// an existing install does not begin forwarding prompt text after upgrade. The
-// user must enable them deliberately, which persists an explicit filter list.
-// Mirrors the backend `DEFAULT_OFF_EVENTS` (chat_channel/event_subscriber.rs).
-const DEFAULT_OFF_IDS = new Set<string>(["user_prompt_sent"])
-const DEFAULT_ON_IDS = ALL_IDS.filter((id) => !DEFAULT_OFF_IDS.has(id))
-
-function parseFilter(arr: string[] | null): Set<string> {
-  // null = the default set (everything EXCEPT the opt-in events).
-  if (!arr) return new Set(DEFAULT_ON_IDS)
-  return new Set(arr)
-}
+  { id: "user_prompt_sent", labelKey: "userPromptSent" },
+  { id: "turn_complete", labelKey: "turnComplete" },
+  { id: "error", labelKey: "error" },
+  { id: "permission_request", labelKey: "permissionRequest" },
+  { id: "question_request", labelKey: "questionRequest" },
+] as const satisfies readonly { id: ChatEventId; labelKey: string }[]
 
 /** True when `url` is a non-empty http(s) URL. Pure — unit tested. */
 export function isValidWebhookUrl(url: string): boolean {
@@ -95,9 +57,8 @@ export function isValidWebhookUrl(url: string): boolean {
 // translated) so consumers see the exact field names they receive. The
 // permission_request example is a delegation sub-session (`session_kind:
 // "sub_session"`, naming its parent); the others are top-level sessions.
-const PAYLOAD_EXAMPLES: Record<(typeof ALL_EVENT_TYPES)[number]["id"], string> =
-  {
-    user_prompt_sent: `{
+const PAYLOAD_EXAMPLES: Record<ChatEventId, string> = {
+  user_prompt_sent: `{
   "event": "user_prompt_sent",
   "level": "info",
   "title": "User Message",
@@ -114,7 +75,7 @@ const PAYLOAD_EXAMPLES: Record<(typeof ALL_EVENT_TYPES)[number]["id"], string> =
   "parent_conversation_title": null,
   "source": "codeg"
 }`,
-    turn_complete: `{
+  turn_complete: `{
   "event": "turn_complete",
   "level": "info",
   "title": "Turn Complete",
@@ -131,7 +92,7 @@ const PAYLOAD_EXAMPLES: Record<(typeof ALL_EVENT_TYPES)[number]["id"], string> =
   "parent_conversation_title": null,
   "source": "codeg"
 }`,
-    error: `{
+  error: `{
   "event": "error",
   "level": "error",
   "title": "Agent Error",
@@ -148,7 +109,7 @@ const PAYLOAD_EXAMPLES: Record<(typeof ALL_EVENT_TYPES)[number]["id"], string> =
   "parent_conversation_title": null,
   "source": "codeg"
 }`,
-    permission_request: `{
+  permission_request: `{
   "event": "permission_request",
   "level": "warning",
   "title": "Permission Request",
@@ -165,7 +126,7 @@ const PAYLOAD_EXAMPLES: Record<(typeof ALL_EVENT_TYPES)[number]["id"], string> =
   "parent_conversation_title": "Refactor the auth module",
   "source": "codeg"
 }`,
-    question_request: `{
+  question_request: `{
   "event": "question_request",
   "level": "warning",
   "title": "Agent Question",
@@ -182,23 +143,22 @@ const PAYLOAD_EXAMPLES: Record<(typeof ALL_EVENT_TYPES)[number]["id"], string> =
   "parent_conversation_title": null,
   "source": "codeg"
 }`,
-  }
+}
 
+/**
+ * 「消息渠道」里的 Webhook 标签：往哪些地址推、推出去的 JSON 长什么样。推送
+ * 哪些事件在「设置 → 通知」的「机器人」一列里选，渠道和 Webhook 共用。
+ */
 export function ChannelEventsTab() {
   const t = useTranslations("ChatChannelSettings.events")
+  const linkSettings = useSettingsPathLinks()
   const ime = useImeGuard()
-  const [enabledEvents, setEnabledEvents] = useState<Set<string>>(
-    new Set(DEFAULT_ON_IDS)
-  )
   const [webhooks, setWebhooks] = useState<WebhookConfig[]>([])
-  const [topLevelOnly, setTopLevelOnly] = useState(false)
   const [loading, setLoading] = useState(true)
   // True when the initial config fetch failed. We then refuse to render the
   // controls and surface a retry instead — saving from the still-default state
-  // would persist a stale snapshot and clobber the real (unread) config, e.g.
-  // overwrite the stored event filter or drop existing webhooks.
+  // would persist a stale snapshot and drop the existing webhooks.
   const [loadError, setLoadError] = useState(false)
-  const [saving, setSaving] = useState(false)
   const [activeTab, setActiveTab] = useState("webhooks")
 
   // Add/edit dialog state. `editingIndex === null` means "adding".
@@ -218,15 +178,9 @@ export function ChannelEventsTab() {
   const loadConfig = useCallback(() => {
     setLoading(true)
     setLoadError(false)
-    Promise.all([
-      getChatEventFilter(),
-      getChatEventWebhooks(),
-      getChatEventTopLevelOnly(),
-    ])
-      .then(([filter, hooks, topLevel]) => {
-        setEnabledEvents(parseFilter(filter))
+    getChatEventWebhooks()
+      .then((hooks) => {
         setWebhooks(hooks)
-        setTopLevelOnly(topLevel)
         setLoadError(false)
       })
       .catch(() => setLoadError(true))
@@ -236,52 +190,6 @@ export function ChannelEventsTab() {
   useEffect(() => {
     loadConfig()
   }, [loadConfig])
-
-  const handleToggle = useCallback(
-    async (eventId: string, checked: boolean) => {
-      setSaving(true)
-      try {
-        const next = new Set(enabledEvents)
-        if (checked) {
-          next.add(eventId)
-        } else {
-          next.delete(eventId)
-        }
-        // Collapse to the null "default" sentinel ONLY when the selection is
-        // exactly the default-on set. Any other selection (an opt-in event
-        // enabled, or a default-on event disabled) must persist as an explicit
-        // list so it round-trips — null would otherwise re-exclude opt-in
-        // events on reload (see backend DEFAULT_OFF_EVENTS).
-        const isDefault =
-          next.size === DEFAULT_ON_IDS.length &&
-          DEFAULT_ON_IDS.every((id) => next.has(id))
-        await setChatEventFilter(isDefault ? null : [...next])
-        setEnabledEvents(next)
-        toast.success(t("saved"))
-      } catch {
-        toast.error(t("saveFailed"))
-      } finally {
-        setSaving(false)
-      }
-    },
-    [enabledEvents, t]
-  )
-
-  const handleTopLevelOnly = useCallback(
-    async (checked: boolean) => {
-      setSaving(true)
-      try {
-        await setChatEventTopLevelOnly(checked)
-        setTopLevelOnly(checked)
-        toast.success(t("saved"))
-      } catch {
-        toast.error(t("saveFailed"))
-      } finally {
-        setSaving(false)
-      }
-    },
-    [t]
-  )
 
   // Persist the full webhook list. State is updated only on success, so a
   // failed write leaves the UI (including switches) showing the prior value.
@@ -391,45 +299,6 @@ export function ChannelEventsTab() {
 
   return (
     <div className="space-y-4">
-      <p className="text-xs text-muted-foreground">{t("description")}</p>
-
-      <section className="space-y-1">
-        {ALL_EVENT_TYPES.map((evt) => (
-          <div
-            key={evt.id}
-            className="flex items-center justify-between rounded-lg border bg-card px-4 py-3"
-          >
-            <div className="min-w-0">
-              <div className="text-sm font-medium">{t(evt.labelKey)}</div>
-              <div className="text-xs text-muted-foreground">
-                {t(evt.descKey)}
-              </div>
-            </div>
-            <Switch
-              checked={enabledEvents.has(evt.id)}
-              disabled={saving}
-              aria-label={t(evt.labelKey)}
-              onCheckedChange={(checked) => handleToggle(evt.id, checked)}
-            />
-          </div>
-        ))}
-      </section>
-
-      <div className="flex items-center justify-between gap-4 rounded-lg border bg-card px-4 py-3">
-        <div className="min-w-0">
-          <div className="text-sm font-medium">{t("topLevelOnly")}</div>
-          <div className="text-xs text-muted-foreground">
-            {t("topLevelOnlyDesc")}
-          </div>
-        </div>
-        <Switch
-          checked={topLevelOnly}
-          disabled={saving}
-          aria-label={t("topLevelOnly")}
-          onCheckedChange={handleTopLevelOnly}
-        />
-      </div>
-
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <div className="flex items-center justify-between gap-2">
           <TabsList>
@@ -451,7 +320,7 @@ export function ChannelEventsTab() {
 
         <TabsContent value="webhooks" className="space-y-3 pt-2">
           <p className="text-xs text-muted-foreground">
-            {t("webhooksDescription")}
+            {linkSettings(t("webhooksDescription"))}
           </p>
 
           {webhooks.length === 0 ? (
@@ -521,7 +390,7 @@ export function ChannelEventsTab() {
                 application/json
               </code>
             </div>
-            <p>{t("docsNote")}</p>
+            <p>{linkSettings(t("docsNote"))}</p>
           </div>
 
           <div className="space-y-3">

@@ -117,6 +117,10 @@ const COOKIE_PREFIX: &str = "codeg-bridge-";
 /// The workbench's own cookies (locale preferences) live on the same host
 /// and are not the dev server's business either.
 const WORKBENCH_COOKIE_PREFIX: &str = "codeg.";
+/// Cowork：门户的 cookie（`cowork_session` 等）种在整个父域名上（#2298），浏览器把它带进每个
+/// 子域名，端口桥的也在内。不转给开发服务器；开发服务器回的同名 `Set-Cookie` 也不交给浏览器。
+/// 和门户 `control/src/web/server.ts` 的 `COOKIE` 对应，那边改名要一起改。
+const PORTAL_COOKIE_PREFIX: &str = "cowork_";
 /// Ports above codeg's own that the bridge takes when `CODEG_BRIDGE_PORTS`
 /// is not set.
 pub const DEFAULT_POOL_SIZE: u16 = 10;
@@ -230,6 +234,28 @@ impl BridgeConfig {
         // 没有自己的端口要躲开。
         config.reserved.clear();
         Some(config)
+    }
+
+    /// Cowork：信不信 `X-Forwarded-Proto`。`Host` 没写端口时，同源判定靠它定自己的 origin
+    /// 是 80 还是 443（https 下 Chrome 的 websocket 握手不带 `Sec-Fetch-*`，只能比 `Origin`）。
+    /// 声明了前面有反代（`CODEG_BRIDGE_PUBLIC_HOST`）时信；codeg 只有本机连得到时也信：
+    /// 听在回环地址上，或者听 unix socket（`from_values_on_unix_socket` 记成 127.0.0.1）。
+    /// 浏览器的请求到得了这里，中间必是本机的反代，CoTeam 的 nginx 用
+    /// `X-Forwarded-Proto $scheme` 盖掉浏览器发来的。只信协议：主机名和写明的端口照旧只看
+    /// `Host`，`X-Forwarded-Host` 照旧只在声明了反代时才信，所以别的主机名上的页面
+    /// （别的应用、工作台）照样对不上。
+    fn trusts_forwarded_proto(&self) -> bool {
+        self.public_host.is_some() || binds_loopback_only(&self.bind_host)
+    }
+}
+
+/// Cowork：听在 `host` 上是不是只有本机连得到：回环地址或 `localhost`。`0.0.0.0`、`::` 不算
+/// （`is_loopback_host` 算它们，那是浏览器去连它们时的说法；听在上面的，别的机器也连得到）。
+fn binds_loopback_only(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => host.eq_ignore_ascii_case("localhost"),
     }
 }
 
@@ -563,10 +589,12 @@ struct Listener {
     /// alone describes a *shape* (`auto` would claim `3000.anything`), and a
     /// shape is not a promise that codeg ever handed the name out.
     hosts: Mutex<HashSet<String>>,
-    /// Believe `X-Forwarded-Host` / `X-Forwarded-Proto`: only when the
-    /// operator declared a proxy in front (`CODEG_BRIDGE_PUBLIC_HOST`); a
-    /// page can ask its browser to send those headers, `Host` it cannot.
+    /// Believe `X-Forwarded-Host`: only when the operator declared a proxy
+    /// in front (`CODEG_BRIDGE_PUBLIC_HOST`); a page can ask its browser to
+    /// send that header, `Host` it cannot.
     trust_forwarded: bool,
+    /// Cowork：信不信 `X-Forwarded-Proto`（`BridgeConfig::trusts_forwarded_proto`）。
+    trust_forwarded_proto: bool,
     caps: Mutex<Vec<String>>,
     /// Workbench tabs holding this listener open.
     holds: Mutex<HashSet<String>>,
@@ -576,6 +604,24 @@ struct Listener {
 }
 
 impl Listener {
+    /// A listener for `target_port` under `config`, by port or by hostname
+    /// (`bridge_port: None`). Which forwarding headers it believes is settled
+    /// here, once, for both.
+    fn new(config: &BridgeConfig, target_port: u16, bridge_port: Option<u16>) -> Self {
+        Self {
+            target_port,
+            bridge_port,
+            hosts: Mutex::new(HashSet::new()),
+            trust_forwarded: config.public_host.is_some(),
+            trust_forwarded_proto: config.trusts_forwarded_proto(),
+            caps: Mutex::new(Vec::new()),
+            holds: Mutex::new(HashSet::new()),
+            last_seen: Mutex::new(Instant::now()),
+            shutdown: Mutex::new(None),
+            task: Mutex::new(None),
+        }
+    }
+
     fn has_cap(&self, cap: &str) -> bool {
         let caps = lock(&self.caps);
         caps.iter().any(|known| constant_time_eq(known.as_bytes(), cap.as_bytes()))
@@ -783,17 +829,7 @@ pub async fn open(
             }
         };
         let bridge_port = socket.local_addr().map(|a| a.port()).unwrap_or(port);
-        let listener = Arc::new(Listener {
-            target_port,
-            bridge_port: Some(bridge_port),
-            hosts: Mutex::new(HashSet::new()),
-            trust_forwarded: config.public_host.is_some(),
-            caps: Mutex::new(Vec::new()),
-            holds: Mutex::new(HashSet::new()),
-            last_seen: Mutex::new(Instant::now()),
-            shutdown: Mutex::new(None),
-            task: Mutex::new(None),
-        });
+        let listener = Arc::new(Listener::new(&config, target_port, Some(bridge_port)));
         // Armed before it is published, so a `configure(None)` that drains
         // the map right after publication finds a listener it can close.
         serve(socket, listener.clone());
@@ -863,17 +899,7 @@ fn open_by_host(
         match listeners.get(&target_port) {
             Some(existing) => (existing.clone(), false),
             None => {
-                let listener = Arc::new(Listener {
-                    target_port,
-                    bridge_port: None,
-                    hosts: Mutex::new(HashSet::new()),
-                    trust_forwarded: config.public_host.is_some(),
-                    caps: Mutex::new(Vec::new()),
-                    holds: Mutex::new(HashSet::new()),
-                    last_seen: Mutex::new(Instant::now()),
-                    shutdown: Mutex::new(None),
-                    task: Mutex::new(None),
-                });
+                let listener = Arc::new(Listener::new(config, target_port, None));
                 listeners.insert(target_port, listener.clone());
                 (listener, true)
             }
@@ -1225,7 +1251,11 @@ async fn forward_request(listener: Arc<Listener>, request: Request) -> Response 
     if !presented.is_some_and(|cap| listener.has_cap(&cap)) {
         return forbidden_page();
     }
-    if !same_origin_initiator(&parts.headers, listener.trust_forwarded) {
+    if !same_origin_initiator(
+        &parts.headers,
+        listener.trust_forwarded,
+        listener.trust_forwarded_proto,
+    ) {
         return cross_origin_page();
     }
     listener.touch();
@@ -1278,11 +1308,18 @@ fn drop_request_header(name: &str) -> bool {
 /// Response headers that must not reach the browser: connection-level ones,
 /// and `X-Frame-Options` — the page is being shown in the user's own workbench
 /// on purpose (a CSP `frame-ancestors` directive goes the same way, see
-/// `without_frame_ancestors`).
+/// `without_frame_ancestors`). Cowork：还有 `Clear-Site-Data`——它清的是整个可注册域名
+/// （含所有子域名）的 cookie，员工的程序回一条就能把访客在门户的登录一起清掉。
 fn drop_response_header(name: &str) -> bool {
     matches!(
         name,
-        "connection" | "keep-alive" | "transfer-encoding" | "trailer" | "upgrade" | "x-frame-options"
+        "connection"
+            | "keep-alive"
+            | "transfer-encoding"
+            | "trailer"
+            | "upgrade"
+            | "x-frame-options"
+            | "clear-site-data"
     )
 }
 
@@ -1318,13 +1355,26 @@ async fn proxy_http(listener: &Listener, parts: Parts, body: Body) -> Response {
     };
 
     let mut out = Response::builder().status(response.status().as_u16());
-    for (name, value) in response.headers().iter() {
+    for (name, value) in browser_response_headers(response.headers(), target) {
+        out = out.header(name, value);
+    }
+    out.body(Body::from_stream(response.bytes_stream()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// What the browser gets of the dev server's response headers: no
+/// connection-level ones and no `X-Frame-Options`, a `Location` on the
+/// target as a path on the bridge origin, a CSP without `frame-ancestors`,
+/// each `Set-Cookie` kept to the bridge hostname (`host_only_set_cookie`).
+fn browser_response_headers(upstream: &HeaderMap, target: u16) -> Vec<(HeaderName, HeaderValue)> {
+    let mut out = Vec::new();
+    for (name, value) in upstream.iter() {
         if drop_response_header(name.as_str()) {
             continue;
         }
         if name == header::LOCATION {
             if let Some(rewritten) = rewrite_location(value, target) {
-                out = out.header(name, rewritten);
+                out.push((name.clone(), rewritten));
                 continue;
             }
         }
@@ -1332,14 +1382,44 @@ async fn proxy_http(listener: &Listener, parts: Parts, body: Body) -> Response {
             || name == header::CONTENT_SECURITY_POLICY_REPORT_ONLY
         {
             if let Some(kept) = without_frame_ancestors(value) {
-                out = out.header(name, kept);
+                out.push((name.clone(), kept));
             }
             continue;
         }
-        out = out.header(name, value);
+        if name == header::SET_COOKIE {
+            if let Some(kept) = host_only_set_cookie(value) {
+                out.push((name.clone(), kept));
+            }
+            continue;
+        }
+        out.push((name.clone(), value.clone()));
     }
-    out.body(Body::from_stream(response.bytes_stream()))
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    out
+}
+
+/// Cowork：开发服务器回的一条 `Set-Cookie`，交给浏览器之前去掉 `Domain` 属性，变成只对这个
+/// 端口桥的主机名有效：种不到整个域名，盖不掉门户、工作区的 cookie。名字是 `cowork_` 开头的
+/// 整条丢掉（`None`）。按字节拆：值里可能有非 ASCII，读不成字符串的也不能原样放过去。
+fn host_only_set_cookie(value: &HeaderValue) -> Option<HeaderValue> {
+    let mut parts = value.as_bytes().split(|b| *b == b';');
+    let pair = parts.next().unwrap_or_default();
+    if cookie_part_name(pair).starts_with(PORTAL_COOKIE_PREFIX.as_bytes()) {
+        return None;
+    }
+    let mut kept = vec![pair];
+    for attribute in parts {
+        if !cookie_part_name(attribute).eq_ignore_ascii_case(b"domain") {
+            kept.push(attribute);
+        }
+    }
+    HeaderValue::from_bytes(&kept.join(&b';')).ok()
+}
+
+/// The name in a cookie's `name=value` pair, or in one of its attributes
+/// (`Domain=…`, `HttpOnly`), without the whitespace around it.
+fn cookie_part_name(part: &[u8]) -> &[u8] {
+    let name = part.split(|b| *b == b'=').next().unwrap_or_default();
+    name.trim_ascii()
 }
 
 /// `Cookie` without the bridge's own cookies, and `Origin` / `Referer`
@@ -1554,11 +1634,11 @@ fn is_local_path(path: &str) -> bool {
 /// the one in the request's `Host`; a page can omit its referrer but cannot
 /// claim another origin's. Nothing to go on — an address typed in on such a
 /// deployment, or a page that hides its referrer — is refused.
-fn same_origin_initiator(headers: &HeaderMap, trust_forwarded: bool) -> bool {
+fn same_origin_initiator(headers: &HeaderMap, trust_forwarded: bool, trust_proto: bool) -> bool {
     if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
         return matches!(site.trim(), "same-origin" | "none");
     }
-    let Some(own) = request_authority(headers, trust_forwarded) else {
+    let Some(own) = request_authority(headers, trust_forwarded, trust_proto) else {
         return false;
     };
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
@@ -1589,10 +1669,19 @@ fn addressed_authority(headers: &HeaderMap, trust_forwarded: bool) -> Option<Str
     }
 }
 
-/// The same, with the default port made explicit.
-fn request_authority(headers: &HeaderMap, trust_forwarded: bool) -> Option<String> {
+/// The same, with the default port made explicit: the scheme's, https only
+/// where `X-Forwarded-Proto` is believed (`trust_proto`) and says so.
+fn request_authority(
+    headers: &HeaderMap,
+    trust_forwarded: bool,
+    trust_proto: bool,
+) -> Option<String> {
     let host = addressed_authority(headers, trust_forwarded)?;
-    let scheme = if trust_forwarded && forwarded_https(headers) { "https" } else { "http" };
+    let scheme = if trust_proto && forwarded_https(headers) {
+        "https"
+    } else {
+        "http"
+    };
     url_authority(&format!("{scheme}://{host}"))
 }
 
@@ -1669,12 +1758,14 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// The page's own cookies, re-serialized without the bridge's and without
-/// the workbench's (both share the host with the page).
+/// the workbench's (both share the host with the page), nor the portal's.
 fn foreign_cookies(headers: &HeaderMap) -> String {
     cookie_pairs(headers)
         .into_iter()
         .filter(|(name, _)| {
-            !name.starts_with(COOKIE_PREFIX) && !name.starts_with(WORKBENCH_COOKIE_PREFIX)
+            !name.starts_with(COOKIE_PREFIX)
+                && !name.starts_with(WORKBENCH_COOKIE_PREFIX)
+                && !name.starts_with(PORTAL_COOKIE_PREFIX)
         })
         .map(|(name, value)| format!("{name}={value}"))
         .collect::<Vec<_>>()
@@ -1713,11 +1804,25 @@ fn html_page(status: StatusCode, title: &str, body: &str) -> Response {
         .unwrap_or_else(|_| status.into_response())
 }
 
+/// Said to the workbench around the frame when a request is refused for want
+/// of a valid grant (`forbidden_page`): the grant is gone — codeg restarted,
+/// the listener idled away — so take a new one. A fixed word and nothing
+/// else: the page answers anyone, so it names no listener, target or
+/// capability. Posted to any origin: the page cannot know the workbench's (a
+/// portal, a public host or another port in front of it), and the word says
+/// nothing the 403 itself does not. The workbench believes it only from its
+/// own frame, on the bridge's origin (`src/components/apps/app-pane.tsx`).
+const EXPIRED_MESSAGE: &str = "codeg-bridge:expired";
+
 fn forbidden_page() -> Response {
+    let script = format!(
+        "<script>if(window.parent!==window)window.parent.postMessage({},\"*\")</script>",
+        json_for_script(EXPIRED_MESSAGE)
+    );
     html_page(
         StatusCode::FORBIDDEN,
         "This preview is no longer valid",
-        "Reopen the page from codeg to start a new preview session.",
+        &format!("Reopen the page from codeg to start a new preview session.{script}"),
     )
 }
 
@@ -1813,6 +1918,145 @@ mod tests {
         assert_eq!(cookie_value(&headers, "codeg-bridge-3083"), None);
         assert_eq!(foreign_cookies(&headers), "a=1; b=2");
         assert_eq!(foreign_cookies(&HeaderMap::new()), "");
+        // 门户的 cookie（`cowork_session` 种在整个父域名上，端口桥的子域名也带）不给开发服务器；
+        // 名字里只是含 cowork 的照转。
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_static("cowork_session=portal; c=3; app_cowork=4; cowork_x=5"),
+        );
+        assert_eq!(foreign_cookies(&headers), "a=1; b=2; c=3; app_cowork=4");
+    }
+
+    #[test]
+    fn the_portal_session_never_reaches_the_dev_server() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("cowork_session=portal; codeg-bridge-3081=c"),
+        );
+        let rewritten = rewritten_request_headers(&headers, 3000);
+        assert!(rewritten.iter().all(|(name, _)| *name != header::COOKIE));
+    }
+
+    #[test]
+    fn set_cookies_from_the_dev_server_stay_on_its_hostname() {
+        let mut upstream = HeaderMap::new();
+        for value in [
+            "sid=1; Path=/",
+            "probe=from-app; Domain=coteam.internal; Path=/; Secure",
+            "lang=en; domain=.coteam.internal",
+            "theme=dark;Path=/;DOMAIN = coteam.internal;HttpOnly",
+            "cowork_session=forged; Domain=coteam.internal; Path=/",
+            "cowork_csrf=x",
+        ] {
+            upstream.append(header::SET_COOKIE, HeaderValue::from_static(value));
+        }
+        let kept: Vec<String> = browser_response_headers(&upstream, 3000)
+            .into_iter()
+            .filter(|(name, _)| *name == header::SET_COOKIE)
+            .map(|(_, value)| value.to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                "sid=1; Path=/",
+                "probe=from-app; Path=/; Secure",
+                "lang=en",
+                "theme=dark;Path=/;HttpOnly",
+            ]
+        );
+
+        // 照浏览器的规则（RFC 6265 5.2）：属性名去掉两边的空白（空格、tab），不分大小写；
+        // 第一段没有 `=` 的无名 cookie 也照样处理它的属性。nginx 的 `proxy_cookie_domain`
+        // 认不出这几种，这一层要兜住。
+        let mut upstream = HeaderMap::new();
+        for value in [
+            "tab=1; Domain\t=coteam.internal; Path=/",
+            "space=1; domain = .coteam.internal",
+            "lead=1;\tDomain=coteam.internal",
+            "foo; Domain=coteam.internal",
+        ] {
+            upstream.append(header::SET_COOKIE, HeaderValue::from_static(value));
+        }
+        let kept: Vec<String> = browser_response_headers(&upstream, 3000)
+            .into_iter()
+            .map(|(_, value)| value.to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(kept, ["tab=1; Path=/", "space=1", "lead=1", "foo"]);
+
+        // 一条里有几个 `Domain` 时浏览器取最后一个：每个都要去掉，只去第一个不行。
+        let mut upstream = HeaderMap::new();
+        let raw = "multi=1; Domain=evil.test; Path=/; domain=coteam.internal";
+        upstream.insert(header::SET_COOKIE, HeaderValue::from_static(raw));
+        let answer = browser_response_headers(&upstream, 3000);
+        assert_eq!(answer.len(), 1);
+        assert_eq!(answer[0].1.to_str().unwrap(), "multi=1; Path=/");
+
+        // 值里有非 ASCII、读不成字符串的，也照样去掉 Domain。
+        let mut upstream = HeaderMap::new();
+        let raw = "n=你好; Domain=coteam.internal; Path=/";
+        upstream.insert(
+            header::SET_COOKIE,
+            HeaderValue::from_bytes(raw.as_bytes()).unwrap(),
+        );
+        let answer = browser_response_headers(&upstream, 3000);
+        assert_eq!(answer.len(), 1);
+        assert_eq!(answer[0].1.as_bytes(), "n=你好; Path=/".as_bytes());
+    }
+
+    #[test]
+    fn the_rest_of_the_answer_reaches_the_browser_as_before() {
+        let mut upstream = HeaderMap::new();
+        upstream.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
+        upstream.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+        upstream.insert("x-frame-options", HeaderValue::from_static("DENY"));
+        for csp in [
+            "default-src 'self'; frame-ancestors 'none'",
+            "frame-ancestors 'self'",
+            "img-src *",
+        ] {
+            upstream.append(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(csp),
+            );
+        }
+        upstream.insert(
+            header::CONTENT_SECURITY_POLICY_REPORT_ONLY,
+            HeaderValue::from_static("frame-ancestors 'none'; report-uri /csp"),
+        );
+        for location in [
+            "http://127.0.0.1:3000/next?a=1",
+            "https://elsewhere.example/x",
+        ] {
+            upstream.append(header::LOCATION, HeaderValue::from_static(location));
+        }
+        // 整个应答逐条比：处理过的头一条不多、一条不少（哪个分支漏了 `continue`，原值会再跟一份）。
+        let mut answer: Vec<String> = browser_response_headers(&upstream, 3000)
+            .into_iter()
+            .map(|(name, value)| format!("{name}: {}", value.to_str().unwrap()))
+            .collect();
+        answer.sort();
+        let mut expected = [
+            "content-type: text/html",
+            "content-security-policy: default-src 'self'",
+            "content-security-policy: img-src *",
+            "content-security-policy-report-only: report-uri /csp",
+            "location: /next?a=1",
+            "location: https://elsewhere.example/x",
+        ];
+        expected.sort();
+        assert_eq!(answer, expected);
+    }
+
+    #[test]
+    fn the_dev_server_cannot_clear_the_whole_sites_data() {
+        // `Clear-Site-Data: "cookies"` 清的是整个可注册域名的 cookie，门户的登录也在内。
+        let mut upstream = HeaderMap::new();
+        upstream.insert("clear-site-data", HeaderValue::from_static("\"cookies\""));
+        upstream.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
+        let answer = browser_response_headers(&upstream, 3000);
+        assert_eq!(answer.len(), 1);
+        assert_eq!(answer[0].0, header::CONTENT_TYPE);
     }
 
     #[test]
@@ -2190,6 +2434,7 @@ mod tests {
             bridge_port,
             hosts: Mutex::new(HashSet::new()),
             trust_forwarded: false,
+            trust_forwarded_proto: false,
             caps: Mutex::new(Vec::new()),
             holds: Mutex::new(HashSet::new()),
             last_seen: Mutex::new(Instant::now()),
@@ -2211,8 +2456,11 @@ mod tests {
             }
             headers
         };
-        let direct = |pairs: &[(&str, &'static str)]| same_origin_initiator(&headers(pairs), false);
-        let proxied = |pairs: &[(&str, &'static str)]| same_origin_initiator(&headers(pairs), true);
+        let ask = |pairs: &[(&str, &'static str)], host: bool, proto: bool| {
+            same_origin_initiator(&headers(pairs), host, proto)
+        };
+        let direct = |pairs: &[(&str, &'static str)]| ask(pairs, false, false);
+        let proxied = |pairs: &[(&str, &'static str)]| ask(pairs, true, true);
         // Fetch Metadata decides when it is there, whatever else is.
         assert!(direct(&[("sec-fetch-site", "same-origin")]));
         assert!(direct(&[("sec-fetch-site", "none")]));
@@ -2275,6 +2523,97 @@ mod tests {
     }
 
     #[test]
+    fn behind_a_local_proxy_the_scheme_is_the_proxys_word() {
+        // CoTeam 的 nginx 转来的样子：`Host $host`（不带端口）、`X-Forwarded-Proto $scheme`。
+        // https 下 Chrome 的 websocket 握手不带 `Sec-Fetch-*`，只能比 `Origin`。
+        let headers = |pairs: &[(&str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                let name = HeaderName::from_bytes(name.as_bytes()).unwrap();
+                headers.append(name, HeaderValue::from_static(value));
+            }
+            headers
+        };
+        let ask = |pairs: &[(&str, &'static str)], host: bool, proto: bool| {
+            same_origin_initiator(&headers(pairs), host, proto)
+        };
+        let local = |pairs: &[(&str, &'static str)]| ask(pairs, false, true);
+        let direct = |pairs: &[(&str, &'static str)]| ask(pairs, false, false);
+        const HOST: (&str, &str) = ("host", "p5173-a.example.test");
+        const HTTPS: (&str, &str) = ("x-forwarded-proto", "https");
+        const OWN: &str = "https://p5173-a.example.test";
+
+        // 页面自己的 websocket、POST（带 Origin），或者只带 Referer 的请求。
+        assert!(local(&[HOST, HTTPS, ("origin", OWN)]));
+        assert!(local(&[
+            HOST,
+            HTTPS,
+            ("referer", "https://p5173-a.example.test/")
+        ]));
+        // `Host` 写了端口就按它的端口比。
+        assert!(local(&[
+            ("host", "p5173-a.example.test:8443"),
+            HTTPS,
+            ("origin", "https://p5173-a.example.test:8443"),
+        ]));
+        // http 和 https 对不上：照旧拒绝。
+        assert!(!local(&[
+            HOST,
+            HTTPS,
+            ("origin", "http://p5173-a.example.test")
+        ]));
+        assert!(!local(&[HOST, ("origin", OWN)]));
+        assert!(!local(&[
+            HOST,
+            ("x-forwarded-proto", "http"),
+            ("origin", OWN)
+        ]));
+        // 别的主机名（别的应用、工作台）、别的端口、什么都没带：拒绝。
+        assert!(!local(&[
+            HOST,
+            HTTPS,
+            ("origin", "https://p3000-a.example.test")
+        ]));
+        assert!(!local(&[HOST, HTTPS, ("origin", "https://a.example.test")]));
+        assert!(!local(&[
+            HOST,
+            HTTPS,
+            ("origin", "https://p5173-a.example.test:8443"),
+        ]));
+        assert!(!local(&[HOST, HTTPS]));
+        // 只信协议：`X-Forwarded-Host` 照旧不认。
+        assert!(!local(&[
+            HOST,
+            HTTPS,
+            ("x-forwarded-host", "a.example.test"),
+            ("origin", "https://a.example.test"),
+        ]));
+        // 前面没有本机或声明了的反代：`X-Forwarded-Proto` 谁说都不算。
+        assert!(!direct(&[HOST, HTTPS, ("origin", OWN)]));
+    }
+
+    #[test]
+    fn the_scheme_is_believed_from_a_local_or_declared_proxy_only() {
+        let on = |bind: &str, public: Option<&str>| {
+            BridgeConfig::from_values(bind, 3080, None, Some("auto"), public).unwrap()
+        };
+        // 听 unix socket：只有本机的 nginx 连得到。
+        let config =
+            BridgeConfig::from_values_on_unix_socket(None, Some("p{port}-a.example.com"), None)
+                .unwrap();
+        assert!(config.trusts_forwarded_proto());
+        for bind in ["127.0.0.1", "::1", "[::1]", "localhost"] {
+            assert!(on(bind, None).trusts_forwarded_proto(), "{bind}");
+        }
+        // 任意地址、局域网地址：浏览器可能直连，这个头谁都写得了。
+        for bind in ["0.0.0.0", "::", "192.168.1.5", "10.0.0.1"] {
+            assert!(!on(bind, None).trusts_forwarded_proto(), "{bind}");
+        }
+        // 声明了前面有反代：照旧信。
+        assert!(on("0.0.0.0", Some("codeg.example.test")).trusts_forwarded_proto());
+    }
+
+    #[test]
     fn bounce_page_goes_to_the_path_and_escapes_it() {
         let page = bounce_page("/docs?x=1#top");
         assert!(page.contains("content=\"0;url=/docs?x=1#top\""));
@@ -2286,6 +2625,33 @@ mod tests {
         assert!(hostile.contains("url=/a&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""));
         assert!(hostile.contains("location.replace(\"/a\\\"\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e\")"));
         assert_eq!(hostile.matches("</script>").count(), 1);
+    }
+
+    async fn body_text(response: Response) -> String {
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&body).into_owned()
+    }
+
+    const EXPIRED_SCRIPT: &str = "<script>if(window.parent!==window)\
+        window.parent.postMessage(\"codeg-bridge:expired\",\"*\")</script>";
+
+    #[tokio::test]
+    async fn only_the_expired_page_tells_the_workbench_around_it() {
+        let expired = forbidden_page();
+        assert_eq!(expired.status(), StatusCode::FORBIDDEN);
+        assert_eq!(expired.headers()[header::CACHE_CONTROL], "no-store");
+        let body = body_text(expired).await;
+        assert!(body.contains(EXPIRED_SCRIPT), "{body}");
+        assert_eq!(body.matches("<script").count(), 1, "{body}");
+        // 别的拒绝不是授权失效，重新拿授权也没用：不发。
+        for other in [
+            cross_origin_page(),
+            bad_gateway_page(3000, &"connection refused"),
+        ] {
+            assert!(!body_text(other).await.contains("postMessage"));
+        }
     }
 
     #[test]
@@ -2483,6 +2849,115 @@ mod tests {
 
         test_support::clear_owner();
         configure(None);
+    }
+
+    /// codeg 重启前发的 cap（入口带的、cookie 里的）在新进程里都不认：回失效页，页面告诉外面
+    /// 重新拿授权，但不带出任何 cap——不管是这次带来的，还是这个监听现在有效的。
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stale_grant_gets_the_expired_page_and_no_capability() {
+        let _serial = test_support::serial().await;
+        configure(Some(host_mode_config()));
+        let me = our_uid();
+        test_support::inject_owner(move |_| Some(me));
+        let grant = open(3030, "tab-a", Some("codeg.test")).await.unwrap();
+        let cap = grant
+            .entry_path
+            .strip_prefix(ENTER_PREFIX)
+            .unwrap()
+            .to_string();
+        let listener = lock(&BRIDGE.listeners).get(&3030).cloned().unwrap();
+        let stale = "c0ffee-from-before-the-restart";
+        let entered = enter_response(&listener, stale, Some("to=/"), &HeaderMap::new());
+        let cookie = format!("{}={stale}", listener.cookie_name());
+        let request = Request::builder()
+            .uri("/")
+            .header(header::HOST, "3030.codeg.test")
+            .header(header::COOKIE, cookie)
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::empty())
+            .unwrap();
+        let forwarded = forward_request(listener, request).await;
+        test_support::clear_owner();
+        configure(None);
+        for response in [entered, forwarded] {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let body = body_text(response).await;
+            assert!(body.contains(EXPIRED_SCRIPT), "{body}");
+            assert!(!body.contains(&cap), "{body}");
+            assert!(!body.contains(stale), "{body}");
+        }
+    }
+
+    /// 按 `config` 给 `target` 开一个按主机名分流的端口桥，再照 https 页面的 websocket 握手经
+    /// nginx 转来的样子发一个请求：不带 `Sec-Fetch-*`，带 `Origin: https://<主机名>` 和
+    /// `X-Forwarded-Proto: https`，`Host` 不带端口。端口注入成别人的：过了同源判定的请求停在
+    /// 端口归属那一步（「not served by this user」），没过的是跨源页。返回 codeg 答的正文。
+    #[cfg(target_os = "linux")]
+    async fn handshake_through_nginx(config: BridgeConfig, target: u16) -> String {
+        configure(Some(config));
+        let me = our_uid();
+        test_support::inject_owner(move |_| Some(me));
+        let grant = open(target, "tab-a", Some("codeg.test")).await.unwrap();
+        let host = grant.bridge_host.clone().unwrap();
+        let cap = grant
+            .entry_path
+            .strip_prefix(ENTER_PREFIX)
+            .unwrap()
+            .to_string();
+        let listener = lock(&BRIDGE.listeners).get(&target).cloned().unwrap();
+        let request = Request::builder()
+            .uri("/ws")
+            .header(header::HOST, host.as_str())
+            .header(header::COOKIE, format!("{}={cap}", listener.cookie_name()))
+            .header(header::ORIGIN, format!("https://{host}"))
+            .header("x-forwarded-proto", "https")
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+            .body(Body::empty())
+            .unwrap();
+        test_support::inject_owner(move |_| Some(me + 1));
+        let response = forward_request(listener, request).await;
+        test_support::clear_owner();
+        configure(None);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&body).into_owned()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn behind_a_local_or_declared_proxy_a_listener_believes_the_scheme() {
+        let _serial = test_support::serial().await;
+        let auto = |bind: &str, public: Option<&str>| {
+            BridgeConfig::from_values(bind, 3080, None, Some("auto"), public).unwrap()
+        };
+        // codeg 听回环地址、听 unix socket，或者声明了前面的反代：https 的握手是页面自己的。
+        let body = handshake_through_nginx(auto("127.0.0.1", None), 3020).await;
+        assert_eq!(body, "port 3020 is not served by this user");
+        let unix =
+            BridgeConfig::from_values_on_unix_socket(None, Some("p{port}-a.example.com"), None)
+                .unwrap();
+        let body = handshake_through_nginx(unix, 3021).await;
+        assert_eq!(body, "port 3021 is not served by this user");
+        let declared = auto("0.0.0.0", Some("codeg.example.test"));
+        let body = handshake_through_nginx(declared, 3022).await;
+        assert_eq!(body, "port 3022 is not served by this user");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn without_such_a_proxy_a_listener_does_not_believe_the_scheme() {
+        let _serial = test_support::serial().await;
+        // 听任意地址、局域网地址，又没声明反代：谁都可能直连、写这个头，照旧按 http 比，拒绝。
+        for (bind, target) in [("0.0.0.0", 3023), ("192.168.1.5", 3024)] {
+            let config = BridgeConfig::from_values(bind, 3080, None, Some("auto"), None).unwrap();
+            let body = handshake_through_nginx(config, target).await;
+            assert!(body.contains("did not come from the page"), "{bind}");
+        }
     }
 }
 

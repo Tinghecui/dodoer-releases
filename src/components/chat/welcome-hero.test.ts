@@ -16,6 +16,13 @@ describe("welcomeTipsFor", () => {
     expect(keys).toContain("webService")
   })
 
+  it("模型供应商那条跟着「智能体」页走：没有这一页的窗口里不出", () => {
+    const keys = (pages: string[]) =>
+      welcomeTipsFor(false, new Set(pages)).map((tip) => tip.key)
+    expect(keys(["agents"])).toContain("modelProviders")
+    expect(keys(["appearance"])).not.toContain("modelProviders")
+  })
+
   it("门户模式只少这两条，其余顺序不变", () => {
     const all = welcomeTipsFor(false).map((tip) => tip.key)
     const portal = welcomeTipsFor(true).map((tip) => tip.key)

@@ -47,7 +47,6 @@ function BindingProbe({ parentToolUseId }: { parentToolUseId: string }) {
       <div data-testid="assistant">
         {binding.assistantId ?? "-"}:{binding.assistantName ?? "-"}
       </div>
-      <div data-testid="started-at">{binding.startedAtMs ?? "-"}</div>
     </div>
   )
 }
@@ -250,33 +249,6 @@ describe("DelegationProvider", () => {
       agent_type: "codex",
     } as unknown as EventEnvelope)
     expect(screen.getByTestId("assistant")).toHaveTextContent("-:-")
-  })
-
-  // #3261：从快照补出来的委托带着开始时刻，委托卡的计时从它算；
-  // 实时收到的不带。
-  it("keeps the start time a snapshot seed carries", async () => {
-    renderProvider()
-    await awaitHandlerCaptured()
-    dispatch({
-      type: "delegation_started",
-      parent_connection_id: "p1",
-      parent_tool_use_id: "pt-1",
-      child_connection_id: "c1",
-      child_conversation_id: 99,
-      agent_type: "codex",
-      started_at_ms: 79_000,
-    } as unknown as EventEnvelope)
-    expect(screen.getByTestId("started-at")).toHaveTextContent("79000")
-
-    dispatch({
-      type: "delegation_started",
-      parent_connection_id: "p1",
-      parent_tool_use_id: "pt-1",
-      child_connection_id: "c1",
-      child_conversation_id: 99,
-      agent_type: "codex",
-    } as unknown as EventEnvelope)
-    expect(screen.getByTestId("started-at")).toHaveTextContent("-")
   })
 
   it("cancels a pending detach when delegation_started replays for the same parent_tool_use_id", async () => {

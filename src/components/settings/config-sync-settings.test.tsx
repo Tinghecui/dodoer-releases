@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 // Flipped per-test. The panel is runtime-agnostic now, so the only thing
 // `desktop: false` can still catch here is a re-introduced `return null` gate —
@@ -11,20 +11,26 @@ const env = vi.hoisted(() => ({
   desktop: true,
   remoteId: null as string | null,
   portal: false,
+  asked: false,
 }))
 
-// 门户模式由 Cowork 信息里的 portal 决定（#1648）。
-vi.mock("@/lib/cowork/info", () => ({
-  useCoworkInfo: () =>
-    env.portal
+// 门户模式由 Cowork 信息里的 portal 决定（#1648）。`asked`：信息还没读到时
+// 就点了，被拒以后再问服务器一次，答的是不是门户。
+vi.mock("@/lib/cowork/info", () => {
+  const info = (portal: boolean) =>
+    portal
       ? {
           product: "Cowork",
           projectsRoot: null,
           portal: true,
           updateDisabled: false,
         }
-      : null,
-}))
+      : null
+  return {
+    useCoworkInfo: () => info(env.portal),
+    loadCoworkInfo: async () => info(env.portal || env.asked),
+  }
+})
 
 vi.mock("@/lib/platform", () => ({
   isDesktop: () => env.desktop,
@@ -156,6 +162,7 @@ beforeEach(() => {
   env.desktop = true
   env.remoteId = null
   env.portal = false
+  env.asked = false
   vi.mocked(getConfigSyncSettings).mockResolvedValue({ ...SAVED })
   vi.mocked(getConfigSyncState).mockResolvedValue({
     lastUploadedSha256: null,
@@ -847,6 +854,7 @@ describe("ConfigSyncSettings — portal mode blocks export and upload", () => {
   })
 
   it("explains a permission_denied export instead of echoing the server", async () => {
+    env.asked = true
     vi.mocked(exportConfigToFile).mockRejectedValue({
       code: "permission_denied",
       message:
@@ -864,6 +872,7 @@ describe("ConfigSyncSettings — portal mode blocks export and upload", () => {
   })
 
   it("explains a permission_denied upload instead of echoing the server", async () => {
+    env.asked = true
     vi.mocked(uploadConfigNow).mockRejectedValue({
       code: "permission_denied",
       message:
@@ -875,5 +884,140 @@ describe("ConfigSyncSettings — portal mode blocks export and upload", () => {
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith(t.portalUploadDisabled)
     )
+  })
+
+  // 写文件被系统拒绝，和门户拒绝导出是同一个代号（permission_denied）
+  const DENIED = {
+    code: "permission_denied",
+    message: "Permission denied",
+    detail: "Permission denied (os error 13)",
+  }
+
+  it("says the folder is not writable when that is what stopped the export", async () => {
+    vi.mocked(exportConfigToFile).mockRejectedValue(DENIED)
+    await renderLoaded()
+
+    fireEvent.click(screen.getByRole("button", { name: t.exportButton }))
+    fireEvent.click(
+      await screen.findByRole("button", { name: t.exportConfirmAction })
+    )
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError).toHaveBeenCalledWith(t.exportNoPermission)
+  })
+
+  it("does not blame a folder in a browser, which picks none", async () => {
+    env.desktop = false
+    vi.mocked(exportConfigToFile).mockRejectedValue(DENIED)
+    await renderLoaded()
+
+    fireEvent.click(screen.getByRole("button", { name: t.exportButton }))
+    fireEvent.click(
+      await screen.findByRole("button", { name: t.exportConfirmAction })
+    )
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError).toHaveBeenCalledWith(DENIED.detail)
+  })
+
+  it("does not blame the portal for an upload refused elsewhere", async () => {
+    vi.mocked(uploadConfigNow).mockRejectedValue(DENIED)
+    await renderLoaded()
+
+    fireEvent.click(screen.getByRole("button", { name: t.uploadButton }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+    expect(toastError).toHaveBeenCalledWith(DENIED.detail)
+  })
+})
+
+describe("ConfigSyncSettings — the password store cannot be used", () => {
+  const UNREADABLE = {
+    code: "io_error",
+    message: "Failed to read the config sync credentials",
+    detail: "token store /data/tokens.json is not readable JSON",
+    i18n_key: "configSync.error.credentialsUnreadable",
+  }
+  const { credentialsUnreadable, credentialsUnreadableOnServer } =
+    enMessages.configSync.error
+  const SAID = `${credentialsUnreadableOnServer} (${UNREADABLE.detail})`
+  /** What the backend answers while the store will not open. */
+  const LOCKED = {
+    ...SAVED,
+    hasPassword: false,
+    credentialsError: UNREADABLE,
+  }
+  const win = window as unknown as Record<string, unknown>
+  afterEach(() => {
+    delete win.__TAURI_INTERNALS__
+  })
+
+  it.each([
+    ["on the server", false, credentialsUnreadableOnServer],
+    ["on this computer", true, credentialsUnreadable],
+  ])(
+    "says on opening that they are out of reach: %s",
+    async (_w, app, text) => {
+      if (app) win.__TAURI_INTERNALS__ = {}
+      vi.mocked(getConfigSyncSettings).mockResolvedValue(LOCKED)
+      await renderLoaded()
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        `${text} (${UNREADABLE.detail})`
+      )
+    }
+  )
+
+  it("says nothing while they can be read, or while sync is off", async () => {
+    const { unmount } = await renderLoaded()
+    expect(screen.queryByRole("alert")).toBeNull()
+    unmount()
+
+    vi.mocked(getConfigSyncSettings).mockResolvedValue({
+      ...LOCKED,
+      enabled: false,
+    })
+    renderPanel()
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: t.webdavTitle })
+      ).not.toBeDisabled()
+    )
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("gives the same reason when testing the connection fails on it", async () => {
+    vi.mocked(getConfigSyncSettings).mockResolvedValue(LOCKED)
+    vi.mocked(testConfigSyncConnection).mockRejectedValue(UNREADABLE)
+    await renderLoaded()
+    fireEvent.click(screen.getByRole("button", { name: t.testButton }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(SAID))
+    expect(screen.getByRole("alert")).toHaveTextContent(SAID)
+  })
+
+  it("goes away once they can be read again, keeping what was typed", async () => {
+    vi.mocked(getConfigSyncSettings).mockResolvedValueOnce(LOCKED)
+    const { container } = await renderLoaded()
+    const dir = container.querySelector("#config-sync-dir") as HTMLInputElement
+    fireEvent.change(dir, { target: { value: "elsewhere" } })
+    fireEvent.click(screen.getByRole("button", { name: t.testButton }))
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+    expect(dir.value).toBe("elsewhere")
+    expect(screen.getByPlaceholderText(t.passwordKeep)).toBeInTheDocument()
+  })
+
+  /// What the backend sends when it cannot WRITE (`credentials.rs` `store`).
+  it("says why the password was not saved", async () => {
+    const detail =
+      "token store /data/tokens.json is not readable JSON: expected value; fix or remove it"
+    vi.mocked(updateConfigSyncSettings).mockRejectedValue({
+      code: "io_error",
+      message: "Failed to store the config sync credential",
+      detail,
+    })
+    const { container } = await renderLoaded()
+    const password = container.querySelector(
+      "#config-sync-password"
+    ) as HTMLInputElement
+    fireEvent.change(password, { target: { value: "s3cret" } })
+    fireEvent.click(screen.getByRole("button", { name: t.saveButton }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(detail))
+    expect(password.value).toBe("s3cret")
   })
 })

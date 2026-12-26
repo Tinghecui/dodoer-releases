@@ -1,5 +1,6 @@
 "use client"
 
+import { useSettingsPathLinks } from "@/components/settings/settings-path-links"
 import { useCallback, useEffect, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import {
@@ -461,6 +462,7 @@ function WebhookSetup({
   onRegenerate: () => void
 }) {
   const t = useTranslations("Forge")
+  const linkSettings = useSettingsPathLinks()
   const [urls, setUrls] = useState<string[] | null>(null)
   const [shown, setShown] = useState(false)
   useEffect(() => {
@@ -484,7 +486,7 @@ function WebhookSetup({
       </span>
       {urls == null ? null : urls.length === 0 ? (
         <span className="text-xs leading-5 text-muted-foreground">
-          {t("autoWebhookUrlUnavailable")}
+          {linkSettings(t("autoWebhookUrlUnavailable"))}
         </span>
       ) : (
         urls.map((url) => <CopyableField key={url} value={url} />)

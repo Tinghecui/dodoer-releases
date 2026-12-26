@@ -2652,3 +2652,65 @@ describe("withQueuedFirst", () => {
     expect(sortsFirst(conv(8, 1, { status: "pending_review" }))).toBe(false)
   })
 })
+
+describe("buildRows — working scope", () => {
+  const c = (id: number, folderId: number, kind = "regular") =>
+    ({
+      id,
+      folder_id: folderId,
+      agent_type: "claude_code",
+      kind,
+      child_count: 0,
+      pinned_at: null,
+    }) as unknown as DbConversationSummary
+  const base = {
+    workingScope: true,
+    hideEmptyFolders: true,
+    pinned: [],
+    pinnedExpanded: true,
+    orderedFolderIds: [1, 2],
+    folderExpanded: {},
+    folderTotalCounts: new Map<number, number>(),
+    foldersExpanded: true,
+    chatsExpanded: true,
+  }
+  const kinds = (rows: SidebarRow[]) =>
+    rows.map((row) =>
+      row.kind === "section"
+        ? `section:${row.section}`
+        : row.kind === "folder"
+          ? `folder:${row.folderId}`
+          : row.kind === "conversation"
+            ? `conv:${row.conversation.id}`
+            : row.kind
+    )
+
+  it("lists only folders that hold a session, and no empty Chat section", () => {
+    const rows = buildRows({
+      ...base,
+      byFolder: new Map([[2, [c(5, 2), c(6, 2)]]]),
+      chatConversations: [],
+    })
+    expect(kinds(rows)).toEqual([
+      "section:folders",
+      "folder:2",
+      "conv:5",
+      "conv:6",
+    ])
+  })
+
+  it("drops the Folders section when only chats are in hand", () => {
+    const rows = buildRows({
+      ...base,
+      byFolder: new Map(),
+      chatConversations: [c(7, 9, "chat")],
+    })
+    expect(kinds(rows)).toEqual(["section:chats", "conv:7"])
+  })
+
+  it("is empty when nothing is in hand", () => {
+    expect(
+      buildRows({ ...base, byFolder: new Map(), chatConversations: [] })
+    ).toEqual([])
+  })
+})

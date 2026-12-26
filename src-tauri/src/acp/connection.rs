@@ -38,7 +38,7 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes};
-use crate::acp::agent_process::AcpAgent;
+use crate::acp::agent_process::{fits_process_env, leading_env_args, AcpAgent};
 use crate::acp::agent_session::AgentSession;
 use crate::acp::background_watch;
 use crate::acp::connection_handoff::{self, HandoffSlot, HandoffTicket};
@@ -236,6 +236,10 @@ fn merge_agent_env_with_color(
 
     for (key, value) in runtime_env {
         if is_launch_only_key(key) {
+            continue;
+        }
+        if !fits_process_env(key, value) {
+            tracing::warn!(name = ?key, "[ACP] no process can have this variable; launching without it");
             continue;
         }
         merged.insert(key.clone(), value.clone());
@@ -2264,6 +2268,13 @@ async fn build_agent(
             )));
         }
     }
+    // Cowork fork: a Claude launch that would be started without its address,
+    // key, config dir or executable is not started at all.
+    if agent_type == AgentType::ClaudeCode {
+        if let Some(message) = crate::commands::claude_settings::launch_refusal(runtime_env) {
+            return Err(AcpError::SpawnFailed(message));
+        }
+    }
     let meta = registry::get_agent_meta(agent_type);
     debug_assert_eq!(meta.agent_type, agent_type);
     let prompt_usage_mode = crate::acp::reported_usage::PromptUsageMode::for_distribution(
@@ -2277,6 +2288,9 @@ async fn build_agent(
             // Before anything is spawned: no Claude CLI but the relay
             // launcher may run on the relay sign-in directory.
             crate::acp::claude_relay_guard::check_launch(agent_type, &merged_env)?;
+            // The config dir this launch reads its skills from may not be the
+            // one they were enabled in.
+            crate::acp::claude_skill_dirs::on_launch(agent_type, &merged_env);
             let mut zcode_runtime = None;
             if agent_type == AgentType::ZCode {
                 let runtime = crate::acp::zcode::resolve_runtime(runtime_env, cwd)
@@ -2355,10 +2369,7 @@ async fn build_agent(
                     merged_env.push(("APP_SERVER_LOGS".to_string(), dir));
                 }
             }
-            let mut parts: Vec<String> = Vec::new();
-            for (k, v) in &merged_env {
-                parts.push(format!("{k}={v}"));
-            }
+            let mut parts = leading_env_args(&merged_env);
             let resolved_command =
                 crate::commands::acp::resolve_npx_command_for(agent_type, cmd).await;
             let qoder_direct = if agent_type == AgentType::Qoder && cfg!(windows) {
@@ -2680,10 +2691,7 @@ async fn build_agent(
             ..
         } => {
             let merged_env = merge_agent_env(env, runtime_env, scratch);
-            let mut parts: Vec<String> = Vec::new();
-            for (k, v) in &merged_env {
-                parts.push(format!("{k}={v}"));
-            }
+            let mut parts = leading_env_args(&merged_env);
             if let Some(uvx_path) = crate::commands::acp::resolve_uvx_command() {
                 // Primary: `uvx [--python <ver>] --from <pinned package> <entry
                 // script>`. uvx fetches + caches the pinned package on first use;
@@ -46836,6 +46844,83 @@ mod tests {
             merge_agent_env_with_color(false, &[("FROM_REGISTRY", "registry")], &runtime_env, None);
         assert_eq!(merged_value(&merged, "FROM_REGISTRY"), Some("registry"));
         assert_eq!(merged_value(&merged, "FROM_ROW"), Some("row"));
+    }
+
+    /// One of these would keep the agent from starting at all.
+    #[test]
+    fn a_variable_no_process_can_have_is_left_out_of_the_launch() {
+        let runtime_env = BTreeMap::from([
+            (String::new(), "1".to_string()),
+            ("A=B".to_string(), "1".to_string()),
+            ("GOOD".to_string(), "1".to_string()),
+            ("NUL".to_string(), "a\0b".to_string()),
+            ("REMOVED".to_string(), String::new()),
+            // Taken by an agent that is not launched through arguments.
+            ("in-file".to_string(), "1".to_string()),
+        ]);
+        let merged = merge_agent_env_with_color(false, &[("NUL", "registry")], &runtime_env, None);
+        for dropped in ["", "A=B"] {
+            assert_eq!(merged_value(&merged, dropped), None, "{dropped:?}");
+        }
+        assert_eq!(merged_value(&merged, "GOOD"), Some("1"));
+        assert_eq!(merged_value(&merged, "NUL"), Some("registry"));
+        assert_eq!(merged_value(&merged, "REMOVED"), Some(""));
+        assert_eq!(merged_value(&merged, "in-file"), Some("1"));
+    }
+
+    /// Left out, the gateway's address would send a Claude session, and the
+    /// gateway's key, to the default address: that launch is not built at all.
+    /// One that loses any other variable still is.
+    #[tokio::test]
+    async fn a_claude_launch_that_would_lose_its_address_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let vars = [
+            ("HOME", Some(home.path().as_os_str().to_owned())),
+            ("CLAUDE_CONFIG_DIR", None),
+            ("CLAUDE_CODE_EXECUTABLE", None),
+        ];
+        temp_env::async_with_vars(vars, async {
+            let tail = Arc::new(StderrTail::new());
+            let launch = |pairs: &[(&str, &str)]| {
+                let runtime_env: BTreeMap<String, String> = pairs
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect();
+                let tail = Arc::clone(&tail);
+                async move {
+                    let cwd = Path::new(".");
+                    build_agent(AgentType::ClaudeCode, &runtime_env, cwd, &tail, None, false)
+                        .await
+                        .map(|_| ())
+                }
+            };
+            let key = ("ANTHROPIC_AUTH_TOKEN", "key");
+            match launch(&[key, ("ANTHROPIC_BASE_URL", "https://gw.example/\0")]).await {
+                Err(AcpError::SpawnFailed(message)) => {
+                    assert!(
+                        message.contains("ANTHROPIC_BASE_URL has a NUL character"),
+                        "{message}"
+                    );
+                }
+                other => panic!("a launch without its address: {other:?}"),
+            }
+            launch(&[key, ("ANTHROPIC_BASE_URL", "https://gw.example")])
+                .await
+                .expect("a launch with its address");
+            launch(&[
+                key,
+                ("ANTHROPIC_BASE_URL", "https://gw.example"),
+                ("MY_VAR", "a\0b"),
+            ])
+            .await
+            .expect("a launch that loses another variable");
+            // Another agent's launch does not go by Claude's names.
+            let other = BTreeMap::from([("ANTHROPIC_BASE_URL".to_string(), "x\0".to_string())]);
+            build_agent(AgentType::Qoder, &other, Path::new("."), &tail, None, false)
+                .await
+                .expect("another agent");
+        })
+        .await;
     }
 
     /// Cline's registry env (in-process sessions, no self-update; see the

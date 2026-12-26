@@ -38,7 +38,7 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes};
-use crate::acp::agent_process::AcpAgent;
+use crate::acp::agent_process::{fits_process_env, leading_env_args, AcpAgent};
 use crate::acp::agent_session::AgentSession;
 use crate::acp::background_watch;
 use crate::acp::connection_handoff::{self, HandoffSlot, HandoffTicket};
@@ -236,6 +236,10 @@ fn merge_agent_env_with_color(
 
     for (key, value) in runtime_env {
         if is_launch_only_key(key) {
+            continue;
+        }
+        if !fits_process_env(key, value) {
+            tracing::warn!(name = ?key, "[ACP] no process can have this variable; launching without it");
             continue;
         }
         merged.insert(key.clone(), value.clone());
@@ -2277,6 +2281,9 @@ async fn build_agent(
             // Before anything is spawned: no Claude CLI but the relay
             // launcher may run on the relay sign-in directory.
             crate::acp::claude_relay_guard::check_launch(agent_type, &merged_env)?;
+            // The config dir this launch reads its skills from may not be the
+            // one they were enabled in.
+            crate::acp::claude_skill_dirs::on_launch(agent_type, &merged_env);
             let mut zcode_runtime = None;
             if agent_type == AgentType::ZCode {
                 let runtime = crate::acp::zcode::resolve_runtime(runtime_env, cwd)
@@ -2355,10 +2362,7 @@ async fn build_agent(
                     merged_env.push(("APP_SERVER_LOGS".to_string(), dir));
                 }
             }
-            let mut parts: Vec<String> = Vec::new();
-            for (k, v) in &merged_env {
-                parts.push(format!("{k}={v}"));
-            }
+            let mut parts = leading_env_args(&merged_env);
             let resolved_command =
                 crate::commands::acp::resolve_npx_command_for(agent_type, cmd).await;
             let qoder_direct = if agent_type == AgentType::Qoder && cfg!(windows) {
@@ -2680,10 +2684,7 @@ async fn build_agent(
             ..
         } => {
             let merged_env = merge_agent_env(env, runtime_env, scratch);
-            let mut parts: Vec<String> = Vec::new();
-            for (k, v) in &merged_env {
-                parts.push(format!("{k}={v}"));
-            }
+            let mut parts = leading_env_args(&merged_env);
             if let Some(uvx_path) = crate::commands::acp::resolve_uvx_command() {
                 // Primary: `uvx [--python <ver>] --from <pinned package> <entry
                 // script>`. uvx fetches + caches the pinned package on first use;
@@ -46838,6 +46839,28 @@ mod tests {
         assert_eq!(merged_value(&merged, "FROM_ROW"), Some("row"));
     }
 
+    /// One of these would keep the agent from starting at all.
+    #[test]
+    fn a_variable_no_process_can_have_is_left_out_of_the_launch() {
+        let runtime_env = BTreeMap::from([
+            (String::new(), "1".to_string()),
+            ("A=B".to_string(), "1".to_string()),
+            ("GOOD".to_string(), "1".to_string()),
+            ("NUL".to_string(), "a\0b".to_string()),
+            ("REMOVED".to_string(), String::new()),
+            // Taken by an agent that is not launched through arguments.
+            ("in-file".to_string(), "1".to_string()),
+        ]);
+        let merged = merge_agent_env_with_color(false, &[("NUL", "registry")], &runtime_env, None);
+        for dropped in ["", "A=B"] {
+            assert_eq!(merged_value(&merged, dropped), None, "{dropped:?}");
+        }
+        assert_eq!(merged_value(&merged, "GOOD"), Some("1"));
+        assert_eq!(merged_value(&merged, "NUL"), Some("registry"));
+        assert_eq!(merged_value(&merged, "REMOVED"), Some(""));
+        assert_eq!(merged_value(&merged, "in-file"), Some("1"));
+    }
+
     /// Cline's registry env (in-process sessions, no self-update; see the
     /// Cline registry entry) is what an npx launch merges, and a per-agent row
     /// can still put Cline back on its hub without losing the other default.
@@ -49302,6 +49325,343 @@ mod tests {
             received,
             vec![("model".to_string(), "gemini-3.1-pro".to_string())]
         );
+    }
+
+    /// One establishment of a Claude Code session against a fake
+    /// claude-agent-acp whose model selector lists `rows` and shows `shown`,
+    /// marked as recommended when `recommended` names it. The agent takes any
+    /// model but those in `refuses`. Returns the `(configId, value)` pairs it
+    /// received, the values the session settled on, and the code of the error
+    /// the user was shown, if any.
+    async fn establish_claude_session(
+        agent_type: AgentType,
+        rows: &'static [&'static str],
+        shown: &'static str,
+        recommended: Option<&'static str>,
+        saved: &[(&str, &str)],
+        refuses: &'static [&'static str],
+    ) -> (
+        Vec<(String, String)>,
+        BTreeMap<String, String>,
+        Option<String>,
+    ) {
+        use agent_client_protocol::schema::v1::SetSessionConfigOptionResponse;
+
+        let options = move |model: &str| -> Vec<SessionConfigOption> {
+            let listed: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|value| serde_json::json!({"value": value, "name": value}))
+                .collect();
+            let mut selectors = serde_json::json!([
+                {
+                    "type": "select",
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "currentValue": model,
+                    "options": listed,
+                },
+                {
+                    "type": "select",
+                    "id": "effort",
+                    "name": "Effort",
+                    "category": "thought_level",
+                    "currentValue": "high",
+                    "_meta": {"jetbrains": {"air": {"version": 1, "recommendedValue": "high"}}},
+                    "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}],
+                },
+            ]);
+            if let Some(value) = recommended {
+                selectors[0]["_meta"] = serde_json::json!({
+                    "jetbrains": {"air": {"version": 1, "recommendedValue": value}}
+                });
+            }
+            serde_json::from_value(selectors).expect("parses")
+        };
+
+        let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let agent_received = Arc::clone(&received);
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let agent = tokio::spawn(async move {
+            let _ = Agent
+                .builder()
+                .on_receive_request(
+                    async move |_req: NewSessionRequest,
+                                responder: Responder<NewSessionResponse>,
+                                _cx: ConnectionTo<Client>| {
+                        responder.respond(
+                            NewSessionResponse::new(SessionId::new("s1"))
+                                .config_options(options(shown)),
+                        )
+                    },
+                    on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: SetSessionConfigOptionRequest,
+                                responder: Responder<SetSessionConfigOptionResponse>,
+                                _cx: ConnectionTo<Client>| {
+                        let wire = serde_json::to_value(&req).expect("serializes");
+                        let field =
+                            |name: &str| wire[name].as_str().unwrap_or_default().to_string();
+                        let value = field("value");
+                        agent_received
+                            .lock()
+                            .unwrap()
+                            .push((field("configId"), value.clone()));
+                        if refuses.contains(&value.as_str()) {
+                            return responder.respond_with_error(
+                                agent_client_protocol::util::internal_error("refused"),
+                            );
+                        }
+                        responder.respond(SetSessionConfigOptionResponse::new(options(&value)))
+                    },
+                    on_receive_request!(),
+                )
+                .connect_with(agent_end, async |_cx: ConnectionTo<Client>| {
+                    std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                })
+                .await;
+        });
+
+        let state = Arc::new(RwLock::new(SessionState::new(
+            "conn-claude".to_string(),
+            agent_type,
+            None,
+            "claude-model-replay".to_string(),
+            None,
+        )));
+        let establishment_state = Arc::clone(&state);
+        let preferred: BTreeMap<String, String> = saved
+            .iter()
+            .map(|(id, value)| (id.to_string(), value.to_string()))
+            .collect();
+        Client
+            .builder()
+            .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
+                let raw = cx
+                    .send_request_to(
+                        Agent,
+                        UntypedMessage::new("session/new", NewSessionRequest::new("/tmp"))?,
+                    )
+                    .block_task()
+                    .await?;
+                let response: NewSessionResponse = serde_json::from_value(raw)
+                    .map_err(agent_client_protocol::Error::into_internal_error)?;
+                let initial = response.config_options.clone().unwrap_or_default();
+                let mut session = AgentSession::attach(&cx, response)?;
+                apply_and_emit_session_config_options(
+                    &cx,
+                    &mut session,
+                    &establishment_state,
+                    &EventEmitter::Noop,
+                    agent_type,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &preferred,
+                    initial,
+                )
+                .await;
+                Ok(())
+            })
+            .await
+            .expect("the establishment runs");
+        agent.abort();
+
+        let received = received.lock().unwrap().clone();
+        let state = state.read().await;
+        let current =
+            current_config_option_values(state.config_options.as_deref().unwrap_or_default());
+        let error = state.last_error.as_ref().and_then(|e| e.code.clone());
+        (received, current, error)
+    }
+
+    /// What claude-agent-acp 0.106.0 lists for an account whose own model is
+    /// Fable, set on claude.ai: no `fable` row, only the concrete id.
+    const FABLE_ACCOUNT_ROWS: &[&str] = &["opus", "claude-fable-5-2", "sonnet", "haiku"];
+
+    fn sent_model(value: &str) -> Vec<(String, String)> {
+        vec![("model".to_string(), value.to_string())]
+    }
+
+    /// A new session shows `opus` because the adapter took the recommended row
+    /// for the model in effect, while claude runs the account's own model. The
+    /// value matches the saved pick, and still has to be sent.
+    #[tokio::test]
+    async fn a_new_claude_session_sends_the_saved_model_the_selector_only_assumes() {
+        let (received, current, error) = establish_claude_session(
+            AgentType::ClaudeCode,
+            FABLE_ACCOUNT_ROWS,
+            "opus",
+            Some("opus"),
+            &[("effort", "high"), ("model", "opus")],
+            &[],
+        )
+        .await;
+        // The model alone: the adapter applies the effort it shows itself.
+        assert_eq!(received, sent_model("opus"));
+        assert_eq!(current.get("model").map(String::as_str), Some("opus"));
+        assert_eq!(error, None);
+    }
+
+    /// Nothing saved, or a saved pick the selector has no row for: the page
+    /// shows the recommended model, so that is the one that has to run.
+    #[tokio::test]
+    async fn a_new_claude_session_sends_the_model_it_shows_when_no_saved_pick_applies() {
+        for saved in [
+            &[][..],
+            &[("effort", "high")][..],
+            &[("model", "default")][..],
+            &[("model", "gw/gone")][..],
+        ] {
+            let (received, current, _) = establish_claude_session(
+                AgentType::ClaudeCode,
+                FABLE_ACCOUNT_ROWS,
+                "opus",
+                Some("opus"),
+                saved,
+                &[],
+            )
+            .await;
+            assert_eq!(received, sent_model("opus"), "{saved:?}");
+            assert_eq!(current.get("model").map(String::as_str), Some("opus"));
+        }
+    }
+
+    /// A saved `fable` reaches the agent as the row that account lists for it,
+    /// instead of being dropped as a model it no longer offers.
+    #[tokio::test]
+    async fn a_new_claude_session_sends_a_saved_alias_as_the_concrete_row_listed_for_it() {
+        let (received, current, _) = establish_claude_session(
+            AgentType::ClaudeCode,
+            FABLE_ACCOUNT_ROWS,
+            "opus",
+            Some("opus"),
+            &[("model", "fable")],
+            &[],
+        )
+        .await;
+        assert_eq!(received, sent_model("claude-fable-5-2"));
+        assert_eq!(
+            current.get("model").map(String::as_str),
+            Some("claude-fable-5-2")
+        );
+    }
+
+    /// A value that is not the recommendation came from somewhere (the launch
+    /// env, a settings file, the transcript), and a `default` row or a selector
+    /// without a recommendation names no model to hold the agent to: nothing
+    /// is sent for a match. Nor is anything for another agent.
+    #[tokio::test]
+    async fn a_model_the_agent_did_not_assume_is_not_sent_again() {
+        const PINNED: &[&str] = &["opus", "sonnet", "lab-model"];
+        const WITH_DEFAULT: &[&str] = &["default", "opus", "sonnet"];
+        for (agent_type, rows, shown, recommended) in [
+            (AgentType::ClaudeCode, PINNED, "lab-model", Some("opus")),
+            (AgentType::ClaudeCode, WITH_DEFAULT, "default", None),
+            (AgentType::ClaudeCode, PINNED, "opus", None),
+            (AgentType::Codex, PINNED, "opus", Some("opus")),
+        ] {
+            for saved in [&[][..], &[("model", shown)][..]] {
+                let (received, current, _) =
+                    establish_claude_session(agent_type, rows, shown, recommended, saved, &[])
+                        .await;
+                assert!(
+                    received.is_empty(),
+                    "{agent_type:?} {shown}: sent {received:?}"
+                );
+                assert_eq!(current.get("model").map(String::as_str), Some(shown));
+            }
+        }
+    }
+
+    /// The agent refusing the model it shows leaves the one in effect unknown:
+    /// the user is told. A refused pick falls back to the model shown first.
+    #[tokio::test]
+    async fn a_claude_model_that_cannot_be_confirmed_is_reported() {
+        let (received, current, error) = establish_claude_session(
+            AgentType::ClaudeCode,
+            FABLE_ACCOUNT_ROWS,
+            "opus",
+            Some("opus"),
+            &[("model", "opus")],
+            &["opus"],
+        )
+        .await;
+        assert_eq!(received, sent_model("opus"));
+        assert_eq!(current.get("model").map(String::as_str), Some("opus"));
+        assert_eq!(error.as_deref(), Some(SET_CONFIG_OPTION_FAILED_ERROR_CODE));
+
+        let (received, current, error) = establish_claude_session(
+            AgentType::ClaudeCode,
+            FABLE_ACCOUNT_ROWS,
+            "opus",
+            Some("opus"),
+            &[("model", "sonnet")],
+            &["sonnet"],
+        )
+        .await;
+        assert_eq!(
+            received,
+            [sent_model("sonnet"), sent_model("opus")].concat()
+        );
+        assert_eq!(current.get("model").map(String::as_str), Some("opus"));
+        assert_eq!(error, None);
+    }
+
+    #[test]
+    fn a_family_alias_moves_only_onto_the_newest_concrete_row_of_its_family() {
+        let heal = |rows: &[&str], saved: &str| {
+            let listed: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|value| serde_json::json!({"value": value, "name": value}))
+                .collect();
+            let option: SessionConfigOption = serde_json::from_value(serde_json::json!({
+                "type": "select",
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "currentValue": rows.first().copied().unwrap_or("opus"),
+                "options": listed,
+            }))
+            .expect("parses");
+            heal_retired_model_pick(&option, saved)
+        };
+        assert_eq!(
+            heal(FABLE_ACCOUNT_ROWS, "fable").as_deref(),
+            Some("claude-fable-5-2")
+        );
+        assert_eq!(
+            heal(FABLE_ACCOUNT_ROWS, "fable[1m]").as_deref(),
+            Some("claude-fable-5-2")
+        );
+        assert_eq!(
+            heal(
+                &[
+                    "opus",
+                    "claude-fable-5-1",
+                    "claude-fable-5-2",
+                    "claude-fable-5"
+                ],
+                "fable"
+            )
+            .as_deref(),
+            Some("claude-fable-5-2")
+        );
+        // An alias the selector lists stays, whatever else it lists.
+        assert_eq!(heal(&["fable", "claude-fable-5-2"], "fable"), None);
+        // Another family, or a value that is no family at all, does not match.
+        assert_eq!(heal(&["opus", "claude-sonnet-5-6"], "fable"), None);
+        for saved in ["default", "opusplan", "", "gw/fable", "claude-"] {
+            assert_eq!(
+                heal(&["sonnet", "claude-fable-5-2"], saved),
+                None,
+                "{saved}"
+            );
+        }
+        // An empty list proves nothing.
+        assert_eq!(heal(&[], "fable"), None);
     }
 
     /// The claude shape: a model select plus the effort option that hangs off it.

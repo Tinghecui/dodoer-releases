@@ -23,6 +23,7 @@ import {
   SidebarConversationList,
   type SidebarConversationListHandle,
 } from "./sidebar-conversation-list"
+import { FOLDER_PAGE_SIZE } from "./sidebar-conversation-grouping"
 import type { DbConversationSummary, FolderDetail } from "@/lib/types"
 import {
   resetComposerFocusRequestForTests,
@@ -34,6 +35,11 @@ import {
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
 import enMessages from "@/i18n/messages/en.json"
+import {
+  markConversationAccepted,
+  useConversationSeenStore,
+} from "@/stores/conversation-seen-store"
+import { useWorkingScopeStore } from "@/stores/working-scope-store"
 import {
   buildNewConversationDraftStorageKey,
   clearMessageInputDraftV2,
@@ -1072,6 +1078,28 @@ describe("SidebarConversationList — folder drag gesture", () => {
       { kind: "folder", id: 1, groupId: null },
       { kind: "folder", id: 3, groupId: null },
     ])
+  })
+
+  // Cowork: the Working scope shows the folders of "Mine" in their order; a
+  // drag there would reorder "Mine" from a list that shows only part of it.
+  it("does not start a folder drag in the Working scope", async () => {
+    useAppWorkspaceStore.setState({
+      conversations: [
+        conv(11, 1, { status: "in_progress" }),
+        conv(21, 2, { status: "in_progress" }),
+        conv(31, 3, { status: "in_progress" }),
+      ],
+    })
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SidebarConversationList showCompleted sortMode="created" working />
+      </NextIntlClientProvider>
+    )
+    dragFolderOneToSlotOne()
+    await act(async () => {
+      firePointer(window, "pointerup", { clientY: 40 })
+    })
+    expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
   })
 
   it("reconciles the drop against a folder closed after the last pointer move", async () => {
@@ -3610,5 +3638,785 @@ describe("SidebarConversationList — 触屏长按行内菜单后松手", () => 
       fireEvent.click(card)
     })
     expect(onSelect).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Cowork: the sidebar's "Working" scope draws the same list from the sessions
+// in hand only (`working`), grouped by folder.
+describe("SidebarConversationList — working scope", () => {
+  const ENABLED_AT = FIXED - 60 * MINUTE
+  const at = (ms: number) => new Date(ms).toISOString()
+
+  function workingTree(
+    working = true,
+    extra: { showRecent?: boolean; sessionActivity?: boolean } = {}
+  ) {
+    return (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SidebarConversationList
+          showCompleted
+          sortMode="created"
+          working={working}
+          {...extra}
+        />
+      </NextIntlClientProvider>
+    )
+  }
+  const ids = (root: ParentNode = document) =>
+    Array.from(root.querySelectorAll("[data-conversation-id]"), (el) =>
+      Number(el.getAttribute("data-conversation-id"))
+    )
+  const folderIds = () =>
+    Array.from(document.querySelectorAll("[data-folder-id]"), (el) =>
+      Number(el.getAttribute("data-folder-id"))
+    )
+  const surface = () =>
+    document.querySelector<HTMLElement>("[data-sidebar-list-surface]")!
+  const setConversations = (conversations: DbConversationSummary[]) =>
+    act(() => useAppWorkspaceStore.setState({ conversations }))
+
+  beforeEach(() => {
+    localStorage.clear()
+    // Both stores as already hydrated for this backend, so nothing re-reads
+    // the (cleared) storage and moves the stamps under the test.
+    useWorkingScopeStore.setState({
+      scope: "cowork:working-scope:v1:local",
+      enabledAt: ENABLED_AT,
+      manual: {},
+    })
+    useConversationSeenStore.setState({
+      scope: "jenny:conversation-seen:v1:local",
+      baselineAt: 0,
+      seen: {},
+      markedUnread: {},
+    })
+    store.activeTabId = null
+    store.tabSpec = []
+    useAppWorkspaceStore.setState({
+      folders: [folder(1, "alpha"), folder(2, "beta"), folder(3, "gamma")],
+      conversations: [],
+    })
+  })
+
+  it("lists only the sessions in hand, under their folders, chats apart", () => {
+    useAppWorkspaceStore.setState({
+      conversations: [
+        conv(1, 1),
+        conv(2, 1, { status: "in_progress" }),
+        conv(3, 2, { status: "pending_review", updated_at: at(FIXED) }),
+        // Finished before the scope first ran here: not taken in.
+        conv(4, 2, {
+          status: "pending_review",
+          updated_at: at(ENABLED_AT - MINUTE),
+        }),
+        conv(5, 9, { kind: "chat", status: "in_progress" }),
+        conv(6, 9, { kind: "chat" }),
+        // Pinned and running: under its folder, this scope has no Pinned.
+        conv(7, 1, { status: "in_progress", pinned_at: at(FIXED) }),
+      ],
+    })
+    const { container } = render(workingTree(true, { showRecent: true }))
+    expect(ids(container).sort()).toEqual([2, 3, 5, 7])
+    // gamma (3) holds nothing in hand: no header for it.
+    expect(folderIds()).toEqual([1, 2])
+    expect(container.textContent).not.toContain("Pinned")
+    expect(container.textContent).not.toContain("Recent")
+    expect(container.textContent).toContain("Chat")
+  })
+
+  it("leaves Mine as it was: every session, the ones in hand included", () => {
+    useAppWorkspaceStore.setState({
+      conversations: [conv(1, 1), conv(2, 1, { status: "in_progress" })],
+    })
+    const { container, rerender } = render(workingTree(true))
+    expect(ids(container)).toEqual([2])
+    rerender(workingTree(false))
+    expect(ids(container).sort()).toEqual([1, 2])
+    expect(folderIds()).toEqual([1, 2, 3])
+  })
+
+  it("says when sessions arrive here once nothing is in hand", () => {
+    useAppWorkspaceStore.setState({ conversations: [conv(1, 1)] })
+    const { container } = render(workingTree())
+    const empty = container.querySelector("[data-working-empty]")
+    expect(empty?.textContent).toContain("No sessions in progress")
+    expect(empty?.textContent).toContain("Accepted")
+    expect(ids(container)).toEqual([])
+    expect(folderIds()).toEqual([])
+  })
+
+  it("keeps a tier's order as sessions speak, newcomers last", () => {
+    const first = conv(1, 1, { status: "in_progress", updated_at: at(FIXED) })
+    const second = conv(2, 1, {
+      status: "in_progress",
+      updated_at: at(FIXED + MINUTE),
+    })
+    useAppWorkspaceStore.setState({ conversations: [first, second] })
+    const { container } = render(workingTree())
+    expect(ids(container)).toEqual([1, 2])
+    // 1 speaks again, 3 starts with an older activity time than both.
+    setConversations([
+      { ...first, updated_at: at(FIXED + 9 * MINUTE) },
+      second,
+      conv(3, 1, { status: "in_progress", updated_at: at(FIXED - MINUTE) }),
+    ])
+    expect(ids(container)).toEqual([1, 2, 3])
+  })
+
+  it("does not reorder or insert while the pointer rests on the list", () => {
+    const one = conv(1, 1, { status: "in_progress", updated_at: at(FIXED) })
+    const two = conv(2, 1, {
+      status: "in_progress",
+      updated_at: at(FIXED + MINUTE),
+    })
+    useAppWorkspaceStore.setState({ conversations: [one, two] })
+    const { container } = render(workingTree())
+    expect(ids(container)).toEqual([1, 2])
+
+    fireEvent.pointerEnter(surface())
+    // 1 ends its turn (it would drop below 2) and 3 starts.
+    const oneDone = {
+      ...one,
+      status: "pending_review",
+      updated_at: at(FIXED + 2 * MINUTE),
+    }
+    const three = conv(3, 2, { status: "in_progress", updated_at: at(FIXED) })
+    setConversations([oneDone, two, three])
+    expect(ids(container)).toEqual([1, 2])
+    expect(folderIds()).toEqual([1])
+
+    fireEvent.pointerLeave(surface())
+    expect(ids(container)).toEqual([2, 1, 3])
+    expect(folderIds()).toEqual([1, 2])
+  })
+
+  it("lets an accepted session leave at once, even under the pointer, without closing its tab", () => {
+    const closeConversationTab = vi.fn()
+    const realClose = stableTabFns.closeConversationTab
+    stableTabFns.closeConversationTab = closeConversationTab
+    stableTabFns.switchTab.mockClear()
+    try {
+      const done = conv(1, 1, {
+        status: "pending_review",
+        updated_at: at(FIXED),
+      })
+      store.activeTabId = "t1"
+      store.tabSpec = [
+        {
+          id: "t1",
+          conversationId: 1,
+          agentType: "claude_code",
+          folderId: 1,
+          title: "conv-1",
+          isPinned: false,
+        },
+      ]
+      useAppWorkspaceStore.setState({
+        conversations: [done, conv(2, 1, { status: "in_progress" })],
+      })
+      const { container } = render(workingTree())
+      expect(ids(container)).toEqual([2, 1])
+      fireEvent.pointerEnter(surface())
+      act(() => markConversationAccepted(1, done.updated_at))
+      expect(ids(container)).toEqual([2])
+      // The conversation on screen stays: only the row left the list.
+      expect(closeConversationTab).not.toHaveBeenCalled()
+      expect(stableTabFns.switchTab).not.toHaveBeenCalled()
+      expect(store.activeTabId).toBe("t1")
+    } finally {
+      stableTabFns.closeConversationTab = realClose
+    }
+  })
+
+  // Accepting the last row under the pointer empties the list, and the surface
+  // the pointer was on goes with it — no "leave" ever comes. The hold must not
+  // outlive it, or nothing would ever be listed again.
+  it("is not left held once the last session is accepted under the pointer", () => {
+    const done = conv(1, 1, { status: "pending_review", updated_at: at(FIXED) })
+    useAppWorkspaceStore.setState({ conversations: [done] })
+    const { container } = render(workingTree())
+    expect(ids(container)).toEqual([1])
+    fireEvent.pointerEnter(surface())
+    act(() => markConversationAccepted(1, done.updated_at))
+    expect(container.querySelector("[data-working-empty]")).not.toBeNull()
+
+    const two = conv(2, 1, { status: "in_progress" })
+    setConversations([done, two])
+    expect(ids(container)).toEqual([2])
+    setConversations([done, two, conv(3, 2, { status: "in_progress" })])
+    expect(ids(container)).toEqual([2, 3])
+  })
+
+  it("keeps a session put there by hand, marked, after it is accepted", () => {
+    const done = conv(1, 1, { status: "pending_review", updated_at: at(FIXED) })
+    useWorkingScopeStore.setState({ manual: { "1": FIXED, "3": FIXED } })
+    useAppWorkspaceStore.setState({
+      conversations: [
+        done,
+        conv(2, 1, { status: "in_progress" }),
+        // Idle, read long ago, put there by hand.
+        conv(3, 1, { updated_at: at(ENABLED_AT - MINUTE) }),
+      ],
+    })
+    const { container, rerender } = render(workingTree())
+    expect(ids(container)).toEqual([2, 1, 3])
+    const marked = () =>
+      Array.from(container.querySelectorAll("[data-working-manual]"), (el) =>
+        Number(
+          el
+            .closest("[data-conv-key]")!
+            .getAttribute("data-conv-key")!
+            .split(":")[1]
+        )
+      )
+    expect(marked()).toEqual([1, 3])
+
+    act(() => markConversationAccepted(1, done.updated_at))
+    // Its unread went; the row stays, now last among the idle ones.
+    expect(ids(container)).toEqual([2, 3, 1])
+    expect(marked()).toEqual([3, 1])
+
+    // Mine shows no such mark.
+    rerender(workingTree(false))
+    expect(marked()).toEqual([])
+  })
+
+  it("takes a session out from its row's menu, at once", () => {
+    useWorkingScopeStore.setState({ manual: { "1": FIXED } })
+    useAppWorkspaceStore.setState({
+      conversations: [conv(1, 1), conv(2, 1, { status: "in_progress" })],
+    })
+    const { container, getByText } = render(workingTree())
+    expect(ids(container)).toEqual([2, 1])
+    fireEvent.pointerEnter(surface())
+    fireEvent.contextMenu(getByText("conv-1"))
+    fireEvent.click(
+      within(document.body).getByRole("menuitem", {
+        name: "Remove from Working",
+      })
+    )
+    expect(ids(container)).toEqual([2])
+    expect(useWorkingScopeStore.getState().manual).toEqual({})
+  })
+
+  it("says how to put a session here by hand when nothing is in hand", () => {
+    useAppWorkspaceStore.setState({ conversations: [conv(1, 1)] })
+    const { container } = render(workingTree())
+    const empty = container.querySelector("[data-working-empty]")
+    expect(empty?.textContent).toContain("Move to Working")
+  })
+
+  // ---- what the scope takes in from a closed folder
+
+  it("takes in a pinned session of a closed folder, under that folder's name", () => {
+    const open = [folder(1, "alpha"), folder(2, "beta"), folder(3, "gamma")]
+    useAppWorkspaceStore.setState({
+      folders: open,
+      // 4 is closed from the workspace: known, not listed.
+      allFolders: [...open, folder(4, "delta")],
+      conversations: [
+        conv(1, 2, { status: "in_progress" }),
+        conv(2, 4, { status: "in_progress", pinned_at: at(FIXED) }),
+        // Not pinned: no row anywhere, so not here either.
+        conv(3, 4, { status: "in_progress" }),
+      ],
+    })
+    const { container, getByText } = render(workingTree())
+    expect(ids(container).sort()).toEqual([1, 2])
+    // After the open folders, in a group of its own.
+    expect(folderIds()).toEqual([2, 4])
+    expect(getByText("delta")).not.toBeNull()
+    const header = document.querySelector('[data-folder-id="4"]')!
+    const row = container.querySelector('[data-conversation-id="2"]')!
+    expect(
+      header.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+  })
+
+  it("draws a closed folder's group even when no folder is open", () => {
+    useAppWorkspaceStore.setState({
+      folders: [],
+      allFolders: [folder(4, "delta")],
+      conversations: [
+        conv(2, 4, { status: "in_progress", pinned_at: at(FIXED) }),
+      ],
+    })
+    const { container } = render(workingTree())
+    expect(ids(container)).toEqual([2])
+    expect(folderIds()).toEqual([4])
+  })
+
+  // ---- the hold: pointer and keyboard focus, each on its own
+
+  // jsdom never matches `:focus-visible`; say every focus came by keyboard.
+  function keyboardFocus() {
+    const matches = Element.prototype.matches
+    return vi.spyOn(Element.prototype, "matches").mockImplementation(function (
+      this: Element,
+      selector: string
+    ) {
+      return selector === ":focus-visible" ? true : matches.call(this, selector)
+    })
+  }
+  const rowButton = (id: number) =>
+    document.querySelector<HTMLElement>(`[data-conversation-id="${id}"]`)!
+
+  it("holds the list while keyboard focus is inside it, and lets go when it leaves", () => {
+    const spy = keyboardFocus()
+    try {
+      useAppWorkspaceStore.setState({
+        conversations: [conv(1, 1, { status: "in_progress" })],
+      })
+      const { container } = render(workingTree())
+      act(() => rowButton(1).focus())
+      const two = conv(2, 1, { status: "in_progress" })
+      setConversations([conv(1, 1, { status: "in_progress" }), two])
+      expect(ids(container)).toEqual([1])
+      act(() => rowButton(1).blur())
+      expect(ids(container)).toEqual([1, 2])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  // The focused row is accepted and leaves: focus falls to <body> and no
+  // blur is ever reported. The hold must not outlive it.
+  it("lets go when the focused row leaves the list", () => {
+    const spy = keyboardFocus()
+    try {
+      const done = conv(1, 1, {
+        status: "pending_review",
+        updated_at: at(FIXED),
+      })
+      const two = conv(2, 1, { status: "in_progress" })
+      useAppWorkspaceStore.setState({ conversations: [done, two] })
+      const { container } = render(workingTree())
+      expect(ids(container)).toEqual([2, 1])
+      act(() => rowButton(1).focus())
+      act(() => markConversationAccepted(1, done.updated_at))
+      expect(ids(container)).toEqual([2])
+      expect(container.contains(document.activeElement)).toBe(false)
+
+      setConversations([done, two, conv(3, 1, { status: "in_progress" })])
+      expect(ids(container)).toEqual([2, 3])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  // The row's menu is drawn outside the list, but it was opened from it.
+  it("stays held while the keyboard is in a row's menu", () => {
+    const spy = keyboardFocus()
+    try {
+      const one = conv(1, 1, { status: "in_progress" })
+      useAppWorkspaceStore.setState({ conversations: [one] })
+      const { container } = render(workingTree())
+      act(() => rowButton(1).focus())
+      fireEvent.contextMenu(rowButton(1))
+      act(() =>
+        document.querySelector<HTMLElement>('[role="menuitem"]')!.focus()
+      )
+      expect(container.contains(document.activeElement)).toBe(false)
+
+      setConversations([one, conv(2, 1, { status: "in_progress" })])
+      expect(ids(container)).toEqual([1])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("stays held while focus moves from one row to the next", () => {
+    const spy = keyboardFocus()
+    try {
+      const one = conv(1, 1, { status: "in_progress" })
+      const two = conv(2, 1, { status: "in_progress" })
+      useAppWorkspaceStore.setState({ conversations: [one, two] })
+      const { container } = render(workingTree())
+      act(() => rowButton(1).focus())
+      // 3 arrives while the list is held, then focus steps to the next row:
+      // a release in between would let 3 in.
+      setConversations([one, two, conv(3, 1, { status: "in_progress" })])
+      expect(ids(container)).toEqual([1, 2])
+      // The browser reports the two halves one after the other, each drawn
+      // before the next: the first alone must not release.
+      fireEvent.focusOut(rowButton(1), { relatedTarget: rowButton(2) })
+      expect(ids(container)).toEqual([1, 2])
+      act(() => rowButton(2).focus())
+      expect(ids(container)).toEqual([1, 2])
+      // Leaving the list for good does.
+      fireEvent.focusOut(rowButton(2), { relatedTarget: document.body })
+      expect(ids(container)).toEqual([1, 2, 3])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  // Two holds, not one: focus passing through must not end the pointer's.
+  it("stays held under the pointer when keyboard focus comes and goes", () => {
+    const spy = keyboardFocus()
+    try {
+      const one = conv(1, 1, { status: "in_progress" })
+      useAppWorkspaceStore.setState({ conversations: [one] })
+      const { container } = render(workingTree())
+      fireEvent.pointerEnter(surface())
+      act(() => rowButton(1).focus())
+      act(() => rowButton(1).blur())
+      const two = conv(2, 1, { status: "in_progress" })
+      setConversations([one, two])
+      expect(ids(container)).toEqual([1])
+      fireEvent.pointerLeave(surface())
+      expect(ids(container)).toEqual([1, 2])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("stays held by keyboard focus when the pointer comes and goes", () => {
+    const spy = keyboardFocus()
+    try {
+      const one = conv(1, 1, { status: "in_progress" })
+      useAppWorkspaceStore.setState({ conversations: [one] })
+      const { container } = render(workingTree())
+      act(() => rowButton(1).focus())
+      fireEvent.pointerEnter(surface())
+      fireEvent.pointerLeave(surface())
+      setConversations([one, conv(2, 1, { status: "in_progress" })])
+      expect(ids(container)).toEqual([1])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  // A finger has no resting place: a touch must not freeze the list.
+  it("is not held by a touch", () => {
+    const one = conv(1, 1, { status: "in_progress" })
+    useAppWorkspaceStore.setState({ conversations: [one] })
+    const { container } = render(workingTree())
+    const enter = new MouseEvent("pointerover", { bubbles: true })
+    Object.defineProperty(enter, "pointerType", { value: "touch" })
+    act(() => void surface().dispatchEvent(enter))
+    setConversations([one, conv(2, 1, { status: "in_progress" })])
+    expect(ids(container)).toEqual([1, 2])
+    // Control: the same event from a mouse does hold it.
+    const mouse = new MouseEvent("pointerover", { bubbles: true })
+    Object.defineProperty(mouse, "pointerType", { value: "mouse" })
+    act(() => void surface().dispatchEvent(mouse))
+    setConversations([
+      one,
+      conv(2, 1, { status: "in_progress" }),
+      conv(3, 1, { status: "in_progress" }),
+    ])
+    expect(ids(container)).toEqual([1, 2])
+  })
+
+  // ---- what "Mine" has and this scope does not
+
+  it("stays by folder when the list is set by time", () => {
+    useAppWorkspaceStore.setState({
+      conversations: [
+        conv(1, 1, { status: "in_progress" }),
+        conv(2, 2, { status: "in_progress" }),
+      ],
+    })
+    const { container } = render(workingTree(true, { sessionActivity: true }))
+    expect(ids(container)).toEqual([1, 2])
+    expect(folderIds()).toEqual([1, 2])
+  })
+
+  it('lists every session of a folder, with no "show more"', () => {
+    const many = Array.from({ length: FOLDER_PAGE_SIZE + 3 }, (_, i) =>
+      conv(i + 1, 1, { status: "in_progress" })
+    )
+    useAppWorkspaceStore.setState({ conversations: many })
+    const { container, rerender } = render(workingTree())
+    expect(ids(container)).toHaveLength(FOLDER_PAGE_SIZE + 3)
+    // Control: Mine pages the same folder.
+    rerender(workingTree(false))
+    expect(ids(container)).toHaveLength(FOLDER_PAGE_SIZE)
+  })
+
+  it("shows no unsent-draft row", () => {
+    const key = buildNewConversationDraftStorageKey("new-a")
+    saveMessageInputDraftV2(key, {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "draft" }] },
+      ],
+    })
+    store.tabSpec = [
+      {
+        id: "new-a",
+        conversationId: null,
+        agentType: "claude_code",
+        folderId: 1,
+        title: "New conversation",
+        isPinned: true,
+      },
+    ]
+    try {
+      useAppWorkspaceStore.setState({
+        conversations: [conv(1, 1, { status: "in_progress" })],
+      })
+      const { container, rerender } = render(workingTree())
+      expect(ids(container)).toEqual([1])
+      expect(container.querySelector("[data-unsent-draft]")).toBeNull()
+      // Control: Mine shows it.
+      rerender(workingTree(false))
+      expect(container.querySelector("[data-unsent-draft]")).not.toBeNull()
+    } finally {
+      clearMessageInputDraftV2(key)
+      store.tabSpec = []
+    }
+  })
+
+  it('does not say "nothing in hand" before the first load lands', () => {
+    useAppWorkspaceStore.setState({
+      conversations: [],
+      conversationsLoading: true,
+      conversationsLoaded: false,
+    })
+    const { container } = render(workingTree())
+    expect(container.querySelector("[data-working-empty]")).toBeNull()
+    act(() =>
+      useAppWorkspaceStore.setState({
+        conversationsLoading: false,
+        conversationsLoaded: true,
+      })
+    )
+    expect(container.querySelector("[data-working-empty]")).not.toBeNull()
+  })
+
+  it("puts a folded folder's sessions away, and brings them back", () => {
+    useAppWorkspaceStore.setState({
+      conversations: [
+        conv(1, 1, { status: "in_progress" }),
+        conv(2, 2, { status: "in_progress" }),
+      ],
+    })
+    const { container } = render(workingTree())
+    expect(ids(container)).toEqual([1, 2])
+    fireEvent.click(document.querySelector('[data-folder-id="1"]')!)
+    expect(ids(container)).toEqual([2])
+    // The header stays, to unfold from.
+    expect(folderIds()).toEqual([1, 2])
+    fireEvent.click(document.querySelector('[data-folder-id="1"]')!)
+    expect(ids(container)).toEqual([1, 2])
+  })
+
+  it("folds a folder here without folding it in Mine, and stores nothing", () => {
+    useAppWorkspaceStore.setState({
+      conversations: [conv(1, 1), conv(2, 1, { status: "in_progress" })],
+    })
+    const { container, rerender } = render(workingTree(true))
+    expect(ids(container)).toEqual([2])
+    fireEvent.click(document.querySelector('[data-folder-id="1"]')!)
+    expect(ids(container)).toEqual([])
+    expect(localStorage.getItem("workspace:sidebar-folder-expanded")).toBeNull()
+    rerender(workingTree(false))
+    expect(ids(container).sort()).toEqual([1, 2])
+  })
+
+  // ---- header chips: in this scope they count what the scope lists
+
+  // A header's chip numbers, read off the chips themselves.
+  const unreadChip = (header: Element | null) =>
+    Number(
+      header
+        ?.querySelector("[data-jenny-unread-count]")
+        ?.getAttribute("data-jenny-unread-count") ?? 0
+    )
+  const runningChip = (header: Element | null) =>
+    Number.parseInt(
+      header?.querySelector('[title$=" running"]')?.getAttribute("title") ??
+        "0",
+      10
+    )
+  const folderHeader = (id: number) =>
+    document.querySelector(`[data-folder-id="${id}"]`)
+  const groupHeader = (id: number) =>
+    document.querySelector(`[data-folder-group-id="${id}"]`)
+  const finished = (id: number, folderId: number, updatedAt: number) =>
+    conv(id, folderId, { status: "pending_review", updated_at: at(updatedAt) })
+  // Folder 1: three sessions that finished before the scope first ran here
+  // (unread in Mine, not taken in by the scope), two that finished since and
+  // one running.
+  const withBacklog = () => [
+    finished(1, 1, ENABLED_AT - 3 * MINUTE),
+    finished(2, 1, ENABLED_AT - 2 * MINUTE),
+    finished(3, 1, ENABLED_AT - MINUTE),
+    finished(4, 1, FIXED),
+    finished(5, 1, FIXED + MINUTE),
+    conv(6, 1, { status: "in_progress" }),
+  ]
+
+  it("counts on a folder only the unread sessions the scope lists, Mine still all of them", () => {
+    useAppWorkspaceStore.setState({ conversations: withBacklog() })
+    const { container, rerender } = render(workingTree())
+    expect(ids(container).sort()).toEqual([4, 5, 6])
+    // Two unread rows listed, one running: the chips say just that.
+    expect(unreadChip(folderHeader(1))).toBe(2)
+    expect(runningChip(folderHeader(1))).toBe(1)
+    // Mine: every unread session of the folder, the old ones included.
+    rerender(workingTree(false))
+    expect(unreadChip(folderHeader(1))).toBe(5)
+    expect(runningChip(folderHeader(1))).toBe(1)
+  })
+
+  it("takes one off the folder's number when a listed session is accepted", () => {
+    const sessions = withBacklog()
+    useAppWorkspaceStore.setState({ conversations: sessions })
+    const { container, rerender } = render(workingTree())
+    expect(unreadChip(folderHeader(1))).toBe(2)
+
+    act(() => markConversationAccepted(4, sessions[3].updated_at))
+    expect(ids(container).sort()).toEqual([5, 6])
+    expect(unreadChip(folderHeader(1))).toBe(1)
+
+    act(() => markConversationAccepted(5, sessions[4].updated_at))
+    expect(ids(container)).toEqual([6])
+    expect(unreadChip(folderHeader(1))).toBe(0)
+    // Mine lost the same two and nothing else.
+    rerender(workingTree(false))
+    expect(unreadChip(folderHeader(1))).toBe(3)
+  })
+
+  // Viewing never accepts (only "Accepted" clears unread): the row stays
+  // listed, so the number stays with it.
+  it("keeps the number while a listed session is only opened", () => {
+    useAppWorkspaceStore.setState({ conversations: withBacklog() })
+    const { container } = render(workingTree())
+    fireEvent.click(rowButton(4))
+    expect(ids(container).sort()).toEqual([4, 5, 6])
+    expect(unreadChip(folderHeader(1))).toBe(2)
+  })
+
+  it("keeps a folded folder's numbers right", () => {
+    const sessions = withBacklog()
+    useAppWorkspaceStore.setState({ conversations: sessions })
+    const { container } = render(workingTree())
+    fireEvent.click(folderHeader(1)!)
+    expect(ids(container)).toEqual([])
+    expect(unreadChip(folderHeader(1))).toBe(2)
+    expect(runningChip(folderHeader(1))).toBe(1)
+
+    act(() => markConversationAccepted(4, sessions[3].updated_at))
+    expect(unreadChip(folderHeader(1))).toBe(1)
+    // 6 ends its turn: one fewer running, one more to accept.
+    setConversations(
+      sessions.map((c) =>
+        c.id === 6
+          ? {
+              ...c,
+              status: "pending_review",
+              updated_at: at(FIXED + 5 * MINUTE),
+            }
+          : c
+      )
+    )
+    expect(unreadChip(folderHeader(1))).toBe(2)
+    expect(runningChip(folderHeader(1))).toBe(0)
+  })
+
+  it("counts on a group only what the scope lists in its folders", () => {
+    const members = [1, 2].map(
+      (id, i) =>
+        ({
+          ...folder(id, `member-${id}`),
+          sort_order: i + 1,
+          group_id: 7,
+        }) as FolderDetail
+    )
+    const sessions = [
+      ...withBacklog(),
+      finished(7, 2, ENABLED_AT - MINUTE),
+      finished(8, 2, FIXED),
+      conv(9, 2, { status: "in_progress" }),
+    ]
+    useAppWorkspaceStore.setState({
+      folders: members,
+      allFolders: members,
+      folderGroups: [{ id: 7, name: "Work", color: "inherit", sort_order: 1 }],
+      conversations: sessions,
+    })
+    try {
+      const { container, rerender } = render(workingTree())
+      expect(ids(container).sort()).toEqual([4, 5, 6, 8, 9])
+      expect(unreadChip(groupHeader(7))).toBe(3)
+      expect(runningChip(groupHeader(7))).toBe(2)
+      expect(unreadChip(folderHeader(2))).toBe(1)
+
+      act(() => markConversationAccepted(8, sessions[7].updated_at))
+      expect(unreadChip(groupHeader(7))).toBe(2)
+      expect(unreadChip(folderHeader(2))).toBe(0)
+
+      rerender(workingTree(false))
+      // Mine: all seven unread of the two folders, less the one accepted.
+      expect(unreadChip(groupHeader(7))).toBe(6)
+      expect(runningChip(groupHeader(7))).toBe(2)
+    } finally {
+      useAppWorkspaceStore.setState({ folderGroups: [] })
+    }
+  })
+
+  it("does not count on a group a session the held list has not taken in yet", () => {
+    const members = [1, 2].map(
+      (id, i) =>
+        ({
+          ...folder(id, `member-${id}`),
+          sort_order: i + 1,
+          group_id: 7,
+        }) as FolderDetail
+    )
+    const sessions = [
+      finished(1, 1, FIXED),
+      conv(2, 2, { status: "in_progress" }),
+    ]
+    useAppWorkspaceStore.setState({
+      folders: members,
+      allFolders: members,
+      folderGroups: [{ id: 7, name: "Work", color: "inherit", sort_order: 1 }],
+      conversations: sessions,
+    })
+    try {
+      const { container } = render(workingTree())
+      fireEvent.pointerEnter(surface())
+      setConversations([
+        ...sessions,
+        finished(3, 2, FIXED + MINUTE),
+        conv(4, 1, { status: "in_progress" }),
+      ])
+      expect(ids(container).sort()).toEqual([1, 2])
+      expect(unreadChip(groupHeader(7))).toBe(1)
+      expect(runningChip(groupHeader(7))).toBe(1)
+
+      fireEvent.pointerLeave(surface())
+      expect(ids(container).sort()).toEqual([1, 2, 3, 4])
+      expect(unreadChip(groupHeader(7))).toBe(2)
+      expect(runningChip(groupHeader(7))).toBe(2)
+    } finally {
+      useAppWorkspaceStore.setState({ folderGroups: [] })
+    }
+  })
+
+  // The held list does not take a newcomer in; its header does not count one
+  // the list does not show either.
+  it("does not count a session the held list has not taken in yet", () => {
+    const sessions = withBacklog()
+    useAppWorkspaceStore.setState({ conversations: sessions })
+    const { container } = render(workingTree())
+    fireEvent.pointerEnter(surface())
+    setConversations([
+      ...sessions,
+      finished(7, 1, FIXED + 2 * MINUTE),
+      conv(8, 1, { status: "in_progress" }),
+    ])
+    expect(ids(container).sort()).toEqual([4, 5, 6])
+    expect(unreadChip(folderHeader(1))).toBe(2)
+    expect(runningChip(folderHeader(1))).toBe(1)
+
+    fireEvent.pointerLeave(surface())
+    expect(ids(container).sort()).toEqual([4, 5, 6, 7, 8])
+    expect(unreadChip(folderHeader(1))).toBe(3)
+    expect(runningChip(folderHeader(1))).toBe(2)
   })
 })

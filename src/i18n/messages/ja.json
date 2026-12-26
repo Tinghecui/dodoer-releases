@@ -52,38 +52,43 @@
     "backToWorkspace": "ワークスペースに戻る",
     "titleWithServer": "設定 — {server}",
     "nav": {
-      "general": "一般",
       "appearance": "外観",
       "agents": "エージェント",
       "mcp": "MCP",
-      "skills": "Skills",
+      "skills": "スキル",
       "shortcuts": "ショートカット",
       "version_control": "バージョン管理",
       "system": "システム",
+      "terminal": "ターミナルとネットワーク",
+      "data": "データと同期",
       "chat_channels": "チャットチャンネル",
       "web_service": "Webサービス",
-      "model_providers": "モデルプロバイダー",
-      "experts": "エキスパート",
-      "science": "科学研究",
-      "office_tools": "Officeツール",
-      "skill_packs": "スキルパック",
-      "collaboration": "コラボレーション",
+      "collaboration": "分担とツール",
       "team_admin": "チーム管理",
       "account": "アカウント",
-      "browser": "ブラウザ操作",
+      "notifications": "通知",
+      "browser": "内蔵ブラウザ",
       "computer_use": "コンピューター操作",
       "quick_messages": "クイックメッセージ",
-      "logs": "実行ログ"
+      "logs": "実行ログ",
+      "changelog": "更新履歴"
+    },
+    "group": {
+      "mine": "自分",
+      "interface": "画面",
+      "ai": "AI",
+      "environment": "作業環境",
+      "team": "チーム",
+      "maintenance": "メンテナンス"
+    },
+    "scopeMark": {
+      "device": "このデバイスだけ",
+      "account": "あなたのアカウントに保存",
+      "others": "ほかの人にも影響します"
     },
     "scope": {
-      "thisApp": "このコンピューターのアプリ",
-      "thisBrowser": "このブラウザー",
       "server": "サーバー",
-      "localServer": "ローカルサービス",
-      "both": "アプリと{server}",
-      "bothHint": "アプリとローカルサービスがそれぞれ保存しています。ここで変更すると両方に反映されます。",
-      "appServerHint": "このコンピューターのアプリと{server}がそれぞれ保存しています。ここで変更すると両方に反映されます。",
-      "serverHint": "このコンピューターではなく、このサーバー（{url}）に保存されます"
+      "localServer": "ローカルサービス"
     }
   },
   "AppearanceSettings": {
@@ -278,17 +283,16 @@
   },
   "SystemSettings": {
     "loading": "読み込み中...",
-    "sectionTitle": "システム管理",
-    "sectionDescription": "アプリ更新、ログイン時の起動、ネットワークプロキシ、言語設定を管理します。",
+    "sectionTitle": "システム",
     "autostartTitle": "ログイン時に起動",
     "autostartDescription": "このコンピューターにサインインすると自動的に起動します。",
     "autostartSaveFailed": "ログイン時に起動する設定の保存に失敗しました: {message}",
     "autostartUnavailable": "このコンピューターのスタートアップ登録状態を読み取れませんでした: {message}",
     "cliAccessTitle": "コマンドラインアクセス",
-    "cliAccessDescription": "このコンピューターの codeg-cli コマンドから dodoer 経由でプロンプトを実行できるようにします。スクリプト、CI ジョブ、dodoer 内のターミナルで使えます。接続できるのはこのコンピューターだけで、キーは非公開のファイルに保存されます。",
+    "cliAccessDescription": "dodoer を実行しているマシンの codeg-cli コマンドから dodoer 経由でプロンプトを実行できるようにします。スクリプト、CI ジョブ、dodoer 内のターミナルで使えます。接続できるのはそのマシンだけで、キーは非公開のファイルに保存されます。",
     "cliAccessEndpointFile": "エンドポイントファイル:",
     "cliAccessExample": "例:",
-    "cliAccessOff": "オフ: このコンピューターの codeg-cli は dodoer に接続できません。",
+    "cliAccessOff": "オフ: codeg-cli は dodoer に接続できません。",
     "cliAccessUnavailable": "コマンドラインアクセスを開始できませんでした: {message}",
     "cliAccessSaveFailed": "コマンドラインアクセスを変更できませんでした: {message}",
     "cliToolInstall": "コマンドラインツールをインストール",
@@ -319,6 +323,7 @@
     "languageSaveFailed": "言語設定の保存に失敗しました: {message}",
     "dataTitle": "データと同期",
     "dataDescription": "「設定同期」は設定をマシン間で持ち運び、「バックアップ」はこのマシンの dodoer データをまるごとまとめます。",
+    "dataDescriptionOnServer": "「設定同期」は設定をマシン間で持ち運び、「バックアップ」はサーバー上にあるあなたの dodoer データをまるごとまとめます。",
     "updateTitle": "アプリ更新",
     "versionTitle": "ソフトウェアアップデート",
     "updateDescription": "設定されたリリースソースで新しいバージョンを確認し、利用可能なら直接インストールします。",
@@ -439,17 +444,17 @@
     "saveSuccess": "Git 設定を保存しました。",
     "saveFailed": "保存に失敗しました：{message}",
     "githubTitle": "GitHub アカウント",
-    "githubDescription": "認証用の GitHub アカウントを管理します。トークンはローカルに保存されます。",
+    "githubDescription": "認証用の GitHub アカウントを管理します。トークンは dodoer を実行しているマシンに保存されます。",
     "gitlabTitle": "GitLab アカウント",
-    "gitlabDescription": "認証用の GitLab アカウントを管理します。トークンはローカルに保存されます。",
+    "gitlabDescription": "認証用の GitLab アカウントを管理します。トークンは dodoer を実行しているマシンに保存されます。",
     "gitlabTokenHint": "GitLab → Preferences → Access tokens で api スコープ付きのパーソナルアクセストークンを作成してください。",
     "gitlabNoAccounts": "GitLab アカウントがまだありません",
     "giteaTitle": "Gitea アカウント",
-    "giteaDescription": "認証用の Gitea（および Forgejo）アカウントを管理します。トークンはローカルに保存されます。",
+    "giteaDescription": "認証用の Gitea（および Forgejo）アカウントを管理します。トークンは dodoer を実行しているマシンに保存されます。",
     "giteaTokenHint": "Gitea → Settings → Applications で write:repository、write:issue、read:user スコープ付きのアクセストークンを作成してください。",
     "giteaNoAccounts": "Gitea アカウントがまだありません",
     "cnbTitle": "CNB アカウント",
-    "cnbDescription": "認証用の CNB（cnb.cool）アカウントを管理します。トークンはローカルに保存されます。",
+    "cnbDescription": "認証用の CNB（cnb.cool）アカウントを管理します。トークンは dodoer を実行しているマシンに保存されます。",
     "cnbTokenHint": "CNB の「個人設定 → アクセストークン」で、account-profile:r、repo-issue:rw、repo-pr:rw、repo-notes:rw、repo-code:rw のスコープを付けてアクセストークンを作成してください。account-profile:r がないと CNB はトークンの持ち主を返さないため、アカウントを追加できません。",
     "cnbNoAccounts": "CNB アカウントはまだありません",
     "noAccounts": "GitHub アカウントが設定されていません。",
@@ -654,80 +659,6 @@
       }
     }
   },
-  "SkillsSettings": {
-    "title": "Skills",
-    "description": "左側でSkillを選択します。右側は既定でMarkdownプレビューです。編集に切り替えると変更して保存できます。",
-    "loadingAgents": "Skill対応エージェントを読み込み中...",
-    "emptyNoManageableAgents": "Skillを管理できるエージェントがありません。",
-    "partialLoadFailed": "{count} 件のエージェントを読み込めませんでした：{reason}",
-    "managedTarget": "管理対象",
-    "selectAgentPlaceholder": "エージェントを選択",
-    "searchPlaceholder": "名前 / ID / パスで検索...",
-    "skillsList": "Skill一覧",
-    "loadingSkills": "Skillを読み込み中...",
-    "agentNotSupported": "現在のエージェントはSkill管理に対応していません。",
-    "emptySkills": "まだSkillがありません。「新規Skill」をクリックして作成してください。",
-    "newSkillTitle": "新規Skill",
-    "skillInfo": "Skill情報",
-    "skillIdPlaceholder": "skill-id（英数字/-/_/.）",
-    "skillsDirectoryWithPath": "Skillディレクトリ: {path}",
-    "skillsDirectoryNeedId": "Skillディレクトリ: Skill ID を入力すると完全なパスを生成します",
-    "markdownContent": "Markdown内容",
-    "editingStatus": "編集中",
-    "previewStatus": "プレビュー中",
-    "contentPlaceholder": "SkillのMarkdown内容を入力...",
-    "metadataTitle": "Skillメタデータ",
-    "onlyYamlMetadata": "このSkillにはYAMLメタデータのみが含まれています。",
-    "emptyContentHint": "まだ内容がありません。「編集」をクリックして開始してください。",
-    "loadingSkill": "Skillを読み込み中...",
-    "emptyNoAgents": "利用可能なエージェントがありません。",
-    "noSelectionHint": "左側から Skill を選択するか、「新規 Skill」をクリックして作成してください。",
-    "systemBadge": "システム",
-    "systemHint": "CLI 組み込み Skill・読み取り専用",
-    "scope": {
-      "global": "グローバル",
-      "folder": "フォルダ",
-      "selectFolderPlaceholder": "フォルダを選択",
-      "noFolders": "フォルダが見つかりません",
-      "pickFolderHint": "Skills を表示するフォルダを選択してください。"
-    },
-    "actions": {
-      "preview": "プレビュー",
-      "edit": "編集",
-      "openInWindow": "新しいウィンドウで開く",
-      "delete": "削除",
-      "deleting": "削除中...",
-      "refresh": "更新",
-      "newSkill": "新規Skill",
-      "reset": "リセット",
-      "save": "保存",
-      "saving": "保存中...",
-      "cancel": "キャンセル"
-    },
-    "deleteDialog": {
-      "title": "Skillを削除",
-      "confirm": "現在のSkillを削除しますか？この操作は元に戻せません。",
-      "confirmWithNamePrefix": "Skill",
-      "confirmWithNameSuffix": "を削除しますか？この操作は元に戻せません。"
-    },
-    "toasts": {
-      "loadFailed": "Skillの読み込みに失敗しました",
-      "openFolderFailed": "フォルダを開けませんでした",
-      "noSkillDirectory": "現在のエージェントで利用可能なSkillディレクトリが見つかりません",
-      "nameRequired": "Skill名は空にできません",
-      "updated": "Skillを更新しました",
-      "created": "Skillを作成しました",
-      "saveFailed": "Skillの保存に失敗しました",
-      "deleted": "Skillを削除しました",
-      "deleteFailed": "Skillの削除に失敗しました"
-    },
-    "templates": {
-      "gemini": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill Name\n\nInstructions for the agent when this skill is active.\n\n## Workflow\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openCode": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Steps\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openClaw": "---\nname: example-skill\ndescription: Describe when this skill should be used.\nuser-invocable: true\ndisable-model-invocation: false\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n",
-      "default": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill: example-skill\n\n## When to use\n\n- Describe trigger conditions.\n\n## Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n"
-    }
-  },
   "McpSettings": {
     "loading": "読み込み中...",
     "summary": {
@@ -861,7 +792,7 @@
     }
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK 管理",
+    "title": "エージェント",
     "description": "Agent SDK の接続、有効化状態、環境変数、設定管理、バージョン事前チェック情報を一元管理します。",
     "descriptions": {
       "claude_code": "Anthropic Claude の ACP ラッパー",
@@ -887,6 +818,7 @@
     },
     "loadingAgents": "エージェント一覧を読み込み中...",
     "agentList": "エージェント一覧",
+    "addableAgents": "追加できるエージェント",
     "emptyNoAgent": "利用可能なエージェントがありません。",
     "configManagement": "設定管理",
     "envVars": "環境変数",
@@ -1076,6 +1008,8 @@
       "unchecked": "未チェック",
       "agentEnabledAria": "{name} は有効です",
       "agentEnabledSwitch": "{name} 有効化スイッチ",
+      "notInstalled": "未インストール",
+      "platformUnsupported": "このプラットフォームでは使えません",
       "checking": "確認中",
       "pass": "合格",
       "fail": "失敗",
@@ -1217,8 +1151,8 @@
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. このマシンにブラウザがない場合は、下のブラウザ不要のサインインを使ってください。",
-        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. このマシンにブラウザがない場合は、下のブラウザ不要のサインインを使ってください。",
+        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. dodoer を実行しているマシンにブラウザがない場合は、下のブラウザ不要のサインインを使ってください。",
+        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. dodoer を実行しているマシンにブラウザがない場合は、下のブラウザ不要のサインインを使ってください。",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "Formerly Vertex AI. Use an API key, or a project and location with Application Default Credentials (gcloud auth application-default login)."
       },
@@ -1695,7 +1629,8 @@
     "modelProvider": "モデルプロバイダー",
     "modelProviderHint": "設定済みモデルプロバイダーの API URL、API Key、モデルを使用します。",
     "selectModelProvider": "モデルプロバイダーを選択",
-    "noModelProviderAvailable": "このエージェントにはモデルプロバイダーが設定されていません。モデルプロバイダー設定で追加してください。",
+    "noModelProviderAvailable": "このエージェントにはモデルプロバイダーが設定されていません。このページ上部の「モデルプロバイダー」タブで追加してください。",
+    "coteamFixAbove": "「{button}」をクリックして対処してください。",
     "claude": {
       "authMode": "認証方式",
       "officialSubscription": "公式サブスクリプション",
@@ -1728,6 +1663,61 @@
         "ccrMissingSelected": "環境変数は ccr を指していますが、{path} に見つかりません。ccr をインストールするか公式 Claude Code に戻すまで、新しいセッションは起動できません。",
         "newSessionsOnly": "環境変数を保存した後の新しいセッションに適用されます。開いているセッションは開き直してください。"
       }
+    },
+    "claudeSettings": {
+      "add": "追加",
+      "edit": "変更",
+      "remove": "削除",
+      "undo": "元に戻す",
+      "show": "表示",
+      "hide": "非表示",
+      "fromFile": "設定ファイル",
+      "storedUnused": "保存済みの値 {value} は使われていません",
+      "useStored": "こちらを使う",
+      "leftover": "以前のアカウント「{name}」の値がまだ有効です",
+      "leftoverUnnamed": "以前のアカウントの値がまだ有効です",
+      "keep": "残す",
+      "drop": "取り除く",
+      "file": "Claude Code 設定ファイル",
+      "fileUnreadable": "読み取れないため、ここでは変更できません：{reason}",
+      "unused": "{file} に ccr が使っていない設定が {count} 件あります",
+      "dismiss": "使わない",
+      "take": "取り込む",
+      "save": "保存",
+      "saveFailed": "保存できませんでした",
+      "clears": "保存すると {file} が空になります",
+      "clearsBoth": "保存すると {file} が空になり、{official} の {names} も削除されます",
+      "drops": "保存すると {names} がすべて削除されます",
+      "dropsBoth": "保存すると {names} がすべて削除され、{official} からも削除されます",
+      "bothChanged": "{names} は別の場所でも変更されています。確認してから保存してください",
+      "textDropped": "使用中の設定ファイルが変わったため、前のファイルの未保存の変更は残っていません",
+      "name": "変数名",
+      "value": "値",
+      "valueOf": "{name} の値",
+      "otherFile": "Claude Code が読む設定ファイルが変わりました。ページを読み直したので、確認してもう一度保存してください。",
+      "managed": "{name} は CoTeam が書き込んでいます。上の「モデルとアカウント」で変更してください。",
+      "noEffect": "{name} は ccr では効きません。ccr が取り除きます。",
+      "badName": "「{name}」は環境変数の名前にできません。",
+      "badValue": "{name} の実際の値を入力してください。",
+      "brokenValue": "{name} の値が正しくないため、取り込みませんでした。",
+      "wrongValue": "値が正しくありません。正しい形式: {expected}",
+      "wrongValueAt": "値が正しくありません。{at} の正しい形式: {expected}",
+      "cannotCheck": "ここでは正しいか確認できません。使う場合は設定ファイルに直接書いてください。",
+      "unusableName": "変数名として使えないため、セッション開始時にスキップされます",
+      "kinds": {
+        "string": "文字列",
+        "nonEmpty": "空でない文字列",
+        "textWithoutNul": "NUL 文字を含まない文字列",
+        "variableName": "環境変数の名前",
+        "number": "数値",
+        "integer": "整数",
+        "boolean": "true / false",
+        "list": "リスト",
+        "object": "オブジェクト '{…}'"
+      },
+      "nothingStored": "{name} には使える保存済みの値がありません。",
+      "alreadyInUse": "{name} は処理済みです。ページを再読み込みしてください。",
+      "envInConfig": "環境変数は設定ファイルではなく表に保存されます。"
     },
     "dialogs": {
       "confirmDeleteProvider": "Provider {providerId} を削除しますか？",
@@ -1844,7 +1834,7 @@
       "localInstalled": "{versionText}。インストール済みです。",
       "systemInstalled": "{versionText}。公式インストーラーでインストール・更新され、dodoer はそのまま起動します。",
       "systemInstalledUpdatable": "{versionText}。公式インストーラーでインストール済み。「アップグレード」で同梱のアップデーターを実行します。",
-      "systemMissing": "このマシンに見つかりません。公式インストーラーでインストールしてから更新してください。",
+      "systemMissing": "見つかりません。dodoer を実行しているマシンに公式インストーラーでインストールしてから更新してください。",
       "platformUnsupported": "{versionText}。現在のプラットフォームではこのエージェントをサポートしていません。",
       "uvxNotReady": "{versionText}。uv ランタイムが未インストールです。下の uv チェックからインストールするとこのエージェントを使用できます。",
       "clickInstall": "{versionText}。右側の「インストール」をクリックしてください。",
@@ -1992,7 +1982,7 @@
     "customAgentNameLabel": "表示名",
     "customAgentVersionLabel": "バージョン",
     "customAgentSpecLabel": "配布情報（JSON）",
-    "customAgentSpecHint": "ACP レジストリの distribution オブジェクトと同じ形式です。npx・uvx・binary の各チャネルに対応し、レジストリ項目全体の貼り付けも可能です。npx/uvx の cmd はパッケージがインストールする実行コマンド名で、省略時はパッケージ名から導出されるため、異なる場合は指定してください。binary はプラットフォームキーごとに指定し（このマシンは {platform}）、cmd はアーカイブ内の起動パス、sha256 は任意でダウンロードを検証します。",
+    "customAgentSpecHint": "ACP レジストリの distribution オブジェクトと同じ形式です。npx・uvx・binary の各チャネルに対応し、レジストリ項目全体の貼り付けも可能です。npx/uvx の cmd はパッケージがインストールする実行コマンド名で、省略時はパッケージ名から導出されるため、異なる場合は指定してください。binary はプラットフォームキーごとに指定し（dodoer を実行しているマシンは {platform}）、cmd はアーカイブ内の起動パス、sha256 は任意でダウンロードを検証します。",
     "customAgentTemplateLabel": "テンプレート",
     "customAgentKindLabel": "起動方法",
     "customAgentInvalidJson": "JSON として不正です",
@@ -2060,8 +2050,7 @@
     "deepseekPermissionRejectOnce": "拒否"
   },
   "SettingsPages": {
-    "agentsLoading": "エージェント設定を読み込み中...",
-    "skillPacksLoading": "スキルパックを読み込み中…"
+    "agentsLoading": "エージェント設定を読み込み中..."
   },
   "ClearUnreadSettings": {
     "title": "未読をすべて既読にする",
@@ -2096,8 +2085,6 @@
   },
   "GeneralSettings": {
     "loading": "読み込み中...",
-    "sectionTitle": "一般",
-    "sectionDescription": "デフォルトターミナル、レンダリング高速化、@ メンションパネル、ウィンドウを閉じたときの動作、通知と通知音などの共通設定をここで一括管理します。",
     "terminalTitle": "デフォルトターミナル",
     "terminalDescription": "dodoer が新しいターミナルタブを開くとき、およびエージェントに代わってコマンドライン全体を実行するときに使うシェルを選択します。独自のシェルを持つエージェント（Codex、Claude Code など）は自分のプロセス内でコマンドを実行するため、この設定は届きません。",
     "terminalSystemDefault": "システムデフォルト",
@@ -2141,7 +2128,7 @@
     "showTab": "「{name}」タブを表示"
   },
   "CollaborationSettings": {
-    "sectionTitle": "コラボレーション",
+    "sectionTitle": "分担とツール",
     "sectionDescription": "エージェント同士の連携と、会話の中から使える dodoer 自身のツールの範囲を設定します。"
   },
   "LoginPage": {
@@ -2151,7 +2138,7 @@
     "tokenPlaceholder": "アクセストークン",
     "connect": "接続",
     "connecting": "接続中...",
-    "helpText": "トークンはデスクトップアプリの 設定 → Web サービス で取得できます",
+    "helpText": "トークンはデスクトップアプリの 設定 → Webサービス で取得できます",
     "invalidToken": "トークンが無効です。確認して再度お試しください",
     "connectionFailed": "接続失敗 (HTTP {status})",
     "networkError": "サーバーに接続できません"
@@ -2363,7 +2350,9 @@
     "sidebar": {
       "title": "会話",
       "locateActiveConversation": "アクティブな会話を表示",
-      "sortBySessionActivity": "セッションの最終アクティブ日時で並べ替え",
+      "listBy": "リストの並べ方",
+      "listByFolder": "フォルダー別",
+      "listByTime": "時間順",
       "expandAllGroups": "すべてのグループを展開",
       "collapseAllGroups": "すべてのグループを折りたたむ",
       "foldNavItems": "クイックリンクを折りたたむ",
@@ -2373,6 +2362,10 @@
       "newChat": "新しい会話",
       "search": "検索",
       "noConversationsFound": "会話が見つかりません。",
+      "workingEmptyTitle": "進行中のセッションはありません",
+      "workingEmptyHint": "セッションは実行中または返信待ちのあいだここに表示され、完了後は「検収済み」にするまで残ります。",
+      "workingEmptyManualHint": "自分でここに置くには、セッションを右クリックして「作業中に移動」を選ぶか、上のこのタブにドラッグします。",
+      "workingManualMark": "自分で作業中に入れたセッション",
       "importLocalSessions": "ローカルセッションをインポート",
       "importing": "インポート中...",
       "error": "エラー: {message}",
@@ -2443,7 +2436,6 @@
       "statusAwaitingQuestionBadge": "回答待ち",
       "statusAwaitingPermissionBadge": "承認待ち",
       "statusAwaitingPlanBadge": "プランの承認待ち",
-      "awaitingCountBadge": "{count} 件のセッションが返答待ち",
       "runningCountBadge": "{count} 件の会話が実行中",
       "unreadCountBadge": "未読のセッション {count} 件",
       "statusUnreadBadge": "完了・未確認",
@@ -2634,6 +2626,9 @@
       "maximize": "最大化",
       "restore": "元に戻す",
       "attachToCurrentSession": "セッションに追加",
+      "openInNewTab": "新しいタブで開く",
+      "moveToWorking": "作業中に移動",
+      "removeFromWorking": "作業中から外す",
       "rename": "名前を変更",
       "status": "ステータス",
       "delete": "削除",
@@ -2903,6 +2898,8 @@
       "unavailable": "ターミナルセッションを利用できません。終了したか、バックエンドが再起動した可能性があります。",
       "sendToChat": "チャットに送る",
       "copySelection": "コピー",
+      "paste": "貼り付け",
+      "pasteUnavailable": "クリップボードを読み取れません。{shortcut} で貼り付けてください。",
       "sendToChatDone": "ターミナルの選択内容を入力欄に追加しました",
       "sendToChatNoSession": "先に会話を開いてから選択内容を送ってください",
       "keybar": {
@@ -3041,7 +3038,7 @@
       "officeFullRender": "フル描画",
       "officeFullRenderHint": "Morph アニメーション・3D・数式を描画します（スライド自身のスクリプトを実行）",
       "officeNotInstalled": "OfficeCLI がインストールされていません",
-      "officeNotInstalledHint": "設定 → Office ツール から OfficeCLI をインストールすると、Word・Excel・PowerPoint ファイルをプレビューできます。",
+      "officeNotInstalledHint": "設定 → スキル から OfficeCLI をインストールすると、Word・Excel・PowerPoint ファイルをプレビューできます。",
       "officeOpenSettings": "設定を開く",
       "officeWatchFailed": "ライブプレビューを開始できませんでした",
       "officeFileNotFound": "ファイルが存在しないか、削除されています",
@@ -3953,11 +3950,11 @@
           "draftAutoSave": "未送信の下書きは会話ごとに自動保存され、戻ったときに復元されます",
           "forkFromTurn": "完了した返信には「ここから分岐」があり、そのメッセージから新しいタブに分岐できます",
           "exportConversation": "会話内容を右クリックすると Markdown / HTML / 画像としてエクスポートできます",
-          "chatChannels": "「設定 → チャットチャネル」で Telegram / Lark / WeChat を連携すれば、スマホから続けて操作できます",
+          "chatChannels": "「設定 → チャットチャンネル」で Telegram / Lark / WeChat を連携すれば、スマホから続けて操作できます",
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> で右側パネルを開き、このセッションで変更したファイルや Git の差分を確認できます",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> で内蔵ターミナル、<shortcut>{toggleSidebar}</shortcut> でサイドバーを切り替えできます",
           "customShortcuts": "すべてのショートカットは「設定 → ショートカット」で自由に変更できます",
-          "webService": "「設定 → Web サービス」を有効にすると、チームメンバーが同じ dodoer にブラウザでアクセスできます",
+          "webService": "「設定 → Webサービス」を有効にすると、チームメンバーが同じ dodoer にブラウザでアクセスできます",
           "fusionMode": "ファイルや差分を開くと、会話の横に自動で表示されます。",
           "quickMessages": "入力欄横の + ボタンから「クイックメッセージ」を選ぶと、保存済みのスニペットを一発で挿入できます（「設定 → クイックメッセージ」で管理）",
           "experts": "+ ボタンの「エキスパートスキル」メニューから、デバッグや計画などのプリセットロールをワンクリックで読み込めます",
@@ -3970,8 +3967,8 @@
           "importSessions": "すでにターミナルで実行したセッションは、フォルダーのメニューにある「ローカルセッションをインポート」で dodoer に取り込めます。",
           "subSessions": "エージェントが委任すると、サブセッションがサイドバーの親セッションの下に入れ子で表示されます。行を展開すれば、それぞれの作業を追えます。",
           "liveFeedback": "「+」メニューのライブフィードバックを使えば、エージェントが実行中のターンに、中断させずにメモを差し込めます。",
-          "skillPacks": "設定 → スキルパックには、コーディング専門家・科学研究・オフィス作業のスキルがまとまっています。エージェントごとに有効化できます。",
-          "modelProviders": "設定 → モデルプロバイダーでは自分の API キーやエンドポイントを登録でき、モデルは入力欄からそのまま切り替えられます。",
+          "skillPacks": "設定 → スキルには、コード開発・科学研究・日常業務・UIの 4 種類の内蔵スキルがあります。エージェントごとに切り替えられます。",
+          "modelProviders": "設定 → エージェント → モデルプロバイダーでは自分の API キーやエンドポイントを登録でき、モデルは入力欄からそのまま切り替えられます。",
           "workspaceBackground": "設定 → 外観では、ワークスペースの背景画像・パネルの不透明度・アプリのフォントを変更できます。"
         },
         "quickActions": {
@@ -4041,11 +4038,15 @@
             "debuggingDesc": "修正の前に根本原因を特定",
             "writingSkillsDesc": "再利用可能なスキルを作成・編集・検証"
           },
-          "notEnabled": {
-            "title": "「{skill}」スキルは {agent} でまだ有効になっていません",
-            "description": "設定で有効にすると、ここで使用できます。",
-            "action": "有効にする",
-            "hint": "スキルが無効です"
+          "enable": {
+            "locked": "{skill}、未有効、押すと有効になります",
+            "done": "「{skill}」を有効にしました",
+            "undo": "元に戻す",
+            "failed": "「{skill}」を有効にできません",
+            "fix": "対処する",
+            "newSessionOnly": "新しい会話から有効になります",
+            "undoFailed": "「{skill}」を無効に戻せませんでした",
+            "othersFailed": "{agents} では有効にできませんでした：{reason}"
           },
           "scrollPrev": "前のスキルを表示",
           "scrollNext": "次のスキルを表示"
@@ -4878,7 +4879,9 @@
       "clonePath": "クローンパス: {path}"
     },
     "toasts": {
-      "cloneFailed": "リポジトリのクローンに失敗しました"
+      "cloneFailed": "リポジトリのクローンに失敗しました",
+      "deepLinkFolderFailed": "リンク先のフォルダーを開けません",
+      "deepLinkConversationNotFound": "リンク先の会話が見つかりません"
     }
   },
   "ProjectBoot": {
@@ -5097,7 +5100,7 @@
     "tabs": {
       "channels": "チャンネル",
       "commands": "コマンド",
-      "events": "イベント",
+      "events": "Webhook",
       "other": "その他"
     },
     "commands": {
@@ -5123,26 +5126,19 @@
       "helpDesc": "ヘルプを表示"
     },
     "events": {
-      "title": "イベント通知",
-      "description": "イベントを有効にすると、トリガーされた際にチャンネルにプッシュされます。",
       "turnComplete": "ターン完了",
-      "turnCompleteDesc": "エージェントのターンが終了した時",
       "error": "エージェントエラー",
-      "errorDesc": "エージェントがエラーに遭遇した時",
       "permissionRequest": "権限リクエスト",
-      "permissionRequestDesc": "エージェントが操作の権限を要求した時",
       "questionRequest": "エージェントからの質問",
-      "questionRequestDesc": "エージェントが質問したとき",
       "userPromptSent": "ユーザーメッセージ",
-      "userPromptSentDesc": "メッセージを送信したとき（通知に本文が含まれます）",
+      "userPromptSentDesc": "送信したメッセージの本文がそのままボットに送られます",
       "topLevelOnly": "トップレベルのセッションのみ",
-      "topLevelOnlyDesc": "委任で起動したサブセッションは「ターン完了」と「エージェントエラー」を送信しません。結果は委任元のエージェントが完了時に報告します。サブセッションの権限リクエストと質問はエージェントが応答を待つため引き続き通知されます。チャンネルと Webhook の両方に適用されます。",
       "saved": "イベントフィルターを更新しました。",
       "saveFailed": "イベントフィルターの保存に失敗しました。",
       "loadFailed": "設定の読み込みに失敗しました。",
       "retry": "再試行",
       "webhooksTitle": "Webhook",
-      "webhooksDescription": "有効なイベントの発生時に、1 つ以上の URL へ JSON を POST します。上のイベントフィルターは Webhook にも適用されます。",
+      "webhooksDescription": "有効なイベントの発生時に、1 つ以上の URL へ JSON を POST します。対象のイベントは「ボット」列の選択と同じです：設定 → 通知。",
       "webhookUrlPlaceholder": "https://example.com/webhook",
       "addWebhook": "Webhook を追加",
       "removeWebhook": "Webhook を削除",
@@ -5153,7 +5149,7 @@
       "docsTitle": "リクエスト形式",
       "docsMethod": "メソッド",
       "docsContentType": "Content-Type",
-      "docsNote": "有効な各イベントはすべての URL に配信されます。Webhook はデバウンスされず、上のイベントフィルターが適用されます。",
+      "docsNote": "有効な各イベントはすべての URL に配信され、デバウンスはされません。イベントの選択：設定 → 通知。",
       "editWebhook": "Webhook を編集",
       "enableWebhook": "Webhook を有効化",
       "webhookDuplicate": "この URL は既に設定されています。",
@@ -5230,231 +5226,42 @@
     "save": "保存",
     "affectedRunningSessions": "{count} 件の実行中セッションは再接続すると変更が適用されます"
   },
-  "SkillMatrix": {
-    "loading": "読み込み中…",
-    "searchPlaceholder": "名前・ID・説明で検索",
-    "empty": "表示する項目がありません。",
-    "emptySearch": "現在の検索に一致する項目がありません。",
-    "skillColumn": "スキル",
-    "selectAll": "表示中をすべて選択",
-    "selectSkill": "{name} を選択",
-    "everything": {
-      "label": "一括",
-      "enable": "すべて有効化（表示中）",
-      "disable": "すべて無効化（表示中）"
-    },
-    "columnMenu": {
-      "enableAll": "すべてのスキルを有効化",
-      "disableAll": "すべてのスキルを無効化"
-    },
-    "rowMenu": {
-      "label": "{name} の一括操作",
-      "enableAll": "すべてのエージェントで有効化",
-      "disableAll": "すべてのエージェントで無効化"
-    },
-    "bulk": {
-      "selected": "{count} 件選択中",
-      "targetAll": "すべてのエージェント",
-      "targetSome": "{count} 個のエージェント",
-      "enable": "有効化",
-      "disable": "無効化",
-      "clear": "クリア"
-    },
-    "confirm": {
-      "disableTitle": "これらのリンクを無効化しますか？",
-      "disableBody": "dodoer が管理する {count} 件のスキルリンクを削除します。カスタムディレクトリを占有しているスキルはそのまま残ります。いつでも再び有効化できます。",
-      "cancel": "キャンセル",
-      "confirm": "無効化"
-    },
-    "toasts": {
-      "loadFailed": "スキルの状態の読み込みに失敗しました",
-      "applyFailed": "変更の適用に失敗しました",
-      "enabled": "{count} 件のリンクを有効化しました",
-      "disabled": "{count} 件のリンクを無効化しました",
-      "enabledPartial": "{ok} 件を有効化、{failed} 件が失敗しました",
-      "disabledPartial": "{ok} 件を無効化、{failed} 件が失敗しました"
-    },
-    "detail": {
-      "enableForAgents": "エージェントで有効化",
-      "preview": "SKILL.md プレビュー",
-      "loadingContent": "コンテンツを読み込み中…"
-    },
-    "copyModeHint": "コピー済み（リンクではありません）— 更新後は最新版を取得するため再度有効化してください"
-  },
   "ExpertsSettings": {
-    "title": "エキスパートスキル",
-    "description": "AI コーディングエージェント向けに、厳選され実戦で検証されたスキルワークフローを有効にします。各エキスパートは superpowers プロジェクトの独立したスキルで、dodoer が中央コピーを管理し、選択したエージェントにリンクします。",
-    "loading": "エキスパートを読み込み中…",
-    "loadingContent": "コンテンツを読み込み中…",
-    "emptyExperts": "利用可能なエキスパートがありません。アプリケーションログを確認してください。",
-    "emptySelection": "エキスパートを選択して内容を表示し、有効化を管理します。",
-    "emptySearch": "現在の検索に一致するエキスパートはありません。",
-    "searchPlaceholder": "名前、ID、または説明でエキスパートを検索",
-    "enableForAgents": "エージェントで有効化",
-    "noAgents": "ACP エージェントが検出されません。",
-    "copyModeWarning": "コピー済み（リンクなし）。dodoer 更新後に最新版を取得するには再度有効化してください。",
-    "previewTitle": "SKILL.md プレビュー",
-    "categories": {
-      "discovery": "発見と設計",
-      "planning": "計画",
-      "execution": "実行",
-      "quality": "品質とテスト",
-      "debugging": "デバッグ",
-      "review": "レビューと統合",
-      "meta": "メタ"
-    },
-    "states": {
-      "not_linked": "未有効",
-      "linked_to_codeg": "有効",
-      "linked_elsewhere": "ブロック — 別のリンクが存在",
-      "blocked_by_real_directory": "ブロック — カスタムスキルがこの名前を占有",
-      "broken": "壊れたリンク"
-    },
     "badges": {
       "userModified": "ユーザーにより変更"
-    },
-    "actions": {
-      "openCentralDir": "中央フォルダを開く",
-      "refresh": "更新"
-    },
-    "toasts": {
-      "loadFailed": "エキスパート詳細の読み込みに失敗しました",
-      "enabled": "このエージェントでエキスパートを有効化しました",
-      "disabled": "このエージェントでエキスパートを無効化しました",
-      "enableFailed": "エキスパートの有効化に失敗しました",
-      "disableFailed": "エキスパートの無効化に失敗しました",
-      "openFolderFailed": "フォルダを開けませんでした"
     }
   },
   "ScienceSettings": {
-    "title": "科学研究スキル",
-    "description": "AI コーディングエージェント向けに厳選した科学研究スキル（仮説生成・実験計画・統計・可視化・批判的評価・文献検索）を有効化します。dodoer が中央コピーを管理し、選んだエージェントに各スキルをリンクします。",
-    "loading": "科学研究スキルを読み込み中…",
-    "emptySkills": "利用可能な科学研究スキルがありません。アプリのログを確認してください。",
-    "searchPlaceholder": "名前・ID・説明で科学研究スキルを検索",
-    "categories": {
-      "ideation": "アイデア出し",
-      "design": "研究デザイン",
-      "analysis": "分析",
-      "visualization": "可視化",
-      "evaluation": "評価",
-      "literature": "文献"
-    },
-    "states": {
-      "not_linked": "未有効",
-      "linked_to_codeg": "有効",
-      "linked_elsewhere": "ブロック — 別のリンクが存在",
-      "blocked_by_real_directory": "ブロック — カスタムスキルがこの名前を占有",
-      "broken": "壊れたリンク"
-    },
     "badges": {
       "userModified": "ユーザーにより変更",
       "needsKey": "APIキーが必要",
       "needsSetup": "環境構築が必要な場合あり"
-    },
-    "actions": {
-      "openCentralDir": "中央フォルダを開く",
-      "refresh": "更新"
-    },
-    "toasts": {
-      "openFolderFailed": "フォルダを開けませんでした"
     }
   },
   "OfficeToolsSettings": {
-    "title": "Office ツール",
-    "description": "OfficeCLI スキルを管理し、Excel、Word、PowerPoint ファイルを作成します。OfficeCLI をインストールし、スキルを同期して、エージェントごとに有効化できます。",
-    "loadingContent": "コンテンツを読み込み中…",
-    "emptySkills": "スキルがありません。OfficeCLI をインストールしてスキルを同期してください。",
-    "emptySelection": "スキルを選択して内容を確認し、有効化を管理します。",
-    "emptySearch": "検索に一致するスキルがありません。",
-    "searchPlaceholder": "名前、ID、説明でスキルを検索",
-    "enableForAgents": "エージェントに対して有効化",
-    "noAgents": "ACP エージェントが検出されませんでした。",
-    "installFirst": "スキルを有効にするには、まず OfficeCLI をインストールしてください。",
-    "syncFirst": "コンテンツを読み込むには、まずスキルを同期してください。",
-    "noContent": "コンテンツがありません。",
-    "copyModeWarning": "コピー済み（リンクなし）。最新版を取得するには再同期してください。",
-    "previewTitle": "SKILL.md プレビュー",
     "detection": {
-      "installed": "インストール済み",
-      "notInstalled": "未インストール",
       "notRunnable": "インストール済みですが実行できません",
-      "installHint": "OfficeCLI をインストールして、AI エージェントにオフィスドキュメント生成スキルを有効にします。",
-      "install": "インストール",
       "uninstall": "アンインストール",
       "syncSkills": "スキルを同期"
-    },
-    "categories": {
-      "general": "一般",
-      "presentations": "プレゼンテーション",
-      "documents": "ドキュメント",
-      "spreadsheets": "スプレッドシート"
-    },
-    "states": {
-      "not_linked": "無効",
-      "linked_to_codeg": "有効",
-      "linked_elsewhere": "ブロック — 他のリンクが存在します",
-      "blocked_by_real_directory": "ブロック — カスタムスキルがこの名前を使用しています",
-      "broken": "リンク切れ"
     },
     "badges": {
       "notSynced": "未同期"
     },
-    "actions": {
-      "refresh": "更新"
-    },
     "toasts": {
-      "loadFailed": "スキル詳細の読み込みに失敗",
-      "enabled": "このエージェントでスキルを有効化しました",
-      "disabled": "このエージェントでスキルを無効化しました",
-      "enableFailed": "スキルの有効化に失敗",
-      "disableFailed": "スキルの無効化に失敗",
-      "installSuccess": "OfficeCLI のインストールに成功",
       "installFailed": "OfficeCLI のインストールに失敗",
-      "uninstallSuccess": "OfficeCLI をアンインストールしました",
       "uninstallFailed": "OfficeCLI のアンインストールに失敗",
       "syncSuccess": "{synced} 個のスキルを同期しました",
       "syncPartial": "{synced} 個同期、{errors} 個失敗",
       "syncFailed": "スキルの同期に失敗"
     },
-    "autoPreviewLabel": "プレビューを自動で開く",
-    "autoPreviewHint": "エージェントが現在のターンでツールを使って Word、Excel、PowerPoint ファイルを作成または編集したときに、ライブプレビューを自動で開きます。"
-  },
-  "SkillPacksSettings": {
-    "title": "スキルパック",
-    "description": "dodoer が一元管理し、各 AI エージェントにリンクする厳選スキルの束です——コーディング専門家、科学研究、オフィス文書ツール。下でエージェントごとに有効化できます。",
-    "tabs": {
-      "experts": "エキスパート",
-      "science": "科学研究",
-      "office": "Officeツール",
-      "ui": "UI",
-      "custom": "カスタム"
-    },
-    "actions": {
-      "openCentralDir": "中央フォルダを開く",
-      "refresh": "更新"
-    },
-    "toasts": {
-      "openFolderFailed": "フォルダを開けませんでした"
-    }
+    "autoPreviewLabel": "プレビューを自動で開く"
   },
   "GenerativeUiSettings": {
-    "loading": "読み込み中…",
-    "category": "生成 UI",
     "skillName": "UI レンダリング",
     "skillDescription": "エージェントが dodoer のチャットで、操作できるカード・表・グラフを使って回答できるようにします。",
     "usage": "入力欄に /ui-render と依頼内容を入力します。例: /ui-render 今回変更したファイルを表で一覧にして。Codex では $ui-render を使います。エージェントに、カードや表、グラフで見せてと頼むこともできます。スキルは有効にした後に始めた会話で使えます。",
-    "conflict": "中央フォルダーに、ui-render という名前の自作スキルがすでにあります。組み込み版を使うには、「カスタム」タブで名前を変更してください。",
-    "notReadyHint": "ui-render という名前の自作スキルと重なっています。「カスタム」タブで名前を変更してください。",
     "badges": {
       "nameTaken": "名前が使用中"
-    },
-    "states": {
-      "not_linked": "未有効",
-      "linked_to_codeg": "有効",
-      "linked_elsewhere": "ブロック — 別のリンクが存在",
-      "blocked_by_real_directory": "ブロック — カスタムスキルがこの名前を占有",
-      "broken": "壊れたリンク"
     }
   },
   "QuickMessagesSettings": {
@@ -5783,15 +5590,17 @@
       "restore": "復元"
     },
     "export": {
-      "description": "このマシンの dodoer データ（データベースとアップロードしたファイル）を 1 つのアーカイブにまとめます。",
+      "description": "このマシンの dodoer データ（データベース、アップロードしたファイル、Skills）を 1 つのアーカイブにまとめます。",
+      "descriptionOnServer": "サーバー上にあるあなたの dodoer データ（データベース、アップロードしたファイル、Skills）を 1 つのアーカイブにまとめます。",
       "includeExternal": "会話内容を含める",
       "includeExternalHint": "各 CLI の会話履歴（Claude、Codex、Gemini など）も保存します。サイズが増えます。",
       "passphrase": "パスフレーズ（任意）",
       "passphrasePlaceholder": "空欄の場合は暗号化されません",
       "passphraseConfirm": "パスフレーズの確認",
       "passphraseMismatch": "パスフレーズが一致しません。",
-      "noPassphraseWarning": "このバックアップには秘密情報（API キー、トークン）が平文で含まれます。安全に保管してください。",
-      "passphraseLossWarning": "このパスフレーズで暗号化します。紛失するとバックアップは復元できません。",
+      "noPassphraseWarning": "バックアップにはログイントークン（GitHub、チャットチャンネルなど）と API キーが平文で含まれます。他人に渡さないでください。",
+      "passphraseLossWarning": "バックアップにはログイントークンと API キーが含まれ、このパスフレーズで暗号化されます。バックアップもパスフレーズも他人に渡さないでください。パスフレーズを紛失するとバックアップは復元できません。",
+      "portalDisabled": "ポータルモードではバックアップを書き出せません。バックアップにログイントークンと API キーが含まれるためです。",
       "button": "バックアップを書き出す",
       "inProgress": "バックアップを作成中…",
       "success": "バックアップを作成しました。",
@@ -5807,6 +5616,7 @@
     },
     "restore": {
       "description": "このマシンの dodoer データをバックアップアーカイブの内容で置き換えます。",
+      "descriptionOnServer": "サーバー上にあるあなたの dodoer データをバックアップアーカイブの内容で置き換えます。",
       "selectFile": "バックアップファイルを選択",
       "passphrasePrompt": "このバックアップは暗号化されています。パスフレーズを入力してください。",
       "unlock": "ロック解除",
@@ -5819,8 +5629,9 @@
         "appVersion": "アプリのバージョン: {value}",
         "incompatibleHint": "このバックアップは新しいバージョンの dodoer で作成されており、復元できません。"
       },
-      "replaceWarning": "復元すると現在の dodoer データ（データベースとアップロード）がすべて置き換えられます。現在のデータは先にスナップショットされ、復旧できます。",
-      "keyringNote": "デスクトップの GitHub/チャットのトークンは OS のキーチェーンに保存され、含まれません。復元後に再入力してください。",
+      "replaceWarning": "復元すると現在の dodoer データ（データベース、アップロード、Skills）がすべて置き換えられます。現在のデータは先にスナップショットされ、復旧できます。",
+      "replaceWarningOnServer": "復元すると、サーバー上にあるあなたの dodoer データ（データベース、アップロード、Skills）がすべて置き換えられ、ほかのデバイスでの表示も変わります。現在のデータは先にスナップショットされ、復旧できます。",
+      "tokensNote": "バックアップにはログイントークン（GitHub、チャットチャンネルなど）が含まれ、一緒に復元されます。他人に渡さないでください。復元後にログインできなくなったものは、トークンを入力し直してください。",
       "button": "復元",
       "staging": "復元を準備中…",
       "staged": "復元を準備しました。再起動します…",
@@ -5828,7 +5639,9 @@
       "restartTimeout": "サーバーが時間内に復帰しませんでした。起動後にページを再読み込みしてください。",
       "externalSideLocation": "会話履歴を {path} に復元しました",
       "confirmTitle": "すべてのデータを置き換えますか？",
-      "confirmBody": "現在の dodoer データベースとアップロードをバックアップで置き換えてから再起動します。現在のデータは先にスナップショットされます。",
+      "confirmTitleOnServer": "サーバー上のあなたのデータをすべて置き換えますか？",
+      "confirmBody": "現在の dodoer データベース、アップロード、Skills をバックアップで置き換えてから再起動します。現在のデータは先にスナップショットされます。",
+      "confirmBodyOnServer": "サーバー上にあるあなたの dodoer データベース、アップロード、Skills をバックアップで置き換えてから、サーバーを再起動します。ほかのデバイスでの表示も変わります。現在のデータは先にスナップショットされます。",
       "cancel": "キャンセル",
       "confirmAction": "置き換えて再起動",
       "external": {
@@ -5852,6 +5665,7 @@
       "result": {
         "title": "復元を準備しました",
         "needsRestart": "次回の起動時に適用されます。現在のデータは先にスナップショットが取られます。",
+        "needsRestartOnServer": "サーバー上の dodoer が次回起動するときに適用されます。現在のデータは先にスナップショットが取られます。",
         "downgraded": "{agents} が実行中だったため、会話の記録は元の場所に書き戻されず {path} に保存されました。",
         "skipped": "既存のファイル {count} 件をそのまま残しました",
         "refused": "{count} 件のセッションデータベースは書き戻されませんでした",
@@ -5871,7 +5685,8 @@
       "rollback": "これに戻す",
       "unsupported": "閲覧のみ",
       "rollbackConfirmTitle": "このスナップショットに戻しますか？",
-      "rollbackConfirmBody": "現在のデータをこのスナップショットで置き換えて再起動します。置き換えられるデータは先にスナップショットが取られます。"
+      "rollbackConfirmBody": "現在のデータをこのスナップショットで置き換えて再起動します。置き換えられるデータは先にスナップショットが取られます。",
+      "rollbackConfirmBodyOnServer": "サーバー上にあるあなたの現在の dodoer データをこのスナップショットで置き換え、サーバーを再起動します。ほかのデバイスでの表示も変わります。置き換えられるデータは先にスナップショットが取られます。"
     },
     "history": {
       "title": "会話履歴",
@@ -5968,13 +5783,16 @@
     "exportOmitSecrets": "API キーをエクスポートしない",
     "exportConfirmAction": "エクスポート",
     "portalExportDisabled": "ポータルモードではエクスポートできません。ファイルに API キーが平文で含まれるためです。",
+    "exportNoPermission": "このフォルダーに書き込む権限がありません。別のフォルダーを選んでエクスポートし直してください。",
     "portalUploadDisabled": "ポータルモードでは WebDAV にアップロードできません。スナップショットに API キーが平文で含まれるためです。",
     "importConfirmTitle": "設定を読み込みますか？",
     "importConfirmBody": "ファイルの項目がこのマシンに追加・更新されます。ファイルにない既存項目はそのまま残ります。",
+    "importConfirmBodyOnServer": "ファイルの項目が、dodoer サーバー上のあなたの設定に追加・更新されます。ファイルにない既存項目はそのまま残ります。",
     "restartHint": "外観・言語・プロバイダー一覧などの一部の変更は、dodoer を再起動すると反映されます。",
     "importConfirmAction": "読み込む",
     "restoreConfirmTitle": "リモートから復元しますか？",
     "restoreConfirmBody": "{device} が {time} に作成したスナップショットをこのマシンに適用します。スナップショットにない既存項目は残ります。",
+    "restoreConfirmBodyOnServer": "{device} が {time} に作成したスナップショットを、dodoer サーバー上のあなたの設定に適用します。スナップショットにない既存項目は残ります。",
     "restoreConfirmAction": "復元",
     "cancel": "キャンセル",
     "emptySnapshot": "このスナップショットに設定項目はありません。",
@@ -5989,6 +5807,7 @@
     },
     "rollbackTitle": "インポートを元に戻す",
     "rollbackHint": "インポートと復元のたびに、直前のこのマシンの設定を保存します。最新の 10 件が残ります。",
+    "rollbackHintOnServer": "インポートと復元のたびに、サーバー上のあなたの直前の設定を保存します。最新の 10 件が残ります。",
     "rollbackAction": "元に戻す",
     "rollbackUnknownTime": "時刻不明",
     "rollbackConfirmTitle": "この設定に戻しますか？",
@@ -6001,8 +5820,9 @@
     "passphrase": "パスフレーズ",
     "passphraseKeep": "空のままにすると保存済みのパスフレーズを使います",
     "passphrasePlaceholder": "暗号化パスフレーズ",
-    "passphraseHint": "このマシンのキーチェーンにのみ保存され、アップロードされません。他のマシンでも同じパスフレーズを入力してください。",
-    "assistantsRenamed": "このマシンに同じ名前のアシスタントがあったため、{count} 件の名前を変更しました。"
+    "passphraseHint": "このマシンに保存され、WebDAV にはアップロードされません。他のマシンでも同じパスフレーズを入力してください。",
+    "passphraseHintOnServer": "dodoer サーバーにのみ保存され、WebDAV にはアップロードされません。他のマシンでも同じパスフレーズを入力してください。",
+    "assistantsRenamed": "同じ名前のアシスタントがすでにあったため、{count} 件の名前を変更しました。"
   },
   "backup": {
     "restore": {
@@ -6041,9 +5861,8 @@
       "passphraseRequired": "このスナップショットは暗号化されています。同期する前に暗号化パスフレーズを設定してください。",
       "badPassphrase": "スナップショットを復号できませんでした。パスフレーズを確認してください。ファイルが壊れている可能性もあります。",
       "badDomain": "このスナップショットの {domain} の部分を読み取れませんでした。",
-      "noRollback": "その保存済みの設定はこのマシンにもう残っていません。",
-      "credentialsUnreadable": "保存された認証情報を読み取れませんでした。システムキーチェーンのロックを解除してから再試行してください。",
-      "notEncrypted": "サーバー上のスナップショットは暗号化されていませんが、このデバイスでは暗号化が有効です。このデバイスからアップロードして置き換えるか、暗号化をオフにして使用してください。"
+      "noRollback": "その保存済みの設定はもう残っていません。",
+      "notEncrypted": "WebDAV サーバー上のスナップショットは暗号化されていませんが、ここでは暗号化が有効です。ここからアップロードして置き換えるか、暗号化をオフにして使用してください。"
     }
   },
   "WebConnection": {
@@ -6145,7 +5964,8 @@
     "browserEval": {
       "label": "内蔵ブラウザーでコードを実行",
       "short": "共有したページで自分のコードを実行します。既定では確認しません。",
-      "hint": "共有したページ上で、エージェントが自分で書いた JavaScript を実行できるようにします。既定ではオフで、上のスイッチも必要です。オンにするとコードは確認なしで実行されるため、判断はこのスイッチで行うことになります。1 つずつ確認したい場合は、設定 → 内蔵ブラウザで変更できます。"
+      "hint": "共有したページ上で、エージェントが自分で書いた JavaScript を実行できるようにします。既定ではオフで、上のスイッチも必要です。オンにするとコードは確認なしで実行されるため、判断はこのスイッチで行うことになります。1 つずつ確認したい場合は、下の「ページ上でのコード実行」で変更できます。",
+      "hintWeb": "共有したページ上で、エージェントが自分で書いた JavaScript を実行できるようにします。既定ではオフで、上のスイッチも必要です。オンにするとコードは確認なしで実行されるため、判断はこのスイッチで行うことになります。"
     },
     "computer": {
       "label": "デスクトップのウィンドウを見て操作する",
@@ -6164,57 +5984,50 @@
     }
   },
   "MobileNotificationSettings": {
-    "title": "スマホ通知",
-    "description": "セッションが完了したとき、エラーで止まったとき、あなたの回答を待っているときに、このスマホに通知が届きます。サーバーごとにオンにする必要があります。",
-    "unavailable": "このサーバーはまだスマホ通知が設定されていません。",
     "denied": "iPhone の「設定 → 通知」で CoTeam の通知を許可してください。",
     "enableFailed": "スマホ通知をオンにできませんでした：{reason}",
     "disableFailed": "スマホ通知をオフにできませんでした：{reason}",
     "saveFailed": "保存できませんでした：{reason}",
     "noToken": "スマホから通知 ID を取得できませんでした。しばらくしてからもう一度お試しください",
     "signedOut": "ログインの有効期限が切れました。ページを再読み込みしてください",
-    "unknownError": "不明なエラー",
-    "hideContent": "通知の内容を隠す",
-    "hideContentHint": "オンにすると、通知には「セッションが止まりました」とだけ表示され、セッションのタイトルは含まれません。"
+    "unknownError": "不明なエラー"
+  },
+  "NotificationSettings": {
+    "columnDesktop": "デスクトップ",
+    "columnSound": "サウンド",
+    "columnPhone": "スマートフォン",
+    "columnBots": "ボット",
+    "eventPermission": "承認待ち",
+    "eventQuestion": "回答待ち",
+    "eventDone": "完了",
+    "eventError": "エラー",
+    "eventUserMessage": "メッセージを送信したとき",
+    "eventBackgroundTask": "バックグラウンドタスクの終了",
+    "eventWorkTask": "作業タスクの確認待ち",
+    "when": "タイミング",
+    "anyTime": "いつでも",
+    "hideContent": "内容を隠す",
+    "setUp": "設定する",
+    "sendTest": "テスト送信",
+    "onPhone": "スマートフォンでオン",
+    "thisPhone": "このスマートフォン",
+    "phoneNotifies": "通知します"
   },
   "DesktopNotificationSettings": {
-    "title": "デスクトップ通知",
-    "description": "エージェントが応答を待っているときに OS 通知を表示します。設定はデバイスごとで、別のブラウザやマシンとは独立しています。",
-    "permissionTitle": "通知の許可",
-    "permissionGranted": "許可済み",
-    "permissionDenied": "ブロック中",
-    "permissionDefault": "未リクエスト",
-    "permissionUnsupported": "利用できません",
-    "permissionManagedByOs": "システムが管理",
-    "permissionGrantedHint": "このブラウザは dodoer の通知を表示します。",
     "permissionDeniedHint": "このブラウザは dodoer の通知をブロックしています。解除できるのはブラウザのサイト設定だけで、ページから再度要求することはできません。",
-    "permissionDefaultHint": "このブラウザにはまだ確認していません。許可するまで通知は届きません。",
     "permissionUnsupportedHint": "通知にはセキュアコンテキストが必要です。HTTPS または localhost 経由でアクセスしてください。",
-    "permissionManagedByOsHint": "デスクトップ版はシステムの通知センター経由で送信しますが、dodoer が許可されているかを OS は返しません。テスト送信で確かめてください。",
-    "identityTitle": "配信元アプリ",
-    "identityHint": "システムはこれらの通知をこのアプリのものとして扱います。実際に効くのはそのアプリ自身の通知スイッチです。",
     "identityDegradedHint": "dodoer 自身の識別子を取得できなかったため、システムは {bundleId} として配信し、そのアプリの通知スイッチが適用されます。dodoer をアプリケーションフォルダにインストールすると元に戻ります。",
-    "requestPermission": "通知を許可",
     "permissionGrantedToast": "通知を許可しました。",
     "permissionDeniedToast": "通知がブロックされました。ブラウザのサイト設定から再度有効にしてください。",
     "openSystemSettings": "システム設定を開く",
     "openSystemSettingsFailed": "システムの通知設定を開けませんでした。",
-    "sendTest": "テスト送信",
     "testTitle": "dodoer",
     "testBody": "デスクトップ通知は正常に動作しています。",
     "testSent": "テスト通知を送信しました。",
     "testFailed": "テスト通知を送信できませんでした。",
-    "whenTitle": "通知するタイミング",
-    "whenHint": "サブモニターのウィンドウは見えていてもフォーカスされていません。通知が届かない場合は「ウィンドウが未フォーカスのとき」を選んでください。",
     "whenAlways": "常に",
     "whenUnfocused": "ウィンドウが未フォーカスのとき",
-    "whenHidden": "ウィンドウが見えていないとき",
-    "hideBody": "通知の本文を隠す",
-    "hideBodyHint": "エージェントの出力の代わりに汎用の一文を表示します。通知センターは内容をアプリの外に保持し、会話を閉じても残ります。どのウィンドウに戻ればよいか分かるよう、タイトルにはフォルダー名が残ります。",
-    "eventsTitle": "イベント",
-    "eventsHint": "邪魔してほしくないイベントをオフにします。数秒以内の同じイベントは 1 つにまとめられます。権限リクエストには計画の承認も含まれます。",
-    "eventBackgroundTask": "バックグラウンドタスク",
-    "eventWorkTask": "ワークタスク"
+    "whenHidden": "ウィンドウが見えていないとき"
   },
   "WindowAttentionSettings": {
     "title": "タスクバー / Dock のアラート",
@@ -6230,16 +6043,8 @@
     "levelCritical": "戻るまで"
   },
   "NotificationSoundSettings": {
-    "title": "通知音",
-    "description": "エージェントのイベント発生時に短い通知音を鳴らします。対象はチャットチャンネルに送られるものと同じイベントで、この設定はこの端末にのみ適用されます。",
-    "enableHint": "既定ではオフです。通知音はこのブラウザまたはアプリのワークスペースウィンドウでのみ再生されます。",
     "volume": "音量",
     "preview": "試聴",
-    "previewEvent": "「{event}」の通知音を試聴",
-    "onlyWhenUnfocused": "ウィンドウが非アクティブなときのみ再生",
-    "onlyWhenUnfocusedHint": "dodoer を表示している間は鳴らしません。",
-    "eventsTitle": "イベント",
-    "eventsHint": "イベントごとに音を選びます。「なし」を選ぶと鳴りません。同じイベントが数秒以内に繰り返された場合は 1 回だけ再生されます。",
     "toneNone": "なし",
     "toneChime": "チャイム",
     "toneDing": "ベル",
@@ -6334,7 +6139,7 @@
     "agentsHint": "オンにすると、ここで作業するエージェントが開くページは、あなたのログイン状態のまま Chrome の別ウィンドウに開きます。自分で開いたタブは「エージェントに渡す」を押したものだけが見えます。メール、決済、銀行のサイトは開けません。",
     "agentsOffline": "オンですが Chrome に接続されていません。接続するかオフにするまで、エージェントがページを開くと失敗します。",
     "agentsFailed": "スイッチを切り替えられませんでした：{message}",
-    "agentsServerToolsFailed": "サーバーのブラウザツールをオンにできませんでした（{message}）。設定 → コラボレーション で「内蔵ブラウザーの読み取りと操作」をオンにしてください。",
+    "agentsServerToolsFailed": "サーバーのブラウザツールをオンにできませんでした（{message}）。設定 → 内蔵ブラウザ で「内蔵ブラウザーの読み取りと操作」をオンにしてください。",
     "lendFailed": "このコンピューターのブラウザーツールをオンにできませんでした（{message}）。サーバーのエージェントにはタブが見えません。",
     "reachTitle": "サーバーのエージェントがタブを見るには",
     "reachToolsOff": "このコンピューターのブラウザーツールがオフのため、サーバーにタブを貸し出していません。",
@@ -6412,7 +6217,7 @@
     "cleared": "閲覧データを消去しました",
     "clearFailed": "閲覧データを消去できませんでした: {message}",
     "proxyTitle": "ネットワークプロキシ",
-    "proxyHint": "ブラウザタブは「システム設定」のプロキシを使います。このマシン上のアドレス（localhost）はプロキシを経由しません。",
+    "proxyHint": "ブラウザタブは「ターミナルとネットワーク」のプロキシを使います。このマシン上のアドレス（localhost）はプロキシを経由しません。",
     "proxyOn": "{url} を使用中",
     "proxyOff": "直接接続",
     "proxyNextTab": "プロキシの変更は、これ以降に開くタブに適用されます。",
@@ -6723,7 +6528,7 @@
   "LogsSettings": {
     "loading": "読み込み中…",
     "sectionTitle": "実行ログ",
-    "sectionDescription": "アプリケーションの診断ログを表示・設定します。ログはローカルファイルに書き込まれ、ライブ表示のためメモリにも保持されます。",
+    "sectionDescription": "アプリケーションの診断ログを表示・設定します。ログはファイルに書き込まれ、ライブ表示のためメモリにも保持されます。",
     "captureTitle": "ログレベル",
     "captureDescription": "記録する詳細度を制御します。レベルが高い（Debug、Trace）ほど多く記録されますが、ログも大きくなります。「オフ」でログ記録を無効にします。",
     "captureLabel": "取得レベル",
@@ -7280,89 +7085,6 @@
     "deliverPrBackDone": "プルリクエストに push しました",
     "deliverPrBackDoneMr": "マージリクエストに push しました"
   },
-  "CustomSkillsSettings": {
-    "loading": "カスタムスキルを読み込み中…",
-    "category": "カスタム",
-    "searchPlaceholder": "名前・ID・説明でカスタムスキルを検索",
-    "states": {
-      "not_linked": "未有効",
-      "linked_to_codeg": "有効",
-      "linked_elsewhere": "別の場所にリンク",
-      "blocked_by_real_directory": "実在フォルダにより占有",
-      "broken": "リンク切れ"
-    },
-    "actions": {
-      "new": "新規",
-      "import": "インポート",
-      "importFromAgent": "エージェントから取り込む",
-      "cancel": "キャンセル",
-      "save": "保存"
-    },
-    "rowMenu": {
-      "edit": "編集",
-      "duplicate": "複製",
-      "delete": "削除"
-    },
-    "bulk": {
-      "delete": "選択項目を削除"
-    },
-    "editor": {
-      "createTitle": "カスタムスキルを新規作成",
-      "editTitle": "カスタムスキルを編集",
-      "description": "カスタムスキルは共有ストア（~/.codeg/skills）に保存され、任意のエージェントで有効化できます。",
-      "idLabel": "スキル ID",
-      "idPlaceholder": "例: my-workflow",
-      "contentLabel": "SKILL.md",
-      "contentPlaceholder": "ここにスキルの SKILL.md を記述…",
-      "preview": "プレビュー",
-      "edit": "編集",
-      "emptyBody": "まだ内容がありません。"
-    },
-    "duplicate": {
-      "title": "スキルを複製",
-      "description": "「{id}」を元に、新しい ID でコピーを作成します。",
-      "newIdPlaceholder": "新しいスキル ID",
-      "confirm": "複製"
-    },
-    "import": {
-      "title": "インポートするスキルフォルダを選択"
-    },
-    "importFromAgent": {
-      "title": "エージェントからスキルを取り込む",
-      "description": "エージェント独自のスキルを共有ストアにコピーすると、どのエージェントでも有効化できます。",
-      "agentLabel": "エージェント",
-      "agentPlaceholder": "エージェントを選択",
-      "selectAll": "すべて選択（{count}）",
-      "loading": "エージェントのスキルを読み込み中…",
-      "unsupported": "このエージェントはスキルディレクトリを提供していません。",
-      "empty": "このエージェントに取り込めるスキルはありません。",
-      "alreadyInLibrary": "ライブラリ済み",
-      "confirm": "選択を取り込む（{count}）"
-    },
-    "delete": {
-      "title": "カスタムスキルを削除しますか？",
-      "body": "{count} 個のカスタムスキルを中央ストアから削除し、すべてのエージェントからリンクを解除します。この操作は取り消せません。",
-      "confirm": "削除"
-    },
-    "toasts": {
-      "loadFailed": "スキルの読み込みに失敗しました",
-      "idRequired": "スキル ID を入力してください",
-      "created": "カスタムスキルを作成しました",
-      "updated": "カスタムスキルを更新しました",
-      "saveFailed": "スキルの保存に失敗しました",
-      "imported": "スキルをインポートしました",
-      "importFailed": "スキルのインポートに失敗しました",
-      "duplicated": "スキルを複製しました",
-      "duplicateFailed": "スキルの複製に失敗しました",
-      "deleted": "{count} 個のスキルを削除しました",
-      "deletedPartial": "{ok} 個を削除、{failed} 個が失敗",
-      "deleteFailed": "スキルの削除に失敗しました",
-      "importedFromAgent": "{count} 件のスキルを取り込みました",
-      "importedFromAgentPartial": "{ok} 件を取り込み、{failed} 件が失敗しました",
-      "importFromAgentAllSkipped": "取り込み対象なし — {count} 件はすでにライブラリにあります",
-      "importFromAgentFailed": "エージェントからの取り込みに失敗しました"
-    }
-  },
   "CodexModelEditor": {
     "customizedNotice": "モデル一覧をカスタマイズしたため、dodoer が codex のモデル表全体を管理します。codex が今後追加する公式モデルは自動では表示されません。下の更新をクリックして保存し直すと同期できます。カスタマイズをすべて削除すると codex の自動更新に戻ります。",
     "modelsTitle": "モデル",
@@ -7450,7 +7172,7 @@
       "publishedTitle": "Codex が使用中",
       "apply": "適用",
       "refreshNow": "今すぐ更新",
-      "pendingLocalChanges": "この端末の設定はまだ Codex に適用されていません。",
+      "pendingLocalChanges": "設定はまだ Codex に適用されていません。",
       "countsShort": "利用可能 {usable}/{total}",
       "checkedAt": "最終確認 {time}",
       "nextRefresh": "次回の自動更新 約 {time}",
@@ -7991,7 +7713,7 @@
     "autoWebhook": "Webhook イベントでスキャン",
     "autoWebhookHint": "Issue やプルリクエストの変更がフォージから通知されたら、すぐにスキャンします。",
     "autoWebhookUrl": "ペイロード URL",
-    "autoWebhookUrlUnavailable": "デスクトップ版は Web サービスの実行中にだけ Webhook を受信できます——設定 → Web サービス で起動してください。",
+    "autoWebhookUrlUnavailable": "デスクトップ版は Web サービスの実行中にだけ Webhook を受信できます——設定 → Webサービス で起動してください。",
     "autoWebhookSecret": "シークレット",
     "autoWebhookSecretPending": "保存時にシークレットが生成されます。",
     "autoWebhookShowSecret": "シークレットを表示",
@@ -8336,7 +8058,10 @@
       "webNotOwnedHint": "{address} のポートはあなたのプログラムが開いたものではないため、安全のためサーバー経由では開けません。",
       "webPublicTitle": "{name} はサーバーを経由しません",
       "webPublicHint": "{address} はサーバー本体にはありません。ブラウザで開いてください。",
-      "webOpenInBrowser": "ブラウザで開く"
+      "webOpenInBrowser": "ブラウザで開く",
+      "webExpiredTitle": "{name} のページを開き直せませんでした",
+      "webExpiredHint": "サーバー上のこのページへのアクセス許可が切れ、自動で開き直しても解決しませんでした。「開き直す」でもう一度お試しください。それでも開けない場合はこのページを再読み込みしてください。",
+      "webReopen": "開き直す"
     },
     "log": {
       "title": "{name} のログ",
@@ -8807,6 +8532,9 @@
     "scopeMine": "自分",
     "scopeShared": "共有",
     "scopeTeam": "チーム",
+    "scopeWorking": "作業中",
+    "workingCount": "作業中のセッション {count} 件",
+    "workingCountAwaiting": "作業中のセッション {count} 件（うち {awaiting} 件が返信待ち）",
     "sharedNewCount": "新しい共有 {count} 件",
     "sharedFilterPlaceholder": "タイトルで絞り込む",
     "sharedEmpty": "まだ共有された会話はありません",
@@ -9033,5 +8761,155 @@
   "DesktopOnly": {
     "message": "この機能はパソコンでご利用ください",
     "back": "戻る"
+  },
+  "SkillsPage": {
+    "tabs": {
+      "builtin": "内蔵スキル",
+      "mine": "自分のスキル"
+    },
+    "search": "検索",
+    "refresh": "更新",
+    "more": "その他",
+    "openCentralDir": "中央フォルダを開く",
+    "openFolderFailed": "フォルダを開けませんでした",
+    "groups": {
+      "coding": "コード開発",
+      "science": "科学研究",
+      "office": "日常業務",
+      "ui": "UI"
+    },
+    "otherAgents": "その他のエージェント",
+    "states": {
+      "blocked_by_real_directory": "同名のフォルダがあります",
+      "linked_elsewhere": "別の場所へのリンクです",
+      "broken": "リンク切れ",
+      "copy": "コピー"
+    },
+    "showFolder": "そのフォルダを表示",
+    "moreFor": "{name} のその他の操作",
+    "installOfficecli": "OfficeCLI をインストール",
+    "confirmUninstall": "OfficeCLI をアンインストールしますか？",
+    "rowSwitch": "{skill}、対象: {agents}",
+    "rowPartial": "{total} 個中 {enabled} 個が有効",
+    "agentSwitch": "{skill}: {agent}",
+    "groupSwitch": "{group}のすべてのスキル、対象: {agents}",
+    "expand": "{skill} を展開",
+    "close": "閉じる",
+    "closeSearch": "検索を閉じる",
+    "failures": {
+      "folder": "同じ名前のフォルダーがすでにあります",
+      "link": "別の場所を指すリンクがすでにあります",
+      "permission": "書き込む権限がありません",
+      "diskFull": "ディスクがいっぱいです",
+      "unknown": "うまくいきませんでした",
+      "exists": "この ID のスキルは既にあります",
+      "reserved": "この ID は内蔵スキルのものです",
+      "badName": "ID に使えるのは英字、数字、「-」「_」「.」だけで、「.」では始められません",
+      "gone": "このスキルはもうここにありません",
+      "changed": "このスキルは別の場所で変更されています",
+      "empty": "内容が空です",
+      "tooLarge": "内容が大きすぎます",
+      "linkedOut": "別の場所へのリンクなので、ここでは編集できません",
+      "notSynced": "オフィススキルがまだ同期されていません",
+      "readDenied": "読み取り権限がありません",
+      "unreadable": "読み込めませんでした",
+      "at": "{reason}：{path}"
+    },
+    "notices": {
+      "enabledPartial": "{ok} 件を有効にしました。{failed} 件は失敗しました",
+      "disabledPartial": "{ok} 件を無効にしました。{failed} 件は失敗しました",
+      "failed": "{failed} 件は失敗しました"
+    },
+    "confirmDisable": {
+      "title": "{count} 件のスキルを無効にしますか？",
+      "body": "同じ名前の自分のフォルダーはそのまま残ります。いつでも再び有効にできます。"
+    },
+    "applyFailed": "変更の適用に失敗しました",
+    "loadFailed": "スキルの読み込みに失敗しました",
+    "loading": "読み込み中…",
+    "loadingContent": "コンテンツを読み込み中…",
+    "emptySearch": "現在の検索に一致する項目がありません。",
+    "enableAll": "すべてのスキルを有効化",
+    "disableAll": "すべてのスキルを無効化",
+    "enable": "有効化",
+    "disable": "無効化",
+    "cancel": "キャンセル",
+    "copyToEdit": "複製して編集",
+    "openBackup": "ユーザーにより変更：{skill} のバックアップを開く",
+    "openNameTaken": "名前が使用中：自分の {skill} を開く",
+    "copyDialog": {
+      "title": "「{name}」を複製",
+      "confirm": "複製"
+    },
+    "mine": {
+      "new": "新規",
+      "newSkill": "新しいスキル",
+      "importDisk": "ディスクから取り込む",
+      "importDiskTitle": "インポートするスキルフォルダを選択",
+      "importAgent": "エージェントから取り込む",
+      "importSelected": "選択を取り込む（{count}）",
+      "importEmpty": "このエージェントに取り込めるスキルはありません。",
+      "importUnsupported": "このエージェントはスキルディレクトリを提供していません。",
+      "alreadyImported": "取り込み済み",
+      "importFailed": "スキルのインポートに失敗しました",
+      "imported": "{count} 件のスキルを取り込みました",
+      "importedPartial": "{ok} 件を取り込み、{failed} 件が失敗しました",
+      "agent": "エージェント",
+      "selectAll": "すべて選択（{count}）",
+      "select": "複数選択",
+      "stopSelecting": "複数選択を終了",
+      "selectOne": "{name} を選択",
+      "selected": "{count} 件選択中",
+      "byAgent": "エージェントごと",
+      "edit": "編集",
+      "preview": "プレビュー",
+      "reset": "リセット",
+      "save": "保存",
+      "saved": "保存しました",
+      "saveFailed": "保存できませんでした：{reason}",
+      "delete": "削除",
+      "copy": "複製",
+      "share": "ほかのエージェントでも使う",
+      "shareAfterSave": "まだ保存中です。保存できたら共有します",
+      "shareNotSaved": "保存できなかったため、共有していません",
+      "openInWindow": "新しいウィンドウで開く",
+      "usedBy": "使うエージェント",
+      "place": "保存先",
+      "skillId": "スキル ID",
+      "newName": "新しいスキル ID",
+      "create": "作成",
+      "noFolderSkills": "{agent} はフォルダからスキルを読み込みません",
+      "source": "入手元",
+      "sources": {
+        "all": "すべて",
+        "global": "グローバル",
+        "folders": "フォルダ",
+        "agents": "エージェント",
+        "builtin": "内蔵",
+        "bundled": "{agent} 付属"
+      },
+      "backupName": "{name}（自分が変更）",
+      "partialLoadFailed": "{count} 件のエージェントを読み込めませんでした：{reason}",
+      "retry": "再試行",
+      "empty": "自分のスキルはまだありません",
+      "confirmDelete": {
+        "one": "「{name}」を削除しますか？",
+        "many": "{count} 件のスキルを削除しますか？",
+        "libraryBody": "使っているエージェントからも削除されます。元に戻せません。",
+        "ownBody": "次のものをディスクから削除します。元に戻せません。"
+      },
+      "deleteFailed": "{count} 件を削除できませんでした",
+      "unsaved": {
+        "title": "「{name}」に保存していない変更があります",
+        "stay": "編集を続ける",
+        "discard": "保存せずに移動"
+      },
+      "saveAnyway": "それでも保存",
+      "saveEmpty": "空にして保存",
+      "saveAsk": {
+        "changed": "「{name}」は別の場所で変更されています",
+        "empty": "「{name}」を空にしますか？"
+      }
+    }
   }
 }

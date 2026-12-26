@@ -3,6 +3,7 @@
 import { CodeXml } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Switch } from "@/components/ui/switch"
+import { ScopeMark } from "@/components/settings/scope-mark"
 import { saveChatHtmlEnabled, useChatHtmlEnabled } from "@/lib/chat-html-prefs"
 
 export function ChatHtmlSettingsSection() {
@@ -13,6 +14,7 @@ export function ChatHtmlSettingsSection() {
       <div className="flex items-center gap-2">
         <CodeXml className="h-4 w-4 text-muted-foreground" />
         <h2 className="text-sm font-semibold">{t("settingsTitle")}</h2>
+        <ScopeMark kind="device" className="ms-auto" />
       </div>
       <p
         id="chat-html-description"

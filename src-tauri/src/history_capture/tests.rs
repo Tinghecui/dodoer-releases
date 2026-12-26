@@ -1,3 +1,6 @@
+pub(super) mod claude;
+mod second_pass;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

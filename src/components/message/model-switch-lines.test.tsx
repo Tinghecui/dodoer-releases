@@ -46,6 +46,23 @@ describe("ModelSwitchLines", () => {
     expect(failure.querySelector(".text-destructive")).not.toBeNull()
   })
 
+  it("says in amber which model answered instead of the selected one", () => {
+    renderLines([
+      {
+        ...APPLIED,
+        phase: "answered_by_other",
+        from_name: "Opus 5.6",
+        to_name: "Fable 5.2",
+      },
+    ])
+    const line = screen.getByRole("note")
+    expect(line).toHaveTextContent(
+      /^这条是 Fable 5\.2 答的，选的是 Opus 5\.6· \d{2}:\d{2}$/
+    )
+    expect(line.querySelector(".text-amber-800")).not.toBeNull()
+    expect(line.querySelector("svg")).toBeNull()
+  })
+
   it("draws nothing without a switch", () => {
     const { container } = renderLines([])
     expect(container).toBeEmptyDOMElement()

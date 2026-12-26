@@ -10,8 +10,9 @@ import { cn } from "@/lib/utils"
 /**
  * Cowork fork: settled model switches as lines between a conversation's
  * messages — "Model switched: Opus → Fable (from the next message) · 14:02",
- * or the failure and the model still in use (see `model-switch.ts`). A
- * chrome-less divider like the compaction one: not a message, so no avatar.
+ * or the failure and the model still in use (see `model-switch.ts`). Under a
+ * reply another model than the selected one gave, which model it was, in amber.
+ * A chrome-less divider like the compaction one: not a message, so no avatar.
  */
 export function ModelSwitchLines({
   switches,
@@ -27,6 +28,7 @@ export function ModelSwitchLines({
         const sentence = modelSwitchSentence(t, s)
         const time = modelSwitchTime(s.at, locale)
         const failed = s.phase === "failed"
+        const byOther = false
         const Icon = failed ? CircleAlert : ArrowLeftRight
         return (
           <div
@@ -43,10 +45,14 @@ export function ModelSwitchLines({
                 "flex min-w-0 max-w-[85%] items-center gap-1 rounded-full border px-2 py-0.5",
                 failed
                   ? "border-destructive/30 bg-destructive/5 text-destructive"
-                  : "border-border bg-muted/50"
+                  : byOther
+                    ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200"
+                    : "border-border bg-muted/50"
               )}
             >
-              <Icon aria-hidden className="size-3 shrink-0" />
+              {byOther ? null : (
+                <Icon aria-hidden className="size-3 shrink-0" />
+              )}
               <span className="truncate">{sentence}</span>
               {time ? (
                 <span className="shrink-0 tabular-nums opacity-70">

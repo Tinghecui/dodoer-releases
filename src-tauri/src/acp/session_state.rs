@@ -302,6 +302,8 @@ pub struct SessionState {
     /// Counter semantics of the adapter definition used for this launch.
     pub(crate) prompt_usage_mode: crate::acp::reported_usage::PromptUsageMode,
     pub working_dir: Option<PathBuf>,
+    /// Cowork 加的：这条连接什么时候建的。交接以后是接过来的那一刻。
+    pub connected_at: DateTime<Utc>,
     pub owner_window_label: String,
     pub folder_id: Option<i32>,
 
@@ -403,7 +405,19 @@ pub struct SessionState {
     /// exemption: if the watcher stops reporting (task died, bug) the
     /// exemption lapses after `background_keepalive_max_age()` instead of
     /// pinning the connection alive forever. Backend-internal; not serialized.
+    ///
+    /// Cowork 加的：watcher 看到还在数的任务确实还活着时也写这里（不发事件，
+    /// `background_watch` 的 `note_tasks_alive`），跑了一个多小时的任务才不会因为这个
+    /// 窗口过了被空闲回收收掉。
     pub background_activity_at: Option<DateTime<Utc>>,
+    /// Cowork 加的：到了保活上限（[`background_keepalive_max_age`]）、watcher 不再计数、可一直
+    /// 没看到结束的后台任务。`background_outstanding` 里已经没有它们，侧栏不显示，空闲回收也
+    /// 不管；只有换 ccr 账户的闸门看（`acp::ccr_login`）：跑了一个多小时的命令也许还在跑。
+    ///
+    /// 记号由 watcher 写（`background_watch`），这几种情况去掉：会话记录里看到这个任务结束；
+    /// 用户在会话里停掉它（AIR 报 `stopped` / `failed`，或智能体调了 `TaskStop` /
+    /// `KillShell`）；它又被重新计数；连接断开。交接（#1982）时跟着快照走。
+    pub background_expired_tasks: Vec<BackgroundOutstandingTask>,
     /// Cowork 加的（#1043）：这一轮里出现过、还没正常跑完（`completed`）的后台任务。
     /// 智能体进程被杀时，后台任务可能先跟着死、计数先归零，断开那一刻已经读不到它们；
     /// 回合没跑完的断开拿它给红叉的悬停写「后台任务没有跑完：…」。新一轮 prompt 开始
@@ -497,6 +511,18 @@ pub struct SessionState {
     /// from `AcpEvent::ModelSwitch`. Carried on `to_snapshot()` so a client
     /// that attaches meanwhile shows it too.
     pub model_switch: Option<ModelSwitchInfo>,
+    /// Cowork fork: whether the user picked the model this session runs: on
+    /// the page, by `/model`, or as the default a new session started with.
+    /// Kept with the conversation (`session_prefs::record_current`): on a
+    /// resume only a pick goes over a model the settings name.
+    ///
+    /// Backend-internal — not serialized, not carried on `to_snapshot()`.
+    pub model_picked: bool,
+    /// Cowork fork: the model the project's own settings named when this agent
+    /// started (`claude_named_model::of_project`).
+    ///
+    /// Backend-internal — not serialized, not carried on `to_snapshot()`.
+    pub project_model: Option<String>,
     /// Config-option ids this launch pinned through the environment, which the
     /// agent will therefore refuse to change for as long as the process lives.
     ///
@@ -1019,6 +1045,7 @@ impl SessionState {
             agent_type,
             prompt_usage_mode: crate::acp::reported_usage::PromptUsageMode::default(),
             working_dir,
+            connected_at: Utc::now(),
             owner_window_label,
             folder_id,
             status: ConnectionStatus::Connecting,
@@ -1037,6 +1064,7 @@ impl SessionState {
             background_outstanding_tasks: Vec::new(),
             turn_background_tasks: Vec::new(),
             background_activity_at: None,
+            background_expired_tasks: Vec::new(),
             modes: None,
             current_mode: None,
             config_options: None,
@@ -1047,6 +1075,8 @@ impl SessionState {
             asserted_config_values: BTreeMap::new(),
             agent_chosen_config_values: BTreeMap::new(),
             model_switch: None,
+            model_picked: false,
+            project_model: None,
             env_pinned_config_option_ids: Vec::new(),
             trae_pat_sign_in: false,
             context_window_cap: None,
@@ -1418,6 +1448,7 @@ impl SessionState {
                     // 断开前一刻的读数（event_bridge 在 apply 之前读）。
                     self.background_outstanding = 0;
                     self.background_outstanding_tasks.clear();
+                    self.background_expired_tasks.clear();
                     // AIR 异步任务也一样：还没结束的标成 `stopped`（前端 reducer 同样
                     // 处理），已经结束的保持原样。
                     for task in self.async_tasks.values_mut() {
@@ -2430,6 +2461,35 @@ impl SessionState {
             .collect()
     }
 
+    /// Cowork 加的：transcript watcher 找后台命令的写进程时从哪个进程往下找：进程观察
+    /// 记下的智能体身份。还没记下、或者已经判出智能体进程退出的，不给（那就不知道任务的
+    /// 死活，照原来的办法到点）。
+    pub(crate) fn watched_agent(&self) -> Option<crate::acp::process_watch::ProcessIdentity> {
+        if self.process_watch.uncertain
+            == Some(crate::acp::types::BackgroundUncertainReason::AgentExited)
+        {
+            return None;
+        }
+        self.process_watch.agent
+    }
+
+    /// Cowork 加的：AIR 行带的后台命令输出文件，给 transcript watcher 补它没从启动回执里
+    /// 读到的。结束了的行也算（#1516：适配器会在命令还在跑时把它报成 `completed`）。
+    pub(crate) fn async_task_outputs(&self) -> Vec<crate::acp::background_watch::AsyncTaskOutput> {
+        self.async_tasks
+            .values()
+            .filter(|t| t.task_type == "shell")
+            .filter_map(|t| {
+                let path = t.output_file_path.as_deref().filter(|p| !p.is_empty())?;
+                Some(crate::acp::background_watch::AsyncTaskOutput {
+                    task_id: t.task_id.clone(),
+                    tool_call_id: t.tool_call_id.clone(),
+                    path: PathBuf::from(path),
+                })
+            })
+            .collect()
+    }
+
     /// 目标在跑（最后一次目标快照是「在跑」，见 `goal_active`）并且最近还有动静：
     /// 空闲回收不该关它。目标的后续几轮是智能体自己发起的，codeg 这边一直是
     /// 「已连接」，看上去像空闲，其实在干活。
@@ -2453,6 +2513,10 @@ impl SessionState {
     /// tasks past the same age and emits `outstanding: 0`, which resets
     /// `background_outstanding` here — this check is the belt to that
     /// suspenders.)
+    ///
+    /// Cowork 加的：watcher 看到任务确实还活着时会把窗口续上（见
+    /// `background_activity_at`），这种任务它也不判到点，最多留到
+    /// `background_keepalive_hard_max_age()`。
     pub fn has_active_background_work(&self, now: DateTime<Utc>) -> bool {
         // OR, not a sum. The two sources — the transcript watcher's
         // `background_outstanding` and the AIR async-task table — observe
@@ -3187,6 +3251,7 @@ impl SessionState {
             tool_approvals: self.tool_approvals.clone(),
             background_outstanding: self.background_outstanding,
             background_outstanding_tasks: self.background_outstanding_tasks.clone(),
+            background_expired_tasks: self.background_expired_tasks.clone(),
             feedback_tool_available: self.feedback_tool_available,
             native_steering_available: self.native_steering_available,
             modes: self.modes.clone(),
@@ -3239,6 +3304,7 @@ impl SessionState {
             tool_approvals,
             background_outstanding,
             background_outstanding_tasks,
+            background_expired_tasks,
             feedback_tool_available,
             native_steering_available,
             modes,
@@ -3283,6 +3349,7 @@ impl SessionState {
         self.tool_approvals = tool_approvals;
         self.background_outstanding = background_outstanding;
         self.background_outstanding_tasks = background_outstanding_tasks;
+        self.background_expired_tasks = background_expired_tasks;
         self.feedback_tool_available = feedback_tool_available;
         self.native_steering_available = native_steering_available;
         self.modes = modes;
@@ -3361,6 +3428,38 @@ pub(crate) fn background_keepalive_max_age() -> chrono::Duration {
     chrono::Duration::seconds(secs)
 }
 
+/// 总上限的环境变量（秒）。
+pub(crate) const BACKGROUND_KEEPALIVE_HARD_MAX_ENV: &str =
+    "CODEG_ACP_BACKGROUND_KEEPALIVE_HARD_MAX_SECS";
+
+/// 总上限的默认值：8 小时。
+pub(crate) const DEFAULT_BACKGROUND_KEEPALIVE_HARD_MAX_SECS: i64 = 8 * 3600;
+
+/// 读总上限的设置：没设、不是数字、负数、大到换算会溢出的，都用默认值。
+fn parse_background_keepalive_hard_max(raw: Option<&str>) -> i64 {
+    raw.and_then(|v| v.trim().parse::<i64>().ok())
+        // 和上面一样：`chrono::Duration::seconds` 超出范围会 panic。
+        .filter(|v| *v >= 0 && chrono::Duration::try_seconds(*v).is_some())
+        .unwrap_or(DEFAULT_BACKGROUND_KEEPALIVE_HARD_MAX_SECS)
+}
+
+/// 后台任务确实还在跑时（transcript watcher 看到它的进程还活着、子智能体的记录还在动），
+/// 连接最多为它留多久，从任务起来的时刻算。过了这个时限，活着的也照到点处理，卡死不退的
+/// 任务不会永远占着连接。[`BACKGROUND_KEEPALIVE_HARD_MAX_ENV`]，默认 8 小时；设得不比
+/// `background_keepalive_max_age()` 大（含 `0`）就是不看死活，到点就过期，和以前一样。
+/// 每个进程只读一次。
+pub(crate) fn background_keepalive_hard_max_age() -> chrono::Duration {
+    static SECS: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let secs = *SECS.get_or_init(|| {
+        parse_background_keepalive_hard_max(
+            std::env::var(BACKGROUND_KEEPALIVE_HARD_MAX_ENV)
+                .ok()
+                .as_deref(),
+        )
+    });
+    chrono::Duration::seconds(secs)
+}
+
 /// `to_snapshot()` 的输出——前端可消费的 wire shape。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveSessionSnapshot {
@@ -3428,6 +3527,10 @@ pub struct LiveSessionSnapshot {
     /// Same `default` / skip-when-empty treatment as the count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_outstanding_tasks: Vec<BackgroundOutstandingTask>,
+    /// Cowork 加的：到了保活上限也没看到结束的后台任务（见
+    /// `SessionState.background_expired_tasks`）。前端不用它，带着是为了交接以后记号还在。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background_expired_tasks: Vec<BackgroundOutstandingTask>,
     /// Whether this agent has the `check_user_feedback` tool (see
     /// `SessionState.feedback_tool_available`). `#[serde(default)]` so older
     /// payloads deserialize to `false`; the frontend gates the feedback bar on
@@ -7616,6 +7719,87 @@ mod tests {
         assert!(
             !empty.contains("\"feedback\":"),
             "no-feedback snapshot must omit the notes array"
+        );
+    }
+
+    /// 总上限的设置：读不懂的都用默认 8 小时，`0` 照写的算（不看死活）。
+    #[test]
+    fn the_keepalive_hard_max_takes_the_default_on_bad_input() {
+        let parse = parse_background_keepalive_hard_max;
+        assert_eq!(parse(None), 8 * 3600);
+        assert_eq!(parse(Some(" 7200 ")), 7200);
+        assert_eq!(parse(Some("0")), 0);
+        for bad in [
+            "",
+            "abc",
+            "-5",
+            "1.5",
+            "99999999999999999999",
+            "9223372036854775807",
+        ] {
+            assert_eq!(parse(Some(bad)), 8 * 3600, "{bad:?}");
+        }
+    }
+
+    /// watcher 从哪个进程往下找后台命令的写进程：进程观察记下的智能体；判出智能体进程
+    /// 已经退出的不给。
+    #[test]
+    fn the_watcher_is_given_the_agent_the_process_watch_recorded() {
+        use crate::acp::process_watch::ProcessIdentity;
+        let mut s = fresh_state();
+        assert_eq!(s.watched_agent(), None, "not recorded yet");
+
+        let agent = ProcessIdentity {
+            pid: 4242,
+            start: 99,
+        };
+        s.process_watch.seen_pid = 4242;
+        s.process_watch.agent = Some(agent);
+        assert_eq!(s.watched_agent(), Some(agent));
+
+        s.process_watch.uncertain = Some(crate::acp::types::BackgroundUncertainReason::AgentExited);
+        assert_eq!(s.watched_agent(), None, "the agent is known to be gone");
+    }
+
+    /// AIR 行带的输出文件：只要后台命令的，结束了的行也给（#1516），没有路径的不给。
+    #[test]
+    fn async_task_outputs_lists_shell_rows_even_after_they_end() {
+        let mut s = fresh_state();
+        let spawn = |id: &str, task_type: &str, path: Option<&str>, call: Option<&str>| {
+            AcpEvent::AsyncTask {
+                delta: AsyncTaskDelta {
+                    name: Some("job".into()),
+                    task_type: Some(task_type.into()),
+                    output_file_path: path.map(str::to_string),
+                    tool_call_id: call.map(str::to_string),
+                    ..async_task_delta(id, true)
+                },
+            }
+        };
+        s.apply_event(&spawn(
+            "b1",
+            "shell",
+            Some("/tmp/tasks/b1.output"),
+            Some("toolu_b1"),
+        ));
+        s.apply_event(&spawn("b2", "shell", None, None));
+        s.apply_event(&spawn("m1", "monitor", Some("/tmp/tasks/m1.output"), None));
+        s.apply_event(&spawn("w1", "workflow", Some("/tmp/tasks/w1.output"), None));
+        s.apply_event(&AcpEvent::AsyncTask {
+            delta: AsyncTaskDelta {
+                state: Some("completed".into()),
+                ..async_task_delta("b1", false)
+            },
+        });
+
+        let outputs = s.async_task_outputs();
+        assert_eq!(
+            outputs,
+            vec![crate::acp::background_watch::AsyncTaskOutput {
+                task_id: "b1".into(),
+                tool_call_id: Some("toolu_b1".into()),
+                path: PathBuf::from("/tmp/tasks/b1.output"),
+            }]
         );
     }
 }

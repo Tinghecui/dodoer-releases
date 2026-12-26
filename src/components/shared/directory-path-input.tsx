@@ -84,11 +84,6 @@ export function DirectoryPathInput({
             onChange={(e) => onValueChange(e.target.value)}
             placeholder={placeholder}
             disabled={disabled}
-            // 路径要原样保留：别让 macOS 替用户改大写、改拼写（#3259）
-            spellCheck={false}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
           />
           <InputGroupAddon align="inline-end" className="py-0">
             <Tooltip>

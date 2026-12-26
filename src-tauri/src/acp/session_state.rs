@@ -26,7 +26,6 @@ use crate::acp::types::{
 };
 use crate::models::agent::AgentType;
 use crate::models::message::MessageRole;
-use crate::parsers::claude::strip_leading_response_channel_marker;
 
 mod tool_output_append;
 
@@ -112,15 +111,6 @@ pub struct ToolCallState {
     /// surviving page refresh without re-fetching from JSONL.
     #[serde(default)]
     pub images: Vec<ToolCallImageInfo>,
-    /// 服务器第一次收到这个调用（`ToolCall` 或先到的 `ToolCallUpdate`）的时间，
-    /// 之后的更新不改它。旧版本交出的快照里没有，读成 `None`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<DateTime<Utc>>,
-    /// 只在快照里填：出快照那一刻这个还没结束的调用已经跑了多久（毫秒）。
-    /// 中途打开会话的设备（#3245）用本机时钟减去它，得到命令卡计时的起点，
-    /// 不用拿两台机器的时钟比；结束了的调用、不知道开始时间的调用不填。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub elapsed_ms: Option<u64>,
     /// 流式拼接的 input chunks（serde 不输出，仅运行时用）
     #[serde(skip)]
     pub raw_input_chunks: Vec<String>,
@@ -248,15 +238,6 @@ pub struct ActiveDelegationState {
     pub assistant_id: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_name: Option<String>,
-    /// 服务器第一次收到 `DelegationStarted` 的时间，重放同一个委托不改它。
-    /// 旧版本交出的快照里没有，读成 `None`。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<DateTime<Utc>>,
-    /// 只在快照里填：出快照那一刻这个委托已经跑了多久（毫秒）。刷新、中途打开
-    /// 会话的设备用本机时钟减去它，得到委托卡计时的起点（#3261），
-    /// 不拿两台机器的时钟比；不知道开始时间的不填。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub elapsed_ms: Option<u64>,
 }
 
 /// The in-flight user prompt for the current turn. Captured from
@@ -302,6 +283,8 @@ pub struct SessionState {
     /// Counter semantics of the adapter definition used for this launch.
     pub(crate) prompt_usage_mode: crate::acp::reported_usage::PromptUsageMode,
     pub working_dir: Option<PathBuf>,
+    /// Cowork 加的：这条连接什么时候建的。交接以后是接过来的那一刻。
+    pub connected_at: DateTime<Utc>,
     pub owner_window_label: String,
     pub folder_id: Option<i32>,
 
@@ -403,7 +386,19 @@ pub struct SessionState {
     /// exemption: if the watcher stops reporting (task died, bug) the
     /// exemption lapses after `background_keepalive_max_age()` instead of
     /// pinning the connection alive forever. Backend-internal; not serialized.
+    ///
+    /// Cowork 加的：watcher 看到还在数的任务确实还活着时也写这里（不发事件，
+    /// `background_watch` 的 `note_tasks_alive`），跑了一个多小时的任务才不会因为这个
+    /// 窗口过了被空闲回收收掉。
     pub background_activity_at: Option<DateTime<Utc>>,
+    /// Cowork 加的：到了保活上限（[`background_keepalive_max_age`]）、watcher 不再计数、可一直
+    /// 没看到结束的后台任务。`background_outstanding` 里已经没有它们，侧栏不显示，空闲回收也
+    /// 不管；只有换 ccr 账户的闸门看（`acp::ccr_login`）：跑了一个多小时的命令也许还在跑。
+    ///
+    /// 记号由 watcher 写（`background_watch`），这几种情况去掉：会话记录里看到这个任务结束；
+    /// 用户在会话里停掉它（AIR 报 `stopped` / `failed`，或智能体调了 `TaskStop` /
+    /// `KillShell`）；它又被重新计数；连接断开。交接（#1982）时跟着快照走。
+    pub background_expired_tasks: Vec<BackgroundOutstandingTask>,
     /// Cowork 加的（#1043）：这一轮里出现过、还没正常跑完（`completed`）的后台任务。
     /// 智能体进程被杀时，后台任务可能先跟着死、计数先归零，断开那一刻已经读不到它们；
     /// 回合没跑完的断开拿它给红叉的悬停写「后台任务没有跑完：…」。新一轮 prompt 开始
@@ -1019,6 +1014,7 @@ impl SessionState {
             agent_type,
             prompt_usage_mode: crate::acp::reported_usage::PromptUsageMode::default(),
             working_dir,
+            connected_at: Utc::now(),
             owner_window_label,
             folder_id,
             status: ConnectionStatus::Connecting,
@@ -1037,6 +1033,7 @@ impl SessionState {
             background_outstanding_tasks: Vec::new(),
             turn_background_tasks: Vec::new(),
             background_activity_at: None,
+            background_expired_tasks: Vec::new(),
             modes: None,
             current_mode: None,
             config_options: None,
@@ -1418,6 +1415,7 @@ impl SessionState {
                     // 断开前一刻的读数（event_bridge 在 apply 之前读）。
                     self.background_outstanding = 0;
                     self.background_outstanding_tasks.clear();
+                    self.background_expired_tasks.clear();
                     // AIR 异步任务也一样：还没结束的标成 `stopped`（前端 reducer 同样
                     // 处理），已经结束的保持原样。
                     for task in self.async_tasks.values_mut() {
@@ -1953,12 +1951,6 @@ impl SessionState {
                 // a REAL (non-synthetic) parent_tool_use_id, so synthetic-fallback
                 // cards never create a phantom entry here — they rely on the
                 // parent tool output (see DelegatedSubThread's ack fallback).
-                // 重放的同一个委托保留第一次的开始时间（#3261）。
-                let started_at = self
-                    .active_delegations
-                    .get(parent_tool_use_id)
-                    .and_then(|d| d.started_at)
-                    .unwrap_or_else(Utc::now);
                 self.active_delegations.insert(
                     parent_tool_use_id.clone(),
                     ActiveDelegationState {
@@ -1970,8 +1962,6 @@ impl SessionState {
                         task_id: task_id.clone(),
                         assistant_id: *assistant_id,
                         assistant_name: assistant_name.clone(),
-                        started_at: Some(started_at),
-                        elapsed_ms: None,
                     },
                 );
             }
@@ -2430,6 +2420,35 @@ impl SessionState {
             .collect()
     }
 
+    /// Cowork 加的：transcript watcher 找后台命令的写进程时从哪个进程往下找：进程观察
+    /// 记下的智能体身份。还没记下、或者已经判出智能体进程退出的，不给（那就不知道任务的
+    /// 死活，照原来的办法到点）。
+    pub(crate) fn watched_agent(&self) -> Option<crate::acp::process_watch::ProcessIdentity> {
+        if self.process_watch.uncertain
+            == Some(crate::acp::types::BackgroundUncertainReason::AgentExited)
+        {
+            return None;
+        }
+        self.process_watch.agent
+    }
+
+    /// Cowork 加的：AIR 行带的后台命令输出文件，给 transcript watcher 补它没从启动回执里
+    /// 读到的。结束了的行也算（#1516：适配器会在命令还在跑时把它报成 `completed`）。
+    pub(crate) fn async_task_outputs(&self) -> Vec<crate::acp::background_watch::AsyncTaskOutput> {
+        self.async_tasks
+            .values()
+            .filter(|t| t.task_type == "shell")
+            .filter_map(|t| {
+                let path = t.output_file_path.as_deref().filter(|p| !p.is_empty())?;
+                Some(crate::acp::background_watch::AsyncTaskOutput {
+                    task_id: t.task_id.clone(),
+                    tool_call_id: t.tool_call_id.clone(),
+                    path: PathBuf::from(path),
+                })
+            })
+            .collect()
+    }
+
     /// 目标在跑（最后一次目标快照是「在跑」，见 `goal_active`）并且最近还有动静：
     /// 空闲回收不该关它。目标的后续几轮是智能体自己发起的，codeg 这边一直是
     /// 「已连接」，看上去像空闲，其实在干活。
@@ -2453,6 +2472,10 @@ impl SessionState {
     /// tasks past the same age and emits `outstanding: 0`, which resets
     /// `background_outstanding` here — this check is the belt to that
     /// suspenders.)
+    ///
+    /// Cowork 加的：watcher 看到任务确实还活着时会把窗口续上（见
+    /// `background_activity_at`），这种任务它也不判到点，最多留到
+    /// `background_keepalive_hard_max_age()`。
     pub fn has_active_background_work(&self, now: DateTime<Utc>) -> bool {
         // OR, not a sum. The two sources — the transcript watcher's
         // `background_outstanding` and the AIR async-task table — observe
@@ -2819,22 +2842,13 @@ impl SessionState {
         // identical predicate over the same seq-ordered stream, so a client
         // hydrated from a snapshot converges on the same block boundaries as
         // one that streamed live.
-        //
-        // 回复开头漏出来的通道标记（#3243）在拼好以后去掉：流式时它可能被
-        // 拆成几段，凑齐那一刻才认得出来。规则和前端 reducer 相同。
         match live.content.last_mut() {
             Some(LiveContentBlock::Text {
                 text: existing,
                 parent_tool_use_id: p,
-            }) if p.as_deref() == parent_tool_use_id => {
-                existing.push_str(text);
-                let stripped = strip_leading_response_channel_marker(existing);
-                if stripped.len() != existing.len() {
-                    *existing = stripped.to_string();
-                }
-            }
+            }) if p.as_deref() == parent_tool_use_id => existing.push_str(text),
             _ => live.content.push(LiveContentBlock::Text {
-                text: strip_leading_response_channel_marker(text).to_string(),
+                text: text.to_string(),
                 parent_tool_use_id: parent_tool_use_id.map(str::to_owned),
             }),
         }
@@ -2908,8 +2922,6 @@ impl SessionState {
                 locations: None,
                 meta: None,
                 images: Vec::new(),
-                started_at: Some(Utc::now()),
-                elapsed_ms: None,
                 raw_input_chunks: Vec::new(),
             });
         if let Some(k) = kind {
@@ -3026,44 +3038,6 @@ impl SessionState {
     /// (`kimiTodoWriteEntries`). Cosmetic and self-healing — the conversation
     /// renders from the transcript on reload.
     fn snapshot_tool_calls(&self) -> Vec<ToolCallState> {
-        self.snapshot_tool_calls_at(Utc::now())
-    }
-
-    /// [`Self::snapshot_tool_calls`] 出快照的时刻取 `now`：给每个还没结束的调用
-    /// 填上已经跑了多久（`elapsed_ms`），结束了的清掉（#3245）。
-    fn snapshot_tool_calls_at(&self, now: DateTime<Utc>) -> Vec<ToolCallState> {
-        let mut calls = self.snapshot_tool_call_payloads();
-        for tc in &mut calls {
-            let running = matches!(
-                tc.status,
-                ToolCallStatus::Pending | ToolCallStatus::InProgress
-            );
-            tc.elapsed_ms = match tc.started_at {
-                Some(started) if running => {
-                    Some(u64::try_from((now - started).num_milliseconds()).unwrap_or(0))
-                }
-                _ => None,
-            };
-        }
-        calls
-    }
-
-    /// 快照里的在跑委托，出快照的时刻取 `now`：给每个知道开始时间的委托填上
-    /// 已经跑了多久（`elapsed_ms`），刷新后委托卡接着从真正开始的时候算（#3261）。
-    fn snapshot_delegations_at(&self, now: DateTime<Utc>) -> Vec<ActiveDelegationState> {
-        self.active_delegations
-            .values()
-            .map(|d| {
-                let mut d = d.clone();
-                d.elapsed_ms = d
-                    .started_at
-                    .map(|started| u64::try_from((now - started).num_milliseconds()).unwrap_or(0));
-                d
-            })
-            .collect()
-    }
-
-    fn snapshot_tool_call_payloads(&self) -> Vec<ToolCallState> {
         // Arrival order comes from the live message: `push_tool_call_ref_if_absent`
         // anchors exactly one `ToolCallRef` per call, in the order the agent
         // opened them. `active_tool_calls` itself is keyed by id, which says
@@ -3156,10 +3130,6 @@ impl SessionState {
                     // whose status is terminal renders as a FAILED generation,
                     // so dropping these would report a success as a failure.
                     images: tc.images.clone(),
-                    // Kept: identity, not payload — a few bytes that start
-                    // the command card's clock on a mid-turn attach (#3245).
-                    started_at: tc.started_at,
-                    elapsed_ms: tc.elapsed_ms,
                     // `#[serde(skip)]` — never on the wire either way.
                     raw_input_chunks: Vec::new(),
                 }
@@ -3181,12 +3151,13 @@ impl SessionState {
             pending_question: self.pending_question.clone(),
             pending_plan_approval: self.pending_plan_approval.clone(),
             pending_user_message: self.pending_user_message.clone(),
-            active_delegations: self.snapshot_delegations_at(Utc::now()),
+            active_delegations: self.active_delegations.values().cloned().collect(),
             delegated_children: self.delegated_children.iter().cloned().collect(),
             feedback: self.feedback.clone(),
             tool_approvals: self.tool_approvals.clone(),
             background_outstanding: self.background_outstanding,
             background_outstanding_tasks: self.background_outstanding_tasks.clone(),
+            background_expired_tasks: self.background_expired_tasks.clone(),
             feedback_tool_available: self.feedback_tool_available,
             native_steering_available: self.native_steering_available,
             modes: self.modes.clone(),
@@ -3239,6 +3210,7 @@ impl SessionState {
             tool_approvals,
             background_outstanding,
             background_outstanding_tasks,
+            background_expired_tasks,
             feedback_tool_available,
             native_steering_available,
             modes,
@@ -3283,6 +3255,7 @@ impl SessionState {
         self.tool_approvals = tool_approvals;
         self.background_outstanding = background_outstanding;
         self.background_outstanding_tasks = background_outstanding_tasks;
+        self.background_expired_tasks = background_expired_tasks;
         self.feedback_tool_available = feedback_tool_available;
         self.native_steering_available = native_steering_available;
         self.modes = modes;
@@ -3361,6 +3334,38 @@ pub(crate) fn background_keepalive_max_age() -> chrono::Duration {
     chrono::Duration::seconds(secs)
 }
 
+/// 总上限的环境变量（秒）。
+pub(crate) const BACKGROUND_KEEPALIVE_HARD_MAX_ENV: &str =
+    "CODEG_ACP_BACKGROUND_KEEPALIVE_HARD_MAX_SECS";
+
+/// 总上限的默认值：8 小时。
+pub(crate) const DEFAULT_BACKGROUND_KEEPALIVE_HARD_MAX_SECS: i64 = 8 * 3600;
+
+/// 读总上限的设置：没设、不是数字、负数、大到换算会溢出的，都用默认值。
+fn parse_background_keepalive_hard_max(raw: Option<&str>) -> i64 {
+    raw.and_then(|v| v.trim().parse::<i64>().ok())
+        // 和上面一样：`chrono::Duration::seconds` 超出范围会 panic。
+        .filter(|v| *v >= 0 && chrono::Duration::try_seconds(*v).is_some())
+        .unwrap_or(DEFAULT_BACKGROUND_KEEPALIVE_HARD_MAX_SECS)
+}
+
+/// 后台任务确实还在跑时（transcript watcher 看到它的进程还活着、子智能体的记录还在动），
+/// 连接最多为它留多久，从任务起来的时刻算。过了这个时限，活着的也照到点处理，卡死不退的
+/// 任务不会永远占着连接。[`BACKGROUND_KEEPALIVE_HARD_MAX_ENV`]，默认 8 小时；设得不比
+/// `background_keepalive_max_age()` 大（含 `0`）就是不看死活，到点就过期，和以前一样。
+/// 每个进程只读一次。
+pub(crate) fn background_keepalive_hard_max_age() -> chrono::Duration {
+    static SECS: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let secs = *SECS.get_or_init(|| {
+        parse_background_keepalive_hard_max(
+            std::env::var(BACKGROUND_KEEPALIVE_HARD_MAX_ENV)
+                .ok()
+                .as_deref(),
+        )
+    });
+    chrono::Duration::seconds(secs)
+}
+
 /// `to_snapshot()` 的输出——前端可消费的 wire shape。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveSessionSnapshot {
@@ -3428,6 +3433,10 @@ pub struct LiveSessionSnapshot {
     /// Same `default` / skip-when-empty treatment as the count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_outstanding_tasks: Vec<BackgroundOutstandingTask>,
+    /// Cowork 加的：到了保活上限也没看到结束的后台任务（见
+    /// `SessionState.background_expired_tasks`）。前端不用它，带着是为了交接以后记号还在。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background_expired_tasks: Vec<BackgroundOutstandingTask>,
     /// Whether this agent has the `check_user_feedback` tool (see
     /// `SessionState.feedback_tool_available`). `#[serde(default)]` so older
     /// payloads deserialize to `false`; the frontend gates the feedback bar on
@@ -5597,26 +5606,6 @@ mod tests {
         assert!(s.live_message.is_none());
     }
 
-    /// 和前端 reducer 一样去掉回复开头漏出来的通道标记（#3243），
-    /// 快照水合的客户端和流式的看到同一份正文。
-    #[test]
-    fn leading_response_channel_marker_is_stripped_across_deltas() {
-        let mut s = fresh_state();
-        s.status = ConnectionStatus::Prompting;
-        for chunk in ["<response_chan", "nel>final_output>你好"] {
-            s.apply_event(&AcpEvent::ContentDelta {
-                text: chunk.into(),
-                parent_tool_use_id: None,
-            });
-        }
-        let live = s.live_message.as_ref().expect("live message");
-        assert!(
-            matches!(&live.content[..], [LiveContentBlock::Text { text, .. }] if text == "你好"),
-            "got {:?}",
-            live.content
-        );
-    }
-
     #[test]
     fn parented_deltas_with_same_parent_merge() {
         let mut s = fresh_state();
@@ -5805,57 +5794,6 @@ mod tests {
             .map(|tc| tc.id.as_str())
             .collect();
         assert_eq!(ids, vec!["tc-a", "tc-m", "tc-z"]);
-    }
-
-    /// #3245：中途打开会话的设备要知道在跑的命令已经跑了多久。服务器记下第一次
-    /// 收到调用的时间，之后的更新不改它；快照给还没结束的调用带上已跑的毫秒数，
-    /// 结束了的不带。
-    #[test]
-    fn snapshot_carries_elapsed_time_of_running_tool_calls() {
-        let mut s = fresh_state();
-        run_tool_call(&mut s, "tc-run", 16, false);
-        run_tool_call(&mut s, "tc-done", 16, true);
-        let started = |s: &SessionState| {
-            serde_json::to_value(&s.active_tool_calls["tc-run"]).unwrap()["started_at"].clone()
-        };
-        let first = started(&s);
-        assert!(first.is_string(), "started_at recorded: {first}");
-        s.apply_event(&AcpEvent::ToolCallUpdate {
-            tool_call_id: "tc-run".into(),
-            title: Some("Read again".into()),
-            status: Some("in_progress".to_string()),
-            content: None,
-            raw_input: None,
-            raw_output: None,
-            raw_output_append: None,
-            locations: None,
-            meta: None,
-            images: None,
-        });
-        assert_eq!(started(&s), first, "an update keeps the start time");
-
-        let snap = serde_json::to_value(s.to_snapshot()).unwrap();
-        let calls = snap["active_tool_calls"].as_array().unwrap();
-        let by_id = |id: &str| calls.iter().find(|tc| tc["id"] == id).unwrap().clone();
-        assert!(
-            by_id("tc-run")["elapsed_ms"].is_u64(),
-            "running call carries elapsed_ms: {}",
-            by_id("tc-run")
-        );
-        assert!(by_id("tc-done").get("elapsed_ms").is_none());
-    }
-
-    /// 快照里的已跑时长按出快照的时刻算：开始 30 秒后出快照就是 30000。
-    #[test]
-    fn snapshot_elapsed_time_counts_from_the_server_start() {
-        let mut s = fresh_state();
-        run_tool_call(&mut s, "tc-run", 16, false);
-        let started = s.active_tool_calls["tc-run"].started_at.unwrap();
-        let calls = s.snapshot_tool_calls_at(started + chrono::Duration::seconds(30));
-        assert_eq!(calls[0].elapsed_ms, Some(30_000));
-        // 交还认领的连接时快照里的值不会留成旧的：下一次出快照重新算。
-        let later = s.snapshot_tool_calls_at(started + chrono::Duration::seconds(45));
-        assert_eq!(later[0].elapsed_ms, Some(45_000));
     }
 
     /// Open a tool call and finish it, with `output_bytes` of tool output.
@@ -6282,35 +6220,6 @@ mod tests {
         assert_eq!(back.active_delegations.len(), 1);
         assert_eq!(back.active_delegations[0].parent_tool_use_id, "pt-1");
         assert_eq!(back.active_delegations[0].child_conversation_id, 99);
-    }
-
-    /// #3261：刷新后委托卡要知道委托已经跑了多久。服务器记下第一次收到
-    /// `DelegationStarted` 的时间，重放不改它；快照按出快照的时刻带上已跑毫秒数。
-    #[test]
-    fn snapshot_carries_elapsed_time_of_running_delegations() {
-        let mut s = fresh_state();
-        s.apply_event(&delegation_started("pt-1", 99));
-        let started = s.active_delegations["pt-1"]
-            .started_at
-            .expect("started_at recorded");
-        s.apply_event(&delegation_started("pt-1", 99));
-        assert_eq!(
-            s.active_delegations["pt-1"].started_at,
-            Some(started),
-            "a replayed start keeps the first start time"
-        );
-
-        let ds = s.snapshot_delegations_at(started + chrono::Duration::seconds(30));
-        assert_eq!(ds[0].elapsed_ms, Some(30_000));
-        let later = s.snapshot_delegations_at(started + chrono::Duration::seconds(45));
-        assert_eq!(later[0].elapsed_ms, Some(45_000));
-
-        let snap = serde_json::to_value(s.to_snapshot()).unwrap();
-        assert!(
-            snap["active_delegations"][0]["elapsed_ms"].is_u64(),
-            "snapshot carries elapsed_ms: {}",
-            snap["active_delegations"][0]
-        );
     }
 
     /// Lifecycle accounting for every delegation, card or not: running children
@@ -7051,30 +6960,6 @@ mod tests {
                 obj.remove("started_at");
             }
         }
-        // 两条路径收到同一个调用的时刻不同，开始时间和已跑时长对不上是应该的。
-        if let Some(calls) = v
-            .get_mut("active_tool_calls")
-            .and_then(|c| c.as_array_mut())
-        {
-            for call in calls {
-                if let Some(obj) = call.as_object_mut() {
-                    obj.remove("started_at");
-                    obj.remove("elapsed_ms");
-                }
-            }
-        }
-        // 委托同理：两条路径收到 `DelegationStarted` 的时刻不同（#3261）。
-        if let Some(ds) = v
-            .get_mut("active_delegations")
-            .and_then(|c| c.as_array_mut())
-        {
-            for d in ds {
-                if let Some(obj) = d.as_object_mut() {
-                    obj.remove("started_at");
-                    obj.remove("elapsed_ms");
-                }
-            }
-        }
         v
     }
 
@@ -7616,6 +7501,87 @@ mod tests {
         assert!(
             !empty.contains("\"feedback\":"),
             "no-feedback snapshot must omit the notes array"
+        );
+    }
+
+    /// 总上限的设置：读不懂的都用默认 8 小时，`0` 照写的算（不看死活）。
+    #[test]
+    fn the_keepalive_hard_max_takes_the_default_on_bad_input() {
+        let parse = parse_background_keepalive_hard_max;
+        assert_eq!(parse(None), 8 * 3600);
+        assert_eq!(parse(Some(" 7200 ")), 7200);
+        assert_eq!(parse(Some("0")), 0);
+        for bad in [
+            "",
+            "abc",
+            "-5",
+            "1.5",
+            "99999999999999999999",
+            "9223372036854775807",
+        ] {
+            assert_eq!(parse(Some(bad)), 8 * 3600, "{bad:?}");
+        }
+    }
+
+    /// watcher 从哪个进程往下找后台命令的写进程：进程观察记下的智能体；判出智能体进程
+    /// 已经退出的不给。
+    #[test]
+    fn the_watcher_is_given_the_agent_the_process_watch_recorded() {
+        use crate::acp::process_watch::ProcessIdentity;
+        let mut s = fresh_state();
+        assert_eq!(s.watched_agent(), None, "not recorded yet");
+
+        let agent = ProcessIdentity {
+            pid: 4242,
+            start: 99,
+        };
+        s.process_watch.seen_pid = 4242;
+        s.process_watch.agent = Some(agent);
+        assert_eq!(s.watched_agent(), Some(agent));
+
+        s.process_watch.uncertain = Some(crate::acp::types::BackgroundUncertainReason::AgentExited);
+        assert_eq!(s.watched_agent(), None, "the agent is known to be gone");
+    }
+
+    /// AIR 行带的输出文件：只要后台命令的，结束了的行也给（#1516），没有路径的不给。
+    #[test]
+    fn async_task_outputs_lists_shell_rows_even_after_they_end() {
+        let mut s = fresh_state();
+        let spawn = |id: &str, task_type: &str, path: Option<&str>, call: Option<&str>| {
+            AcpEvent::AsyncTask {
+                delta: AsyncTaskDelta {
+                    name: Some("job".into()),
+                    task_type: Some(task_type.into()),
+                    output_file_path: path.map(str::to_string),
+                    tool_call_id: call.map(str::to_string),
+                    ..async_task_delta(id, true)
+                },
+            }
+        };
+        s.apply_event(&spawn(
+            "b1",
+            "shell",
+            Some("/tmp/tasks/b1.output"),
+            Some("toolu_b1"),
+        ));
+        s.apply_event(&spawn("b2", "shell", None, None));
+        s.apply_event(&spawn("m1", "monitor", Some("/tmp/tasks/m1.output"), None));
+        s.apply_event(&spawn("w1", "workflow", Some("/tmp/tasks/w1.output"), None));
+        s.apply_event(&AcpEvent::AsyncTask {
+            delta: AsyncTaskDelta {
+                state: Some("completed".into()),
+                ..async_task_delta("b1", false)
+            },
+        });
+
+        let outputs = s.async_task_outputs();
+        assert_eq!(
+            outputs,
+            vec![crate::acp::background_watch::AsyncTaskOutput {
+                task_id: "b1".into(),
+                tool_call_id: Some("toolu_b1".into()),
+                path: PathBuf::from("/tmp/tasks/b1.output"),
+            }]
         );
     }
 }

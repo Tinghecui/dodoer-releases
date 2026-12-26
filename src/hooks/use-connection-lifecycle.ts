@@ -70,6 +70,12 @@ interface UseConnectionLifecycleOptions {
    */
   preparing?: boolean
   /**
+   * Cowork 加的：这个界面现在是不是真的显示着（没被别的标签、整页、放大的文件
+   * 盖住）。页面本身隐藏不用算进来，hook 自己看。盖住太久的会话，空闲的连接会被
+   * 后端收掉，重新显示时自动补连。不传就当一直显示着。
+   */
+  isOnScreen?: boolean
+  /**
    * Read at unmount-cleanup time: true when the component is unmounting
    * because the view is being REPARENTED (its tab moved between split groups /
    * an unsplit merged it), not closed. A transient unmount must not
@@ -194,6 +200,7 @@ export function useConnectionLifecycle({
   sessionId,
   conversationId,
   preparing = false,
+  isOnScreen = true,
   isTransientUnmount,
 }: UseConnectionLifecycleOptions): UseConnectionLifecycleReturn {
   const t = useTranslations("Folder.chat.connectionLifecycle")

@@ -19,7 +19,9 @@
 //! `model_catalog_json` points at it and root `model` is its default; a save
 //! that edits either by hand is refused with a pointer to the control that
 //! owns it. Otherwise a `model_catalog_json` of the user's own is theirs and
-//! left alone. codeg never writes `model_catalog_url` or the
+//! left alone. Behind the CoTeam portal, while CoTeam's provider is the one
+//! in use, root `model` is CoTeam's instead and codeg leaves it as it is
+//! ([`model_is_coteams`]). codeg never writes `model_catalog_url` or the
 //! `api_key_model_discovery` feature: with either, any trouble at the URL
 //! leaves codex with no models.
 //!
@@ -423,6 +425,12 @@ fn doc_root_str(doc: &toml_edit::Document, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// Whether root `model` of `doc` is CoTeam's, which a published list then
+/// neither sets nor guards (both a save and the preview ask here).
+fn model_is_coteams(doc: &toml_edit::Document) -> bool {
+    crate::cowork::coteam_keeps_codex_model(doc_root_str(doc, "model_provider").as_deref())
 }
 
 fn set_root(doc: &mut toml_edit::Document, key: &str, value: Option<&str>) {
@@ -950,7 +958,7 @@ pub struct PlanPreview {
     pub final_toml: String,
     /// codeg would publish a catalog: `model_catalog_json` names its file.
     pub manages_catalog: bool,
-    /// The root `model` codeg sets while it does.
+    /// The root `model` codeg sets while it does; none while it is CoTeam's.
     pub default_model: Option<String>,
     pub counts: Option<CatalogCounts>,
     /// Why it would be a stand-in or lose its source (`no_provider_list`,
@@ -1015,9 +1023,13 @@ pub async fn plan_preview(
         PlanKind::Keep { default_model } => (default_model.clone(), None),
         PlanKind::Release => (None, None),
     };
+    let coteams_model = plan.manages_catalog() && model_is_coteams(&doc);
+    let default_model = default_model.filter(|_| !coteams_model);
     if plan.manages_catalog() {
         set_root(&mut doc, "model_catalog_json", Some(catalog::CATALOG_REL));
-        set_root(&mut doc, "model", default_model.as_deref());
+        if !coteams_model {
+            set_root(&mut doc, "model", default_model.as_deref());
+        }
     } else if doc_root_str(&doc, "model_catalog_json")
         .is_some_and(|v| is_codeg_catalog_ref(&v, home))
     {
@@ -1928,8 +1940,12 @@ impl LockedHome {
         // 3. Managed keys.
         let mut doc = parse_doc(&config)?;
         if prepared.plan.manages_catalog() {
+            let coteams_model = model_is_coteams(&doc);
             if let (Some(base), Some(baseline)) = (&toml.base, &toml.baseline) {
                 for key in MANAGED_KEYS {
+                    if key == "model" && coteams_model {
+                        continue;
+                    }
                     if root_str_of(base, key) != root_str_of(baseline, key) {
                         return Err(CommitError::Failed(
                             err(
@@ -1949,7 +1965,9 @@ impl LockedHome {
                 PlanKind::Release => None,
             };
             set_root(&mut doc, "model_catalog_json", Some(catalog::CATALOG_REL));
-            set_root(&mut doc, "model", default_model.as_deref());
+            if !coteams_model {
+                set_root(&mut doc, "model", default_model.as_deref());
+            }
         } else {
             let owned = doc_root_str(&doc, "model_catalog_json")
                 .is_some_and(|v| is_codeg_catalog_ref(&v, home));

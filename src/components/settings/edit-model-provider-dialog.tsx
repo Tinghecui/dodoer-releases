@@ -42,7 +42,33 @@ import {
 import { getAgentLabel } from "@/lib/custom-agents"
 import { ClaudeProviderModelFields } from "@/components/settings/claude-model-fields"
 import { ModelIdInputWithFetch } from "@/components/settings/provider-models"
+import { useDialogLeave } from "@/components/settings/unsaved-question"
 import { useProviderModels } from "@/hooks/use-provider-models"
+
+/** 模型那几格和存着的一样不一样。两边都按存的写法比：空着的、先后不同的不算 */
+function modelChanged(
+  provider: ModelProviderInfo,
+  form: {
+    singleModel: string
+    claudeModel: ClaudeProviderModel
+    codexModel: CodexModelConfig
+  }
+): boolean {
+  switch (provider.agent_type) {
+    case "claude_code":
+      return (
+        serializeClaudeProviderModel(form.claudeModel) !==
+        serializeClaudeProviderModel(parseClaudeProviderModel(provider.model))
+      )
+    case "codex":
+      return (
+        serializeCodexModelConfig(form.codexModel) !==
+        serializeCodexModelConfig(parseCodexModelConfig(provider.model))
+      )
+    default:
+      return form.singleModel.trim() !== (provider.model ?? "").trim()
+  }
+}
 
 interface EditModelProviderDialogProps {
   provider: ModelProviderInfo | null
@@ -97,13 +123,21 @@ export function EditModelProviderDialog({
     }
   }, [provider])
 
-  const handleOpenChange = useCallback(
-    (nextOpen: boolean) => {
-      if (!nextOpen) setError(null)
-      onOpenChange(nextOpen)
-    },
-    [onOpenChange]
-  )
+  const close = useCallback(() => {
+    setError(null)
+    onOpenChange(false)
+  }, [onOpenChange])
+  const { requestClose, question } = useDialogLeave({
+    name: provider?.name ?? "",
+    dirty:
+      provider !== null &&
+      (name.trim() !== provider.name ||
+        apiUrl.trim() !== provider.api_url ||
+        apiKey.trim() !== "" ||
+        modelChanged(provider, { singleModel, claudeModel, codexModel })),
+    saving: loading,
+    close,
+  })
 
   // "Fetch models" uses the key typed here, else the stored one. Saving
   // publishes through the cascade to a Codex agent bound to this provider.
@@ -171,7 +205,7 @@ export function EditModelProviderDialog({
     }
     const previousModel = provider.model ?? ""
     const nextModel = modelPayload ?? ""
-    const modelChanged = previousModel !== nextModel
+    const modelSent = previousModel !== nextModel ? nextModel : undefined
 
     setLoading(true)
     setError(null)
@@ -182,7 +216,7 @@ export function EditModelProviderDialog({
         apiUrl: apiUrl.trim() !== provider.api_url ? apiUrl.trim() : undefined,
         apiKey: apiKey.trim() || undefined,
         agentType: agentType !== provider.agent_type ? agentType : undefined,
-        model: modelChanged ? nextModel : undefined,
+        model: modelSent,
       })
       toast.success(t("editSuccess"))
       // Bound agents' running sessions stay on the old credentials until
@@ -192,7 +226,7 @@ export function EditModelProviderDialog({
           t("affectedRunningSessions", { count: affectedRunningSessions })
         )
       }
-      handleOpenChange(false)
+      close()
       onProviderUpdated()
     } catch (err: unknown) {
       // A Codex agent bound to the provider gets the change through the
@@ -210,124 +244,128 @@ export function EditModelProviderDialog({
     singleModel,
     claudeModel,
     codexModel,
-    handleOpenChange,
+    close,
     onProviderUpdated,
     t,
     tCatalog,
   ])
 
   return (
-    <Dialog open={!!provider} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t("editProvider")}</DialogTitle>
-        </DialogHeader>
+    <>
+      <Dialog
+        open={!!provider}
+        onOpenChange={(next) => {
+          if (!next) requestClose()
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("editProvider")}</DialogTitle>
+          </DialogHeader>
 
-        <div className="space-y-4">
-          <div className="space-y-1.5">
-            <label htmlFor="edit-mp-name" className="text-xs font-medium">
-              {t("providerName")}
-            </label>
-            <Input
-              id="edit-mp-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={t("providerNamePlaceholder")}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="edit-mp-url" className="text-xs font-medium">
-              {t("apiUrl")}
-            </label>
-            <Input
-              id="edit-mp-url"
-              value={apiUrl}
-              onChange={(e) => setApiUrl(e.target.value)}
-              placeholder={t("apiUrlPlaceholder")}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="edit-mp-key" className="text-xs font-medium">
-              {t("apiKey")}
-            </label>
-            <Input
-              id="edit-mp-key"
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder={t("apiKeyKeepCurrent")}
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium">{t("agentType")}</label>
-            <Select value={agentType} disabled>
-              <SelectTrigger className="h-8 text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {MODEL_PROVIDER_AGENT_TYPES.map((at) => (
-                  <SelectItem key={at} value={at}>
-                    {getAgentLabel(at)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-2xs text-muted-foreground">
-              {t("agentTypeImmutableHint")}
-            </p>
-          </div>
-
-          {agentType === "claude_code" ? (
-            <ClaudeProviderModelFields
-              value={claudeModel}
-              onChange={setClaudeModel}
-              state={providerModels}
-            />
-          ) : agentType === "codex" ? (
+          <div className="space-y-4">
             <div className="space-y-1.5">
-              <CodexModelListEditor
-                value={codexModel}
-                onChange={setCodexModel}
-                endpoint={codexEndpoint}
+              <label htmlFor="edit-mp-name" className="text-xs font-medium">
+                {t("providerName")}
+              </label>
+              <Input
+                id="edit-mp-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={t("providerNamePlaceholder")}
               />
             </div>
-          ) : (
+
             <div className="space-y-1.5">
-              <label className="text-xs font-medium">{t("model")}</label>
-              <ModelIdInputWithFetch
-                aria-label={t("model")}
-                value={singleModel}
-                onChange={setSingleModel}
+              <label htmlFor="edit-mp-url" className="text-xs font-medium">
+                {t("apiUrl")}
+              </label>
+              <Input
+                id="edit-mp-url"
+                value={apiUrl}
+                onChange={(e) => setApiUrl(e.target.value)}
+                placeholder={t("apiUrlPlaceholder")}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="edit-mp-key" className="text-xs font-medium">
+                {t("apiKey")}
+              </label>
+              <Input
+                id="edit-mp-key"
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={t("apiKeyKeepCurrent")}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium">{t("agentType")}</label>
+              <Select value={agentType} disabled>
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MODEL_PROVIDER_AGENT_TYPES.map((at) => (
+                    <SelectItem key={at} value={at}>
+                      {getAgentLabel(at)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-2xs text-muted-foreground">
+                {t("agentTypeImmutableHint")}
+              </p>
+            </div>
+
+            {agentType === "claude_code" ? (
+              <ClaudeProviderModelFields
+                value={claudeModel}
+                onChange={setClaudeModel}
                 state={providerModels}
-                placeholder={modelPlaceholder}
               />
-            </div>
-          )}
+            ) : agentType === "codex" ? (
+              <div className="space-y-1.5">
+                <CodexModelListEditor
+                  value={codexModel}
+                  onChange={setCodexModel}
+                  endpoint={codexEndpoint}
+                />
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium">{t("model")}</label>
+                <ModelIdInputWithFetch
+                  aria-label={t("model")}
+                  value={singleModel}
+                  onChange={setSingleModel}
+                  state={providerModels}
+                  placeholder={modelPlaceholder}
+                />
+              </div>
+            )}
 
-          {error && (
-            <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-400">
-              {error}
-            </div>
-          )}
-        </div>
+            {error && (
+              <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-400">
+                {error}
+              </div>
+            )}
+          </div>
 
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={() => handleOpenChange(false)}
-            disabled={loading}
-          >
-            {t("cancel")}
-          </Button>
-          <Button onClick={handleSubmit} disabled={loading}>
-            {loading && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />}
-            {t("save")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <DialogFooter>
+            <Button variant="outline" onClick={requestClose} disabled={loading}>
+              {t("cancel")}
+            </Button>
+            <Button onClick={handleSubmit} disabled={loading}>
+              {loading && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />}
+              {t("save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {question}
+    </>
   )
 }

@@ -1,21 +1,6 @@
-"use client"
+import { LegacySkillsRedirect } from "@/components/settings/legacy-skills-redirect"
 
-import { Suspense } from "react"
-import { useTranslations } from "next-intl"
-import { SkillPacksSettings } from "@/components/settings/skill-packs-settings"
-
-export default function SettingsSkillPacksPage() {
-  const t = useTranslations("SettingsPages")
-
-  return (
-    <Suspense
-      fallback={
-        <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
-          {t("skillPacksLoading")}
-        </div>
-      }
-    >
-      <SkillPacksSettings />
-    </Suspense>
-  )
+// 这一页并进了「设置 → 技能」，留着只为旧地址还能打开。
+export default function SettingsLegacySkillsPage() {
+  return <LegacySkillsRedirect />
 }

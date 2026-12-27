@@ -466,6 +466,54 @@ pub struct OpenSettingsWindowParams {
     /// 页里要滚到的卡片，只认白名单里的值（目前只有浏览器页的 `chrome`，#983）
     #[serde(default)]
     pub focus: Option<String>,
+    /// 技能页里要滚到并展开的那个技能（首页「去处理」带过来）
+    #[serde(default)]
+    pub skill: Option<String>,
+}
+
+/// 「技能」和「技能包」合成一页以后，旧的三个分区落到新页面的哪一组。
+/// 分区的名字不变，旧版本的桌面端和手机端发来的请求照样能开。
+fn skills_group_for_section(section: Option<&str>) -> Option<&'static str> {
+    match section {
+        Some("experts") => Some("coding"),
+        Some("science") => Some("science"),
+        Some("office-tools") => Some("office"),
+        _ => None,
+    }
+}
+
+/// 技能名只放行这些字符，别的不进地址。和前端 `normalizeSkillParam` 一致。
+fn normalize_skill_query(skill: Option<&str>) -> Option<&str> {
+    let raw = skill?.trim();
+    let allowed = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-');
+    (!raw.is_empty() && raw.len() <= 128 && raw.chars().all(allowed)).then_some(raw)
+}
+
+/// 技能页的地址：`/settings/skills`，要去某一组或某个技能时带上参数。
+/// 和前端 `src/lib/api.ts` 的 `settingsPagePath` 一致。
+fn skills_settings_path(group: Option<&str>, skill: Option<&str>) -> String {
+    let mut path = String::from("/settings/skills");
+    if group.is_none() && skill.is_none() {
+        return path;
+    }
+    path.push_str("?tab=builtin");
+    if let Some(group) = group {
+        path.push_str("&group=");
+        path.push_str(group);
+    }
+    if let Some(skill) = skill {
+        path.push_str("&skill=");
+        path.push_str(skill);
+    }
+    path
+}
+
+/// 技能那几个分区（「技能」自己和并进来的三个旧分区）的地址；别的分区是 `None`。
+/// 桌面版 `commands::windows::resolve_settings_target` 也用它。
+pub(crate) fn skills_settings_target(section: Option<&str>, skill: Option<&str>) -> Option<String> {
+    let group = skills_group_for_section(section);
+    (group.is_some() || section == Some("skills"))
+        .then(|| skills_settings_path(group, normalize_skill_query(skill)))
 }
 
 #[derive(Serialize)]
@@ -482,20 +530,22 @@ pub struct SettingsNavigationResult {
 pub async fn open_settings_window(
     Json(params): Json<OpenSettingsWindowParams>,
 ) -> Result<Json<SettingsNavigationResult>, AppCommandError> {
+    if let Some(path) = skills_settings_target(params.section.as_deref(), params.skill.as_deref()) {
+        return Ok(Json(SettingsNavigationResult { path }));
+    }
+
     let route = match params.section.as_deref() {
+        Some("notifications") => "settings/notifications",
         Some("appearance") => "settings/appearance",
         Some("agents") => "settings/agents",
         Some("mcp") => "settings/mcp",
-        Some("skills") => "settings/skills",
-        Some("experts") => "settings/experts",
-        Some("science") => "settings/science",
-        Some("office-tools") => "settings/office-tools",
         Some("collaboration") => "settings/collaboration",
         Some("browser") => "settings/browser",
         Some("computer-use") => "settings/computer-use",
         Some("version-control") => "settings/version-control",
         Some("shortcuts") => "settings/shortcuts",
         Some("system") => "settings/system",
+        Some("changelog") => "settings/changelog",
         _ => "settings/appearance",
     };
 
@@ -681,10 +731,84 @@ mod tests {
             section: Some(section.to_string()),
             agent_type: None,
             focus: focus.map(str::to_string),
+            skill: None,
         }))
         .await
         .expect("settings path");
         result.path
+    }
+
+    async fn skills_path(section: &str, skill: Option<&str>) -> String {
+        let Json(result) = open_settings_window(Json(OpenSettingsWindowParams {
+            section: Some(section.to_string()),
+            agent_type: None,
+            focus: None,
+            skill: skill.map(str::to_string),
+        }))
+        .await
+        .expect("settings path");
+        result.path
+    }
+
+    #[tokio::test]
+    async fn changelog_section_opens_its_own_page() {
+        assert_eq!(
+            settings_path("changelog", None).await,
+            "/settings/changelog"
+        );
+    }
+
+    /// 「技能包」并进「技能」以后：旧的三个分区一次跳到新页面的那一组，
+    /// 「技能」自己不带参数；带了技能名就滚到那一行，不合规的名字丢掉。
+    #[tokio::test]
+    async fn skill_sections_land_on_the_merged_skills_page() {
+        assert_eq!(skills_path("skills", None).await, "/settings/skills");
+        assert_eq!(
+            skills_path("experts", None).await,
+            "/settings/skills?tab=builtin&group=coding"
+        );
+        assert_eq!(
+            skills_path("science", None).await,
+            "/settings/skills?tab=builtin&group=science"
+        );
+        assert_eq!(
+            skills_path("office-tools", None).await,
+            "/settings/skills?tab=builtin&group=office"
+        );
+        assert_eq!(
+            skills_path("experts", Some("systematic-debugging")).await,
+            "/settings/skills?tab=builtin&group=coding&skill=systematic-debugging"
+        );
+        assert_eq!(
+            skills_path("skills", Some(" ui-render ")).await,
+            "/settings/skills?tab=builtin&skill=ui-render"
+        );
+        assert_eq!(
+            skills_path("experts", Some("a&b=1")).await,
+            "/settings/skills?tab=builtin&group=coding"
+        );
+        assert_eq!(skills_path("skills", Some("")).await, "/settings/skills");
+        // 名字最长 128 个字符，再长的不进地址
+        let longest = "a".repeat(128);
+        assert_eq!(
+            skills_path("skills", Some(&longest)).await,
+            format!("/settings/skills?tab=builtin&skill={longest}")
+        );
+        assert_eq!(
+            skills_path("skills", Some(&format!("{longest}a"))).await,
+            "/settings/skills"
+        );
+        // 别的页不认这个参数
+        assert_eq!(skills_path("mcp", Some("ui-render")).await, "/settings/mcp");
+    }
+
+    /// 提示里的「设置 → 通知」点得到（前端 `src/lib/settings-paths.ts`）
+    #[tokio::test]
+    async fn notifications_section_has_its_own_page() {
+        assert_eq!(
+            settings_path("notifications", None).await,
+            "/settings/notifications"
+        );
     }
 
     /// 浏览器页带 focus=chrome 时地址拼上它，不认识的值、别的页都丢掉（#983）

@@ -30,11 +30,11 @@ interface SettingsSectionProps {
   icon?: LucideIcon
   title: React.ReactNode
   /**
-   * Small tag beside the heading, outside the heading's label so it is not
-   * part of the control's name (where the section is kept,
-   * `SettingScopeBadge`). Not shown on a `collapsible` section.
+   * Who the section reaches (`ScopeMark`): always the last thing on the
+   * heading's line, after `control`, and outside the heading's label so it is
+   * not part of the control's name.
    */
-  badge?: React.ReactNode
+  mark?: React.ReactNode
   /** What this group of options is for, under the heading. */
   description?: React.ReactNode
   /**
@@ -87,7 +87,7 @@ interface SettingsSectionProps {
 export function SettingsSection({
   icon: Icon,
   title,
-  badge,
+  mark,
   description,
   control,
   htmlFor,
@@ -108,6 +108,14 @@ export function SettingsSection({
       {title}
     </>
   )
+
+  const trailing =
+    control || mark ? (
+      <>
+        {control}
+        {mark}
+      </>
+    ) : null
 
   const descriptionNode = description ? (
     <p className="text-xs leading-5 text-muted-foreground">{description}</p>
@@ -177,8 +185,10 @@ export function SettingsSection({
             </div>
             {/* Positioned, so it paints above the trigger's overlay — without
                 this the overlay would swallow every click on the switch. */}
-            {control ? (
-              <div className="relative shrink-0">{control}</div>
+            {trailing ? (
+              <div className="relative flex shrink-0 items-center gap-3 empty:hidden">
+                {trailing}
+              </div>
             ) : null}
           </div>
           <CollapsibleContent className="space-y-3 p-4">
@@ -202,30 +212,27 @@ export function SettingsSection({
         )}
       >
         <div className="min-w-0 space-y-1">
-          <div
-            className={cn(
-              badge && "flex flex-wrap items-center gap-x-2 gap-y-1"
+          <h2 className="text-sm font-semibold">
+            {htmlFor ? (
+              // A `<label>` inside the heading, so clicking the title works the
+              // control and the heading is still a heading to both roles.
+              <Label
+                htmlFor={htmlFor}
+                className="gap-2 text-sm leading-normal font-semibold"
+              >
+                {heading}
+              </Label>
+            ) : (
+              <span className="flex items-center gap-2">{heading}</span>
             )}
-          >
-            <h2 className="text-sm font-semibold">
-              {htmlFor ? (
-                // A `<label>` inside the heading, so clicking the title works the
-                // control and the heading is still a heading to both roles.
-                <Label
-                  htmlFor={htmlFor}
-                  className="gap-2 text-sm leading-normal font-semibold"
-                >
-                  {heading}
-                </Label>
-              ) : (
-                <span className="flex items-center gap-2">{heading}</span>
-              )}
-            </h2>
-            {badge}
-          </div>
+          </h2>
           {descriptionNode}
         </div>
-        {control ? <div className="shrink-0">{control}</div> : null}
+        {trailing ? (
+          <div className="flex shrink-0 items-center gap-3 empty:hidden">
+            {trailing}
+          </div>
+        ) : null}
       </div>
       {children}
     </section>

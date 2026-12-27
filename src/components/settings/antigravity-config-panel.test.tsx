@@ -53,6 +53,23 @@ function values(
 }
 
 describe("inferAntigravityMethod", () => {
+  // The portal masks every value whose name sounds like a secret, this one
+  // included. Read as "not chosen", the page fell back to the browser login,
+  // and the next save dropped the stored key.
+  it("reads the method off the credentials when the portal masks it", () => {
+    const masked = { AGY_AUTH_METHOD: "********" }
+    expect(
+      inferAntigravityMethod({ ...masked, GEMINI_API_KEY: "********" })
+    ).toBe("gemini-api-key")
+    expect(
+      inferAntigravityMethod({ ...masked, GOOGLE_API_KEY: "********" })
+    ).toBe("agent-platform")
+    expect(
+      inferAntigravityMethod({ ...masked, GOOGLE_CLOUD_PROJECT: "acme" })
+    ).toBe("oauth-business")
+    expect(inferAntigravityMethod(masked)).toBe("oauth-personal")
+  })
+
   it("defaults to the browser login and rejects anything unrecognized", () => {
     // The default matters: it is the one path that needs no credential, so a
     // row with nothing recorded still produces a workable settings.json.

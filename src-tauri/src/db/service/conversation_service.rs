@@ -2352,6 +2352,38 @@ mod tests {
         assert_eq!(row_b.interrupted_at, None);
     }
 
+    /// 调度员派出去的会话在 `app_metadata` 里有几行（还在盯、最后的结果）：删会话时
+    /// 一起删，别的会话的不动。没删成的（本来就没有这个会话）什么都不清。
+    #[tokio::test]
+    async fn deleting_a_conversation_takes_its_dispatch_rows_along() {
+        use crate::db::service::app_metadata_service::{get_value, upsert_value};
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-dispatch-rows").await;
+        let gone = seed_conv(&db.conn, folder, "gone").await;
+        let kept = seed_conv(&db.conn, folder, "kept").await;
+        let keys = |id: i32| {
+            [
+                format!("dispatch.watching.conversation.{id}"),
+                format!("dispatch.last_result.conversation.{id}"),
+            ]
+        };
+        for key in keys(gone).iter().chain(keys(kept).iter()) {
+            upsert_value(&db.conn, key, "{}").await.expect("seed row");
+        }
+
+        soft_delete(&db.conn, gone).await.expect("delete");
+        for key in keys(gone) {
+            assert_eq!(get_value(&db.conn, &key).await.unwrap(), None, "{key}");
+        }
+        for key in keys(kept) {
+            assert!(
+                get_value(&db.conn, &key).await.unwrap().is_some(),
+                "{key} belongs to a live conversation"
+            );
+        }
+        assert!(soft_delete(&db.conn, gone).await.is_err(), "already gone");
+    }
+
     /// 恢复软删除的对话写状态（`pending_review`）时也清掉标记。
     #[tokio::test]
     async fn restoring_a_soft_deleted_row_clears_interrupted_at() {

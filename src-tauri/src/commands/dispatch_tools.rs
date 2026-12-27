@@ -158,12 +158,15 @@ impl SessionLauncher for ManagerLauncher {
             .map_err(|e| e.to_string())?;
         // 新会话和页面上新开的一样，套这个智能体的默认模型和模式
         // （`session_prefs`）；调度员指定了模型时用它指定的。
+        let named =
+            crate::acp::claude_named_model::of_launch(agent, &runtime_env, Some(working_dir));
         let prefs = crate::acp::session_prefs::resolve_connect_prefs(
             &self.db.conn,
             agent,
             None,
             None,
             std::collections::BTreeMap::new(),
+            named.as_ref(),
         )
         .await;
         let mut config = prefs.config_values;
@@ -2609,6 +2612,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(row.tag_ids.len(), 1);
+        assert_eq!(f.watched().await, vec![a]);
+    }
+
+    /// 移出名单只是不再盯：「调度」标签留着（调度员页上那一行靠它），没移出的照旧盯。
+    /// 再放进来、再给它发话（都走 `tag_for_watch`）就又盯上。
+    #[tokio::test]
+    async fn leaving_the_watch_list_keeps_the_dispatch_tag() {
+        let f = watch_fixture().await;
+        let (a, b) = (f.session().await, f.session().await);
+        f.watch(&[a, b], &[]).await.unwrap();
+
+        let out = f.watch(&[], &[a]).await.unwrap();
+        assert_eq!(out.removed, vec![a]);
+        assert_eq!(f.watched().await, vec![b]);
+        for id in [a, b] {
+            let row = conversation_service::get_by_id(&f.db.conn, id)
+                .await
+                .unwrap();
+            assert_eq!(row.tag_ids.len(), 1, "{id} keeps the dispatch tag");
+        }
+
+        tag_for_watch(&f.db, &EventEmitter::Noop, a).await.unwrap();
+        assert_eq!(f.watched().await, vec![a, b]);
+    }
+
+    /// 用户在侧栏：标签本来就在，再点一次不会把移出去的重新盯上；摘掉再打上才算。
+    #[tokio::test]
+    async fn only_newly_putting_the_tag_on_starts_watching_again() {
+        let f = watch_fixture().await;
+        let a = f.session().await;
+        f.watch(&[a], &[]).await.unwrap();
+        f.watch(&[], &[a]).await.unwrap();
+
+        f.tag(a).await;
+        assert!(f.watched().await.is_empty(), "the tag was there all along");
+
+        f.untag(a).await;
+        assert!(f.watched().await.is_empty());
+        f.tag(a).await;
         assert_eq!(f.watched().await, vec![a]);
     }
 

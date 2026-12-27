@@ -10,7 +10,7 @@ import { setInPageRouter } from "@/lib/in-page-navigation"
 const state = vi.hoisted(() => ({ mobile: true }))
 
 vi.mock("next/navigation", () => ({
-  usePathname: () => "/settings/general",
+  usePathname: () => "/settings/terminal",
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
 }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => state.mobile }))

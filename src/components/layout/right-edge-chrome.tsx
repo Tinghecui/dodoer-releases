@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { FilePanelToggle } from "@/components/files/file-panel-toggle"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
+import { useSidebarContext } from "@/contexts/sidebar-context"
 import { useTerminalContext } from "@/contexts/terminal-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { WorkbenchRouteChromeActions } from "@/components/workbench/workbench-content"
@@ -17,6 +18,10 @@ import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { GLASS_RAISED_CARD_CLASS, Glass } from "@/components/ui/glass"
 import { RightChromeSlot } from "@/components/layout/right-chrome-slot"
+import {
+  ChangelogDot,
+  useSettingsButtonHint,
+} from "@/components/cowork/changelog-hint"
 import { StatusIndicator } from "@/components/cowork/status-indicator"
 import { useRightStatusCapsuleStore } from "@/stores/right-status-capsule-store"
 import { cn } from "@/lib/utils"
@@ -51,6 +56,7 @@ export function RightEdgeChrome() {
     setOpen: setAuxPanelOpen,
   } = useAuxPanelContext()
   const { isOpen: terminalOpen, toggle: toggleTerminal } = useTerminalContext()
+  const { isOpen: sidebarOpen } = useSidebarContext()
   const isMac = useIsMac()
   const { shortcuts } = useShortcutSettings()
 
@@ -79,7 +85,12 @@ export function RightEdgeChrome() {
   // tooltip (AI QA #59: a bare title is all a screen reader / tester had).
   const auxPanelLabel = tTitleBar("toggleAuxPanel")
   const terminalLabel = tTitleBar("toggleTerminal")
-  const settingsLabel = tTitleBar("openSettings")
+  // 侧栏收着时看不到底部那一行「更新了 N 处」，改在设置图标上出点
+  const settingsHint = useSettingsButtonHint(
+    tTitleBar("openSettings"),
+    sidebarOpen
+  )
+  const settingsLabel = settingsHint.label
 
   const cluster = (
     <>
@@ -127,7 +138,7 @@ export function RightEdgeChrome() {
       <Button
         variant="ghost"
         size="icon"
-        className={btn}
+        className={cn(btn, "relative")}
         onClick={handleOpenSettings}
         aria-label={settingsLabel}
         title={tTitleBar("withShortcut", {
@@ -136,6 +147,7 @@ export function RightEdgeChrome() {
         })}
       >
         <Settings className="h-[0.9375rem] w-[0.9375rem]" />
+        {settingsHint.dot && <ChangelogDot />}
       </Button>
     </>
   )

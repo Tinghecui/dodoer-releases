@@ -5,7 +5,7 @@
  *
  * Same trigger catalogue as the chat-channel Events tab — the events a user
  * already configures for IM/webhook pushes also drive a local sound, chosen
- * per event in Settings → General (`notification-sound-settings.tsx`).
+ * per event in Settings → Notifications (`notification-settings.tsx`).
  *
  * Tones are synthesized with the Web Audio API instead of shipping audio
  * files: no binary assets, no asset-path/CSP differences between the Tauri

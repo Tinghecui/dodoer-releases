@@ -1902,6 +1902,43 @@ async fn a_draft_loaded_while_bound_does_not_bring_back_the_bound_key() {
     assert!(config.contains("sk-typed"), "{config}");
 }
 
+/// The same with a binding on the user's own table: the unbind put the table's
+/// address and authentication back, and what the draft only carried over from
+/// while it was bound does not take their place.
+#[test]
+fn a_draft_loaded_while_bound_keeps_what_the_unbind_put_back() {
+    let mine = |rest: &str| {
+        format!("model_provider = \"mine\"\n\n[model_providers.mine]\nname = \"mine\"\n{rest}")
+    };
+    let bound =
+        mine("base_url = \"https://bound.example/v1\"\nexperimental_bearer_token = \"sk-bound\"\n");
+    let disk = mine(
+        "base_url = \"https://mine.example/v1\"\nexperimental_bearer_token = \"sk-mine\"\nenv_key = \"MINE_KEY\"\nrequires_openai_auth = true\n",
+    );
+    let saved = |draft: String| -> toml::Table {
+        let input = TomlInput {
+            base: Some(draft),
+            baseline: Some(bound.clone()),
+            edits: Vec::new(),
+        };
+        let text = compose_toml(&input, &disk).unwrap();
+        let config: toml::Table = text.parse().unwrap();
+        config["model_providers"]["mine"]
+            .as_table()
+            .unwrap()
+            .clone()
+    };
+    let on_disk: toml::Table = disk.parse().unwrap();
+    let on_disk = on_disk["model_providers"]["mine"].as_table().unwrap();
+    assert_eq!(&saved(bound.clone()), on_disk);
+
+    // What the user changed in the draft is theirs.
+    let typed = bound.replace("https://bound.example/v1", "https://typed.example/v1");
+    let typed = saved(typed.replace("sk-bound", "sk-typed"));
+    assert_eq!(typed["base_url"].as_str(), Some("https://typed.example/v1"));
+    assert_eq!(typed[bound_key::BEARER_KEY].as_str(), Some("sk-typed"));
+}
+
 /// A key the user types over the carried-over one in codeg's own table, with
 /// no provider bound, is theirs and stays.
 #[test]

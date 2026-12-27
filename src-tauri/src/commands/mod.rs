@@ -21,6 +21,7 @@ pub mod chat_authoring;
 pub mod chat_channel;
 /// How long Claude Code keeps its transcripts (Backup panel notice).
 pub mod claude_retention;
+pub mod claude_settings;
 /// The `codeg-cli` access switch (desktop; the server's is a web handler).
 #[cfg(feature = "tauri-runtime")]
 pub mod cli_access;
@@ -93,6 +94,9 @@ pub mod open_in;
 pub mod opencode_credentials;
 pub mod pet;
 pub mod project_boot;
+/// Cowork fork: a model provider's address is not stored with the user's own
+/// key, and what an agent had before a binding is kept for the unbind.
+pub mod provider_address;
 pub mod question;
 pub mod quick_messages;
 /// Cowork fork: an agent moves its own conversation to a new worktree or

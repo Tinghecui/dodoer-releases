@@ -15,6 +15,13 @@ vi.mock("@/lib/platform", () => ({
   openUrl: vi.fn(),
 }))
 
+// `portal`：后端说是不是门户模式；`loaded`：页面已经问到了没有。
+const env = vi.hoisted(() => ({ portal: false, loaded: true }))
+vi.mock("@/lib/cowork/info", () => ({
+  useCoworkInfo: () => (env.loaded ? { portal: env.portal } : null),
+  loadCoworkInfo: async () => ({ portal: env.portal }),
+}))
+
 // Captured so a test can push a live progress frame.
 let progressHandler: ((p: unknown) => void) | null = null
 
@@ -143,6 +150,8 @@ async function openRestoreTab() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  env.portal = false
+  env.loaded = true
   progressHandler = null
   restartApp.mockResolvedValue(undefined)
   waitForServerHealthy.mockResolvedValue(true)
@@ -238,6 +247,63 @@ describe("BackupSettings — export", () => {
     fireEvent.click(cancel)
     await waitFor(() => expect(cancelBackup).toHaveBeenCalledWith("op-1"))
     resolveExport({ url: "", filename: "", degradedSqlite: [] })
+  })
+})
+
+describe("BackupSettings — portal mode blocks the export", () => {
+  // 后端在门户模式下拒绝备份下载（cowork::ensure_not_portal）：和配置导出
+  // 一样置灰、写明原因。恢复不拦。
+  it("greys out the export and says why", async () => {
+    env.portal = true
+    renderSettings()
+    await openBackupTab()
+    const button = screen.getByRole("button", { name: t.export.button })
+    expect(button).toBeDisabled()
+    expect(screen.getByText(t.export.portalDisabled)).toBeInTheDocument()
+    fireEvent.click(button)
+    expect(exportBackupWeb).not.toHaveBeenCalled()
+
+    await openRestoreTab()
+    expect(
+      screen.getByRole("button", { name: t.restore.selectFile })
+    ).toBeEnabled()
+  })
+
+  it("keeps the export enabled outside the portal", async () => {
+    renderSettings()
+    await openBackupTab()
+    expect(screen.getByRole("button", { name: t.export.button })).toBeEnabled()
+    expect(screen.queryByText(t.export.portalDisabled)).toBeNull()
+  })
+
+  it("explains a refused export when the page had not heard of the portal yet", async () => {
+    env.portal = true
+    env.loaded = false
+    vi.mocked(exportBackupWeb).mockRejectedValueOnce({
+      code: "permission_denied",
+      message:
+        "Backup download is disabled behind the Cowork portal: it would export the stored API keys",
+    })
+    renderSettings()
+    await openBackupTab()
+    fireEvent.click(screen.getByRole("button", { name: t.export.button }))
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith(t.export.portalDisabled)
+    )
+  })
+
+  // 存到没权限写的目录，后端报的也是 permission_denied
+  it("does not blame the portal for a folder that cannot be written", async () => {
+    vi.mocked(exportBackupWeb).mockRejectedValueOnce({
+      code: "permission_denied",
+      message: "Permission denied",
+      detail: "os error 13",
+    })
+    renderSettings()
+    await openBackupTab()
+    fireEvent.click(screen.getByRole("button", { name: t.export.button }))
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    expect(toastError.mock.calls[0][0]).toContain("os error 13")
   })
 })
 

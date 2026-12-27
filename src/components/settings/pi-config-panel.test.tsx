@@ -1,5 +1,6 @@
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -23,6 +24,10 @@ const api = vi.hoisted(() => ({
   acpValidatePiCommand: vi.fn(),
   acpPiListTrustEntries: vi.fn(),
   listProviderModels: vi.fn(),
+  acpRunningInstalls: vi.fn(),
+  acpInstallPiBinary: vi.fn(),
+  acpUninstallPiBinary: vi.fn(),
+  acpStopInstall: vi.fn(),
   onSaveEnv: vi.fn(),
 }))
 
@@ -34,8 +39,21 @@ vi.mock("@/lib/api", () => ({
   acpPiListTrustEntries: api.acpPiListTrustEntries,
   listProviderModels: api.listProviderModels,
   acpPiSetProjectTrust: vi.fn(),
-  acpInstallPiBinary: vi.fn(),
-  acpUninstallPiBinary: vi.fn(),
+  acpInstallPiBinary: api.acpInstallPiBinary,
+  acpRunningInstalls: api.acpRunningInstalls,
+  acpUninstallPiBinary: api.acpUninstallPiBinary,
+  acpStopInstall: api.acpStopInstall,
+}))
+const toast = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
+}))
+vi.mock("sonner", () => ({ toast }))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  subscribe: vi.fn(async () => () => {}),
 }))
 
 const MODELS: PiModelCatalog["models"] = [
@@ -134,7 +152,140 @@ beforeEach(() => {
     version: null,
   })
   api.acpPiListTrustEntries.mockResolvedValue([])
+  api.acpRunningInstalls.mockResolvedValue([])
   api.onSaveEnv.mockResolvedValue(undefined)
+})
+
+// 设置菜单收尾第 6 项：换看别的智能体、切走再回来，`pi` 还在装
+describe("pi 程序正在装时回到这个面板", () => {
+  const piProgram = {
+    target: { kind: "pi_program" },
+    action: "install",
+    task_id: "t-1",
+  }
+
+  it("接着显示在装，点不动；装完重新看一遍", async () => {
+    api.acpRunningInstalls.mockResolvedValue([piProgram])
+    await renderPanel()
+    const installing = await screen.findByRole("button", {
+      name: enMessages.AcpAgentSettings.pi.installing,
+    })
+    expect(installing).toBeDisabled()
+
+    api.acpRunningInstalls.mockResolvedValue([])
+    api.acpValidatePiCommand.mockResolvedValue({
+      found: true,
+      resolvedPath: "/usr/bin/pi",
+      version: "1.0.0",
+    })
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: enMessages.AcpAgentSettings.actions.uninstall },
+        { timeout: 4000 }
+      )
+    ).toBeEnabled()
+    expect(api.acpInstallPiBinary).not.toHaveBeenCalled()
+  })
+
+  it("只是在装 Pi 的适配器：`pi` 程序照样能装", async () => {
+    api.acpRunningInstalls.mockResolvedValue([
+      { ...piProgram, target: { kind: "agent", agent_type: "pi" } },
+    ])
+    await renderPanel()
+    expect(
+      await screen.findByRole("button", {
+        name: enMessages.AcpAgentSettings.pi.installBinary,
+      })
+    ).toBeEnabled()
+  })
+})
+
+// 设置菜单收尾复核「必须改」2：卡住的装、卸停得掉
+describe("停掉正在装、正在卸的 pi 程序", () => {
+  const { actions, pi, toasts } = enMessages.AcpAgentSettings
+  const stoppedError = new Error("protocol error: stopped on request")
+  /** 一直等着、等人说「被停了」才回来的请求 */
+  function stuck() {
+    let stopped!: () => void
+    const promise = new Promise<void>((_, reject) => {
+      stopped = () => reject(stoppedError)
+    })
+    return { promise, stopped }
+  }
+  const stopButton = (name: string) => screen.findByRole("button", { name })
+
+  it("自己点的安装：停掉那一次，说停了，马上能再装", async () => {
+    const request = stuck()
+    api.acpInstallPiBinary.mockReturnValue(request.promise)
+    api.acpStopInstall.mockImplementation(async () => {
+      request.stopped()
+      return "stopped"
+    })
+    await renderPanel()
+    await userEvent.click(await stopButton(pi.installBinary))
+    await userEvent.click(await stopButton(actions.stopInstall))
+    expect(await stopButton(pi.installBinary)).toBeEnabled()
+    expect(api.acpStopInstall.mock.calls).toEqual([
+      [api.acpInstallPiBinary.mock.calls[0][0]],
+    ])
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      toasts.installStopped.replace("{name}", "pi")
+    )
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(
+      screen.queryByRole("button", { name: actions.stopInstall })
+    ).toBeNull()
+  })
+
+  it("自己点的卸载：按钮写的是停止卸载，停完重新看一遍", async () => {
+    api.acpValidatePiCommand.mockResolvedValue({
+      found: true,
+      resolvedPath: "/usr/bin/pi",
+      version: "1.0.0",
+    })
+    const request = stuck()
+    api.acpUninstallPiBinary.mockReturnValue(request.promise)
+    api.acpStopInstall.mockImplementation(async () => {
+      request.stopped()
+      return "stopped"
+    })
+    await renderPanel()
+    await userEvent.click(await stopButton(actions.uninstall))
+    const looked = api.acpValidatePiCommand.mock.calls.length
+    await userEvent.click(await stopButton(actions.stopUninstall))
+    expect(await stopButton(actions.uninstall)).toBeEnabled()
+    expect(api.acpValidatePiCommand.mock.calls.length).toBeGreaterThan(looked)
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      toasts.uninstallStopped.replace("{name}", "pi")
+    )
+  })
+
+  it("刷新以前点的：停得掉，别的窗口点了停这边也看得到", async () => {
+    const piProgram = {
+      target: { kind: "pi_program" },
+      action: "install",
+      task_id: "t-1",
+      stopping: true,
+    }
+    api.acpRunningInstalls.mockResolvedValue([piProgram])
+    await renderPanel()
+    expect(await stopButton(actions.stoppingInstall)).toBeDisabled()
+
+    cleanup()
+    api.acpRunningInstalls.mockResolvedValue([
+      { ...piProgram, stopping: false },
+    ])
+    api.acpStopInstall.mockImplementation(async () => {
+      api.acpRunningInstalls.mockResolvedValue([])
+      return "stopped"
+    })
+    await renderPanel()
+    await userEvent.click(await stopButton(actions.stopInstall))
+    expect(await stopButton(pi.installBinary)).toBeEnabled()
+    expect(api.acpStopInstall.mock.calls).toEqual([["t-1"]])
+    expect(toast.info).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe("Pi default thinking level", () => {

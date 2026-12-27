@@ -108,13 +108,18 @@ vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceFileTabs: () => ({ activeFilePath: activeFile.path }),
 }))
 
-// 工作区快照：一个目录 many（快照不往下读，展开时懒加载出 1000 个文件）。
+// 工作区快照：一个目录 many（快照不往下读，展开时懒加载出 manyCount 个文件）。
 const TREE: FileTreeNode[] = [
   { kind: "dir", name: "many", path: "many", children: [] },
   { kind: "file", name: "readme.md", path: "readme.md" },
 ]
 
-const MANY_COUNT = 1000
+// 每一行都带一整套右键菜单，在 jsdom 里挂一行约 10 毫秒；点一次「再显示」，已经
+// 显示的行还要全部重画。1000 个文件分 5 批全显示出来，前后一共画 3000 行，机器忙
+// 时要 15 秒以上，刚好超时（2026-12-24 实测）。所以要把行真的显示出来的用例只放
+// 两批多一点：整批、不满一批、全部显示完都走得到。
+const SHOW_ALL_COUNT = 450
+let manyCount = 1000
 
 function fileName(i: number): string {
   return `file${String(i).padStart(4, "0")}.txt`
@@ -149,7 +154,7 @@ import { FileTreeTab } from "./aux-panel-file-tree-tab"
 function installBackend() {
   mocks.getFileTree.mockImplementation(async (path: string) => {
     if (path === `${ROOT}/many`) {
-      return Array.from({ length: MANY_COUNT }, (_, i) => ({
+      return Array.from({ length: manyCount }, (_, i) => ({
         kind: "file",
         name: fileName(i),
         path: fileName(i),
@@ -178,6 +183,7 @@ async function expandMany() {
 describe("文件树：很大的目录分批显示", () => {
   beforeEach(() => {
     activeFile.path = null
+    manyCount = 1000
     mocks.getFileTree.mockReset()
     installBackend()
   })
@@ -202,6 +208,7 @@ describe("文件树：很大的目录分批显示", () => {
   })
 
   it("点「再显示」多出一批，全部显示完以后按钮消失", async () => {
+    manyCount = SHOW_ALL_COUNT
     render(<FileTreeTab />)
     await screen.findByText("many")
     await expandMany()
@@ -213,24 +220,26 @@ describe("文件树：很大的目录分批显示", () => {
     expect(rowsUnder("many")).toHaveLength(400)
     expect(screen.queryByText(fileName(399))).not.toBeNull()
 
-    for (let i = 0; i < 3; i++) {
-      await act(async () => {
-        fireEvent.click(screen.getByTestId("file-tree-show-more"))
-      })
-    }
-    expect(rowsUnder("many")).toHaveLength(MANY_COUNT)
+    // 剩下的不满一批：按钮上写剩几个，点了就全出来
+    const more = screen.getByTestId("file-tree-show-more")
+    expect(more.textContent).toContain('"count":50')
+    await act(async () => {
+      fireEvent.click(more)
+    })
+    expect(rowsUnder("many")).toHaveLength(SHOW_ALL_COUNT)
     expect(screen.queryByTestId("file-tree-show-more")).toBeNull()
   })
 
   it("当前打开的文件排在上限之外时也会显示出来", async () => {
-    activeFile.path = `${ROOT}/many/${fileName(999)}`
+    manyCount = SHOW_ALL_COUNT
+    const last = fileName(SHOW_ALL_COUNT - 1)
+    activeFile.path = `${ROOT}/many/${last}`
     render(<FileTreeTab />)
     await screen.findByText("many")
 
     await expandMany()
-    await waitFor(
-      () => expect(screen.queryByText(fileName(999))).not.toBeNull(),
-      { timeout: 10_000 }
-    )
+    await waitFor(() => expect(screen.queryByText(last)).not.toBeNull(), {
+      timeout: 10_000,
+    })
   })
 })

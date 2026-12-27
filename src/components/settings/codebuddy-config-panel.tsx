@@ -14,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { sameEnv, usePanelUnsaved } from "@/components/settings/panel-unsaved"
 import type { AcpAgentInfo } from "@/lib/types"
 
 const CODEBUDDY_API_KEY_ENV = "CODEBUDDY_API_KEY"
@@ -134,6 +135,17 @@ export function CodeBuddyConfigPanel({
     () => agent.env[CODEBUDDY_BASE_URL_ENV] ?? ""
   )
   const [showKey, setShowKey] = useState(false)
+  usePanelUnsaved(
+    !sameEnv(
+      buildCodeBuddyEnv(agent.env, apiKey, environment, baseUrl),
+      buildCodeBuddyEnv(
+        agent.env,
+        agent.env[CODEBUDDY_API_KEY_ENV] ?? "",
+        codeBuddyEnvironmentFromEnv(agent.env),
+        agent.env[CODEBUDDY_BASE_URL_ENV] ?? ""
+      )
+    )
+  )
 
   const isSelfHosted = environment === "self_hosted"
   const baseUrlValid = isValidCodeBuddyBaseUrl(baseUrl)

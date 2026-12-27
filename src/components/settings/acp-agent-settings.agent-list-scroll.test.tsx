@@ -9,18 +9,11 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import type { ElementType } from "react"
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type MockInstance,
-} from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import { acpListAgents, acpReorderAgents, listModelProviders } from "@/lib/api"
+import { scrollRowIntoList } from "@/lib/scroll-row-into-list"
 import type { AcpAgentInfo, AgentType } from "@/lib/types"
 
 import { AcpAgentSettings } from "./acp-agent-settings"
@@ -36,6 +29,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ])
   )
 })
+vi.mock("@/lib/scroll-row-into-list", () => ({ scrollRowIntoList: vi.fn() }))
 vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
@@ -138,8 +132,6 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-let scrollIntoView: MockInstance<Element["scrollIntoView"]>
-
 function row(agentType: AgentType) {
   return document.querySelector<HTMLElement>(`[data-agent-type="${agentType}"]`)
 }
@@ -152,9 +144,9 @@ function rowOrder() {
 
 /** The rows the list scrolled into view, oldest first. */
 function revealed() {
-  return (scrollIntoView.mock.contexts as Element[]).map((element) =>
-    element.getAttribute("data-agent-type")
-  )
+  return vi
+    .mocked(scrollRowIntoList)
+    .mock.calls.map(([, element]) => element.getAttribute("data-agent-type"))
 }
 
 function select(agentType: AgentType) {
@@ -198,7 +190,6 @@ beforeEach(() => {
   // not reach the next one, and restoreAllMocks only takes down spyOn spies —
   // resetting puts every stubbed api function back on its never-settling stub.
   vi.resetAllMocks()
-  scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView")
   vi.spyOn(console, "warn").mockImplementation(() => {})
 })
 
@@ -216,12 +207,20 @@ describe("AcpAgentSettings — agent list scrolling", () => {
     await waitFor(() => expect(revealed()).toEqual(["gemini", "open_code"]))
   })
 
+  // 手机上手指一拖，浏览器会当成滚动，把拖动打断（设置菜单收尾第 8 项）
+  it("the drag handle keeps touches for the drag", async () => {
+    await renderPanel([GEMINI, GROK])
+    expect(
+      screen.getByRole("button", { name: "Drag to reorder Gemini CLI" })
+    ).toHaveClass("touch-none")
+  })
+
   it("leaves the list where it is while an agent is dragged", async () => {
     vi.mocked(acpReorderAgents).mockResolvedValue(undefined)
     await renderPanel([GEMINI, GROK, OPENCODE])
     await select("open_code")
     await waitFor(() => expect(revealed()).toEqual(["gemini", "open_code"]))
-    scrollIntoView.mockClear()
+    vi.mocked(scrollRowIntoList).mockClear()
 
     // Gemini is dragged to the bottom, past Grok and then the selected agent.
     dragTo(["grok", "gemini", "open_code"])
@@ -242,7 +241,7 @@ describe("AcpAgentSettings — agent list scrolling", () => {
       ).toBeEnabled()
     )
 
-    expect(scrollIntoView).not.toHaveBeenCalled()
+    expect(scrollRowIntoList).not.toHaveBeenCalled()
   })
 
   it("brings the selected agent back into view when a reload rebuilds the list", async () => {
@@ -261,7 +260,7 @@ describe("AcpAgentSettings — agent list scrolling", () => {
     await drop("gemini")
     await screen.findByText("Loading agent list...")
     expect(row("open_code")).toBeNull()
-    scrollIntoView.mockClear()
+    vi.mocked(scrollRowIntoList).mockClear()
 
     await act(async () => {
       reload.resolve([GEMINI, GROK, OPENCODE])
@@ -270,7 +269,7 @@ describe("AcpAgentSettings — agent list scrolling", () => {
     expect(rebuilt).not.toBeNull()
     expect(rebuilt).not.toBe(before)
     await waitFor(() => expect(revealed()).toEqual(["open_code"]))
-    expect(scrollIntoView.mock.contexts[0]).toBe(rebuilt)
+    expect(vi.mocked(scrollRowIntoList).mock.calls[0][1]).toBe(rebuilt)
     // The failed save is the only thing logged.
     expect(consoleError.mock.calls).toEqual([
       ["[Settings] reorder agents failed:", expect.any(Error)],

@@ -167,19 +167,53 @@ export function isServerUnreachableError(error: unknown): boolean {
   )
 }
 
+const pageLocale = () =>
+  typeof document === "undefined" ? "en" : document.documentElement.lang
+
+/** Cowork fork: a refusal of `restore_json` (src-tauri/src/cowork.rs). Any page
+ *  that saves an agent's config text can get it, so it is worded here and not
+ *  in the namespace of one of them. */
+function maskedItemMessage(error: AppCommandError | null): string | null {
+  return error?.i18n_key === "cowork.maskedItemUnknown"
+    ? coworkText(pageLocale(), "maskedItemUnknown", error.i18n_params ?? {})
+    : null
+}
+
+/** Cowork fork: `refusal` in src-tauri/src/commands/provider_address.rs, the
+ *  user's own key next to a model provider's address. By its text: every save
+ *  command can answer with it, and theirs carry no hint of their own. */
+const OWN_KEY_AT_PROVIDER =
+  /this address belongs to the model provider "(.*)", but the API key is not that provider's/
+
+function ownKeyRefusal(
+  error: unknown,
+  appError: AppCommandError | null
+): string | null {
+  const text =
+    appError?.message ??
+    (typeof error === "string" ? error : asObject(error)?.message)
+  const name =
+    typeof text === "string" ? OWN_KEY_AT_PROVIDER.exec(text)?.[1] : undefined
+  return name === undefined
+    ? null
+    : coworkText(pageLocale(), "ownKeyAtProvider", { name })
+}
+
 export function toErrorMessage(error: unknown): string {
   const appError = extractAppCommandError(error)
+  const ownKey = ownKeyRefusal(error, appError)
+  if (ownKey) return ownKey
   if (appError) {
-    return appError.detail?.trim() || appError.message
+    return (
+      maskedItemMessage(appError) || appError.detail?.trim() || appError.message
+    )
   }
 
   // Cowork fork: say what happened instead of the engine's bare "Failed to
   // fetch" (#71). In the language the page is shown in; it is set on <html>
   // by the i18n provider.
   if (isFetchNetworkError(error)) {
-    const locale =
-      typeof document === "undefined" ? "en" : document.documentElement.lang
-    return coworkText(locale, "networkUnreachable")
+    return coworkText(pageLocale(), "networkUnreachable")
   }
 
   if (error instanceof Error) {
@@ -229,6 +263,8 @@ export function toLocalizedErrorMessage(
   translate: AppErrorTranslator
 ): string {
   const appError = extractAppCommandError(error)
+  const masked = maskedItemMessage(appError)
+  if (masked) return masked
   if (appError?.i18n_key) {
     try {
       const params = appError.i18n_params ?? undefined

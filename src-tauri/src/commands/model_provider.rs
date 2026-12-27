@@ -920,6 +920,18 @@ mod tests {
     /// DB mutations, so that component stays constant across the comparisons.
     #[tokio::test]
     async fn provider_credential_change_shifts_bound_agent_fingerprint() {
+        // Other tests point `CODEX_HOME` at homes of their own meanwhile: one
+        // for this test too, which serializes it against them on temp_env's
+        // lock.
+        let home = tempfile::tempdir().expect("tempdir");
+        temp_env::async_with_vars(
+            [("CODEX_HOME", Some(home.path()))],
+            credential_change_shifts_fingerprint(),
+        )
+        .await;
+    }
+
+    async fn credential_change_shifts_fingerprint() {
         use crate::db::entities::agent_setting;
         use crate::models::agent::AgentType;
         use sea_orm::{ActiveModelTrait, NotSet, Set};

@@ -84,7 +84,7 @@ use crate::parsers::claude::{
     BACKGROUND_RESULT_MAX_CHARS, CONTEXT_CONTINUATION_PREFIX,
 };
 use crate::parsers::truncate_str;
-use crate::web::event_bridge::{emit_with_state, EventEmitter};
+use crate::web::event_bridge::{emit_with_state, emit_with_state_built, EventEmitter};
 
 /// Poll cadence while background work is outstanding or the transcript moved
 /// recently — tight enough that a completed task surfaces within a beat.
@@ -619,6 +619,36 @@ async fn publish_tick_titles(
     release_held_wire_title(state, emitter, ws.reads_transcript()).await;
 }
 
+/// Cowork 加的：一次 tick 看到的后台任务写进连接状态。报计数（`event`）和抄记号（到点了、
+/// 一直没看到结束的任务）在同一次写锁里：任务到点从计数里出去、又被看到回到计数里，换账户的
+/// 闸门都不会在中间看到「计数没有、记号也没有」。
+async fn publish_tick_tasks(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    event: Option<AcpEvent>,
+    expired: Vec<BackgroundOutstandingTask>,
+) {
+    let Some(event) = event else {
+        // 没变就不拿写锁
+        if state.read().await.background_expired_tasks != expired {
+            note_expired_tasks(&mut *state.write().await, expired);
+        }
+        return;
+    };
+    emit_with_state_built(state, emitter, |s| {
+        note_expired_tasks(s, expired);
+        Some(event)
+    })
+    .await;
+}
+
+/// 抄进 `SessionState::background_expired_tasks`；断开时已经清掉，晚到的不放回去。
+fn note_expired_tasks(state: &mut SessionState, expired: Vec<BackgroundOutstandingTask>) {
+    if state.status != ConnectionStatus::Disconnected {
+        state.background_expired_tasks = expired;
+    }
+}
+
 async fn run_watch(
     conn_id: String,
     state: Arc<RwLock<SessionState>>,
@@ -714,6 +744,8 @@ async fn run_watch(
         let conn_for_tick = conn_id.clone();
         let joined = tokio::task::spawn_blocking(move || {
             let mut ws = ws;
+            #[cfg(test)]
+            tests::crash_if_asked(&conn_for_tick);
             let event = ws.tick(
                 &ledger_ref,
                 &projects_for_tick,
@@ -736,6 +768,10 @@ async fn run_watch(
                 // the watch for the rest of the connection's life.
                 tracing::warn!("[bg-watch] tick panicked, re-arming: {e}");
                 ws = WatchState::new();
+                {
+                    let state = state.read().await;
+                    ws.restore_expired(&state);
+                }
                 // 新的 WatchState 从 0 数起，不然它要先追上旧的计数才会再补报。
                 reported_background_turns_started = 0;
                 continue;
@@ -764,26 +800,24 @@ async fn run_watch(
             .await;
         }
 
-        if let Some(event) = event {
-            if let AcpEvent::BackgroundActivity {
-                turns,
-                settled,
+        if let Some(AcpEvent::BackgroundActivity {
+            turns,
+            settled,
+            outstanding,
+            watermark,
+            ..
+        }) = &event
+        {
+            tracing::info!(
+                "[bg-watch] surfacing connection={} turns={} settled={} outstanding={} watermark={}",
+                conn_id,
+                turns.len(),
+                settled.len(),
                 outstanding,
-                watermark,
-                ..
-            } = &event
-            {
-                tracing::info!(
-                    "[bg-watch] surfacing connection={} turns={} settled={} outstanding={} watermark={}",
-                    conn_id,
-                    turns.len(),
-                    settled.len(),
-                    outstanding,
-                    watermark
-                );
-            }
-            emit_with_state(&state, &emitter, event).await;
+                watermark
+            );
         }
+        publish_tick_tasks(&state, &emitter, event, ws.expired_tasks()).await;
 
         // Cowork fork: after the activity, so a client rendering the turn
         // has its records before the row says it ended.
@@ -902,6 +936,21 @@ impl TaskEntry {
             started_at_ms: chrono::Utc::now().timestamp_millis(),
         }
     }
+
+    /// Cowork 加的：从连接状态放回来的任务。max-age 的钟按它真正起来的时刻算，不从放回来
+    /// 这一刻重新算。
+    fn restored(task: &BackgroundOutstandingTask) -> Self {
+        let now = Instant::now();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let age_ms = u64::try_from(now_ms.saturating_sub(task.started_at_ms)).unwrap_or(0);
+        Self {
+            kind: task.kind,
+            started_at: now
+                .checked_sub(Duration::from_millis(age_ms))
+                .unwrap_or(now),
+            started_at_ms: task.started_at_ms,
+        }
+    }
 }
 
 /// What a task's launch said about it: the launching call and the task's own
@@ -952,6 +1001,11 @@ pub(crate) struct WatchState {
     mode: Mode,
     episode: Option<Episode>,
     tasks: HashMap<String, TaskEntry>,
+    /// Cowork 加的：到了 max-age、从 `tasks` 里拿掉，可一直没看到结束的任务。不进计数
+    /// （侧栏、空闲回收都不管它），`run_watch` 把它抄进
+    /// `SessionState::background_expired_tasks`，换 ccr 账户的闸门看那里。看到它结束
+    /// （[`Self::settle_task`]）就去掉；又被重新计数的不算（[`Self::expired_tasks`]）。
+    expired: HashMap<String, TaskEntry>,
     /// Task id → what its launch said ([`TaskIdentity`]). Never pruned on a
     /// settle (a resume re-arms the id), so it shares `settled_ids`' lifetime
     /// and is carried across a fork / `/clear` with it.
@@ -1135,31 +1189,33 @@ impl WatchState {
     /// `background_outstanding_tasks`），它们结束时也没有账可扣，计数一直卡着。
     pub(crate) fn for_connection(state: &SessionState) -> Self {
         let mut ws = Self::new();
-        let now = Instant::now();
-        let now_ms = chrono::Utc::now().timestamp_millis();
         for task in &state.background_outstanding_tasks {
-            // max-age 的钟按任务真正起来的时刻算，不从认领这一刻重新算。
-            let age_ms = u64::try_from(now_ms.saturating_sub(task.started_at_ms)).unwrap_or(0);
-            let started_at = now
-                .checked_sub(Duration::from_millis(age_ms))
-                .unwrap_or(now);
-            ws.tasks.insert(
-                task.task_id.clone(),
-                TaskEntry {
-                    kind: task.kind,
-                    started_at,
-                    started_at_ms: task.started_at_ms,
-                },
-            );
-            ws.task_identities.insert(
-                task.task_id.clone(),
-                TaskIdentity {
-                    tool_use_id: task.tool_use_id.clone(),
-                    description: task.description.clone(),
-                },
-            );
+            ws.tasks
+                .insert(task.task_id.clone(), TaskEntry::restored(task));
+            ws.restore_identity(task);
         }
+        ws.restore_expired(state);
         ws
+    }
+
+    /// Cowork 加的：把状态里记着的「到点了、没看到结束」的任务放回来。认领回来的连接、
+    /// tick 崩了重来的都要：放不回来的话，下一次抄回状态时记号就没了。
+    fn restore_expired(&mut self, state: &SessionState) {
+        for task in &state.background_expired_tasks {
+            self.expired
+                .insert(task.task_id.clone(), TaskEntry::restored(task));
+            self.restore_identity(task);
+        }
+    }
+
+    fn restore_identity(&mut self, task: &BackgroundOutstandingTask) {
+        self.task_identities.insert(
+            task.task_id.clone(),
+            TaskIdentity {
+                tool_use_id: task.tool_use_id.clone(),
+                description: task.description.clone(),
+            },
+        );
     }
 
     pub(crate) fn new() -> Self {
@@ -1172,6 +1228,7 @@ impl WatchState {
             mode: Mode::Foreground,
             episode: None,
             tasks: HashMap::new(),
+            expired: HashMap::new(),
             task_identities: HashMap::new(),
             settled_ids: HashSet::new(),
             replay_guard: HashSet::new(),
@@ -1302,6 +1359,7 @@ impl WatchState {
 
     fn rearm(&mut self, session_id: String, epoch: std::time::SystemTime) {
         let tasks = std::mem::take(&mut self.tasks);
+        let expired = std::mem::take(&mut self.expired);
         let task_identities = std::mem::take(&mut self.task_identities);
         let settled_ids = std::mem::take(&mut self.settled_ids);
         let background_turns_started = self.background_turns_started;
@@ -1316,6 +1374,7 @@ impl WatchState {
         // set the re-arm is missed — outstanding stays 0 and closing the tab
         // could kill the resumed work.
         self.tasks = tasks;
+        self.expired = expired;
         self.task_identities = task_identities;
         self.settled_ids = settled_ids;
         self.session_id = Some(session_id);
@@ -1335,6 +1394,7 @@ impl WatchState {
     fn adopt_rollover(&mut self, new_id: String, f: PathBuf) {
         let session_id = self.session_id.take();
         let tasks = std::mem::take(&mut self.tasks);
+        let expired = std::mem::take(&mut self.expired);
         let task_identities = std::mem::take(&mut self.task_identities);
         let settled_ids = std::mem::take(&mut self.settled_ids);
         let background_turns_started = self.background_turns_started;
@@ -1343,6 +1403,7 @@ impl WatchState {
         self.background_turns_started = background_turns_started;
         self.session_id = session_id;
         self.tasks = tasks;
+        self.expired = expired;
         self.task_identities = task_identities;
         self.settled_ids = settled_ids;
         self.pending_transcript_id = Some(new_id.clone());
@@ -1428,18 +1489,23 @@ impl WatchState {
         let max_age = background_keepalive_max_age()
             .to_std()
             .unwrap_or(Duration::from_secs(3600));
-        let before = self.tasks.len();
-        self.tasks.retain(|id, t| {
-            let keep = t.started_at.elapsed() < max_age;
-            if !keep {
+        let overdue: Vec<String> = self
+            .tasks
+            .iter()
+            .filter(|(_, t)| t.started_at.elapsed() >= max_age)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let expired_any = !overdue.is_empty();
+        for id in overdue {
+            if let Some(entry) = self.tasks.remove(&id) {
                 tracing::info!(
                     "[bg-watch] expiring {} task={id} after max-age (completion never observed)",
-                    t.kind.as_str()
+                    entry.kind.as_str()
                 );
+                // Cowork 加的：不再计数，但记着它没有被看到结束。
+                self.expired.insert(id, entry);
             }
-            keep
-        });
-        let expired_any = self.tasks.len() != before;
+        }
 
         // Cowork fork: an out-of-turn turn whose ending the transcript never
         // showed (see `BACKGROUND_TURN_STALE`).
@@ -1751,9 +1817,31 @@ impl WatchState {
     /// The outstanding set as the frontend lists it, oldest first (ties by
     /// id, so the order — and the emission gate comparing it — is stable).
     fn outstanding_tasks(&self) -> Vec<BackgroundOutstandingTask> {
-        let mut out: Vec<BackgroundOutstandingTask> = self
-            .tasks
-            .iter()
+        self.list_tasks(self.tasks.iter())
+    }
+
+    /// Cowork 加的：到点了、一直没看到结束的任务。到点以后又被重新计数的（子智能体又报了
+    /// 一次、命令的启动记录又出现）在 `tasks` 里，这里不列。
+    fn expired_tasks(&self) -> Vec<BackgroundOutstandingTask> {
+        self.list_tasks(
+            self.expired
+                .iter()
+                .filter(|(id, _)| !self.tasks.contains_key(*id)),
+        )
+    }
+
+    /// Cowork 加的：看到一个任务结束了，计数和到点的记号一起去掉。回「之前知不知道它」。
+    fn settle_task(&mut self, id: &str) -> bool {
+        let counted = self.tasks.remove(id).is_some();
+        let expired = self.expired.remove(id).is_some();
+        counted || expired
+    }
+
+    fn list_tasks<'a>(
+        &self,
+        tasks: impl Iterator<Item = (&'a String, &'a TaskEntry)>,
+    ) -> Vec<BackgroundOutstandingTask> {
+        let mut out: Vec<BackgroundOutstandingTask> = tasks
             .map(|(id, entry)| {
                 let identity = self.task_identities.get(id).cloned().unwrap_or_default();
                 BackgroundOutstandingTask {
@@ -1827,11 +1915,11 @@ impl WatchState {
     /// 也判不出「?」。shell 正常跑完会在会话记录里写结束信号，没写的由 max-age 兜底。
     /// 后台子 agent 没有自己的进程，`completed` 照样算完。
     pub(crate) fn settle_ended_async_tasks(&mut self, ended: &[EndedAsyncTask]) {
-        if ended.is_empty() || self.tasks.is_empty() {
+        if ended.is_empty() || (self.tasks.is_empty() && self.expired.is_empty()) {
             return;
         }
         let mut matched: Vec<(String, &EndedAsyncTask, &'static str)> = Vec::new();
-        for (id, entry) in &self.tasks {
+        for (id, entry) in self.tasks.iter().chain(&self.expired) {
             let tool_use_id = self
                 .task_identities
                 .get(id)
@@ -1861,7 +1949,7 @@ impl WatchState {
             }
         }
         for (id, e, by) in matched {
-            self.tasks.remove(&id);
+            self.settle_task(&id);
             self.settled_ids.insert(id.clone());
             tracing::info!(
                 "[bg-watch] settled task={id} via ended async task: AIR task={} tool_call={:?} state={} (matched by {by})",
@@ -1911,7 +1999,7 @@ impl WatchState {
                         if task_notification_is_interim(raw) {
                             self.keep_interim_task(&id);
                         } else {
-                            if self.tasks.remove(&id).is_some() {
+                            if self.settle_task(&id) {
                                 tracing::info!("[bg-watch] settled task={id} folded into a turn");
                             }
                             self.settled_ids.insert(id);
@@ -1924,7 +2012,7 @@ impl WatchState {
                 // none (observed 2026-11-12, status `killed`), and this record
                 // is the first the transcript says about it.
                 if let Some((id, status)) = task_status_attachment(value).filter(|_| !replayed) {
-                    if is_terminal_task_status(status) && self.tasks.remove(id).is_some() {
+                    if is_terminal_task_status(status) && self.settle_task(id) {
                         self.settled_ids.insert(id.to_string());
                         tracing::info!(
                             "[bg-watch] settled task={id} via task_status attachment status={status}"
@@ -2015,7 +2103,7 @@ impl WatchState {
                         {
                             let status =
                                 task.get("status").and_then(|s| s.as_str()).unwrap_or("");
-                            if is_terminal_task_status(status) && self.tasks.remove(id).is_some() {
+                            if is_terminal_task_status(status) && self.settle_task(id) {
                                 self.settled_ids.insert(id.to_string());
                                 tracing::info!(
                                     "[bg-watch] settled task={id} via TaskOutput status={status}"
@@ -2060,7 +2148,7 @@ impl WatchState {
                             if interim {
                                 self.keep_interim_task(&id);
                             } else {
-                                let known = self.tasks.remove(&id).is_some();
+                                let known = self.settle_task(&id);
                                 self.settled_ids.insert(id.clone());
                                 tracing::info!(
                                     "[bg-watch] settled task={id} status={status} known={known}"
@@ -2132,7 +2220,7 @@ impl WatchState {
                                 .and_then(|t| t.as_str())
                                 .filter(|s| !s.is_empty())
                             {
-                                if self.tasks.remove(id).is_some() {
+                                if self.settle_task(id) {
                                     self.settled_ids.insert(id.to_string());
                                     tracing::info!("[bg-watch] settled task={id} via {name}");
                                 }
@@ -5300,6 +5388,305 @@ mod tests {
         assert_eq!(outstanding, 1);
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].task_id, "bash3");
+    }
+
+    /// `ids` 这几个任务都是两小时前起的（早过了保活上限），像认领回来的连接那样放回账上。
+    fn overdue(dir: &tempfile::TempDir, ids: &[(&str, BackgroundTaskKind)]) -> WatchState {
+        let mut st = bare_state();
+        st.background_outstanding_tasks = ids
+            .iter()
+            .map(|(id, kind)| BackgroundOutstandingTask {
+                task_id: id.to_string(),
+                kind: *kind,
+                tool_use_id: Some(format!("toolu_{id}")),
+                description: Some("long job".to_string()),
+                started_at_ms: chrono::Utc::now().timestamp_millis() - 2 * 3600 * 1000,
+            })
+            .collect();
+        let mut ws = WatchState::for_connection(&st);
+        ws.session_id = Some("s1".to_string());
+        ws.file = Some(temp_session(dir));
+        write_lines(&temp_session(dir), &[]);
+        ws
+    }
+
+    fn bare_state() -> SessionState {
+        SessionState::new(
+            "conn-test".to_string(),
+            AgentType::ClaudeCode,
+            None,
+            "win".to_string(),
+            None,
+        )
+    }
+
+    fn marked(ws: &WatchState) -> Vec<String> {
+        ws.expired_tasks().into_iter().map(|t| t.task_id).collect()
+    }
+
+    /// Cowork 加的（登录第三轮复核第 3 条）：到了保活上限的任务不再计数（侧栏照旧），但留个
+    /// 记号，说不出它结束没有。每一种「看到它结束了」都把记号去掉。
+    #[test]
+    fn an_expired_task_keeps_a_mark_until_it_is_seen_to_end() {
+        type End = fn(&mut WatchState, &PathBuf);
+        let shell = BackgroundTaskKind::Shell;
+        let agent = BackgroundTaskKind::Agent;
+        let cases: [(&str, BackgroundTaskKind, End); 8] = [
+            ("a notification", agent, |_, path| {
+                write_lines(path, &[&notification("t1", "completed")])
+            }),
+            ("a notification folded into a turn", agent, |_, path| {
+                write_lines(path, &[&folded_notification("t1")])
+            }),
+            ("a task_status attachment", agent, |_, path| {
+                write_lines(path, &[&task_status("u-st", "t1", "killed")])
+            }),
+            ("TaskOutput", shell, |_, path| {
+                write_lines(path, &[&taskoutput_result("t1", "completed")])
+            }),
+            ("TaskStop", shell, |_, path| {
+                write_lines(path, &[&taskstop("t1")])
+            }),
+            ("AIR stopped, by task id", shell, |ws, _| {
+                settle_by_air(ws, "t1", None, "stopped")
+            }),
+            ("AIR failed, by tool call", shell, |ws, _| {
+                settle_by_air(ws, "air-9", Some("toolu_t1"), "failed")
+            }),
+            ("AIR completed for a sub-agent", agent, |ws, _| {
+                settle_by_air(ws, "t1", None, "completed")
+            }),
+        ];
+        for (name, kind, end) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = temp_session(&dir);
+            let ledger = PromptLedger::shared();
+            let mut ws = overdue(&dir, &[("t1", kind), ("t2", shell)]);
+            assert!(marked(&ws).is_empty(), "{name}: still counted");
+            let (_, outstanding, ..) =
+                unpack(tick_now(&mut ws, &ledger).expect("the count is dropped"));
+            assert_eq!(outstanding, 0, "{name}: the sidebar shows nothing");
+            assert_eq!(marked(&ws), ["t1", "t2"], "{name}");
+            let kept = &ws.expired_tasks()[0];
+            assert_eq!(kept.tool_use_id.as_deref(), Some("toolu_t1"));
+            assert_eq!(kept.kind, kind);
+
+            // 没有动静：记号一直在。AIR 说一条命令「完成了」不算数（#1516）
+            settle_by_air(&mut ws, "t2", None, "completed");
+            let _ = tick_now(&mut ws, &ledger);
+            assert_eq!(marked(&ws), ["t1", "t2"], "{name}");
+
+            end(&mut ws, &path);
+            let _ = tick_now(&mut ws, &ledger);
+            assert_eq!(marked(&ws), ["t2"], "{name}");
+            assert!(ws.outstanding_tasks().is_empty(), "{name}");
+        }
+    }
+
+    fn settle_by_air(ws: &mut WatchState, id: &str, call: Option<&str>, state: &str) {
+        ws.settle_ended_async_tasks(&[EndedAsyncTask {
+            task_id: id.into(),
+            tool_call_id: call.map(str::to_string),
+            state: state.into(),
+        }])
+    }
+
+    /// 到点以后又被重新计数的（子智能体又报了一次「还在跑」）回到计数里，不再算到点的；换
+    /// 会话（分叉、`/clear`）记号跟着走；tick 崩了重来、交接以后从状态里放回来。
+    #[test]
+    fn the_mark_of_an_expired_task_follows_the_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = PromptLedger::shared();
+        let agent = BackgroundTaskKind::Agent;
+        let mut ws = overdue(&dir, &[("t1", agent), ("t2", agent)]);
+        let _ = tick_now(&mut ws, &ledger);
+        assert_eq!(marked(&ws), ["t1", "t2"]);
+
+        ws.keep_interim_task("t1");
+        assert_eq!(marked(&ws), ["t2"]);
+        assert_eq!(ws.outstanding_tasks().len(), 1);
+        assert!(ws.settle_task("t1"));
+        assert_eq!(marked(&ws), ["t2"]);
+
+        ws.rearm("s2".to_string(), std::time::SystemTime::now());
+        assert_eq!(marked(&ws), ["t2"], "a fork");
+        ws.adopt_rollover("s3".to_string(), temp_session(&dir));
+        assert_eq!(marked(&ws), ["t2"], "a /clear");
+
+        let mut st = bare_state();
+        st.background_expired_tasks = ws.expired_tasks();
+        let mut restarted = WatchState::new();
+        restarted.restore_expired(&st);
+        assert_eq!(restarted.expired_tasks(), st.background_expired_tasks);
+        // 交接：跟着快照过去，新的 watcher 接着认得
+        let mut adopted = bare_state();
+        adopted.restore_from_snapshot(st.to_snapshot());
+        assert_eq!(
+            WatchState::for_connection(&adopted).expired_tasks(),
+            st.background_expired_tasks
+        );
+    }
+
+    /// 抄进连接状态：没变不动；断开以后状态清掉了，晚到的一次抄写不放回去。
+    #[tokio::test]
+    async fn expired_tasks_are_copied_into_the_connection_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ws = overdue(&dir, &[("t1", BackgroundTaskKind::Shell)]);
+        let _ = tick_now(&mut ws, &PromptLedger::shared());
+        let state = Arc::new(RwLock::new(bare_state()));
+        let copy = |expired| publish_tick_tasks(&state, &EventEmitter::Noop, None, expired);
+        copy(ws.expired_tasks()).await;
+        assert_eq!(
+            state.read().await.background_expired_tasks,
+            ws.expired_tasks()
+        );
+        assert_eq!(state.read().await.background_pending().0, 0);
+
+        state.write().await.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Disconnected,
+        });
+        assert!(state.read().await.background_expired_tasks.is_empty());
+        copy(ws.expired_tasks()).await;
+        assert!(state.read().await.background_expired_tasks.is_empty());
+    }
+
+    /// 跑 `step`，看清它中间留下的每一个状态：`(计数, 记号)`。这边总是拿着读锁或者排在队里，
+    /// 锁先来先到，`step` 两次写之间一定轮到这边看一眼。
+    async fn every_state_during(
+        state: &Arc<RwLock<SessionState>>,
+        step: impl std::future::Future<Output = ()>,
+    ) -> Vec<(u32, usize)> {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let look = |s: &SessionState| {
+            let now = (s.background_outstanding, s.background_expired_tasks.len());
+            seen.borrow_mut().push(now);
+        };
+        let watching = async {
+            loop {
+                let s = state.read().await;
+                look(&s);
+                // 拿着锁让出去一次，`step` 才排得进来
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = watching => unreachable!(),
+            () = step => {}
+        }
+        look(&*state.read().await);
+        seen.into_inner()
+    }
+
+    /// 第四轮复核第 1 条：到点从计数变成记号、又被看到从记号回到计数，都是一步，中间没有一刻
+    /// 两边都没有（X18：把抄记号挪到报计数前面或后面，总有一个方向会看到）。
+    #[tokio::test]
+    async fn a_task_moves_between_the_count_and_the_mark_in_one_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = PromptLedger::shared();
+        let mut ws = overdue(&dir, &[("t1", BackgroundTaskKind::Shell)]);
+        let mut st = bare_state();
+        st.background_outstanding = 1;
+        st.background_outstanding_tasks = ws.outstanding_tasks();
+        let state = Arc::new(RwLock::new(st));
+        let emitter = EventEmitter::Noop;
+
+        let event = tick_now(&mut ws, &ledger);
+        assert!(event.is_some(), "the count changed");
+        let step = publish_tick_tasks(&state, &emitter, event, ws.expired_tasks());
+        let seen = every_state_during(&state, step).await;
+        assert_eq!(seen.first(), Some(&(1, 0)));
+        assert_eq!(seen.last(), Some(&(0, 1)));
+        assert!(!seen.contains(&(0, 0)), "timed out: {seen:?}");
+
+        // Claude 又读了一次它的输出：重新计数
+        write_lines(&temp_session(&dir), &[&bash_ack("t1")]);
+        let event = tick_now(&mut ws, &ledger);
+        assert!(event.is_some(), "the count changed back");
+        let step = publish_tick_tasks(&state, &emitter, event, ws.expired_tasks());
+        let seen = every_state_during(&state, step).await;
+        assert_eq!(seen.last(), Some(&(1, 0)));
+        assert!(!seen.contains(&(0, 0)), "counted again: {seen:?}");
+    }
+
+    /// 下一次 tick 要崩一次的连接。
+    static CRASH_NEXT_TICK: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    /// `run_watch` 每次 tick 之前问一句。
+    pub(super) fn crash_if_asked(conn_id: &str) {
+        let asked = {
+            let mut list = CRASH_NEXT_TICK.lock().unwrap();
+            let before = list.len();
+            list.retain(|id| id != conn_id);
+            list.len() < before
+        };
+        assert!(!asked, "this tick was asked to crash");
+    }
+
+    /// 第四轮复核 X11：tick 崩了重来以后，到点的任务照样记着。
+    #[tokio::test]
+    async fn the_marks_survive_a_tick_that_crashed() {
+        const CONN: &str = "conn-crash";
+        let dir = tempfile::tempdir().unwrap();
+        let shell = BackgroundTaskKind::Shell;
+        let marked = |s: &SessionState| -> Vec<String> {
+            let marks = s.background_expired_tasks.iter();
+            marks.map(|t| t.task_id.clone()).collect()
+        };
+        let mut st = bare_state();
+        st.external_id = Some("s1".to_string());
+        st.background_expired_tasks = {
+            let mut ws = overdue(&dir, &[("t1", shell), ("t2", shell)]);
+            let _ = tick_now(&mut ws, &PromptLedger::shared());
+            ws.expired_tasks()
+        };
+        assert_eq!(marked(&st), ["t1", "t2"]);
+        let wake = Arc::clone(&st.wire_title_wake);
+        let state = Arc::new(RwLock::new(st));
+        CRASH_NEXT_TICK.lock().unwrap().push(CONN.to_string());
+        let _watch = spawn_if_claude(
+            CONN,
+            AgentType::ClaudeCode,
+            Arc::clone(&state),
+            EventEmitter::Noop,
+            "/tmp".to_string(),
+            PromptLedger::shared(),
+            PathBuf::from(NO_PROJECTS_DIR),
+        );
+        // 不等轮询的间隔，直接叫醒它
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        let wait = || async {
+            assert!(std::time::Instant::now() < deadline, "the watcher is stuck");
+            wake.notify_one();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        while CRASH_NEXT_TICK.lock().unwrap().iter().any(|id| id == CONN) {
+            wait().await;
+        }
+        // 重来以后的一次 tick：`t2` 停了，看到它的记号没了就知道这次 tick 收完了
+        state.write().await.async_tasks.insert(
+            "t2".to_string(),
+            crate::acp::types::AsyncTaskRecord {
+                task_id: "t2".to_string(),
+                name: "t2".to_string(),
+                task_type: "shell".to_string(),
+                description: String::new(),
+                show_in_transcript: false,
+                can_stop: true,
+                state: "stopped".to_string(),
+                summary: None,
+                last_tool_name: None,
+                usage: None,
+                output_file_path: None,
+                tool_call_id: None,
+                phase: None,
+                current_agent: None,
+            },
+        );
+        while marked(&*state.read().await).contains(&"t2".to_string()) {
+            wait().await;
+        }
+        assert_eq!(marked(&*state.read().await), ["t1"]);
     }
 
     /// 同上，但 AIR 的任务号和会话记录里的不一样，靠启动它的工具调用对上。

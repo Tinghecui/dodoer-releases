@@ -12,7 +12,9 @@ import type {
 // CoTeam 的会话分享（#1230）：工作界面里「团队功能可不可用」和最近一次
 // `summary` 的结果。只由 `@/lib/cowork/team` 的探测和轮询写；界面只读。
 //
-// `available` 为假时，分享、「分享给我的」、留言、部门视图这些入口都不画。
+// 两件事分开记（抢先版 G）：「已登录 CoTeam」是 `status` 不为 null；「分享
+// 功能可用」是 `available`。`available` 为假时，分享、「分享给我的」、留言、
+// 部门视图这些入口都不画；收件箱看 `teamInboxMode`，分享总开关关着时只收邀请。
 // 不落盘：刷新后重新探测。
 
 /**
@@ -49,8 +51,10 @@ export interface SharedSessionInfo {
 /**
  * 当前登录的是谁（#2461）：账户菜单和「设置 → 账户」显示用。来自最近一次探测
  * `status` 的 `me` 和 `admin`，和团队功能可不可用无关：个人模式（applicable
- * 为假）、开关关着时也有。调用失败（没有控制面、网络断了）、signedOut、没回
- * 是谁时是 null；任何命令收到 signedOut 都马上清掉，不留上一次的名字。
+ * 为假）、开关关着时也有。从没探通过时调用失败（没有控制面、网络断了）、被
+ * 服务器明确拒绝（含命令没了）、signedOut、没回是谁时是 null；探通过以后偶尔
+ * 连不上（网络错、超时）留着上一次的；任何命令收到 signedOut 都马上清掉，不留
+ * 上一次的名字。
  */
 export interface CoworkTeamIdentity {
   /** 用户名。 */
@@ -61,7 +65,11 @@ export interface CoworkTeamIdentity {
 }
 
 export interface CoworkTeamState {
-  /** 最近一次 `status` 说可用时的结果；不可用时是 null。 */
+  /**
+   * 最近一次探测 `status` 的结果：调通了、不是 signedOut、知道是谁就存下来，
+   * 个人模式、分享总开关关着也存（收件箱要看它的 `applicable`、`capabilities`）。
+   * 不为 null 就是已登录 CoTeam；分享功能能不能用看 `available`。
+   */
   status: CoworkTeamStatus | null
   /** 当前登录的是谁，见 `CoworkTeamIdentity`；不知道时是 null。 */
   identity: CoworkTeamIdentity | null
@@ -74,8 +82,13 @@ export interface CoworkTeamState {
    * 只由探测写：别的命令收到 signedOut 收起入口时不改它，等下一次探测。
    */
   probeFailure: TeamProbeFailure | null
-  /** 最近一次 `summary`；不可用时是 null。 */
+  /** 最近一次 `summary`；没有收件箱（`teamInboxMode` 为 null）时是 null。 */
   summary: CoworkTeamSummary | null
+  /**
+   * 交接看到哪了（`lib/cowork/handoffs-seen.ts`，存在浏览器里）：`summary` 的
+   * `handoffsLatestAt` 比它新就算一条未读。null = 还不知道，不算。
+   */
+  handoffsSeenAt: string | null
   /** 主区域盖着的只读视图在看哪个会话；没开是 null。 */
   viewing: SharedSessionTarget | null
   /** `viewing` 那个会话最近一次拉到的信息；还没拉到、没开视图时是 null。 */
@@ -90,13 +103,23 @@ export interface CoworkTeamState {
    * 只看 `viewing` 的话，再点同一条时它没变、不会再回。
    */
   openCount: number
-  setStatus: (status: CoworkTeamStatus) => void
+  /**
+   * 探测 `status` 调通、知道是谁时写。`failure` 是分享功能为什么不可用
+   * （个人模式、开关关着）；不给 = 可用。
+   */
+  setStatus: (
+    status: CoworkTeamStatus,
+    failure?: TeamProbeFailure | null
+  ) => void
   /** 探测 `status` 后写当前是谁；signedOut 时写 null。 */
   setIdentity: (identity: CoworkTeamIdentity | null) => void
   setSummary: (summary: CoworkTeamSummary) => void
+  setHandoffsSeenAt: (at: string) => void
   /**
-   * 探测失败、signedOut、开关关着：收起所有入口，丢掉旧数据。探测时带上
-   * 不可用的原因；不带时 `probeFailure` 保持原样。
+   * 探测失败（探通过以后偶尔连不上的不算）、signedOut、不知道是谁、`summary`
+   * 说功能没了（老控制面开关关着回 `sharing_disabled`）：收起所有入口（含
+   * 收件箱），丢掉旧数据和 `status`。探测时带上不可用的原因；不带时
+   * `probeFailure` 保持原样。
    */
   markUnavailable: (failure?: TeamProbeFailure) => void
   reset: () => void
@@ -124,25 +147,62 @@ const INITIAL = {
   probed: false,
   probeFailure: null,
   summary: null,
+  handoffsSeenAt: null,
   viewing: null,
   viewingInfo: null,
   openCount: 0,
   shareCounts: {},
 } as const
 
+/** 状态里有 `capabilities` 的这一项，分享总开关关着时收件箱才收邀请（抢先版 G）。 */
+export const PROJECT_INVITES_CAPABILITY = "project_invites"
+
+/** 收件箱画哪一档：全部，或者只收邀请（进组、项目）。 */
+export type TeamInboxMode = "full" | "invites"
+
+/**
+ * 收件箱画哪一档（抢先版 G）：分享功能可用时全部；已登录、团队模式
+ * （applicable 为真）、分享总开关关着时只收邀请。老控制面开关关着时 `summary`
+ * 回 `sharing_disabled`，所以 `capabilities` 里没有 `project_invites` 就没有
+ * 收件箱。没有收件箱时是 null。
+ */
+export function teamInboxMode(
+  state: Pick<CoworkTeamState, "available" | "status">
+): TeamInboxMode | null {
+  if (state.available) return "full"
+  const status = state.status
+  if (!status?.applicable) return null
+  return status.capabilities?.includes(PROJECT_INVITES_CAPABILITY)
+    ? "invites"
+    : null
+}
+
 export const useCoworkTeamStore = create<CoworkTeamState>((set) => ({
   ...INITIAL,
-  setStatus: (status) =>
-    set((state) => ({
-      status,
-      available: true,
-      probed: true,
-      probeFailure: null,
-      // 从不可用变成可用时，旧的 summary 已经没有了；可用期间的再探测保留它。
-      summary: state.available ? state.summary : null,
-    })),
+  setStatus: (status, failure = null) =>
+    set((state) => {
+      const available = failure === null
+      return {
+        status,
+        available,
+        probed: true,
+        probeFailure: failure,
+        // 收件箱还是同一档时（可用期间的再探测）保留旧的 summary；换了一档
+        // （刚变可用、开关刚关上）旧的不算数，等下一次拉。
+        summary:
+          teamInboxMode(state) === teamInboxMode({ available, status })
+            ? state.summary
+            : null,
+        // 分享功能不可用：只读视图、分享数和不可用时一样收起。
+        ...(available
+          ? {}
+          : { viewing: null, viewingInfo: null, shareCounts: {} }),
+      }
+    }),
   setIdentity: (identity) => set({ identity }),
-  setSummary: (summary) => set((state) => (state.available ? { summary } : {})),
+  setSummary: (summary) =>
+    set((state) => (teamInboxMode(state) ? { summary } : {})),
+  setHandoffsSeenAt: (handoffsSeenAt) => set({ handoffsSeenAt }),
   // 不可用（含 signedOut）时只读视图也一起收起。
   markUnavailable: (failure) =>
     set({
@@ -151,6 +211,7 @@ export const useCoworkTeamStore = create<CoworkTeamState>((set) => ({
       probed: true,
       ...(failure ? { probeFailure: failure } : {}),
       summary: null,
+      handoffsSeenAt: null,
       viewing: null,
       viewingInfo: null,
       shareCounts: {},
@@ -201,6 +262,11 @@ export const useCoworkTeamStore = create<CoworkTeamState>((set) => ({
 /** 团队功能可不可用（界面决定画不画入口只看这个）。 */
 export function useCoworkTeamAvailable(): boolean {
   return useCoworkTeamStore((state) => state.available)
+}
+
+/** 收件箱画哪一档，见 `teamInboxMode`；没有收件箱时是 null。 */
+export function useCoworkTeamInboxMode(): TeamInboxMode | null {
+  return useCoworkTeamStore(teamInboxMode)
 }
 
 /**

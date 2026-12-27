@@ -50,6 +50,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { sameEnv, usePanelUnsaved } from "@/components/settings/panel-unsaved"
 import type { AcpAgentInfo, LeakedTempScan } from "@/lib/types"
 
 /** codeg-side knob recording the chosen auth method. The agent reads NOTHING
@@ -1012,6 +1013,12 @@ export function AntigravityConfigPanel({
     gcpProject,
     gcpLocation,
   }
+  usePanelUnsaved(
+    !sameEnv(
+      buildAntigravityEnv(agent.env, values),
+      buildAntigravityEnv(agent.env, persisted)
+    )
+  )
   const valuesRef = useRef(values)
   useEffect(() => {
     valuesRef.current = values

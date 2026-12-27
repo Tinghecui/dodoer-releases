@@ -38,7 +38,7 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes};
-use crate::acp::agent_process::AcpAgent;
+use crate::acp::agent_process::{fits_process_env, leading_env_args, AcpAgent};
 use crate::acp::agent_session::AgentSession;
 use crate::acp::background_watch;
 use crate::acp::connection_handoff::{self, HandoffSlot, HandoffTicket};
@@ -236,6 +236,10 @@ fn merge_agent_env_with_color(
 
     for (key, value) in runtime_env {
         if is_launch_only_key(key) {
+            continue;
+        }
+        if !fits_process_env(key, value) {
+            tracing::warn!(name = ?key, "[ACP] no process can have this variable; launching without it");
             continue;
         }
         merged.insert(key.clone(), value.clone());
@@ -2277,6 +2281,9 @@ async fn build_agent(
             // Before anything is spawned: no Claude CLI but the relay
             // launcher may run on the relay sign-in directory.
             crate::acp::claude_relay_guard::check_launch(agent_type, &merged_env)?;
+            // The config dir this launch reads its skills from may not be the
+            // one they were enabled in.
+            crate::acp::claude_skill_dirs::on_launch(agent_type, &merged_env);
             let mut zcode_runtime = None;
             if agent_type == AgentType::ZCode {
                 let runtime = crate::acp::zcode::resolve_runtime(runtime_env, cwd)
@@ -2355,10 +2362,7 @@ async fn build_agent(
                     merged_env.push(("APP_SERVER_LOGS".to_string(), dir));
                 }
             }
-            let mut parts: Vec<String> = Vec::new();
-            for (k, v) in &merged_env {
-                parts.push(format!("{k}={v}"));
-            }
+            let mut parts = leading_env_args(&merged_env);
             let resolved_command =
                 crate::commands::acp::resolve_npx_command_for(agent_type, cmd).await;
             let qoder_direct = if agent_type == AgentType::Qoder && cfg!(windows) {
@@ -2680,10 +2684,7 @@ async fn build_agent(
             ..
         } => {
             let merged_env = merge_agent_env(env, runtime_env, scratch);
-            let mut parts: Vec<String> = Vec::new();
-            for (k, v) in &merged_env {
-                parts.push(format!("{k}={v}"));
-            }
+            let mut parts = leading_env_args(&merged_env);
             if let Some(uvx_path) = crate::commands::acp::resolve_uvx_command() {
                 // Primary: `uvx [--python <ver>] --from <pinned package> <entry
                 // script>`. uvx fetches + caches the pinned package on first use;
@@ -46836,6 +46837,28 @@ mod tests {
             merge_agent_env_with_color(false, &[("FROM_REGISTRY", "registry")], &runtime_env, None);
         assert_eq!(merged_value(&merged, "FROM_REGISTRY"), Some("registry"));
         assert_eq!(merged_value(&merged, "FROM_ROW"), Some("row"));
+    }
+
+    /// One of these would keep the agent from starting at all.
+    #[test]
+    fn a_variable_no_process_can_have_is_left_out_of_the_launch() {
+        let runtime_env = BTreeMap::from([
+            (String::new(), "1".to_string()),
+            ("A=B".to_string(), "1".to_string()),
+            ("GOOD".to_string(), "1".to_string()),
+            ("NUL".to_string(), "a\0b".to_string()),
+            ("REMOVED".to_string(), String::new()),
+            // Taken by an agent that is not launched through arguments.
+            ("in-file".to_string(), "1".to_string()),
+        ]);
+        let merged = merge_agent_env_with_color(false, &[("NUL", "registry")], &runtime_env, None);
+        for dropped in ["", "A=B"] {
+            assert_eq!(merged_value(&merged, dropped), None, "{dropped:?}");
+        }
+        assert_eq!(merged_value(&merged, "GOOD"), Some("1"));
+        assert_eq!(merged_value(&merged, "NUL"), Some("registry"));
+        assert_eq!(merged_value(&merged, "REMOVED"), Some(""));
+        assert_eq!(merged_value(&merged, "in-file"), Some("1"));
     }
 
     /// Cline's registry env (in-process sessions, no self-update; see the

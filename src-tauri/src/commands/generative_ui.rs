@@ -50,8 +50,8 @@ use crate::acp::types::AgentSkillScope;
 use crate::app_error::AppCommandError;
 use crate::commands::acp::{remove_skill_entry, scoped_skill_dirs, skill_storage_spec};
 use crate::commands::experts::{
-    central_experts_dir, classify_link, create_link_raw, read_link_target, ExpertInstallStatus,
-    ExpertLinkState, LinkOp, LinkOpResult,
+    central_experts_dir, classify_link, clear_dangling_link, create_link_raw, read_link_target,
+    ExpertInstallStatus, ExpertLinkState, LinkOp, LinkOpResult,
 };
 use crate::db::service::app_metadata_service;
 use crate::models::agent::AgentType;
@@ -258,8 +258,9 @@ fn link_into(central: &Path, dir: &Path) -> io::Result<()> {
         )
     };
     match classify_link(&link, central) {
-        ExpertLinkState::NotLinked => {
+        ExpertLinkState::NotLinked | ExpertLinkState::Broken => {
             fs::create_dir_all(dir)?;
+            clear_dangling_link(&link, central)?;
             create_link_raw(central, &link)?;
             tracing::info!("[GenerativeUI] linked {}", link.display());
             Ok(())
@@ -267,7 +268,6 @@ fn link_into(central: &Path, dir: &Path) -> io::Result<()> {
         ExpertLinkState::LinkedToCodeg => Ok(()),
         ExpertLinkState::BlockedByRealDirectory => Err(taken("A folder")),
         ExpertLinkState::LinkedElsewhere => Err(taken("A link to somewhere else")),
-        ExpertLinkState::Broken => Err(taken("A broken link")),
     }
 }
 
@@ -283,7 +283,10 @@ fn unlink_from(central: &Path, dirs: &[PathBuf]) -> io::Result<()> {
     }
     for dir in dirs {
         let link = dir.join(SKILL_ID);
-        if classify_link(&link, central) != ExpertLinkState::LinkedToCodeg {
+        if !matches!(
+            classify_link(&link, central),
+            ExpertLinkState::LinkedToCodeg | ExpertLinkState::Broken
+        ) {
             continue;
         }
         remove_skill_entry(&link).map_err(|err| {
@@ -337,9 +340,17 @@ fn apply_one(home: &SkillHome, op: &LinkOp) -> io::Result<Option<ExpertInstallSt
     }
     let dirs = home.agent_dirs(op.agent_type);
     let Some(preferred) = dirs.first() else {
+        // Why, when it is the config dir Claude Code is launched with.
+        let why = match home {
+            SkillHome::User => {
+                crate::acp::claude_skill_dirs::unusable_config_dir_note(&op.agent_type)
+            }
+            #[cfg(test)]
+            SkillHome::Fixed { .. } => String::new(),
+        };
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("{:?} has no skill directory", op.agent_type),
+            format!("{:?} has no skill directory{why}", op.agent_type),
         ));
     };
     let central = home.central_copy();
@@ -354,6 +365,17 @@ fn apply_one(home: &SkillHome, op: &LinkOp) -> io::Result<Option<ExpertInstallSt
         retire_legacy_links(home, std::slice::from_ref(preferred))?;
         Ok(Some(status_of(op.agent_type, preferred, &central, true)))
     } else {
+        // Claude Code's other config dir goes by the same rule as its own:
+        // only while the central copy is ours, only a link that resolves to
+        // it. That one first, under the lock a carry-over takes — a link left
+        // there would be carried straight back.
+        let _links = crate::acp::claude_skill_dirs::links_guard();
+        if matches!(home, SkillHome::User) {
+            unlink_from(
+                &central,
+                &crate::acp::claude_skill_dirs::sibling_dirs(op.agent_type),
+            )?;
+        }
         unlink_from(&central, &dirs)?;
         // Everywhere the disable just looked: the agent is left without the
         // skill under either name.
@@ -722,6 +744,7 @@ pub async fn generative_ui_skill_info() -> Result<GenerativeUiSkillInfo, AppComm
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn generative_ui_list_all_install_statuses(
 ) -> Result<Vec<ExpertInstallStatus>, AppCommandError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     GENERATIVE_UI.statuses().await
 }
 
@@ -730,6 +753,7 @@ pub async fn generative_ui_list_all_install_statuses(
 pub async fn generative_ui_apply_links(
     ops: Vec<LinkOp>,
 ) -> Result<Vec<LinkOpResult>, AppCommandError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     GENERATIVE_UI.apply_links(ops).await
 }
 
@@ -1036,9 +1060,10 @@ mod tests {
             fx.state_of(AgentType::Codex).await,
             ExpertLinkState::LinkedElsewhere
         );
+        // Dangling, but it never pointed into the central store: theirs.
         assert_eq!(
             fx.state_of(AgentType::Gemini).await,
-            ExpertLinkState::Broken
+            ExpertLinkState::LinkedElsewhere
         );
 
         let results = fx
@@ -1071,6 +1096,34 @@ mod tests {
             "the link to somewhere else is still there"
         );
         assert!(exists(&fx.link("agents/skills")), "the dangling link too");
+    }
+
+    #[tokio::test]
+    async fn a_dangling_link_of_ours_is_put_right_or_cleared() {
+        let fx = Fixture::new();
+        fx.ui.install(Some(false)).await;
+        let link = fx.link("claude/skills");
+        fs::create_dir_all(fx.root.join("claude/skills")).unwrap();
+        // Into the central store, at something that is not there.
+        let renamed = fx.root.join("central/renamed-since");
+        let dangle = || {
+            fs::create_dir_all(&renamed).unwrap();
+            create_link_raw(&renamed, &link).unwrap();
+            fs::remove_dir_all(&renamed).unwrap();
+        };
+
+        dangle();
+        assert_eq!(
+            fx.state_of(AgentType::ClaudeCode).await,
+            ExpertLinkState::Broken
+        );
+        assert!(fx.enable(AgentType::ClaudeCode).await.ok);
+        assert!(fx.is_our_link("claude/skills"));
+
+        remove_skill_entry(&link).unwrap();
+        dangle();
+        assert!(fx.disable(AgentType::ClaudeCode).await.ok);
+        assert!(!exists(&link));
     }
 
     #[tokio::test]

@@ -50,6 +50,7 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
+import { useDialogLeave } from "@/components/settings/unsaved-question"
 
 interface AddCustomAgentDialogProps {
   open: boolean
@@ -224,6 +225,45 @@ function RegistryEntryIcon({ iconUrl }: { iconUrl: string | null }) {
   )
 }
 
+/** 手填的那几格，合成一个能直接比的串 */
+function manualFormKey(form: {
+  id: string
+  name: string
+  version: string
+  json: string
+  kind: CustomDistributionKind | null
+  icon: string | null
+  skills: boolean
+  skillsDir: string
+  versionProbe: string
+  supportsMcp: boolean
+}): string {
+  return JSON.stringify([
+    form.id.trim(),
+    form.name.trim(),
+    form.version.trim(),
+    form.json.trim(),
+    form.kind,
+    form.icon,
+    form.skills,
+    form.skillsDir.trim(),
+    form.versionProbe.trim(),
+    form.supportsMcp,
+  ])
+}
+const BLANK_MANUAL_FORM = manualFormKey({
+  id: "",
+  name: "",
+  version: "",
+  json: "",
+  kind: null,
+  icon: null,
+  skills: false,
+  skillsDir: "",
+  versionProbe: "",
+  supportsMcp: true,
+})
+
 export function AddCustomAgentDialog({
   open,
   onOpenChange,
@@ -265,6 +305,29 @@ export function AddCustomAgentDialog({
   const [platform, setPlatform] = useState<string | null>(null)
   const iconInputRef = useRef<HTMLInputElement>(null)
 
+  // 手填的那一页现在是什么样。关的时候和打开时的比：新加的是一张空表，编辑的是
+  // 读进来的那一份（还没读进来就是 null，没有可丢的）
+  const [loadedForm, setLoadedForm] = useState<string | null>(null)
+  const form = manualFormKey({
+    id: manualId,
+    name: manualName,
+    version: manualVersion,
+    json: manualJson,
+    kind: manualKind,
+    icon: manualIcon,
+    skills: manualSkills,
+    skillsDir: manualSkillsDir,
+    versionProbe: manualVersionProbe,
+    supportsMcp: manualSupportsMcp,
+  })
+  const opened = editing ? loadedForm : BLANK_MANUAL_FORM
+  const { requestClose, question } = useDialogLeave({
+    name: editing ? t("customAgentEdit") : t("addCustomAgent"),
+    dirty: open && opened !== null && form !== opened,
+    saving: savingManual,
+    close: useCallback(() => onOpenChange(false), [onOpenChange]),
+  })
+
   const loadCatalog = useCallback(async () => {
     setLoadingCatalog(true)
     setCatalogError(null)
@@ -296,23 +359,38 @@ export function AddCustomAgentDialog({
           onOpenChange(false)
           return
         }
+        const json = JSON.stringify(found.spec, null, 2)
+        const kind =
+          found.distributionKind === "npx" ||
+          found.distributionKind === "uvx" ||
+          found.distributionKind === "binary"
+            ? found.distributionKind
+            : null
         setManualId(found.registryId)
         setManualName(found.name)
         setManualVersion(found.version)
-        setManualJson(JSON.stringify(found.spec, null, 2))
-        setManualKind(
-          found.distributionKind === "npx" ||
-            found.distributionKind === "uvx" ||
-            found.distributionKind === "binary"
-            ? found.distributionKind
-            : null
-        )
+        setManualJson(json)
+        setManualKind(kind)
         setManualIcon(found.iconUrl)
         setManualSkills(found.skillsSharedStore)
         setManualSkillsDir(found.skillsDir ?? "")
         setManualVersionProbe(found.versionProbe ?? "")
         setManualSupportsMcp(found.supportsMcp)
         setEditSource(found.source)
+        setLoadedForm(
+          manualFormKey({
+            id: found.registryId,
+            name: found.name,
+            version: found.version,
+            json,
+            kind,
+            icon: found.iconUrl,
+            skills: found.skillsSharedStore,
+            skillsDir: found.skillsDir ?? "",
+            versionProbe: found.versionProbe ?? "",
+            supportsMcp: found.supportsMcp,
+          })
+        )
       })
       .catch((err) => {
         if (cancelled) return
@@ -349,6 +427,7 @@ export function AddCustomAgentDialog({
     setManualVersionProbe("")
     setManualSupportsMcp(true)
     setEditSource(null)
+    setLoadedForm(null)
   }, [open])
 
   const handlePickIcon = useCallback(
@@ -487,429 +566,441 @@ export function AddCustomAgentDialog({
   ])
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>
-            {editing ? t("customAgentEdit") : t("addCustomAgent")}
-          </DialogTitle>
-          <DialogDescription>
-            {editing ? t("customAgentEditHint") : t("addCustomAgentHint")}
-          </DialogDescription>
-        </DialogHeader>
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) requestClose()
+        }}
+      >
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>
+              {editing ? t("customAgentEdit") : t("addCustomAgent")}
+            </DialogTitle>
+            <DialogDescription>
+              {editing ? t("customAgentEditHint") : t("addCustomAgentHint")}
+            </DialogDescription>
+          </DialogHeader>
 
-        {/* Edit mode pins the manual form (a registry entry cannot "re-add"
+          {/* Edit mode pins the manual form (a registry entry cannot "re-add"
             an existing id) and drops the tab strip. */}
-        <Tabs
-          defaultValue="registry"
-          value={editing ? "manual" : undefined}
-          className="min-h-0"
-        >
-          {!editing && (
-            <TabsList className="w-full">
-              <TabsTrigger value="registry" className="flex-1">
-                {t("customAgentFromRegistry")}
-              </TabsTrigger>
-              <TabsTrigger value="manual" className="flex-1">
-                {t("customAgentManual")}
-              </TabsTrigger>
-            </TabsList>
-          )}
-
-          <TabsContent value="registry" className="mt-3 space-y-3">
-            <div className="relative">
-              <Search className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t("customAgentSearchPlaceholder")}
-                className="pl-7 h-8 text-xs"
-              />
-            </div>
-
-            {loadingCatalog && (
-              <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                {t("customAgentLoadingCatalog")}
-              </div>
+          <Tabs
+            defaultValue="registry"
+            value={editing ? "manual" : undefined}
+            className="min-h-0"
+          >
+            {!editing && (
+              <TabsList className="w-full">
+                <TabsTrigger value="registry" className="flex-1">
+                  {t("customAgentFromRegistry")}
+                </TabsTrigger>
+                <TabsTrigger value="manual" className="flex-1">
+                  {t("customAgentManual")}
+                </TabsTrigger>
+              </TabsList>
             )}
 
-            {catalogError && !loadingCatalog && (
-              <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-400">
-                <div className="flex items-center gap-2">
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                  <span className="min-w-0 break-all">{catalogError}</span>
+            <TabsContent value="registry" className="mt-3 space-y-3">
+              <div className="relative">
+                <Search className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t("customAgentSearchPlaceholder")}
+                  className="pl-7 h-8 text-xs"
+                />
+              </div>
+
+              {loadingCatalog && (
+                <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {t("customAgentLoadingCatalog")}
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="mt-1 h-6 text-xs"
-                  onClick={() => void loadCatalog()}
-                >
-                  {t("customAgentRetry")}
-                </Button>
-              </div>
-            )}
+              )}
 
-            {!loadingCatalog && !catalogError && (
-              <div className="max-h-[46vh] overflow-y-auto space-y-1.5 pr-1">
-                {addable.length === 0 && (
-                  <div className="py-8 text-center text-xs text-muted-foreground">
-                    {t("customAgentNoResults")}
+              {catalogError && !loadingCatalog && (
+                <div className="rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-400">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span className="min-w-0 break-all">{catalogError}</span>
                   </div>
-                )}
-                {addable.map((entry) => {
-                  const disabled =
-                    entry.installed ||
-                    !entry.supportedOnPlatform ||
-                    entry.distributionKinds.length === 0
-                  return (
-                    <div
-                      key={entry.registryId}
-                      className={cn(
-                        "rounded-md border px-3 py-2 flex items-start gap-3",
-                        disabled && "opacity-60"
-                      )}
-                    >
-                      <RegistryEntryIcon iconUrl={entry.iconUrl} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-medium truncate">
-                            {entry.name}
-                          </span>
-                          {entry.version && (
-                            <Badge variant="outline" className="text-3xs">
-                              {entry.version}
-                            </Badge>
-                          )}
-                          {entry.distributionKinds.map((kind) => (
-                            <Badge
-                              key={kind}
-                              variant="secondary"
-                              className="text-3xs"
-                            >
-                              {kind}
-                            </Badge>
-                          ))}
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
-                          {entry.description}
-                        </p>
-                        {!entry.supportedOnPlatform && (
-                          <p className="text-2xs text-amber-500 mt-1">
-                            {t("customAgentUnsupportedPlatform")}
-                          </p>
-                        )}
-                      </div>
-                      <Button
-                        size="sm"
-                        variant={entry.installed ? "ghost" : "secondary"}
-                        className="h-7 text-xs shrink-0"
-                        disabled={disabled || addingId !== null}
-                        onClick={() => void handleAddFromRegistry(entry)}
-                      >
-                        {addingId === entry.registryId ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : entry.installed ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 mr-1" />
-                            {t("customAgentAlreadyAdded")}
-                          </>
-                        ) : (
-                          t("customAgentAdd")
-                        )}
-                      </Button>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </TabsContent>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="mt-1 h-6 text-xs"
+                    onClick={() => void loadCatalog()}
+                  >
+                    {t("customAgentRetry")}
+                  </Button>
+                </div>
+              )}
 
-          {/* Same card grammar as the task settings dialog: related fields
+              {!loadingCatalog && !catalogError && (
+                <div className="max-h-[46vh] overflow-y-auto space-y-1.5 pr-1">
+                  {addable.length === 0 && (
+                    <div className="py-8 text-center text-xs text-muted-foreground">
+                      {t("customAgentNoResults")}
+                    </div>
+                  )}
+                  {addable.map((entry) => {
+                    const disabled =
+                      entry.installed ||
+                      !entry.supportedOnPlatform ||
+                      entry.distributionKinds.length === 0
+                    return (
+                      <div
+                        key={entry.registryId}
+                        className={cn(
+                          "rounded-md border px-3 py-2 flex items-start gap-3",
+                          disabled && "opacity-60"
+                        )}
+                      >
+                        <RegistryEntryIcon iconUrl={entry.iconUrl} />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-medium truncate">
+                              {entry.name}
+                            </span>
+                            {entry.version && (
+                              <Badge variant="outline" className="text-3xs">
+                                {entry.version}
+                              </Badge>
+                            )}
+                            {entry.distributionKinds.map((kind) => (
+                              <Badge
+                                key={kind}
+                                variant="secondary"
+                                className="text-3xs"
+                              >
+                                {kind}
+                              </Badge>
+                            ))}
+                          </div>
+                          <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
+                            {entry.description}
+                          </p>
+                          {!entry.supportedOnPlatform && (
+                            <p className="text-2xs text-amber-500 mt-1">
+                              {t("customAgentUnsupportedPlatform")}
+                            </p>
+                          )}
+                        </div>
+                        <Button
+                          size="sm"
+                          variant={entry.installed ? "ghost" : "secondary"}
+                          className="h-7 text-xs shrink-0"
+                          disabled={disabled || addingId !== null}
+                          onClick={() => void handleAddFromRegistry(entry)}
+                        >
+                          {addingId === entry.registryId ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : entry.installed ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 mr-1" />
+                              {t("customAgentAlreadyAdded")}
+                            </>
+                          ) : (
+                            t("customAgentAdd")
+                          )}
+                        </Button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </TabsContent>
+
+            {/* Same card grammar as the task settings dialog: related fields
               share one bordered surface with a hairline between rows, the label
               carries the row's glyph, and the hint sits under it — instead of
               the loose stack of bare labels this form used to be. The whole
               form scrolls on its own so the title and the save button stay put
               on a laptop screen. */}
-          <TabsContent value="manual" className="mt-3">
-            {/* The scroll box is a plain block child (mirroring the registry
+            <TabsContent value="manual" className="mt-3">
+              {/* The scroll box is a plain block child (mirroring the registry
                 tab's list), NOT the tab panel turned into a flex column: a card
                 is `overflow-hidden`, so as a flex item its automatic minimum
                 size collapses to zero and the column squeezes every card down
                 to fit — silently clipping rows instead of scrolling them. */}
-            <div className="max-h-[58vh] space-y-3 overflow-y-auto pr-1">
-              <SettingCard>
-                <SettingRow
-                  icon={Hash}
-                  title={t("customAgentIdLabel")}
-                  htmlFor="custom-agent-id"
-                  control={
-                    <Input
-                      id="custom-agent-id"
-                      value={effectiveId}
-                      onChange={(e) => setManualId(e.target.value)}
-                      placeholder="goose"
-                      disabled={editing}
-                      className="h-8 w-52 bg-background font-mono text-xs"
-                    />
-                  }
-                />
-                <SettingRow
-                  icon={Type}
-                  title={t("customAgentNameLabel")}
-                  htmlFor="custom-agent-name"
-                  control={
-                    <Input
-                      id="custom-agent-name"
-                      value={effectiveName}
-                      onChange={(e) => setManualName(e.target.value)}
-                      placeholder="Goose"
-                      className="h-8 w-52 bg-background text-xs"
-                    />
-                  }
-                />
-                <SettingRow
-                  icon={Tag}
-                  title={t("customAgentVersionLabel")}
-                  htmlFor="custom-agent-version"
-                  control={
-                    <Input
-                      id="custom-agent-version"
-                      value={manualVersion || manualParsed?.version || ""}
-                      onChange={(e) => setManualVersion(e.target.value)}
-                      placeholder="1.44.0"
-                      className="h-8 w-52 bg-background font-mono text-xs"
-                    />
-                  }
-                />
-                <SettingRow
-                  icon={ImagePlus}
-                  title={t("customAgentIconLabel")}
-                  description={t("customAgentIconHint")}
-                  control={
-                    <div className="flex items-center gap-2">
-                      {manualIcon ? (
-                        <span className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded border bg-background">
-                          {isMonochromeSvgDataUrl(manualIcon) ? (
-                            // A mono upload previews the way it will render: as a
-                            // theme-following mask, not a black-on-dark `<img>`.
-                            <MaskedMonoIcon
-                              iconUrl={manualIcon}
-                              className="h-5 w-5"
-                            />
-                          ) : (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={manualIcon}
-                              alt=""
-                              className="h-5 w-5 object-contain"
-                            />
-                          )}
-                          <button
-                            type="button"
-                            aria-label={t("customAgentIconClear")}
-                            title={t("customAgentIconClear")}
-                            className="absolute -right-1.5 -top-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full border bg-background text-muted-foreground hover:text-foreground"
-                            onClick={() => setManualIcon(null)}
-                          >
-                            <X className="h-2.5 w-2.5" />
-                          </button>
-                        </span>
-                      ) : null}
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-8 bg-background text-xs"
-                        onClick={() => iconInputRef.current?.click()}
-                      >
-                        <ImagePlus className="h-3.5 w-3.5" />
-                        {manualIcon
-                          ? t("customAgentIconReplace")
-                          : t("customAgentIconUpload")}
-                      </Button>
-                      <input
-                        ref={iconInputRef}
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => handlePickIcon(e.target.files?.[0])}
-                      />
-                    </div>
-                  }
-                />
-              </SettingCard>
-
-              <SettingCard>
-                <SettingRow
-                  icon={Braces}
-                  title={t("customAgentSpecLabel")}
-                  // The format hint is a paragraph, not a one-liner: as a row
-                  // `description` it would push the field it describes below the
-                  // fold, so it rides under the textarea instead.
-                  htmlFor="custom-agent-spec"
-                  control={
-                    <div className="flex items-center gap-1">
-                      <span className="text-2xs text-muted-foreground">
-                        {t("customAgentTemplateLabel")}
-                      </span>
-                      {(["npx", "uvx", "binary"] as const).map((kind) => (
-                        <Button
-                          key={kind}
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="h-6 bg-background px-2 font-mono text-2xs"
-                          // The binary template needs the real platform key;
-                          // until the backend has answered (ms after open,
-                          // barring a dropped connection) there is nothing
-                          // honest to insert.
-                          disabled={kind === "binary" && platform === null}
-                          onClick={() => {
-                            const template = buildSpecTemplate(kind, platform)
-                            if (template === null) return
-                            setManualJson(template)
-                            // A kind chosen for the previous content has no claim
-                            // on the template's single channel.
-                            setManualKind(null)
-                          }}
-                        >
-                          {kind}
-                        </Button>
-                      ))}
-                    </div>
-                  }
-                >
-                  <Textarea
-                    id="custom-agent-spec"
-                    value={manualJson}
-                    onChange={(e) => setManualJson(e.target.value)}
-                    rows={9}
-                    spellCheck={false}
-                    placeholder={
-                      '{\n  "npx": {\n    "package": "some-acp-agent@1.0.0",\n    "args": ["--acp"]\n  }\n}'
-                    }
-                    className="bg-background font-mono text-xs"
-                  />
-                  {manualParsed?.error && (
-                    <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-                      {manualParsed.error === "invalidJson"
-                        ? t("customAgentInvalidJson")
-                        : t("customAgentNoDistribution")}
-                    </div>
-                  )}
-                  <p className="text-xs leading-5 text-muted-foreground">
-                    {/* An ellipsis until the backend answers — never a guessed
-                      platform presented as this machine's. */}
-                    {t("customAgentSpecHint", { platform: platform ?? "…" })}
-                  </p>
-                </SettingRow>
-
-                {manualKinds.length > 1 && (
+              <div className="max-h-[58vh] space-y-3 overflow-y-auto pr-1">
+                <SettingCard>
                   <SettingRow
-                    icon={Layers}
-                    title={t("customAgentKindLabel")}
+                    icon={Hash}
+                    title={t("customAgentIdLabel")}
+                    htmlFor="custom-agent-id"
                     control={
-                      <div className="flex gap-1.5">
-                        {manualKinds.map((kind) => (
+                      <Input
+                        id="custom-agent-id"
+                        value={effectiveId}
+                        onChange={(e) => setManualId(e.target.value)}
+                        placeholder="goose"
+                        disabled={editing}
+                        className="h-8 w-52 bg-background font-mono text-xs"
+                      />
+                    }
+                  />
+                  <SettingRow
+                    icon={Type}
+                    title={t("customAgentNameLabel")}
+                    htmlFor="custom-agent-name"
+                    control={
+                      <Input
+                        id="custom-agent-name"
+                        value={effectiveName}
+                        onChange={(e) => setManualName(e.target.value)}
+                        placeholder="Goose"
+                        className="h-8 w-52 bg-background text-xs"
+                      />
+                    }
+                  />
+                  <SettingRow
+                    icon={Tag}
+                    title={t("customAgentVersionLabel")}
+                    htmlFor="custom-agent-version"
+                    control={
+                      <Input
+                        id="custom-agent-version"
+                        value={manualVersion || manualParsed?.version || ""}
+                        onChange={(e) => setManualVersion(e.target.value)}
+                        placeholder="1.44.0"
+                        className="h-8 w-52 bg-background font-mono text-xs"
+                      />
+                    }
+                  />
+                  <SettingRow
+                    icon={ImagePlus}
+                    title={t("customAgentIconLabel")}
+                    description={t("customAgentIconHint")}
+                    control={
+                      <div className="flex items-center gap-2">
+                        {manualIcon ? (
+                          <span className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded border bg-background">
+                            {isMonochromeSvgDataUrl(manualIcon) ? (
+                              // A mono upload previews the way it will render: as a
+                              // theme-following mask, not a black-on-dark `<img>`.
+                              <MaskedMonoIcon
+                                iconUrl={manualIcon}
+                                className="h-5 w-5"
+                              />
+                            ) : (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={manualIcon}
+                                alt=""
+                                className="h-5 w-5 object-contain"
+                              />
+                            )}
+                            <button
+                              type="button"
+                              aria-label={t("customAgentIconClear")}
+                              title={t("customAgentIconClear")}
+                              className="absolute -right-1.5 -top-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full border bg-background text-muted-foreground hover:text-foreground"
+                              onClick={() => setManualIcon(null)}
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </span>
+                        ) : null}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 bg-background text-xs"
+                          onClick={() => iconInputRef.current?.click()}
+                        >
+                          <ImagePlus className="h-3.5 w-3.5" />
+                          {manualIcon
+                            ? t("customAgentIconReplace")
+                            : t("customAgentIconUpload")}
+                        </Button>
+                        <input
+                          ref={iconInputRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => handlePickIcon(e.target.files?.[0])}
+                        />
+                      </div>
+                    }
+                  />
+                </SettingCard>
+
+                <SettingCard>
+                  <SettingRow
+                    icon={Braces}
+                    title={t("customAgentSpecLabel")}
+                    // The format hint is a paragraph, not a one-liner: as a row
+                    // `description` it would push the field it describes below the
+                    // fold, so it rides under the textarea instead.
+                    htmlFor="custom-agent-spec"
+                    control={
+                      <div className="flex items-center gap-1">
+                        <span className="text-2xs text-muted-foreground">
+                          {t("customAgentTemplateLabel")}
+                        </span>
+                        {(["npx", "uvx", "binary"] as const).map((kind) => (
                           <Button
                             key={kind}
                             type="button"
                             size="sm"
-                            variant={
-                              effectiveKind === kind ? "secondary" : "outline"
-                            }
-                            className="h-7 text-xs"
-                            onClick={() => setManualKind(kind)}
+                            variant="outline"
+                            className="h-6 bg-background px-2 font-mono text-2xs"
+                            // The binary template needs the real platform key;
+                            // until the backend has answered (ms after open,
+                            // barring a dropped connection) there is nothing
+                            // honest to insert.
+                            disabled={kind === "binary" && platform === null}
+                            onClick={() => {
+                              const template = buildSpecTemplate(kind, platform)
+                              if (template === null) return
+                              setManualJson(template)
+                              // A kind chosen for the previous content has no claim
+                              // on the template's single channel.
+                              setManualKind(null)
+                            }}
                           >
                             {kind}
                           </Button>
                         ))}
                       </div>
                     }
-                  />
-                )}
-              </SettingCard>
+                  >
+                    <Textarea
+                      id="custom-agent-spec"
+                      value={manualJson}
+                      onChange={(e) => setManualJson(e.target.value)}
+                      rows={9}
+                      spellCheck={false}
+                      placeholder={
+                        '{\n  "npx": {\n    "package": "some-acp-agent@1.0.0",\n    "args": ["--acp"]\n  }\n}'
+                      }
+                      className="bg-background font-mono text-xs"
+                    />
+                    {manualParsed?.error && (
+                      <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                        {manualParsed.error === "invalidJson"
+                          ? t("customAgentInvalidJson")
+                          : t("customAgentNoDistribution")}
+                      </div>
+                    )}
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {/* An ellipsis until the backend answers — never a guessed
+                      platform presented as this machine's. */}
+                      {t("customAgentSpecHint", { platform: platform ?? "…" })}
+                    </p>
+                  </SettingRow>
 
-              {/* What codeg is allowed to hand this agent, and where it reads its
+                  {manualKinds.length > 1 && (
+                    <SettingRow
+                      icon={Layers}
+                      title={t("customAgentKindLabel")}
+                      control={
+                        <div className="flex gap-1.5">
+                          {manualKinds.map((kind) => (
+                            <Button
+                              key={kind}
+                              type="button"
+                              size="sm"
+                              variant={
+                                effectiveKind === kind ? "secondary" : "outline"
+                              }
+                              className="h-7 text-xs"
+                              onClick={() => setManualKind(kind)}
+                            >
+                              {kind}
+                            </Button>
+                          ))}
+                        </div>
+                      }
+                    />
+                  )}
+                </SettingCard>
+
+                {/* What codeg is allowed to hand this agent, and where it reads its
                 skills from — the same three declarations the agent's own panel
                 in Settings shows, in the same order. */}
-              <SettingCard>
-                <SettingRow
-                  icon={Plug}
-                  title={t("customAgentMcpLabel")}
-                  description={t("customAgentMcpHint")}
-                  htmlFor="custom-agent-mcp"
-                  control={
-                    <Switch
-                      id="custom-agent-mcp"
-                      checked={manualSupportsMcp}
-                      onCheckedChange={setManualSupportsMcp}
-                    />
-                  }
-                />
-                <SettingRow
-                  icon={Sparkles}
-                  title={t("customAgentSkillsLabel")}
-                  description={t("customAgentSkillsHint")}
-                  htmlFor="custom-agent-skills"
-                  control={
-                    <Switch
-                      id="custom-agent-skills"
-                      checked={manualSkills}
-                      onCheckedChange={setManualSkills}
-                    />
-                  }
-                />
-                <SettingRow
-                  icon={FolderCog}
-                  title={t("customAgentSkillsDirLabel")}
-                  description={t("customAgentSkillsDirHint")}
-                  htmlFor="custom-agent-skills-dir"
-                >
-                  <Input
-                    id="custom-agent-skills-dir"
-                    value={manualSkillsDir}
-                    onChange={(e) => setManualSkillsDir(e.target.value)}
-                    placeholder="~/.my-agent/skills"
-                    className="h-8 bg-background font-mono text-xs"
+                <SettingCard>
+                  <SettingRow
+                    icon={Plug}
+                    title={t("customAgentMcpLabel")}
+                    description={t("customAgentMcpHint")}
+                    htmlFor="custom-agent-mcp"
+                    control={
+                      <Switch
+                        id="custom-agent-mcp"
+                        checked={manualSupportsMcp}
+                        onCheckedChange={setManualSupportsMcp}
+                      />
+                    }
                   />
-                </SettingRow>
-                <SettingRow
-                  icon={Terminal}
-                  title={t("customAgentVersionProbeLabel")}
-                  description={t("customAgentVersionProbeHint")}
-                  htmlFor="custom-agent-version-probe"
-                >
-                  <Input
-                    id="custom-agent-version-probe"
-                    value={manualVersionProbe}
-                    onChange={(e) => setManualVersionProbe(e.target.value)}
-                    placeholder="agent-cli --version"
-                    className="h-8 bg-background font-mono text-xs"
+                  <SettingRow
+                    icon={Sparkles}
+                    title={t("customAgentSkillsLabel")}
+                    description={t("customAgentSkillsHint")}
+                    htmlFor="custom-agent-skills"
+                    control={
+                      <Switch
+                        id="custom-agent-skills"
+                        checked={manualSkills}
+                        onCheckedChange={setManualSkills}
+                      />
+                    }
                   />
-                </SettingRow>
-              </SettingCard>
-            </div>
-          </TabsContent>
-        </Tabs>
+                  <SettingRow
+                    icon={FolderCog}
+                    title={t("customAgentSkillsDirLabel")}
+                    description={t("customAgentSkillsDirHint")}
+                    htmlFor="custom-agent-skills-dir"
+                  >
+                    <Input
+                      id="custom-agent-skills-dir"
+                      value={manualSkillsDir}
+                      onChange={(e) => setManualSkillsDir(e.target.value)}
+                      placeholder="~/.my-agent/skills"
+                      className="h-8 bg-background font-mono text-xs"
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    icon={Terminal}
+                    title={t("customAgentVersionProbeLabel")}
+                    description={t("customAgentVersionProbeHint")}
+                    htmlFor="custom-agent-version-probe"
+                  >
+                    <Input
+                      id="custom-agent-version-probe"
+                      value={manualVersionProbe}
+                      onChange={(e) => setManualVersionProbe(e.target.value)}
+                      placeholder="agent-cli --version"
+                      className="h-8 bg-background font-mono text-xs"
+                    />
+                  </SettingRow>
+                </SettingCard>
+              </div>
+            </TabsContent>
+          </Tabs>
 
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
-            {t("customAgentCancel")}
-          </Button>
-          <Button
-            onClick={() => void handleSaveManual()}
-            disabled={!manualReady || savingManual}
-          >
-            {savingManual && (
-              <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-            )}
-            {editing ? t("customAgentSaveChanges") : t("customAgentSave")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              onClick={requestClose}
+              disabled={savingManual}
+            >
+              {t("customAgentCancel")}
+            </Button>
+            <Button
+              onClick={() => void handleSaveManual()}
+              disabled={!manualReady || savingManual}
+            >
+              {savingManual && (
+                <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+              )}
+              {editing ? t("customAgentSaveChanges") : t("customAgentSave")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {question}
+    </>
   )
 }

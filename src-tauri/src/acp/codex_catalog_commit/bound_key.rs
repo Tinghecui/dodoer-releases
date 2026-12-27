@@ -70,7 +70,73 @@ pub(super) fn panel_save(doc: &mut toml_edit::Document, input: &super::TomlInput
         return;
     }
     if input.base.is_some() {
+        if let Some(baseline) = input.baseline.as_deref() {
+            follow_disk(doc, baseline, disk);
+        }
         drop_stale(doc, input.baseline.as_deref(), disk);
+    }
+}
+
+/// Where a table sends requests and how it signs them.
+const ENDPOINT_KEYS: [&str; 5] = [
+    "base_url",
+    BEARER_KEY,
+    "env_key",
+    "env_key_instructions",
+    "requires_openai_auth",
+];
+
+/// A table that is still on disk: what the draft has as it was loaded, and
+/// disk has otherwise by now, is taken from disk. An unbind put the user's
+/// address and credentials back there; the draft, loaded while bound, must
+/// not take them away again.
+fn follow_disk(doc: &mut toml_edit::Document, baseline: &str, disk: &str) {
+    let tables = |text: &str| -> Option<toml::Table> {
+        let text = text.parse::<toml::Table>().ok()?;
+        text.get("model_providers")?.as_table().cloned()
+    };
+    let (Some(loaded), Some(on_disk)) = (tables(baseline), tables(disk)) else {
+        return;
+    };
+    let Some(providers) = doc
+        .get_mut("model_providers")
+        .and_then(|p| p.as_table_like_mut())
+    else {
+        return;
+    };
+    for (name, table) in providers.iter_mut() {
+        let (Some(loaded), Some(on_disk), Some(table)) = (
+            loaded.get(name.get()),
+            on_disk.get(name.get()),
+            table.as_table_like_mut(),
+        ) else {
+            continue;
+        };
+        for key in ENDPOINT_KEYS {
+            let (was, now) = (loaded.get(key), on_disk.get(key));
+            let mine = table.get(key);
+            let untouched = match (was, mine) {
+                (None, None) => true,
+                (Some(toml::Value::Boolean(was)), Some(mine)) => mine.as_bool() == Some(*was),
+                (Some(toml::Value::String(was)), Some(mine)) => mine.as_str() == Some(was.as_str()),
+                _ => false,
+            };
+            if !untouched || was == now {
+                continue;
+            }
+            match now {
+                Some(toml::Value::Boolean(now)) => {
+                    table.insert(key, toml_edit::value(*now));
+                }
+                Some(toml::Value::String(now)) => {
+                    table.insert(key, toml_edit::value(now.as_str()));
+                }
+                None => {
+                    table.remove(key);
+                }
+                Some(_) => {}
+            }
+        }
     }
 }
 

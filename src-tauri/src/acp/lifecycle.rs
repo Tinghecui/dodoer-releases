@@ -4373,6 +4373,73 @@ mod tests {
         );
     }
 
+    /// 调度员派出去的会话跑完一轮，最后那段回复的第一句存进库里：重启以后连接没了，
+    /// 「派出去的活」那一行还写得出做成了什么。没带「调度」标签的不存。
+    #[tokio::test]
+    async fn a_dispatched_turn_leaves_its_last_result_in_the_database() {
+        use crate::db::service::{app_metadata_service, conversation_tag_service};
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/dispatched-result").await;
+        let tag = crate::commands::dispatch_tools::ensure_dispatch_tag(&db, &EventEmitter::Noop)
+            .await
+            .unwrap();
+        let mgr = ConnectionManager::new();
+        let mut ids = Vec::new();
+        for (conn_id, tagged) in [("c1", true), ("c2", false)] {
+            let conv = conversation_service::create(
+                &db.conn,
+                folder_id,
+                AgentType::ClaudeCode,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            if tagged {
+                conversation_tag_service::update_conversation_tags(&db.conn, conv.id, &[tag], &[])
+                    .await
+                    .unwrap();
+            }
+            let conn = fake_connection_with_state(conn_id, Some(conv.id));
+            conn.state.write().await.last_assistant_text =
+                Some("## 登录页改好了。\n\n测试都过了，明细在下面。".to_string());
+            mgr.connections
+                .lock()
+                .await
+                .insert(conn_id.to_string(), conn);
+            let env = EventEnvelope {
+                seq: 1,
+                connection_id: conn_id.to_string(),
+                payload: AcpEvent::TurnComplete {
+                    session_id: "ext-1".into(),
+                    stop_reason: "end_turn".into(),
+                    agent_type: "claude_code".into(),
+                },
+            };
+            handle_event(&db.conn, &mgr, &env, None, None)
+                .await
+                .unwrap();
+            ids.push(conv.id);
+        }
+
+        let stored = |id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                app_metadata_service::get_value(
+                    &conn,
+                    &format!("dispatch.last_result.conversation.{id}"),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let raw = stored(ids[0]).await.expect("the dispatched one is kept");
+        let saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(saved["text"], "登录页改好了。");
+        assert_eq!(saved["kind"], "done");
+        assert_eq!(stored(ids[1]).await, None, "not a dispatched session");
+    }
+
     /// A turn whose status a CLI run's fallback already wrote is skipped
     /// whole — a late lifecycle write must not overwrite what the user did to
     /// the row after the fallback — while the worker's own retries of the same
@@ -5655,7 +5722,7 @@ mod tests {
         let saved = crate::db::service::app_metadata_service::get_value(&db.conn, &key)
             .await
             .unwrap();
-        let want = r#"{"mode_id":"plan","config_values":{}}"#;
+        let want = r#"{"mode_id":"plan","config_values":{},"model_picked":false}"#;
         assert_eq!(saved.as_deref(), Some(want));
     }
 

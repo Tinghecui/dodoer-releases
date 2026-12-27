@@ -77,6 +77,8 @@ pub mod git_credential;
 pub mod git_repo;
 // 原地换程序的交接清单（#1982）：格式、读写、校验、`--handoff-check`。
 pub mod handoff;
+// Cowork fork: memory a large transcript parse frees goes back to the system.
+mod heap_release;
 pub mod history_capture;
 pub mod history_store;
 /// Cowork fork: the desktop app's browser and computer use, served to its
@@ -263,6 +265,8 @@ mod tauri_app {
         if let Some(services) = app.try_state::<crate::boot::DaemonServices>() {
             services.stop();
         }
+        // Cowork 加的：等授权码、正在完成的 ccr 登录子进程，整棵树收掉（服务器版停机一样）
+        tauri::async_runtime::block_on(crate::acp::ccr_login::shutdown());
         if let Some(cm) = app.try_state::<ConnectionManager>() {
             // 断开之前：本进程还在跑的回合先标成被打断，断开时的 CAS 就不会把它写成普通的「已取消」。
             // 内嵌 daemon 时，有有效的重启意图就顺便记下要接上的对话（`restart_resume`）；
@@ -2230,6 +2234,11 @@ mod tauri_app {
                 acp_commands::acp_preflight,
                 acp_commands::acp_cursor_auth_status,
                 acp_commands::acp_claude_ccr_status,
+                crate::acp::ccr_login::ccr_account_status,
+                crate::acp::ccr_login::ccr_login_start,
+                crate::acp::ccr_login::ccr_login_finish,
+                crate::acp::ccr_login::ccr_login_cancel,
+                crate::acp::ccr_login::ccr_sign_out,
                 acp_commands::acp_cursor_list_models,
                 acp_commands::acp_qoder_auth_status,
                 acp_commands::acp_connect,
@@ -2257,6 +2266,8 @@ mod tauri_app {
                 acp_commands::acp_get_agent_status,
                 acp_commands::acp_env_diagnostics,
                 acp_commands::acp_clear_binary_cache,
+                acp_commands::acp_running_installs,
+                acp_commands::acp_stop_install,
                 acp_commands::acp_scan_leaked_temp,
                 acp_commands::acp_reclaim_leaked_temp,
                 acp_commands::acp_download_agent_binary,
@@ -2299,8 +2310,10 @@ mod tauri_app {
                 crate::commands::custom_agents::acp_add_registry_agent,
                 crate::commands::custom_agents::acp_current_platform,
                 acp_commands::acp_list_agent_skills,
+                acp_commands::acp_list_own_skills,
                 acp_commands::acp_list_agent_runtime_skills,
                 acp_commands::acp_read_agent_skill,
+                acp_commands::acp_create_agent_skill,
                 acp_commands::acp_save_agent_skill,
                 acp_commands::acp_delete_agent_skill,
                 acp_commands::opencode_list_plugins,
@@ -2516,6 +2529,8 @@ mod tauri_app {
                 backup::history_import_file,
                 crate::commands::claude_retention::claude_retention_status,
                 crate::commands::claude_retention::claude_retention_keep_forever,
+                crate::commands::claude_settings::claude_settings_view,
+                crate::commands::claude_settings::claude_settings_save,
                 backup::backup_active_agents,
                 chat_channel_commands::list_chat_channels,
                 chat_channel_commands::create_chat_channel,

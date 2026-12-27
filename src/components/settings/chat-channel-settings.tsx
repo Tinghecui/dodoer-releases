@@ -8,6 +8,7 @@ import { ChannelListTab } from "./channel-list-tab"
 import { ChannelCommandsTab } from "./channel-commands-tab"
 import { ChannelEventsTab } from "./channel-events-tab"
 import { ChannelOtherTab } from "./channel-other-tab"
+import { ScopeMarkLine } from "@/components/settings/scope-mark"
 
 export function ChatChannelSettings() {
   const t = useTranslations("ChatChannelSettings")
@@ -17,7 +18,9 @@ export function ChatChannelSettings() {
       <Tabs defaultValue="channels" className="w-full space-y-4 p-3 md:p-4">
         <section className="space-y-3">
           <div>
-            <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
+            <ScopeMarkLine kind="account">
+              <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
+            </ScopeMarkLine>
             <p className="text-sm text-muted-foreground">
               {t("sectionDescription")}
             </p>

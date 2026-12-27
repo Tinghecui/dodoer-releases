@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { CloudUpload, DatabaseBackup, Download, Upload } from "lucide-react"
+import { CloudUpload, Download, Upload } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import {
@@ -9,10 +9,15 @@ import {
   type DataSyncPane,
 } from "@/components/settings/backup-settings"
 import { ConfigSyncSettings } from "@/components/settings/config-sync-settings"
-import { SettingsSection } from "@/components/shared/settings-section"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { ScopeMarkLine } from "@/components/settings/scope-mark"
+import { useSettingsTarget } from "@/components/settings/settings-scope"
+import { dataIsOnServer } from "@/lib/settings-scope"
 
 /**
+ * 「设置 → 数据与同步」（原来是「系统」页最下面的一张卡）。
+ *
  * Everything that moves codeg data in or out of this machine, in one card:
  * configuration sync between machines, a whole-machine backup, and restoring
  * from one. They used to be three stacked cards — two of them titled, the third
@@ -44,46 +49,61 @@ export function DataSyncSettings() {
   const tSync = useTranslations("ConfigSyncSettings")
   const tBackup = useTranslations("BackupSettings")
   const [pane, setPane] = useState<DataSyncPane>("sync")
+  // 网页版和连着服务器的窗口里，打包的是服务器上的数据，不是手里这台设备的
+  const onServer = dataIsOnServer(useSettingsTarget())
 
   return (
-    <SettingsSection
-      icon={DatabaseBackup}
-      title={t("dataTitle")}
-      description={t("dataDescription")}
-    >
-      <Tabs
-        value={pane}
-        onValueChange={(next) => setPane(next as DataSyncPane)}
-      >
-        {/* `min-w-0` + `truncate`: "Konfigurationssynchronisierung" next to two
-            more labels overflows a narrow settings pane otherwise. */}
-        <TabsList className="w-full">
-          <TabsTrigger value="sync" className="min-w-0 flex-1">
-            <CloudUpload className="h-3.5 w-3.5" />
-            <span className="min-w-0 truncate">{tSync("title")}</span>
-          </TabsTrigger>
-          <TabsTrigger value="backup" className="min-w-0 flex-1">
-            <Download className="h-3.5 w-3.5" />
-            <span className="min-w-0 truncate">{tBackup("tabs.backup")}</span>
-          </TabsTrigger>
-          <TabsTrigger value="restore" className="min-w-0 flex-1">
-            <Upload className="h-3.5 w-3.5" />
-            <span className="min-w-0 truncate">{tBackup("tabs.restore")}</span>
-          </TabsTrigger>
-        </TabsList>
+    <ScrollArea className="h-full">
+      <div className="w-full space-y-4 p-3 md:p-4">
+        <section className="space-y-1">
+          <ScopeMarkLine kind="account">
+            <h1 className="text-sm font-semibold">{t("dataTitle")}</h1>
+          </ScopeMarkLine>
+          <p className="text-xs text-muted-foreground">
+            {t(onServer ? "dataDescriptionOnServer" : "dataDescription")}
+          </p>
+        </section>
 
-        <TabsContent
-          value="sync"
-          forceMount
-          hidden={pane !== "sync"}
-          className="pt-2"
-        >
-          <ConfigSyncSettings />
-        </TabsContent>
+        <section className="rounded-xl border bg-card p-4">
+          <Tabs
+            value={pane}
+            onValueChange={(next) => setPane(next as DataSyncPane)}
+          >
+            {/* `min-w-0` + `truncate`: "Konfigurationssynchronisierung" next to two
+                more labels overflows a narrow settings pane otherwise. */}
+            <TabsList className="w-full">
+              <TabsTrigger value="sync" className="min-w-0 flex-1">
+                <CloudUpload className="h-3.5 w-3.5" />
+                <span className="min-w-0 truncate">{tSync("title")}</span>
+              </TabsTrigger>
+              <TabsTrigger value="backup" className="min-w-0 flex-1">
+                <Download className="h-3.5 w-3.5" />
+                <span className="min-w-0 truncate">
+                  {tBackup("tabs.backup")}
+                </span>
+              </TabsTrigger>
+              <TabsTrigger value="restore" className="min-w-0 flex-1">
+                <Upload className="h-3.5 w-3.5" />
+                <span className="min-w-0 truncate">
+                  {tBackup("tabs.restore")}
+                </span>
+              </TabsTrigger>
+            </TabsList>
 
-        {/* Renders the `backup` and `restore` panels of this same strip. */}
-        <BackupSettings pane={pane} />
-      </Tabs>
-    </SettingsSection>
+            <TabsContent
+              value="sync"
+              forceMount
+              hidden={pane !== "sync"}
+              className="pt-2"
+            >
+              <ConfigSyncSettings />
+            </TabsContent>
+
+            {/* Renders the `backup` and `restore` panels of this same strip. */}
+            <BackupSettings pane={pane} />
+          </Tabs>
+        </section>
+      </div>
+    </ScrollArea>
   )
 }

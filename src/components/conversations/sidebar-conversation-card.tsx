@@ -6,8 +6,10 @@ import {
   useCallback,
   useSyncExternalStore,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type FocusEvent,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react"
 import {
   AtSign,
@@ -27,11 +29,29 @@ import {
   ListChecks,
   Share2,
   MoreHorizontal,
+  ExternalLink,
+  Bookmark,
+  BookmarkMinus,
+  BookmarkPlus,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { useTabStore } from "@/contexts/tab-context"
 import { emitAttachSessionToSession } from "@/lib/session-attachment-events"
+import { conversationDeepLinkPath } from "@/lib/deep-link"
+import {
+  setConversationDragActive,
+  writeConversationDragData,
+} from "@/lib/conversation-dnd"
+import { isDesktop } from "@/lib/transport"
+import { isIosShell } from "@/lib/transport/detect"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import {
+  removeManualWorking,
+  useIsManualWorking,
+} from "@/stores/working-scope-store"
+import { heldInWorking, listableInWorking } from "./sidebar-working-scope"
+import { putInWorking } from "./use-working-scope"
 import type { DbConversationSummary, ConversationStatus } from "@/lib/types"
 import { MANUAL_STATUS_ORDER } from "@/lib/types"
 import {
@@ -232,6 +252,9 @@ interface SidebarConversationCardProps {
   isSelected: boolean
   isOpenInTab?: boolean
   timeLabel?: string
+  /** Cowork: the row is drawn in the sidebar's "Working" scope, where a
+   *  session the user put there by hand carries a small mark saying so. */
+  inWorkingScope?: boolean
   onSelect: (id: number, agentType: string, folderId: number) => void
   onDoubleClick?: (id: number, agentType: string, folderId: number) => void
   onRename: (id: number, newTitle: string) => Promise<void>
@@ -266,6 +289,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   isSelected,
   isOpenInTab = false,
   timeLabel,
+  inWorkingScope = false,
   onSelect,
   onDoubleClick,
   onRename,
@@ -473,6 +497,85 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
     },
     [conversation, onStatusChange]
   )
+  // "Open in new tab": browsers only (the desktop app has no browser tabs, the
+  // iOS shell would load the link over this page) and roots only (the link is
+  // checked against the root conversation list). The link reopens a folder that
+  // is closed, which every other tab would then see, so a row whose folder is
+  // closed (a pinned one) does not offer it. A chat's hidden folder is never in
+  // the list and reopening it shows nowhere.
+  const folderOpen = useAppWorkspaceStore((s) =>
+    s.folders.some((f) => f.id === conversation.folder_id)
+  )
+  const canOpenInNewTab =
+    !isSubsession &&
+    (folderOpen || conversation.kind === "chat") &&
+    !isDesktop() &&
+    !isIosShell()
+  const handleOpenInNewTab = useCallback(() => {
+    // `noopener`: the new tab gets no handle on this page.
+    window.open(
+      conversationDeepLinkPath({
+        folderId: conversation.folder_id,
+        conversationId: conversation.id,
+        agent: conversation.agent_type,
+      }),
+      "_blank",
+      "noopener"
+    )
+  }, [conversation.folder_id, conversation.id, conversation.agent_type])
+  // Cowork: the sidebar's "Working" scope, by hand. Offered where the scope
+  // can list the row (a root whose folder is open, a chat, or a pinned one).
+  // A session its own state keeps there cannot be taken out; it can still be
+  // put there by hand, so it stays once it is done and accepted.
+  const manualWorking = useIsManualWorking(conversation.id)
+  const canSetWorking =
+    !isSubsession && listableInWorking(conversation, folderOpen)
+  const heldWorking = heldInWorking(awaiting != null, status, backgroundMark)
+  const handleMoveToWorking = useCallback(
+    () => putInWorking(conversation.id),
+    [conversation.id]
+  )
+  // Taking it out accepts it too: finished and not yet accepted, the row
+  // would stay in the scope on its own state, and the click would look lost.
+  const handleRemoveFromWorking = useCallback(() => {
+    removeManualWorking(conversation.id)
+    if (isUnread) {
+      markConversationAccepted(conversation.id, conversation.updated_at)
+    }
+  }, [conversation.id, conversation.updated_at, isUnread])
+  // The desktop webview takes the OS drop before the page sees it (the main
+  // window keeps Tauri's drag-drop handler, see the file tree's `onEntryDragEnd`):
+  // a `drop` never reaches the Working tab there. So no drag on desktop — the
+  // menu does the same.
+  const canDragToWorking = canSetWorking && !isDesktop()
+  // Dragging the row onto the scope switch's "Working" tab does the same as
+  // "Move to Working". Mouse only: the row becomes draggable on a mouse press
+  // and stops being so on any other — a finger's long press opens the menu,
+  // and a draggable element would start a drag under it instead. Set on the
+  // element directly so no row re-renders for it.
+  const handleRowPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.currentTarget.draggable =
+        canDragToWorking && event.pointerType === "mouse"
+    },
+    [canDragToWorking]
+  )
+  const handleRowDragStart = useCallback(
+    (event: ReactDragEvent<HTMLDivElement>) => {
+      if (!canDragToWorking) {
+        event.preventDefault()
+        return
+      }
+      writeConversationDragData(event.dataTransfer, conversation.id)
+      event.dataTransfer.effectAllowed = "copy"
+      setHoverOpen(false)
+      setConversationDragActive(true)
+    },
+    [canDragToWorking, conversation.id]
+  )
+  const handleRowDragEnd = useCallback(() => {
+    setConversationDragActive(false)
+  }, [])
   // "Accepted" is the only way to clear unread; viewing never does.
   const handleUnreadMenuSelect = useCallback(() => {
     if (isUnread) {
@@ -541,6 +644,9 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                 // 弹出系统的长按菜单（#1334）。
                 className="relative h-[2rem] select-none [-webkit-touch-callout:none]"
                 data-conv-key={`${conversation.agent_type}:${conversation.id}`}
+                onPointerDown={handleRowPointerDown}
+                onDragStart={handleRowDragStart}
+                onDragEnd={handleRowDragEnd}
                 // Per-level indent: shift the shared rail axis right by one step per
                 // depth. Root rows (depth 0) leave the var untouched so they inherit
                 // the list's `--conv-rail-axis: 0.875rem` and render exactly as
@@ -773,6 +879,20 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                           <UnreadDot ending={unreadEnding} />
                         </span>
                       )}
+                      {/* Cowork: in the Working scope by the user's hand, so
+                      it stays whatever its state. */}
+                      {inWorkingScope && manualWorking && !isSubsession && (
+                        <span
+                          data-working-manual=""
+                          title={tSidebar("workingManualMark")}
+                          className="mr-1.5 inline-flex text-muted-foreground"
+                        >
+                          <Bookmark className="h-3 w-3" aria-hidden="true" />
+                          <span className="sr-only">
+                            {tSidebar("workingManualMark")}
+                          </span>
+                        </span>
+                      )}
                       {goalOpen && (
                         <span className="mr-1.5 inline-flex">
                           <SidebarGoalBadge goal={goal} />
@@ -935,6 +1055,24 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                 </ContextMenuItem>
                 <ContextMenuSeparator />
               </>
+            )}
+            {canOpenInNewTab && (
+              <ContextMenuItem onSelect={handleOpenInNewTab}>
+                <ExternalLink className="h-4 w-4" />
+                {t("openInNewTab")}
+              </ContextMenuItem>
+            )}
+            {canSetWorking && !manualWorking && (
+              <ContextMenuItem onSelect={handleMoveToWorking}>
+                <BookmarkPlus className="h-4 w-4" />
+                {t("moveToWorking")}
+              </ContextMenuItem>
+            )}
+            {canSetWorking && manualWorking && !heldWorking && (
+              <ContextMenuItem onSelect={handleRemoveFromWorking}>
+                <BookmarkMinus className="h-4 w-4" />
+                {t("removeFromWorking")}
+              </ContextMenuItem>
             )}
             {/* A Loop row is Jenny's record of the folder: its title follows
                 the run, the next sync would bring a deleted row back, and it

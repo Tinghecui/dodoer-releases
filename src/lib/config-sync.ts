@@ -19,6 +19,7 @@
 
 import { isLocalDesktop } from "./platform"
 import { getTransport } from "./transport"
+import type { AppCommandError } from "./types"
 
 /** Stable domain ids, matching `domains::CONFIG_DOMAINS` in Rust. */
 export const CONFIG_DOMAIN_IDS = [
@@ -101,6 +102,9 @@ export interface ConfigSyncSettingsView {
    *  The manifest stays plaintext either way. */
   encrypt: boolean
   hasPassphrase: boolean
+  /** Why the stored password or passphrase could not be read. `hasPassword`
+   *  is `false` then without anything being gone. Older servers leave it out. */
+  credentialsError?: AppCommandError | null
   remoteDir: string
   profile: string
   autoSync: boolean

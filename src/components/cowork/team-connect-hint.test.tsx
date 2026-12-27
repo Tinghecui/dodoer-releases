@@ -183,7 +183,9 @@ describe("远程窗口回 signedOut：提示从门户重新连一次", () => {
     await probe()
     expect(hint()).not.toBeNull()
     expect(hint()!.textContent).toContain("Open in desktop app")
-    expect(document.querySelector("[data-team-scope-switch]")).toBeNull()
+    // 切换还在（「我的 / 工作中」不靠团队功能），团队的两档不画。
+    expect(document.querySelector('[data-team-scope="shared"]')).toBeNull()
+    expect(document.querySelector('[data-team-scope="team"]')).toBeNull()
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull()
     unmount()
 
@@ -284,7 +286,9 @@ describe("网页版回 signedOut：保持原样，不提示", () => {
       reason: "signed_out",
     })
     expect(hint()).toBeNull()
-    expect(document.querySelector("[data-team-scope-switch]")).toBeNull()
+    // 切换还在（「我的 / 工作中」不靠团队功能），团队的两档不画。
+    expect(document.querySelector('[data-team-scope="shared"]')).toBeNull()
+    expect(document.querySelector('[data-team-scope="team"]')).toBeNull()
   })
 })
 
@@ -319,7 +323,9 @@ describe("本机窗口：照旧不显示", () => {
       code: "unknown",
     })
     expect(hint()).toBeNull()
-    expect(document.querySelector("[data-team-scope-switch]")).toBeNull()
+    // 切换还在（「我的 / 工作中」不靠团队功能），团队的两档不画。
+    expect(document.querySelector('[data-team-scope="shared"]')).toBeNull()
+    expect(document.querySelector('[data-team-scope="team"]')).toBeNull()
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull()
     expect(screen.queryByRole("button", { name: /^Inbox/ })).toBeNull()
   })

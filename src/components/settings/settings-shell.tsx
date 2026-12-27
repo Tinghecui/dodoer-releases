@@ -9,26 +9,28 @@ import {
   type ReactNode,
 } from "react"
 import {
+  Bell,
   Bot,
   BookOpenText,
-  Boxes,
   ChevronLeft,
   Bubbles,
   Compass,
+  DatabaseBackup,
   FileSpreadsheet,
   GitBranch,
   Globe,
   Keyboard,
+  Loader2,
   Menu,
+  Newspaper,
   MonitorCloud,
   MessageSquareText,
   MonitorCog,
   SendHorizontal,
   Palette,
   PlugZap,
-  Server,
   Settings,
-  SlidersHorizontal,
+  SquareTerminal,
   UserCog,
   UserRound,
 } from "lucide-react"
@@ -44,6 +46,8 @@ import {
   leaveSettingsToWorkspace,
   wasOpenedInPage,
 } from "@/lib/in-page-navigation"
+import { agentsTabSearch, normalizeAgentsTab } from "@/lib/agents-routes"
+import { leaveWithGuard } from "@/lib/leave-guard"
 import {
   detectEnvironment,
   isIosShell,
@@ -56,51 +60,59 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { useHideDesktopOnly } from "@/hooks/use-hide-desktop-only"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { SettingsPageUnavailable } from "@/components/cowork/settings-page-unavailable"
+import {
+  ChangelogDot,
+  useSettingsButtonHint,
+} from "@/components/cowork/changelog-hint"
 import { useTeamAdminAccess } from "@/lib/cowork/admin"
+import { useCoworkText } from "@/lib/cowork/i18n"
+import { useCoworkIdentity } from "@/lib/cowork/identity"
 import { useCoworkInfo, useCoworkInfoLoaded } from "@/lib/cowork/info"
 import { brandTitle } from "@/lib/cowork/brand"
 import { useDocumentTitle } from "@/lib/cowork/document-title"
+import { settingsTargetFor, type SettingsTarget } from "@/lib/settings-scope"
 import {
-  hasServerSettings,
-  settingsTargetFor,
-  type SettingsScope,
-  type SettingsTarget,
-} from "@/lib/settings-scope"
+  isSettingsPageListed,
+  type SettingsPageKey,
+} from "@/lib/settings-paths"
+import { updatesMayBeManaged } from "@/components/cowork/managed-updates"
+import { ScopeMarkInMenu } from "@/components/settings/scope-mark"
+import { SettingsNavContext } from "@/components/settings/settings-nav-context"
+import { SettingsRedirect } from "@/components/settings/settings-redirect"
 import {
-  useAppLabel,
   useServerLabel,
   useSettingsTarget,
 } from "@/components/settings/settings-scope"
+import {
+  useChangelogUnseen,
+  useHasChangelog,
+} from "@/stores/cowork-changelog-store"
+
+/** 菜单的组，按「想做什么」分，从上到下就是这个次序；没有页的组不画。 */
+const SETTINGS_NAV_GROUPS = [
+  // 我是谁，有事怎么找我
+  "mine",
+  // 看着、按着顺手
+  "interface",
+  // 让它按我的方式干活
+  "ai",
+  // 我和智能体都要用的东西
+  "environment",
+  // 管别人
+  "team",
+  // 更新、备份、出毛病了
+  "maintenance",
+] as const
+
+type SettingsNavGroup = (typeof SETTINGS_NAV_GROUPS)[number]
 
 interface SettingsNavItem {
   href: string
-  labelKey:
-    | "account"
-    | "general"
-    | "appearance"
-    | "agents"
-    | "model_providers"
-    | "mcp"
-    | "skills"
-    | "skill_packs"
-    | "collaboration"
-    | "team_admin"
-    | "browser"
-    | "computer_use"
-    | "quick_messages"
-    | "shortcuts"
-    | "version_control"
-    | "chat_channels"
-    | "system"
-    | "web_service"
-    | "logs"
+  labelKey: SettingsPageKey
   icon: ComponentType<{ className?: string }>
-  scope: SettingsScope
+  group: SettingsNavGroup
 }
 
-// Filed by where a page's settings are kept (`lib/settings-scope.ts`): this
-// computer's app first, then the daemon the window talks to. The nav shows
-// the two groups under their own headings, in this order.
 const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
   // CoTeam 的账户和 iOS 壳里的服务器管理（#1986）：只在门户模式或 iOS 壳里
   // 有，见 `settingsNavItemsFor` 的 `account`。
@@ -108,79 +120,85 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     href: "/settings/account",
     labelKey: "account",
     icon: UserRound,
-    scope: "app",
+    group: "mine",
+  },
+  {
+    href: "/settings/notifications",
+    labelKey: "notifications",
+    icon: Bell,
+    group: "mine",
+  },
+  {
+    href: "/settings/chat-channels",
+    labelKey: "chat_channels",
+    icon: SendHorizontal,
+    group: "mine",
   },
   {
     href: "/settings/appearance",
     labelKey: "appearance",
     icon: Palette,
-    scope: "app",
-  },
-  {
-    href: "/settings/general",
-    labelKey: "general",
-    icon: SlidersHorizontal,
-    scope: "app",
+    group: "interface",
   },
   {
     href: "/settings/shortcuts",
     labelKey: "shortcuts",
     icon: Keyboard,
-    scope: "app",
-  },
-  {
-    href: "/settings/browser",
-    labelKey: "browser",
-    icon: Compass,
-    scope: "app",
-  },
-  {
-    href: "/settings/computer-use",
-    labelKey: "computer_use",
-    icon: MonitorCog,
-    scope: "app",
-  },
-  {
-    href: "/settings/system",
-    labelKey: "system",
-    icon: Settings,
-    scope: "app",
+    group: "interface",
   },
   {
     href: "/settings/agents",
     labelKey: "agents",
     icon: Bot,
-    scope: "server",
-  },
-  {
-    href: "/settings/model-providers",
-    labelKey: "model_providers",
-    icon: Server,
-    scope: "server",
-  },
-  {
-    href: "/settings/mcp",
-    labelKey: "mcp",
-    icon: PlugZap,
-    scope: "server",
+    group: "ai",
   },
   {
     href: "/settings/skills",
     labelKey: "skills",
     icon: BookOpenText,
-    scope: "server",
+    group: "ai",
   },
   {
-    href: "/settings/skill-packs",
-    labelKey: "skill_packs",
-    icon: Boxes,
-    scope: "server",
+    href: "/settings/mcp",
+    labelKey: "mcp",
+    icon: PlugZap,
+    group: "ai",
   },
   {
     href: "/settings/collaboration",
     labelKey: "collaboration",
     icon: Bubbles,
-    scope: "server",
+    group: "ai",
+  },
+  {
+    href: "/settings/quick-messages",
+    labelKey: "quick_messages",
+    icon: MessageSquareText,
+    group: "ai",
+  },
+  {
+    href: "/settings/terminal",
+    labelKey: "terminal",
+    icon: SquareTerminal,
+    group: "environment",
+  },
+  {
+    href: "/settings/version-control",
+    labelKey: "version_control",
+    icon: GitBranch,
+    group: "environment",
+  },
+  {
+    href: "/settings/browser",
+    labelKey: "browser",
+    icon: Compass,
+    group: "environment",
+  },
+  {
+    href: "/settings/computer-use",
+    labelKey: "computer_use",
+    icon: MonitorCog,
+    group: "environment",
   },
   // CoTeam 的团队管理（#1882）：只有兼管理员的员工和组长看得到，见
   // `settingsNavItemsFor` 的 `teamAdmin`。
@@ -188,54 +206,51 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     href: "/settings/team-admin",
     labelKey: "team_admin",
     icon: UserCog,
-    scope: "server",
+    group: "team",
   },
   {
-    href: "/settings/quick-messages",
-    labelKey: "quick_messages",
-    icon: MessageSquareText,
-    scope: "server",
+    href: "/settings/system",
+    labelKey: "system",
+    icon: Settings,
+    group: "maintenance",
   },
   {
-    href: "/settings/chat-channels",
-    labelKey: "chat_channels",
-    icon: SendHorizontal,
-    scope: "server",
-  },
-  {
-    href: "/settings/version-control",
-    labelKey: "version_control",
-    icon: GitBranch,
-    scope: "server",
+    href: "/settings/data",
+    labelKey: "data",
+    icon: DatabaseBackup,
+    group: "maintenance",
   },
   {
     href: "/settings/web-service",
     labelKey: "web_service",
     icon: Globe,
-    scope: "server",
+    group: "maintenance",
   },
   {
     href: "/settings/logs",
     labelKey: "logs",
     icon: FileSpreadsheet,
-    scope: "server",
+    group: "maintenance",
+  },
+  // CoTeam 的更新日志：控制面有内容才有，见 `settingsNavItemsFor` 的
+  // `changelog`。
+  {
+    href: "/settings/changelog",
+    labelKey: "changelog",
+    icon: Newspaper,
+    group: "maintenance",
   },
 ]
-
-// 只在电脑上有用的设置页（#1335）：手机布局下导航不列，直接打开地址时显示
-// 「请在电脑上使用」。
-const DESKTOP_ONLY_SETTINGS: ReadonlySet<SettingsNavItem["labelKey"]> = new Set(
-  ["shortcuts", "computer_use", "web_service", "browser"]
-)
 
 interface SettingsShellProps {
   children: ReactNode
 }
 
 /**
- * The nav for one runtime. Only one entry is runtime-bound: the Web service
- * page configures the server a web client is already talking to, and there is
- * no such server to configure from inside it.
+ * The nav for one runtime. Two entries are runtime-bound: the Web service
+ * page configures the server a web client (or a window bound to a server) is
+ * already talking to, and there is no such server to configure from inside
+ * it; Computer use works in the desktop app alone.
  *
  * The Browser page is deliberately not on that list. Most of what it holds is
  * a desktop browser engine, but site rules, what a server starting in a
@@ -250,23 +265,33 @@ interface SettingsShellProps {
  *
  * `account`：门户模式或在 iOS 壳里（#1986，和账户菜单 `CoworkAccountMenu`
  * 显示的条件一样）；不是时没有「账户」这一项。
+ *
+ * `updatesManaged`：网页版、更新由管理员管（`updatesMayBeManaged`）；这时
+ * 「系统」页是空的，没有这一项。
+ *
+ * `changelog`：控制面有更新日志的内容（`useHasChangelog`）；没有时没有这一项。
  */
 export function settingsNavItemsFor(
   env: TransportEnvironment,
   target: SettingsTarget = settingsTargetFor(env, null, null),
   mobile = false,
   teamAdmin = false,
-  account = false
+  account = false,
+  updatesManaged = false,
+  changelog = false
 ): SettingsNavItem[] {
-  return SETTINGS_NAV_ITEMS.filter(
-    (item) =>
-      !(item.labelKey === "web_service" && env === "web") &&
-      !(item.labelKey === "team_admin" && !teamAdmin) &&
-      !(item.labelKey === "account" && !account) &&
-      !(mobile && DESKTOP_ONLY_SETTINGS.has(item.labelKey)) &&
-      // An app running without a local daemon (`CODEG_DESKTOP_DAEMON=
-      // client`): only the app's own pages are anyone's settings there.
-      (item.scope === "app" || hasServerSettings(target))
+  // 规则在 lib/settings-paths.ts：提示里的「设置 → 某页」也问同一个函数
+  return SETTINGS_NAV_ITEMS.filter((item) =>
+    isSettingsPageListed(
+      item.labelKey,
+      env,
+      target,
+      mobile,
+      teamAdmin,
+      account,
+      updatesManaged,
+      changelog
+    )
   )
 }
 
@@ -288,14 +313,22 @@ export function isSettingsPageHidden(
   target: SettingsTarget = settingsTargetFor(env, null, null),
   mobile = false,
   teamAdmin = false,
-  account = false
+  account = false,
+  updatesManaged = false,
+  changelog = false
 ): boolean {
   const path = normalizePath(pathname)
   return (
     SETTINGS_NAV_ITEMS.some((item) => isNavPage(path, item.href)) &&
-    !settingsNavItemsFor(env, target, mobile, teamAdmin, account).some((item) =>
-      isNavPage(path, item.href)
-    )
+    !settingsNavItemsFor(
+      env,
+      target,
+      mobile,
+      teamAdmin,
+      account,
+      updatesManaged,
+      changelog
+    ).some((item) => isNavPage(path, item.href))
   )
 }
 
@@ -305,6 +338,8 @@ function isNavPage(path: string, href: string): boolean {
 
 const TEAM_ADMIN_HREF = "/settings/team-admin"
 const ACCOUNT_HREF = "/settings/account"
+const SYSTEM_HREF = "/settings/system"
+const CHANGELOG_HREF = "/settings/changelog"
 
 function isWindowsRuntime(): boolean {
   if (typeof navigator === "undefined") return false
@@ -315,8 +350,9 @@ function isWindowsRuntime(): boolean {
 
 // 只对打开的那一页有用的参数，左侧导航换页时不带走。`focus` 是「打开时
 // 滚到哪张卡片」（侧栏 Chrome 面板带 `?focus=chrome`）：带到别的页再点回
-// 浏览器页，又会被滚过去（#983）。
-const PAGE_ONLY_PARAMS = ["focus"]
+// 浏览器页，又会被滚过去（#983）。`tab` 是这一页停在哪个标签，几页都用这个
+// 名字，带过去会落到别的页的标签上。
+const PAGE_ONLY_PARAMS = ["focus", "tab"]
 
 /** 点了分类、路由一直没落地时，过这么久把选中还给实际的分类（#2740） */
 const PENDING_NAV_TIMEOUT_MS = 3000
@@ -330,8 +366,23 @@ export function settingsNavSearch(search: string): string {
   return rest ? `?${rest}` : ""
 }
 
+/** 还没问到这一页有没有：和各设置页自己在读时一个样子 */
+function PageReading() {
+  const t = useTranslations("Folder.common")
+  return (
+    <div
+      role="status"
+      className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"
+    >
+      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+      {t("loading")}
+    </div>
+  )
+}
+
 export function SettingsShell({ children }: SettingsShellProps) {
   const t = useTranslations("SettingsShell")
+  const ct = useCoworkText()
   const pathname = usePathname()
   const router = useRouter()
   const normalizedPathname = normalizePath(pathname)
@@ -341,15 +392,20 @@ export function SettingsShell({ children }: SettingsShellProps) {
   // 设置窗口自己探一次 CoTeam 的 status（#1882）：undefined 是还在探
   const teamAccess = useTeamAdminAccess()
   const teamAdmin = Boolean(teamAccess)
+  // 更新日志跟着同一次 status 回来
+  const hasChangelog = useHasChangelog()
+  const changelogUnseen = useChangelogUnseen()
+  const menuHint = useSettingsButtonHint(t("title"), false)
   // 「账户」（#1986）：门户模式或 iOS 壳里才有，和账户菜单的条件一样
   const coworkInfo = useCoworkInfo()
   const coworkInfoLoaded = useCoworkInfoLoaded()
   const iosShell = isIosShell()
   const account = coworkInfo?.portal === true || iosShell
+  // 各页「跟着你的账户」的标记画自己名字的首字：谁也不知道时在这里探一次
+  useCoworkIdentity(coworkInfo?.portal === true)
 
   const target = useSettingsTarget()
   const serverLabel = useServerLabel(target)
-  const appLabel = useAppLabel(target)
   // A remote window's settings are titled with the server they edit, so two
   // settings windows side by side tell themselves apart (the native title is
   // set the same way, `open_settings_window`).
@@ -386,6 +442,18 @@ export function SettingsShell({ children }: SettingsShellProps) {
       const current = normalizePath(window.location.pathname)
       if (current === target) {
         setNavOpen(false)
+        // 停在「模型供应商」标签时点「智能体」：回到第一个标签，和点标签一样不加
+        // 历史。「技能」的标签不跟着地址走，不在这里换。
+        const { search } = window.location
+        const tab = new URLSearchParams(search).get("tab")
+        if (
+          target === "/settings/agents" &&
+          normalizeAgentsTab(tab) !== "agents"
+        ) {
+          const first = `${target}${agentsTabSearch(search, "agents")}`
+          if (isWindowsRuntime()) window.location.replace(first)
+          else router.replace(first)
+        }
         return
       }
 
@@ -421,17 +489,28 @@ export function SettingsShell({ children }: SettingsShellProps) {
   )
 
   const env = detectEnvironment()
+  const updatesManaged = updatesMayBeManaged(
+    coworkInfo,
+    coworkInfoLoaded,
+    env === "tauri"
+  )
   const filteredNavItems = settingsNavItemsFor(
     env,
     target,
     hideDesktopOnly,
     teamAdmin,
-    account
+    account,
+    updatesManaged,
+    hasChangelog
   )
   // 打开设置后把导航里的每一页预取一次（#2740），切分类时不再等下载；
   // 导航里后来多出来的（团队管理、账户）出现时补上，已经预取过的不再取
   const prefetched = useRef<Set<string>>(new Set())
   const navHrefs = filteredNavItems.map((item) => item.href).join("\n")
+  const nav = {
+    hrefs: new Set(filteredNavItems.map((item) => item.href)),
+    go: navigateTo,
+  }
   useEffect(() => {
     for (const href of navHrefs.split("\n")) {
       if (!href || prefetched.current.has(href)) continue
@@ -439,31 +518,57 @@ export function SettingsShell({ children }: SettingsShellProps) {
       router.prefetch(href)
     }
   }, [router, navHrefs])
+  // status 探完了、更新日志这一项还是不知道：这次没问到（控制面停着、网断了），
+  // 不是没有。直接打开那一页时照常放出来，它自己去读：读不到说「没读到」、给重试；
+  // 读到是真没有的，它把这一项记成没有（`fetchChangelog`），这里就换成「不可用」。
+  // 菜单里不因此多一项。只连本机的桌面版没有控制面可问，不算。
+  const changelogUnasked =
+    hasChangelog === undefined &&
+    teamAccess === null &&
+    (env === "web" || target.kind === "remote")
   const pageHidden = isSettingsPageHidden(
     pathname,
     env,
     target,
     hideDesktopOnly,
     teamAdmin,
-    account
+    account,
+    updatesManaged,
+    hasChangelog || changelogUnasked
   )
-  // 直接打开团队管理、status 还没探回来：先什么都不画，不闪「不可用」。
+  // 直接打开团队管理、status 还没探回来：先说「正在读」，不闪「不可用」。
   // 「账户」同理：服务器信息还没回来、又不在 iOS 壳里时还不知道是不是门户。
+  // 「系统」也是：还不知道更新归谁管。手机上不用等，那边总是没有。
   const pageProbing =
     (teamAccess === undefined &&
       isNavPage(normalizedPathname, TEAM_ADMIN_HREF)) ||
+    (hasChangelog === undefined &&
+      teamAccess === undefined &&
+      isNavPage(normalizedPathname, CHANGELOG_HREF)) ||
     (!account &&
       !coworkInfoLoaded &&
-      isNavPage(normalizedPathname, ACCOUNT_HREF))
+      isNavPage(normalizedPathname, ACCOUNT_HREF)) ||
+    (updatesManaged &&
+      !coworkInfoLoaded &&
+      !hideDesktopOnly &&
+      isNavPage(normalizedPathname, SYSTEM_HREF))
+  // 「系统」在这里是空的：原来最常来这里换的语言在「外观」，带过去
+  const systemMoved = pageHidden && isNavPage(normalizedPathname, SYSTEM_HREF)
   // 只因为是手机才藏的页：说「请在电脑上使用」，不说「这里不可用」
   const pageDesktopOnly =
     pageHidden &&
-    !isSettingsPageHidden(pathname, env, target, false, teamAdmin, account)
-  const navGroups: { scope: SettingsScope; label: string }[] = [
-    { scope: "app", label: appLabel },
-    { scope: "server", label: serverLabel },
-  ]
+    !isSettingsPageHidden(
+      pathname,
+      env,
+      target,
+      false,
+      teamAdmin,
+      account,
+      false,
+      hasChangelog || changelogUnasked
+    )
 
+  const changelogHint = ct("changelogHint", { count: String(changelogUnseen) })
   const renderNavItem = (item: SettingsNavItem) => {
     const Icon = item.icon
     const translationKey = `nav.${item.labelKey}` as const
@@ -480,13 +585,24 @@ export function SettingsShell({ children }: SettingsShellProps) {
         size="sm"
         className={cn("w-full justify-start px-2")}
         type="button"
-        onClick={() => navigateTo(item.href)}
+        // 页面上有没保存的改动时先问（技能编辑器）
+        onClick={() => leaveWithGuard(() => navigateTo(item.href))}
         aria-current={active ? "page" : undefined}
       >
-        <span className="inline-flex items-center gap-1">
+        {/* 放不下时截断名字，右边的标记留着（西语的「团队管理」比菜单栏宽） */}
+        <span className="inline-flex min-w-0 items-center gap-1">
           <Icon className="h-3.5 w-3.5" />
-          {t(translationKey)}
+          <span className="truncate">{t(translationKey)}</span>
         </span>
+        {item.labelKey === "team_admin" && <ScopeMarkInMenu />}
+        {item.labelKey === "changelog" && changelogUnseen > 0 && (
+          <span
+            data-changelog-dot=""
+            role="img"
+            aria-label={changelogHint}
+            className="ms-auto size-2 shrink-0 rounded-full bg-[var(--st-unread)]"
+          />
+        )}
       </Button>
     )
   }
@@ -495,26 +611,19 @@ export function SettingsShell({ children }: SettingsShellProps) {
     <div className="flex min-h-0 flex-1 flex-col">
       <ScrollArea className="min-h-0 flex-1">
         <nav className="space-y-3">
-          {navGroups.map((group) => {
+          {SETTINGS_NAV_GROUPS.map((group) => {
             const items = filteredNavItems.filter(
-              (item) => item.scope === group.scope
+              (item) => item.group === group
             )
             if (items.length === 0) return null
             return (
               <div
-                key={group.scope}
+                key={group}
                 className="space-y-1"
-                data-settings-scope={group.scope}
+                data-settings-group={group}
               >
-                <div
-                  className="truncate px-2 pb-1 text-2xs font-medium text-muted-foreground"
-                  title={
-                    group.scope === "server" && target.kind === "remote"
-                      ? target.serverUrl
-                      : undefined
-                  }
-                >
-                  {group.label}
+                <div className="truncate px-2 pb-1 text-2xs font-medium text-muted-foreground">
+                  {t(`group.${group}`)}
                 </div>
                 {items.map(renderNavItem)}
               </div>
@@ -538,20 +647,23 @@ export function SettingsShell({ children }: SettingsShellProps) {
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-8 w-8"
+                className="relative h-8 w-8"
                 onClick={() => setNavOpen(true)}
+                aria-label={menuHint.label}
               >
                 <Menu className="h-4 w-4" />
+                {menuHint.dot && <ChangelogDot />}
               </Button>
             </div>
           ) : env === "web" && !iosShell && !wasOpenedInPage() ? (
             // 宽屏网页版（工作区另开的、直接用地址打开的）：返回按钮不显示，
-            // 放一个带字的「返回工作区」（#3244）
+            // 放一个带字的「返回工作区」（#3244）。和左边的菜单一样，页面上有
+            // 没保存的改动时先问
             <Button
               variant="ghost"
               size="sm"
               className="h-8 gap-1 px-2"
-              onClick={leaveSettingsToWorkspace}
+              onClick={() => leaveWithGuard(leaveSettingsToWorkspace)}
             >
               <ChevronLeft className="h-4 w-4" />
               {t("backToWorkspace")}
@@ -609,12 +721,18 @@ export function SettingsShell({ children }: SettingsShellProps) {
         )}
 
         <section className="flex-1 min-w-0 min-h-0 overflow-hidden">
-          {pageProbing ? null : pageDesktopOnly ? (
+          {pageProbing ? (
+            <PageReading />
+          ) : systemMoved ? (
+            <SettingsRedirect to="/settings/appearance" />
+          ) : pageDesktopOnly ? (
             <DesktopOnlyNotice />
           ) : pageHidden ? (
             <SettingsPageUnavailable managed={env === "web"} />
           ) : (
-            children
+            <SettingsNavContext.Provider value={nav}>
+              {children}
+            </SettingsNavContext.Provider>
           )}
         </section>
       </div>

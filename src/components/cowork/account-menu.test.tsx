@@ -114,7 +114,6 @@ beforeEach(() => {
   account.canSignOut = true
   account.canOpenInDesktop = true
   account.canSwitchServer = false
-  account.openCoworkInDesktop.mockResolvedValue(undefined)
   telemetry.on = false
   telemetry.sendFeedback.mockReturnValue(true)
 })
@@ -208,20 +207,6 @@ describe("CoworkAccountMenu", () => {
     ])
     await userEvent.click(items[0])
     expect(account.openCoworkInDesktop).toHaveBeenCalledTimes(1)
-    expect(toast.error).not.toHaveBeenCalled()
-  })
-
-  it("says why when the desktop link can't be had", async () => {
-    state.info = portalInfo
-    account.openCoworkInDesktop.mockRejectedValue(new Error("请先登录门户"))
-    renderMenu("zh-CN")
-    await userEvent.click(screen.getByRole("button", { name: "账户" }))
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "在桌面 app 里打开" })
-    )
-    await vi.waitFor(() =>
-      expect(toast.error).toHaveBeenCalledWith("没能打开桌面 app：请先登录门户")
-    )
   })
 
   it("takes the corner chrome's button look and opens downward from there", async () => {

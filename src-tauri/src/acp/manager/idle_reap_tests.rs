@@ -47,7 +47,7 @@ async fn keepalive_between_pick_and_removal_keeps_the_connection() {
 
     let n = mgr
         .sweep_idle_with_gap(Duration::from_secs(300), async {
-            assert!(mgr.touch("kept").await, "keepalive must land");
+            assert!(mgr.touch("kept", true).await, "keepalive must land");
         })
         .await;
 

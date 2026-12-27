@@ -30,18 +30,18 @@ use serde::Serialize;
 use tokio::sync::Mutex;
 
 use crate::acp::registry::all_acp_agents;
-use crate::acp::types::{AgentSkillLayout, AgentSkillScope};
+use crate::acp::types::{AgentSkillLayout, AgentSkillScope, SaveAnyway};
 use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::commands::acp::{
-    locate_existing_skill_across_dirs, preferred_scope_skill_dir, read_skill_description,
-    read_skill_head, remove_skill_entry, scoped_skill_dirs, skill_storage_spec, validate_skill_id,
-    SkillStorageSpec,
+    locate_existing_skill_across_dirs, overwrite_skill_file, preferred_scope_skill_dir,
+    read_skill_description, read_skill_head, remove_skill_entry, scoped_skill_dirs,
+    skill_storage_spec, validate_skill_id, Overwrite, SkillStorageSpec,
 };
 // Reuse the generic filesystem link primitives, link-state DTOs and the shared
 // central store from experts (the same boundary science/office use).
 use crate::commands::experts::{
-    central_experts_dir, classify_link, create_link_raw, path_is_symlink, read_link_target,
-    ExpertInstallStatus, ExpertLinkState, LinkOp, LinkOpResult,
+    central_experts_dir, classify_link, clear_dangling_link, create_link_raw, path_is_symlink,
+    read_link_target, ExpertInstallStatus, ExpertLinkState, LinkOp, LinkOpResult,
 };
 use crate::models::agent::AgentType;
 
@@ -53,9 +53,20 @@ pub enum CustomSkillsError {
     NotFound(String),
     #[error("a skill with id '{0}' already exists")]
     AlreadyExists(String),
+    /// The skill's file is not what the client opened: someone else saved it in
+    /// between. Worded like `AcpError::SkillChanged`.
+    #[error("this skill was changed since it was opened: {0}")]
+    Changed(String),
+    /// The save has no content and the skill does. Worded like
+    /// `AcpError::SkillEmptied`.
+    #[error("this save would leave the skill empty: {0}")]
+    Emptied(String),
     #[error("'{0}' is a built-in skill id and can't be used for a custom skill")]
     ReservedId(String),
-    #[error("agent does not support skills: {0:?}")]
+    #[error(
+        "agent does not support skills: {0:?}{why}",
+        why = crate::acp::claude_skill_dirs::unusable_config_dir_note(.0)
+    )]
     UnsupportedAgent(AgentType),
     #[error("a real directory already exists at '{path}' — delete or rename it first")]
     NameCollision { path: String },
@@ -79,6 +90,8 @@ impl From<CustomSkillsError> for AppCommandError {
         let code = match &err {
             CustomSkillsError::NotFound(_) => AppErrorCode::NotFound,
             CustomSkillsError::AlreadyExists(_)
+            | CustomSkillsError::Changed(_)
+            | CustomSkillsError::Emptied(_)
             | CustomSkillsError::NameCollision { .. }
             | CustomSkillsError::ForeignLink { .. } => AppErrorCode::AlreadyExists,
             CustomSkillsError::ReservedId(_)
@@ -119,6 +132,19 @@ pub struct CustomSkillItem {
     /// Best-effort one-line description from the SKILL.md frontmatter.
     pub description: Option<String>,
     pub central_path: String,
+    /// The built-in skill this is the user's changed version of, when startup
+    /// moved it aside (`<id>.user-backup-<time>`) to put the original back.
+    pub backup_of: Option<String>,
+}
+
+/// What startup puts between a built-in skill's id and the time when it moves
+/// the user's changed copy aside (`experts.rs`, `science.rs`).
+const USER_BACKUP_MARK: &str = ".user-backup-";
+
+/// The built-in skill `id` is a moved-aside copy of, if it is one.
+fn backup_of(id: &str) -> Option<String> {
+    let (original, stamp) = id.split_once(USER_BACKUP_MARK)?;
+    (!stamp.is_empty() && builtin_pack_of(original).is_some()).then(|| original.to_string())
 }
 
 /// Per-skill outcome for the batch-delete command (a `LinkOpResult` doesn't fit
@@ -196,6 +222,23 @@ fn reserved_ids() -> BTreeSet<String> {
     set
 }
 
+/// Which bundled pack owns `id`, if any — the same sources as
+/// [`reserved_ids`], named the way the Skill Packs tabs are.
+pub(crate) fn builtin_pack_of(id: &str) -> Option<&'static str> {
+    let owns = |ids: Vec<String>| ids.iter().any(|known| known == id);
+    if owns(crate::commands::experts::bundled_ids()) {
+        Some("experts")
+    } else if owns(crate::commands::science::bundled_ids()) {
+        Some("science")
+    } else if owns(crate::commands::office_tools::bundled_skill_ids()) {
+        Some("office")
+    } else if owns(crate::commands::generative_ui::reserved_skill_ids()) {
+        Some("ui")
+    } else {
+        None
+    }
+}
+
 /// Validate an id AND require it to be free of any built-in pack. Used by every
 /// authoring mutation (create/save/duplicate/import/delete).
 fn ensure_custom_id(raw: &str) -> Result<String, CustomSkillsError> {
@@ -263,6 +306,7 @@ fn build_item(id: String) -> CustomSkillItem {
     let description = read_skill_description(&md);
     CustomSkillItem {
         central_path: custom_central_path(&id).to_string_lossy().to_string(),
+        backup_of: backup_of(&id),
         name,
         description,
         id,
@@ -328,6 +372,7 @@ pub async fn custom_list() -> Result<Vec<CustomSkillItem>, CustomSkillsError> {
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn custom_list_all_install_statuses() -> Result<Vec<ExpertInstallStatus>, CustomSkillsError>
 {
+    crate::acp::claude_skill_dirs::refresh().await;
     let ids = collect_custom_ids()?;
     let agents = supported_agents();
     let mut out = Vec::with_capacity(ids.len() * agents.len());
@@ -383,6 +428,7 @@ fn link_one_locked(
     if let Some(parent) = link_path.parent() {
         fs::create_dir_all(parent)?;
     }
+    clear_dangling_link(&link_path, &central)?;
 
     let mut copy_mode = false;
     match create_link_raw(&central, &link_path) {
@@ -429,12 +475,19 @@ fn link_one_locked(
 /// Remove one custom skill's link from one agent's skill dirs. **Assumes the
 /// mutation lock is already held.** Scans ALL of the agent's global dirs to
 /// handle shared-dir agents (`~/.agents/skills`). Only ever removes OUR links
-/// (LinkedToCodeg / Broken) — foreign links and real dirs are left untouched.
+/// (LinkedToCodeg / Broken) — foreign links, dangling or not, and real dirs are
+/// left untouched.
 fn unlink_one_locked(id: &str, agent_type: AgentType) -> Result<(), CustomSkillsError> {
     let id = validate_skill_id(id).map_err(|e| CustomSkillsError::InvalidId(e.to_string()))?;
     let dirs = scoped_skill_dirs(agent_type, AgentSkillScope::Global, None)
         .map_err(|_| CustomSkillsError::UnsupportedAgent(agent_type))?;
     let central = custom_central_path(&id);
+    // The other config dir first, under the lock a carry-over takes: a link
+    // left there would be carried straight back, so one that cannot be
+    // removed fails the disable before anything else is touched.
+    let _links = crate::acp::claude_skill_dirs::links_guard();
+    crate::acp::claude_skill_dirs::unlink_in_siblings(agent_type, &id, &central)
+        .map_err(CustomSkillsError::Io)?;
 
     for dir in dirs {
         let candidate = dir.join(&id);
@@ -468,6 +521,7 @@ fn unlink_one_locked(id: &str, agent_type: AgentType) -> Result<(), CustomSkills
 /// make per-op state non-local — see the experts/science shared-dir note).
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn custom_apply_links(ops: Vec<LinkOp>) -> Result<Vec<LinkOpResult>, CustomSkillsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     let mut out = Vec::with_capacity(ops.len());
     for op in ops {
@@ -519,10 +573,15 @@ pub async fn custom_create_skill(
     Ok(build_item(id))
 }
 
+/// Save over a skill that is already there. `opened` is what its file held when
+/// the client opened it: holding anything else now, it was changed by someone
+/// else since, and is left as it is, unless the user said to save `anyway`.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn custom_save_skill(
     id: String,
     content: String,
+    opened: Option<String>,
+    anyway: Option<SaveAnyway>,
 ) -> Result<CustomSkillItem, CustomSkillsError> {
     let _guard = mutation_lock().lock().await;
     let id = ensure_custom_id(&id)?;
@@ -536,8 +595,14 @@ pub async fn custom_save_skill(
     if !dir.join("SKILL.md").is_file() {
         return Err(CustomSkillsError::NotFound(id));
     }
-    fs::write(dir.join("SKILL.md"), content.as_bytes())?;
-    Ok(build_item(id))
+    let anyway = anyway.unwrap_or_default();
+    match overwrite_skill_file(&dir.join("SKILL.md"), &content, opened.as_deref(), anyway) {
+        Ok(Overwrite::Written) => Ok(build_item(id)),
+        Ok(Overwrite::Changed) => Err(CustomSkillsError::Changed(id)),
+        Ok(Overwrite::WouldEmpty) => Err(CustomSkillsError::Emptied(id)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(CustomSkillsError::NotFound(id)),
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -623,6 +688,7 @@ pub async fn custom_import_from_agent(
     agent_type: AgentType,
     ids: Vec<String>,
 ) -> Result<Vec<CustomImportResult>, CustomSkillsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     let spec = skill_storage_spec(agent_type)
         .ok_or(CustomSkillsError::UnsupportedAgent(agent_type))?;
@@ -730,6 +796,7 @@ fn copy_markdown_as_skill(src: &Path, dst: &Path) -> Result<(), CustomSkillsErro
 pub async fn custom_delete_skills(
     ids: Vec<String>,
 ) -> Result<Vec<CustomDeleteResult>, CustomSkillsError> {
+    crate::acp::claude_skill_dirs::refresh().await;
     let _guard = mutation_lock().lock().await;
     let agents = supported_agents();
     let mut out = Vec::with_capacity(ids.len());
@@ -836,6 +903,18 @@ mod tests {
             ensure_custom_id("  my-custom-skill  ").unwrap(),
             "my-custom-skill"
         );
+    }
+
+    #[test]
+    fn a_moved_aside_copy_names_the_built_in_it_came_from() {
+        assert_eq!(
+            backup_of("brainstorming.user-backup-20261201-101500").as_deref(),
+            Some("brainstorming")
+        );
+        // Not a built-in's, or not a backup at all: the user's own skill.
+        assert_eq!(backup_of("mine.user-backup-20261201-101500"), None);
+        assert_eq!(backup_of("brainstorming.user-backup-"), None);
+        assert_eq!(backup_of("brainstorming-copy"), None);
     }
 
     #[test]
@@ -1033,7 +1112,7 @@ mod tests {
             created,
             Err(CustomSkillsError::ReservedId(_))
         ));
-        let saved = custom_save_skill("writing-plans".into(), "x".into()).await;
+        let saved = custom_save_skill("writing-plans".into(), "x".into(), None, None).await;
         assert!(matches!(saved, Err(CustomSkillsError::ReservedId(_))));
     }
 
@@ -1142,7 +1221,7 @@ mod tests {
             );
 
             let updated = "---\nname: My FS Roundtrip\n---\nnew body\n";
-            custom_save_skill(id.into(), updated.into())
+            custom_save_skill(id.into(), updated.into(), None, None)
                 .await
                 .expect("save");
             assert_eq!(fs::read_to_string(&md).unwrap(), updated);
@@ -1257,7 +1336,7 @@ mod tests {
             .unwrap();
             assert!(!listed(custom_list().await.expect("list")));
             assert!(matches!(
-                custom_save_skill(id.into(), content.into()).await,
+                custom_save_skill(id.into(), content.into(), None, None).await,
                 Err(CustomSkillsError::ReservedId(_))
             ));
         })
@@ -1364,7 +1443,9 @@ mod tests {
                     "create must reject {bad:?}"
                 );
                 assert!(
-                    custom_save_skill(bad.into(), "x".into()).await.is_err(),
+                    custom_save_skill(bad.into(), "x".into(), None, None)
+                        .await
+                        .is_err(),
                     "save must reject {bad:?}"
                 );
             }

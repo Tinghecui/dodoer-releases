@@ -34,6 +34,7 @@ import {
 import { Reorder, useDragControls } from "motion/react"
 import { useTranslations } from "next-intl"
 
+import { ScopeMark } from "@/components/settings/scope-mark"
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { SettingsSection } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
@@ -249,6 +250,7 @@ export function MentionPanelSettingsSection() {
       icon={AtSign}
       title={t("title")}
       description={t("description")}
+      mark={<ScopeMark kind="device" />}
       control={
         <Button
           type="button"

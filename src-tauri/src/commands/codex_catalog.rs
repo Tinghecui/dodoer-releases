@@ -8,7 +8,7 @@
 //! lock before it commits, so a bind or a provider edit that landed while it
 //! was fetching sends it round once more instead of being overwritten.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -29,6 +29,7 @@ use crate::acp::codex_runtime::{self, JudgeError};
 use crate::acp::error::AcpError;
 use crate::acp::types::CodexSandboxStructuredConfig;
 use crate::app_error::AppCommandError;
+use crate::commands::provider_address::{Addresses, Pair};
 use crate::db::service::{agent_setting_service, model_provider_service};
 use crate::db::AppDatabase;
 use crate::models::AgentType;
@@ -487,6 +488,81 @@ fn refuse_keyless_provider_source(owner: &Owner) -> Result<(), CatalogError> {
     Ok(())
 }
 
+/// Refuses files that would send a key to a model provider it is not from.
+async fn check_addresses(
+    db: &AppDatabase,
+    owner: &Owner,
+    published: &Published,
+    config: &str,
+    auth: &str,
+) -> Result<(), CatalogError> {
+    let row = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
+        .await
+        .map_err(db_error)?;
+    let env: BTreeMap<String, String> = row
+        .and_then(|row| serde_json::from_str(row.env_json.as_deref()?).ok())
+        .unwrap_or_default();
+    let before = endpoint_pairs(published.config_text(), published.auth_text(), &env, owner);
+    let after = endpoint_pairs(config, auth, &env, owner);
+    Addresses::load(&db.conn)
+        .await
+        .map_err(db_error)?
+        .check(&before, &after)
+        .map_err(|message| err("provider_address", message))
+}
+
+/// Each provider table's address with the keys codex would send there: the
+/// table's token, the variable it names, and auth.json's key or sign-in for a
+/// table that asks for it. The one in use goes with auth.json's key too: a
+/// session is started with both. While a provider is bound that table is the
+/// binding's, and left out.
+fn endpoint_pairs(
+    config: &str,
+    auth: &str,
+    env: &BTreeMap<String, String>,
+    owner: &Owner,
+) -> Vec<Pair> {
+    let Ok(config) = config.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let in_use = config.get("model_provider").and_then(toml::Value::as_str);
+    let auth_key = commit::auth_api_key(auth);
+    let sign_in = serde_json::from_str::<Value>(auth).ok().and_then(|auth| {
+        let token = auth.get("tokens")?.get("access_token")?;
+        token.as_str().map(str::to_string)
+    });
+    let tables = config
+        .get("model_providers")
+        .and_then(toml::Value::as_table);
+    let mut pairs = Vec::new();
+    for (name, table) in tables.into_iter().flatten() {
+        let active = in_use.map(str::trim) == Some(name.as_str());
+        if active && *owner != Owner::Panel {
+            continue;
+        }
+        let text = |key: &str| table.get(key).and_then(toml::Value::as_str);
+        let token = text(commit::bound_key::BEARER_KEY);
+        let named = text("env_key").and_then(|key| env.get(key));
+        let asks = table
+            .get("requires_openai_auth")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+        let from_auth = if asks {
+            auth_key.as_ref().or(sign_in.as_ref())
+        } else {
+            auth_key.as_ref().filter(|_| active && token.is_none())
+        };
+        for key in [
+            token,
+            named.map(String::as_str),
+            from_auth.map(String::as_str),
+        ] {
+            pairs.extend(Pair::new(text("base_url"), key));
+        }
+    }
+    pairs
+}
+
 /// What a user's change published.
 #[derive(Debug, Clone)]
 pub(crate) struct UserCommit {
@@ -541,6 +617,10 @@ pub(crate) async fn commit_user_change_at(
         let plan = resolve(&owner, change, &published, &known);
         let config = commit::compose_toml(&plan.toml, published.config_text())?;
         let auth = commit::compose_published_auth(&plan.auth, &published)?;
+        if !change.return_to_official {
+            // Before the model list is asked for: that request has the key.
+            check_addresses(db, &owner, &published, &config, &auth).await?;
+        }
         let prepared = commit::prepare(PrepareInput {
             origin: Origin::User,
             binding: plan.binding.clone(),

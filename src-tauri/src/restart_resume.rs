@@ -630,19 +630,22 @@ impl Resumer for LiveResumer {
             Ok(env) => env,
             Err(e) => return failed("failed_connect", e.to_string()),
         };
+        let working_dir = row
+            .origin_cwd
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| folder.path.clone());
+        let named =
+            crate::acp::claude_named_model::of_launch(agent_type, &runtime_env, Some(&working_dir));
         let prefs = crate::acp::session_prefs::resolve_connect_prefs(
             &self.db.conn,
             agent_type,
             Some(&session_id),
             None,
             BTreeMap::new(),
+            named.as_ref(),
         )
         .await;
-        let working_dir = row
-            .origin_cwd
-            .clone()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| folder.path.clone());
         let outcome = match self
             .manager
             .spawn_agent_with_outcome(

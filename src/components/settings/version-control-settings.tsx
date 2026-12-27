@@ -57,6 +57,7 @@ import { AddForgeAccountDialog } from "./add-forge-account-dialog"
 import { AddGitAccountDialog } from "./add-git-account-dialog"
 import { GitIdentitySettings } from "./git-identity-settings"
 import { WorktreeLocationSettings } from "./worktree-location-settings"
+import { ScopeMarkLine } from "@/components/settings/scope-mark"
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -484,7 +485,9 @@ export function VersionControlSettings() {
     <ScrollArea className="h-full">
       <div className="w-full space-y-4 p-3 md:p-4">
         <section className="space-y-1">
-          <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
+          <ScopeMarkLine kind="account">
+            <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
+          </ScopeMarkLine>
           <p className="text-xs text-muted-foreground">
             {t("sectionDescription")}
           </p>

@@ -375,31 +375,6 @@ fn is_same_submission_injection(value: &serde_json::Value, prompt_id: Option<&st
     }
 }
 
-/// #3360：这条 user 记录是不是定时任务（CronCreate、`/loop`）触发的提示：
-/// `isMeta`、字符串内容、去掉系统标签后还有字，而且不属于正在跑的那次提交。
-///
-/// 同一次提交里的注入（`/goal` 的 Stop hook 说明）形状完全一样，只能靠
-/// `promptId` 分：两边都有且相同的就是那一轮自己的。缺了 `promptId` 的照
-/// `background_watch::turn_initiator_text` 的口径当作新的一轮——这里只用来
-/// 定耗时的起点，认错了顶多少算一小段，认漏了是把几分钟的空闲算进去。
-/// `turnCompanion` 记录（Read 工具读大图后留的说明）是替正在跑的那一轮写的，
-/// 不算。数组内容的 `isMeta` 是斜杠命令展开，也不算。
-fn is_foreign_meta_prompt(value: &serde_json::Value, current_prompt_id: Option<&str>) -> bool {
-    if !is_meta_message(value)
-        || value.get("turnCompanion").and_then(|v| v.as_bool()) == Some(true)
-        || !value
-            .pointer("/message/content")
-            .is_some_and(|c| c.is_string())
-        || extract_user_content(value).is_empty()
-    {
-        return false;
-    }
-    !matches!(
-        (current_prompt_id, value.get("promptId").and_then(|p| p.as_str())),
-        (Some(current), Some(record)) if current == record
-    )
-}
-
 /// Whether a user record is an async sub-agent `<task-notification>` — an
 /// out-of-turn initiator in its own right (`background_watch` opens an episode
 /// on it), so whatever the model writes after it answers the notification, not
@@ -2142,10 +2117,6 @@ pub(crate) struct ClaudeRecordAccumulator {
     /// the divider, which is what made the reopened conversation disagree with
     /// the one that was just streaming.
     compaction_summary_slot: Option<usize>,
-    /// 最近一条带 `promptId` 的 user 记录的 `promptId`，也就是正在跑的那次提交。
-    /// 用来认出定时任务触发的提示（[`is_foreign_meta_prompt`]）：它和同一次
-    /// 提交里的注入（`/goal` 的 Stop hook 说明）长得一样，只有 `promptId` 不同。
-    current_prompt_id: Option<String>,
 }
 
 impl ClaudeRecordAccumulator {
@@ -2172,7 +2143,6 @@ impl ClaudeRecordAccumulator {
             seen_record_uuids: std::collections::HashSet::new(),
             compaction_prompt_slot: None,
             compaction_summary_slot: None,
-            current_prompt_id: None,
         }
     }
 
@@ -2295,7 +2265,6 @@ impl ClaudeRecordAccumulator {
             seen_record_uuids,
             compaction_prompt_slot,
             compaction_summary_slot,
-            current_prompt_id,
         } = self;
 
         // A record already taken in is the history written out again by a
@@ -2340,25 +2309,6 @@ impl ClaudeRecordAccumulator {
             }
             Some(PendingCommandVerdict::Drop) => *pending_command = None,
             Some(PendingCommandVerdict::Wait) | None => {}
-        }
-
-        // #3360：定时任务（CronCreate、`/loop`）触发的提示是 CLI 自己开的一轮。
-        // 它和其他 `isMeta` 记录一样不显示，但和 `<task-notification>` 一样要
-        // 记下这一轮从哪开始，不然回它的那条回复从上一轮结束算起，把中间的
-        // 空闲时间都算成了耗时。
-        if msg_type == "user" {
-            let record_prompt_id = value
-                .get("promptId")
-                .and_then(|p| p.as_str())
-                .filter(|p| !p.is_empty());
-            if is_foreign_meta_prompt(&value, current_prompt_id.as_deref()) {
-                if let Some(timestamp) = parse_timestamp(&value) {
-                    turn_starts.push(timestamp);
-                }
-            }
-            if let Some(id) = record_prompt_id {
-                *current_prompt_id = Some(id.to_string());
-            }
         }
 
         // Skip system meta messages and interrupt bookkeeping (see the
@@ -10001,76 +9951,6 @@ mod tests {
                 |b| matches!(b, ContentBlock::Text { text } if text.contains("/model"))
             )),
             "the cron owns that reply — the command must not claim its prompt slot"
-        );
-    }
-
-    /// #3360：定时任务触发的提示（`isMeta` 的字符串记录，`promptId` 是新的）
-    /// 是 CLI 自己开的一轮。刷新后读历史时它不显示，但要当作这一轮的起点：
-    /// 不然回 tick 的那条回复从上一轮结束算起，把中间几分钟的空闲都算进去，
-    /// 合进建定时任务那一轮的「执行过程」里就成了 4 分钟 51 秒。
-    #[test]
-    fn a_cron_fired_prompt_starts_the_turn_its_reply_is_timed_from() {
-        let lines = [
-            r#"{"type":"user","timestamp":"2026-12-20T20:30:00.000Z","uuid":"u1","promptId":"p1","message":{"role":"user","content":"set up a cron every 5 minutes"}}"#,
-            r#"{"type":"assistant","timestamp":"2026-12-20T20:30:03.000Z","uuid":"a1","message":{"id":"msg_1","role":"assistant","model":"claude-sonnet-5","content":[{"type":"tool_use","id":"toolu_c1","name":"CronCreate","input":{"cron":"*/5 * * * *","prompt":"tick"}}]}}"#,
-            r#"{"type":"user","timestamp":"2026-12-20T20:30:04.000Z","uuid":"u2","promptId":"p1","message":{"role":"user","content":[{"tool_use_id":"toolu_c1","type":"tool_result","content":"Scheduled job-1"}]}}"#,
-            r#"{"type":"assistant","timestamp":"2026-12-20T20:30:06.000Z","uuid":"a2","message":{"id":"msg_2","role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"Scheduled."}]}}"#,
-            // 4 分 45 秒后定时任务触发：和 `/goal` 注入同样的形状，但 promptId 是新的。
-            r#"{"type":"user","timestamp":"2026-12-20T20:34:51.000Z","uuid":"u3","promptId":"p2","isMeta":true,"userType":"external","message":{"role":"user","content":"tick"}}"#,
-            r#"{"type":"assistant","timestamp":"2026-12-20T20:34:55.000Z","uuid":"a3","message":{"id":"msg_3","role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"tick"}]}}"#,
-        ];
-        let mut acc = ClaudeRecordAccumulator::new(PathBuf::from("/nonexistent.jsonl"));
-        for line in lines {
-            acc.feed_line(line);
-        }
-        acc.finalize_background_lifecycle();
-        let turn_starts = acc.chronological_turn_starts();
-        let mut turns = group_into_turns(acc.messages);
-        crate::parsers::backfill_turn_durations(&mut turns, &turn_starts);
-
-        let assistant: Vec<_> = turns
-            .iter()
-            .filter(|t| matches!(t.role, TurnRole::Assistant))
-            .collect();
-        let durations: Vec<_> = assistant.iter().map(|t| t.duration_ms).collect();
-        // 建定时任务那一轮：4 秒（含工具结果）+ 2 秒；回 tick 的那条从触发时刻算起，4 秒。
-        assert_eq!(
-            durations,
-            vec![Some(4_000), Some(2_000), Some(4_000)],
-            "the tick reply must be timed from the cron fire, not from the end of the previous turn"
-        );
-        assert_eq!(
-            assistant.iter().filter_map(|t| t.duration_ms).sum::<u64>(),
-            10_000,
-            "merged into one card the reply must not absorb the idle minutes"
-        );
-        // 触发提示本身照旧不显示。
-        assert!(
-            !turns.iter().any(|t| matches!(t.role, TurnRole::User)
-                && t.blocks
-                    .iter()
-                    .any(|b| matches!(b, ContentBlock::Text { text } if text == "tick"))),
-            "the cron prompt stays hidden"
-        );
-    }
-
-    /// 同一次提交里的 `isMeta` 注入（`/goal` 的 Stop hook 说明，promptId 和命令
-    /// 相同）是那一轮自己的一部分，不能当成新一轮的起点。
-    #[test]
-    fn a_same_submission_meta_injection_opens_no_turn() {
-        let lines = [
-            r#"{"type":"user","timestamp":"2026-12-20T20:30:00.000Z","uuid":"u1","promptId":"p1","message":{"role":"user","content":"<command-name>/goal</command-name>\n<command-args>build a test page</command-args>"}}"#,
-            r#"{"type":"user","timestamp":"2026-12-20T20:30:00.100Z","uuid":"u2","promptId":"p1","message":{"role":"user","content":"<local-command-stdout>Goal set: build a test page</local-command-stdout>"}}"#,
-            r#"{"type":"user","timestamp":"2026-12-20T20:30:00.200Z","uuid":"u3","promptId":"p1","isMeta":true,"userType":"external","message":{"role":"user","content":"A session-scoped Stop hook is now active with condition: build a test page."}}"#,
-            r#"{"type":"assistant","timestamp":"2026-12-20T20:30:05.000Z","uuid":"a1","message":{"id":"msg_1","role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"Working on it."}]}}"#,
-        ];
-        let mut acc = ClaudeRecordAccumulator::new(PathBuf::from("/nonexistent.jsonl"));
-        for line in lines {
-            acc.feed_line(line);
-        }
-        assert!(
-            acc.chronological_turn_starts().is_empty(),
-            "the command's own injection is not a turn of its own"
         );
     }
 

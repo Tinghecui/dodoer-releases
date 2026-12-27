@@ -5655,7 +5655,7 @@ mod tests {
         let saved = crate::db::service::app_metadata_service::get_value(&db.conn, &key)
             .await
             .unwrap();
-        let want = r#"{"mode_id":"plan","config_values":{}}"#;
+        let want = r#"{"mode_id":"plan","config_values":{},"model_picked":false}"#;
         assert_eq!(saved.as_deref(), Some(want));
     }
 

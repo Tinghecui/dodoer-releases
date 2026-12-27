@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef } from "react"
+import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabStore, useTabActions } from "@/contexts/tab-context"
@@ -31,6 +32,12 @@ export function DeepLinkBootstrap() {
     (s) => s.conversationsLoading
   )
   const { openTab } = useTabActions()
+  const t = useTranslations("Folder.toasts")
+  // next-intl hands back a fresh `t` every render; the effect below runs once.
+  const tRef = useRef(t)
+  useEffect(() => {
+    tRef.current = t
+  }, [t])
   const ranRef = useRef(false)
 
   useEffect(() => {
@@ -77,7 +84,7 @@ export function DeepLinkBootstrap() {
             folder = await addFolderToWorkspaceById(folderId)
           } catch (err) {
             console.error("[DeepLinkBootstrap] open folder failed:", err)
-            toast.error("Unable to open linked folder")
+            toast.error(tRef.current("deepLinkFolderFailed"))
             return
           }
         }
@@ -93,7 +100,7 @@ export function DeepLinkBootstrap() {
               c.agent_type === rawAgent
           )
         if (!hasConv) {
-          toast.error("Linked conversation not found")
+          toast.error(tRef.current("deepLinkConversationNotFound"))
           return
         }
 

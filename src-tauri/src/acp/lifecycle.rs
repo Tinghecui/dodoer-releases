@@ -24,6 +24,7 @@ use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::{SessionState, TurnStatusWriter};
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope};
+use crate::commands::dispatch_board;
 use crate::db::entities::conversation::ConversationStatus;
 use crate::db::error::DbError;
 use crate::db::service::{conversation_service, tool_approval_service};
@@ -524,6 +525,7 @@ async fn handle_event(
                 next_turn_started,
                 terminal_failure,
                 prompt_started_at,
+                last_error,
             ) = {
                 let mut snap = state_arc.write().await;
                 // Re-entrant for this worker: a retry of this same envelope
@@ -546,6 +548,7 @@ async fn handle_event(
                         .cloned(),
                     // #1645：这一轮是用户的 prompt 时它开始的时间。
                     snap.last_turn_prompt_started_at,
+                    snap.last_error.clone(),
                 )
             };
             let terminal_failed = terminal_failure.is_some();
@@ -580,6 +583,17 @@ async fn handle_event(
                 if let Err(e) = kept {
                     tracing::warn!(conversation_id = cid, error = %e, "[lifecycle] turn failure not kept");
                 }
+                // 调度员派出去的会话记下这一轮的结果（要赶在下面广播状态之前，前端一听到
+                // 状态变了就来读）。
+                dispatch_board::keep_last_result(db_conn, cid, || {
+                    dispatch_board::turn_result(
+                        stop_reason,
+                        last_text.as_deref(),
+                        terminal_failure.as_ref(),
+                        last_error.as_ref(),
+                    )
+                })
+                .await;
             }
             if claimed {
                 write_turn_status(db_conn, &state_arc, &emitter, cid, stop_reason).await?;
@@ -965,6 +979,8 @@ async fn handle_terminal_event(
             tracing::warn!(conversation_id = cid, error = %e, "[lifecycle] turn failure not kept");
         }
     }
+    dispatch_board::keep_last_result(db_conn, cid, || dispatch_board::lost_result(terminal_error))
+        .await;
     emit_with_state(
         &entry.state,
         &entry.emitter,
@@ -4373,6 +4389,73 @@ mod tests {
         );
     }
 
+    /// 调度员派出去的会话跑完一轮，最后那段回复的第一句存进库里：重启以后连接没了，
+    /// 「派出去的活」那一行还写得出做成了什么。没带「调度」标签的不存。
+    #[tokio::test]
+    async fn a_dispatched_turn_leaves_its_last_result_in_the_database() {
+        use crate::db::service::{app_metadata_service, conversation_tag_service};
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/dispatched-result").await;
+        let tag = crate::commands::dispatch_tools::ensure_dispatch_tag(&db, &EventEmitter::Noop)
+            .await
+            .unwrap();
+        let mgr = ConnectionManager::new();
+        let mut ids = Vec::new();
+        for (conn_id, tagged) in [("c1", true), ("c2", false)] {
+            let conv = conversation_service::create(
+                &db.conn,
+                folder_id,
+                AgentType::ClaudeCode,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            if tagged {
+                conversation_tag_service::update_conversation_tags(&db.conn, conv.id, &[tag], &[])
+                    .await
+                    .unwrap();
+            }
+            let conn = fake_connection_with_state(conn_id, Some(conv.id));
+            conn.state.write().await.last_assistant_text =
+                Some("## 登录页改好了。\n\n测试都过了，明细在下面。".to_string());
+            mgr.connections
+                .lock()
+                .await
+                .insert(conn_id.to_string(), conn);
+            let env = EventEnvelope {
+                seq: 1,
+                connection_id: conn_id.to_string(),
+                payload: AcpEvent::TurnComplete {
+                    session_id: "ext-1".into(),
+                    stop_reason: "end_turn".into(),
+                    agent_type: "claude_code".into(),
+                },
+            };
+            handle_event(&db.conn, &mgr, &env, None, None)
+                .await
+                .unwrap();
+            ids.push(conv.id);
+        }
+
+        let stored = |id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                app_metadata_service::get_value(
+                    &conn,
+                    &format!("dispatch.last_result.conversation.{id}"),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let raw = stored(ids[0]).await.expect("the dispatched one is kept");
+        let saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(saved["text"], "登录页改好了。");
+        assert_eq!(saved["kind"], "done");
+        assert_eq!(stored(ids[1]).await, None, "not a dispatched session");
+    }
+
     /// A turn whose status a CLI run's fallback already wrote is skipped
     /// whole — a late lifecycle write must not overwrite what the user did to
     /// the row after the fallback — while the worker's own retries of the same
@@ -5423,6 +5506,49 @@ mod tests {
         );
     }
 
+    /// 派出去的会话跑到一半连接断了（没有 `TurnComplete`）：记成「断了」，盖掉上一轮的
+    /// 结果，不然那一行会拿上一轮的话当这一轮的。
+    #[tokio::test]
+    async fn a_dispatched_turn_cut_off_midway_is_remembered_as_lost() {
+        use crate::db::service::dispatch_watch_service::{last_results, LastResultKind};
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/dispatched-lost").await;
+        let id = test_helpers::seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+        crate::commands::dispatch_tools::tag_for_watch(&db, &EventEmitter::Noop, id)
+            .await
+            .unwrap();
+        dispatch_board::keep_last_result(&db.conn, id, || {
+            dispatch_board::turn_result("end_turn", Some("上一轮做完了"), None, None)
+        })
+        .await;
+        conversation_service::update_status(&db.conn, id, ConversationStatus::InProgress)
+            .await
+            .unwrap();
+        let mgr = ConnectionManager::new();
+        mgr.connections
+            .lock()
+            .await
+            .insert("c1".to_string(), fake_connection_with_state("c1", Some(id)));
+        let mut cache: HashMap<String, CachedConn> = HashMap::new();
+        seed_cache(&mut cache, &mgr, "c1", id).await;
+        handle_terminal_event(
+            &db.conn,
+            &ConnectionManager::new(),
+            &mut cache,
+            "c1",
+            Some("server shut down unexpectedly"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_row_status(&db, id).await,
+            ConversationStatus::Cancelled
+        );
+        let last = &last_results(&db.conn, &[id]).await.unwrap()[&id];
+        assert_eq!(last.kind, LastResultKind::Lost);
+        assert_eq!(last.text.as_deref(), Some("server shut down unexpectedly"));
+    }
+
     #[tokio::test]
     async fn handle_terminal_event_preserves_pending_review() {
         let db = test_helpers::fresh_in_memory_db().await;
@@ -5655,7 +5781,7 @@ mod tests {
         let saved = crate::db::service::app_metadata_service::get_value(&db.conn, &key)
             .await
             .unwrap();
-        let want = r#"{"mode_id":"plan","config_values":{}}"#;
+        let want = r#"{"mode_id":"plan","config_values":{},"model_picked":false}"#;
         assert_eq!(saved.as_deref(), Some(want));
     }
 

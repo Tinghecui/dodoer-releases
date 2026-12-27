@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from "react"
+import { isInstallStopped } from "@/lib/agent-install-error"
 import { subscribe } from "@/lib/platform"
 import type { AgentInstallEvent, AgentInstallEventKind } from "@/lib/types"
 
@@ -53,7 +54,13 @@ export function useAgentInstallStream() {
               ...prev,
               status: "failed",
               error: event.payload,
-              logs: [...prev.logs, `ERROR: ${event.payload}`],
+              logs: [
+                ...prev.logs,
+                // 自己停的不写成报错
+                isInstallStopped(event.payload)
+                  ? "Stopped."
+                  : `ERROR: ${event.payload}`,
+              ],
             }))
             unsubRef.current?.()
             break

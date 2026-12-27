@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { AcpAgentInfo } from "@/lib/types"
 import { copyTextToClipboard } from "@/lib/utils"
+import { sameEnv, usePanelUnsaved } from "@/components/settings/panel-unsaved"
 
 /** TRAE CLI's personal access token. TRAE CLI does not read it on its own:
  * codeg signs in with it (the `trae-tob-pat` ACP auth method) when a session
@@ -66,6 +67,16 @@ export function TraeConfigPanel({
   const [pat, setPat] = useState(() => agent.env[TRAE_PAT_ENV] ?? "")
   const [host, setHost] = useState(() => agent.env[TRAE_HOST_ENV] ?? "")
   const [showPat, setShowPat] = useState(false)
+  usePanelUnsaved(
+    !sameEnv(
+      buildTraeEnv(agent.env, pat, host),
+      buildTraeEnv(
+        agent.env,
+        agent.env[TRAE_PAT_ENV] ?? "",
+        agent.env[TRAE_HOST_ENV] ?? ""
+      )
+    )
+  )
 
   const handleSave = useCallback(async () => {
     try {

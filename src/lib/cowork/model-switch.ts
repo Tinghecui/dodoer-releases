@@ -10,6 +10,7 @@
 import { createContext, useEffect, useSyncExternalStore } from "react"
 import { getConversationModelSwitches } from "@/lib/api"
 import type { CoworkTextKey } from "@/lib/cowork/i18n"
+import type { SessionSetting } from "@/lib/session-settings"
 import type { ModelSwitchInfo } from "@/lib/types"
 
 type CoworkT = (key: CoworkTextKey, values?: Record<string, string>) => string
@@ -18,6 +19,12 @@ type CoworkT = (key: CoworkTextKey, values?: Record<string, string>) => string
  *  (`ConnectionState.modelSwitch`), for the composer's settings picker. The
  *  conversation surfaces provide it; anywhere else there is none. */
 export const ModelSwitchContext = createContext<ModelSwitchInfo | null>(null)
+
+/** The conversation's last reply, when another model than the selected one
+ *  gave it (`useAnsweredByOther`), for the same composer. */
+export const AnsweredByOtherContext = createContext<ModelSwitchInfo | null>(
+  null
+)
 
 const EMPTY: readonly ModelSwitchInfo[] = []
 const byConversation = new Map<number, readonly ModelSwitchInfo[]>()
@@ -35,9 +42,20 @@ function emit(): void {
 }
 
 /** Whether a switch is a line in the conversation: the agent took the model,
- *  or it is still on the old one. A replaced pick never reached it. */
+ *  or it is still on the old one. A replaced pick never reached it. A reply by
+ *  another model than the selected one is a line too. */
 export function isTimelineSwitch(s: ModelSwitchInfo): boolean {
-  return s.phase === "applied" || s.phase === "failed"
+  return (
+    s.phase === "applied" ||
+    s.phase === "failed" ||
+    s.phase === "answered_by_other"
+  )
+}
+
+/** Whether a conversation keeps it: its lines, and what takes the picker's
+ *  mark back without a line of its own. */
+export function isKeptSwitch(s: ModelSwitchInfo): boolean {
+  return isTimelineSwitch(s) || s.phase === "answered_as_picked"
 }
 
 function merge(
@@ -45,7 +63,7 @@ function merge(
   incoming: readonly ModelSwitchInfo[]
 ): readonly ModelSwitchInfo[] {
   const known = new Set(current.map((s) => s.id))
-  const added = incoming.filter((s) => isTimelineSwitch(s) && !known.has(s.id))
+  const added = incoming.filter((s) => isKeptSwitch(s) && !known.has(s.id))
   if (added.length === 0) return current
   return [...current, ...added].sort(
     (a, b) => Date.parse(a.at) - Date.parse(b.at)
@@ -101,6 +119,44 @@ export function useModelSwitches(
   )
 }
 
+/** The last reply, when another model than the selected one gave it. */
+export function lastAnsweredByOther(
+  switches: readonly ModelSwitchInfo[]
+): ModelSwitchInfo | null {
+  for (let i = switches.length - 1; i >= 0; i--) {
+    if (switches[i].phase === "answered_as_picked") return null
+    if (switches[i].phase === "answered_by_other") return switches[i]
+  }
+  return null
+}
+
+/** `lastAnsweredByOther` of a conversation, for its composer. The thread view
+ *  next to it is what fetches them (`useModelSwitches`). */
+export function useAnsweredByOther(
+  conversationId: number | null
+): ModelSwitchInfo | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => lastAnsweredByOther(getModelSwitches(conversationId)),
+    () => null
+  )
+}
+
+/** Whether `setting` shows the model selected for a last reply another model
+ *  gave. Not once another one is picked. */
+export function isAnsweredByOther(
+  setting: SessionSetting,
+  reply: ModelSwitchInfo | null
+): boolean {
+  return (
+    reply !== null &&
+    setting.kind !== "switch" &&
+    setting.target.type === "config" &&
+    setting.target.configId === reply.config_id &&
+    setting.currentValue === reply.from_value
+  )
+}
+
 export function resetModelSwitchesForTest(): void {
   byConversation.clear()
 }
@@ -120,6 +176,9 @@ export function modelSwitchReason(t: CoworkT, s: ModelSwitchInfo): string {
 /** The sentence a settled switch reads as: its line in the conversation, and
  *  a failed one's toast. */
 export function modelSwitchSentence(t: CoworkT, s: ModelSwitchInfo): string {
+  if (s.phase === "answered_by_other") {
+    return t("modelAnsweredByOther", { model: s.to_name, picked: s.from_name })
+  }
   if (s.phase === "applied") {
     return t("modelSwitchApplied", { from: s.from_name, to: s.to_name })
   }
@@ -185,6 +244,7 @@ export function placeModelSwitches(
   const tail: ModelSwitchInfo[] = []
   const times = turns.map((turn) => Date.parse(turn.timestamp))
   for (const s of switches) {
+    if (!isTimelineSwitch(s)) continue
     const at = Date.parse(s.at)
     const index = times.findIndex((time) => time > at)
     if (index === 0 && hasEarlierHistory) continue

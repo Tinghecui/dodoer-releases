@@ -6,8 +6,8 @@
 //! 总线、定时、合并窗口、发给调度员，都是巡检任务的事（第 3 行），它把读到的东西
 //! 填成 [`SessionSight`] 交给 [`WatchJudge::observe`]。
 //!
-//! 四种事件：跑完了、出错了、在等你、疑似卡住。去重记在 [`WatchJudge`] 里（只在
-//! 内存，重启清空）：同一轮结束、同一个错误、同一张卡（按开始等的时间）、同一段
+//! 五种事件：跑完了、出错了、断了、在等你、疑似卡住。去重记在 [`WatchJudge`] 里（只在
+//! 内存，重启清空）：同一轮结束、同一个错误、同一次断开、同一张卡（按开始等的时间）、同一段
 //! 安静（同一条连接上同一个 `last_progress_at`）只报一次。
 
 use std::collections::{HashMap, HashSet};
@@ -28,6 +28,7 @@ use crate::acp::manager::ConnectionManager;
 use crate::db::service::conversation_service;
 use crate::db::AppDatabase;
 
+use super::dispatch_board::{self, LongStep};
 use super::dispatch_send::{DispatchSessions, DriverError, QueueDropWhy};
 
 /// 事件里带的错误最多这么多个字符。
@@ -138,6 +139,7 @@ pub struct SessionSight {
     /// 连接是出错状态（`ConnectionStatus::Error`）。
     pub errored: bool,
     pub last_progress_at: Option<DateTime<Utc>>,
+    /// 正在跑的这一轮什么时候开始的。智能体自己接着跑的一轮没有 prompt，按它开始说话的时间。
     pub prompt_started_at: Option<DateTime<Utc>>,
     /// 最后一段回复（`last_assistant_text`）。
     pub last_reply: Option<String>,
@@ -149,6 +151,22 @@ pub struct SessionSight {
     pub last_direct_user_at: Option<DateTime<Utc>>,
     /// #1993：那次发话的前 200 个字符（`last_direct_user_excerpt`）。
     pub last_direct_user_excerpt: Option<String>,
+    /// 刚结束的那一轮没跑成的原因（额度用完、服务报错这类，不写 `last_error`）。
+    pub failure: Option<String>,
+    /// 上一轮没跑完就断了，到现在也没接上。
+    pub lost: Option<LostTurn>,
+    /// 正在跑的那个操作跑了很久。
+    pub long_step: Option<LongStep>,
+}
+
+/// 一轮跑到一半断了。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostTurn {
+    pub at: DateTime<Utc>,
+    /// 服务重启打断的；不是的话，是智能体的进程没了、连接断了。
+    pub by_restart: bool,
+    /// 断开时报的原因，已经打过码。
+    pub reason: Option<String>,
 }
 
 impl SessionSight {
@@ -169,7 +187,7 @@ impl SessionSight {
     }
 }
 
-/// 这一次该看谁：名单（「调度」标签那份）和调度员文件夹里的对话。
+/// 这一次该看谁：名单（带「调度」标签、还没移出的）和调度员文件夹里的对话。
 /// 调度员的对话就算出现在名单或输入里也不报（不会自己叫自己）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WatchRoster {
@@ -197,7 +215,13 @@ pub enum WatchEventKind {
         by_user: bool,
     },
     /// 出现了新的错误。
-    Errored { error_excerpt: String },
+    Errored {
+        error_excerpt: String,
+        /// 这一轮是因为它没跑成的（[`SessionSight::failure`]）：那一轮结束的时间。
+        turn_ended_at: Option<DateTime<Utc>>,
+    },
+    /// 跑到一半断了，没有自己接上。
+    Lost(LostTurn),
     /// 从不在等变成在等。
     AwaitingUser {
         reason: AwaitingReason,
@@ -222,6 +246,40 @@ pub enum WatchEventKind {
     },
 }
 
+impl WatchEventKind {
+    /// 看到以后攒多久再说：等着人处理的很快就说，跑完的多攒一会儿，几件并成一条。
+    fn window_secs(&self) -> i64 {
+        match self {
+            Self::AwaitingUser { .. } | Self::Errored { .. } | Self::SuspectedStall { .. } => {
+                WATCH_FINISHED_SECS
+            }
+            Self::Lost(lost) if lost.by_restart => WATCH_URGENT_SECS,
+            Self::Lost(_) => WATCH_URGENT_SECS,
+            Self::TurnFinished { .. } | Self::QueuedDropped { .. } => WATCH_FINISHED_SECS,
+        }
+    }
+
+    /// 不急的：受 [`WATCH_FINISHED_GAP_SECS`] 管。
+    fn can_wait(&self) -> bool {
+        matches!(self, Self::QueuedDropped { .. })
+    }
+
+    /// 还没说出去的这件事，现在还成不成立：用户已经答了、又有动静了、又接上了的不用再说。
+    /// 跑完、出错、没发出去是已经发生的事，一直成立。
+    fn still_holds(&self, sight: &SessionSight) -> bool {
+        match self {
+            Self::AwaitingUser { since, .. } => {
+                sight.awaiting.as_ref().is_none_or(|a| a.since == *since)
+            }
+            Self::SuspectedStall {
+                last_progress_at, ..
+            } => sight.running && sight.last_progress_at == Some(*last_progress_at),
+            Self::Lost(lost) => sight.lost.as_ref().is_some_and(|l| l.at == lost.at),
+            Self::TurnFinished { .. } | Self::Errored { .. } | Self::QueuedDropped { .. } => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchEvent {
     pub conversation_id: i32,
@@ -239,6 +297,7 @@ pub enum WatchFact {
     Error(String),
     Awaiting(DateTime<Utc>),
     Stall(DateTime<Utc>),
+    Lost(DateTime<Utc>),
     /// #1993：按排队编号。
     QueueDropped(String),
 }
@@ -255,7 +314,15 @@ impl WatchEvent {
     pub fn fact(&self) -> WatchFact {
         match &self.kind {
             WatchEventKind::TurnFinished { ended_at, .. } => WatchFact::TurnEnded(*ended_at),
-            WatchEventKind::Errored { error_excerpt } => WatchFact::Error(error_excerpt.clone()),
+            // 调度员等过这个会话的话，它知道的是「那一轮结束了」。
+            WatchEventKind::Errored {
+                turn_ended_at: Some(ended_at),
+                ..
+            } => WatchFact::TurnEnded(*ended_at),
+            WatchEventKind::Errored { error_excerpt, .. } => {
+                WatchFact::Error(error_excerpt.clone())
+            }
+            WatchEventKind::Lost(lost) => WatchFact::Lost(lost.at),
             WatchEventKind::AwaitingUser { since, .. } => WatchFact::Awaiting(*since),
             WatchEventKind::SuspectedStall {
                 last_progress_at, ..
@@ -303,8 +370,20 @@ impl WatchEvent {
                     _ => finished.to_string(),
                 }
             }
-            WatchEventKind::Errored { error_excerpt } => {
+            WatchEventKind::Errored { error_excerpt, .. } => {
                 format!("出错了：「{}」", error_excerpt.trim())
+            }
+            WatchEventKind::Lost(lost) if lost.by_restart => {
+                "断了：服务重启打断了这一轮，没跑完，也没有自己接上".to_string()
+            }
+            WatchEventKind::Lost(lost) => {
+                let what = "断了：这一轮没跑完，智能体的连接断了";
+                match lost.reason.as_deref().map(str::trim) {
+                    Some(reason) if !reason.is_empty() => {
+                        format!("{what}：「{}」", excerpt(reason))
+                    }
+                    _ => what.to_string(),
+                }
             }
             WatchEventKind::QueuedDropped {
                 text_excerpt, why, ..
@@ -375,6 +454,10 @@ pub struct SessionMemory {
     awaiting_since: Option<DateTime<Utc>>,
     /// 已经报过疑似卡住的那段安静：（连接，`last_progress_at`）。
     stall_reported: Option<(Option<String>, DateTime<Utc>)>,
+    /// 最近一次看到的断开。
+    lost_at: Option<DateTime<Utc>>,
+    /// 这一轮已经报过出错：接着连接也断了时不用再说一遍。重新跑起来就清掉。
+    failed: bool,
 }
 
 /// 这一次看到的错误：`last_error` 的正文，没有正文但连接是出错状态时写「连接出错」。
@@ -400,7 +483,8 @@ pub fn judge_session(
 ) -> (Vec<WatchEventKind>, SessionMemory) {
     // 第一次看到、而且正在跑新一轮：`turn_ended_at` 是上一轮的（开新一轮时不清空），
     // 记作基线、不报「跑完了」。
-    let first_sight_running = prev.is_none() && sight.running;
+    let first_sight = prev.is_none();
+    let first_sight_running = first_sight && sight.running;
     let empty = SessionMemory::default();
     let prev = prev.unwrap_or(&empty);
     let mut events = Vec::new();
@@ -412,6 +496,7 @@ pub fn judge_session(
         if prev.error.as_ref() != error.as_ref() {
             events.push(WatchEventKind::Errored {
                 error_excerpt: text.clone(),
+                turn_ended_at: None,
             });
         }
     }
@@ -420,7 +505,14 @@ pub fn judge_session(
     // 跑完了：`turn_ended_at` 变新，而且这一轮没出错（出错的由上面报）。
     if let Some(ended_at) = sight.turn_ended_at {
         let newer = prev.turn_ended_at.is_none_or(|before| ended_at > before);
-        if newer && error.is_none() && !first_sight_running {
+        if !newer || error.is_some() || first_sight_running {
+            // 报过了、由上面的错误报、或者是上一轮的。
+        } else if let Some(failure) = sight.failure.as_ref().filter(|f| f.len() > 100_000) {
+            events.push(WatchEventKind::Errored {
+                error_excerpt: excerpt(failure),
+                turn_ended_at: Some(ended_at),
+            });
+        } else {
             let (reply, reply_cut) = sight
                 .last_reply
                 .as_deref()
@@ -438,6 +530,24 @@ pub fn judge_session(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => b.or(a),
     };
+
+    // 断了：同一次只报一次。第一次看到的会话，早就断了的不翻旧账。
+    next.failed = !sight.running
+        && (prev.failed
+            || events
+                .iter()
+                .any(|e| matches!(e, WatchEventKind::Errored { .. })));
+    if let Some(lost) = &sight.lost {
+        let old = if first_sight {
+            now - lost.at >= chrono::Duration::seconds(WATCH_LOST_RECENT_SECS * 10_000)
+        } else {
+            prev.lost_at.is_some_and(|at| at >= lost.at)
+        };
+        if !old {
+            events.push(WatchEventKind::Lost(lost.clone()));
+        }
+    }
+    next.lost_at = sight.lost.as_ref().map(|l| l.at).max(prev.lost_at);
 
     // 在等你：从不在等变成在等；同一张卡（按开始等的时间）只报一次。
     if let Some(awaiting) = &sight.awaiting {
@@ -554,6 +664,10 @@ pub struct HeartbeatEntry {
     pub quiet_minutes: Option<i64>,
     /// 这一轮跑了多久（有 `prompt_started_at` 时）。
     pub turn_minutes: Option<i64>,
+    /// 正在跑的那个操作跑了很久：（是什么，多少分钟）。
+    pub long_step: Option<(Option<String>, i64)>,
+    /// 上一轮结束的时间：后台任务是哪一轮留下的。
+    pub turn_ended_at: Option<DateTime<Utc>>,
     /// #1993：用户 [`DIRECT_USER_HOLD`] 之内亲自在这个会话里说过话。
     pub user_took_over: bool,
 }
@@ -562,7 +676,7 @@ impl HeartbeatEntry {
     pub fn describe(&self) -> String {
         let state = match self.state {
             HeartbeatState::Running => "在跑",
-            HeartbeatState::Background => "后台任务在跑",
+            HeartbeatState::Background => "这一轮跑完了，后台任务还在跑",
             HeartbeatState::AwaitingUser => "在等你",
         };
         let mut text = state.to_string();
@@ -572,6 +686,12 @@ impl HeartbeatEntry {
         if let Some(turn) = self.turn_minutes {
             text.push_str(&format!("，这一轮跑了 {turn} 分钟"));
         }
+        if let Some((label, minutes)) = &self.long_step {
+            if let Some(label) = label {
+                text.push_str(&format!("，正在做「{label}」"));
+            }
+            text.push_str(&format!("，这一步已经 {minutes} 分钟"));
+        }
         if self.user_took_over {
             text.push_str("，用户亲自接手中");
         }
@@ -579,23 +699,46 @@ impl HeartbeatEntry {
     }
 }
 
-/// 每小时汇总的内容：名单里在跑、后台、在等你的会话各一行（按编号）。名单里一个在跑
-/// 或有后台任务的都没有、总开关关着、汇总间隔为 0 时是 `None`（跳过这一次）。
-/// 什么时候汇总由巡检任务定（第 3 行）。
-pub fn heartbeat_entries(
+impl HeartbeatEntry {
+    /// 这一轮跑满了 [`WATCH_LONG_TURN_MINUTES`]。
+    fn long_turn(&self) -> bool {
+        self.state == HeartbeatState::Running
+            && self
+                .turn_minutes
+                .is_some_and(|m| m >= WATCH_LONG_TURN_MINUTES)
+    }
+}
+
+/// 说过「只剩后台任务」的：（会话，那批后台任务是哪一轮留下的）。
+type BackgroundTold = HashSet<(i32, Option<DateTime<Utc>>)>;
+
+/// 汇总的内容。只有两种情况要叫醒调度员，别的时候是 `None`：
+///
+/// - 有会话这一轮跑满了 [`WATCH_LONG_TURN_MINUTES`]；
+/// - 没有会话在跑、只剩后台任务，这样已经满一个汇总间隔。同一批后台任务（`told`）只说一次。
+///
+/// 列出跑了很久的、剩着后台任务的和在等你的，按编号；刚跑起来的页面上看得见，不列。总开关
+/// 关着、汇总间隔为 0 时是 `None`。隔多久汇总一次由巡检任务管。
+fn heartbeat_entries(
     roster: &WatchRoster,
     sights: &[SessionSight],
     now: DateTime<Utc>,
     settings: &DispatchSettings,
+    told: &BackgroundTold,
 ) -> Option<Vec<HeartbeatEntry>> {
     if !settings.watch_enabled || settings.watch_heartbeat_minutes == 0 {
         return None;
     }
+    let minutes_since = |at: DateTime<Utc>| (now - at).num_minutes().max(0);
     let mut seen = HashSet::new();
-    let mut entries: Vec<HeartbeatEntry> = sights
+    let watched: Vec<&SessionSight> = sights
         .iter()
         .filter(|s| roster.includes(s.conversation_id) && seen.insert(s.conversation_id))
+        .collect();
+    let mut entries: Vec<HeartbeatEntry> = watched
+        .iter()
         .filter_map(|s| {
+            // 在等你的会话连接上这一轮也没结束（`running` 为真），但不算在跑。
             let state = if s.awaiting.is_some() {
                 HeartbeatState::AwaitingUser
             } else if s.running {
@@ -609,30 +752,59 @@ pub fn heartbeat_entries(
                 conversation_id: s.conversation_id,
                 title: s.title.clone(),
                 state,
-                quiet_minutes: s.last_progress_at.map(|p| (now - p).num_minutes().max(0)),
+                quiet_minutes: s.last_progress_at.map(minutes_since),
                 turn_minutes: s
                     .prompt_started_at
                     .filter(|_| s.running || s.awaiting.is_some())
-                    .map(|started| (now - started).num_minutes().max(0)),
+                    .map(minutes_since),
+                long_step: s
+                    .long_step
+                    .as_ref()
+                    .filter(|_| state == HeartbeatState::Running)
+                    .map(|step| (step.label.clone(), minutes_since(step.since))),
+                turn_ended_at: s.turn_ended_at,
                 user_took_over: s.direct_user_note(now).is_some(),
             })
         })
         .collect();
-    // 在等你的会话连接上这一轮也没结束（`running` 为真），但不算在跑：只剩它们时跳过。
-    let busy = entries
+    let running = entries.iter().any(|e| e.state == HeartbeatState::Running);
+    let new_background = entries.iter().any(|e| {
+        e.state == HeartbeatState::Background
+            && !told.contains(&(e.conversation_id, e.turn_ended_at))
+    });
+    // 从最后一个会话停下来算起，只剩后台任务多久了。
+    let settled_minutes = watched
         .iter()
-        .any(|e| e.state != HeartbeatState::AwaitingUser);
-    if !busy {
+        .filter_map(|s| s.turn_ended_at)
+        .max()
+        .map_or(i64::MAX, minutes_since);
+    let only_background = !running
+        && new_background
+        && settled_minutes >= i64::from(settings.watch_heartbeat_minutes);
+    if !only_background && !entries.iter().any(HeartbeatEntry::long_turn) {
         return None;
     }
+    entries.retain(|e| e.state != HeartbeatState::Running || e.long_turn());
     entries.sort_by_key(|e| e.conversation_id);
     Some(entries)
 }
 
 // -------- 巡检任务（#1910 第 3 行） ------------------------------------------
 
-/// 合并窗口：第一件事进来以后等这么久，把这期间的事合成一条发。
-pub const WATCH_COALESCE_SECS: i64 = 120;
+/// 等着人处理的事（在等你、出错、断了、疑似卡住）看到以后攒这么久就发，这时攒着的别的事
+/// 一起带上。
+pub const WATCH_URGENT_SECS: i64 = 10;
+/// 跑完的（和没发出去的排队消息）攒这么久，几件并成一条。
+pub const WATCH_FINISHED_SECS: i64 = 30;
+/// 攒着的全是跑完的时，离上一条巡检消息至少隔这么久：三十个会话陆续跑完，不至于叫醒调度员
+/// 三十次。第一个跑完的不受影响。
+pub const WATCH_FINISHED_GAP_SECS: i64 = 180;
+/// 服务重启打断的等这么久再说：计划内的重启会自己一个个接上，接上了就不用说。
+pub const WATCH_RESTART_SECS: i64 = 180;
+/// 第一次看到的会话（刚进名单、服务刚起来），这么久以前断的不再提。
+const WATCH_LOST_RECENT_SECS: i64 = 600;
+/// 一轮跑满这么多分钟才进汇总。
+pub const WATCH_LONG_TURN_MINUTES: i64 = 60;
 /// 调度员一轮结束以后至少等这么久再发，给页面上用户自己排的消息先发的机会。
 pub const WATCH_AFTER_TURN_SECS: i64 = 10;
 /// 没有事件时隔这么久看一次：疑似卡住和汇总要靠时间推进，没有事件。
@@ -651,9 +823,9 @@ pub const WATCH_MARK: &str = watch_mark!();
 pub const WATCH_HEADER: &str = concat!(watch_mark!(), "codeg 后端自动发的提醒，不是用户说的话。");
 /// 巡检消息的最后一行。
 pub const WATCH_FOOTER: &str =
-    "按内置规矩处理：看清楚、写结论、告诉用户；跑完的先把结果和会话链接告诉用户再移出名单，只说「已移出」不算汇报；等人回答的把原话转告用户；插话、打断、代答照旧要用户授权。";
+    "按内置规矩处理，看清楚再向用户汇报。每件事说四样：做成了什么、凭什么这么说、还差什么、要用户做什么，带会话链接。跑完的先把结果告诉用户再移出名单，只说「已移出」不算汇报；等人回答的把原话转告用户；没有新消息就不发言，画面上看得见的（谁在跑、第几步）不复述；插话、打断、代答照旧要用户授权。";
 /// 汇总那一段的标题。
-pub const WATCH_HEARTBEAT_HEADER: &str = "每小时汇总（名单里还在跑的会话）：";
+pub const WATCH_HEARTBEAT_HEADER: &str = "汇总（一轮跑了一小时以上的、只剩后台任务的）：";
 
 /// 巡检用的时钟：生产上是真时钟，测试里换成手动拨的。
 pub trait WatchClock: Send + Sync {
@@ -680,6 +852,51 @@ pub trait WatchEyes: Send + Sync {
 pub struct ManagerWatchEyes {
     pub db: AppDatabase,
     pub manager: ConnectionManager,
+}
+
+impl ManagerWatchEyes {
+    /// 停在「本轮未完成」的会话里，哪些是跑到一半断的。用户自己停下的不算；又跑起来的，
+    /// 状态已经不是「本轮未完成」了。
+    async fn lost_turns(
+        &self,
+        rows: &[crate::models::DbConversationSummary],
+    ) -> HashMap<i32, LostTurn> {
+        use crate::db::service::dispatch_watch_service::{last_results, LastResultKind};
+        let mut out = HashMap::new();
+        let mut ended = Vec::new();
+        for row in rows.iter().filter(|r| r.status == "cancelled") {
+            match row.interrupted_at {
+                Some(at) => {
+                    let lost = LostTurn {
+                        at,
+                        by_restart: true,
+                        reason: None,
+                    };
+                    out.insert(row.id, lost);
+                }
+                None => ended.push(row.id),
+            }
+        }
+        if ended.is_empty() {
+            return out;
+        }
+        match last_results(&self.db.conn, &ended).await {
+            Ok(last) => out.extend(
+                last.into_iter()
+                    .filter(|(_, last)| last.kind != LastResultKind::Done)
+                    .map(|(id, last)| {
+                        let lost = LostTurn {
+                            at: last.at,
+                            by_restart: false,
+                            reason: last.text,
+                        };
+                        (id, lost)
+                    }),
+            ),
+            Err(e) => tracing::warn!("[dispatch-watch] read the last results: {e}"),
+        }
+        out
+    }
 }
 
 /// 从一条连接上读出来的那几样。巡检和通知读口（`notify_sights`，#2243）共用这一份读法。
@@ -753,6 +970,8 @@ impl WatchEyes for ManagerWatchEyes {
         }
         crate::acp::awaiting::fill_list_awaiting_from(live.awaiting, &self.db.conn, &mut rows)
             .await;
+        let mut lost = self.lost_turns(&rows).await;
+        let now = Utc::now();
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let mut sight = SessionSight {
@@ -760,13 +979,28 @@ impl WatchEyes for ManagerWatchEyes {
                 title: row.title.as_deref().unwrap_or_default().trim().to_string(),
                 awaiting: row.awaiting.clone(),
                 background: live.background.contains(&row.id),
+                lost: lost.remove(&row.id),
                 ..Default::default()
             };
             let read = self
                 .manager
-                .read_newest_for_conversation(row.id, read_connection)
+                .read_newest_for_conversation(row.id, |s| {
+                    let mut read = read_connection(s);
+                    read.prompt_started_at = read
+                        .prompt_started_at
+                        .or_else(|| s.live_message.as_ref().map(|m| m.started_at));
+                    let failure = dispatch_board::failed_turn(s);
+                    (read, failure, dispatch_board::long_step(s, now))
+                })
                 .await;
-            if let Some((conn_id, read)) = read {
+            if let Some((conn_id, (read, failure, long_step))) = read {
+                if read.running {
+                    sight.lost = None;
+                    sight.long_step = long_step;
+                } else {
+                    // 收场了才算这一轮没跑成。
+                    sight.failure = failure;
+                }
                 sight.connection_id = Some(conn_id);
                 sight.errored = read.errored;
                 sight.running = read.running;
@@ -787,23 +1021,53 @@ impl WatchEyes for ManagerWatchEyes {
     }
 }
 
+/// 待发的一件事和看到它的时间。
+struct Pending {
+    since: DateTime<Utc>,
+    event: WatchEvent,
+}
+
 /// 巡检自己攒着的东西：判断的记忆、待发的事和汇总。只在内存，重启清空。
 struct WatchState {
     judge: WatchJudge,
-    pending: Vec<WatchEvent>,
-    /// 待发列表里第一件事进来的时间（合并窗口从这里算）。
-    first_pending_at: Option<DateTime<Utc>>,
-    /// 待发的汇总，最多一条（新的替换旧的）。
+    pending: Vec<Pending>,
+    /// 待发的汇总。每次看都按现在的样子重写，没什么要说了就没有。
     heartbeat: Option<Vec<HeartbeatEntry>>,
-    /// 上一次汇总放进待发列表（或跳过）的时间；启动时是启动的时间。
+    /// 上一次发汇总的时间；启动时是启动的时间。
     last_heartbeat_at: DateTime<Utc>,
+    background_told: BackgroundTold,
+    /// 上一次叫醒调度员的时间。
+    last_sent_at: Option<DateTime<Utc>>,
     /// 到这个时间再看一次（合并窗口到点、调度员一轮结束满 10 秒）。
     retry_at: Option<DateTime<Utc>>,
     /// 上一次发送失败（不是忙），这之前不再试。
     blocked_until: Option<DateTime<Utc>>,
 }
 
-/// 调度员巡检：盯着名单（「调度」标签）里的会话，有事或到了汇总的时候往调度员当前
+impl WatchState {
+    /// 攒着的什么时候该发：最早到点的那件到点，就全部一起发。汇总不等。
+    fn due(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        if self.heartbeat.is_some() {
+            return Some(now);
+        }
+        let secs = chrono::Duration::seconds;
+        let gap_over = self
+            .last_sent_at
+            .map(|at| at + secs(WATCH_FINISHED_GAP_SECS));
+        self.pending
+            .iter()
+            .map(|p| {
+                let due = p.since + secs(p.event.kind.window_secs());
+                match gap_over {
+                    Some(gap_over) if p.event.kind.can_wait() => due.max(gap_over),
+                    _ => due,
+                }
+            })
+            .min()
+    }
+}
+
+/// 调度员巡检：盯着名单（带「调度」标签、还没移出的）里的会话，有事或到了汇总的时候往调度员当前
 /// 对话里发一条「〔巡检〕」消息。盯的时候不调模型。
 pub struct DispatchWatch {
     db: AppDatabase,
@@ -832,9 +1096,10 @@ impl DispatchWatch {
             state: tokio::sync::Mutex::new(WatchState {
                 judge: WatchJudge::new(),
                 pending: Vec::new(),
-                first_pending_at: None,
                 heartbeat: None,
                 last_heartbeat_at: started,
+                background_told: HashSet::new(),
+                last_sent_at: None,
                 retry_at: None,
                 blocked_until: None,
             }),
@@ -891,8 +1156,8 @@ impl DispatchWatch {
         self.state.lock().await.retry_at
     }
 
-    /// 这一次的名单：「调度」标签那份，和调度员文件夹里的全部对话（不报）。
-    /// 每次从数据库查：用户在侧栏去掉标签，下一次看就不盯了。
+    /// 这一次的名单（`watched_session_ids`），和调度员文件夹里的全部对话（不报）。
+    /// 每次从数据库查：移出名单、用户在侧栏去掉标签，下一次看就不盯了。
     pub async fn roster(&self) -> Result<WatchRoster, String> {
         let watched = super::dispatch_tools::watched_session_ids(&self.db.conn).await?;
         let dispatcher = dispatcher_conversation_ids(&self.db.conn).await?;
@@ -904,7 +1169,8 @@ impl DispatchWatch {
 
     /// 待发的事（测试和检查用）。
     pub async fn pending_events(&self) -> Vec<WatchEvent> {
-        self.state.lock().await.pending.clone()
+        let state = self.state.lock().await;
+        state.pending.iter().map(|p| p.event.clone()).collect()
     }
 
     /// 有没有待发的汇总（测试和检查用）。
@@ -962,7 +1228,6 @@ impl DispatchWatch {
         if !settings.watch_enabled {
             // 总开关关着：攒着的也不发了，汇总从重新打开时算起。
             state.pending.clear();
-            state.first_pending_at = None;
             state.heartbeat = None;
             state.last_heartbeat_at = now;
             state.retry_at = None;
@@ -970,69 +1235,59 @@ impl DispatchWatch {
         }
         for event in events {
             let fact = event.fact();
-            let already = state
-                .pending
-                .iter()
-                .any(|p| p.conversation_id == event.conversation_id && p.fact() == fact);
+            let already = state.pending.iter().any(|p| {
+                p.event.conversation_id == event.conversation_id && p.event.fact() == fact
+            });
             if !already {
-                state.pending.push(event);
+                state.pending.push(Pending { since: now, event });
             }
         }
-        // 离开名单的会话（用户去掉了标签）不再报，待发的汇总里也去掉；一个都不剩就整条丢掉。
-        state.pending.retain(|e| roster.includes(e.conversation_id));
-        if let Some(entries) = state.heartbeat.as_mut() {
-            entries.retain(|e| roster.includes(e.conversation_id));
-            if entries.is_empty() {
-                state.heartbeat = None;
-            }
-        }
-        if state.pending.is_empty() {
-            state.first_pending_at = None;
-        } else if state.first_pending_at.is_none() {
-            state.first_pending_at = Some(now);
-        }
-        // 汇总：间隔从上一次汇总放进待发列表（或跳过）算起；没有在跑的会话就跳过。
+        // 离开名单的会话（用户去掉了标签）不再报；攒着的这会儿已经不成立的也去掉。
+        state.pending.retain(|p| {
+            let id = p.event.conversation_id;
+            roster.includes(id)
+                && sights
+                    .iter()
+                    .find(|s| s.conversation_id == id)
+                    .is_none_or(|s| p.event.kind.still_holds(s))
+        });
+        // 汇总：离上一次发汇总满一个间隔、又有要说的才有。
+        state.background_told.retain(|(id, _)| roster.includes(*id));
         if settings.watch_heartbeat_minutes == 0 {
-            state.heartbeat = None;
             state.last_heartbeat_at = now;
-        } else if now - state.last_heartbeat_at
-            >= chrono::Duration::minutes(i64::from(settings.watch_heartbeat_minutes))
-        {
-            state.last_heartbeat_at = now;
-            // 替换还没发的那条；这一次跳过时旧的也不留，免得调度员空下来收到过时的汇总。
-            state.heartbeat = heartbeat_entries(&roster, &sights, now, &settings);
         }
+        let interval = chrono::Duration::minutes(i64::from(settings.watch_heartbeat_minutes));
+        state.heartbeat = if now - state.last_heartbeat_at >= interval {
+            heartbeat_entries(&roster, &sights, now, &settings, &state.background_told)
+        } else {
+            None
+        };
         self.flush(&mut state, now).await;
     }
 
-    /// 能发就发：合并窗口到了（只有汇总时不等），调度员当前对话不在跑、不在等人、
-    /// 上一轮结束满 10 秒。后端说忙就留着等下一次动静。
+    /// 能发就发：到点了（[`WatchState::due`]），调度员当前对话不在跑、不在等人、上一轮结束
+    /// 满 10 秒。后端说忙就留着等下一次动静。
     async fn flush(&self, state: &mut WatchState, now: DateTime<Utc>) {
         state.retry_at = None;
-        if state.pending.is_empty() && state.heartbeat.is_none() {
+        let Some(due) = state.due(now) else {
             return;
-        }
+        };
         if let Some(until) = state.blocked_until.filter(|until| now < *until) {
             state.retry_at = Some(until);
             return;
         }
-        if state.heartbeat.is_none() {
-            let due = state.first_pending_at.unwrap_or(now)
-                + chrono::Duration::seconds(WATCH_COALESCE_SECS);
-            if now < due {
-                state.retry_at = Some(due);
-                return;
-            }
+        if now < due {
+            state.retry_at = Some(due);
+            return;
         }
         // 调度员通过 `wait_sessions` 已经知道的，不再报。
-        state
-            .pending
-            .retain(|e| !self.sessions.dispatcher_knows(e.conversation_id, &e.fact()));
-        if state.pending.is_empty() {
-            state.first_pending_at = None;
-            if state.heartbeat.is_none() {
-                return;
-            }
+        state.pending.retain(|p| {
+            !self
+                .sessions
+                .dispatcher_knows(p.event.conversation_id, &p.event.fact())
+        });
+        if state.pending.is_empty() && state.heartbeat.is_none() {
+            return;
         }
         let row = match self.dispatcher_conversation().await {
             Ok(row) => row,
@@ -1045,7 +1300,7 @@ impl DispatchWatch {
             }
         };
         let target = self.sessions.target_now(row.id).await;
-        if target.running || target.awaiting {
+        if target.awaiting {
             // 调度员在忙：等它这一轮结束（会有动静）。
             return;
         }
@@ -1056,12 +1311,23 @@ impl DispatchWatch {
                 return;
             }
         }
-        let text = compose_watch_message(&state.pending, state.heartbeat.as_deref());
+        let events: Vec<WatchEvent> = state.pending.iter().map(|p| p.event.clone()).collect();
+        let text = compose_watch_message(&events, state.heartbeat.as_deref());
         match self.sessions.deliver(&row, &target, text).await {
             Ok(_) => {
                 state.pending.clear();
-                state.first_pending_at = None;
-                state.heartbeat = None;
+                state.last_sent_at = Some(now);
+                if let Some(entries) = state.heartbeat.take() {
+                    state.last_heartbeat_at = now;
+                    // 有会话在跑时顺带列出来的后台任务不算说过：等只剩它们了还要说。
+                    if entries.iter().all(|e| e.state != HeartbeatState::Running) {
+                        let background = entries
+                            .iter()
+                            .filter(|e| e.state == HeartbeatState::Background)
+                            .map(|e| (e.conversation_id, e.turn_ended_at));
+                        state.background_told.extend(background.take(0));
+                    }
+                }
                 state.blocked_until = None;
             }
             // 后端说忙（用户刚好发了一条）：留着，下一次动静再发。
@@ -1211,6 +1477,16 @@ mod tests {
         DispatchSettings::default()
     }
 
+    /// 还没说过「只剩后台任务」时的汇总。
+    fn heartbeat_entries(
+        roster: &WatchRoster,
+        sights: &[SessionSight],
+        now: DateTime<Utc>,
+        settings: &DispatchSettings,
+    ) -> Option<Vec<HeartbeatEntry>> {
+        super::heartbeat_entries(roster, sights, now, settings, &HashSet::new())
+    }
+
     /// 一个在跑的会话：连接 c-<id>，这一轮从 t0 开始，最后一次进展在 `progress`。
     fn running(id: i32, progress: DateTime<Utc>) -> SessionSight {
         SessionSight {
@@ -1347,7 +1623,7 @@ mod tests {
         );
         assert_eq!(events.len(), 2, "{events:?}");
         match &events[0].kind {
-            WatchEventKind::Errored { error_excerpt } => {
+            WatchEventKind::Errored { error_excerpt, .. } => {
                 assert!(error_excerpt.starts_with("连接断开"));
                 assert_eq!(error_excerpt.chars().count(), 200);
             }
@@ -1373,7 +1649,8 @@ mod tests {
         assert_eq!(
             events[0].kind,
             WatchEventKind::Errored {
-                error_excerpt: "另一个错误".to_string()
+                error_excerpt: "另一个错误".to_string(),
+                turn_ended_at: None,
             }
         );
     }
@@ -1626,10 +1903,19 @@ mod tests {
     /// 闲着的不列；不在名单的、调度员的不列。
     #[test]
     fn the_heartbeat_lists_busy_sessions() {
-        let r = roster(&[5, 6, 7, 8], &[]);
-        let now = t0() + mins(45);
+        let r = roster(&[4, 5, 6, 7, 8], &[]);
+        let now = t0() + mins(75);
+        // 刚跑起来的：页面上看得见，不列。
+        let mut fresh = running(4, now);
+        fresh.prompt_started_at = Some(now - mins(59));
+        let mut long = running(5, t0() + mins(60));
+        long.long_step = Some(LongStep {
+            label: Some("cargo test".to_string()),
+            since: t0() + mins(63),
+        });
         let mut bg = idle(6);
         bg.background = true;
+        bg.turn_ended_at = Some(t0() + mins(20));
         let mut waiting = running(8, t0() + mins(40));
         waiting.awaiting = Some(ConversationAwaiting {
             reason: AwaitingReason::Permission,
@@ -1638,48 +1924,48 @@ mod tests {
         });
         let entries = heartbeat_entries(
             &r,
-            &[
-                waiting,
-                running(5, t0() + mins(30)),
-                bg,
-                idle(7),
-                running(9, t0()),
-            ],
+            &[waiting, fresh, long, bg, idle(7), running(9, t0())],
             now,
             &settings(),
         )
         .unwrap();
+        let entry = |id: i32, state| HeartbeatEntry {
+            conversation_id: id,
+            title: format!("会话{id}"),
+            state,
+            quiet_minutes: None,
+            turn_minutes: None,
+            long_step: None,
+            turn_ended_at: None,
+            user_took_over: false,
+        };
         assert_eq!(
             entries,
             vec![
                 HeartbeatEntry {
-                    conversation_id: 5,
-                    title: "会话5".to_string(),
-                    state: HeartbeatState::Running,
                     quiet_minutes: Some(15),
-                    turn_minutes: Some(45),
-                    user_took_over: false,
+                    turn_minutes: Some(75),
+                    long_step: Some((Some("cargo test".to_string()), 12)),
+                    ..entry(5, HeartbeatState::Running)
                 },
                 HeartbeatEntry {
-                    conversation_id: 6,
-                    title: "会话6".to_string(),
-                    state: HeartbeatState::Background,
-                    quiet_minutes: Some(45),
-                    turn_minutes: None,
-                    user_took_over: false,
+                    quiet_minutes: Some(75),
+                    turn_ended_at: Some(t0() + mins(20)),
+                    ..entry(6, HeartbeatState::Background)
                 },
                 HeartbeatEntry {
-                    conversation_id: 8,
-                    title: "会话8".to_string(),
-                    state: HeartbeatState::AwaitingUser,
-                    quiet_minutes: Some(5),
-                    turn_minutes: Some(45),
-                    user_took_over: false,
+                    quiet_minutes: Some(35),
+                    turn_minutes: Some(75),
+                    ..entry(8, HeartbeatState::AwaitingUser)
                 },
             ]
         );
         let text = entries[0].describe();
-        assert!(text.contains("在跑") && text.contains("15 分钟") && text.contains("45 分钟"));
+        assert!(text.contains("在跑") && text.contains("15 分钟") && text.contains("75 分钟"));
+        assert!(
+            text.contains("正在做「cargo test」，这一步已经 12 分钟"),
+            "{text}"
+        );
         assert!(entries[1].describe().contains("后台"));
         assert!(entries[2].describe().contains("在等你"));
     }
@@ -1697,17 +1983,20 @@ mod tests {
         assert!(heartbeat_entries(&r, &[idle(7), waiting], t0(), &settings()).is_none());
         assert!(heartbeat_entries(&r, &[], t0(), &settings()).is_none());
         let busy = [running(7, t0())];
-        assert!(heartbeat_entries(&r, &busy, t0(), &settings()).is_some());
+        // 这一轮满一小时才说，差一分钟都不说。
+        let hour = t0() + mins(WATCH_LONG_TURN_MINUTES);
+        assert!(heartbeat_entries(&r, &busy, hour - mins(1), &settings()).is_none());
+        assert!(heartbeat_entries(&r, &busy, hour, &settings()).is_some());
         let no_heartbeat = DispatchSettings {
             watch_heartbeat_minutes: 0,
             ..settings()
         };
-        assert!(heartbeat_entries(&r, &busy, t0(), &no_heartbeat).is_none());
+        assert!(heartbeat_entries(&r, &busy, hour, &no_heartbeat).is_none());
         let disabled = DispatchSettings {
             watch_enabled: false,
             ..settings()
         };
-        assert!(heartbeat_entries(&r, &busy, t0(), &disabled).is_none());
+        assert!(heartbeat_entries(&r, &busy, hour, &disabled).is_none());
     }
 
     /// 完成标准 9 的判断部分：调度员对话被手动打上「调度」标签，跑完一轮后不产生事件。
@@ -1737,7 +2026,7 @@ mod tests {
         assert!(heartbeat_entries(
             &r,
             &[idle(7), waiting.clone()],
-            t0() + mins(30),
+            t0() + mins(90),
             &settings()
         )
         .is_none());
@@ -1745,7 +2034,7 @@ mod tests {
         let entries = heartbeat_entries(
             &r,
             &[running(7, t0()), waiting],
-            t0() + mins(30),
+            t0() + mins(90),
             &settings(),
         )
         .unwrap();
@@ -2016,7 +2305,7 @@ mod task_tests {
     use crate::models::DbConversationSummary;
     use crate::web::event_bridge::EventEmitter;
     use chrono::TimeZone;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
     use tokio::sync::broadcast;
 
@@ -2039,11 +2328,14 @@ mod task_tests {
     #[derive(Default)]
     struct StubEyes {
         sights: StdMutex<HashMap<i32, SessionSight>>,
+        /// 看过几次。
+        looks: AtomicUsize,
     }
 
     #[async_trait]
     impl WatchEyes for StubEyes {
         async fn sights(&self, ids: &[i32]) -> Vec<SessionSight> {
+            self.looks.fetch_add(1, Ordering::SeqCst);
             let sights = self.sights.lock().unwrap();
             ids.iter()
                 .map(|id| {
@@ -2313,10 +2605,10 @@ mod task_tests {
         assert!(w.watch.pending_events().await.is_empty());
     }
 
-    /// 完成标准 7：2 分钟内的三件事合成一条；消息有「〔巡检〕」开头、每个会话的链接、
-    /// 结尾的规矩提醒；合并窗口没到不发。
+    /// 攒着跑完的时候来了急的：按急的那个时间，三件事合成一条发；没到点不发。消息有
+    /// 「〔巡检〕」开头、每个会话的链接、结尾的规矩提醒。
     #[tokio::test]
-    async fn three_events_within_two_minutes_go_out_as_one_message() {
+    async fn an_urgent_event_takes_the_finished_ones_along() {
         let w = w().await;
         let (a, b, c) = (w.watched().await, w.watched().await, w.watched().await);
         let d = w.dispatcher().await;
@@ -2326,22 +2618,22 @@ mod task_tests {
         w.at(0).await;
         w.see(finished(a, t0() + secs(10)));
         w.at(10).await;
-        let mut broken = running(b, t0() + secs(60));
+        let mut broken = running(b, t0() + secs(20));
         broken.running = false;
         broken.last_error = Some("连接断开了".to_string());
         w.see(broken);
-        w.at(60).await;
-        let mut asking = running(c, t0() + secs(100));
+        w.at(20).await;
+        let mut asking = running(c, t0() + secs(25));
         asking.awaiting = Some(crate::acp::awaiting::ConversationAwaiting {
             reason: crate::acp::awaiting::AwaitingReason::Question,
-            since: t0() + secs(100),
+            since: t0() + secs(25),
             via_child: false,
         });
         w.see(asking);
-        w.at(100).await;
-        w.at(129).await;
+        w.at(25).await;
+        w.at(29).await;
         assert!(w.driver.sends().is_empty(), "the window is still open");
-        w.at(130).await;
+        w.at(30).await;
         let sends = w.driver.sends();
         assert_eq!(sends.len(), 1, "{sends:?}");
         let text = sends[0]
@@ -2362,6 +2654,336 @@ mod task_tests {
         });
         w.at(400).await;
         assert_eq!(w.driver.sends().len(), 1);
+    }
+
+    fn asking(id: i32, since: DateTime<Utc>) -> SessionSight {
+        SessionSight {
+            awaiting: Some(crate::acp::awaiting::ConversationAwaiting {
+                reason: crate::acp::awaiting::AwaitingReason::Question,
+                since,
+                via_child: false,
+            }),
+            ..running(id, since)
+        }
+    }
+
+    /// 跑到一半断了的会话：连接已经没了。
+    fn lost(id: i32, at: DateTime<Utc>, by_restart: bool) -> SessionSight {
+        SessionSight {
+            conversation_id: id,
+            title: format!("任务{id}"),
+            lost: Some(LostTurn {
+                at,
+                by_restart,
+                reason: (!by_restart).then(|| "进程退出了".to_string()),
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// 从 `from` 秒到 `to` 秒每 `step` 秒看一次；调度员收到巡检以后跑 20 秒结束。返回这段
+    /// 时间里它被叫醒的时刻。
+    async fn run_clock(w: &W, d: i32, from: i64, to: i64, step: usize) -> Vec<i64> {
+        let mut woken: Vec<i64> = Vec::new();
+        for s in (from..=to).step_by(step) {
+            if woken.last().is_some_and(|at| s >= at + 20) && w.driver.now(d).await.running {
+                w.driver.set(d, |n| {
+                    n.running = false;
+                    n.turn_ended_at = Some(t0() + secs(s));
+                });
+            }
+            let before = w.driver.sends().len();
+            w.at(s).await;
+            if w.driver.sends().len() > before {
+                woken.push(s);
+            }
+        }
+        woken
+    }
+
+    /// 在等你、出错、断了、疑似卡住：看到以后 10 秒发，早一秒都不发；跑完的攒 30 秒。
+    #[tokio::test]
+    async fn urgent_events_wait_ten_seconds_and_finished_ones_thirty() {
+        let seen_at = 20 * 60;
+        let at = t0() + secs(seen_at);
+        let failed = move |id| SessionSight {
+            failure: Some("You've hit your limit".to_string()),
+            ..finished(id, at)
+        };
+        type Sight = Box<dyn Fn(i32) -> SessionSight>;
+        let cases: Vec<(&str, Sight, i64)> = vec![
+            ("在等你", Box::new(move |id| asking(id, at)), 10),
+            ("出错了", Box::new(failed), 10),
+            ("断了", Box::new(move |id| lost(id, at, false)), 10),
+            ("疑似卡住", Box::new(|id| running(id, t0())), 10),
+            ("这一轮跑完了", Box::new(move |id| finished(id, at)), 30),
+        ];
+        for (what, sight, wait) in cases {
+            let w = w().await;
+            let s = w.watched().await;
+            w.dispatcher().await;
+            w.see(running(s, t0()));
+            w.at(0).await;
+            w.see(sight(s));
+            w.at(seen_at).await;
+            assert_eq!(w.watch.retry_at().await, Some(at + secs(wait)), "{what}");
+            w.at(seen_at + wait - 1).await;
+            assert!(w.driver.sends().is_empty(), "{what} went out too early");
+            w.at(seen_at + wait).await;
+            let sends = w.driver.sends();
+            assert_eq!(sends.len(), 1, "{what} {sends:?}");
+            assert!(sends[0].contains(what), "{what}: {}", sends[0]);
+        }
+    }
+
+    /// 三十个会话一分钟跑完一个：第一个 30 秒就报，后面的几件并一条，离上一条至少隔 3 分钟，
+    /// 不叫醒三十次；每个都报到，最晚的也不超过 3 分钟。来了急的不受这条限制。
+    #[tokio::test]
+    async fn thirty_sessions_finishing_in_turn_do_not_wake_it_thirty_times() {
+        let w = w().await;
+        let d = w.dispatcher().await;
+        w.settings(DispatchSettingsPatch {
+            watch_stall_minutes: Some(0),
+            ..Default::default()
+        })
+        .await;
+        let mut ids = Vec::new();
+        for _ in 0..30 {
+            let id = w.watched().await;
+            w.see(running(id, t0()));
+            ids.push(id);
+        }
+        w.at(0).await;
+        let mut woken = Vec::new();
+        for (i, id) in (1..).zip(&ids) {
+            w.see(finished(*id, t0() + secs(i * 60)));
+            woken.extend(run_clock(&w, d, i * 60, i * 60 + 55, 5).await);
+        }
+        woken.extend(run_clock(&w, d, 31 * 60, 40 * 60, 5).await);
+        assert_eq!(woken[0], 90, "the first one is not held back");
+        assert!(woken.len() <= 11, "{} wakes: {woken:?}", woken.len());
+        assert!(
+            woken
+                .windows(2)
+                .all(|p| p[1] - p[0] >= WATCH_FINISHED_GAP_SECS),
+            "{woken:?}"
+        );
+        let sends = w.driver.sends();
+        for (i, id) in (1..).zip(&ids) {
+            let link = format!("{}：", session_link(*id));
+            let told: Vec<i64> = sends
+                .iter()
+                .zip(&woken)
+                .filter(|(text, _)| text.contains(&link))
+                .map(|(_, at)| *at)
+                .collect();
+            assert_eq!(told.len(), 1, "session {id}: {told:?}");
+            assert!(told[0] - i * 60 <= WATCH_FINISHED_GAP_SECS, "session {id}");
+        }
+
+        // 刚叫醒过，来了一个在等你的：10 秒照发，不等 3 分钟。
+        let (a, b) = (ids[0], ids[1]);
+        let start = 60 * 60;
+        w.see(finished(a, t0() + secs(start)));
+        let first = run_clock(&w, d, start, start + 60, 5).await;
+        assert_eq!(first, vec![start + 30]);
+        w.see(asking(b, t0() + secs(start + 65)));
+        let next = run_clock(&w, d, start + 65, start + 120, 5).await;
+        assert_eq!(next, vec![start + 75]);
+    }
+
+    /// 还没说出去，用户已经答了、它又有动静了、又接上了：不说了。
+    #[tokio::test]
+    async fn what_settled_before_it_was_told_is_dropped() {
+        let seen_at = 20 * 60;
+        let at = t0() + secs(seen_at);
+        for (what, sight) in [
+            ("asked", asking(0, at)),
+            ("stalled", running(0, t0())),
+            ("lost", lost(0, at, false)),
+        ] {
+            let w = w().await;
+            let s = w.watched().await;
+            w.dispatcher().await;
+            w.see(running(s, t0() + secs(60)));
+            w.at(60).await;
+            w.see(SessionSight {
+                conversation_id: s,
+                ..sight
+            });
+            w.at(seen_at).await;
+            assert_eq!(w.watch.pending_events().await.len(), 1, "{what}");
+            w.see(running(s, at + secs(5)));
+            w.at(seen_at + 5).await;
+            assert!(w.watch.pending_events().await.is_empty(), "{what}");
+            w.at(seen_at + 60).await;
+            assert!(w.driver.sends().is_empty(), "{what}");
+        }
+    }
+
+    /// 额度用完这类没跑成的一轮报「出错了」，不报「跑完了」，一轮只报一次；下一轮又没跑成，
+    /// 原因一样也照报。调度员等过那一轮的不再报。
+    #[tokio::test]
+    async fn a_turn_that_failed_is_an_error_not_a_finish() {
+        let w = w().await;
+        let s = w.watched().await;
+        let d = w.dispatcher().await;
+        let failed = |ended: i64| SessionSight {
+            failure: Some("You've hit your limit · resets 5pm".to_string()),
+            ..finished(s, t0() + secs(ended))
+        };
+        w.see(running(s, t0()));
+        w.at(0).await;
+        w.see(failed(10));
+        assert_eq!(run_clock(&w, d, 10, 600, 5).await, vec![20]);
+        let text = w.driver.sends()[0].clone();
+        assert!(text.contains("出错了：「You've hit your limit"), "{text}");
+        assert!(!text.contains("这一轮跑完了"), "{text}");
+
+        w.see(running(s, t0() + secs(605)));
+        w.at(605).await;
+        w.see(failed(610));
+        assert_eq!(run_clock(&w, d, 610, 700, 5).await, vec![620]);
+
+        w.see(running(s, t0() + secs(705)));
+        w.at(705).await;
+        w.see(failed(710));
+        w.at(710).await;
+        w.driver
+            .set(s, |n| n.turn_ended_at = Some(t0() + secs(710)));
+        w.sessions.wait_sessions(&[s], Some(0), &[]).await.unwrap();
+        assert!(run_clock(&w, d, 715, 1200, 5).await.is_empty());
+    }
+
+    /// 断了只报一次：先报了出错的不再报断了；重启以后不把老的再报一遍。服务重启打断的多等
+    /// 一会儿，自己接上了就不报。
+    #[tokio::test]
+    async fn a_lost_turn_is_reported_once() {
+        let w = w().await;
+        let (s, broken) = (w.watched().await, w.watched().await);
+        let d = w.dispatcher().await;
+        w.see(running(s, t0()));
+        w.see(running(broken, t0()));
+        w.at(0).await;
+        w.see(lost(s, t0() + secs(10), false));
+        assert_eq!(run_clock(&w, d, 10, 900, 5).await, vec![20]);
+        let text = w.driver.sends()[0].clone();
+        assert!(
+            text.contains("断了：这一轮没跑完，智能体的连接断了：「进程退出了」"),
+            "{text}"
+        );
+
+        w.see(SessionSight {
+            errored: true,
+            running: false,
+            ..running(broken, t0() + secs(900))
+        });
+        w.at(905).await;
+        w.see(lost(broken, t0() + secs(906), false));
+        assert_eq!(run_clock(&w, d, 910, 1800, 5).await, vec![915]);
+        assert!(!w.driver.sends()[1].contains("断了"));
+
+        // 重启（新的巡检实例），两个都还停在那里：早就断了的不提。
+        let restart = |at: i64| {
+            *w.clock.0.lock().unwrap() = t0() + secs(at);
+            DispatchWatch::new(
+                AppDatabase {
+                    conn: w.db.conn.clone(),
+                },
+                w.data.path().to_path_buf(),
+                w.eyes.clone(),
+                w.sessions.clone(),
+                w.clock.clone(),
+            )
+        };
+        let again = restart(1800);
+        again.look().await;
+        assert!(again.pending_events().await.is_empty());
+
+        // 这次重启打断了两个：一个很快接上了，一个没有。
+        w.see(lost(s, t0() + secs(1990), true));
+        w.see(lost(broken, t0() + secs(1990), true));
+        let again = restart(2000);
+        again.look().await;
+        assert_eq!(again.pending_events().await.len(), 2);
+        w.see(running(s, t0() + secs(2060)));
+        *w.clock.0.lock().unwrap() = t0() + secs(2000 + WATCH_RESTART_SECS - 1);
+        again.look().await;
+        assert_eq!(w.driver.sends().len(), 2, "still giving it time");
+        *w.clock.0.lock().unwrap() = t0() + secs(2000 + WATCH_RESTART_SECS);
+        again.look().await;
+        let sends = w.driver.sends();
+        assert_eq!(sends.len(), 3);
+        assert!(sends[2].contains("断了：服务重启打断了这一轮"));
+        assert!(sends[2].contains(&session_link(broken)));
+        assert!(!sends[2].contains(&session_link(s)));
+    }
+
+    /// 连着两小时没有新的事（一个跑完报过了、一个在等人也报过了、一个闲着、有的在跑但没到
+    /// 一小时）：调度员一句都不说。
+    #[tokio::test]
+    async fn two_quiet_hours_say_nothing() {
+        let w = w().await;
+        let d = w.dispatcher().await;
+        let _idle = w.watched().await;
+        let (done, waiting, busy) = (w.watched().await, w.watched().await, w.watched().await);
+        for id in [done, waiting, busy] {
+            w.see(running(id, t0()));
+        }
+        w.at(0).await;
+        w.see(finished(done, t0() + secs(5)));
+        w.see(asking(waiting, t0() + secs(5)));
+        assert_eq!(run_clock(&w, d, 5, 300, 5).await, vec![15]);
+
+        // 每分钟看一次；在跑的那个每半小时换新的一轮。
+        let mut woken = Vec::new();
+        for half in 0..4 {
+            let from = 300 + half * 1800;
+            w.see(SessionSight {
+                prompt_started_at: Some(t0() + secs(from)),
+                last_progress_at: Some(t0() + secs(from + 1790)),
+                ..running(busy, t0())
+            });
+            woken.extend(run_clock(&w, d, from, from + 1799, 60).await);
+        }
+        assert!(woken.is_empty(), "{woken:?}");
+    }
+
+    /// 只剩后台任务在跑：满一个间隔提醒一次，同一批不再提；又剩下新的一批再提一次。还有会话
+    /// 在跑的时候不提。
+    #[tokio::test]
+    async fn only_background_left_is_told_once() {
+        let w = w().await;
+        let d = w.dispatcher().await;
+        w.settings(DispatchSettingsPatch {
+            watch_stall_minutes: Some(0),
+            ..Default::default()
+        })
+        .await;
+        let (bg, busy) = (w.watched().await, w.watched().await);
+        let left = |ended: i64| SessionSight {
+            background: true,
+            ..finished(bg, t0() + secs(ended))
+        };
+        w.see(running(bg, t0()));
+        w.see(running(busy, t0()));
+        w.at(0).await;
+        w.see(left(60));
+        assert_eq!(run_clock(&w, d, 60, 1740, 30).await, vec![90]);
+        w.see(finished(busy, t0() + secs(1800)));
+        assert_eq!(run_clock(&w, d, 1800, 1890, 30).await, vec![1830]);
+        // 最后一个会话 1800 秒停下，再过一小时才说。
+        let woken = run_clock(&w, d, 1920, 6 * 3600, 60).await;
+        assert_eq!(woken, vec![1800 + 3600]);
+        let text = w.driver.sends()[2].clone();
+        assert!(text.contains(WATCH_HEARTBEAT_HEADER), "{text}");
+        assert!(text.contains(&session_link(bg)), "{text}");
+        assert!(text.contains("后台任务还在跑"), "{text}");
+        assert!(!text.contains(&session_link(busy)), "{text}");
+
+        w.see(left(6 * 3600 + 60));
+        let woken = run_clock(&w, d, 6 * 3600 + 60, 12 * 3600, 60).await;
+        assert_eq!(woken.len(), 2, "its turn, then its background: {woken:?}");
     }
 
     /// 完成标准 7：调度员一个对话都没有时先建一个再发（没有连接先恢复），以后不建第二个。
@@ -2526,7 +3148,7 @@ mod task_tests {
             "{text}"
         );
 
-        w.at(60 + WATCH_COALESCE_SECS).await;
+        w.at(60 + WATCH_FINISHED_SECS).await;
         let sends = w.driver.sends();
         assert_eq!(sends.len(), 1, "{sends:?}");
         assert!(sends[0].contains("排着的那条没发"), "{}", sends[0]);
@@ -2587,8 +3209,7 @@ mod task_tests {
         assert!(!text.contains(&queue_id), "{text}");
     }
 
-    /// 完成标准 8：到点有在跑的会话时发汇总（不等合并窗口），没有时跳过；间隔从上一次
-    /// 汇总（或跳过）算起。
+    /// 完成标准 8：有会话一轮跑满一小时才发汇总（不等合并窗口），没有时不发。
     #[tokio::test]
     async fn the_heartbeat_goes_out_when_sessions_run_and_is_skipped_otherwise() {
         let w = w().await;
@@ -2650,7 +3271,8 @@ mod task_tests {
         assert_eq!(sends.len(), 1, "{sends:?}");
         assert_eq!(sends[0].matches(WATCH_HEARTBEAT_HEADER).count(), 1);
         assert_eq!(sends[0].matches(&format!("codeg://session/{s}")).count(), 1);
-        assert!(sends[0].contains("这一轮跑了 120 分钟"), "{}", sends[0]);
+        // 发出去的是这一刻的样子，不是攒的时候的。
+        assert!(sends[0].contains("这一轮跑了 121 分钟"), "{}", sends[0]);
     }
 
     /// 完成标准 8：调度员忙、汇总还没发出去时，到了下一个间隔已经没有在跑的会话，
@@ -2754,8 +3376,8 @@ mod task_tests {
         w.at(0).await;
         w.see(finished(s, t0() + secs(10)));
         w.at(10).await;
-        // 合并窗口没到：约好 130 秒再看。
-        assert_eq!(w.watch.retry_at().await, Some(t0() + secs(130)));
+        // 跑完的攒 30 秒：约好 40 秒再看。
+        assert_eq!(w.watch.retry_at().await, Some(t0() + secs(40)));
         w.db.conn
             .execute_unprepared("DROP TABLE conversation_tag_link")
             .await
@@ -2823,6 +3445,62 @@ mod task_tests {
         assert!(w.watch.pending_events().await.is_empty());
     }
 
+    /// 做完移出名单：「调度」标签还在（那一行不消失），它以后再跑完、再出错都不再叫醒
+    /// 调度员；重启（新建一个巡检实例）也不会重新盯上。
+    #[tokio::test]
+    async fn a_session_taken_off_the_list_keeps_its_tag_and_stays_quiet() {
+        let w = w().await;
+        let s = w.watched().await;
+        let d = w.dispatcher().await;
+        crate::commands::dispatch_tools::watch_sessions_core(
+            &w.db,
+            &EventEmitter::Noop,
+            d,
+            &[],
+            &[s],
+            &[],
+            &NoLive,
+        )
+        .await
+        .unwrap();
+        let row = crate::db::service::conversation_service::get_by_id(&w.db.conn, s)
+            .await
+            .unwrap();
+        assert_eq!(row.tag_ids.len(), 1, "the dispatch tag stays");
+
+        let restarted = DispatchWatch::new(
+            AppDatabase {
+                conn: w.db.conn.clone(),
+            },
+            w.data.path().to_path_buf(),
+            w.eyes.clone(),
+            w.sessions.clone(),
+            w.clock.clone(),
+        );
+        assert!(!restarted.roster().await.unwrap().includes(s));
+
+        w.see(running(s, t0()));
+        w.at(0).await;
+        w.see(finished(s, t0() + secs(10)));
+        w.at(10).await;
+        w.at(600).await;
+        w.at(4000).await;
+        assert!(w.driver.calls().is_empty(), "{:?}", w.driver.calls());
+        assert!(w.watch.pending_events().await.is_empty());
+    }
+
+    /// `watch_sessions` 要的实时状态：这里只改名单，谁都没在跑。
+    struct NoLive;
+
+    #[async_trait]
+    impl crate::acp::session_info::LiveSessionSource for NoLive {
+        async fn snapshot(&self) -> LiveSnapshot {
+            LiveSnapshot::default()
+        }
+    }
+
+    impl crate::commands::dispatch_tools::WatchListSource for NoLive {}
+
     /// 完成标准 10：新建一个巡检实例（重启），名单从标签读出来，待发列表为空。
     #[tokio::test]
     async fn a_new_watch_reads_its_roster_from_the_tag_and_starts_empty() {
@@ -2851,7 +3529,12 @@ mod task_tests {
         let s = w.watched().await;
         w.see(running(s, t0()));
         w.watch.clone().spawn(StdDuration::from_secs(3600));
-        tokio::time::sleep(StdDuration::from_millis(100)).await;
+        let eyes = w.eyes.clone();
+        eventually("the first look", || {
+            let looked = eyes.looks.load(Ordering::SeqCst) > 0;
+            async move { looked }
+        })
+        .await;
         w.see(finished(s, t0() + secs(10)));
         tokio::time::sleep(StdDuration::from_millis(100)).await;
         assert!(w.watch.pending_events().await.is_empty());
@@ -2897,6 +3580,7 @@ mod task_tests {
                 title: "修\n测试".to_string(),
                 kind: WatchEventKind::Errored {
                     error_excerpt: "坏了".to_string(),
+                    turn_ended_at: None,
                 },
                 direct_user: None,
             },

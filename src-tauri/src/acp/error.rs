@@ -112,6 +112,20 @@ pub enum AcpError {
     /// 是为了网页接口能回 400 而不是 500；文字原样显示，没有前缀。
     #[error("{0}")]
     InvalidInput(String),
+    /// The skill the client pointed at (`ExpectedSkill`) is not at that path any
+    /// more. Nothing was read, written or deleted. The frontend knows this and
+    /// the next two by their wording (`src/lib/skill-link-errors.ts`).
+    #[error("this skill is no longer there: {0}")]
+    SkillGone(String),
+    /// The skill's file is not what the client opened: someone else saved it in
+    /// between. Nothing was written.
+    #[error("this skill was changed since it was opened: {0}")]
+    SkillChanged(String),
+    /// The save has no content, the skill's file does, and the client did not
+    /// say the user means it: more likely an editor that had not read the file
+    /// yet. Nothing was written.
+    #[error("this save would leave the skill empty: {0}")]
+    SkillEmptied(String),
     /// The images in one prompt would not fit in one message to the agent:
     /// the Claude and Codex adapters drop the connection on a message over
     /// 32 MiB, and the user saw only "Broken pipe". Refused before anything is
@@ -223,7 +237,11 @@ impl AcpError {
             Self::SessionLost => Some("session_lost"),
             Self::CancelStatusUnsaved(_) => Some("cancel_status_unsaved"),
             Self::ForkUnsaved => Some("fork_unsaved"),
-            Self::Protocol(_) | Self::InvalidInput(_) => None,
+            Self::Protocol(_)
+            | Self::InvalidInput(_)
+            | Self::SkillGone(_)
+            | Self::SkillChanged(_)
+            | Self::SkillEmptied(_) => None,
         }
     }
 }
@@ -233,7 +251,8 @@ impl AcpError {
 impl From<AcpError> for AppCommandError {
     fn from(err: AcpError) -> Self {
         let code = match &err {
-            AcpError::ConnectionNotFound(_) => AppErrorCode::NotFound,
+            AcpError::ConnectionNotFound(_) | AcpError::SkillGone(_) => AppErrorCode::NotFound,
+            AcpError::SkillChanged(_) | AcpError::SkillEmptied(_) => AppErrorCode::AlreadyExists,
             AcpError::TurnInProgress => AppErrorCode::TurnInProgress,
             AcpError::NoActiveTurn
             | AcpError::FeedbackDisabled

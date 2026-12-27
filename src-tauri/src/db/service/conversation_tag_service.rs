@@ -42,7 +42,7 @@ use sea_orm::{
 use crate::db::entities::folder::FolderKind;
 use crate::db::entities::{conversation, conversation_tag, conversation_tag_link, folder};
 use crate::db::error::DbError;
-use crate::db::service::app_metadata_service;
+use crate::db::service::{app_metadata_service, dispatch_watch_service};
 use crate::models::{ConversationBranchTag, ConversationTagDetail};
 
 /// Longest tag name kept, in characters. A tag renders as a small chip that
@@ -350,6 +350,9 @@ pub async fn reorder_tags(conn: &DatabaseConnection, ordered_ids: &[i32]) -> Res
 /// ends up on the conversation (removals apply first). Never touches the
 /// conversation row itself — tagging is not activity, so `updated_at` (and with
 /// it the sidebar's "updated" order) stays put.
+///
+/// 「调度」标签还管着调度员盯不盯这个会话（`dispatch_watch_service`）：新打上就开始盯，
+/// 摘掉就不盯。标签本来就在的再加一次什么都不改，移出名单的不会因此又被盯上。
 pub async fn update_conversation_tags(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -400,16 +403,48 @@ pub async fn update_conversation_tags(
         }
     }
 
+    // 只在动到「调度」标签时才有值。
+    let dispatch_tag = dispatch_watch_service::recorded_tag(conn)
+        .await?
+        .filter(|tag| add.contains(tag) || remove.contains(tag));
+
     let result = conn
         .transaction::<_, (), DbErr>(|txn| {
-            let add = add.clone();
+            let mut add = add.clone();
             Box::pin(async move {
+                // 标签摘了就不在名单上，「移出去了」也不用再记：以后再打上算重新派的。
+                if dispatch_tag.is_some_and(|tag| remove.contains(&tag)) {
+                    dispatch_watch_service::start_watching(txn, conversation_id).await?;
+                }
                 if !remove.is_empty() {
                     conversation_tag_link::Entity::delete_many()
                         .filter(conversation_tag_link::Column::ConversationId.eq(conversation_id))
                         .filter(conversation_tag_link::Column::TagId.is_in(remove))
                         .exec(txn)
                         .await?;
+                }
+                // 单独加「调度」标签：要知道是新打上的，还是本来就在。
+                if let Some(tag) = dispatch_tag.filter(|tag| add.contains(tag)) {
+                    add.retain(|id| *id != tag);
+                    let link = conversation_tag_link::ActiveModel {
+                        conversation_id: Set(conversation_id),
+                        tag_id: Set(tag),
+                        created_at: Set(Utc::now()),
+                    };
+                    let inserted = conversation_tag_link::Entity::insert(link)
+                        .on_conflict(
+                            OnConflict::columns([
+                                conversation_tag_link::Column::ConversationId,
+                                conversation_tag_link::Column::TagId,
+                            ])
+                            .do_nothing()
+                            .to_owned(),
+                        )
+                        .exec_without_returning(txn)
+                        .await?;
+                    if inserted > 0 {
+                        dispatch_watch_service::start_watching(txn, conversation_id).await?;
+                    }
                 }
                 if !add.is_empty() {
                     let now = Utc::now();
@@ -572,6 +607,7 @@ pub async fn set_branch_tag(
 /// can tell, so it would read as the tags falling off. Runs inside the caller's
 /// transaction, after its own first write, so the read here is not the opening
 /// statement (see the module doc). Links already present are left alone.
+/// 调度员还盯不盯也跟着原来的走：移出名单的，复制出来的带着「调度」标签、但不盯。
 pub async fn copy_conversation_tags<C: ConnectionTrait>(
     conn: &C,
     from: i32,
@@ -604,7 +640,7 @@ pub async fn copy_conversation_tags<C: ConnectionTrait>(
         .do_nothing()
         .exec(conn)
         .await?;
-    Ok(())
+    dispatch_watch_service::copy_records(conn, from, to).await
 }
 
 #[cfg(test)]

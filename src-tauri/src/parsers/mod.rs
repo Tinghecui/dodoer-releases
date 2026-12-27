@@ -919,6 +919,7 @@ pub fn fold_reference_links(text: &str) -> String {
 /// `[name](file://<long path>)` mention becomes `name` instead of a raw — and,
 /// once truncated, unterminable — Markdown link.
 pub fn title_from_user_text(text: &str) -> String {
+    let text = crate::commands::dispatch_tools::without_ask_note(text);
     truncate_str(&fold_reference_links(text), 100)
 }
 

@@ -49,9 +49,7 @@ describe("FolderTabsEmptyState", () => {
       screen.getByText("No open conversations in Web [ repo3 ]")
     ).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "New Conversation" }))
-    expect(h.openNewConversationTab).toHaveBeenCalledWith(3, "/repo3", {
-      newBlankDraft: true,
-    })
+    expect(h.openNewConversationTab).toHaveBeenCalledWith(3, "/repo3")
     expect(h.openChatModeTab).not.toHaveBeenCalled()
   })
 

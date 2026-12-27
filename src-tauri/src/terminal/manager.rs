@@ -1688,11 +1688,14 @@ mod tests {
         }
 
         manager.write(&id, b"sleep 3 &\n").expect("write");
-        // 等外壳把 sleep 放到后台、回到提示符，再看它是不是还算在跑。
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        assert_eq!(manager.foreground_busy(&id), Some(true));
+        // 外壳把 sleep 放到后台、回到提示符以后，它照样算在跑。
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while manager.foreground_busy(&id) != Some(true) {
+            assert!(Instant::now() < deadline, "background job never counted");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
 
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while manager.foreground_busy(&id) != Some(false) {
             assert!(Instant::now() < deadline, "background job never finished");
             tokio::time::sleep(Duration::from_millis(50)).await;

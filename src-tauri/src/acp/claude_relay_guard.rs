@@ -93,7 +93,7 @@ fn effective<'a>(
         .or(own)
 }
 
-fn is_relay_config_dir(dir: &str) -> bool {
+pub(crate) fn is_relay_config_dir(dir: &str) -> bool {
     let dir = dir.trim();
     if dir.is_empty() {
         return false;

@@ -189,3 +189,38 @@ describe("draft images (#2093)", () => {
     expect(hasStoredDraftImages("draft:a")).toBe(false)
   })
 })
+
+// 索引整份缓存在每一页里、整份写回：别的标签页改过以后要重读
+describe("draft image index shared by two pages", () => {
+  const INDEX = "codeg:message-input-draft-images:v1"
+  const elsewhere = (next: Record<string, number>) => {
+    localStorage.setItem(INDEX, JSON.stringify(next))
+    window.dispatchEvent(new StorageEvent("storage", { key: INDEX }))
+  }
+
+  it("neither brings back what the other page cleared nor drops what it stored", async () => {
+    __setDraftImageBackendForTests(createMemoryDraftImageBackend())
+    await saveDraftImages("conv:1", [image("one")])
+    elsewhere({ "conv:2": 3 })
+    expect(hasStoredDraftImages("conv:1")).toBe(false)
+
+    await saveDraftImages("conv:3", [image("three")])
+    expect(
+      Object.keys(JSON.parse(localStorage.getItem(INDEX) ?? "{}")).sort()
+    ).toEqual(["conv:2", "conv:3"])
+  })
+
+  it("does not hand back images the other page sent while they were read", async () => {
+    const backend = createMemoryDraftImageBackend()
+    __setDraftImageBackendForTests({
+      ...backend,
+      get: async (key) => {
+        const images = await backend.get(key)
+        elsewhere({})
+        return images
+      },
+    })
+    await saveDraftImages("conv:1", [image("one")])
+    expect(await loadDraftImages("conv:1")).toEqual([])
+  })
+})

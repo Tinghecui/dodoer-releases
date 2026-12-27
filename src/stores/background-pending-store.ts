@@ -356,14 +356,7 @@ export function backgroundMarkOf(
       : NO_MARK
   }
   if (pending.state === "uncertain") {
-    // #1043：进程被杀时这一轮可能先以出错收尾、再断开，服务器（老版本）记成「?」。
-    // 红叉的行不画「?」，带名字的任务照样交给红叉的悬停写「后台任务没有跑完：…」。
-    if (status === "cancelled") {
-      return pending.names.length > 0
-        ? { waiting: null, uncertain: null, abandoned: pending }
-        : NO_MARK
-    }
-    return status === "completed"
+    return status === "completed" || status === "cancelled"
       ? NO_MARK
       : { waiting: null, uncertain: pending }
   }
@@ -481,7 +474,7 @@ export function isConversationActive(
   return conv.status === "in_progress" || holdsBackUnread(state, conv)
 }
 
-/** Cowork fork (#435): counts in「N sessions running」(the bell, folder and
+/** Cowork fork (#435): counts in「N sessions running」(the Working tab, folder and
  *  group badges) — its turn runs, or it waits on background work. A「?」is
  *  left out: no live process moves it. #2355：只剩定时任务的守候（「定时守候中」）
  *  也不算：没有东西在跑，只是等下一次触发；它照旧排在前面、不冒未读。 */

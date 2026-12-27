@@ -54,7 +54,10 @@ import {
   toLocalizedErrorMessage,
   type AppErrorTranslator,
 } from "@/lib/app-error"
-import { useCoworkInfo } from "@/lib/cowork/info"
+import { useSettingsTarget } from "@/components/settings/settings-scope"
+import { loadCoworkInfo, useCoworkInfo } from "@/lib/cowork/info"
+import { isLocalDesktop } from "@/lib/platform"
+import { dataIsOnServer } from "@/lib/settings-scope"
 import {
   applyConfigRollback,
   downloadAndApplyConfig,
@@ -114,6 +117,10 @@ const WEBDAV_PRESETS = [
   { id: "custom", url: null },
 ] as const
 
+/// 保存的 WebDAV 密码、加密口令读不出来（`app_error.rs` 的
+/// `CONFIG_SYNC_I18N_KEY_CREDENTIALS_UNREADABLE`）
+const CREDENTIALS_UNREADABLE = "configSync.error.credentialsUnreadable"
+
 type PresetId = (typeof WEBDAV_PRESETS)[number]["id"]
 
 /// Recognises a saved URL so reopening settings keeps the preset highlighted.
@@ -139,24 +146,44 @@ function formatTimestamp(value: string | null): string | null {
  */
 export function ConfigSyncSettings() {
   const t = useTranslations("ConfigSyncSettings")
+  // 导入和还原改的是哪里的设置、口令存在哪里
+  const onServer = dataIsOnServer(useSettingsTarget())
   const tSystem = useTranslations("SystemSettings")
   // Root translator so backend errors carrying `configSync.error.*` keys
   // localize; falls back to the English message when the key is unknown.
   const tRoot = useTranslations()
   const localize = useCallback(
-    (err: unknown) =>
-      toLocalizedErrorMessage(err, tRoot as unknown as AppErrorTranslator),
-    [tRoot]
+    (err: unknown) => {
+      const translate = tRoot as unknown as AppErrorTranslator
+      const appError = extractAppCommandError(err)
+      if (appError?.i18n_key !== CREDENTIALS_UNREADABLE)
+        return toLocalizedErrorMessage(err, translate)
+      // 服务器上的存在一个文件里，没有钥匙串可解锁；两边都带上真实的原因
+      const text = translate(
+        onServer ? `${CREDENTIALS_UNREADABLE}OnServer` : CREDENTIALS_UNREADABLE
+      )
+      return appError.detail ? `${text} (${appError.detail})` : text
+    },
+    [tRoot, onServer]
   )
   // 门户模式下服务器拒绝导出和上传（会带走 API 密钥明文，见
   // cowork::ensure_not_portal）：按钮置灰并写明原因，不让用户点了没反应。
   const portal = useCoworkInfo()?.portal === true
-  /** 被拒（permission_denied）时说中文原因，而不是服务器的英文原文。 */
+  /** 被拒（permission_denied）时说中文原因，而不是服务器的英文原文。写不进选的
+   *  文件夹也是这个代号，所以先问后端一次是不是门户，不是的说没有权限。 */
   const localizeBlocked = useCallback(
-    (err: unknown, key: "portalExportDisabled" | "portalUploadDisabled") =>
-      extractAppCommandError(err)?.code === "permission_denied"
-        ? t(key)
-        : localize(err),
+    async (
+      err: unknown,
+      key: "portalExportDisabled" | "portalUploadDisabled"
+    ) => {
+      if (extractAppCommandError(err)?.code !== "permission_denied")
+        return localize(err)
+      if ((await loadCoworkInfo())?.portal === true) return t(key)
+      // 网页版的文件由浏览器存，没有选过文件夹
+      return key === "portalExportDisabled" && isLocalDesktop()
+        ? t("exportNoPermission")
+        : localize(err)
+    },
     [localize, t]
   )
   /** The note under an apply's toast: what to restart, and — when an
@@ -195,6 +222,8 @@ export function ConfigSyncSettings() {
   const [encrypt, setEncrypt] = useState(false)
   const [passphrase, setPassphrase] = useState("")
   const [hasPassphrase, setHasPassphrase] = useState(false)
+  // 存着但读不出来。两个输入框这时看着像从没存过，要说明不是
+  const [credentialsError, setCredentialsError] = useState<unknown>(null)
   const [remoteDir, setRemoteDir] = useState("codeg")
   const [profile, setProfile] = useState("default")
   const [autoSync, setAutoSync] = useState(true)
@@ -281,6 +310,7 @@ export function ConfigSyncSettings() {
       })
       setEncrypt(settings.encrypt)
       setHasPassphrase(settings.hasPassphrase)
+      setCredentialsError(settings.credentialsError ?? null)
       setRemoteDir(settings.remoteDir)
       setProfile(settings.profile)
       setAutoSync(settings.autoSync)
@@ -358,6 +388,7 @@ export function ConfigSyncSettings() {
       if (!mounted.current) return
       setHasPassword(saved.hasPassword)
       setHasPassphrase(saved.hasPassphrase)
+      setCredentialsError(saved.credentialsError ?? null)
       setSavedAccount({
         serverUrl: saved.serverUrl,
         username: saved.username,
@@ -416,6 +447,7 @@ export function ConfigSyncSettings() {
         if (!mounted.current) return
         setHasPassword(saved.hasPassword)
         setHasPassphrase(saved.hasPassphrase)
+        setCredentialsError(saved.credentialsError ?? null)
         setSavedAccount({
           serverUrl: saved.serverUrl,
           username: saved.username,
@@ -429,6 +461,21 @@ export function ConfigSyncSettings() {
     },
     [currentInput, enabled, localize]
   )
+
+  /** 「读不出」还挂着时，每次用到密码的事做完再看一眼：解锁了、文件修好了，它就该
+   *  消失。只更新这几样，输入框里没保存的字不动。 */
+  const recheckCredentials = useCallback(async () => {
+    if (!credentialsError) return
+    try {
+      const saved = await getConfigSyncSettings()
+      if (!mounted.current) return
+      setHasPassword(saved.hasPassword)
+      setHasPassphrase(saved.hasPassphrase)
+      setCredentialsError(saved.credentialsError ?? null)
+    } catch (err) {
+      console.warn("[config-sync] failed to recheck the credentials", err)
+    }
+  }, [credentialsError])
 
   const handleTest = useCallback(async () => {
     setBusy("test")
@@ -445,8 +492,9 @@ export function ConfigSyncSettings() {
       toast.error(localize(err))
     } finally {
       if (mounted.current) setBusy(null)
+      void recheckCredentials()
     }
-  }, [currentInput, localize, t])
+  }, [currentInput, localize, recheckCredentials, t])
 
   const handleUpload = useCallback(async () => {
     setBusy("upload")
@@ -457,13 +505,14 @@ export function ConfigSyncSettings() {
       setLastError(null)
       toast.success(t("uploaded"))
     } catch (err) {
-      const message = localizeBlocked(err, "portalUploadDisabled")
+      const message = await localizeBlocked(err, "portalUploadDisabled")
       if (mounted.current) setLastError(message)
       toast.error(message)
     } finally {
       if (mounted.current) setBusy(null)
+      void recheckCredentials()
     }
-  }, [localizeBlocked, t])
+  }, [localizeBlocked, recheckCredentials, t])
 
   /** Look before overwriting: the confirmation names the machine and time the
    *  remote snapshot came from. */
@@ -482,8 +531,9 @@ export function ConfigSyncSettings() {
       toast.error(localize(err))
     } finally {
       if (mounted.current) setBusy(null)
+      void recheckCredentials()
     }
-  }, [localize, t])
+  }, [localize, recheckCredentials, t])
 
   const handleConfirmRestore = useCallback(async () => {
     setRestoreOpen(false)
@@ -522,7 +572,7 @@ export function ConfigSyncSettings() {
       // `null` = the user dismissed the save dialog, which is not an error.
       if (summary && mounted.current) toast.success(t("exported"))
     } catch (err) {
-      toast.error(localizeBlocked(err, "portalExportDisabled"))
+      toast.error(await localizeBlocked(err, "portalExportDisabled"))
     } finally {
       if (mounted.current) setBusy(null)
     }
@@ -732,7 +782,7 @@ export function ConfigSyncSettings() {
                 className="w-80 gap-2"
               >
                 <p className="text-2xs text-muted-foreground leading-5">
-                  {t("rollbackHint")}
+                  {t(onServer ? "rollbackHintOnServer" : "rollbackHint")}
                 </p>
                 <ul className="max-h-64 space-y-1 overflow-y-auto">
                   {rollbacks.map((snapshot) => (
@@ -819,6 +869,14 @@ export function ConfigSyncSettings() {
             values, and saving them would overwrite the stored settings. */}
         {enabled && loaded ? (
           <div className="space-y-3">
+            {credentialsError ? (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs break-words text-destructive"
+              >
+                {localize(credentialsError)}
+              </p>
+            ) : null}
             {/* Pure address templates — no provider-specific logic anywhere. */}
             <div className="space-y-2">
               <Label className="text-xs font-medium text-muted-foreground">
@@ -982,7 +1040,7 @@ export function ConfigSyncSettings() {
                   autoComplete="new-password"
                 />
                 <p className="text-2xs text-muted-foreground">
-                  {t("passphraseHint")}
+                  {t(onServer ? "passphraseHintOnServer" : "passphraseHint")}
                 </p>
               </div>
             ) : null}
@@ -1172,7 +1230,11 @@ export function ConfigSyncSettings() {
             <AlertDialogTitle>{t("importConfirmTitle")}</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2">
-                <p>{t("importConfirmBody")}</p>
+                <p>
+                  {t(
+                    onServer ? "importConfirmBodyOnServer" : "importConfirmBody"
+                  )}
+                </p>
                 {/* The backend's recount, not the file's own `manifest.counts`
                     — a hand-edited export can disagree with its payload, and
                     the confirmation has to name what will really be written. */}
@@ -1243,11 +1305,17 @@ export function ConfigSyncSettings() {
             <AlertDialogDescription asChild>
               <div className="space-y-2">
                 <p>
-                  {t("restoreConfirmBody", {
-                    device: remoteManifest?.sourceDevice ?? "",
-                    time:
-                      formatTimestamp(remoteManifest?.createdAt ?? null) ?? "",
-                  })}
+                  {t(
+                    onServer
+                      ? "restoreConfirmBodyOnServer"
+                      : "restoreConfirmBody",
+                    {
+                      device: remoteManifest?.sourceDevice ?? "",
+                      time:
+                        formatTimestamp(remoteManifest?.createdAt ?? null) ??
+                        "",
+                    }
+                  )}
                 </p>
                 {remoteManifest ? (
                   <CountsSummary counts={remoteManifest.counts} />

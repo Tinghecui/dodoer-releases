@@ -27,6 +27,7 @@ use crate::acp::types::PromptInputBlock;
 use crate::db::entities::folder::{self, FolderKind};
 use crate::db::service::{
     agent_setting_service, app_metadata_service, conversation_service, conversation_tag_service,
+    dispatch_watch_service,
 };
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
@@ -40,7 +41,7 @@ pub const DISPATCH_TAG_NAME: &str = "调度";
 /// 「调度」标签第一次建时的颜色。用户改了颜色不覆盖。
 const DISPATCH_TAG_COLOR: &str = "#6366f1";
 /// `app_metadata` 里记「调度」标签编号的键。
-pub const DISPATCH_TAG_KEY: &str = "dispatch.tag_id";
+pub use crate::db::service::dispatch_watch_service::DISPATCH_TAG_KEY;
 /// 调度员开的会话的连接属主。
 const OWNER_LABEL: &str = "dispatcher";
 /// 会话链接的前缀，和 `list_sessions` 的 `link` 一样。
@@ -158,12 +159,15 @@ impl SessionLauncher for ManagerLauncher {
             .map_err(|e| e.to_string())?;
         // 新会话和页面上新开的一样，套这个智能体的默认模型和模式
         // （`session_prefs`）；调度员指定了模型时用它指定的。
+        let named =
+            crate::acp::claude_named_model::of_launch(agent, &runtime_env, Some(working_dir));
         let prefs = crate::acp::session_prefs::resolve_connect_prefs(
             &self.db.conn,
             agent,
             None,
             None,
             std::collections::BTreeMap::new(),
+            named.as_ref(),
         )
         .await;
         let mut config = prefs.config_values;
@@ -1031,22 +1035,26 @@ pub struct WatchOutcome {
 
 /// `app_metadata` 里记着的「调度」标签编号；没记过、记坏了是 `None`。不建标签。
 async fn recorded_dispatch_tag(conn: &DatabaseConnection) -> Result<Option<i32>, String> {
-    Ok(app_metadata_service::get_value(conn, DISPATCH_TAG_KEY)
+    dispatch_watch_service::recorded_tag(conn)
         .await
-        .map_err(|e| format!("read {DISPATCH_TAG_KEY}: {e}"))?
-        .and_then(|raw| raw.trim().parse::<i32>().ok()))
+        .map_err(|e| format!("read {DISPATCH_TAG_KEY}: {e}"))
 }
 
-/// 巡检名单：带「调度」标签的、没删除的普通会话（`kind = regular`、不是子会话），
-/// 调度员文件夹里的对话就算被手动打了标签也不算。从小到大。
+/// 巡检名单：带「调度」标签的、没删除的普通会话（`kind = regular`、不是子会话），移出去的
+/// （`dispatch_watch_service` 记着）不算，调度员文件夹里的对话就算被手动打了标签也不算。
+/// 从小到大，不按条数截断。
 pub async fn watched_session_ids(conn: &DatabaseConnection) -> Result<Vec<i32>, String> {
     use crate::db::entities::conversation::{self as conv_entity, ConversationKind};
     let Some(tag_id) = recorded_dispatch_tag(conn).await? else {
         return Ok(Vec::new());
     };
-    let ids = conversation_tag_service::conversation_ids_with_tag(conn, tag_id)
+    let let_go = dispatch_watch_service::let_go_ids(conn)
         .await
         .map_err(|e| format!("read the watch list: {e}"))?;
+    let mut ids = conversation_tag_service::conversation_ids_with_tag(conn, tag_id)
+        .await
+        .map_err(|e| format!("read the watch list: {e}"))?;
+    ids.retain(|id| !let_go.contains(id));
     if ids.is_empty() {
         return Ok(ids);
     }
@@ -1111,7 +1119,8 @@ async fn watch_refusal(conn: &DatabaseConnection, caller: i32, id: i32) -> Optio
     None
 }
 
-/// 给会话打上「调度」标签（已经有就不动），并广播给侧栏。
+/// 开始盯这个会话：打上「调度」标签（已经有就不动）并广播给侧栏。移出过名单的（标签还在）
+/// 从这里重新盯上。
 pub async fn tag_for_watch(
     db: &AppDatabase,
     emitter: &EventEmitter,
@@ -1121,46 +1130,34 @@ pub async fn tag_for_watch(
     let row = conversation_service::get_by_id(&db.conn, conversation_id)
         .await
         .map_err(|e| format!("read session {conversation_id}: {e}"))?;
-    if row.tag_ids.contains(&tag_id) {
-        return Ok(());
+    if !row.tag_ids.contains(&tag_id) {
+        crate::commands::conversation_tags::update_conversation_tags_core(
+            emitter,
+            db,
+            conversation_id,
+            vec![tag_id],
+            Vec::new(),
+        )
+        .await
+        .map_err(|e| e.message)?;
     }
-    crate::commands::conversation_tags::update_conversation_tags_core(
-        emitter,
-        db,
-        conversation_id,
-        vec![tag_id],
-        Vec::new(),
-    )
-    .await
-    .map(|_| ())
-    .map_err(|e| e.message)
+    dispatch_watch_service::start_watching(&db.conn, conversation_id)
+        .await
+        .map_err(|e| format!("watch session {conversation_id}: {e}"))
 }
 
-/// 摘掉会话的「调度」标签（没有就不动），标签本身不删。
-async fn untag_for_watch(
-    db: &AppDatabase,
-    emitter: &EventEmitter,
-    conversation_id: i32,
-) -> Result<(), String> {
-    let Some(tag_id) = recorded_dispatch_tag(&db.conn).await? else {
-        return Ok(());
-    };
-    let row = conversation_service::get_by_id(&db.conn, conversation_id)
+/// 不再盯这个会话。「调度」标签留着：它还是派出去的活。没带标签的本来就没盯，不用记。
+async fn stop_watching_session(db: &AppDatabase, conversation_id: i32) -> Result<(), String> {
+    let failed = |e: String| format!("stop watching session {conversation_id}: {e}");
+    if !dispatch_watch_service::is_dispatched(&db.conn, conversation_id)
         .await
-        .map_err(|e| format!("read session {conversation_id}: {e}"))?;
-    if !row.tag_ids.contains(&tag_id) {
+        .map_err(|e| failed(e.to_string()))?
+    {
         return Ok(());
     }
-    crate::commands::conversation_tags::update_conversation_tags_core(
-        emitter,
-        db,
-        conversation_id,
-        Vec::new(),
-        vec![tag_id],
-    )
-    .await
-    .map(|_| ())
-    .map_err(|e| e.message)
+    dispatch_watch_service::stop_watching(&db.conn, conversation_id)
+        .await
+        .map_err(|e| failed(e.to_string()))
 }
 
 /// #1993：`watch_sessions` 除了读实时状态（`live`），还要交还会话、读「用户亲自接手」。
@@ -1175,8 +1172,8 @@ pub trait WatchListSource: crate::acp::session_info::LiveSessionSource {
     }
 }
 
-/// `watch_sessions`：`add` 打标签、`remove` 只摘掉这个会话的「调度」标签（不删标签
-/// 本身），都没给时只列名单。#1993：`handback` 交还用户亲自接手的会话（不改名单）。`caller` 是调度员自己的对话。
+/// `watch_sessions`：`add` 打标签并开始盯、`remove` 只是不再盯（「调度」标签留着），
+/// 都没给时只列名单。#1993：`handback` 交还用户亲自接手的会话（不改名单）。`caller` 是调度员自己的对话。
 pub async fn watch_sessions_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
@@ -1218,7 +1215,7 @@ pub async fn watch_sessions_core(
             let done = if adding {
                 tag_for_watch(db, emitter, id).await
             } else {
-                untag_for_watch(db, emitter, id).await
+                stop_watching_session(db, id).await
             };
             match (done, adding) {
                 (Ok(()), true) => added.push(id),
@@ -2434,8 +2431,8 @@ mod tests {
         assert_eq!(f.watched().await, vec![b]);
     }
 
-    /// 完成标准 3：`add` 打标签进名单，`remove` 只摘这个会话的标签（标签本身还在），
-    /// 都不给时只列名单；返回名单上每个会话的编号、标题、链接和 `live`。
+    /// 完成标准 3：`add` 打标签进名单，`remove` 只移出名单（标签留着，见
+    /// `leaving_the_watch_list_keeps_the_dispatch_tag`），都不给时只列名单；返回名单上每个会话的编号、标题、链接和 `live`。
     #[tokio::test]
     async fn watch_sessions_adds_removes_and_lists() {
         let f = watch_fixture().await;
@@ -2467,7 +2464,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![b]
         );
-        // 只摘这个会话的标签，标签本身还在，别的会话照旧带着。
+        // 标签本身还在，别的会话照旧在名单上。
         let tags = conversation_tag_service::list_tags(&f.db.conn)
             .await
             .unwrap();
@@ -2609,6 +2606,60 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(row.tag_ids.len(), 1);
+        assert_eq!(f.watched().await, vec![a]);
+    }
+
+    /// 移出名单只是不再盯：「调度」标签留着（调度员页上那一行靠它），没移出的照旧盯。
+    /// 再放进来、再给它发话（都走 `tag_for_watch`）就又盯上。
+    #[tokio::test]
+    async fn leaving_the_watch_list_keeps_the_dispatch_tag() {
+        let f = watch_fixture().await;
+        let (a, b) = (f.session().await, f.session().await);
+        f.watch(&[a, b], &[]).await.unwrap();
+
+        let out = f.watch(&[], &[a]).await.unwrap();
+        assert_eq!(out.removed, vec![a]);
+        assert_eq!(f.watched().await, vec![b]);
+        for id in [a, b] {
+            let row = conversation_service::get_by_id(&f.db.conn, id)
+                .await
+                .unwrap();
+            assert_eq!(row.tag_ids.len(), 1, "{id} keeps the dispatch tag");
+        }
+
+        tag_for_watch(&f.db, &EventEmitter::Noop, a).await.unwrap();
+        assert_eq!(f.watched().await, vec![a, b]);
+    }
+
+    /// 移出一个没派出去过的：没什么可移的，不留记录，以后派给它照样盯。
+    #[tokio::test]
+    async fn letting_go_of_a_session_never_handed_out_leaves_no_record() {
+        let f = watch_fixture().await;
+        let (a, b) = (f.session().await, f.session().await);
+        f.watch(&[a], &[]).await.unwrap();
+        let out = f.watch(&[], &[b]).await.unwrap();
+        assert_eq!(out.removed, vec![b]);
+        assert!(dispatch_watch_service::let_go_ids(&f.db.conn)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(f.watched().await, vec![a]);
+    }
+
+    /// 用户在侧栏：标签本来就在，再点一次不会把移出去的重新盯上；摘掉再打上才算。
+    #[tokio::test]
+    async fn only_newly_putting_the_tag_on_starts_watching_again() {
+        let f = watch_fixture().await;
+        let a = f.session().await;
+        f.watch(&[a], &[]).await.unwrap();
+        f.watch(&[], &[a]).await.unwrap();
+
+        f.tag(a).await;
+        assert!(f.watched().await.is_empty(), "the tag was there all along");
+
+        f.untag(a).await;
+        assert!(f.watched().await.is_empty());
+        f.tag(a).await;
         assert_eq!(f.watched().await, vec![a]);
     }
 

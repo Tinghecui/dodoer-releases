@@ -36,6 +36,29 @@ export function userPromptHistory(
   return out
 }
 
+/** 够长的一段才算「里面夹着发过的那条」：短的一句话夹在别的话里很平常。 */
+const SENT_EXCERPT_MIN_CHARS = 40
+
+/**
+ * 这段字像不像已经发过：和发过的某一条一样（空白不计较），或者整条夹在里面
+ * （发出去以后又在这份没清掉的草稿上接着写）。
+ */
+export function looksAlreadySent(
+  text: string,
+  sent: readonly string[]
+): boolean {
+  const flat = (value: string) => value.replace(/\s+/g, " ").trim()
+  const mine = flat(text)
+  if (!mine) return false
+  return sent.some((prompt) => {
+    const theirs = flat(prompt)
+    return (
+      theirs === mine ||
+      (theirs.length >= SENT_EXCERPT_MIN_CHARS && mine.includes(theirs))
+    )
+  })
+}
+
 export type HistoryDirection = "older" | "newer"
 
 export interface HistoryStep {

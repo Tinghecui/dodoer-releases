@@ -52,6 +52,7 @@ const api = vi.hoisted(() => ({
   teamComments: vi.fn(),
   teamCommentsSeen: vi.fn(),
   teamCommentAdd: vi.fn(),
+  teamTargets: vi.fn(),
   teamShared: vi.fn<() => Promise<TeamSharedItem[]>>(),
   teamView: vi.fn<(group: string) => Promise<TeamView>>(),
   openConversations: vi.fn(),
@@ -108,6 +109,7 @@ vi.mock("@/lib/cowork/team", async (importOriginal) => {
     teamComments: api.teamComments,
     teamCommentsSeen: api.teamCommentsSeen,
     teamCommentAdd: api.teamCommentAdd,
+    teamTargets: api.teamTargets,
     teamShared: api.teamShared,
     teamView: api.teamView,
   }
@@ -221,6 +223,8 @@ beforeEach(() => {
   api.teamCommentsSeen.mockResolvedValue({ owner: "", id: "", seenId: null })
   api.teamCommentAdd.mockReset()
   api.teamCommentAdd.mockResolvedValue(undefined)
+  api.teamTargets.mockReset()
+  api.teamTargets.mockResolvedValue({ users: [], groups: [] })
   api.teamShared.mockReset()
   api.teamShared.mockResolvedValue([])
   api.teamView.mockReset()
@@ -1501,6 +1505,48 @@ describe("SharedSessionHost", () => {
       expect(api.teamCommentAdd.mock.calls[0][3]).toMatchObject({
         replyTo: "7",
       })
+    })
+
+    // 浮层（#3024）和留言里 @ 人（抢先版收件箱第二步 4d）合在一起：选人菜单跟着
+    // 输入框画在浮层里，占正常的位置（不是绝对定位），不会被那一行裁掉或盖住。
+    it("浮层里打 @：选人菜单在浮层里、输入框上面，选了插进去", async () => {
+      viewWidth = 500
+      makeAvailable()
+      act(() => {
+        const store = useCoworkTeamStore.getState()
+        store.setStatus({ ...store.status!, capabilities: ["inbox_items"] })
+      })
+      api.teamEntries.mockResolvedValue(page([entry(0, "user", "a")]))
+      api.teamTargets.mockResolvedValue({
+        users: [{ name: "dana", label: "Dana" }],
+        groups: [],
+      })
+      renderHost()
+      await open()
+      await flush()
+      fireEvent.click(
+        document.querySelector("[data-shared-comments-button]") as HTMLElement
+      )
+      await flush()
+      const aside = document.querySelector<HTMLElement>(
+        "[data-comments-overlay] [data-comments-sidebar]"
+      )!
+      const box = aside.querySelector("textarea")!
+      fireEvent.change(box, {
+        target: { value: "see @d", selectionStart: 6, selectionEnd: 6 },
+      })
+      await flush()
+      const picker = aside.querySelector<HTMLElement>(
+        "[data-comment-mention-picker]"
+      )!
+      expect(picker).not.toBeNull()
+      expect(picker.className).not.toMatch(/(^|\s)(absolute|fixed)(\s|$)/)
+      expect(
+        picker.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+      fireEvent.click(picker.querySelector('[data-comment-mention="dana"]')!)
+      expect(box.value).toBe("see @dana ")
+      expect(document.querySelector("[data-comment-mention-picker]")).toBeNull()
     })
 
     it("#3024：并排时留言输入框仍在对话列底部，留言栏里不另画一个", async () => {

@@ -224,12 +224,18 @@ impl ManagerDriver {
         // 模型和模式。不套的话连接起在智能体的默认模型上，`record_current`
         // 又把这个默认记成会话自己的，下次页面重连也跟着变（调度员一直回到
         // Fable）。
+        let named = crate::acp::claude_named_model::of_launch(
+            conversation.agent_type,
+            &runtime_env,
+            Some(&folder.path),
+        );
         let prefs = crate::acp::session_prefs::resolve_connect_prefs(
             &self.db.conn,
             conversation.agent_type,
             conversation.external_id.as_deref(),
             None,
             BTreeMap::new(),
+            named.as_ref(),
         )
         .await;
         self.manager

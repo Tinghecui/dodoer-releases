@@ -128,11 +128,18 @@ import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { GettingStartedCard } from "@/components/cowork/getting-started-card"
 import { RemoteCompatBanner } from "@/components/cowork/remote-compat-notice"
 import { QuickActions } from "@/components/chat/quick-actions"
+import {
+  SkillSessionProvider,
+  type SkillSessionControl,
+} from "@/hooks/use-skill-quick-enable"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { TileScrollContainer } from "@/components/conversations/tile-scroll-container"
 import { stableTabViewOrder } from "@/lib/tab-view-order"
 import { GroupSplitHandle } from "@/components/conversations/group-split-handle"
-import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
+import {
+  OverlayHostHiddenProvider,
+  useOverlayHostHidden,
+} from "@/components/ui/overlay-host-hidden"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { TabDragGhost } from "@/components/tabs/tab-drag-ghost"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
@@ -176,7 +183,11 @@ import {
   MAX_BRANCH_NAME_BYTES,
 } from "@/lib/cowork/worktree-start"
 import { useCoworkText } from "@/lib/cowork/i18n"
-import { ModelSwitchContext } from "@/lib/cowork/model-switch"
+import {
+  AnsweredByOtherContext,
+  ModelSwitchContext,
+  useAnsweredByOther,
+} from "@/lib/cowork/model-switch"
 import { useCachedCoworkInfo } from "@/lib/cowork/info"
 import { agentInstallFixAction, isPortalMode } from "@/lib/cowork/agent-install"
 import { openAgentSignIn, signInViaPortal } from "@/lib/cowork/sign-in"
@@ -513,6 +524,15 @@ const ConversationTabView = memo(function ConversationTabView({
     setSyncState,
   } = useConversationRuntimeActions()
   const acpActions = useAcpActions()
+  // Cowork 加的：真的显示在屏幕上（选中的或平铺出来的，而且没被整页或放大的文件
+  // 盖住）。保活只给看着的和刚看过的续命。
+  const hostHidden = useOverlayHostHidden()
+  const isOnScreen = isVisible && !hostHidden
+  const { registerOnScreenKey } = acpActions
+  useEffect(() => {
+    if (!isOnScreen) return
+    return registerOnScreenKey(tabId)
+  }, [isOnScreen, tabId, registerOnScreenKey])
 
   // Stable runtime session key — set once at mount, never changes.
   // For new conversations this is a virtual (negative) ID; for existing
@@ -899,6 +919,7 @@ const ConversationTabView = memo(function ConversationTabView({
     // a short debounce keeps rapid clicks from spawning a process per click.
     agentType: connectAgent,
     isActive: isActive && canAutoConnect,
+    isOnScreen,
     workingDir: workingDirForConnection,
     sessionId:
       dbConversationId != null && selectedAgent !== "cline"
@@ -4159,6 +4180,14 @@ const ConversationTabView = memo(function ConversationTabView({
   // Cowork fork: the composer's settings picker shows a model switch under
   // way (`model-switch.ts`).
   const modelSwitch = connIsForOtherAgent ? null : conn.modelSwitch
+  const lastByOther = useAnsweredByOther(dbConversationId)
+  // 带锁的技能在这个会话里一键启用以后（use-skill-quick-enable）：只有还没发过
+  // 消息的会话才重连，让智能体重新读技能目录；草稿在输入框里，重连不动它。
+  const skillSession = useMemo<SkillSessionControl>(
+    () => ({ fresh: isWelcomeMode, reconnect: forceReconnect }),
+    [isWelcomeMode, forceReconnect]
+  )
+
   const shell = (
     <ConversationShell
       resizableWidth
@@ -4482,7 +4511,11 @@ const ConversationTabView = memo(function ConversationTabView({
   )
   return (
     <ModelSwitchContext.Provider value={modelSwitch}>
-      {shell}
+      <AnsweredByOtherContext.Provider value={lastByOther}>
+        <SkillSessionProvider value={skillSession}>
+          {shell}
+        </SkillSessionProvider>
+      </AnsweredByOtherContext.Provider>
     </ModelSwitchContext.Provider>
   )
 })

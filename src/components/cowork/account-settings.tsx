@@ -1,9 +1,10 @@
 "use client"
 
-// 「设置 → 账户」（#1986）。最上面是我是谁、连的哪台（#2461，和账户菜单的
-// 身份区同一块）。上面是账户菜单（`account-menu.tsx`）里的那几项：
-// 升级提示、在桌面版打开、反馈、我的账户、退出登录，哪些显示的条件和账户菜单
-// 一样。在带服务器管理接口的 iOS 壳里，下面多一节「服务器」：壳里保存的服务器
+// 「设置 → 账户」（#1986）。从上到下：我是谁、连的哪台（#2461），右边是在桌面 app
+// 里打开、退出；项目（邀请和交接，`account-projects.tsx`）；我的设备
+// （`account-devices.tsx`）；登录安全（去门户的密码、两步验证）；最下面是升级提示、反馈、门户，哪些显示的条件和账户菜单
+// （`account-menu.tsx`）一样。
+// 在带服务器管理接口的 iOS 壳里，「门户」上面多一节「服务器」：壳里保存的服务器
 // 列表，添加、改名改地址、删除，点一台不是当前的就切过去（接口见
 // `lib/cowork/shell-servers.ts`）。导航里的入口和直接开地址时的「这一页不可用」
 // 由设置外壳管（`settings-shell.tsx`）。
@@ -18,9 +19,7 @@ import {
   ArrowUpCircle,
   Check,
   KeyRound,
-  LogOut,
   MessageSquareWarning,
-  MonitorDown,
   Pencil,
   Plus,
   RotateCcw,
@@ -29,7 +28,7 @@ import {
   UserRound,
 } from "lucide-react"
 import { useSearchParams } from "next/navigation"
-import { toast } from "sonner"
+import { useTranslations } from "next-intl"
 
 import {
   AlertDialog,
@@ -41,15 +40,26 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { ScopeMarkLine } from "@/components/settings/scope-mark"
+import { SettingCard } from "@/components/shared/setting-card"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { CoworkAccountIdentity } from "@/components/cowork/account-identity"
+import { AccountDevices } from "@/components/cowork/account-devices"
+import { AccountProjects } from "@/components/cowork/account-projects"
+import {
+  AccountPortalButton,
+  AccountRow,
+  AccountRowName,
+  AccountSection,
+} from "@/components/cowork/account-rows"
 import {
   CoworkFeedbackDialog,
   useTelemetryOn,
 } from "@/components/cowork/feedback-dialog"
+import { openPortalPage } from "@/components/cowork/project-inbox"
 import {
   coworkCanOpenInDesktop,
   coworkCanSignOut,
@@ -59,7 +69,10 @@ import {
   switchCoworkServer,
 } from "@/lib/cowork/account"
 import { useCoworkText, type CoworkTextKey } from "@/lib/cowork/i18n"
-import { useCoworkIdentity } from "@/lib/cowork/identity"
+import {
+  useCoworkIdentity,
+  type CoworkIdentityView,
+} from "@/lib/cowork/identity"
 import { useCoworkInfo } from "@/lib/cowork/info"
 import {
   maybeRememberShellLogin,
@@ -82,12 +95,14 @@ import {
 } from "@/lib/cowork/shell-servers"
 import { openCoworkUpgrade, useCoworkUpgradeHint } from "@/lib/cowork/upgrade"
 import { isIosShell } from "@/lib/transport/detect"
+import { useCoworkTeamStore } from "@/stores/cowork-team-store"
 
 type Text = ReturnType<typeof useCoworkText>
 
 export function CoworkAccountSettings() {
   const info = useCoworkInfo()
   const t = useCoworkText()
+  const tNav = useTranslations("SettingsShell.nav")
   const portal = info?.portal === true
   const session = coworkCanSignOut()
   const upgrade = useCoworkUpgradeHint(portal && session)
@@ -98,90 +113,59 @@ export function CoworkAccountSettings() {
   const [legacyShell] = useState(() => isIosShell() && !hasShellServers())
   // 「账户」一节最上面的我是谁、连的哪台（#2461）
   const { identity, host } = useCoworkIdentity(portal)
+  const passwordId = useId()
+  const twoFactorId = useId()
+
+  const portalUrl = useCoworkTeamStore((s) => s.status?.portalUrl ?? null)
+  // 不知道门户在哪（没登录、连不上）时走 nginx 认得的那个地址，落在门户首页
+  const openPortal = (path: string) => {
+    if (portalUrl) openPortalPage(portalUrl, path)
+    else openCoworkAccount()
+  }
 
   return (
     <ScrollArea className="h-full">
       <div className="w-full space-y-6 p-3 md:p-4">
         {portal && (
-          <section className="space-y-3" aria-labelledby="cowork-account">
-            <div className="space-y-1">
-              <h1 id="cowork-account" className="text-sm font-semibold">
-                {t("account")}
-              </h1>
-              <p className="text-xs text-muted-foreground">
-                {t("accountDescription")}
-              </p>
-            </div>
-            <CoworkAccountIdentity
+          <>
+            <ScopeMarkLine kind="account">
+              <h1 className="text-sm font-semibold">{tNav("account")}</h1>
+            </ScopeMarkLine>
+            <AccountIdentityRow
+              t={t}
               identity={identity}
               host={host}
-              className="max-w-md"
+              canSignOut={session}
             />
-            <div className="flex max-w-md flex-col gap-2">
-              {upgrade && (
-                <Button
-                  variant="outline"
-                  className="justify-start"
-                  disabled={!upgrade.url}
-                  onClick={() => openCoworkUpgrade(upgrade)}
-                >
-                  <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
-                  {t("upgradeAvailable", { version: upgrade.latest })}
-                </Button>
-              )}
-              {coworkCanOpenInDesktop() && (
-                <Button
-                  variant="outline"
-                  className="justify-start"
-                  onClick={() => {
-                    openCoworkInDesktop().catch((err: unknown) => {
-                      toast.error(
-                        t("openInDesktopFailed", {
-                          message:
-                            err instanceof Error ? err.message : String(err),
-                        })
-                      )
-                    })
-                  }}
-                >
-                  <MonitorDown className="h-3.5 w-3.5 shrink-0" />
-                  {t("openInDesktop")}
-                </Button>
-              )}
-              {telemetryOn && (
-                <Button
-                  variant="outline"
-                  className="justify-start"
-                  onClick={() => setFeedbackOpen(true)}
-                >
-                  <MessageSquareWarning className="h-3.5 w-3.5 shrink-0" />
-                  {t("feedback")}
-                </Button>
-              )}
-              <Button
-                variant="outline"
-                className="justify-start"
-                onClick={() => openCoworkAccount()}
+            <AccountProjects onOpenPortal={openPortal} />
+            <AccountDevices onOpenPortal={openPortal} />
+            <AccountSection title={t("accountSecurity")}>
+              <AccountRow
+                actions={
+                  <AccountPortalButton
+                    nameId={passwordId}
+                    label={t("accountPasswordAction")}
+                    shortLabel={t("accountPortalShort")}
+                    onClick={() => openPortal("/password")}
+                  />
+                }
               >
-                <UserRound className="h-3.5 w-3.5 shrink-0" />
-                {t("myAccount")}
-              </Button>
-              {session && (
-                <Button
-                  variant="outline"
-                  className="justify-start"
-                  onClick={() => void coworkSignOut()}
-                >
-                  <LogOut className="h-3.5 w-3.5 shrink-0" />
-                  {t("signOut")}
-                </Button>
-              )}
-            </div>
-            <CoworkFeedbackDialog
-              open={feedbackOpen}
-              onOpenChange={setFeedbackOpen}
-            />
-          </section>
+                <AccountRowName id={passwordId} name={t("accountPassword")} />
+              </AccountRow>
+              <AccountRow
+                actions={
+                  <AccountPortalButton
+                    nameId={twoFactorId}
+                    label={t("accountTwoFactorAction")}
+                    shortLabel={t("accountPortalShort")}
+                    onClick={() => openPortal("/password#two-factor")}
+                  />
+                }
+              >
+                <AccountRowName id={twoFactorId} name={t("accountTwoFactor")} />
+              </AccountRow>
+            </AccountSection>
+          </>
         )}
         {shellServers && <ShellServersSection t={t} portal={portal} />}
         {/* 旧版 iOS 壳没有服务器管理接口：留一个回启动页换服务器的入口 */}
@@ -197,8 +181,124 @@ export function CoworkAccountSettings() {
             </Button>
           </div>
         )}
+        {portal && (
+          <div className="flex flex-wrap gap-2">
+            {upgrade && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!upgrade.url}
+                onClick={() => openCoworkUpgrade(upgrade)}
+              >
+                <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" />
+                {t("upgradeAvailable", { version: upgrade.latest })}
+              </Button>
+            )}
+            {telemetryOn && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setFeedbackOpen(true)}
+              >
+                <MessageSquareWarning className="h-3.5 w-3.5 shrink-0" />
+                {t("feedback")}
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => openCoworkAccount()}
+            >
+              <UserRound className="h-3.5 w-3.5 shrink-0" />
+              {t("accountPortal")}
+            </Button>
+            <CoworkFeedbackDialog
+              open={feedbackOpen}
+              onOpenChange={setFeedbackOpen}
+            />
+          </div>
+        )}
       </div>
     </ScrollArea>
+  )
+}
+
+/**
+ * 我是谁、连的哪台。名字是用户自己填的，按纯文本画、过长截断；不知道是谁时只有
+ * 服务器主机名那一行，不留空行。
+ */
+function AccountIdentityRow({
+  t,
+  identity,
+  host,
+  canSignOut,
+}: {
+  t: Text
+  identity: CoworkIdentityView | null
+  host: string
+  canSignOut: boolean
+}) {
+  const inDesktop = coworkCanOpenInDesktop()
+  const where = [identity?.username, host].filter(Boolean)
+  return (
+    <SettingCard>
+      <AccountRow
+        stack={inDesktop && canSignOut}
+        actions={
+          <>
+            {inDesktop && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => openCoworkInDesktop()}
+              >
+                {t("openInDesktop")}
+              </Button>
+            )}
+            {canSignOut && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-w-17"
+                onClick={() => void coworkSignOut()}
+              >
+                {t("accountSignOut")}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <div
+          data-testid="cowork-account-identity"
+          className="flex min-w-0 flex-wrap items-center gap-x-2 max-md:flex-col max-md:items-start"
+        >
+          {identity && (
+            <div className="flex max-w-full min-w-0 items-center gap-1.5">
+              <span
+                dir="auto"
+                className="truncate text-sm font-medium"
+                title={identity.displayName}
+              >
+                {identity.displayName}
+              </span>
+              {identity.admin && (
+                <Badge variant="secondary" className="h-4 px-1.5 text-2xs">
+                  {t("accountAdmin")}
+                </Badge>
+              )}
+            </div>
+          )}
+          {where.length > 0 && (
+            <div
+              className="max-w-full truncate text-xs text-muted-foreground"
+              title={where.join(" · ")}
+            >
+              {where.join(" · ")}
+            </div>
+          )}
+        </div>
+      </AccountRow>
+    </SettingCard>
   )
 }
 
@@ -407,9 +507,12 @@ function ShellServersSection({ t, portal }: { t: Text; portal: boolean }) {
       data-account-section="servers"
     >
       <div className="space-y-1">
-        <h2 id={headingId} className="text-sm font-semibold">
-          {t("servers")}
-        </h2>
+        {/* 服务器名单存在这台手机的壳里 */}
+        <ScopeMarkLine kind="device">
+          <h2 id={headingId} className="text-sm font-semibold">
+            {t("servers")}
+          </h2>
+        </ScopeMarkLine>
         <p className="text-xs text-muted-foreground">
           {t("serversDescription")}
         </p>

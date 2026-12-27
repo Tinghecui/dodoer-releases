@@ -2016,7 +2016,7 @@ mod task_tests {
     use crate::models::DbConversationSummary;
     use crate::web::event_bridge::EventEmitter;
     use chrono::TimeZone;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
     use tokio::sync::broadcast;
 
@@ -2039,11 +2039,14 @@ mod task_tests {
     #[derive(Default)]
     struct StubEyes {
         sights: StdMutex<HashMap<i32, SessionSight>>,
+        /// 看过几次。
+        looks: AtomicUsize,
     }
 
     #[async_trait]
     impl WatchEyes for StubEyes {
         async fn sights(&self, ids: &[i32]) -> Vec<SessionSight> {
+            self.looks.fetch_add(1, Ordering::SeqCst);
             let sights = self.sights.lock().unwrap();
             ids.iter()
                 .map(|id| {
@@ -2851,7 +2854,12 @@ mod task_tests {
         let s = w.watched().await;
         w.see(running(s, t0()));
         w.watch.clone().spawn(StdDuration::from_secs(3600));
-        tokio::time::sleep(StdDuration::from_millis(100)).await;
+        let eyes = w.eyes.clone();
+        eventually("the first look", || {
+            let looked = eyes.looks.load(Ordering::SeqCst) > 0;
+            async move { looked }
+        })
+        .await;
         w.see(finished(s, t0() + secs(10)));
         tokio::time::sleep(StdDuration::from_millis(100)).await;
         assert!(w.watch.pending_events().await.is_empty());

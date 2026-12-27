@@ -1,14 +1,16 @@
-import { fireEvent, render } from "@testing-library/react"
+import { act, fireEvent, render } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { RightEdgeChrome } from "./right-edge-chrome"
 import enMessages from "@/i18n/messages/en.json"
+import { useChangelogStore } from "@/stores/cowork-changelog-store"
 import { useRightStatusCapsuleStore } from "@/stores/right-status-capsule-store"
 
 const env = vi.hoisted(() => ({
   auxOpen: false,
   isConversations: true,
+  sidebarOpen: false,
   toggleAux: vi.fn(),
   setAuxOpen: vi.fn(),
   openConversations: vi.fn(),
@@ -26,6 +28,9 @@ vi.mock("@/contexts/workbench-route-context", () => ({
     isConversations: env.isConversations,
     openConversations: env.openConversations,
   }),
+}))
+vi.mock("@/contexts/sidebar-context", () => ({
+  useSidebarContext: () => ({ isOpen: env.sidebarOpen }),
 }))
 vi.mock("@/contexts/terminal-context", () => ({
   useTerminalContext: () => ({ isOpen: false, toggle: () => {} }),
@@ -159,5 +164,36 @@ describe("RightEdgeChrome aux-panel toggle", () => {
     expect(env.openConversations).toHaveBeenCalledTimes(1)
     expect(env.setAuxOpen).toHaveBeenCalledWith(true)
     expect(env.toggleAux).not.toHaveBeenCalled()
+  })
+})
+
+// 侧栏收着时看不到底部那一行「更新了 N 处」，改在设置图标上出点
+describe("RightEdgeChrome 更新日志的点", () => {
+  const dot = () => document.querySelector("[data-changelog-dot]")
+  beforeEach(() => {
+    env.auxOpen = false
+    env.isConversations = true
+    useChangelogStore.setState({ hint: { batch: 3, unseen: 2 }, dismissed: 0 })
+  })
+  afterEach(() => {
+    env.sidebarOpen = false
+    useChangelogStore.getState().reset()
+  })
+
+  it("侧栏收着才画，读屏也念；看过就没有了", () => {
+    const view = renderChrome()
+    const settings = view.getByRole("button", {
+      name: "Open Settings · What's new: 2",
+    })
+    expect(settings.contains(dot())).toBe(true)
+    act(() => useChangelogStore.getState().dismiss(3))
+    expect(dot()).toBeNull()
+    view.getByRole("button", { name: "Open Settings" })
+  })
+
+  it("侧栏开着：看得到那一行，图标上不画", () => {
+    env.sidebarOpen = true
+    renderChrome()
+    expect(dot()).toBeNull()
   })
 })

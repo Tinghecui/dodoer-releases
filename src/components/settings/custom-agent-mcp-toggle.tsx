@@ -22,6 +22,7 @@ import { useTranslations } from "next-intl"
 import { Plug } from "lucide-react"
 import { toast } from "sonner"
 
+import { usePanelReread } from "@/components/settings/panel-unsaved"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { Switch } from "@/components/ui/switch"
 import {
@@ -43,6 +44,7 @@ export function CustomAgentMcpToggle({
   const [info, setInfo] = useState<CustomAgentInfo | null>(null)
   const [saving, setSaving] = useState(false)
   const mountedRef = useRef(true)
+  const reread = usePanelReread(saving)
 
   useEffect(() => {
     mountedRef.current = true
@@ -60,7 +62,7 @@ export function CustomAgentMcpToggle({
       cancelled = true
       mountedRef.current = false
     }
-  }, [registryId])
+  }, [registryId, reread])
 
   const handleToggle = useCallback(
     async (next: boolean) => {

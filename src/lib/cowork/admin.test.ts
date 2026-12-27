@@ -29,8 +29,11 @@ import {
   adminUserEnable,
   adminUserResetPassword,
   adminUsers,
+  adminAgents,
+  adminAgentsInstall,
   callCoworkAdmin,
   canManageTeam,
+  normalizeAdminAgents,
   normalizeAdminCcr,
   normalizeAdminGroup,
   normalizeAdminUsers,
@@ -181,6 +184,9 @@ describe("每个 op 发出的参数和读回来的结果", () => {
       installing: false,
       binding: null,
       bindable: false,
+      latest: null,
+      latestKnown: false,
+      latestError: false,
     }
     expect(await adminCcr("bob")).toEqual(read)
     expect(lastCall()[1]).toEqual({ op: "ccr", name: "bob" })
@@ -214,6 +220,9 @@ describe("每个 op 发出的参数和读回来的结果", () => {
       installing: false,
       binding: { by: "admin", email: "boss@example.test", admin: "alice" },
       bindable: true,
+      latest: null,
+      latestKnown: false,
+      latestError: false,
     }
     expect(await adminCcrBindMine("bob")).toEqual(read)
     expect(lastCall()[0]).toBe(COWORK_ADMIN_COMMAND)
@@ -300,6 +309,9 @@ describe("宽容地读", () => {
       installing: false,
       binding: null,
       bindable: false,
+      latest: null,
+      latestKnown: false,
+      latestError: false,
     })
     expect(
       normalizeAdminGroup({ id: 3, members: [{ name: "bob", role: "boss" }] })
@@ -452,6 +464,26 @@ describe("谁能进团队管理", () => {
     expect(env.call).toHaveBeenCalledWith("cowork_team", { op: "status" })
   })
 
+  it("带上 status 的 capabilities；老控制面没有这个字段时是空的", async () => {
+    env.call.mockResolvedValue({
+      ...base,
+      admin: true,
+      capabilities: ["ai_accounts", "admin_agents"],
+    })
+    const withCaps = renderHook(() => useTeamAdminAccess())
+    await waitFor(() =>
+      expect(withCaps.result.current?.capabilities).toEqual([
+        "ai_accounts",
+        "admin_agents",
+      ])
+    )
+
+    resetTeamAdminAccessForTests()
+    env.call.mockResolvedValue({ ...base, admin: true })
+    const old = renderHook(() => useTeamAdminAccess())
+    await waitFor(() => expect(old.result.current?.capabilities).toEqual([]))
+  })
+
   it("status 调不通、signedOut、普通员工：给 null", async () => {
     env.call.mockRejectedValue(new Error("网络断了"))
     const failed = renderHook(() => useTeamAdminAccess())
@@ -492,5 +524,85 @@ describe("组成员的待接受（#2591）", () => {
       ["bob", true],
       ["nina", false],
     ])
+  })
+})
+
+describe("全机的智能体（抢先版 7b）", () => {
+  const AGENTS = {
+    clis: [
+      { cli: "claude", version: "2.1.289", latest: "2.1.300" },
+      { cli: "codex", version: null, latest: null },
+      { version: "1.0.0" },
+    ],
+    adapters: [
+      { cli: "claude-agent-acp", version: "0.106.0", pinned: "0.107.0" },
+    ],
+    install: {
+      state: "failed",
+      by: "alice",
+      startedAt: "2026-12-16T01:00:00Z",
+      summary: "没装上：npm 装不上",
+      error: "npm 装不上",
+      log: ["不该读进来"],
+    },
+  }
+
+  it("agents：只有要查最新版时才带 latest，并用长超时", async () => {
+    env.call.mockResolvedValue(AGENTS)
+    const read = await adminAgents()
+    expect(lastCall()[1]).toEqual({ op: "agents" })
+    expect(lastCall()[2]).toEqual({ timeoutMs: undefined })
+    expect(read).toEqual({
+      clis: [
+        { cli: "claude", version: "2.1.289", latest: "2.1.300" },
+        { cli: "codex", version: null, latest: null },
+      ],
+      adapters: [
+        { cli: "claude-agent-acp", version: "0.106.0", pinned: "0.107.0" },
+      ],
+      install: {
+        state: "failed",
+        by: "alice",
+        startedAt: "2026-12-16T01:00:00Z",
+        summary: "没装上：npm 装不上",
+        error: "npm 装不上",
+      },
+    })
+
+    await adminAgents(true)
+    expect(lastCall()[1]).toEqual({ op: "agents", latest: true })
+    expect(lastCall()[2]).toEqual({ timeoutMs: ADMIN_LONG_TIMEOUT_MS })
+  })
+
+  it("agents_install：发 packages，读回 install", async () => {
+    env.call.mockResolvedValue({
+      install: {
+        state: "running",
+        by: "alice",
+        startedAt: "2026-12-16T01:00:00Z",
+        summary: "正在装 claude@2.1.300",
+      },
+    })
+    expect(await adminAgentsInstall({ claude: "2.1.300" })).toEqual({
+      state: "running",
+      by: "alice",
+      startedAt: "2026-12-16T01:00:00Z",
+      summary: "正在装 claude@2.1.300",
+      error: null,
+    })
+    expect(lastCall()[1]).toEqual({
+      op: "agents_install",
+      packages: { claude: "2.1.300" },
+    })
+    expect(lastCall()[2]).toEqual({ timeoutMs: ADMIN_LONG_TIMEOUT_MS })
+  })
+
+  it("宽容地读：没有安装记录、缺字段", () => {
+    expect(normalizeAdminAgents({ install: null })).toEqual({
+      clis: [],
+      adapters: [],
+      install: null,
+    })
+    expect(normalizeAdminAgents(null).install).toBeNull()
   })
 })

@@ -9,22 +9,33 @@
 // 东西靠调度员自己的记忆文件，对话太长由智能体自己压缩。
 // 对话连在调度员自己的文件夹里（后端第一次调用时建好），这个文件夹不进
 // allFolders、不进侧栏，所以工作目录直接从接口返回的文件夹拿。
+//
+// 对话上方是「派出去的活」（`dispatch-board.tsx`），点一行从右边滑出那个会话，用的是
+// 画布那一个现成的侧板：能直接看、答、批准，调度员的对话留在原处。
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { Loader2, RotateCw } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { CanvasConversationDrawer } from "@/components/canvas/canvas-conversation-drawer"
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
 import { Button } from "@/components/ui/button"
 import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
 import { useAcpActions } from "@/contexts/acp-connections-context"
+import { useTabActions } from "@/contexts/tab-context"
+import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import {
   createDispatcherConversation,
   getDispatcherCurrentConversation,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import type { DbConversationSummary, FolderDetail } from "@/lib/types"
+import {
+  isConversationDeleted,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
 
+import { DispatchBoard } from "./dispatch-board"
 import { applyPendingDispatcherHandoff } from "./dispatcher-handoff"
 
 /** 登记在用界面时的来源名（`registerLiveSurfaceKeys`），和画布的分开。 */
@@ -33,6 +44,11 @@ const LIVE_SURFACE_SOURCE = "dispatcher"
 /** 调度员对话的连接键：按对话固定，换对话时整个对话界面重新挂。 */
 export function dispatcherContextKey(conversationId: number): string {
   return `dispatcher-conversation-${conversationId}`
+}
+
+/** 侧板里那个会话的连接键，和它自己的标签页、画布卡片分开。 */
+function sessionDrawerKey(conversationId: number): string {
+  return `dispatch-session-${conversationId}`
 }
 
 /** 调度员对话输入框的草稿 key：对话界面按连接键存草稿（`canvas-draft:<键>`）。 */
@@ -56,7 +72,9 @@ type LoadState =
 
 export function DispatcherPage() {
   const t = useTranslations("Dispatcher")
-  const { registerLiveSurfaceKeys } = useAcpActions()
+  const { registerLiveSurfaceKeys, setActiveKey } = useAcpActions()
+  const { openConversations } = useWorkbenchRoute()
+  const { openTab } = useTabActions()
   const [load, setLoad] = useState<LoadState>({ kind: "loading" })
 
   // 「加载中」不在这里设：初始状态就是，重试按钮自己设。
@@ -83,15 +101,33 @@ export function DispatcherPage() {
 
   const conversationId = load.kind === "ready" ? load.conversation.id : null
 
-  // 开着的这个对话登记成在用的界面，免得空闲回收在用户看着的时候关掉它的智能体。
+  // 侧板里开着的派出去的会话。删掉了的当没开。
+  const [openedId, setOpenedId] = useState<number | null>(null)
+  const conversations = useAppWorkspaceStore((s) => s.conversations)
+  const opened = useMemo(
+    () =>
+      openedId == null || isConversationDeleted(openedId)
+        ? null
+        : (conversations.find((c) => c.id === openedId) ?? null),
+    [conversations, openedId]
+  )
+  const drawerKey = opened ? sessionDrawerKey(opened.id) : null
+
+  // 开着的对话（调度员的、侧板里的）登记成在用的界面，免得空闲回收在用户看着的时候
+  // 关掉它的智能体。
   useEffect(() => {
     if (conversationId == null) return
-    registerLiveSurfaceKeys(
-      LIVE_SURFACE_SOURCE,
-      new Set([dispatcherContextKey(conversationId)])
-    )
+    const keys = new Set([dispatcherContextKey(conversationId)])
+    if (drawerKey) keys.add(drawerKey)
+    registerLiveSurfaceKeys(LIVE_SURFACE_SOURCE, keys)
     return () => registerLiveSurfaceKeys(LIVE_SURFACE_SOURCE, new Set())
-  }, [conversationId, registerLiveSurfaceKeys])
+  }, [conversationId, drawerKey, registerLiveSurfaceKeys])
+
+  // 侧板关掉以后，「当前在用」还给调度员的对话：留在侧板那条上，它会一直不被回收。
+  useEffect(() => {
+    if (conversationId == null || drawerKey == null) return
+    return () => setActiveKey(dispatcherContextKey(conversationId))
+  }, [conversationId, drawerKey, setActiveKey])
 
   if (load.kind === "loading") {
     return (
@@ -129,6 +165,7 @@ export function DispatcherPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <DispatchBoard onOpenSession={setOpenedId} />
       <CanvasConversationSurface
         key={conversation.id}
         contextKey={dispatcherContextKey(conversation.id)}
@@ -150,6 +187,25 @@ export function DispatcherPage() {
         }}
         isActive
         className="min-h-0 flex-1"
+      />
+      <CanvasConversationDrawer
+        conversation={opened}
+        contextKey={drawerKey}
+        onOpenChange={(open) => {
+          if (!open) setOpenedId(null)
+        }}
+        onOpenInWorkspace={() => {
+          if (!opened) return
+          // 先切回会话页，不然标签页开在这一页底下看不见。
+          openConversations()
+          openTab(
+            opened.folder_id,
+            opened.id,
+            opened.agent_type,
+            true,
+            opened.title ?? undefined
+          )
+        }}
       />
     </div>
   )

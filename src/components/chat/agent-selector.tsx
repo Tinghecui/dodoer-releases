@@ -1,5 +1,6 @@
 "use client"
 
+import { agentInstallStatus } from "@/lib/agent-install-state"
 import {
   useCallback,
   useEffect,
@@ -11,6 +12,7 @@ import {
 import { useTranslations } from "next-intl"
 import { MoreHorizontal } from "lucide-react"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
+import { acpListConnections } from "@/lib/api"
 import { useCoworkText } from "@/lib/cowork/i18n"
 import type { AgentType, AcpAgentInfo } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -86,6 +88,30 @@ export function AgentSelector({
     () => rawAgents.filter((a) => a.enabled),
     [rawAgents]
   )
+  // 现在有会话连着的智能体：读不出版本、但启用着而且正在用的不算没装，和
+  // 设置页的列表一个说法（lib/agent-install-state.ts）。画出来时问一次；问不到
+  // 就当没有，橙点照旧。设置页另有一条依据——预检查到「其实装着」——首页
+  // 没有：预检要给每个智能体各跑一遍检查，首页不跑。
+  const [sessionAgentTypes, setSessionAgentTypes] = useState<
+    ReadonlySet<AgentType>
+  >(() => new Set())
+  useEffect(() => {
+    let alive = true
+    Promise.resolve()
+      .then(() => acpListConnections())
+      .then((connections) => {
+        if (!alive || !Array.isArray(connections)) return
+        setSessionAgentTypes(
+          new Set(connections.map((connection) => connection.agent_type))
+        )
+      })
+      .catch((err: unknown) => {
+        console.warn("[AgentSelector] list connections failed:", err)
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
   const onSelectRef = useRef(onSelect)
   const onFallbackRef = useRef(onFallback)
   const onAgentsLoadedRef = useRef(onAgentsLoaded)
@@ -411,7 +437,11 @@ export function AgentSelector({
           // clickable (selecting it surfaces a persistent install prompt in the
           // composer) but flagged with a marker + tooltip so it reads as "needs
           // install" instead of looking identical to a ready agent.
-          const notInstalled = agent.available && !agent.installed_version
+          const notInstalled =
+            agent.available &&
+            agentInstallStatus(agent, {
+              hasSession: sessionAgentTypes.has(agent.agent_type),
+            }) === "not_installed"
           const label = getAgentLabel(agent.agent_type)
           return (
             // A collapsed pill is icon-only, so the hint names it; the selected
@@ -533,7 +563,11 @@ export function AgentSelector({
               aria-label={t("moreAgents", { count: hidden.length })}
             >
               {hidden.map((agent) => {
-                const notInstalled = agent.available && !agent.installed_version
+                const notInstalled =
+                  agent.available &&
+                  agentInstallStatus(agent, {
+                    hasSession: sessionAgentTypes.has(agent.agent_type),
+                  }) === "not_installed"
                 const label = getAgentLabel(agent.agent_type)
                 return (
                   <button

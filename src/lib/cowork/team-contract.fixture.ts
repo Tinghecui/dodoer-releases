@@ -13,6 +13,7 @@ export const TEAM_CONTRACT_FIXTURE = {
     me: { name: "bob", label: "鲍勃" },
     leaderOf: [{ id: 1, name: "预发测试组" }],
     portalUrl: "https://portal.example.com",
+    capabilities: ["ai_accounts", "project_invites"],
   },
   summary: {
     sharedNew: 1,
@@ -30,7 +31,43 @@ export const TEAM_CONTRACT_FIXTURE = {
       ],
     },
     groupNotices: [{ id: 3, groupName: "预发测试组", leaders: ["鲍勃"] }],
+    // 抢先版 G：分享总开关现在开没开（开着关着都带）。
+    sharingEnabled: true,
+    // 抢先版 G：邀请我加入的项目，`project` 是项目名（文字），接受、拒绝原样发回。
+    projectInvites: [
+      {
+        project: "web-app",
+        owner: "alice",
+        ownerLabel: "爱丽丝",
+        by: "alice",
+        byLabel: "爱丽丝",
+        at: "2026-12-15T08:00:00.000Z",
+      },
+    ],
   },
+  // 抢先版 G：「交给我的」，交接文档只给文件名。
+  handoffs: [
+    {
+      project: "web-app",
+      owner: "alice",
+      ownerLabel: "爱丽丝",
+      at: "2026-12-15T09:00:00.000Z",
+      sharedBy: null,
+      sharedByLabel: null,
+      sharedAt: null,
+      handoffs: [
+        {
+          from: "alice",
+          fromLabel: "爱丽丝",
+          at: "2026-12-15T09:00:00.000Z",
+          branch: "main",
+          doc: "handoff-alice-bob.md",
+          timeline: null,
+          forked: 2,
+        },
+      ],
+    },
+  ],
   targets: {
     users: [{ name: "bob", label: "鲍勃" }],
     groups: [{ id: 1, name: "预发测试组" }],

@@ -108,6 +108,8 @@ chk "ACP-ADAPTERS pins claude-agent-acp and codex-acp" "$(grep -cE '^acp-(claude
 # Cowork swaps an employee's database for a snapshot when it holds a migration this list lacks, so
 # the list must be exactly the names the server records (a missing one would throw away a good database).
 chk "DB-MIGRATIONS = the migrations the server applied" "$(sqlite3 $H/.codeg/codeg.db 'select version from seaql_migrations order by version' | diff - <(LC_ALL=C sort $L/DB-MIGRATIONS) >/dev/null && echo same)" same
+# Run by hand, as the employee, before going back to a version without it (no node in this container: only there and readable).
+chk "claude-settings-rollback.mjs in the package, readable by the employee" "$(setpriv --reuid=1500 --regid=1500 --clear-groups head -1 $L/claude-settings-rollback.mjs 2>&1)" "#!/usr/bin/env node"
 echo "== codeg-cli in the package, first on the terminals' PATH (cowork-codeg #171)"
 chk "package has an executable codeg-cli" "$(test -x $L/codeg-cli && echo yes)" yes
 chk "codeg-cli --help as the employee" "$(setpriv --reuid=1500 --regid=1500 --clear-groups $L/codeg-cli --help >/dev/null 2>&1; echo $?)" 0

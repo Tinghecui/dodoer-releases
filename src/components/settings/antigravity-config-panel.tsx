@@ -42,6 +42,7 @@ import {
   type AntigravitySyncReport,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { MASKED_SECRET } from "@/lib/claude-settings-draft"
 import { copyTextToClipboard } from "@/lib/utils"
 import {
   Select,
@@ -50,6 +51,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { sameEnv, usePanelUnsaved } from "@/components/settings/panel-unsaved"
 import type { AcpAgentInfo, LeakedTempScan } from "@/lib/types"
 
 /** codeg-side knob recording the chosen auth method. The agent reads NOTHING
@@ -101,12 +103,25 @@ function isAuthMethod(value: string): value is AntigravityAuthMethod {
 }
 
 /** The persisted method, defaulting to the browser login — the one path that
- * needs no credential of its own, and the one most users are on. */
+ * needs no credential of its own, and the one most users are on.
+ *
+ * The portal masks the method along with the keys (its name has "AUTH" in it).
+ * Then the credential stored next to it tells: a save keeps only the ones the
+ * chosen method uses. A project with no key fits two methods, which both keep
+ * it; the masked value does not say which. */
 export function inferAntigravityMethod(
   env: Record<string, string>
 ): AntigravityAuthMethod {
   const explicit = (env[AGY_AUTH_METHOD_ENV] ?? "").trim()
-  return isAuthMethod(explicit) ? explicit : "oauth-personal"
+  if (isAuthMethod(explicit)) return explicit
+  if (explicit === MASKED_SECRET) {
+    if (env[GEMINI_API_KEY_ENV]) return "gemini-api-key"
+    if (env[GOOGLE_API_KEY_ENV]) return "agent-platform"
+    if (env[GOOGLE_CLOUD_PROJECT_ENV] || env[GOOGLE_CLOUD_LOCATION_ENV]) {
+      return "oauth-business"
+    }
+  }
+  return "oauth-personal"
 }
 
 export interface AntigravityFormValues {
@@ -1012,6 +1027,12 @@ export function AntigravityConfigPanel({
     gcpProject,
     gcpLocation,
   }
+  usePanelUnsaved(
+    !sameEnv(
+      buildAntigravityEnv(agent.env, values),
+      buildAntigravityEnv(agent.env, persisted)
+    )
+  )
   const valuesRef = useRef(values)
   useEffect(() => {
     valuesRef.current = values

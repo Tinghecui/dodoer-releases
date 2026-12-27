@@ -20,6 +20,7 @@ import { isWindowedDetail } from "@/lib/turn-window"
 import { CompletedTurnContent } from "./completed-turn-content"
 import { ContextCompactionCard } from "./context-compaction-card"
 import { CollapsibleUserMessage } from "./collapsible-user-message"
+import { splitAskNote } from "./ask-note"
 import { watchNoticeBody } from "./watch-notice"
 import { WatchNoticeCapsule } from "./watch-notice-capsule"
 import { CollapsibleSystemMessage } from "./collapsible-system-message"
@@ -1376,6 +1377,7 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   onContinueFromTurn?: (turnId: string, agentType: AgentType) => void
   continueAgents?: readonly { agentType: AgentType; name: string }[]
 }) {
+  const t = useTranslations("Folder.chat.messageList")
   // A message the user has just sent rises into the thread. Decided once, as
   // it mounts on its way (`dimmed`): the virtual list bringing a stored one
   // back never replays it.
@@ -1401,6 +1403,8 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   if (watchBody) {
     return <WatchNoticeCapsule parts={watchBody} />
   }
+  // 派活时后端自己加的那句：不混在气泡里，另起一行写明是自动加的。
+  const said = group.role === "user" ? splitAskNote(group.parts) : null
 
   // The fork point is the group's LAST turn: forking is "up to and including
   // this reply", and a merged group ends where the reply does.
@@ -1422,14 +1426,14 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
         {group.role === "user" && group.images.length > 0 ? (
           <UserImageAttachments images={group.images} className="self-end" />
         ) : null}
-        {group.role === "user" ? (
+        {said ? (
           <div
             className={`group/user-msg flex w-fit ml-auto max-w-full items-start ${TOUCH_GAP_1}`}
           >
-            <UserMessageTaskButton parts={group.parts} />
-            <UserMessageCopyButton parts={group.parts} />
+            <UserMessageTaskButton parts={said.parts} />
+            <UserMessageCopyButton parts={said.parts} />
             <MessageContent>
-              <CollapsibleUserMessage parts={group.parts} />
+              <CollapsibleUserMessage parts={said.parts} />
             </MessageContent>
           </div>
         ) : (
@@ -1445,6 +1449,14 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
             />
           </MessageContent>
         )}
+        {said?.note ? (
+          <p
+            className="self-end text-xs text-muted-foreground"
+            data-ask-note=""
+          >
+            {t("askNote", { text: said.note })}
+          </p>
+        ) : null}
         {group.role === "user" && group.resources.length > 0 ? (
           <UserResourceLinks resources={group.resources} className="self-end" />
         ) : null}

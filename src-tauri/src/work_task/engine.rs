@@ -1436,6 +1436,16 @@ impl TaskEngine {
         }
 
         let mut resumed = resume_session_id.is_some();
+        // The model the task is set to, else one picked in its conversation.
+        let mut resume_values = crate::acp::session_prefs::picked_over_named(
+            &self.db.conn,
+            agent_type,
+            resume_session_id.as_deref(),
+            &runtime_env,
+            &wt.path,
+        )
+        .await;
+        resume_values.extend(config_values.clone());
         let conn_id = match self
             .manager
             .spawn_agent(
@@ -1446,7 +1456,7 @@ impl TaskEngine {
                 "work_task".to_string(),
                 self.emitter.clone(),
                 mode_id.clone(),
-                config_values.clone(),
+                resume_values,
             )
             .await
         {

@@ -1,5 +1,5 @@
 import type { JSONContent } from "@tiptap/core"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   adoptLegacyNewConversationDraft,
@@ -351,5 +351,161 @@ describe("handOverNewConversationDraft", () => {
 
     expect(loadMessageInputDraftV2(fromKey)).toBeNull()
     expect(loadMessageInputDraftV2("conv:77")).toBeNull()
+  })
+})
+
+// 同一个浏览器的两个标签页：本机存储共用，模块里的缓存各有一份。用
+// `vi.resetModules()` 再载一份模块当「另一页」；浏览器只给别的标签页发
+// `storage` 事件，jsdom 里手动发。
+describe("drafts shared by two pages of one browser", () => {
+  const KEY = "conv:37"
+  const LATER: JSONContent = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "hello again" }] },
+    ],
+  }
+  async function openPage() {
+    vi.resetModules()
+    return import("./message-input-draft")
+  }
+  type Page = Awaited<ReturnType<typeof openPage>>
+  const flush = () => window.dispatchEvent(new Event("pagehide"))
+  /** 做一件事，然后把这期间存储里变了的键发给（别的）页面。 */
+  function acting(run: () => void) {
+    const before = new Map(Object.entries({ ...localStorage }))
+    run()
+    flush()
+    const after = new Map(Object.entries({ ...localStorage }))
+    for (const key of new Set([...before.keys(), ...after.keys()])) {
+      const oldValue = before.get(key) ?? null
+      const newValue = after.get(key) ?? null
+      if (oldValue === newValue) continue
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, oldValue, newValue })
+      )
+    }
+  }
+  let one: Page
+  let two: Page
+  beforeEach(async () => {
+    one = await openPage()
+    two = await openPage()
+  })
+  const textIn = (page: Page, key = KEY) => {
+    const loaded = page.loadMessageInputDraftV2(key)
+    return loaded?.kind === "doc" ? loaded.doc : null
+  }
+
+  it("a draft one page sent is gone from the other page too", () => {
+    acting(() => one.saveMessageInputDraftV2(KEY, DOC))
+    expect(textIn(two)).toEqual(DOC)
+
+    acting(() => one.clearSentMessageInputDraft(KEY))
+    expect(textIn(two)).toBeNull()
+    expect(localStorage.getItem(V2(KEY))).toBeNull()
+  })
+
+  it("notices on the next read when the page missed the event", () => {
+    acting(() => one.saveMessageInputDraftV2(KEY, DOC))
+    expect(textIn(two)).toEqual(DOC)
+
+    // 页面被冻住时收不到 `storage` 事件
+    one.clearSentMessageInputDraft(KEY)
+    expect(textIn(two)).toBeNull()
+  })
+
+  it("tells the mounted composer, also when it catches up on becoming visible", async () => {
+    acting(() => one.saveMessageInputDraftV2(KEY, DOC))
+    expect(textIn(two)).toEqual(DOC)
+    const changed = vi.fn()
+    const stop = two.subscribeForeignDraft(KEY, changed)
+
+    acting(() => one.saveMessageInputDraftV2(KEY, LATER))
+    await Promise.resolve()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(textIn(two)).toEqual(LATER)
+
+    one.clearSentMessageInputDraft(KEY)
+    window.dispatchEvent(new Event("pageshow"))
+    await Promise.resolve()
+    expect(changed).toHaveBeenCalledTimes(2)
+
+    one.saveMessageInputDraftV2(KEY, DOC)
+    flush()
+    document.dispatchEvent(new Event("visibilitychange"))
+    await Promise.resolve()
+    expect(changed).toHaveBeenCalledTimes(3)
+    stop()
+  })
+
+  it("does not call back for the page's own saves", async () => {
+    const changed = vi.fn()
+    const stop = one.subscribeForeignDraft(KEY, changed)
+    acting(() => one.saveMessageInputDraftV2(KEY, DOC))
+    acting(() => one.clearMessageInputDraftV2(KEY))
+    await Promise.resolve()
+    expect(changed).not.toHaveBeenCalled()
+    stop()
+  })
+
+  it("keeps what this page could not store when the other page sends", () => {
+    acting(() => one.saveMessageInputDraftV2(KEY, DOC))
+    expect(textIn(two)).toEqual(DOC)
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new Error("quota")
+      })
+    two.saveMessageInputDraftV2(KEY, LATER)
+    flush()
+    full.mockRestore()
+
+    acting(() => one.clearSentMessageInputDraft(KEY))
+    expect(textIn(two)).toEqual(LATER)
+  })
+
+  it("keeps the drafts when the whole storage is wiped elsewhere", () => {
+    acting(() => one.saveMessageInputDraftV2(KEY, DOC))
+    expect(textIn(two)).toEqual(DOC)
+    const stop = two.subscribeForeignDraft(KEY, () => {})
+    localStorage.clear()
+    window.dispatchEvent(new StorageEvent("storage", { key: null }))
+    expect(textIn(two)).toEqual(DOC)
+    stop()
+  })
+
+  describe("a new conversation's draft", () => {
+    const NEW = "draft:tab-1"
+    let stop = () => {}
+    beforeEach(() => {
+      stop = two.subscribeForeignDraft(NEW, () => {})
+      acting(() => one.saveMessageInputDraftV2(NEW, DOC))
+      expect(textIn(two, NEW)).toEqual(DOC)
+    })
+    afterEach(() => stop())
+
+    it("goes from the other page once sent", () => {
+      acting(() => one.clearSentMessageInputDraft(NEW))
+      expect(textIn(two, NEW)).toBeNull()
+    })
+
+    it("stays when the other page only closed or swept the tab", () => {
+      acting(() => one.clearMessageInputDraftV2(NEW))
+      expect(textIn(two, NEW)).toEqual(DOC)
+    })
+
+    it("stays when another version of it was sent", () => {
+      acting(() => two.saveMessageInputDraftV2(NEW, LATER))
+      // 第一页没跟上（比如一直冻着），发的还是旧的那一版
+      localStorage.removeItem(V2(NEW))
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "codeg:message-input-draft-sent:v1",
+          newValue: JSON.stringify({ key: NEW, version: "1:1" }),
+        })
+      )
+      expect(textIn(two, NEW)).toEqual(LATER)
+    })
   })
 })

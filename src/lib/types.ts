@@ -799,6 +799,52 @@ export interface DispatcherCreatedConversation {
   conversation: DbConversationSummary
 }
 
+/** 调度员页上方「派出去的活」那一条的实时状态（`list_dispatch_board`）。镜像 Rust
+ *  `commands::dispatch_board::DispatchBoard`。 */
+export interface DispatchBoard {
+  /** 服务器现在的时间（ISO）。 */
+  now: string
+  /** 「调度」标签的编号，带它的会话就是派出去的活；还没派过活是 null。 */
+  tag_id: number | null
+  sessions: DispatchBoardSession[]
+}
+
+/** 一个派出去的会话这一刻的样子；没有的项不出现。里面的文字都来自智能体，只当纯
+ *  文字显示（后端已经打过码、压成一行）。 */
+export interface DispatchBoardSession {
+  conversation_id: number
+  awaiting?: ConversationAwaiting & { text?: string }
+  running?: DispatchBoardRunning
+  /** 这一轮跑完了、后台还没完的有几件。 */
+  background?: number
+  /** 它派出去的子会话（含子会话的子会话）还有几个没跑完。 */
+  children?: number
+  last?: DispatchLastResult
+}
+
+export interface DispatchBoardRunning {
+  since?: string
+  last_progress_at: string
+  /** 安静够了设置里的「疑似卡住」分钟数，又不在等人。 */
+  stalled: boolean
+  /** 智能体列了待办时：做到第几步、一共几步。 */
+  plan?: { step: number; total: number }
+  /** 这一轮已经做完几个操作。 */
+  steps_done: number
+  doing?: string
+  /** 同一个操作跑了 5 分钟以上才有：是什么、什么时候开始的。 */
+  long_step?: { label?: string; since: string }
+}
+
+/** 上一轮怎么收的场：跑完、出错、被停下、连接断了。 */
+export interface DispatchLastResult {
+  at: string
+  kind: "done" | "error" | "stopped" | "lost"
+  text?: string
+  /** 出错时的错误代码（`turn_failed_refusal` 这类）。 */
+  code?: string
+}
+
 /** 头脑风暴（#2067）登记过的一份结果（`brainstorm_result` 工具写）。镜像 Rust
  *  `commands::brainstorm::BrainstormResult`。 */
 export interface BrainstormResult {
@@ -4642,6 +4688,11 @@ export type ModelSwitchPhase =
   | "applied"
   | "failed"
   | "cancelled"
+  // Not switches: which model answered (the Rust `acp::model_answer`). A reply
+  // by another model (`to_*`) than the selected one (`from_*`), and the
+  // selected one answering again after that.
+  | "answered_by_other"
+  | "answered_as_picked"
 
 export interface LiveSessionSnapshot {
   connection_id: string
@@ -4869,10 +4920,24 @@ export interface AcpAgentInfo {
    *  Claude Code only. */
   claude_model_picker?: string[] | null
   model_provider_id: number | null
+  /** While a model provider is bound: the user's own address and models from
+   *  before, for the page to put back when it is unbound. No key in it; not
+   *  there when nothing was kept, or from an older server. */
+  own_endpoint?: OwnEndpoint | null
   /** Display icon for a custom ACP agent — normally an inlined
    *  `data:image/…;base64,…` URL. Always null for built-ins, which ship
    *  hand-drawn marks in `agent-icon.tsx`. */
   icon_url: string | null
+}
+
+/** `OwnEndpoint` in src-tauri/src/commands/provider_address.rs. */
+export interface OwnEndpoint {
+  /** The address and the models by variable name, the ones that were set. */
+  env: Record<string, string>
+  /** Codex: the provider table config.toml had in use. */
+  codex_provider: string | null
+  /** Codex: the panel's own model list, as in `codex_model_catalog`. */
+  codex_model_catalog: string | null
 }
 
 /** Parsed sandbox / approval keys from ~/.codex/config.toml. Serialized
@@ -5165,13 +5230,80 @@ export interface AgentSkillItem {
   path: string
   description: string | null
   read_only: boolean
+  /**
+   * Where the skill comes from. Absent from a backend older than the merged
+   * Skills page, so every reader must cope with `undefined`.
+   */
+  origin?: AgentSkillOrigin
+  /** Which bundled pack owns it, when `origin` is `"builtin"`. */
+  pack?: "experts" | "science" | "office" | "ui" | null
+  /** What the entry points at, when it is a link. */
+  link_target?: string | null
+  /**
+   * Where the skill really is, every link on the way resolved: two entries with
+   * the same one are the same files.
+   */
+  real_path?: string
+  /**
+   * Where the entry itself is: links above it resolved, not the entry's own.
+   * Two paths with the same one are a single entry on disk.
+   */
+  entry_path?: string
+  /** Its files live in the central store (`~/.codeg/skills`). */
+  managed?: boolean
 }
+
+/**
+ * Which skill a caller has in mind, as it was listed. A read, save or delete
+ * that finds anything else in that place refuses instead of touching a
+ * namesake. Mirror of Rust `ExpectedSkill`.
+ */
+export interface ExpectedSkill {
+  path: string
+  realPath?: string
+  /** On a save: what the file held when it was opened. */
+  content?: string
+  /** On a save: see {@link SaveAnyway}. */
+  anyway?: SaveAnyway
+}
+
+/**
+ * What the user was asked about a save and said yes to; without it the save is
+ * refused. Mirror of Rust `SaveAnyway`.
+ */
+export interface SaveAnyway {
+  /** Someone else changed the skill since it was opened. */
+  changed?: boolean
+  /**
+   * What they changed it to is not UTF-8 and could not be shown: `changed` is
+   * then only for that, not for anything readable there by now. Older servers
+   * leave this out of account and write over whatever is there.
+   */
+  unreadable?: boolean
+  /** The save leaves nothing of what it held. */
+  empty?: boolean
+}
+
+export type AgentSkillOrigin = "builtin" | "global" | "folder" | "agent_bundled"
 
 export interface AgentSkillsListResult {
   supported: boolean
   message: string | null
   locations: AgentSkillLocation[]
   skills: AgentSkillItem[]
+}
+
+/**
+ * One agent's own skills in one place (its global directories, or one folder's).
+ * Mirror of Rust `AgentOwnSkills`.
+ */
+export interface AgentOwnSkills {
+  agent_type: AgentType
+  /** The folder asked about; `null` for the agent's global directories. */
+  workspace_path: string | null
+  skills: AgentSkillItem[]
+  /** Why part of this place could not be read. */
+  error: string | null
 }
 
 export interface AgentSkillContent {
@@ -5251,7 +5383,12 @@ export interface CustomSkillItem {
   name: string
   /** Best-effort one-line description from the SKILL.md frontmatter. */
   description: string | null
-  central_path: string
+  centralPath: string
+  /**
+   * The built-in skill this is the user's changed version of: startup moved it
+   * aside (`<id>.user-backup-<time>`) to put the original back.
+   */
+  backupOf?: string | null
 }
 
 /** Per-skill outcome of a batch delete (delete is skill-scoped, not per-agent). */
@@ -6304,6 +6441,30 @@ export interface AgentInstallEvent {
   kind: AgentInstallEventKind
   payload: string
 }
+
+/** 正在装、正在卸的一个（`acp_running_installs`）。Pi 的适配器和 `pi` 程序是两个包。 */
+export interface RunningInstall {
+  target:
+    | { kind: "agent"; agent_type: AgentType }
+    | { kind: "pi_program" }
+    | { kind: "uv" }
+  action: "install" | "upgrade" | "uninstall"
+  /** 日志事件用的那个号，拿它接着看 */
+  task_id: string
+  /** 有人点了停，还在收尾 */
+  stopping?: boolean
+}
+
+/** 停一次安装（`acp_stop_install`）的结果。 */
+export type StopInstallOutcome =
+  /** 停掉了，可以再来 */
+  | "stopped"
+  /** 点停的那一刻正好做完了，算做成 */
+  | "finished"
+  /** 没有这一次：早就做完了，或者还没开始 */
+  | "not_running"
+  /** 等了很久还没收完，它还占着 */
+  | "stopping"
 
 export type OfficecliInstallEventKind =
   | "started"

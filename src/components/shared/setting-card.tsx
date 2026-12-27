@@ -79,6 +79,12 @@ interface SettingRowProps {
   htmlFor?: string
   /** Compact control pinned to the right of the title — switch, select, stepper. */
   control?: React.ReactNode
+  /**
+   * Who the card reaches (`ScopeMark`), last on the title's line. For a card
+   * whose first row carries the card's own title; a card that has a heading
+   * above it is marked there.
+   */
+  mark?: React.ReactNode
   /** Full-width control (input, textarea, agent picker) placed under the text. */
   children?: React.ReactNode
   className?: string
@@ -96,6 +102,7 @@ export function SettingRow({
   description,
   htmlFor,
   control,
+  mark,
   children,
   className,
 }: SettingRowProps) {
@@ -126,7 +133,12 @@ export function SettingRow({
             </span>
           ) : null}
         </div>
-        {control ? <div className="shrink-0">{control}</div> : null}
+        {control || mark ? (
+          <div className="flex shrink-0 items-center gap-3 empty:hidden">
+            {control}
+            {mark}
+          </div>
+        ) : null}
       </div>
       {children}
     </div>

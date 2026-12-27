@@ -302,6 +302,8 @@ pub struct SessionState {
     /// Counter semantics of the adapter definition used for this launch.
     pub(crate) prompt_usage_mode: crate::acp::reported_usage::PromptUsageMode,
     pub working_dir: Option<PathBuf>,
+    /// Cowork 加的：这条连接什么时候建的。交接以后是接过来的那一刻。
+    pub connected_at: DateTime<Utc>,
     pub owner_window_label: String,
     pub folder_id: Option<i32>,
 
@@ -404,16 +406,19 @@ pub struct SessionState {
     /// exemption lapses after `background_keepalive_max_age()` instead of
     /// pinning the connection alive forever. Backend-internal; not serialized.
     pub background_activity_at: Option<DateTime<Utc>>,
+    /// Cowork 加的：到了保活上限（[`background_keepalive_max_age`]）、watcher 不再计数、可一直
+    /// 没看到结束的后台任务。`background_outstanding` 里已经没有它们，侧栏不显示，空闲回收也
+    /// 不管；只有换 ccr 账户的闸门看（`acp::ccr_login`）：跑了一个多小时的命令也许还在跑。
+    ///
+    /// 记号由 watcher 写（`background_watch`），这几种情况去掉：会话记录里看到这个任务结束；
+    /// 用户在会话里停掉它（AIR 报 `stopped` / `failed`，或智能体调了 `TaskStop` /
+    /// `KillShell`）；它又被重新计数；连接断开。交接（#1982）时跟着快照走。
+    pub background_expired_tasks: Vec<BackgroundOutstandingTask>,
     /// Cowork 加的（#1043）：这一轮里出现过、还没正常跑完（`completed`）的后台任务。
     /// 智能体进程被杀时，后台任务可能先跟着死、计数先归零，断开那一刻已经读不到它们；
     /// 回合没跑完的断开拿它给红叉的悬停写「后台任务没有跑完：…」。新一轮 prompt 开始
     /// （`UserMessage`）、一轮正常结束（`end_turn`）时清空。只在后端用，不序列化。
     pub turn_background_tasks: Vec<TurnBackgroundTask>,
-    /// Cowork 加的（#1043）：上一轮是不是没正常跑完（`TurnComplete` 的 stop_reason 不是
-    /// `end_turn`）。智能体进程被杀时，这一轮常常先以出错收尾、放开回合闸门，然后才断开；
-    /// 断开时拿它判「本轮没跑完」，后台任务记成 `abandoned` 而不是「?」。新一轮 prompt
-    /// 开始（`UserMessage`）、一轮正常结束时清掉。只在后端用，不序列化。
-    pub last_turn_failed: bool,
 
     // ACP 协商出的能力
     pub modes: Option<SessionModeStateInfo>,
@@ -1024,6 +1029,7 @@ impl SessionState {
             agent_type,
             prompt_usage_mode: crate::acp::reported_usage::PromptUsageMode::default(),
             working_dir,
+            connected_at: Utc::now(),
             owner_window_label,
             folder_id,
             status: ConnectionStatus::Connecting,
@@ -1041,8 +1047,8 @@ impl SessionState {
             background_outstanding: 0,
             background_outstanding_tasks: Vec::new(),
             turn_background_tasks: Vec::new(),
-            last_turn_failed: false,
             background_activity_at: None,
+            background_expired_tasks: Vec::new(),
             modes: None,
             current_mode: None,
             config_options: None,
@@ -1424,6 +1430,7 @@ impl SessionState {
                     // 断开前一刻的读数（event_bridge 在 apply 之前读）。
                     self.background_outstanding = 0;
                     self.background_outstanding_tasks.clear();
+                    self.background_expired_tasks.clear();
                     // AIR 异步任务也一样：还没结束的标成 `stopped`（前端 reducer 同样
                     // 处理），已经结束的保持原样。
                     for task in self.async_tasks.values_mut() {
@@ -1727,10 +1734,6 @@ impl SessionState {
                     }
                     // #1043：这一轮正常跑完了，不会再算「本轮未完成」。
                     self.turn_background_tasks.clear();
-                    self.last_turn_failed = false;
-                } else {
-                    // #1043：出错、被拒、取消收尾的一轮，之后的断开照样算没跑完。
-                    self.last_turn_failed = true;
                 }
                 // Snapshot the just-finished turn's FINAL assistant text — what
                 // `get_delegation_status` returns as the child result. We take
@@ -1885,7 +1888,6 @@ impl SessionState {
                 }
                 // #1043：新的一轮，上一轮的后台任务不再算这一轮的；还在跑的下一次读数会再记进来。
                 self.turn_background_tasks.clear();
-                self.last_turn_failed = false;
             }
             AcpEvent::ConversationLinked {
                 conversation_id,
@@ -3198,6 +3200,7 @@ impl SessionState {
             tool_approvals: self.tool_approvals.clone(),
             background_outstanding: self.background_outstanding,
             background_outstanding_tasks: self.background_outstanding_tasks.clone(),
+            background_expired_tasks: self.background_expired_tasks.clone(),
             feedback_tool_available: self.feedback_tool_available,
             native_steering_available: self.native_steering_available,
             modes: self.modes.clone(),
@@ -3250,6 +3253,7 @@ impl SessionState {
             tool_approvals,
             background_outstanding,
             background_outstanding_tasks,
+            background_expired_tasks,
             feedback_tool_available,
             native_steering_available,
             modes,
@@ -3294,6 +3298,7 @@ impl SessionState {
         self.tool_approvals = tool_approvals;
         self.background_outstanding = background_outstanding;
         self.background_outstanding_tasks = background_outstanding_tasks;
+        self.background_expired_tasks = background_expired_tasks;
         self.feedback_tool_available = feedback_tool_available;
         self.native_steering_available = native_steering_available;
         self.modes = modes;
@@ -3439,6 +3444,10 @@ pub struct LiveSessionSnapshot {
     /// Same `default` / skip-when-empty treatment as the count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background_outstanding_tasks: Vec<BackgroundOutstandingTask>,
+    /// Cowork 加的：到了保活上限也没看到结束的后台任务（见
+    /// `SessionState.background_expired_tasks`）。前端不用它，带着是为了交接以后记号还在。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background_expired_tasks: Vec<BackgroundOutstandingTask>,
     /// Whether this agent has the `check_user_feedback` tool (see
     /// `SessionState.feedback_tool_available`). `#[serde(default)]` so older
     /// payloads deserialize to `false`; the frontend gates the feedback bar on

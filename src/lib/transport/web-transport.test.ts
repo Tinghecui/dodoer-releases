@@ -411,6 +411,23 @@ describe("WebTransport.call", () => {
     })
   })
 
+  // Cowork fork：页面正在关的时候发的请求（取消等着的 ccr 登录）要带 keepalive，
+  // 别的请求不带。
+  it("passes keepalive to fetch only when the call asks for it", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      text: async () => "{}",
+    })
+
+    await t.call("ccr_login_cancel", {}, { keepalive: true })
+    await t.call("list_things")
+
+    expect(fetchMock.mock.calls[0][1].keepalive).toBe(true)
+    expect("keepalive" in fetchMock.mock.calls[1][1]).toBe(false)
+  })
+
   it("classifies a 401 by its challenge: Codeg's → unauthorized, a proxy's → proxyUnauthorized", async () => {
     const codeg = new WebTransport("http://localhost")
     fetchMock.mockResolvedValueOnce(resp401())

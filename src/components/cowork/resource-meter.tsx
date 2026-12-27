@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react"
 import { TriangleAlert } from "lucide-react"
 import {
   Popover,
@@ -66,10 +66,11 @@ function clamp(ratio: number): number {
   return Number.isFinite(ratio) ? Math.min(Math.max(ratio, 0), 1) : 0
 }
 
-/** The trigger's glyph: one small upright bar per figure (CPU, memory). */
+/** One small upright bar: names a figure in the trigger's narrow form. */
 function Bar({ ratio, className }: { ratio: number; className?: string }) {
   return (
     <span
+      data-meter-bar=""
       className={cn(
         "relative h-3 w-[0.1875rem] overflow-hidden rounded-[1px]",
         className
@@ -83,6 +84,82 @@ function Bar({ ratio, className }: { ratio: number; className?: string }) {
       />
     </span>
   )
+}
+
+/** A percentage in the trigger. An invisible "100%" of no height holds its
+ *  width, so the button does not move as the number changes. */
+function Figure({ text, className }: { text: string; className?: string }) {
+  return (
+    <span
+      data-meter-figure=""
+      className={cn(
+        "text-start before:invisible before:block before:h-0 before:content-['100%']",
+        className
+      )}
+    >
+      {text}
+    </span>
+  )
+}
+
+/**
+ * Picks the trigger's form by the row it stands in (the nearest
+ * `data-resource-meter-row`): wide only while that costs the row nothing.
+ * Both forms are measured in place, and wide loses if any neighbour gets
+ * narrower for it, by however little (a fraction of a pixel already cuts a
+ * truncated text short), or the row spills over. So no width is written down
+ * here: the label's language, the person's name, the conversation count and
+ * which icons are there all count as they are.
+ *
+ * The answer goes straight onto the button as `data-narrow`, not through
+ * state: the observer reports between layout and paint, and a render would
+ * come a frame late and show the row squeezed.
+ */
+function useFittingForm(button: HTMLElement | null, narrow: boolean) {
+  useLayoutEffect(() => {
+    if (!button) return
+    const setNarrow = (on: boolean) => button.toggleAttribute("data-narrow", on)
+    const row = button.closest<HTMLElement>("[data-resource-meter-row]")
+    if (narrow || !row) {
+      setNarrow(narrow)
+      return
+    }
+    const neighbours = () =>
+      [...row.children].filter((el) => !el.contains(button))
+    const fit = () => {
+      const others = neighbours()
+      const measure = () => ({
+        content: row.scrollWidth,
+        widths: others.map((el) => el.getBoundingClientRect().width),
+      })
+      setNarrow(true)
+      const before = measure()
+      setNarrow(false)
+      const after = measure()
+      setNarrow(
+        after.content > before.content ||
+          after.widths.some((width, i) => width < before.widths[i])
+      )
+    }
+    // An observer reports each node as it starts on it: that is the first fit.
+    const resized = new ResizeObserver(fit)
+    const watch = () => {
+      resized.disconnect()
+      for (const el of [row, ...neighbours()]) resized.observe(el)
+    }
+    watch()
+    // An icon or the person's name can turn up without the row resizing.
+    const changed = new MutationObserver(watch)
+    changed.observe(row, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    })
+    return () => {
+      resized.disconnect()
+      changed.disconnect()
+    }
+  }, [button, narrow])
 }
 
 function Meter({ ratio, tone }: { ratio: number; tone: Tone }) {
@@ -185,12 +262,18 @@ function Row({
  * the sidebar is collapsed) — the server in a browser or a remote window,
  * this computer in the local workspace.
  *
- * The trigger is a glance: two small bars (CPU, memory) and the memory
- * percentage, the figure that decides whether the next build fits. It stays
- * as quiet as the rest of the bar until memory runs short; then the bars take
- * the warning colour and a warning sign joins them, so the state never rides
- * on colour alone. Running out for real also raises one toast per episode,
- * kept in the alert list.
+ * The trigger is a glance, and says which number is which. Its wide form
+ * writes both out ("CPU 100% Memory 60%"); where that would push the
+ * conversation count or the person's name aside, its narrow form puts a small
+ * bar before each number instead (CPU, then memory). Which one shows follows
+ * the room in the row, not the window (`useFittingForm`); `narrow` pins the
+ * narrow one, for the capsule. A figure the machine does not give is a "—".
+ *
+ * It stays as quiet as the rest of the bar until memory runs short; then the
+ * memory figure, and only that one, takes the warning colour and a warning
+ * sign joins it, so the state never rides on colour alone. A busy CPU is not
+ * a fault and is never coloured. Running out for real also raises one toast
+ * per episode, kept in the alert list.
  *
  * The popover has the detail: CPU with load, memory, swap, disk and — on a
  * Linux server — what this workspace's own processes use, against its memory
@@ -200,11 +283,20 @@ function Row({
  * none to give (an older server, Windows). A reading without a single CPU,
  * memory or disk figure renders nothing either.
  */
-export function ResourceMeter({ className }: { className?: string }) {
+export function ResourceMeter({
+  className,
+  narrow = false,
+}: {
+  className?: string
+  /** Always the narrow form, whatever the room (the bottom-left capsule). */
+  narrow?: boolean
+}) {
   const t = useCoworkText()
   const { latest, history } = useSystemResources()
   const [open, setOpen] = useState(false)
   useResourceWatch(open)
+  const [button, setButton] = useState<HTMLButtonElement | null>(null)
+  useFittingForm(button, narrow)
 
   const where =
     isDesktop() && !isRemoteDesktopWindow()
@@ -256,29 +348,58 @@ export function ResourceMeter({ className }: { className?: string }) {
   ]
     .filter(Boolean)
     .join(" · ")
+  const warning = pressure !== "normal" && (
+    <TriangleAlert className={cn("size-3 shrink-0", ICON[pressure])} />
+  )
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
+          ref={setButton}
           type="button"
           data-resource-meter=""
           data-pressure={pressure}
           title={label}
           aria-label={label}
           className={cn(
-            "flex h-6 shrink-0 items-center gap-1.5 rounded-full px-1.5 tabular-nums transition-colors hover:bg-[var(--g-hover)] hover:text-foreground",
+            "group/meter flex h-6 shrink-0 items-center rounded-full px-1.5 whitespace-nowrap tabular-nums transition-colors hover:bg-[var(--g-hover)] hover:text-foreground data-narrow:px-1",
             className
           )}
         >
-          {pressure !== "normal" && (
-            <TriangleAlert className={cn("size-3", ICON[pressure])} />
-          )}
-          <span aria-hidden="true" className="flex items-end gap-0.5">
-            <Bar ratio={cpuRatio} />
-            <Bar ratio={headline?.usedRatio ?? 0} className={ICON[pressure]} />
+          <span
+            aria-hidden="true"
+            data-meter-form="wide"
+            className="flex items-center gap-1.5 group-data-narrow/meter:hidden"
+          >
+            <span className="flex items-center gap-1">
+              {t("resourcesCpu")}
+              <Figure text={cpuText} />
+            </span>
+            <span className="flex items-center gap-1">
+              {warning}
+              {t("resourcesMemory")}
+              <Figure text={memoryText} className={ICON[pressure]} />
+            </span>
           </span>
-          <span>{memoryText}</span>
+          <span
+            aria-hidden="true"
+            data-meter-form="narrow"
+            className="hidden items-center gap-1 text-2xs group-data-narrow/meter:flex"
+          >
+            <span className="flex items-center gap-0.5">
+              <Bar ratio={cpuRatio} />
+              <Figure text={cpuText} />
+            </span>
+            <span className="flex items-center gap-0.5">
+              {warning}
+              <Bar
+                ratio={headline?.usedRatio ?? 0}
+                className={ICON[pressure]}
+              />
+              <Figure text={memoryText} className={ICON[pressure]} />
+            </span>
+          </span>
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className="w-72 gap-3 p-3">

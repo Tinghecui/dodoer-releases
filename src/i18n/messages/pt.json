@@ -52,38 +52,43 @@
     "backToWorkspace": "Voltar ao espaço de trabalho",
     "titleWithServer": "Configurações — {server}",
     "nav": {
-      "general": "Geral",
       "appearance": "Aparência",
       "agents": "Agentes",
       "mcp": "MCP",
-      "skills": "Skills",
+      "skills": "Habilidades",
       "shortcuts": "Atalhos",
       "version_control": "Controle de versão",
       "system": "Sistema",
+      "terminal": "Terminal e rede",
+      "data": "Dados e sincronização",
       "chat_channels": "Canais de chat",
       "web_service": "Serviço Web",
-      "model_providers": "Provedores de Modelos",
-      "experts": "Especialistas",
-      "science": "Ciência",
-      "office_tools": "Ferramentas de escritório",
-      "skill_packs": "Pacotes de habilidades",
-      "collaboration": "Colaboração",
+      "collaboration": "Delegação e ferramentas",
       "team_admin": "Gestão da equipe",
       "account": "Conta",
-      "browser": "Uso do navegador",
+      "notifications": "Notificações",
+      "browser": "Navegador integrado",
       "computer_use": "Uso do computador",
       "quick_messages": "Mensagens rápidas",
-      "logs": "Registros de execução"
+      "logs": "Registros de execução",
+      "changelog": "Novidades"
+    },
+    "group": {
+      "mine": "Pessoal",
+      "interface": "Interface",
+      "ai": "IA",
+      "environment": "Ambiente de trabalho",
+      "team": "Equipe",
+      "maintenance": "Manutenção"
+    },
+    "scopeMark": {
+      "device": "Só neste dispositivo",
+      "account": "Acompanha sua conta",
+      "others": "Afeta outras pessoas"
     },
     "scope": {
-      "thisApp": "App deste computador",
-      "thisBrowser": "Este navegador",
       "server": "Servidor",
-      "localServer": "Serviço local",
-      "both": "App e {server}",
-      "bothHint": "O app e o serviço local guardam uma cópia cada; alterar aqui atualiza os dois.",
-      "appServerHint": "O app deste computador e {server} guardam uma cópia cada; alterar aqui atualiza os dois.",
-      "serverHint": "Guardado neste servidor ({url}), não neste computador"
+      "localServer": "Serviço local"
     }
   },
   "AppearanceSettings": {
@@ -278,17 +283,16 @@
   },
   "SystemSettings": {
     "loading": "Carregando...",
-    "sectionTitle": "Gerenciamento do sistema",
-    "sectionDescription": "Gerencie atualizações do app, o início automático ao fazer login, o proxy de rede e as preferências de idioma.",
+    "sectionTitle": "Sistema",
     "autostartTitle": "Iniciar ao fazer login",
     "autostartDescription": "Abre automaticamente depois de você entrar neste computador.",
     "autostartSaveFailed": "Falha ao salvar as configurações de início automático: {message}",
     "autostartUnavailable": "Não foi possível ler o registro de inicialização deste computador: {message}",
     "cliAccessTitle": "Acesso por linha de comando",
-    "cliAccessDescription": "Permite que o comando codeg-cli deste computador execute prompts pelo dodoer: em scripts, jobs de CI ou nos terminais do próprio dodoer. Só este computador pode se conectar, com uma chave guardada em um arquivo privado.",
+    "cliAccessDescription": "Permite que o comando codeg-cli da máquina que executa o dodoer execute prompts pelo dodoer: em scripts, jobs de CI ou nos terminais do próprio dodoer. Só essa máquina pode se conectar, com uma chave guardada em um arquivo privado.",
     "cliAccessEndpointFile": "Arquivo de conexão:",
     "cliAccessExample": "Exemplo:",
-    "cliAccessOff": "Desativado: o codeg-cli deste computador não consegue acessar o dodoer.",
+    "cliAccessOff": "Desativado: o codeg-cli não consegue acessar o dodoer.",
     "cliAccessUnavailable": "Não foi possível iniciar o acesso por linha de comando: {message}",
     "cliAccessSaveFailed": "Não foi possível alterar o acesso por linha de comando: {message}",
     "cliToolInstall": "Instalar a ferramenta de linha de comando",
@@ -319,6 +323,7 @@
     "languageSaveFailed": "Falha ao salvar as configurações de idioma: {message}",
     "dataTitle": "Dados e sincronização",
     "dataDescription": "A sincronização de configuração leva seus ajustes de uma máquina para outra; o backup empacota todos os dados do dodoer desta máquina.",
+    "dataDescriptionOnServer": "A sincronização de configuração leva seus ajustes de uma máquina para outra; o backup empacota todos os seus dados do dodoer armazenados no servidor.",
     "updateTitle": "Atualização do app",
     "versionTitle": "Atualização de software",
     "updateDescription": "Verifique versões mais novas na fonte de releases configurada e instale diretamente quando disponíveis.",
@@ -439,17 +444,17 @@
     "saveSuccess": "Configurações do Git salvas.",
     "saveFailed": "Falha ao salvar: {message}",
     "githubTitle": "Contas do GitHub",
-    "githubDescription": "Gerencie contas do GitHub para autenticação. Os tokens são armazenados localmente.",
+    "githubDescription": "Gerencie contas do GitHub para autenticação. Os tokens são armazenados na máquina que executa o dodoer.",
     "gitlabTitle": "Contas do GitLab",
-    "gitlabDescription": "Gerencie contas do GitLab para autenticação. Os tokens são armazenados localmente.",
+    "gitlabDescription": "Gerencie contas do GitLab para autenticação. Os tokens são armazenados na máquina que executa o dodoer.",
     "gitlabTokenHint": "Crie um token de acesso pessoal com o escopo api em GitLab → Preferences → Access tokens.",
     "gitlabNoAccounts": "Ainda não há conta do GitLab",
     "giteaTitle": "Contas do Gitea",
-    "giteaDescription": "Gerencie contas do Gitea (e Forgejo) para autenticação. Os tokens são armazenados localmente.",
+    "giteaDescription": "Gerencie contas do Gitea (e Forgejo) para autenticação. Os tokens são armazenados na máquina que executa o dodoer.",
     "giteaTokenHint": "Crie um token de acesso com os escopos write:repository, write:issue e read:user em Gitea → Settings → Applications.",
     "giteaNoAccounts": "Ainda não há conta do Gitea",
     "cnbTitle": "Contas CNB",
-    "cnbDescription": "Gerencie contas CNB (cnb.cool) para autenticação. Os tokens são armazenados localmente.",
+    "cnbDescription": "Gerencie contas CNB (cnb.cool) para autenticação. Os tokens são armazenados na máquina que executa o dodoer.",
     "cnbTokenHint": "Crie um token de acesso em CNB → Configurações pessoais → Tokens de acesso com os escopos account-profile:r, repo-issue:rw, repo-pr:rw, repo-notes:rw e repo-code:rw. Sem account-profile:r, o CNB não informa a qual usuário o token pertence e a conta não pode ser adicionada.",
     "cnbNoAccounts": "Ainda não há conta CNB",
     "noAccounts": "Nenhuma conta do GitHub configurada.",
@@ -654,80 +659,6 @@
       }
     }
   },
-  "SkillsSettings": {
-    "title": "Skills",
-    "description": "Selecione uma Skill à esquerda. À direita, a prévia em Markdown é mostrada por padrão; mude para edição para modificar e salvar.",
-    "loadingAgents": "Carregando agentes que suportam Skills...",
-    "emptyNoManageableAgents": "Não há agentes disponíveis para gerenciamento de Skills.",
-    "partialLoadFailed": "{count, plural, one {Não foi possível ler # agente} other {Não foi possível ler # agentes}}: {reason}",
-    "managedTarget": "Alvo gerenciado",
-    "selectAgentPlaceholder": "Selecione um agente",
-    "searchPlaceholder": "Pesquisar por nome / ID / caminho...",
-    "skillsList": "Lista de Skills",
-    "loadingSkills": "Carregando Skills...",
-    "agentNotSupported": "O agente atual não suporta gerenciamento de Skills.",
-    "emptySkills": "Ainda não há Skills. Clique em \"Nova Skill\" para criar uma.",
-    "newSkillTitle": "Nova Skill",
-    "skillInfo": "Informações da Skill",
-    "skillIdPlaceholder": "skill-id (letras/números/-/_/.)",
-    "skillsDirectoryWithPath": "Diretório de Skills: {path}",
-    "skillsDirectoryNeedId": "Diretório de Skills: digite o ID da Skill para gerar o caminho completo",
-    "markdownContent": "Conteúdo Markdown",
-    "editingStatus": "Editando",
-    "previewStatus": "Visualizando",
-    "contentPlaceholder": "Digite o conteúdo Markdown da Skill...",
-    "metadataTitle": "Metadados de Skills",
-    "onlyYamlMetadata": "Esta Skill contém apenas metadados YAML.",
-    "emptyContentHint": "Ainda não há conteúdo. Clique em \"Editar\" para começar.",
-    "loadingSkill": "Carregando Skill...",
-    "emptyNoAgents": "Nenhum agente disponível.",
-    "noSelectionHint": "Selecione um Skill à esquerda ou clique em \"Novo Skill\" para criar um.",
-    "systemBadge": "Sistema",
-    "systemHint": "Skill integrado do CLI · somente leitura",
-    "scope": {
-      "global": "Global",
-      "folder": "Pasta",
-      "selectFolderPlaceholder": "Selecionar uma pasta",
-      "noFolders": "Nenhuma pasta encontrada",
-      "pickFolderHint": "Selecione uma pasta para ver suas Skills."
-    },
-    "actions": {
-      "preview": "Prévia",
-      "edit": "Editar",
-      "openInWindow": "Abrir em nova janela",
-      "delete": "Excluir",
-      "deleting": "Excluindo...",
-      "refresh": "Atualizar",
-      "newSkill": "Nova Skill",
-      "reset": "Redefinir",
-      "save": "Salvar",
-      "saving": "Salvando...",
-      "cancel": "Cancelar"
-    },
-    "deleteDialog": {
-      "title": "Excluir Skill",
-      "confirm": "Excluir a Skill atual? Esta ação não pode ser desfeita.",
-      "confirmWithNamePrefix": "Excluir Skill",
-      "confirmWithNameSuffix": "? Esta ação não pode ser desfeita."
-    },
-    "toasts": {
-      "loadFailed": "Falha ao carregar Skill",
-      "openFolderFailed": "Falha ao abrir pasta",
-      "noSkillDirectory": "Nenhum diretório de Skills disponível para o agente atual",
-      "nameRequired": "O nome da Skill não pode estar vazio",
-      "updated": "Skill atualizada",
-      "created": "Skill criada",
-      "saveFailed": "Falha ao salvar Skill",
-      "deleted": "Skill excluída",
-      "deleteFailed": "Falha ao excluir Skill"
-    },
-    "templates": {
-      "gemini": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill Name\n\nInstructions for the agent when this skill is active.\n\n## Workflow\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openCode": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Steps\n\n1. Add actionable step one.\n2. Add actionable step two.\n",
-      "openClaw": "---\nname: example-skill\ndescription: Describe when this skill should be used.\nuser-invocable: true\ndisable-model-invocation: false\n---\n\n# Purpose\n\nDescribe what this skill helps with.\n\n# Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n",
-      "default": "---\nname: example-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill: example-skill\n\n## When to use\n\n- Describe trigger conditions.\n\n## Instructions\n\n1. Add actionable instruction one.\n2. Add actionable instruction two.\n"
-    }
-  },
   "McpSettings": {
     "loading": "Carregando...",
     "summary": {
@@ -861,7 +792,7 @@
     }
   },
   "AcpAgentSettings": {
-    "title": "Gerenciamento do SDK de agentes",
+    "title": "Agentes",
     "description": "Gerencie em um só lugar a conexão do SDK de agentes, estado habilitado, variáveis de ambiente, gerenciamento de configuração e informações de preflight de versão.",
     "descriptions": {
       "claude_code": "Wrapper ACP para o Claude da Anthropic",
@@ -887,6 +818,7 @@
     },
     "loadingAgents": "Carregando lista de agentes...",
     "agentList": "Lista de agentes",
+    "addableAgents": "Agentes que você pode adicionar",
     "emptyNoAgent": "Nenhum agente disponível.",
     "configManagement": "Gerenciamento de configuração",
     "envVars": "Variáveis de ambiente",
@@ -1066,6 +998,9 @@
       "saveKimiCodeConfig": "Salvar configuração do Kimi Code",
       "customInstall": "Instalação personalizada",
       "upgradeToLatest": "Atualizar para a mais recente não revisada {version}",
+      "stopInstall": "Parar instalação",
+      "stopUninstall": "Parar desinstalação",
+      "stoppingInstall": "Parando…",
       "saveKimiCodeRawConfig": "Save config.toml",
       "saveDeepSeekConfig": "Salvar configuração do DeepSeek",
       "diagnose": "Diagnosticar"
@@ -1076,6 +1011,8 @@
       "unchecked": "Não verificado",
       "agentEnabledAria": "{name} habilitado",
       "agentEnabledSwitch": "Chave de habilitação de {name}",
+      "notInstalled": "Não instalado",
+      "platformUnsupported": "Indisponível nesta plataforma",
       "checking": "Verificando",
       "pass": "Aprovado",
       "fail": "Falhou",
@@ -1217,8 +1154,8 @@
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. Sem navegador nesta máquina? Use o login sem navegador abaixo.",
-        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. Sem navegador nesta máquina? Use o login sem navegador abaixo.",
+        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The first new session opens a browser to finish signing in; the token is then cached and reused. Sem navegador na máquina que executa o dodoer? Use o login sem navegador abaixo.",
+        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location, and the first new session opens a browser. Sem navegador na máquina que executa o dodoer? Use o login sem navegador abaixo.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "Formerly Vertex AI. Use an API key, or a project and location with Application Default Credentials (gcloud auth application-default login)."
       },
@@ -1695,7 +1632,9 @@
     "modelProvider": "Provedor de modelo",
     "modelProviderHint": "Usar URL da API, chave API e modelo de um provedor de modelo configurado.",
     "selectModelProvider": "Selecionar provedor de modelo",
-    "noModelProviderAvailable": "Nenhum provedor de modelo configurado para este agente. Vá para as configurações de provedores de modelo para adicionar um.",
+    "noModelProviderAvailable": "Nenhum provedor de modelos configurado para este agente. Adicione um na aba “Provedores de Modelos”, no topo desta página.",
+    "noModelProviderInPortal": "Não há nenhum provedor de modelos para escolher aqui. Configure as contas de {agent} em “{panel}”, no topo desta página.",
+    "coteamFixAbove": "Clique em “{button}” para resolver.",
     "claude": {
       "authMode": "Modo de autenticação",
       "officialSubscription": "Assinatura oficial",
@@ -1729,6 +1668,61 @@
         "newSessionsOnly": "Vale para novas sessões após salvar as variáveis de ambiente; reabra as sessões abertas."
       }
     },
+    "claudeSettings": {
+      "add": "Adicionar",
+      "edit": "Alterar",
+      "remove": "Remover",
+      "undo": "Desfazer",
+      "show": "Mostrar",
+      "hide": "Ocultar",
+      "fromFile": "Arquivo de configuração",
+      "storedUnused": "O valor salvo {value} não está em uso",
+      "useStored": "Usar este",
+      "leftover": "Valores da conta anterior “{name}” ainda estão em uso",
+      "leftoverUnnamed": "Valores de uma conta anterior ainda estão em uso",
+      "keep": "Manter",
+      "drop": "Removê-los",
+      "file": "Arquivo de configuração do Claude Code",
+      "fileUnreadable": "Não é possível lê-lo, então não dá para alterá-lo aqui: {reason}",
+      "unused": "{count, plural, one {# configuração de {file} não é usada pelo ccr} other {# configurações de {file} não são usadas pelo ccr}}",
+      "dismiss": "Não precisa",
+      "take": "Trazer",
+      "save": "Salvar",
+      "saveFailed": "Não foi salvo",
+      "clears": "Salvar vai esvaziar {file}",
+      "clearsBoth": "Salvar vai esvaziar {file} e remover {names} de {official}",
+      "drops": "Salvar vai remover {names} por completo",
+      "dropsBoth": "Salvar vai remover {names} por completo, também de {official}",
+      "bothChanged": "Também alterado em outro lugar: {names}. Confira antes de salvar.",
+      "textDropped": "Agora outro arquivo de configuração está em uso; o texto não salvo era do anterior e se perdeu",
+      "name": "Nome da variável",
+      "value": "Valor",
+      "valueOf": "Valor de {name}",
+      "otherFile": "O Claude Code agora lê outro arquivo de configuração. A página foi lida de novo: confira e salve outra vez.",
+      "managed": "{name} é gravado pelo CoTeam. Altere acima, em “Modelos e contas”.",
+      "noEffect": "{name} não tem efeito com o ccr, que o descarta.",
+      "badName": "“{name}” não pode ser o nome de uma variável de ambiente.",
+      "badValue": "Informe o valor real de {name}.",
+      "brokenValue": "O valor de {name} não é válido e não foi trazido.",
+      "wrongValue": "Inválido: deveria ser {expected}",
+      "wrongValueAt": "Inválido: {at} deveria ser {expected}",
+      "cannotCheck": "Não é possível verificar aqui. Para usar, adicione você mesmo ao arquivo de configurações.",
+      "unusableName": "Nome de variável inválido; é ignorado ao iniciar uma sessão",
+      "kinds": {
+        "string": "texto",
+        "nonEmpty": "texto que não esteja vazio",
+        "textWithoutNul": "texto sem caracteres NUL",
+        "variableName": "o nome de uma variável de ambiente",
+        "number": "um número",
+        "integer": "um número inteiro",
+        "boolean": "true / false",
+        "list": "uma lista",
+        "object": "um objeto '{…}'"
+      },
+      "nothingStored": "Não há valor salvo de {name} para usar.",
+      "alreadyInUse": "{name} já foi resolvido. Recarregue a página.",
+      "envInConfig": "As variáveis de ambiente são salvas na tabela, não no arquivo de configuração."
+    },
     "dialogs": {
       "confirmDeleteProvider": "Excluir o provedor {providerId}?",
       "confirmDeleteProviderDescription": "A configuração do OpenCode e o auth JSON serão atualizados juntos. Esta ação não pode ser desfeita.",
@@ -1744,6 +1738,8 @@
     },
     "errors": {
       "windowsFileLocked": "Os arquivos de {name} estão em uso por uma sessão ativa, então o Windows não consegue substituí-los. Feche todas as sessões de {name} e tente novamente.",
+      "installInProgress": "{name} já está sendo instalado ou desinstalado. Aguarde a conclusão.",
+      "downloadTimedOut": "O download parou de avançar e foi interrompido. Verifique a rede e tente novamente.",
       "nativeJsonMustBeObject": "A configuração JSON nativa deve ser um objeto",
       "nativeJsonInvalid": "Erro de formato na configuração JSON nativa: {message}",
       "openCodeConfigUnreadable": "O arquivo de configuração do OpenCode tem um erro de sintaxe. Corrija-o primeiro no editor de JSON nativo.",
@@ -1830,7 +1826,11 @@
       "saveTraeFailed": "Falha ao salvar a configuração do TRAE CLI",
       "commandCodeSaved": "Configuração do Command Code salva",
       "saveCommandCodeFailed": "Falha ao salvar a configuração do Command Code",
-      "systemAgentAlreadyLatest": "{name} já está atualizado ({version})"
+      "systemAgentAlreadyLatest": "{name} já está atualizado ({version})",
+      "installStopped": "Instalação de {name} interrompida",
+      "uninstallStopped": "Desinstalação de {name} interrompida",
+      "installStillStopping": "{name} ainda está encerrando. Esta página será atualizada quando parar.",
+      "stopInstallFailed": "Não foi possível parar {name}"
     },
     "distribution": {
       "system": "instalador oficial"
@@ -1844,7 +1844,7 @@
       "localInstalled": "{versionText}. Instalado.",
       "systemInstalled": "{versionText}. Instalado e atualizado pelo próprio instalador; o dodoer o executa como está.",
       "systemInstalledUpdatable": "{versionText}. Instalado com o instalador oficial; Atualizar executa o próprio atualizador.",
-      "systemMissing": "Não encontrado nesta máquina. Instale com o instalador oficial e depois atualize.",
+      "systemMissing": "Não encontrado. Instale com o instalador oficial na máquina que executa o dodoer e depois atualize.",
       "platformUnsupported": "{versionText}. A plataforma atual não suporta este agente.",
       "uvxNotReady": "{versionText}. O runtime do uv não está instalado — instale-o na verificação do uv abaixo para usar este agente.",
       "clickInstall": "{versionText}. Clique em Instalar à direita.",
@@ -1992,7 +1992,7 @@
     "customAgentNameLabel": "Nome exibido",
     "customAgentVersionLabel": "Versão",
     "customAgentSpecLabel": "Distribuição (JSON)",
-    "customAgentSpecHint": "Mesma forma do objeto distribution do registro ACP: canais npx, uvx e binary, ou cole uma entrada completa do registro. Em npx/uvx, cmd é o executável que o pacote instala — derivado do nome do pacote quando omitido, então defina-o quando forem diferentes. binary é organizado por chave de plataforma (esta máquina: {platform}); cmd é o caminho de execução dentro do arquivo e sha256 verifica opcionalmente o download.",
+    "customAgentSpecHint": "Mesma forma do objeto distribution do registro ACP: canais npx, uvx e binary, ou cole uma entrada completa do registro. Em npx/uvx, cmd é o executável que o pacote instala — derivado do nome do pacote quando omitido, então defina-o quando forem diferentes. binary é organizado por chave de plataforma (a máquina que executa o dodoer: {platform}); cmd é o caminho de execução dentro do arquivo e sha256 verifica opcionalmente o download.",
     "customAgentTemplateLabel": "Modelos",
     "customAgentKindLabel": "Iniciar via",
     "customAgentInvalidJson": "JSON inválido",
@@ -2060,8 +2060,7 @@
     "deepseekPermissionRejectOnce": "Recusar"
   },
   "SettingsPages": {
-    "agentsLoading": "Carregando configurações de agentes...",
-    "skillPacksLoading": "Carregando pacotes de habilidades…"
+    "agentsLoading": "Carregando configurações de agentes..."
   },
   "ClearUnreadSettings": {
     "title": "Limpar não lidas",
@@ -2096,8 +2095,6 @@
   },
   "GeneralSettings": {
     "loading": "Carregando...",
-    "sectionTitle": "Geral",
-    "sectionDescription": "Preferências centralizadas para o terminal padrão, aceleração de renderização, painel de menções @, comportamento ao fechar a janela, notificações e sons.",
     "terminalTitle": "Terminal padrão",
     "terminalDescription": "Escolha o shell que o dodoer inicia para novas abas de terminal e para linhas de comando inteiras que um agente pede para executar. Agentes com shell próprio (Codex, Claude Code) executam os comandos dentro do próprio processo, então esta configuração não os alcança.",
     "terminalSystemDefault": "Padrão do sistema",
@@ -2141,7 +2138,7 @@
     "showTab": "Mostrar a aba “{name}”"
   },
   "CollaborationSettings": {
-    "sectionTitle": "Colaboração",
+    "sectionTitle": "Delegação e ferramentas",
     "sectionDescription": "Como os agentes colaboram entre si e quais ferramentas do próprio dodoer eles podem acessar dentro de uma conversa."
   },
   "LoginPage": {
@@ -2363,7 +2360,9 @@
     "sidebar": {
       "title": "Conversas",
       "locateActiveConversation": "Localizar conversa ativa",
-      "sortBySessionActivity": "Ordenar por atividade das sessões",
+      "listBy": "Lista",
+      "listByFolder": "Por pasta",
+      "listByTime": "Por tempo",
       "expandAllGroups": "Expandir todos os grupos",
       "collapseAllGroups": "Recolher todos os grupos",
       "foldNavItems": "Ocultar acessos rápidos",
@@ -2373,6 +2372,10 @@
       "newChat": "Nova conversa",
       "search": "Buscar",
       "noConversationsFound": "Nenhuma conversa encontrada.",
+      "workingEmptyTitle": "Nenhuma sessão em curso",
+      "workingEmptyHint": "As sessões aparecem aqui enquanto estão em execução ou aguardando sua resposta, e ficam até você marcá-las como “Aceita”.",
+      "workingEmptyManualHint": "Para manter uma sessão aqui por conta própria, clique nela com o botão direito e escolha “Mover para Em curso”, ou arraste-a para esta aba.",
+      "workingManualMark": "Adicionada a Em curso por você",
       "importLocalSessions": "Importar sessões locais",
       "importing": "Importando...",
       "error": "Erro: {message}",
@@ -2443,7 +2446,6 @@
       "statusAwaitingQuestionBadge": "Aguardando sua resposta",
       "statusAwaitingPermissionBadge": "Aguardando sua aprovação",
       "statusAwaitingPlanBadge": "O plano aguarda sua aprovação",
-      "awaitingCountBadge": "{count, plural, one {# sessão aguarda} other {# sessões aguardam}} sua resposta",
       "runningCountBadge": "{count, plural, one {# sessão em execução} other {# sessões em execução}}",
       "unreadCountBadge": "{count, plural, one {# sessão não lida} other {# sessões não lidas}}",
       "statusUnreadBadge": "Concluída — ainda não vista",
@@ -2634,6 +2636,9 @@
       "maximize": "Maximizar",
       "restore": "Restaurar",
       "attachToCurrentSession": "Adicionar à sessão",
+      "openInNewTab": "Abrir em nova aba",
+      "moveToWorking": "Mover para Em curso",
+      "removeFromWorking": "Remover de Em curso",
       "rename": "Renomear",
       "status": "Status",
       "delete": "Excluir",
@@ -2903,6 +2908,8 @@
       "unavailable": "Sessão do terminal indisponível. Ela pode ter terminado ou o servidor pode ter reiniciado.",
       "sendToChat": "Enviar para o chat",
       "copySelection": "Copiar",
+      "paste": "Colar",
+      "pasteUnavailable": "Não foi possível ler a área de transferência. Pressione {shortcut} para colar.",
       "sendToChatDone": "Seleção do terminal adicionada à caixa de entrada",
       "sendToChatNoSession": "Abra uma conversa primeiro e depois envie a seleção",
       "keybar": {
@@ -3041,7 +3048,7 @@
       "officeFullRender": "Renderização completa",
       "officeFullRenderHint": "Renderiza animações Morph, 3D e fórmulas (executa os scripts do próprio slide)",
       "officeNotInstalled": "OfficeCLI não está instalado",
-      "officeNotInstalledHint": "Instale o OfficeCLI em Configurações → Ferramentas do Office para pré-visualizar arquivos do Word, Excel e PowerPoint.",
+      "officeNotInstalledHint": "Instale o OfficeCLI em Configurações → Habilidades para pré-visualizar arquivos do Word, Excel e PowerPoint.",
       "officeOpenSettings": "Abrir configurações",
       "officeWatchFailed": "Não foi possível iniciar a visualização ao vivo",
       "officeFileNotFound": "O arquivo não existe ou foi excluído",
@@ -3755,7 +3762,7 @@
           "turnFailedMaxTurnRequests": "{agent} atingiu o número máximo de solicitações permitidas para este turno.",
           "turnFailedUnknown": "{agent} encerrou o turno com um motivo de parada desconhecido.",
           "turnFailedAuthRequired": "O {agent} precisa que você entre novamente antes de executar este turno. Faça login nas Configurações e envie a mensagem de novo.",
-          "agentAuthRequired": "O {agent} não conseguiu iniciar uma sessão: não tem credenciais utilizáveis. Inicia sessão de novo em Definições → Agentes → {agent} e reabre esta conversa.",
+          "agentAuthRequired": "O {agent} não conseguiu iniciar uma sessão: não tem credenciais utilizáveis. Inicia sessão de novo em Configurações → Agentes → {agent} e reabre esta conversa.",
           "agentRuntimeOutdated": "O {agent} é antigo demais para esta versão do dodoer. Atualiza-o e reabre esta conversa.",
           "grokModelSwitchIncompatibleAgent": "{agent} não pode mudar para esse modelo em uma conversa existente. Inicie uma nova sessão para usá-lo.",
           "setModeFailed": "{agent} não conseguiu mudar de modo.",
@@ -3869,6 +3876,8 @@
         "cancel": "Cancelar",
         "send": "Enviar",
         "queueMessage": "Adicionar à fila",
+        "maybeSent": "Talvez já tenha sido enviada",
+        "maybeSentHint": "Este texto é igual a uma mensagem já enviada nesta conversa. Enviá-lo de novo iria repeti-la.",
         "steerIntoTurn": "Inserir no turno atual",
         "steerAsNote": "Enviar nota para a próxima verificação",
         "steerQueuedInstead": "Adicionado à fila — será enviado no próximo turno.",
@@ -3957,7 +3966,7 @@
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> alterna o painel direito para ver os arquivos tocados e as mudanças do Git desta sessão.",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> abre o terminal integrado, <shortcut>{toggleSidebar}</shortcut> alterna a barra lateral.",
           "customShortcuts": "Todos os atalhos podem ser reatribuídos em Configurações → Atalhos.",
-          "webService": "Ative Configurações → Serviço web para que sua equipe acesse o mesmo dodoer pelo navegador.",
+          "webService": "Ative Configurações → Serviço Web para que sua equipe acesse o mesmo dodoer pelo navegador.",
           "fusionMode": "Abra um arquivo ou diff para exibi-lo automaticamente ao lado da conversa.",
           "quickMessages": "Abra o botão + ao lado da entrada e escolha Mensagens rápidas para inserir um trecho salvo (gerencie-os em Configurações → Mensagens rápidas).",
           "experts": "O botão + tem um menu Habilidades de especialista — carregue papéis como Depuração ou Planejamento com um clique.",
@@ -3970,8 +3979,8 @@
           "importSessions": "Já rodou sessões no terminal? O menu de uma pasta tem Importar sessões locais para trazer esse histórico para o dodoer.",
           "subSessions": "Quando um agente delega, a subsessão aparece aninhada abaixo dele na barra lateral — expanda a linha para acompanhar o que cada uma fez.",
           "liveFeedback": "Feedback ao vivo, no menu +, insere uma nota no turno que o agente já está executando, sem interrompê-lo.",
-          "skillPacks": "Configurações → Pacotes de habilidades reúne especialistas de código, pesquisa científica e escritório; ative por agente.",
-          "modelProviders": "Configurações → Provedores de Modelos aceita sua própria chave de API ou endpoint, e o modelo você escolhe no campo de entrada.",
+          "skillPacks": "Configurações → Habilidades tem quatro grupos de habilidades integradas: Desenvolvimento, Pesquisa, Escritório e Interface; ative por agente.",
+          "modelProviders": "Configurações → Agentes → Provedores de Modelos aceita sua própria chave de API ou endpoint, e o modelo você escolhe no campo de entrada.",
           "workspaceBackground": "Configurações → Aparência define uma imagem de fundo do espaço de trabalho, a opacidade dos painéis e as fontes do app."
         },
         "quickActions": {
@@ -4041,11 +4050,15 @@
             "debuggingDesc": "Encontre a causa raiz antes de propor correções",
             "writingSkillsDesc": "Crie, edite e verifique skills reutilizáveis"
           },
-          "notEnabled": {
-            "title": "A habilidade “{skill}” ainda não está ativada para {agent}",
-            "description": "Ative-a nas Configurações para usá-la aqui.",
-            "action": "Ativar",
-            "hint": "Habilidade não ativada"
+          "enable": {
+            "locked": "{skill}, não ativada, pressione para ativar",
+            "done": "“{skill}” ativada",
+            "undo": "Desfazer",
+            "failed": "Não foi possível ativar “{skill}”",
+            "fix": "Resolver",
+            "newSessionOnly": "Vale para novas conversas",
+            "undoFailed": "Não foi possível desativar “{skill}” de novo",
+            "othersFailed": "Não ativada em {agents}: {reason}"
           },
           "scrollPrev": "Mostrar habilidades anteriores",
           "scrollNext": "Mostrar mais habilidades"
@@ -4878,7 +4891,9 @@
       "clonePath": "Caminho de clonagem: {path}"
     },
     "toasts": {
-      "cloneFailed": "Falha ao clonar o repositório"
+      "cloneFailed": "Falha ao clonar o repositório",
+      "deepLinkFolderFailed": "Não foi possível abrir a pasta do link",
+      "deepLinkConversationNotFound": "A conversa do link não foi encontrada"
     }
   },
   "ProjectBoot": {
@@ -5097,7 +5112,7 @@
     "tabs": {
       "channels": "Canais",
       "commands": "Comandos",
-      "events": "Eventos",
+      "events": "Webhooks",
       "other": "Outros"
     },
     "commands": {
@@ -5123,26 +5138,19 @@
       "helpDesc": "Mostrar ajuda"
     },
     "events": {
-      "title": "Notificações de eventos",
-      "description": "Ao habilitar eventos, eles serão enviados ao canal quando acionados.",
       "turnComplete": "Turno concluído",
-      "turnCompleteDesc": "Quando um turno do agente termina",
       "error": "Erro do agente",
-      "errorDesc": "Quando um agente encontra um erro",
       "permissionRequest": "Solicitação de permissão",
-      "permissionRequestDesc": "Quando um agente solicita permissão para agir",
       "questionRequest": "Pergunta do agente",
-      "questionRequestDesc": "Quando um agente faz uma pergunta",
       "userPromptSent": "Mensagem do usuário",
-      "userPromptSentDesc": "Quando você envia uma mensagem (o texto da mensagem é incluído na notificação)",
+      "userPromptSentDesc": "O texto das suas mensagens é enviado na íntegra aos bots",
       "topLevelOnly": "Apenas sessões principais",
-      "topLevelOnlyDesc": "Subsessões iniciadas por delegação não enviam Turno concluído nem Erro do agente; o agente que delegou informa o resultado quando terminar. Suas solicitações de permissão e perguntas continuam sendo notificadas, porque o agente está esperando por você. Vale para canais e webhooks.",
       "saved": "Filtro de eventos atualizado.",
       "saveFailed": "Falha ao salvar o filtro de eventos.",
       "loadFailed": "Falha ao carregar as configurações.",
       "retry": "Tentar novamente",
       "webhooksTitle": "Webhooks",
-      "webhooksDescription": "Envia uma carga JSON via POST para uma ou mais URLs quando um evento ativado ocorre. O filtro de eventos acima também se aplica aos webhooks.",
+      "webhooksDescription": "Envia uma carga JSON via POST para uma ou mais URLs quando um evento ativado ocorre. Os webhooks seguem os eventos escolhidos na coluna Bots em Configurações → Notificações.",
       "webhookUrlPlaceholder": "https://example.com/webhook",
       "addWebhook": "Adicionar webhook",
       "removeWebhook": "Remover webhook",
@@ -5153,7 +5161,7 @@
       "docsTitle": "Formato da requisição",
       "docsMethod": "Método",
       "docsContentType": "Content-Type",
-      "docsNote": "Cada evento ativado é entregue a todas as URLs. Os webhooks não têm debounce; o filtro de eventos acima continua valendo.",
+      "docsNote": "Cada evento ativado é entregue a todas as URLs, sem debounce. Escolha os eventos em Configurações → Notificações.",
       "editWebhook": "Editar webhook",
       "enableWebhook": "Ativar webhook",
       "webhookDuplicate": "Esta URL já está configurada.",
@@ -5230,231 +5238,42 @@
     "save": "Salvar",
     "affectedRunningSessions": "{count, plural, one {# sessão ativa precisa reconectar para aplicar a alteração} other {# sessões ativas precisam reconectar para aplicar a alteração}}"
   },
-  "SkillMatrix": {
-    "loading": "Carregando…",
-    "searchPlaceholder": "Pesquisar por nome, id ou descrição",
-    "empty": "Nada para mostrar.",
-    "emptySearch": "Nenhuma correspondência para a pesquisa atual.",
-    "skillColumn": "Habilidade",
-    "selectAll": "Selecionar tudo visível",
-    "selectSkill": "Selecionar {name}",
-    "everything": {
-      "label": "Em massa",
-      "enable": "Ativar tudo (visível)",
-      "disable": "Desativar tudo (visível)"
-    },
-    "columnMenu": {
-      "enableAll": "Ativar todas as habilidades",
-      "disableAll": "Desativar todas as habilidades"
-    },
-    "rowMenu": {
-      "label": "Ações em massa para {name}",
-      "enableAll": "Ativar para todos os agentes",
-      "disableAll": "Desativar para todos os agentes"
-    },
-    "bulk": {
-      "selected": "{count} selecionados",
-      "targetAll": "Todos os agentes",
-      "targetSome": "{count} agentes",
-      "enable": "Ativar",
-      "disable": "Desativar",
-      "clear": "Limpar"
-    },
-    "confirm": {
-      "disableTitle": "Desativar estes links?",
-      "disableBody": "Isto remove {count} links de habilidades gerenciados pelo dodoer. Habilidades que ocupam um diretório personalizado não são afetadas. Você pode reativá-las a qualquer momento.",
-      "cancel": "Cancelar",
-      "confirm": "Desativar"
-    },
-    "toasts": {
-      "loadFailed": "Falha ao carregar os status das habilidades",
-      "applyFailed": "Falha ao aplicar as alterações",
-      "enabled": "{count} links ativados",
-      "disabled": "{count} links desativados",
-      "enabledPartial": "{ok} ativados, {failed} falharam",
-      "disabledPartial": "{ok} desativados, {failed} falharam"
-    },
-    "detail": {
-      "enableForAgents": "Ativar para agentes",
-      "preview": "Visualização do SKILL.md",
-      "loadingContent": "Carregando conteúdo…"
-    },
-    "copyModeHint": "Copiado (não vinculado) — reative após atualizações para obter a versão mais recente"
-  },
   "ExpertsSettings": {
-    "title": "Habilidades de Especialista",
-    "description": "Ative fluxos de trabalho de habilidades selecionados e comprovados em campo para seus agentes de codificação de IA. Cada especialista é uma habilidade independente do projeto superpowers — o dodoer gerencia a cópia central e a vincula aos agentes escolhidos.",
-    "loading": "Carregando especialistas…",
-    "loadingContent": "Carregando conteúdo…",
-    "emptyExperts": "Nenhum especialista disponível. Verifique os logs da aplicação.",
-    "emptySelection": "Selecione um especialista para ver seu conteúdo e gerenciar a ativação.",
-    "emptySearch": "Nenhum especialista corresponde à pesquisa atual.",
-    "searchPlaceholder": "Pesquisar especialistas por nome, ID ou descrição",
-    "enableForAgents": "Ativar para agentes",
-    "noAgents": "Nenhum agente ACP detectado.",
-    "copyModeWarning": "Copiado (não vinculado). Reative após as atualizações do dodoer para obter a versão mais recente.",
-    "previewTitle": "Prévia do SKILL.md",
-    "categories": {
-      "discovery": "Descoberta e Design",
-      "planning": "Planejamento",
-      "execution": "Execução",
-      "quality": "Qualidade e Testes",
-      "debugging": "Depuração",
-      "review": "Revisão e Integração",
-      "meta": "Meta"
-    },
-    "states": {
-      "not_linked": "Não ativado",
-      "linked_to_codeg": "Ativado",
-      "linked_elsewhere": "Bloqueado — outro vínculo existe",
-      "blocked_by_real_directory": "Bloqueado — uma habilidade personalizada ocupa este nome",
-      "broken": "Vínculo quebrado"
-    },
     "badges": {
       "userModified": "Modificado pelo usuário"
-    },
-    "actions": {
-      "openCentralDir": "Abrir pasta central",
-      "refresh": "Atualizar"
-    },
-    "toasts": {
-      "loadFailed": "Falha ao carregar detalhes do especialista",
-      "enabled": "Especialista ativado para este agente",
-      "disabled": "Especialista desativado para este agente",
-      "enableFailed": "Falha ao ativar o especialista",
-      "disableFailed": "Falha ao desativar o especialista",
-      "openFolderFailed": "Falha ao abrir a pasta"
     }
   },
   "ScienceSettings": {
-    "title": "Habilidades de pesquisa científica",
-    "description": "Ative habilidades de pesquisa científica selecionadas para seus agentes de código com IA: geração de hipóteses, delineamento experimental, estatística, visualização, avaliação crítica e busca de literatura. O dodoer gerencia uma cópia central e vincula cada habilidade aos agentes que você escolher.",
-    "loading": "Carregando habilidades científicas…",
-    "emptySkills": "Nenhuma habilidade científica disponível. Verifique os registros do aplicativo.",
-    "searchPlaceholder": "Pesquisar habilidades científicas por nome, id ou descrição",
-    "categories": {
-      "ideation": "Ideação",
-      "design": "Delineamento",
-      "analysis": "Análise",
-      "visualization": "Visualização",
-      "evaluation": "Avaliação",
-      "literature": "Literatura"
-    },
-    "states": {
-      "not_linked": "Não ativado",
-      "linked_to_codeg": "Ativado",
-      "linked_elsewhere": "Bloqueado — outro vínculo existe",
-      "blocked_by_real_directory": "Bloqueado — uma habilidade personalizada ocupa este nome",
-      "broken": "Vínculo quebrado"
-    },
     "badges": {
       "userModified": "Modificado pelo usuário",
       "needsKey": "Requer chave",
       "needsSetup": "Pode exigir configuração"
-    },
-    "actions": {
-      "openCentralDir": "Abrir pasta central",
-      "refresh": "Atualizar"
-    },
-    "toasts": {
-      "openFolderFailed": "Falha ao abrir a pasta"
     }
   },
   "OfficeToolsSettings": {
-    "title": "Ferramentas Office",
-    "description": "Gerencie as habilidades do OfficeCLI para criar arquivos Excel, Word e PowerPoint. Instale o OfficeCLI, sincronize as habilidades e ative-as por agente.",
-    "loadingContent": "Carregando conteúdo…",
-    "emptySkills": "Nenhuma habilidade disponível. Instale o OfficeCLI e sincronize as habilidades.",
-    "emptySelection": "Selecione uma habilidade para ver seu conteúdo e gerenciar a ativação.",
-    "emptySearch": "Nenhuma habilidade encontrada.",
-    "searchPlaceholder": "Pesquisar habilidades por nome, ID ou descrição",
-    "enableForAgents": "Ativar para agentes",
-    "noAgents": "Nenhum agente ACP detectado.",
-    "installFirst": "Instale o OfficeCLI primeiro para ativar as habilidades.",
-    "syncFirst": "Sincronize as habilidades primeiro para carregar o conteúdo.",
-    "noContent": "Nenhum conteúdo disponível.",
-    "copyModeWarning": "Copiado (não vinculado). Sincronize novamente para obter a versão mais recente.",
-    "previewTitle": "Pré-visualização SKILL.md",
     "detection": {
-      "installed": "Instalado",
-      "notInstalled": "Não instalado",
       "notRunnable": "Instalado, mas não executável",
-      "installHint": "Instale o OfficeCLI para habilitar as habilidades de geração de documentos Office para seus agentes de IA.",
-      "install": "Instalar",
       "uninstall": "Desinstalar",
       "syncSkills": "Sincronizar habilidades"
-    },
-    "categories": {
-      "general": "Geral",
-      "presentations": "Apresentações",
-      "documents": "Documentos",
-      "spreadsheets": "Planilhas"
-    },
-    "states": {
-      "not_linked": "Não ativado",
-      "linked_to_codeg": "Ativado",
-      "linked_elsewhere": "Bloqueado — existe outro link",
-      "blocked_by_real_directory": "Bloqueado — uma habilidade personalizada ocupa este nome",
-      "broken": "Link quebrado"
     },
     "badges": {
       "notSynced": "Não sincronizado"
     },
-    "actions": {
-      "refresh": "Atualizar"
-    },
     "toasts": {
-      "loadFailed": "Falha ao carregar detalhes da habilidade",
-      "enabled": "Habilidade ativada para este agente",
-      "disabled": "Habilidade desativada para este agente",
-      "enableFailed": "Falha ao ativar habilidade",
-      "disableFailed": "Falha ao desativar habilidade",
-      "installSuccess": "OfficeCLI instalado com sucesso",
       "installFailed": "Falha ao instalar o OfficeCLI",
-      "uninstallSuccess": "OfficeCLI desinstalado",
       "uninstallFailed": "Falha ao desinstalar o OfficeCLI",
       "syncSuccess": "{synced} habilidades sincronizadas",
       "syncPartial": "{synced} sincronizadas, {errors} falharam",
       "syncFailed": "Falha ao sincronizar habilidades"
     },
-    "autoPreviewLabel": "Abrir visualização automaticamente",
-    "autoPreviewHint": "Quando as ferramentas de um agente criam ou editam um arquivo do Word, Excel ou PowerPoint durante o turno atual, abre sua visualização ao vivo automaticamente."
-  },
-  "SkillPacksSettings": {
-    "title": "Pacotes de habilidades",
-    "description": "Pacotes de habilidades selecionados que o dodoer gerencia de forma centralizada e vincula aos seus agentes de IA — especialistas em programação, pesquisa científica e ferramentas de documentos de escritório. Ative-os por agente abaixo.",
-    "tabs": {
-      "experts": "Especialistas",
-      "science": "Ciência",
-      "office": "Ferramentas de escritório",
-      "ui": "Interface",
-      "custom": "Personalizadas"
-    },
-    "actions": {
-      "openCentralDir": "Abrir pasta central",
-      "refresh": "Atualizar"
-    },
-    "toasts": {
-      "openFolderFailed": "Falha ao abrir a pasta"
-    }
+    "autoPreviewLabel": "Abrir visualização automaticamente"
   },
   "GenerativeUiSettings": {
-    "loading": "Carregando…",
-    "category": "Interface generativa",
     "skillName": "Renderização de UI",
     "skillDescription": "Permite que o agente responda com cartões, tabelas e gráficos interativos no chat do dodoer.",
     "usage": "Digite /ui-render seguido do seu pedido, por exemplo /ui-render mostre em uma tabela os arquivos alterados. No Codex, use $ui-render. Você também pode simplesmente pedir ao agente que mostre algo em cartões, em uma tabela ou em um gráfico. A habilidade fica disponível nas conversas iniciadas depois de ativá-la.",
-    "conflict": "Sua pasta central de habilidades já tem uma habilidade sua chamada ui-render. Renomeie-a na aba Personalizadas para usar a versão integrada.",
-    "notReadyHint": "Uma habilidade sua chamada ui-render ocupa o nome. Renomeie-a na aba Personalizadas.",
     "badges": {
       "nameTaken": "Nome em uso"
-    },
-    "states": {
-      "not_linked": "Não ativado",
-      "linked_to_codeg": "Ativado",
-      "linked_elsewhere": "Bloqueado — outro vínculo existe",
-      "blocked_by_real_directory": "Bloqueado — uma habilidade personalizada ocupa este nome",
-      "broken": "Vínculo quebrado"
     }
   },
   "QuickMessagesSettings": {
@@ -5783,15 +5602,17 @@
       "restore": "Restauração"
     },
     "export": {
-      "description": "Empacota os dados do dodoer desta máquina — banco de dados e arquivos enviados — em um único arquivo.",
+      "description": "Empacota os dados do dodoer desta máquina — banco de dados, arquivos enviados e Skills — em um único arquivo.",
+      "descriptionOnServer": "Empacota seus dados do dodoer no servidor — banco de dados, arquivos enviados e Skills — em um único arquivo.",
       "includeExternal": "Incluir o conteúdo das conversas",
       "includeExternalHint": "Também arquiva as transcrições das CLIs (Claude, Codex, Gemini, …). Aumenta o tamanho.",
       "passphrase": "Senha (opcional)",
       "passphrasePlaceholder": "Deixe em branco para um arquivo sem criptografia",
       "passphraseConfirm": "Confirmar a senha",
       "passphraseMismatch": "As senhas não coincidem.",
-      "noPassphraseWarning": "Este backup conterá segredos (chaves de API, tokens) em texto puro. Guarde-o em local seguro.",
-      "passphraseLossWarning": "Criptografado com esta senha. Se você perdê-la, o backup não poderá ser recuperado.",
+      "noPassphraseWarning": "O backup contém tokens de login (GitHub, canais de chat e outros) e chaves de API em texto puro. Não o compartilhe.",
+      "passphraseLossWarning": "O backup contém tokens de login e chaves de API e é criptografado com esta senha. Não compartilhe o backup nem a senha. Se você perder a senha, o backup não poderá ser recuperado.",
+      "portalDisabled": "A exportação de backups não está disponível no modo portal: o backup conteria tokens de login e chaves de API.",
       "button": "Exportar backup",
       "inProgress": "Criando backup…",
       "success": "Backup criado.",
@@ -5807,6 +5628,7 @@
     },
     "restore": {
       "description": "Substitui os dados do dodoer desta máquina pelo conteúdo de um arquivo de backup.",
+      "descriptionOnServer": "Substitui seus dados do dodoer no servidor pelo conteúdo de um arquivo de backup.",
       "selectFile": "Selecionar arquivo de backup",
       "passphrasePrompt": "Este backup está criptografado. Digite a senha dele.",
       "unlock": "Desbloquear",
@@ -5819,8 +5641,9 @@
         "appVersion": "Versão do app: {value}",
         "incompatibleHint": "Este backup foi criado por uma versão mais recente do dodoer e não pode ser restaurado."
       },
-      "replaceWarning": "Restaurar substitui todos os dados atuais do dodoer (banco de dados e uploads). Seus dados atuais são salvos em um snapshot primeiro, para que possam ser recuperados.",
-      "keyringNote": "Os tokens de GitHub/chat do desktop ficam no chaveiro do sistema e não são incluídos; insira-os novamente após restaurar.",
+      "replaceWarning": "Restaurar substitui todos os dados atuais do dodoer (banco de dados, uploads e Skills). Seus dados atuais são salvos em um snapshot primeiro, para que possam ser recuperados.",
+      "replaceWarningOnServer": "Restaurar substitui todos os seus dados do dodoer no servidor (banco de dados, uploads e Skills), e o que você vê nos seus outros dispositivos também muda. Seus dados atuais são salvos em um snapshot primeiro, para que possam ser recuperados.",
+      "tokensNote": "O backup contém tokens de login (GitHub, canais de chat e outros), que também são restaurados. Não o compartilhe. Se algum login parar de funcionar depois, insira o token novamente.",
       "button": "Restaurar",
       "staging": "Preparando a restauração…",
       "staged": "Restauração preparada. Reiniciando…",
@@ -5828,7 +5651,9 @@
       "restartTimeout": "O servidor não voltou a tempo. Recarregue a página quando ele estiver ativo.",
       "externalSideLocation": "As transcrições de conversas foram restauradas em {path}",
       "confirmTitle": "Substituir todos os dados?",
-      "confirmBody": "Isto substituirá seu banco de dados e uploads atuais do dodoer pelo backup e, em seguida, reiniciará. Seus dados atuais são salvos em um snapshot primeiro.",
+      "confirmTitleOnServer": "Substituir todos os seus dados no servidor?",
+      "confirmBody": "Isto substituirá seu banco de dados, seus uploads e suas Skills atuais do dodoer pelo backup e, em seguida, reiniciará. Seus dados atuais são salvos em um snapshot primeiro.",
+      "confirmBodyOnServer": "Isto substituirá seu banco de dados, seus uploads e suas Skills do dodoer no servidor pelo backup e, em seguida, reiniciará o servidor. O que você vê nos seus outros dispositivos também muda. Seus dados atuais são salvos em um snapshot primeiro.",
       "cancel": "Cancelar",
       "confirmAction": "Substituir e reiniciar",
       "external": {
@@ -5852,6 +5677,7 @@
       "result": {
         "title": "Restauração preparada",
         "needsRestart": "Será aplicada no próximo início. Antes disso é feito um instantâneo dos seus dados atuais.",
+        "needsRestartOnServer": "Será aplicada na próxima vez que o dodoer iniciar no servidor. Antes disso é feito um instantâneo dos seus dados atuais.",
         "downgraded": "{agents} estava(m) em execução, então as transcrições não voltaram às suas localizações originais. Ficaram em {path}.",
         "skipped": "{count} arquivo(s) existente(s) foram mantidos",
         "refused": "{count} banco(s) de dados de sessão não foram regravados",
@@ -5871,7 +5697,8 @@
       "rollback": "Voltar para este",
       "unsupported": "Somente consulta",
       "rollbackConfirmTitle": "Voltar para este instantâneo?",
-      "rollbackConfirmBody": "Isto substitui seus dados atuais pelo instantâneo e reinicia. Antes é feito um instantâneo dos dados substituídos."
+      "rollbackConfirmBody": "Isto substitui seus dados atuais pelo instantâneo e reinicia. Antes é feito um instantâneo dos dados substituídos.",
+      "rollbackConfirmBodyOnServer": "Isto substitui seus dados atuais do dodoer no servidor pelo instantâneo e reinicia o servidor. O que você vê nos seus outros dispositivos também muda. Antes é feito um instantâneo dos dados substituídos."
     },
     "history": {
       "title": "Histórico de conversas",
@@ -5968,13 +5795,16 @@
     "exportOmitSecrets": "Não exportar as chaves de API",
     "exportConfirmAction": "Exportar",
     "portalExportDisabled": "A exportação não está disponível no modo portal: o arquivo conteria as chaves de API em texto simples.",
+    "exportNoPermission": "Você não tem permissão para salvar nessa pasta. Escolha outra e exporte novamente.",
     "portalUploadDisabled": "O envio para o WebDAV não está disponível no modo portal: o snapshot conteria as chaves de API em texto simples.",
     "importConfirmTitle": "Importar configuração?",
     "importConfirmBody": "Os itens do arquivo serão adicionados ou atualizados nesta máquina. Os itens existentes que o arquivo não menciona são mantidos.",
+    "importConfirmBodyOnServer": "Os itens do arquivo serão adicionados ou atualizados nas suas configurações no servidor do dodoer. Os itens existentes que o arquivo não menciona são mantidos.",
     "restartHint": "Algumas alterações (aparência, idioma e a lista de provedores) só têm efeito depois de reiniciar o dodoer.",
     "importConfirmAction": "Importar",
     "restoreConfirmTitle": "Restaurar do servidor?",
     "restoreConfirmBody": "O instantâneo de {device}, criado em {time}, será aplicado a esta máquina. Os itens existentes que o instantâneo não menciona são mantidos.",
+    "restoreConfirmBodyOnServer": "O instantâneo de {device}, criado em {time}, será aplicado às suas configurações no servidor do dodoer. Os itens existentes que o instantâneo não menciona são mantidos.",
     "restoreConfirmAction": "Restaurar",
     "cancel": "Cancelar",
     "emptySnapshot": "Este instantâneo não contém itens de configuração.",
@@ -5989,6 +5819,7 @@
     },
     "rollbackTitle": "Desfazer uma importação",
     "rollbackHint": "Cada importação e cada restauração guardam antes o estado desta máquina. Os dez últimos são mantidos.",
+    "rollbackHintOnServer": "Cada importação e cada restauração guardam antes o estado das suas configurações no servidor. Os dez últimos são mantidos.",
     "rollbackAction": "Desfazer",
     "rollbackUnknownTime": "Hora desconhecida",
     "rollbackConfirmTitle": "Voltar a esta configuração?",
@@ -6001,7 +5832,8 @@
     "passphrase": "Frase-passe",
     "passphraseKeep": "Deixe vazio para manter a frase-passe guardada",
     "passphrasePlaceholder": "Frase-passe de cifra",
-    "passphraseHint": "Fica no porta-chaves desta máquina e nunca é enviada. Introduza a mesma frase-passe nas suas outras máquinas.",
+    "passphraseHint": "Fica nesta máquina e nunca é enviada ao WebDAV. Introduza a mesma frase-passe nas suas outras máquinas.",
+    "passphraseHintOnServer": "Fica apenas no servidor do dodoer e nunca é enviada ao WebDAV. Introduza a mesma frase-passe nas suas outras máquinas.",
     "assistantsRenamed": "{count, plural, one {# assistente foi renomeado: já havia um com o mesmo nome aqui.} other {# assistentes foram renomeados: já havia outros com os mesmos nomes aqui.}}"
   },
   "backup": {
@@ -6041,9 +5873,10 @@
       "passphraseRequired": "Este snapshot está cifrado. Defina a frase-passe antes de sincronizar.",
       "badPassphrase": "Não foi possível decifrar o snapshot. Verifique a frase-passe — o ficheiro também pode estar danificado.",
       "badDomain": "Não foi possível ler a secção {domain} deste snapshot.",
-      "noRollback": "Essa configuração guardada já não está nesta máquina.",
-      "credentialsUnreadable": "Não foi possível ler as credenciais salvas. Desbloqueie o chaveiro do sistema e tente novamente.",
-      "notEncrypted": "O instantâneo no servidor não está criptografado, mas a criptografia está ativada neste dispositivo. Envie a partir deste dispositivo para substituí-lo ou desative a criptografia para usá-lo."
+      "noRollback": "Essa configuração guardada já não existe.",
+      "credentialsUnreadable": "Não foi possível ler as credenciais salvas neste dispositivo. Se o chaveiro do sistema estiver bloqueado, desbloqueie-o e tente novamente.",
+      "credentialsUnreadableOnServer": "Não foi possível ler as credenciais salvas no servidor.",
+      "notEncrypted": "O instantâneo no servidor WebDAV não está criptografado, mas a criptografia está ativada aqui. Envie um a partir daqui para substituí-lo ou desative a criptografia para usá-lo."
     }
   },
   "WebConnection": {
@@ -6145,7 +5978,8 @@
     "browserEval": {
       "label": "Executar código no navegador integrado",
       "short": "Executa o próprio código numa página compartilhada, sem perguntar.",
-      "hint": "Permite que os agentes executem o próprio JavaScript numa página que você compartilhou. Desativado por padrão e depende do interruptor acima. Ligá-lo significa que os trechos são executados sem perguntar, então a decisão é tomada neste interruptor; em Configurações → Navegador integrado dá para pedir que cada trecho seja mostrado a você."
+      "hint": "Permite que os agentes executem o próprio JavaScript numa página que você compartilhou. Desativado por padrão e depende do interruptor acima. Ligá-lo significa que os trechos são executados sem perguntar, então a decisão é tomada neste interruptor; em “Executar código numa página”, mais abaixo, dá para pedir que cada trecho seja mostrado a você.",
+      "hintWeb": "Permite que os agentes executem o próprio JavaScript numa página que você compartilhou. Desativado por padrão e depende do interruptor acima. Ligá-lo significa que os trechos são executados sem perguntar, então a decisão é tomada neste interruptor."
     },
     "computer": {
       "label": "Ver e usar as janelas da área de trabalho",
@@ -6164,57 +5998,50 @@
     }
   },
   "MobileNotificationSettings": {
-    "title": "Notificações no telefone",
-    "description": "Quando uma sessão termina, para por erro ou está esperando sua resposta, este telefone recebe uma notificação. Ative separadamente em cada servidor.",
-    "unavailable": "Este servidor ainda não configurou notificações no telefone.",
     "denied": "Permita que o CoTeam envie notificações em Ajustes → Notificações do iPhone.",
     "enableFailed": "Não foi possível ativar as notificações no telefone: {reason}",
     "disableFailed": "Não foi possível desativar as notificações no telefone: {reason}",
     "saveFailed": "Não foi possível salvar: {reason}",
     "noToken": "o telefone não forneceu um identificador de notificação, tente novamente mais tarde",
     "signedOut": "seu login expirou, recarregue a página",
-    "unknownError": "erro desconhecido",
-    "hideContent": "Ocultar o conteúdo das notificações",
-    "hideContentHint": "Quando ativado, as notificações dizem apenas \"Uma sessão parou\", sem o título da sessão."
+    "unknownError": "erro desconhecido"
+  },
+  "NotificationSettings": {
+    "columnDesktop": "Área de trabalho",
+    "columnSound": "Som",
+    "columnPhone": "Celular",
+    "columnBots": "Bots",
+    "eventPermission": "Aguarda sua aprovação",
+    "eventQuestion": "Aguarda sua resposta",
+    "eventDone": "Concluído",
+    "eventError": "Erro",
+    "eventUserMessage": "Você enviou uma mensagem",
+    "eventBackgroundTask": "Tarefa em segundo plano encerrada",
+    "eventWorkTask": "Tarefa de trabalho para revisar",
+    "when": "Quando",
+    "anyTime": "A qualquer momento",
+    "hideContent": "Ocultar conteúdo",
+    "setUp": "Configurar",
+    "sendTest": "Enviar um teste",
+    "onPhone": "Ativado no celular",
+    "thisPhone": "Este celular",
+    "phoneNotifies": "Notifica"
   },
   "DesktopNotificationSettings": {
-    "title": "Notificações do sistema",
-    "description": "Mostra uma notificação do sistema quando um agente precisa de você. A configuração é por dispositivo — em outro navegador ou máquina ela é independente.",
-    "permissionTitle": "Permissão",
-    "permissionGranted": "Permitidas",
-    "permissionDenied": "Bloqueadas",
-    "permissionDefault": "Não solicitada",
-    "permissionUnsupported": "Indisponível",
-    "permissionManagedByOs": "Gerenciada pelo sistema",
-    "permissionGrantedHint": "Este navegador exibirá as notificações do dodoer.",
     "permissionDeniedHint": "Este navegador está bloqueando as notificações do dodoer. Só as configurações do site no navegador podem reverter isso — uma página não pode perguntar de novo.",
-    "permissionDefaultHint": "Este navegador ainda não foi consultado. Não haverá notificações até que você permita.",
     "permissionUnsupportedHint": "Notificações exigem um contexto seguro. Acesse este servidor por HTTPS ou em localhost.",
-    "permissionManagedByOsHint": "O app de desktop envia pela central de notificações do sistema, que não informa se o dodoer está permitido. Envie um teste para descobrir.",
-    "identityTitle": "Entregue como",
-    "identityHint": "O sistema registra estas notificações sob este app; valem os interruptores dele.",
     "identityDegradedHint": "Não foi possível reivindicar o identificador do próprio dodoer, então o sistema as envia como {bundleId} e valem os interruptores desse app. Instale o dodoer na pasta Aplicativos para restaurar sua identidade.",
-    "requestPermission": "Permitir notificações",
     "permissionGrantedToast": "Notificações permitidas.",
     "permissionDeniedToast": "As notificações foram bloqueadas. Reative-as nas configurações do site no seu navegador.",
     "openSystemSettings": "Abrir configurações do sistema",
     "openSystemSettingsFailed": "Não foi possível abrir as configurações de notificação do sistema.",
-    "sendTest": "Enviar um teste",
     "testTitle": "dodoer",
     "testBody": "As notificações do sistema estão funcionando.",
     "testSent": "Notificação de teste enviada.",
     "testFailed": "Não foi possível enviar a notificação de teste.",
-    "whenTitle": "Notificar quando",
-    "whenHint": "Uma janela em um segundo monitor está visível, mas sem foco — escolha “A janela não está em foco” se as notificações nunca chegam.",
     "whenAlways": "Sempre",
     "whenUnfocused": "A janela não está em foco",
-    "whenHidden": "A janela não está visível",
-    "hideBody": "Ocultar o conteúdo",
-    "hideBodyHint": "Mostra uma linha genérica no lugar da saída do agente. A central de notificações guarda o conteúdo fora do app, mesmo depois de fechar a conversa. O título continua nomeando a pasta, para você saber a qual janela voltar.",
-    "eventsTitle": "Eventos",
-    "eventsHint": "Desligue os eventos que não devem interromper você. Repetições do mesmo evento em poucos segundos são agrupadas em uma notificação. Solicitações de permissão incluem aprovações de plano.",
-    "eventBackgroundTask": "Tarefa em segundo plano",
-    "eventWorkTask": "Tarefa de trabalho"
+    "whenHidden": "A janela não está visível"
   },
   "WindowAttentionSettings": {
     "title": "Alertas na barra de tarefas e no Dock",
@@ -6230,16 +6057,8 @@
     "levelCritical": "Até você voltar"
   },
   "NotificationSoundSettings": {
-    "title": "Sons de notificação",
-    "description": "Reproduz um som curto quando ocorre um evento do agente. São os mesmos eventos enviados aos canais de chat; esta configuração vale apenas para este dispositivo.",
-    "enableHint": "Desativado por padrão. Os sons tocam apenas na janela do espaço de trabalho deste navegador ou aplicativo.",
     "volume": "Volume",
     "preview": "Ouvir",
-    "previewEvent": "Ouvir o som de {event}",
-    "onlyWhenUnfocused": "Somente quando a janela não estiver em foco",
-    "onlyWhenUnfocusedHint": "Fica em silêncio enquanto você está olhando para o dodoer.",
-    "eventsTitle": "Eventos",
-    "eventsHint": "Escolha um som para cada evento ou «Silencioso» para ignorá-lo. Se o mesmo evento se repetir em poucos segundos, ele toca apenas uma vez.",
     "toneNone": "Silencioso",
     "toneChime": "Carrilhão",
     "toneDing": "Sino",
@@ -6334,7 +6153,7 @@
     "agentsHint": "Ligado, as páginas que os agentes que trabalham aqui abrirem vão para uma janela separada do seu Chrome, com a sua sessão. As abas que você mesmo abriu continuam precisando de “Passar aos agentes”; sites de e-mail, pagamento e banco ficam fora do alcance deles.",
     "agentsOffline": "Ligado, mas o Chrome não está conectado: os agentes não conseguirão abrir páginas até você conectá-lo ou desligar isto.",
     "agentsFailed": "Não foi possível mudar o interruptor: {message}",
-    "agentsServerToolsFailed": "Não foi possível ligar as ferramentas de navegador do servidor ({message}). Ligue “Ler e conduzir o navegador integrado” em Configurações → Colaboração.",
+    "agentsServerToolsFailed": "Não foi possível ligar as ferramentas de navegador do servidor ({message}). Ligue “Ler e conduzir o navegador integrado” em Configurações → Navegador integrado.",
     "lendFailed": "As ferramentas de navegador deste computador não foram ativadas ({message}); os agentes do servidor não veem suas abas.",
     "reachTitle": "Para os agentes do servidor verem suas abas",
     "reachToolsOff": "As ferramentas de navegador deste computador estão desligadas, então ele não empresta nenhuma aba ao servidor.",
@@ -6412,7 +6231,7 @@
     "cleared": "Dados de navegação limpos",
     "clearFailed": "Não foi possível limpar os dados de navegação: {message}",
     "proxyTitle": "Proxy de rede",
-    "proxyHint": "Os separadores do navegador usam o proxy das Definições do sistema. Os endereços desta máquina (localhost) nunca passam pelo proxy.",
+    "proxyHint": "Os separadores do navegador usam o proxy de «Terminal e rede». Os endereços desta máquina (localhost) nunca passam pelo proxy.",
     "proxyOn": "A usar {url}",
     "proxyOff": "Ligação direta",
     "proxyNextTab": "Uma alteração de proxy aplica-se aos separadores abertos a partir de agora.",
@@ -6723,7 +6542,7 @@
   "LogsSettings": {
     "loading": "Carregando…",
     "sectionTitle": "Registros de execução",
-    "sectionDescription": "Visualize e configure os registros de diagnóstico do aplicativo. Os registros são gravados em arquivos locais e mantidos na memória para visualização ao vivo.",
+    "sectionDescription": "Visualize e configure os registros de diagnóstico do aplicativo. Os registros são gravados em arquivos e mantidos na memória para visualização ao vivo.",
     "captureTitle": "Nível de registro",
     "captureDescription": "Controla quanto detalhe é capturado. Níveis mais altos (Debug, Trace) registram mais, mas geram registros maiores. «Desligado» desativa o registro.",
     "captureLabel": "Nível de captura",
@@ -7280,89 +7099,6 @@
     "deliverPrBackDone": "Enviado ao pull request",
     "deliverPrBackDoneMr": "Enviado ao merge request"
   },
-  "CustomSkillsSettings": {
-    "loading": "Carregando habilidades personalizadas…",
-    "category": "Personalizadas",
-    "searchPlaceholder": "Pesquisar habilidades personalizadas por nome, ID ou descrição",
-    "states": {
-      "not_linked": "Não ativada",
-      "linked_to_codeg": "Ativada",
-      "linked_elsewhere": "Vinculada em outro lugar",
-      "blocked_by_real_directory": "Bloqueada por uma pasta real",
-      "broken": "Link quebrado"
-    },
-    "actions": {
-      "new": "Nova",
-      "import": "Importar",
-      "importFromAgent": "Importar de um agente",
-      "cancel": "Cancelar",
-      "save": "Salvar"
-    },
-    "rowMenu": {
-      "edit": "Editar",
-      "duplicate": "Duplicar",
-      "delete": "Excluir"
-    },
-    "bulk": {
-      "delete": "Excluir selecionadas"
-    },
-    "editor": {
-      "createTitle": "Nova habilidade personalizada",
-      "editTitle": "Editar habilidade personalizada",
-      "description": "As habilidades personalizadas ficam no armazenamento compartilhado (~/.codeg/skills) e podem ser ativadas para qualquer agente.",
-      "idLabel": "ID da habilidade",
-      "idPlaceholder": "ex.: my-workflow",
-      "contentLabel": "SKILL.md",
-      "contentPlaceholder": "Escreva aqui o SKILL.md da habilidade…",
-      "preview": "Pré-visualização",
-      "edit": "Editar",
-      "emptyBody": "Ainda sem conteúdo."
-    },
-    "duplicate": {
-      "title": "Duplicar habilidade",
-      "description": "Criar uma cópia de \"{id}\" com um novo ID.",
-      "newIdPlaceholder": "Novo ID da habilidade",
-      "confirm": "Duplicar"
-    },
-    "import": {
-      "title": "Escolha uma pasta de habilidade para importar"
-    },
-    "importFromAgent": {
-      "title": "Importar habilidades de um agente",
-      "description": "Copie as habilidades próprias de um agente para o repositório compartilhado e ative-as em qualquer agente.",
-      "agentLabel": "Agente",
-      "agentPlaceholder": "Selecione um agente",
-      "selectAll": "Selecionar tudo ({count})",
-      "loading": "Carregando as habilidades do agente…",
-      "unsupported": "Este agente não expõe um diretório de habilidades.",
-      "empty": "Este agente não tem habilidades para importar.",
-      "alreadyInLibrary": "Na biblioteca",
-      "confirm": "Importar selecionadas ({count})"
-    },
-    "delete": {
-      "title": "Excluir habilidades personalizadas?",
-      "body": "Isto remove {count} habilidade(s) personalizada(s) do armazenamento central e as desvincula de todos os agentes. Não pode ser desfeito.",
-      "confirm": "Excluir"
-    },
-    "toasts": {
-      "loadFailed": "Falha ao carregar a habilidade",
-      "idRequired": "Informe um ID de habilidade",
-      "created": "Habilidade personalizada criada",
-      "updated": "Habilidade personalizada atualizada",
-      "saveFailed": "Falha ao salvar a habilidade",
-      "imported": "Habilidade importada",
-      "importFailed": "Falha ao importar a habilidade",
-      "duplicated": "Habilidade duplicada",
-      "duplicateFailed": "Falha ao duplicar a habilidade",
-      "deleted": "{count} habilidade(s) excluída(s)",
-      "deletedPartial": "{ok} excluída(s), {failed} com falha",
-      "deleteFailed": "Falha ao excluir as habilidades",
-      "importedFromAgent": "{count} habilidade(s) importada(s)",
-      "importedFromAgentPartial": "{ok} importada(s), {failed} com falha",
-      "importFromAgentAllSkipped": "Nada a importar — {count} já na biblioteca",
-      "importFromAgentFailed": "Falha ao importar do agente"
-    }
-  },
   "CodexModelEditor": {
     "customizedNotice": "Você personalizou a lista de modelos, então agora o dodoer gerencia toda a tabela de modelos do codex. Os modelos oficiais que o codex adicionar depois não aparecerão automaticamente — clique no botão atualizar abaixo e salve novamente para sincronizá-los. Limpe suas personalizações para que o codex volte a atualizar automaticamente.",
     "modelsTitle": "Modelos",
@@ -7450,7 +7186,7 @@
       "publishedTitle": "Em uso pelo Codex",
       "apply": "Aplicar",
       "refreshNow": "Atualizar agora",
-      "pendingLocalChanges": "As configurações deste dispositivo ainda não foram aplicadas ao Codex.",
+      "pendingLocalChanges": "Suas configurações ainda não foram aplicadas ao Codex.",
       "countsShort": "{usable}/{total} utilizáveis",
       "checkedAt": "verificada {time}",
       "nextRefresh": "próxima atualização ~{time}",
@@ -7991,7 +7727,7 @@
     "autoWebhook": "Escanear em eventos de webhook",
     "autoWebhookHint": "Escaneia assim que a forja avisa que um issue ou pull request mudou.",
     "autoWebhookUrl": "URL de payload",
-    "autoWebhookUrlUnavailable": "O app desktop só recebe webhooks enquanto o serviço web está rodando — inicie-o em Configurações → Serviço web.",
+    "autoWebhookUrlUnavailable": "O app desktop só recebe webhooks enquanto o serviço web está rodando — inicie-o em Configurações → Serviço Web.",
     "autoWebhookSecret": "Segredo",
     "autoWebhookSecretPending": "Um segredo é gerado ao salvar.",
     "autoWebhookShowSecret": "Mostrar segredo",
@@ -8336,7 +8072,10 @@
       "webNotOwnedHint": "A porta de {address} não foi aberta pelos seus programas, então por segurança não pode ser aberta pelo servidor.",
       "webPublicTitle": "{name} não passa pelo servidor",
       "webPublicHint": "{address} não está no próprio servidor. Abra no seu navegador.",
-      "webOpenInBrowser": "Abrir no navegador"
+      "webOpenInBrowser": "Abrir no navegador",
+      "webExpiredTitle": "Não foi possível reabrir a página de {name}",
+      "webExpiredHint": "O acesso a ela no servidor expirou e reabri-la automaticamente não resolveu. Clique em Reabrir para tentar mais uma vez; se ainda falhar, recarregue esta página.",
+      "webReopen": "Reabrir"
     },
     "log": {
       "title": "Registro de {name}",
@@ -8588,7 +8327,7 @@
       "firstOpenHint": "⌘/Ctrl+clique em um link para abri-lo no navegador do sistema. Altere o padrão em Configurações.",
       "useSystemAlways": "Sempre usar o navegador do sistema",
       "serviceDetected": "Há um servidor em {address}",
-      "serviceDetectedHint": "Iniciado num terminal. Em Definições → Navegador integrado pode abri-los automaticamente.",
+      "serviceDetectedHint": "Iniciado num terminal. Em Configurações → Navegador integrado pode abri-los automaticamente.",
       "serviceOpen": "Abrir",
       "blockedHost": "Bloqueado por uma regra de site: {host}"
     },
@@ -8807,6 +8546,9 @@
     "scopeMine": "Minhas",
     "scopeShared": "Compartilhadas",
     "scopeTeam": "Equipe",
+    "scopeWorking": "Em curso",
+    "workingCount": "{count, plural, one {# sessão em curso} other {# sessões em curso}}",
+    "workingCountAwaiting": "{count, plural, one {# sessão em curso} other {# sessões em curso}}, {awaiting} aguardando sua resposta",
     "sharedNewCount": "{count, plural, one {# novo compartilhamento} other {# novos compartilhamentos}}",
     "sharedFilterPlaceholder": "Filtrar por título",
     "sharedEmpty": "Ninguém compartilhou conversas com você ainda",
@@ -9033,5 +8775,156 @@
   "DesktopOnly": {
     "message": "Use este recurso em um computador",
     "back": "Voltar"
+  },
+  "SkillsPage": {
+    "tabs": {
+      "builtin": "Integradas",
+      "mine": "Minhas"
+    },
+    "search": "Pesquisar",
+    "refresh": "Atualizar",
+    "more": "Mais",
+    "openCentralDir": "Abrir pasta central",
+    "openFolderFailed": "Não foi possível abrir a pasta",
+    "groups": {
+      "coding": "Desenvolvimento",
+      "science": "Pesquisa",
+      "office": "Escritório",
+      "ui": "Interface"
+    },
+    "otherAgents": "Outros agentes",
+    "states": {
+      "blocked_by_real_directory": "Há uma pasta com o mesmo nome",
+      "linked_elsewhere": "O link aponta para outro lugar",
+      "broken": "Link quebrado",
+      "copy": "Cópia"
+    },
+    "showFolder": "Ver essa pasta",
+    "moreFor": "Mais para {name}",
+    "installOfficecli": "Instalar OfficeCLI",
+    "confirmUninstall": "Desinstalar o OfficeCLI?",
+    "rowSwitch": "{skill}, para {agents}",
+    "rowPartial": "{enabled} de {total} ativadas",
+    "agentSwitch": "{skill}: {agent}",
+    "groupSwitch": "Todas as habilidades de {group}, para {agents}",
+    "expand": "Expandir {skill}",
+    "close": "Fechar",
+    "closeSearch": "Fechar pesquisa",
+    "failures": {
+      "folder": "Já existe uma pasta com o mesmo nome",
+      "link": "Já existe um link que aponta para outro lugar",
+      "permission": "Sem permissão para gravar",
+      "diskFull": "O disco está cheio",
+      "unknown": "Não funcionou",
+      "exists": "Já existe uma habilidade com este ID",
+      "reserved": "Este ID é de uma habilidade integrada",
+      "badName": "Use apenas letras, números, “-”, “_” e “.”, sem começar com “.”",
+      "gone": "Esta habilidade não está mais aí",
+      "changed": "Esta habilidade foi alterada em outro lugar",
+      "empty": "O conteúdo está vazio",
+      "tooLarge": "O conteúdo é grande demais",
+      "linkedOut": "É um link para outro local e não pode ser editada aqui",
+      "notSynced": "As habilidades de escritório ainda não foram sincronizadas",
+      "readDenied": "Sem permissão de leitura",
+      "unreadable": "Não foi possível ler",
+      "at": "{reason}: {path}"
+    },
+    "notices": {
+      "enabledPartial": "{ok} ativadas, {failed} com falha",
+      "disabledPartial": "{ok} desativadas, {failed} com falha",
+      "failed": "{failed} com falha"
+    },
+    "confirmDisable": {
+      "title": "{count, plural, one {Desativar # habilidade?} other {Desativar # habilidades?}}",
+      "body": "Suas próprias pastas com o mesmo nome não são alteradas. Você pode reativá-las a qualquer momento."
+    },
+    "applyFailed": "Falha ao aplicar as alterações",
+    "loadFailed": "Falha ao carregar a habilidade",
+    "loading": "Carregando…",
+    "loadingContent": "Carregando conteúdo…",
+    "emptySearch": "Nenhuma correspondência para a pesquisa atual.",
+    "enableAll": "Ativar todas as habilidades",
+    "disableAll": "Desativar todas as habilidades",
+    "enable": "Ativar",
+    "disable": "Desativar",
+    "cancel": "Cancelar",
+    "copyToEdit": "Duplicar para editar",
+    "openBackup": "Modificado pelo usuário: abrir o backup de {skill}",
+    "openNameTaken": "Nome em uso: abrir o seu próprio {skill}",
+    "copyDialog": {
+      "title": "Duplicar “{name}”",
+      "confirm": "Duplicar"
+    },
+    "mine": {
+      "new": "Nova",
+      "newSkill": "Nova habilidade",
+      "importDisk": "Importar do disco",
+      "importDiskTitle": "Escolha uma pasta de habilidade para importar",
+      "importAgent": "Importar de um agente",
+      "importSelected": "Importar selecionadas ({count})",
+      "importEmpty": "Este agente não tem habilidades para importar.",
+      "importUnsupported": "Este agente não expõe um diretório de habilidades.",
+      "alreadyImported": "Já existe",
+      "importFailed": "Falha ao importar a habilidade",
+      "imported": "{count} habilidade(s) importada(s)",
+      "importedPartial": "{ok} importada(s), {failed} com falha",
+      "agent": "Agente",
+      "selectAll": "Selecionar tudo ({count})",
+      "select": "Selecionar várias",
+      "stopSelecting": "Encerrar a seleção",
+      "selectOne": "Selecionar {name}",
+      "selected": "{count} selecionados",
+      "byAgent": "Por agente",
+      "edit": "Editar",
+      "preview": "Prévia",
+      "reset": "Redefinir",
+      "save": "Salvar",
+      "saved": "Salvo",
+      "saveFailed": "Não foi salvo: {reason}",
+      "delete": "Excluir",
+      "copy": "Duplicar",
+      "share": "Usar também em outros agentes",
+      "shareAfterSave": "Ainda salvando; será compartilhado em seguida",
+      "shareNotSaved": "Não foi salvo, então não foi compartilhado",
+      "openInWindow": "Abrir em nova janela",
+      "usedBy": "Usada por",
+      "place": "Local",
+      "skillId": "ID da habilidade",
+      "newName": "Novo ID da habilidade",
+      "create": "Criar",
+      "noFolderSkills": "{agent} não lê habilidades de pastas",
+      "source": "Origem",
+      "sources": {
+        "all": "Todas as origens",
+        "global": "Global",
+        "folders": "Pasta",
+        "agents": "Agente",
+        "builtin": "Integrada",
+        "bundled": "Incluída no {agent}"
+      },
+      "backupName": "{name} (minhas alterações)",
+      "partialLoadFailed": "{count, plural, one {Não foi possível ler # agente} other {Não foi possível ler # agentes}}: {reason}",
+      "retry": "Tentar novamente",
+      "empty": "Você ainda não tem habilidades próprias",
+      "confirmDelete": {
+        "one": "Excluir “{name}”?",
+        "many": "{count, plural, one {Excluir # habilidade?} other {Excluir # habilidades?}}",
+        "libraryBody": "Também é removida dos agentes que a usam. Não é possível desfazer.",
+        "ownBody": "O seguinte será excluído do disco. Não é possível desfazer."
+      },
+      "deleteFailed": "{count, plural, one {Não foi possível excluir # habilidade} other {Não foi possível excluir # habilidades}}",
+      "unsaved": {
+        "title": "“{name}” tem alterações não salvas",
+        "stay": "Continuar editando",
+        "discard": "Sair sem salvar"
+      },
+      "saveAnyway": "Salvar mesmo assim",
+      "saveEmpty": "Esvaziar e salvar",
+      "saveAsk": {
+        "changed": "“{name}” foi alterada em outro lugar",
+        "changedUnreadable": "“{name}” foi alterada em outro lugar, e o conteúdo atual não pode ser lido (não está em UTF-8)",
+        "empty": "Esvaziar “{name}”?"
+      }
+    }
   }
 }

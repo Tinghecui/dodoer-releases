@@ -5990,8 +5990,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // still has to catch up, but a toast for a notice from ten minutes ago
       // is noise, and it already fired once if this client was watching.
       const quiet = echo || envelopeEffectsMutedRef.current > 0
-      // Audible cue for the events the user opted into (Settings → General →
-      // notification sounds). One call for the whole catalogue rather than a
+      // Audible cue for the events the user opted into (Settings →
+      // Notifications, the Sound column). One call for the whole catalogue rather than a
       // line per case: the mapping — including which events are cues at all —
       // lives in `soundEventIdForEnvelope`, alongside the preference schema it
       // mirrors. Off unless configured, and self-throttling, so this is a

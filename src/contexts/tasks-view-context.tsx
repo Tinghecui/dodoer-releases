@@ -153,7 +153,7 @@ export function TasksViewProvider({ children }: { children: ReactNode }) {
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [refetch])
 
-  // The sidebar rows and the bell mark a headless task session (a merge, or a
+  // The sidebar rows and the Working tab mark a headless task session (a merge, or a
   // run at awaiting_input) that waits on the user (#167) from this list — the
   // one place the client learns of it before anyone attaches to the session.
   // The rows also learn which conversations belong to a canceled task, so

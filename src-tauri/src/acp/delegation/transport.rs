@@ -654,7 +654,7 @@ pub enum DispatchOp {
         user_authorization: String,
     },
     /// `watch_sessions`（#1910）：把会话加进（`add`）或移出（`remove`）巡检名单
-    /// （「调度」标签），都不给时只列名单。
+    /// （移出的留着「调度」标签），都不给时只列名单。
     WatchSessions {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         add: Vec<i32>,

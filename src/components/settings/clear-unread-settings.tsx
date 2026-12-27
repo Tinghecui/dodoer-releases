@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { MailCheck } from "lucide-react"
 import { toast } from "sonner"
 
+import { ScopeMark } from "@/components/settings/scope-mark"
 import { SettingsSection } from "@/components/shared/settings-section"
 import {
   AlertDialog,
@@ -34,6 +35,8 @@ export function ClearUnreadSettingsSection() {
       icon={MailCheck}
       title={t("title")}
       description={t("description")}
+      // 哪些会话看过了，记在这台设备上
+      mark={<ScopeMark kind="device" />}
       control={
         <>
           <Button

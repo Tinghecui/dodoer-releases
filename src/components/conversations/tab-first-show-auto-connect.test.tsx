@@ -70,6 +70,7 @@ const stubs = vi.hoisted(() => {
     acp: {
       setActiveKey: vi.fn(),
       releaseActiveKey: vi.fn(),
+      registerSurfaceReconnect: vi.fn(() => () => {}),
       touchActivity: vi.fn(),
       detach: vi.fn().mockResolvedValue(undefined),
     },

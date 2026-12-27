@@ -8,7 +8,7 @@ import en from "@/i18n/messages/en.json"
 // 点到的那一项马上显示选中；打开后预取所有分类
 
 const state = vi.hoisted(() => ({
-  pathname: "/settings/general",
+  pathname: "/settings/terminal",
   router: {
     push: vi.fn(),
     replace: vi.fn(),
@@ -30,6 +30,7 @@ vi.mock("@/components/layout/app-title-bar", () => ({
 }))
 vi.mock("@/components/ui/app-toaster", () => ({ AppToaster: () => null }))
 
+import { guardLeave } from "@/lib/leave-guard"
 import { SettingsShell } from "./settings-shell"
 
 function stubMatchMedia(matches: boolean) {
@@ -56,15 +57,33 @@ const navButton = (key: keyof typeof en.SettingsShell.nav) =>
   screen.getByRole("button", { name: en.SettingsShell.nav[key] })
 
 beforeEach(() => {
-  state.pathname = "/settings/general"
+  state.pathname = "/settings/terminal"
   for (const fn of Object.values(state.router)) fn.mockReset()
-  window.history.replaceState({}, "", "/settings/general?remoteConnectionId=3")
+  window.history.replaceState({}, "", "/settings/terminal?remoteConnectionId=3")
 })
 
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   window.history.replaceState({}, "", "/")
+})
+
+describe("页面上有没保存的改动", () => {
+  it("点别的分类先问，答应了才换页", () => {
+    render(shell())
+    let proceed: (() => void) | null = null
+    const release = guardLeave({
+      unsaved: () => true,
+      ask: (go) => {
+        proceed = go
+      },
+    })
+    fireEvent.click(navButton("appearance"))
+    expect(state.router.push).not.toHaveBeenCalled()
+    act(() => proceed?.())
+    expect(state.router.push).toHaveBeenCalledTimes(1)
+    release()
+  })
 })
 
 describe("切分类（navigateTo）", () => {
@@ -89,16 +108,61 @@ describe("切分类（navigateTo）", () => {
   })
 })
 
+describe("已经在这一页，再点菜单里的它", () => {
+  const at = (url: string) => {
+    state.pathname = url.split("?")[0]
+    window.history.replaceState({}, "", url)
+    render(shell())
+  }
+
+  it("「智能体」停在「模型供应商」标签：回到第一个标签，不加历史，别的参数留着", () => {
+    at("/settings/agents?remoteConnectionId=3&tab=providers")
+    fireEvent.click(navButton("agents"))
+    expect(state.router.replace.mock.calls).toEqual([
+      ["/settings/agents?remoteConnectionId=3"],
+    ])
+    expect(state.router.push).not.toHaveBeenCalled()
+  })
+
+  it("有没保存的改动时先问", () => {
+    at("/settings/agents?tab=providers")
+    let proceed: (() => void) | null = null
+    const release = guardLeave({
+      unsaved: () => true,
+      ask: (go) => {
+        proceed = go
+      },
+    })
+    fireEvent.click(navButton("agents"))
+    const asked = state.router.replace.mock.calls.length
+    act(() => proceed?.())
+    release()
+    expect(asked).toBe(0)
+    expect(state.router.replace.mock.calls).toEqual([["/settings/agents"]])
+  })
+
+  // 「技能」的标签不跟着地址走，只换地址会对不上
+  it.each([
+    ["agents", "/settings/agents?agent=codex"],
+    ["skills", "/settings/skills?tab=mine"],
+  ] as const)("「%s」%s：不动", (key, url) => {
+    at(url)
+    fireEvent.click(navButton(key))
+    expect(state.router.replace).not.toHaveBeenCalled()
+    expect(state.router.push).not.toHaveBeenCalled()
+  })
+})
+
 describe("点到的分类马上显示选中", () => {
   it("点击后不等路由变化就是选中，原来那项不再选中", () => {
     stubMatchMedia(true)
     render(shell())
-    expect(navButton("general")).toHaveAttribute("aria-current", "page")
+    expect(navButton("terminal")).toHaveAttribute("aria-current", "page")
     fireEvent.click(navButton("appearance"))
-    // 路由还没变（pathname 还是 general）
+    // 路由还没变（pathname 还是 terminal）
     expect(navButton("appearance")).toHaveAttribute("aria-current", "page")
     expect(navButton("appearance")).toHaveAttribute("data-variant", "secondary")
-    expect(navButton("general")).not.toHaveAttribute("aria-current")
+    expect(navButton("terminal")).not.toHaveAttribute("aria-current")
   })
 
   it("导航一直没落地：过一会儿回到实际的分类", () => {
@@ -110,7 +174,7 @@ describe("点到的分类马上显示选中", () => {
     act(() => {
       vi.advanceTimersByTime(5_000)
     })
-    expect(navButton("general")).toHaveAttribute("aria-current", "page")
+    expect(navButton("terminal")).toHaveAttribute("aria-current", "page")
     expect(navButton("appearance")).not.toHaveAttribute("aria-current")
   })
 
@@ -119,9 +183,9 @@ describe("点到的分类马上显示选中", () => {
     const view = render(shell())
     fireEvent.click(navButton("appearance"))
     // 路由落到了别的页（比如被重定向）
-    state.pathname = "/settings/system"
+    state.pathname = "/settings/logs"
     view.rerender(shell())
-    expect(navButton("system")).toHaveAttribute("aria-current", "page")
+    expect(navButton("logs")).toHaveAttribute("aria-current", "page")
     expect(navButton("appearance")).not.toHaveAttribute("aria-current")
   })
 })
@@ -132,7 +196,7 @@ describe("预取分类", () => {
     const view = render(shell())
     const prefetched = state.router.prefetch.mock.calls.map((c) => c[0])
     expect(prefetched).toContain("/settings/appearance")
-    expect(prefetched).toContain("/settings/system")
+    expect(prefetched).toContain("/settings/logs")
     expect(prefetched).toContain("/settings/agents")
     expect(new Set(prefetched).size).toBe(prefetched.length)
     const count = state.router.prefetch.mock.calls.length

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  dataIsOnServer,
   hasServerSettings,
-  scopeBadgeKind,
   settingsTargetFor,
 } from "./settings-scope"
 
@@ -50,24 +50,16 @@ describe("hasServerSettings", () => {
   })
 })
 
-describe("scopeBadgeKind", () => {
-  const remoteTarget = settingsTargetFor("tauri", { mode: "child" }, remote)
-  const child = settingsTargetFor("tauri", { mode: "child" }, null)
-  const embedded = settingsTargetFor("tauri", { mode: "embedded" }, null)
-
-  it("远端窗口里的界面语言标成本机和远端各存一份", () => {
-    expect(scopeBadgeKind(remoteTarget, "app-everywhere")).toBe("app-server")
-    expect(scopeBadgeKind(child, "app-everywhere")).toBe("both")
-    expect(scopeBadgeKind(embedded, "app-everywhere")).toBe("hidden")
-    expect(
-      scopeBadgeKind(settingsTargetFor("web", null, null), "app-everywhere")
-    ).toBe("server")
-  })
-
-  it("代理这类设置在远端窗口里只标服务器", () => {
-    expect(scopeBadgeKind(remoteTarget, "both")).toBe("server")
-    expect(scopeBadgeKind(child, "both")).toBe("both")
-    expect(scopeBadgeKind(remoteTarget, "server")).toBe("server")
-    expect(scopeBadgeKind(embedded, "server")).toBe("hidden")
+describe("dataIsOnServer", () => {
+  it("is true in a browser and in a window bound to a server", () => {
+    expect(dataIsOnServer(settingsTargetFor("web", null, null))).toBe(true)
+    for (const mode of ["child", "embedded", "client"] as const) {
+      expect(dataIsOnServer(settingsTargetFor("tauri", { mode }, remote))).toBe(
+        true
+      )
+      expect(dataIsOnServer(settingsTargetFor("tauri", { mode }, null))).toBe(
+        false
+      )
+    }
   })
 })

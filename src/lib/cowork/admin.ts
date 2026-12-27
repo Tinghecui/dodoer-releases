@@ -9,6 +9,7 @@
 //
 // 初始密码只交给调用的组件，这里不存、不打日志。
 
+import { isCcrVersion } from "@/lib/cowork/ccr-version"
 import { useEffect, useState } from "react"
 import { getTransport } from "@/lib/transport"
 import {
@@ -73,6 +74,12 @@ export interface AdminCcr {
   binding: AdminCcrBinding | null
   /** 能不能「用我的 ccr」：服务器支持、调用的管理员自己绑好了中继账户时为真。 */
   bindable: boolean
+  /** 中继现在提供的最新版本；没查到、服务器太老不回这个字段时为 null。 */
+  latest: string | null
+  /** 服务器回不回 `latest`（太老的不回）。 */
+  latestKnown: boolean
+  /** 最近一次去问中继没问成。`latest` 是空的又不是这个，就是还没查完。 */
+  latestError: boolean
 }
 
 /** ccr 的绑定（#2071）：员工自己绑的（`self`），或者管理员替他绑的（`admin`）。 */
@@ -207,6 +214,9 @@ export function normalizeAdminCcr(raw: unknown): AdminCcr {
     installing: r.installing === true,
     binding: ccrBinding(r.binding),
     bindable: r.bindable === true,
+    latest: isCcrVersion(r.latest) ? r.latest : null,
+    latestKnown: "latest" in r,
+    latestError: r.latestError === true,
   }
 }
 
@@ -385,6 +395,114 @@ export async function adminGroupLeaderSet(
   )
 }
 
+// ─── 全机的智能体（抢先版 7b）───────────────────────────────────────────────
+
+/**
+ * 控制面能在团队管理里替员工配 AI 账户、装 / 升级全机智能体时，`status` 的
+ * `capabilities` 里有它；老控制面没有，这两样就不画。
+ */
+export const ADMIN_AGENTS_CAPABILITY = "admin_agents"
+
+export interface AdminAgentCli {
+  cli: string
+  version: string | null
+  /** npm 上的最新版：没查（轮询进度时不查）、查不到时为 null。 */
+  latest: string | null
+}
+
+export interface AdminAgentAdapter {
+  cli: string
+  version: string | null
+  /** 这一版 codeg 用的版本。 */
+  pinned: string | null
+}
+
+/** 最近一次全机安装。 */
+export interface AdminAgentsInstall {
+  /** `running`、`ok`、`failed`。 */
+  state: string
+  by: string | null
+  startedAt: string | null
+  /** 服务端写好的一句结论（没装上时带原因）。 */
+  summary: string | null
+  error: string | null
+}
+
+export interface AdminAgents {
+  clis: AdminAgentCli[]
+  adapters: AdminAgentAdapter[]
+  install: AdminAgentsInstall | null
+}
+
+function strOrNull(raw: unknown): string | null {
+  return str(raw) || null
+}
+
+function agentCli(raw: unknown): AdminAgentCli | null {
+  const r = obj(raw)
+  const cli = str(r.cli)
+  if (!cli) return null
+  return { cli, version: strOrNull(r.version), latest: strOrNull(r.latest) }
+}
+
+function agentAdapter(raw: unknown): AdminAgentAdapter | null {
+  const r = obj(raw)
+  const cli = str(r.cli)
+  if (!cli) return null
+  return { cli, version: strOrNull(r.version), pinned: strOrNull(r.pinned) }
+}
+
+export function normalizeAdminAgentsInstall(
+  raw: unknown
+): AdminAgentsInstall | null {
+  const r = obj(raw)
+  const state = str(r.state)
+  if (!state) return null
+  return {
+    state,
+    by: strOrNull(r.by),
+    startedAt: strOrNull(r.startedAt),
+    summary: strOrNull(r.summary),
+    error: strOrNull(r.error),
+  }
+}
+
+export function normalizeAdminAgents(raw: unknown): AdminAgents {
+  const r = obj(raw)
+  return {
+    clis: compact(arr(r.clis).map(agentCli)),
+    adapters: compact(arr(r.adapters).map(agentAdapter)),
+    install: normalizeAdminAgentsInstall(r.install),
+  }
+}
+
+/**
+ * 全机智能体的版本和最近一次安装。`latest` 为真才让服务端上网查最新版
+ * （打开页面、手动刷新时），要等 npm，用长超时；装的时候轮询进度不带。
+ */
+export async function adminAgents(latest = false): Promise<AdminAgents> {
+  return normalizeAdminAgents(
+    latest
+      ? await callCoworkAdmin("agents", { latest: true }, ADMIN_LONG_TIMEOUT_MS)
+      : await callCoworkAdmin("agents")
+  )
+}
+
+/**
+ * 全机装 / 升级（`{ 名字: 版本 }`）：服务端在后台装，马上回 `running`，
+ * 接着用 `adminAgents()` 看进度。已经有一次在装时服务端回 `conflict`。
+ */
+export async function adminAgentsInstall(
+  packages: Record<string, string>
+): Promise<AdminAgentsInstall | null> {
+  const raw = await callCoworkAdmin(
+    "agents_install",
+    { packages },
+    ADMIN_LONG_TIMEOUT_MS
+  )
+  return normalizeAdminAgentsInstall(obj(raw).install)
+}
+
 // ─── 谁能进「团队管理」 ───────────────────────────────────────────────────────
 
 /**
@@ -398,15 +516,21 @@ export function canManageTeam(status: CoworkTeamStatus | null): boolean {
   return status.enabled && status.leaderOf.length > 0
 }
 
-/** 这个窗口探到的结果：能进时是 `status`，不能进时是 null。 */
-let accessProbe: Promise<CoworkTeamStatus | null> | null = null
+/** 能进团队管理时探到的 `status`，加上这台控制面给的能力（`capabilities`）。 */
+export interface TeamAdminAccess extends CoworkTeamStatus {
+  capabilities: string[]
+}
 
-function probeTeamAdminAccess(): Promise<CoworkTeamStatus | null> {
+/** 这个窗口探到的结果：能进时是 `status`，不能进时是 null。 */
+let accessProbe: Promise<TeamAdminAccess | null> | null = null
+
+function probeTeamAdminAccess(): Promise<TeamAdminAccess | null> {
   accessProbe ??= teamStatusRaw().then(
     (raw) => {
       if (isSignedOut(raw)) return null
       const status = normalizeTeamStatus(raw)
-      return canManageTeam(status) ? status : null
+      if (!canManageTeam(status)) return null
+      return { ...status, capabilities: status.capabilities ?? [] }
     },
     () => null
   )
@@ -422,8 +546,8 @@ export function resetTeamAdminAccessForTests(): void {
  * `status`，同一个窗口里几处一起用只探一次。还在探时是 `undefined`；
  * 调不通、登录过期、没有管理权限时是 null；能进时是 `status`。
  */
-export function useTeamAdminAccess(): CoworkTeamStatus | null | undefined {
-  const [access, setAccess] = useState<CoworkTeamStatus | null | undefined>(
+export function useTeamAdminAccess(): TeamAdminAccess | null | undefined {
+  const [access, setAccess] = useState<TeamAdminAccess | null | undefined>(
     undefined
   )
   useEffect(() => {

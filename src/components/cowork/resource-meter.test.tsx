@@ -40,15 +40,23 @@ function raw(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function renderMeter(locale: "en" | "zh-CN" = "en") {
+function renderMeter(locale: "en" | "zh-CN" = "en", narrow = false) {
   return render(
     <NextIntlClientProvider locale={locale} messages={{}}>
-      <ResourceMeter />
+      <ResourceMeter narrow={narrow} />
     </NextIntlClientProvider>
   )
 }
 
 const q = (sel: string) => document.querySelector(sel)
+/** One of the button's two forms; CSS shows one of them (`data-narrow`). */
+const form = (name: "wide" | "narrow") => {
+  const el = q(`[data-meter-form="${name}"]`)
+  if (!el) throw new Error(`no ${name} form`)
+  return el
+}
+const bars = (el: Element) => el.querySelectorAll("[data-meter-bar]").length
+const COLOUR = /text-(amber|red|yellow)-/
 const rows = () =>
   [...document.querySelectorAll("[data-resource-row]")].map(
     (row) => row.textContent
@@ -112,16 +120,103 @@ describe("ResourceMeter", () => {
     expect(rows()).toEqual(["Disk60.0 / 100 GB40.0 GB free · /home/ann"])
   })
 
-  it("shows memory at a glance and says the rest in its label", async () => {
+  it("writes both figures out, each with its name", async () => {
     env.call.mockResolvedValue(raw())
     renderMeter()
     const button = await screen.findByRole("button", {
       name: "System resources (Server) · CPU 12% · Memory 75%",
     })
-    expect(button).toHaveTextContent("75%")
+    expect(form("wide").textContent).toBe("CPU12%Memory75%")
+    expect(bars(form("wide"))).toBe(0)
     expect(button).toHaveAttribute("data-pressure", "normal")
     expect(button.querySelector("svg")).toBeNull()
     expect(env.notify).not.toHaveBeenCalled()
+  })
+
+  it("has a narrow form: a bar for each figure, with its number", async () => {
+    env.call.mockResolvedValue(raw())
+    renderMeter("zh-CN")
+    await screen.findByRole("button")
+    expect(form("wide").textContent).toBe("CPU12%内存75%")
+    expect(form("narrow").textContent).toBe("12%75%")
+    expect(bars(form("narrow"))).toBe(2)
+  })
+
+  it("shows one form at a time, and never wraps", async () => {
+    env.call.mockResolvedValue(raw())
+    renderMeter()
+    const button = await screen.findByRole("button")
+    expect(button).toHaveClass("group/meter", "whitespace-nowrap", "shrink-0")
+    expect(form("wide")).toHaveClass("flex", "group-data-narrow/meter:hidden")
+    expect(form("narrow")).toHaveClass("hidden", "group-data-narrow/meter:flex")
+  })
+
+  it("keeps room for 100% beside every number, so it does not jump", async () => {
+    env.call.mockResolvedValue(raw())
+    renderMeter()
+    const button = await screen.findByRole("button")
+    expect(button).toHaveClass("tabular-nums")
+    const figures = button.querySelectorAll("[data-meter-figure]")
+    expect([...figures].map((el) => el.textContent)).toEqual([
+      "12%",
+      "75%",
+      "12%",
+      "75%",
+    ])
+    for (const el of figures) {
+      expect(el).toHaveClass("before:content-['100%']", "before:invisible")
+      // A button centres its text: the number would drift off its label.
+      expect(el).toHaveClass("text-start")
+    }
+  })
+
+  it("writes a dash for the one figure that is missing", async () => {
+    env.call.mockResolvedValue(raw({ cpu: null }))
+    const view = renderMeter()
+    await screen.findByRole("button")
+    expect(form("wide").textContent).toBe("CPU—Memory75%")
+    expect(form("narrow").textContent).toBe("—75%")
+    view.unmount()
+    resetSystemResourcesForTests()
+    env.call.mockResolvedValue(raw({ memory: null }))
+    renderMeter()
+    await screen.findByRole("button")
+    expect(form("wide").textContent).toBe("CPU12%Memory—")
+    expect(form("narrow").textContent).toBe("12%—")
+  })
+
+  it("does not colour a busy CPU", async () => {
+    env.call.mockResolvedValue(
+      raw({ cpu: { usage_percent: 100, cores: 8, load_average: null } })
+    )
+    renderMeter()
+    const button = await screen.findByRole("button")
+    expect(form("wide").textContent).toBe("CPU100%Memory75%")
+    expect(button.innerHTML).not.toMatch(COLOUR)
+    expect(button.querySelector("svg")).toBeNull()
+  })
+
+  it("puts the warning sign and colour on memory alone, in both forms", async () => {
+    env.call.mockResolvedValue(
+      raw({
+        cpu: { usage_percent: 100, cores: 8, load_average: null },
+        memory: { total_bytes: 8 * GIB, available_bytes: GIB / 4 },
+        memory_pressure: "critical",
+      })
+    )
+    renderMeter()
+    await screen.findByRole("button")
+    for (const name of ["wide", "narrow"] as const) {
+      const [cpu, memory] = [...form(name).children]
+      expect(cpu.textContent).toContain("100%")
+      expect(cpu.outerHTML).not.toMatch(COLOUR)
+      expect(cpu.querySelector("svg")).toBeNull()
+      expect(memory.textContent).toContain("97%")
+      expect(memory.querySelector("svg")).toHaveClass("text-red-500")
+      expect(memory.querySelector("[data-meter-figure]")).toHaveClass(
+        "text-red-500"
+      )
+    }
   })
 
   it("opens to CPU, memory, swap and disk", async () => {
@@ -228,5 +323,160 @@ describe("ResourceMeter", () => {
       "This workspace3.0 GBIts own processes: agents, terminals, builds"
     )
     expect(rows()).toContain("Memory limit3.8 / 4.0 GB")
+  })
+})
+
+/** A row like the sidebar foot: a neighbour that gives way, then the meter's
+ *  own group. jsdom lays nothing out, so the widths are worked out here. */
+describe("ResourceMeter picks the form that fits its row", () => {
+  const WIDE = 130
+  const NARROW = 80
+  let row = 0
+  let neighbour = 0
+  let observers: { fire: () => void; targets: Element[] }[] = []
+  const RealResizeObserver = globalThis.ResizeObserver
+  const scrollWidth = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "scrollWidth"
+  )
+
+  const meterWidth = () =>
+    q("[data-resource-meter]")?.hasAttribute("data-narrow") ? NARROW : WIDE
+
+  beforeEach(() => {
+    observers = []
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        const width =
+          this.getAttribute("data-testid") === "neighbour"
+            ? Math.max(Math.min(neighbour, row - meterWidth()), 0)
+            : 0
+        return { width } as DOMRect
+      }
+    )
+    Object.defineProperty(Element.prototype, "scrollWidth", {
+      configurable: true,
+      get: () => Math.max(row, meterWidth()),
+    })
+    globalThis.ResizeObserver = class {
+      private readonly entry: (typeof observers)[number]
+      constructor(callback: ResizeObserverCallback) {
+        const self = this as unknown as ResizeObserver
+        this.entry = { fire: () => callback([], self), targets: [] }
+        observers.push(this.entry)
+      }
+      // A browser reports a node as it starts observing it.
+      observe(target: Element) {
+        this.entry.targets.push(target)
+        this.entry.fire()
+      }
+      unobserve() {}
+      disconnect() {
+        this.entry.targets = []
+      }
+    }
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    globalThis.ResizeObserver = RealResizeObserver
+    if (scrollWidth) {
+      Object.defineProperty(Element.prototype, "scrollWidth", scrollWidth)
+    }
+  })
+
+  function Row({ narrow, extra }: { narrow?: boolean; extra?: string }) {
+    return (
+      <NextIntlClientProvider locale="en" messages={{}}>
+        <div data-resource-meter-row="">
+          <span data-testid="neighbour" />
+          <div>
+            {extra && <span>{extra}</span>}
+            <ResourceMeter narrow={narrow} />
+          </div>
+        </div>
+      </NextIntlClientProvider>
+    )
+  }
+  const resized = () =>
+    observers.filter((o) => o.targets.length > 0).forEach((o) => o.fire())
+  const isNarrow = () => q("[data-resource-meter]")?.hasAttribute("data-narrow")
+
+  it("is wide when the row has room for everything", async () => {
+    env.call.mockResolvedValue(raw())
+    row = 300
+    neighbour = 100
+    render(<Row />)
+    await screen.findByRole("button")
+    expect(isNarrow()).toBe(false)
+  })
+
+  it("is narrow when wide would squeeze its neighbour, and follows the row", async () => {
+    env.call.mockResolvedValue(raw())
+    row = 220
+    neighbour = 100
+    render(<Row />)
+    await screen.findByRole("button")
+    expect(isNarrow()).toBe(true)
+    row = 230
+    resized()
+    expect(isNarrow()).toBe(false)
+    row = 229
+    resized()
+    expect(isNarrow()).toBe(true)
+  })
+
+  it("does not take even part of a pixel: that already cuts the text", async () => {
+    env.call.mockResolvedValue(raw())
+    row = 229.7
+    neighbour = 100
+    render(<Row />)
+    await screen.findByRole("button")
+    expect(isNarrow()).toBe(true)
+  })
+
+  it("is narrow when wide would spill out of the row", async () => {
+    env.call.mockResolvedValue(raw())
+    row = 100
+    neighbour = 0
+    render(<Row />)
+    await screen.findByRole("button")
+    expect(isNarrow()).toBe(true)
+  })
+
+  it("looks again when something in the row appears or changes", async () => {
+    env.call.mockResolvedValue(raw())
+    row = 240
+    neighbour = 100
+    const view = render(<Row />)
+    await screen.findByRole("button")
+    expect(isNarrow()).toBe(false)
+    // The row keeps its width; what stands in it does not.
+    neighbour = 120
+    view.rerender(<Row extra="new" />)
+    await vi.waitFor(() => expect(isNarrow()).toBe(true))
+  })
+
+  it("stays narrow where it is told to, whatever the room", async () => {
+    env.call.mockResolvedValue(raw())
+    row = 900
+    neighbour = 100
+    const view = render(<Row narrow />)
+    await screen.findByRole("button")
+    expect(isNarrow()).toBe(true)
+    expect(observers).toHaveLength(0)
+    view.rerender(<Row />)
+    expect(isNarrow()).toBe(false)
+  })
+
+  it("stops watching once it is gone", async () => {
+    env.call.mockResolvedValue(raw())
+    row = 300
+    neighbour = 100
+    const view = render(<Row />)
+    await screen.findByRole("button")
+    expect(observers.some((o) => o.targets.length > 0)).toBe(true)
+    view.unmount()
+    expect(observers.every((o) => o.targets.length === 0)).toBe(true)
   })
 })

@@ -2,14 +2,19 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { useUnsaved } from "@/hooks/use-unsaved"
 import en from "@/i18n/messages/en.json"
-import { navigateInPage, setInPageRouter } from "@/lib/in-page-navigation"
+import {
+  leaveInPage,
+  navigateInPage,
+  setInPageRouter,
+} from "@/lib/in-page-navigation"
 
 const media = vi.hoisted(() => ({ mobile: true, desktop: false }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => media.mobile }))
 vi.mock("@/lib/transport", () => ({ isDesktop: () => media.desktop }))
 
-import { MobileBackButton } from "./mobile-back-button"
+import { MobileBackButton, useMobileBackOverride } from "./mobile-back-button"
 
 const router = { push: vi.fn(), back: vi.fn() }
 let unregister: () => void = () => {}
@@ -119,5 +124,91 @@ describe("MobileBackButton（#1332）", () => {
       ])
     )
     expect(cls).not.toContain("after:-left-3")
+  })
+})
+
+/** 写着东西的一页；`takesOver`：自己接管返回按钮（技能编辑器这样写） */
+function Draft({
+  takesOver = false,
+  onDiscard = () => {},
+}: {
+  takesOver?: boolean
+  onDiscard?: () => void
+}) {
+  const { leave, leaving, confirm, cancel } = useUnsaved(true, onDiscard)
+  useMobileBackOverride(takesOver ? () => leave(leaveInPage) : null)
+  return leaving ? (
+    <div role="alertdialog">
+      <button onClick={cancel}>Keep editing</button>
+      <button onClick={confirm}>Leave</button>
+    </div>
+  ) : null
+}
+
+describe("MobileBackButton：页面上有没保存的字", () => {
+  const press = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }))
+  const question = () => screen.queryByRole("alertdialog")
+  const gone = () =>
+    router.back.mock.calls.length + router.push.mock.calls.length
+  function open(takesOver: boolean, onDiscard?: () => void) {
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <MobileBackButton />
+        <Draft takesOver={takesOver} onDiscard={onDiscard} />
+      </NextIntlClientProvider>
+    )
+  }
+
+  // 没有上一页：直接换到工作区，浏览器那边没有后退可拦。有上一页：没有
+  // Navigation API 的浏览器（jsdom 也没有）拦不了后退。两种都要按钮自己先问
+  describe.each([
+    ["没有上一页", 1],
+    ["有上一页，浏览器拦不了后退", 3],
+  ])("%s", (_, length) => {
+    it.each([
+      ["页面没接管返回按钮", false],
+      ["页面自己接管了返回按钮", true],
+    ])("%s：先问一次，「继续编辑」留下，答应了才走", (_name, takesOver) => {
+      historyLength = length
+      const discarded = vi.fn()
+      open(takesOver, discarded)
+
+      press("Back")
+      expect(gone()).toBe(0)
+      expect(question()).not.toBeNull()
+      press("Keep editing")
+      expect(question()).toBeNull()
+      expect(gone()).toBe(0)
+      expect(discarded).not.toHaveBeenCalled()
+
+      press("Back")
+      press("Leave")
+      // 答应了就走，不接着再问一遍
+      expect(question()).toBeNull()
+      expect(discarded).toHaveBeenCalledTimes(1)
+      expect(gone()).toBe(1)
+      if (length > 1) expect(router.back).toHaveBeenCalledTimes(1)
+      else expect(router.push).toHaveBeenCalledWith("/workspace")
+    })
+  })
+
+  it("页面接管返回按钮做别的（回到列表）：不问，也不离开", () => {
+    const toList = vi.fn()
+    function Detail() {
+      useMobileBackOverride(toList)
+      return null
+    }
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <MobileBackButton />
+        <Detail />
+        <Draft />
+      </NextIntlClientProvider>
+    )
+    press("Back")
+    expect(toList).toHaveBeenCalledTimes(1)
+    expect(question()).toBeNull()
+    expect(gone()).toBe(0)
   })
 })

@@ -106,6 +106,17 @@ pub fn spawn_startup_housekeeping(
     // 头脑风暴（#2067）：目录已经在就重写内置规矩，同样只写一个小文件。
     crate::commands::brainstorm::on_startup(conn, data_dir);
 
+    // Claude Code's env, moved once out of the official settings file into the
+    // agent settings. A launch before this is done waits for it.
+    tokio::spawn(crate::commands::claude_settings::move_over_at_startup(
+        conn.clone(),
+    ));
+
+    // Claude Code's skills dir follows its launch environment, which lives in
+    // the agent settings.
+    crate::acp::claude_skill_dirs::install(conn.clone());
+    tokio::spawn(crate::acp::claude_skill_dirs::refresh());
+
     // Bundled expert skills into the central store (`~/.codeg/skills/`).
     tokio::spawn(async move {
         let report = crate::commands::experts::ensure_central_experts_installed().await;
@@ -352,8 +363,9 @@ pub fn start_delegation_service(
         }),
         dispatch_sessions.clone(),
     );
-    // 调度员巡检（#1910）：盯着「调度」标签里的会话，有事或到了汇总的时候往调度员
-    // 当前对话里发一条「〔巡检〕」消息。名单在标签里，待发的只在内存。
+    // 调度员巡检（#1910）：盯着名单里的会话，有事或到了汇总的时候往调度员
+    // 当前对话里发一条「〔巡检〕」消息。名单在库里（带「调度」标签、还没移出的），待发的
+    // 只在内存。
     Arc::new(crate::commands::dispatch_watch::DispatchWatch::new(
         daemon.db(),
         daemon.data_dir.to_path_buf(),

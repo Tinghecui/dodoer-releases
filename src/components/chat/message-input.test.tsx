@@ -947,6 +947,25 @@ describe("MessageInput injectContent", () => {
     )
   })
 
+  it("takes an undone skill back out, and only that skill", async () => {
+    const { view, editor } = await mount({})
+    view.rerender(
+      tree({
+        injectContent: { text: "look", skill: { id: "tdd", label: "TDD" } },
+      })
+    )
+    const text = () => serializeDocToText(editor.state.doc)
+    await waitFor(() => expect(text()).toBe("/tdd look"))
+    const onInjectConsumed = vi.fn()
+    view.rerender(
+      tree({ onInjectConsumed, injectContent: { dropSkill: "other" } })
+    )
+    await waitFor(() => expect(onInjectConsumed).toHaveBeenCalledTimes(1))
+    expect(text()).toBe("/tdd look")
+    view.rerender(tree({ injectContent: { dropSkill: "tdd" } }))
+    await waitFor(() => expect(text()).toBe("look"))
+  })
+
   it("still replaces the whole document in the default mode", async () => {
     const { view, editor } = await mount({})
     act(() => {
@@ -956,6 +975,38 @@ describe("MessageInput injectContent", () => {
     await waitFor(() =>
       expect(serializeDocToText(editor.state.doc)).toBe("quick action prompt")
     )
+  })
+
+  // A home card whose skill had to be enabled first lands a while after the
+  // click.
+  it("a late card replaces the draft it was clicked on, not one written since", async () => {
+    const { view, editor } = await mount({})
+    const text = () => serializeDocToText(editor.state.doc)
+    const card = { text: "card prompt", skill: { id: "tdd", label: "TDD" } }
+    act(() => {
+      editor.commands.insertContent("there before")
+    })
+    view.rerender(
+      tree({ injectContent: { ...card, since: performance.now() + 1 } })
+    )
+    await waitFor(() => expect(text()).toBe("/tdd card prompt"))
+
+    act(() => {
+      editor.commands.clearContent()
+    })
+    const since = performance.now() - 1
+    act(() => {
+      editor.commands.insertContent("written meanwhile")
+    })
+    view.rerender(tree({ injectContent: { ...card, since } }))
+    await waitFor(() => expect(text()).toBe("/tdd written meanwhile"))
+
+    // Emptied again in the meantime: nothing to keep.
+    act(() => {
+      editor.commands.clearContent(true)
+    })
+    view.rerender(tree({ injectContent: { ...card, since } }))
+    await waitFor(() => expect(text()).toBe("/tdd card prompt"))
   })
 
   // A send handed back undelivered (a canvas card's prompt that bounced off a

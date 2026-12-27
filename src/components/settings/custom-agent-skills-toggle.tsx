@@ -29,6 +29,7 @@ import {
   acpPatchCustomAgent,
   type CustomAgentInfo,
 } from "@/lib/api"
+import { usePanelUnsaved } from "@/components/settings/panel-unsaved"
 
 const SHARED_STORE_SWITCH_ID = "custom-agent-skills-shared-store"
 const SKILLS_DIR_INPUT_ID = "custom-agent-skills-dir"
@@ -119,9 +120,10 @@ export function CustomAgentSkillsToggle({
     }
   }, [dirDraft, info])
 
-  if (!info) return null
+  const dirDirty = info !== null && dirDraft.trim() !== (info.skillsDir ?? "")
+  usePanelUnsaved(dirDirty)
 
-  const dirDirty = dirDraft.trim() !== (info.skillsDir ?? "")
+  if (!info) return null
 
   // The two declarations are one decision ("where does this agent read skills
   // from"), so they share a card and the hairline between them, rather than

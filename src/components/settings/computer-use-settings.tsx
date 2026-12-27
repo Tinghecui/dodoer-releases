@@ -36,6 +36,7 @@ import {
 import { toast } from "sonner"
 
 import { ComputerSettingsSection } from "@/components/settings/computer-settings"
+import { ScopeMarkLine } from "@/components/settings/scope-mark"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import {
   SettingsError,
@@ -96,7 +97,10 @@ export function ComputerUseSettings() {
     <ScrollArea className="h-full">
       <div className="w-full space-y-4 p-3 md:p-4">
         <section className="space-y-1">
-          <h1 className="text-sm font-semibold">{t("pageTitle")}</h1>
+          {/* 开关、驱动、权限和下面的选项都在提供电脑操作的那台机器上 */}
+          <ScopeMarkLine kind="account">
+            <h1 className="text-sm font-semibold">{t("pageTitle")}</h1>
+          </ScopeMarkLine>
           <p className="text-xs text-muted-foreground">
             {t("pageDescription")}
           </p>

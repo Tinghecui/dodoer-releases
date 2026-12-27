@@ -236,7 +236,7 @@ fn epoch_ms_to_utc(ms: u64) -> DateTime<Utc> {
 fn first_prompt_title(entries: &[TranscriptEntry]) -> Option<String> {
     let first = entries.iter().find(|e| e.k == EntryKind::Prompt)?;
     let text = prompt_text(&first.p);
-    let trimmed = text.trim();
+    let trimmed = crate::commands::dispatch_tools::without_ask_note(&text).trim();
     if trimmed.is_empty() {
         return None;
     }

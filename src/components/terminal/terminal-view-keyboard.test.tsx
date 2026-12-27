@@ -86,6 +86,11 @@ vi.mock("@xterm/xterm", () => ({
       addon.activate?.(this)
     }
     open() {}
+    parser = {
+      registerOscHandler() {
+        return { dispose() {} }
+      },
+    }
     attachCustomKeyEventHandler() {}
     // 选中内容发到聊天要用的几样；这里的测试不碰选区。
     buffer = { active: { viewportY: 0 } }

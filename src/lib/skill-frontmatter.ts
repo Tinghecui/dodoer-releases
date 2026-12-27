@@ -1,7 +1,5 @@
-// Shared SKILL.md frontmatter helpers, used by both the per-agent Skills editor
-// (`skills-settings.tsx`) and the Custom skill pack editor
-// (`custom-skills-settings.tsx`). Kept dependency-free so it can be unit-tested
-// in isolation.
+// Shared SKILL.md frontmatter helpers for the Skills settings page. Kept
+// dependency-free so they can be unit-tested in isolation.
 
 export interface FrontMatterField {
   key: string
@@ -72,4 +70,16 @@ description: What this skill does and when the agent should use it.
 Describe the workflow, steps, and any constraints here. The agent reads this
 file when the skill is invoked.
 `
+}
+
+/**
+ * `content` with its frontmatter `name:` set to `name`, for a copy and for the
+ * template of a new skill. Without a frontmatter `name:` nothing changes: the
+ * skill then goes by its folder's name already.
+ */
+export function setFrontMatterName(content: string, name: string): string {
+  const match = content.match(/^---\s*\r?\n[\s\S]*?\r?\n---/)
+  if (!match) return content
+  const head = match[0].replace(/^name:[^\r\n]*/m, () => `name: ${name}`)
+  return head + content.slice(match[0].length)
 }

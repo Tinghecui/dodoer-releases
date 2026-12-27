@@ -1,4 +1,11 @@
-import { act, render, waitFor, cleanup } from "@testing-library/react"
+import { type ReactElement } from "react"
+import {
+  act,
+  render as rtlRender,
+  waitFor,
+  cleanup,
+} from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
 import {
   afterEach,
   beforeEach,
@@ -26,9 +33,24 @@ vi.mock("@/contexts/tab-context", () => ({
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ subscribe: async () => () => {} }),
 }))
-vi.mock("@/lib/deep-link", () => ({ takePendingDeepLink: async () => null }))
+vi.mock("@/lib/deep-link", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/deep-link")>()),
+  takePendingDeepLink: async () => null,
+}))
 
+import { conversationDeepLinkPath } from "@/lib/deep-link"
+import enMessages from "@/i18n/messages/en.json"
+import zhMessages from "@/i18n/messages/zh-CN.json"
 import { DeepLinkBootstrap } from "./deep-link-bootstrap"
+
+// zh-CN on purpose: the two failure toasts used to be hard-coded English.
+function render(ui: ReactElement) {
+  return rtlRender(
+    <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+      {ui}
+    </NextIntlClientProvider>
+  )
+}
 
 const CONVERSATION = {
   id: 42,
@@ -93,8 +115,80 @@ describe("DeepLinkBootstrap", () => {
     })
     render(<DeepLinkBootstrap />)
 
-    await waitFor(() => expect(h.toastError).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(h.toastError).toHaveBeenCalledWith("链接里的会话找不到了")
+    )
     expect(tabs.openTab).not.toHaveBeenCalled()
+  })
+
+  it("reports a folder it could not open, in the user's language", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    act(() => {
+      useAppWorkspaceStore.setState({
+        foldersHydrated: true,
+        conversationsLoading: false,
+        conversations: [CONVERSATION],
+        folders: [],
+        addFolderToWorkspaceById: vi.fn(async () => {
+          throw new Error("offline")
+        }),
+      })
+    })
+    render(<DeepLinkBootstrap />)
+
+    await waitFor(() =>
+      expect(h.toastError).toHaveBeenCalledWith("打不开链接里的文件夹")
+    )
+    expect(tabs.openTab).not.toHaveBeenCalled()
+    vi.restoreAllMocks()
+  })
+
+  it("reports in the language chosen while the link was still loading", async () => {
+    const tree = (locale: "en" | "zh-CN") => (
+      <NextIntlClientProvider
+        locale={locale}
+        messages={locale === "en" ? enMessages : zhMessages}
+      >
+        <DeepLinkBootstrap />
+      </NextIntlClientProvider>
+    )
+    const view = rtlRender(tree("en"))
+    view.rerender(tree("zh-CN"))
+    act(() => {
+      useAppWorkspaceStore.setState({
+        foldersHydrated: true,
+        conversationsLoading: false,
+      })
+    })
+    await waitFor(() =>
+      expect(h.toastError).toHaveBeenCalledWith("链接里的会话找不到了")
+    )
+  })
+
+  // The sidebar's "Open in new tab" builds its address with
+  // `conversationDeepLinkPath`; whatever it writes must open here.
+  it("opens the address the sidebar menu builds", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      conversationDeepLinkPath({
+        folderId: 7,
+        conversationId: 42,
+        agent: "grok",
+      })
+    )
+    act(() => {
+      useAppWorkspaceStore.setState({
+        foldersHydrated: true,
+        conversationsLoading: false,
+        conversations: [CONVERSATION],
+      })
+    })
+    render(<DeepLinkBootstrap />)
+
+    await waitFor(() =>
+      expect(tabs.openTab).toHaveBeenCalledWith(7, 42, "grok", true)
+    )
   })
 
   // The conversation list is global, but `addFolderToWorkspaceById` awaits a

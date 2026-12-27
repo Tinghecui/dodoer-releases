@@ -128,12 +128,110 @@ fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, AppCommandError> {
     }
 }
 
-/// Writes the one key into `path`, keeping every other key. The new text
+/// Writes the one key into `path`, keeping every other key.
+fn set_forever(path: &Path) -> Result<(), AppCommandError> {
+    update_settings(path, |object| {
+        object.insert(SETTING.to_string(), serde_json::json!(FOREVER_DAYS));
+    })
+    .map(|_| ())
+}
+
+/// The bytes after a UTF-8 byte order mark, which Claude Code accepts.
+pub(crate) fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+/// Applies `edit` to the settings object in `path` and returns whether that
+/// changed it; an edit that changes nothing writes nothing. The new text
 /// goes to a temp file beside the target that is renamed over it, so a crash
 /// never leaves half a file; the rename happens only while the file still
 /// holds the bytes this save read. A symlinked file is written at its target,
-/// so the link stays.
-fn set_forever(path: &Path) -> Result<(), AppCommandError> {
+/// so the link stays. A file that is not a JSON object is left as it is, and
+/// that is an error.
+pub(crate) fn update_settings(
+    path: &Path,
+    mut edit: impl FnMut(&mut serde_json::Map<String, serde_json::Value>),
+) -> Result<bool, AppCommandError> {
+    for _ in 0..UPDATE_ATTEMPTS {
+        let Some(staged) = stage_settings(path, &mut edit)? else {
+            return Ok(false);
+        };
+        if staged.commit()? {
+            return Ok(true);
+        }
+    }
+    Err(AppCommandError::io_error(format!(
+        "{} kept changing while it was saved; try again",
+        path.display()
+    )))
+}
+
+/// The new text of a settings file, in a temp file beside it. Dropped, it is
+/// gone and the settings file is as it was.
+#[derive(Debug)]
+pub(crate) struct StagedSettings {
+    target: PathBuf,
+    before: Option<Vec<u8>>,
+    file: tempfile::NamedTempFile,
+}
+
+impl StagedSettings {
+    /// Renames the new text over the settings file. `false`, and nothing
+    /// written, when that file changed since the text was worked out.
+    pub(crate) fn commit(self) -> Result<bool, AppCommandError> {
+        if read_existing(&self.target)? != self.before {
+            return Ok(false);
+        }
+        self.file
+            .persist(&self.target)
+            .map_err(|e| io_failed("Cannot write", &self.target, e.error))?;
+        Ok(true)
+    }
+}
+
+/// Temp files of [`stage_settings`]: this, the process, a mark of this run of
+/// it, and what makes the name new.
+const TEMP_PREFIX: &str = ".settings.json.codeg-";
+
+/// Sets this run apart from an earlier one with the same process id: a restart
+/// in place keeps it, and so may a container.
+static THIS_RUN: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| uuid::Uuid::new_v4().simple().to_string());
+
+/// Removes the temp files a killed codeg left beside the settings file `path`:
+/// they hold all of its text. A running codeg's stay, and so does everything
+/// else in the folder.
+pub(crate) fn clear_killed_saves(path: &Path) {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let entries = target.parent().and_then(|dir| std::fs::read_dir(dir).ok());
+    for entry in entries.into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some((pid, run)) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(TEMP_PREFIX)?.split_once('-'))
+        else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        let left = if pid == std::process::id() {
+            !run.starts_with(THIS_RUN.as_str())
+        } else {
+            crate::cli_run::discovery::pid_is_dead(pid)
+        };
+        if left {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The first half of [`update_settings`], everything that can fail for want of
+/// permission or space; `None` when `edit` changes nothing.
+pub(crate) fn stage_settings(
+    path: &Path,
+    edit: &mut impl FnMut(&mut serde_json::Map<String, serde_json::Value>),
+) -> Result<Option<StagedSettings>, AppCommandError> {
     use std::io::Write;
 
     let mut target = path.to_path_buf();
@@ -143,59 +241,62 @@ fn set_forever(path: &Path) -> Result<(), AppCommandError> {
     let dir = target
         .parent()
         .ok_or_else(|| AppCommandError::invalid_input("Claude settings path has no folder"))?;
-    for _ in 0..UPDATE_ATTEMPTS {
-        let before = read_existing(&target)?;
-        let mut value = match &before {
-            Some(bytes) => serde_json::from_slice::<serde_json::Value>(bytes).map_err(|e| {
+    let before = read_existing(&target)?;
+    let mut value = match &before {
+        Some(bytes) => {
+            serde_json::from_slice::<serde_json::Value>(without_bom(bytes)).map_err(|e| {
                 AppCommandError::configuration_invalid(format!(
                     "{} is not valid JSON; it was left unchanged",
                     target.display()
                 ))
                 .with_detail(e.to_string())
-            })?,
-            None => serde_json::json!({}),
-        };
-        let Some(object) = value.as_object_mut() else {
-            return Err(AppCommandError::configuration_invalid(format!(
-                "{} is not a JSON object; it was left unchanged",
-                target.display()
-            )));
-        };
-        object.insert(SETTING.to_string(), serde_json::json!(FOREVER_DAYS));
-        let mut text = serde_json::to_string_pretty(&value).map_err(|e| {
-            AppCommandError::io_error("Encode Claude settings").with_detail(e.to_string())
-        })?;
-        text.push('\n');
-
-        let mut staged = tempfile::NamedTempFile::new_in(dir)
-            .map_err(|e| io_failed("Cannot write in", dir, e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // The file's own mode, or owner-only for a new one.
-            let mode = std::fs::metadata(&target)
-                .map(|meta| meta.permissions().mode() & 0o7777)
-                .unwrap_or(0o600);
-            std::fs::set_permissions(staged.path(), std::fs::Permissions::from_mode(mode))
-                .map_err(|e| io_failed("Cannot write", &target, e))?;
+            })?
         }
-        staged
-            .write_all(text.as_bytes())
-            .and_then(|()| staged.as_file().sync_all())
-            .map_err(|e| io_failed("Cannot write", &target, e))?;
-        if read_existing(&target)? != before {
-            // Changed meanwhile: recompute from what is there now.
-            continue;
-        }
-        staged
-            .persist(&target)
-            .map_err(|e| io_failed("Cannot write", &target, e.error))?;
-        return Ok(());
+        None => serde_json::json!({}),
+    };
+    let Some(object) = value.as_object_mut() else {
+        return Err(AppCommandError::configuration_invalid(format!(
+            "{} is not a JSON object; it was left unchanged",
+            target.display()
+        )));
+    };
+    let unedited = object.clone();
+    edit(object);
+    if *object == unedited {
+        return Ok(None);
     }
-    Err(AppCommandError::io_error(format!(
-        "{} kept changing while it was saved; try again",
-        target.display()
-    )))
+    std::fs::create_dir_all(dir).map_err(|e| io_failed("Cannot create", dir, e))?;
+    let mut text = serde_json::to_string_pretty(&value).map_err(|e| {
+        AppCommandError::io_error("Encode Claude settings").with_detail(e.to_string())
+    })?;
+    text.push('\n');
+
+    let mut file = tempfile::Builder::new()
+        .prefix(&format!(
+            "{TEMP_PREFIX}{}-{}-",
+            std::process::id(),
+            *THIS_RUN
+        ))
+        .tempfile_in(dir)
+        .map_err(|e| io_failed("Cannot write in", dir, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The file's own mode, or owner-only for a new one.
+        let mode = std::fs::metadata(&target)
+            .map(|meta| meta.permissions().mode() & 0o7777)
+            .unwrap_or(0o600);
+        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(mode))
+            .map_err(|e| io_failed("Cannot write", &target, e))?;
+    }
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|e| io_failed("Cannot write", &target, e))?;
+    Ok(Some(StagedSettings {
+        target,
+        before,
+        file,
+    }))
 }
 
 /// The Claude config dirs that hold transcripts, for the Claude agent's
@@ -262,6 +363,55 @@ mod tests {
     fn read_settings(dir: &Path) -> serde_json::Value {
         let text = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
         serde_json::from_str(&text).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_temp_files_of_dead_codegs_are_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        write_settings(dir.path(), "{}");
+        let staged = stage_settings(&path, &mut |doc| {
+            doc.insert("a".into(), true.into());
+        });
+        let staged = staged.unwrap().unwrap();
+        let names = || {
+            let mut names: Vec<String> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        // This run's own, in the middle of a save.
+        let own = names()
+            .into_iter()
+            .find(|name| name.starts_with(TEMP_PREFIX))
+            .unwrap();
+        let parent = std::os::unix::process::parent_id();
+        let kept = [
+            own,
+            SETTINGS_FILE.to_string(),
+            format!("{TEMP_PREFIX}{parent}-0123-abc"),
+            format!("{TEMP_PREFIX}x-0123-abc"),
+            format!("{TEMP_PREFIX}2147483647"),
+            ".tmpAbCdEf".to_string(),
+            "settings.json.codeg-2147483647-0123-abc".to_string(),
+        ];
+        let left = [
+            format!("{TEMP_PREFIX}2147483647-0123-abc"),
+            // The same process id in an earlier run.
+            format!("{TEMP_PREFIX}{}-0123-abc", std::process::id()),
+        ];
+        for name in kept[2..].iter().chain(&left) {
+            std::fs::write(dir.path().join(name), "{}").unwrap();
+        }
+        clear_killed_saves(&path);
+        let mut kept = kept.to_vec();
+        kept.sort();
+        assert_eq!(names(), kept);
+        drop(staged);
+        clear_killed_saves(Path::new("/nowhere/at/all/settings.json"));
     }
 
     #[test]

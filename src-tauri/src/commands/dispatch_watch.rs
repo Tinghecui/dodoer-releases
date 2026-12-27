@@ -2016,7 +2016,7 @@ mod task_tests {
     use crate::models::DbConversationSummary;
     use crate::web::event_bridge::EventEmitter;
     use chrono::TimeZone;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
     use tokio::sync::broadcast;
 
@@ -2039,11 +2039,14 @@ mod task_tests {
     #[derive(Default)]
     struct StubEyes {
         sights: StdMutex<HashMap<i32, SessionSight>>,
+        /// 看过几次。
+        looks: AtomicUsize,
     }
 
     #[async_trait]
     impl WatchEyes for StubEyes {
         async fn sights(&self, ids: &[i32]) -> Vec<SessionSight> {
+            self.looks.fetch_add(1, Ordering::SeqCst);
             let sights = self.sights.lock().unwrap();
             ids.iter()
                 .map(|id| {
@@ -2823,6 +2826,62 @@ mod task_tests {
         assert!(w.watch.pending_events().await.is_empty());
     }
 
+    /// 做完移出名单：「调度」标签还在（那一行不消失），它以后再跑完、再出错都不再叫醒
+    /// 调度员；重启（新建一个巡检实例）也不会重新盯上。
+    #[tokio::test]
+    async fn a_session_taken_off_the_list_keeps_its_tag_and_stays_quiet() {
+        let w = w().await;
+        let s = w.watched().await;
+        let d = w.dispatcher().await;
+        crate::commands::dispatch_tools::watch_sessions_core(
+            &w.db,
+            &EventEmitter::Noop,
+            d,
+            &[],
+            &[s],
+            &[],
+            &NoLive,
+        )
+        .await
+        .unwrap();
+        let row = crate::db::service::conversation_service::get_by_id(&w.db.conn, s)
+            .await
+            .unwrap();
+        assert_eq!(row.tag_ids.len(), 1, "the dispatch tag stays");
+
+        let restarted = DispatchWatch::new(
+            AppDatabase {
+                conn: w.db.conn.clone(),
+            },
+            w.data.path().to_path_buf(),
+            w.eyes.clone(),
+            w.sessions.clone(),
+            w.clock.clone(),
+        );
+        assert!(!restarted.roster().await.unwrap().includes(s));
+
+        w.see(running(s, t0()));
+        w.at(0).await;
+        w.see(finished(s, t0() + secs(10)));
+        w.at(10).await;
+        w.at(600).await;
+        w.at(4000).await;
+        assert!(w.driver.calls().is_empty(), "{:?}", w.driver.calls());
+        assert!(w.watch.pending_events().await.is_empty());
+    }
+
+    /// `watch_sessions` 要的实时状态：这里只改名单，谁都没在跑。
+    struct NoLive;
+
+    #[async_trait]
+    impl crate::acp::session_info::LiveSessionSource for NoLive {
+        async fn snapshot(&self) -> LiveSnapshot {
+            LiveSnapshot::default()
+        }
+    }
+
+    impl crate::commands::dispatch_tools::WatchListSource for NoLive {}
+
     /// 完成标准 10：新建一个巡检实例（重启），名单从标签读出来，待发列表为空。
     #[tokio::test]
     async fn a_new_watch_reads_its_roster_from_the_tag_and_starts_empty() {
@@ -2851,7 +2910,12 @@ mod task_tests {
         let s = w.watched().await;
         w.see(running(s, t0()));
         w.watch.clone().spawn(StdDuration::from_secs(3600));
-        tokio::time::sleep(StdDuration::from_millis(100)).await;
+        let eyes = w.eyes.clone();
+        eventually("the first look", || {
+            let looked = eyes.looks.load(Ordering::SeqCst) > 0;
+            async move { looked }
+        })
+        .await;
         w.see(finished(s, t0() + secs(10)));
         tokio::time::sleep(StdDuration::from_millis(100)).await;
         assert!(w.watch.pending_events().await.is_empty());

@@ -1,5 +1,6 @@
 "use client"
 
+import { useSettingsPathLinks } from "@/components/settings/settings-path-links"
 import { memo } from "react"
 import {
   GitMerge,
@@ -222,6 +223,7 @@ export function SidebarPrDetails({
   conversationId?: number
 }) {
   const t = useTranslations("Folder.prStatus")
+  const linkSettings = useSettingsPathLinks()
   const status = usePrStatus(folderId, conversationId)
   const fromFolder = usePrStatusStore(
     (s) => folderId != null && s.byFolder.has(folderId)
@@ -235,12 +237,14 @@ export function SidebarPrDetails({
     return (
       <InfoItem label={sectionLabel}>
         <p className="text-xs text-muted-foreground" data-pr-hint="no-account">
-          {status.provider === "github"
-            ? t("noAccountGithub")
-            : t("noAccountOther", {
-                provider: PROVIDER_NAME[status.provider],
-                host: status.host,
-              })}
+          {linkSettings(
+            status.provider === "github"
+              ? t("noAccountGithub")
+              : t("noAccountOther", {
+                  provider: PROVIDER_NAME[status.provider],
+                  host: status.host,
+                })
+          )}
         </p>
       </InfoItem>
     )

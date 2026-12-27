@@ -9,6 +9,7 @@ mod backfill;
 pub(crate) mod fallback;
 #[cfg(test)]
 mod tests;
+mod unchanged;
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -30,10 +31,12 @@ use crate::db::service::{agent_setting_service, conversation_service};
 use crate::history_store::{self, TimestampSource};
 use crate::models::{AgentType, DbConversationSummary};
 use crate::parsers::{build_agent_parser, message_turn_count, AgentEnv, AgentParser, ParseError};
+use unchanged::Source;
 
 /// Agents write the end of a turn to their transcript around the time they
-/// report it; the second pass picks up what landed late. Both passes finish
-/// well inside ten seconds of the turn's end.
+/// report it; the second pass picks up what landed late, and is over at once
+/// when nothing did ([`unchanged`]). Both passes finish well inside ten
+/// seconds of the turn's end.
 const SAVE_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
 
 /// Below this much free space no raw transcript is copied; the parsed turns
@@ -93,11 +96,23 @@ pub(crate) enum Saved {
 }
 
 /// Reads conversation `id` with `parser` and saves it under `root`.
+#[cfg(test)]
 pub(crate) fn save_with(
     parser: &dyn AgentParser,
     root: &Path,
     id: &str,
     copy_raw: bool,
+) -> io::Result<Saved> {
+    save_reading(parser, root, id, copy_raw, &mut None)
+}
+
+/// [`save_with`], clearing `source` when it is not all this save read.
+fn save_reading(
+    parser: &dyn AgentParser,
+    root: &Path,
+    id: &str,
+    copy_raw: bool,
+    source: &mut Option<Source>,
 ) -> io::Result<Saved> {
     let started = Utc::now();
     let detail = match parser.get_conversation(id) {
@@ -105,6 +120,8 @@ pub(crate) fn save_with(
         Err(ParseError::ConversationNotFound(_)) => return Ok(Saved::Unreadable),
         Err(error) => return Err(io::Error::other(error.to_string())),
     };
+    crate::heap_release::after_parse(parser, &detail);
+    source.take_if(|source| !source.is_all_of(&detail, started));
     // A parser that stamps a turn with the time it was read (no time in the
     // transcript) would make every save look like new turns; a stamp no
     // earlier than this read can only be such a stamp.
@@ -147,6 +164,33 @@ pub(crate) async fn save_target(
     .await
 }
 
+/// A save that a later pass need not repeat while its files stay the same.
+struct Pass {
+    agent: AgentType,
+    session: String,
+    env: AgentEnv,
+    source: Source,
+    count: u32,
+}
+
+impl Pass {
+    /// Whether saving `session` again would read and write the same.
+    fn covers(
+        &self,
+        agent: AgentType,
+        session: &str,
+        env: &AgentEnv,
+        parser: &dyn AgentParser,
+        root: &Path,
+    ) -> bool {
+        self.agent == agent
+            && self.session == session
+            && self.env == *env
+            && history_store::contains(root, agent, session)
+            && self.source.is_unchanged(parser, session)
+    }
+}
+
 /// [`save_target`] with the parser built by `build` from the agent's launch
 /// environment (tests hand in their own parser).
 pub(crate) async fn save_target_with<B>(
@@ -159,16 +203,57 @@ pub(crate) async fn save_target_with<B>(
 where
     B: FnOnce(&AgentEnv) -> Box<dyn AgentParser> + Send + 'static,
 {
+    save_pass(conn, root, target, copy_raw, build, None, false)
+        .await
+        .map(|(saved, _)| saved)
+}
+
+/// [`save_target_with`] as one of the passes after a turn. `earlier` is the
+/// pass before it: when that one already saved what is there now, nothing is
+/// read or written again. `more_to_come` asks for a [`Pass`] to hand to the
+/// next one; there is none when it could not tell.
+async fn save_pass<B>(
+    conn: &DatabaseConnection,
+    root: &Path,
+    target: Target,
+    copy_raw: bool,
+    build: B,
+    earlier: Option<Pass>,
+    more_to_come: bool,
+) -> io::Result<(Saved, Option<Pass>)>
+where
+    B: FnOnce(&AgentEnv) -> Box<dyn AgentParser> + Send + 'static,
+{
     let Some(id) = target.session else {
-        return Ok(Saved::NoSession);
+        return Ok((Saved::NoSession, None));
     };
+    let agent = target.agent;
     let env = agent_setting_service::load_agent_env(conn, target.agent).await;
     let root = root.to_path_buf();
     let session = id.clone();
-    let saved = tokio::task::spawn_blocking(move || {
-        let copy_raw = copy_raw && room_for_raw(&root);
+    let (saved, pass) = tokio::task::spawn_blocking(move || -> io::Result<_> {
         let parser = build(&env);
-        save_with(parser.as_ref(), &root, &id, copy_raw)
+        if let Some(pass) = earlier.filter(|p| p.covers(agent, &id, &env, &*parser, &root)) {
+            tracing::debug!(session = %id, "[history] nothing new since the last pass");
+            return Ok((Saved::Saved(pass.count), Some(pass)));
+        }
+        let copy_raw = copy_raw && room_for_raw(&root);
+        // Without a raw copy the next pass still has one to make.
+        let mut source = (more_to_come && copy_raw)
+            .then(|| Source::read(agent, &*parser, &id))
+            .flatten();
+        let saved = save_reading(&*parser, &root, &id, copy_raw, &mut source)?;
+        let pass = match saved {
+            Saved::Saved(count) => source.map(|source| Pass {
+                agent,
+                session: id,
+                env,
+                source,
+                count,
+            }),
+            _ => None,
+        };
+        Ok((saved, pass))
     })
     .await
     .map_err(io::Error::other)??;
@@ -177,7 +262,7 @@ where
             .await
             .map_err(io::Error::other)?;
     }
-    Ok(saved)
+    Ok((saved, pass))
 }
 
 /// Writes the row's message count after a save (upstream #2297). The row is
@@ -260,7 +345,26 @@ async fn save_after_turn(
     conversation_id: i32,
     pending: Arc<Mutex<HashSet<i32>>>,
 ) {
-    for (pass, delay) in SAVE_DELAYS.into_iter().enumerate() {
+    save_passes(conn, root, conversation_id, pending, SAVE_DELAYS, |agent| {
+        move |env: &AgentEnv| build_agent_parser(agent, env)
+    })
+    .await
+}
+
+/// [`save_after_turn`] with its delays and parsers handed in (for tests).
+async fn save_passes<B, F>(
+    conn: DatabaseConnection,
+    root: PathBuf,
+    conversation_id: i32,
+    pending: Arc<Mutex<HashSet<i32>>>,
+    delays: [Duration; 2],
+    parser_for: F,
+) where
+    F: Fn(AgentType) -> B,
+    B: FnOnce(&AgentEnv) -> Box<dyn AgentParser> + Send + 'static,
+{
+    let mut earlier = None;
+    for (pass, delay) in delays.into_iter().enumerate() {
         tokio::time::sleep(delay).await;
         if pass == 1 {
             // A turn finishing from here on gets passes of its own.
@@ -271,7 +375,14 @@ async fn save_after_turn(
             Ok(row) => Target::from(&row),
             Err(_) => break, // deleted meanwhile
         };
-        match save_target(&conn, &root, target, true).await {
+        let build = parser_for(target.agent);
+        let last = pass + 1 == delays.len();
+        let saved = save_pass(&conn, &root, target, true, build, earlier.take(), !last).await;
+        let saved = saved.map(|(saved, pass)| {
+            earlier = pass;
+            saved
+        });
+        match saved {
             Ok(Saved::Saved(_)) => {
                 tracing::debug!(conversation_id, pass, "[history] saved after turn")
             }

@@ -16,6 +16,7 @@ use crate::app_error::AppCommandError;
 use crate::db::service::app_metadata_service;
 use crate::db::AppDatabase;
 use crate::models::FolderDetail;
+use crate::web::handlers::folders::skills_settings_target;
 
 /// Base traffic-light position (logical px) at 100 % zoom, tuned for the
 /// standard h-8 (32px) overlay title bar shared by the auxiliary windows
@@ -830,13 +831,10 @@ fn resolve_settings_route(section: Option<&str>) -> &'static str {
         // section lands on the web transport: the desktop fallback below is
         // Appearance, so a caller that wants General has to name it.
         Some("general") => "settings/general",
+        Some("notifications") => "settings/notifications",
         Some("appearance") => "settings/appearance",
         Some("agents") => "settings/agents",
         Some("mcp") => "settings/mcp",
-        Some("skills") => "settings/skills",
-        Some("experts") => "settings/experts",
-        Some("science") => "settings/science",
-        Some("office-tools") => "settings/office-tools",
         Some("collaboration") => "settings/collaboration",
         Some("browser") => "settings/browser",
         Some("computer-use") => "settings/computer-use",
@@ -846,6 +844,7 @@ fn resolve_settings_route(section: Option<&str>) -> &'static str {
         // Desktop only, like the page itself: the web nav hides it, so the web
         // `open_settings_window` deliberately has no arm for it.
         Some("web-service") => "settings/web-service",
+        Some("changelog") => "settings/changelog",
         _ => "settings/appearance",
     }
 }
@@ -878,7 +877,12 @@ fn resolve_settings_target(
     section: Option<&str>,
     agent_type: Option<&str>,
     focus: Option<&str>,
+    skill: Option<&str>,
 ) -> String {
+    // 「技能包」并进了「技能」：直接打开新页面的那一组，不绕旧页面再跳一次
+    if let Some(path) = skills_settings_target(section, skill) {
+        return path.trim_start_matches('/').to_string();
+    }
     let route = resolve_settings_route(section);
     if route == "settings/agents" {
         if let Some(agent) = normalize_agent_query(agent_type) {
@@ -1294,6 +1298,7 @@ pub async fn open_settings_window(
     section: Option<String>,
     agent_type: Option<String>,
     focus: Option<String>,
+    skill: Option<String>,
     locale: Option<crate::models::system::AppLocale>,
     remote_connection_id: Option<i32>,
     state: tauri::State<'_, SettingsWindowState>,
@@ -1325,6 +1330,7 @@ pub async fn open_settings_window(
                     section.as_deref(),
                     agent_type.as_deref(),
                     focus.as_deref(),
+                    skill.as_deref(),
                 ),
                 remote_connection_id,
                 remote_window_id,
@@ -1349,7 +1355,12 @@ pub async fn open_settings_window(
 
     let titles = resolve_window_titles(&db.conn, locale).await;
     let (target_route, remote_window_id) = route_with_new_remote_window(
-        resolve_settings_target(section.as_deref(), agent_type.as_deref(), focus.as_deref()),
+        resolve_settings_target(
+            section.as_deref(),
+            agent_type.as_deref(),
+            focus.as_deref(),
+            skill.as_deref(),
+        ),
         remote_connection_id,
     );
     // A remote window's settings are titled with the server they edit, so the
@@ -3447,23 +3458,23 @@ mod settings_route_tests {
     #[test]
     fn settings_focus_only_passes_known_cards_on_their_page() {
         assert_eq!(
-            resolve_settings_target(Some("browser"), None, Some("chrome")),
+            resolve_settings_target(Some("browser"), None, Some("chrome"), None),
             "settings/browser?focus=chrome"
         );
         assert_eq!(
-            resolve_settings_target(Some("browser"), None, Some("x&y=1")),
+            resolve_settings_target(Some("browser"), None, Some("x&y=1"), None),
             "settings/browser"
         );
         assert_eq!(
-            resolve_settings_target(Some("agents"), None, Some("chrome")),
+            resolve_settings_target(Some("agents"), None, Some("chrome"), None),
             "settings/agents"
         );
         assert_eq!(
-            resolve_settings_target(Some("browser"), None, None),
+            resolve_settings_target(Some("browser"), None, None, None),
             "settings/browser"
         );
         assert_eq!(
-            resolve_settings_target(Some("agents"), Some("codex"), None),
+            resolve_settings_target(Some("agents"), Some("codex"), None, None),
             "settings/agents?agent=codex"
         );
     }
@@ -3480,13 +3491,10 @@ mod settings_route_tests {
     fn every_named_settings_section_resolves_to_its_own_route() {
         for section in [
             "general",
+            "notifications",
             "appearance",
             "agents",
             "mcp",
-            "skills",
-            "experts",
-            "science",
-            "office-tools",
             "collaboration",
             "browser",
             "computer-use",
@@ -3494,6 +3502,7 @@ mod settings_route_tests {
             "shortcuts",
             "system",
             "web-service",
+            "changelog",
         ] {
             assert_eq!(
                 resolve_settings_route(Some(section)),
@@ -3503,6 +3512,46 @@ mod settings_route_tests {
         }
         // An unnamed section keeps its long-standing desktop landing spot.
         assert_eq!(resolve_settings_route(None), "settings/appearance");
+    }
+
+    /// 「技能包」并进「技能」以后：旧的三个分区直接打开新页面的那一组，不先开
+    /// 旧页面再跳；带了技能名就滚到那一行，不合规的名字不进地址。
+    #[test]
+    fn skill_sections_open_the_merged_skills_page() {
+        let target = |section, skill| resolve_settings_target(Some(section), None, None, skill);
+        assert_eq!(target("skills", None), "settings/skills");
+        for (section, group) in [
+            ("experts", "coding"),
+            ("science", "science"),
+            ("office-tools", "office"),
+        ] {
+            assert_eq!(
+                target(section, None),
+                format!("settings/skills?tab=builtin&group={group}")
+            );
+        }
+        assert_eq!(
+            target("experts", Some("systematic-debugging")),
+            "settings/skills?tab=builtin&group=coding&skill=systematic-debugging"
+        );
+        assert_eq!(
+            target("experts", Some("a&b=1")),
+            "settings/skills?tab=builtin&group=coding"
+        );
+        assert_eq!(target("mcp", Some("ui-render")), "settings/mcp");
+    }
+
+    /// 远程窗口的参数接在技能页自己的参数后面，不能拼出第二个问号
+    #[test]
+    fn remote_context_is_added_after_the_skills_page_params() {
+        assert_eq!(
+            super::append_query_param(
+                resolve_settings_target(Some("office-tools"), None, None, None),
+                "remoteConnectionId",
+                "3",
+            ),
+            "settings/skills?tab=builtin&group=office&remoteConnectionId=3"
+        );
     }
 }
 

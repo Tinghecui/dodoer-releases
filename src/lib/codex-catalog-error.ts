@@ -1,4 +1,5 @@
 import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
+import { coworkText } from "@/lib/cowork/i18n"
 import type { CodexCatalogError } from "@/lib/types"
 
 /** Mirrors `ERROR_MARKER` in src-tauri/src/acp/codex_endpoint_catalog.rs:
@@ -73,11 +74,25 @@ export function codexCatalogErrorText(
   return t(key, { ...(error.params ?? {}), message: error.message })
 }
 
-/** Any error, localized when it is a catalog error. */
+/** Cowork fork: mirrors `placeholder_error` in src-tauri/src/cowork.rs. Behind
+ *  the portal a save that sends back a masked secret the server no longer
+ *  holds (the AI account changed after the page loaded) is refused with this
+ *  English text, naming a field the user cannot edit; only a reload helps. */
+const STALE_SECRET =
+  /\bis the redaction placeholder\b.*\bthere is no stored value to keep\b/
+
+/** Any error, localized when it is a catalog error or the stale-secret
+ *  refusal. */
 export function describeCodexSaveError(
   error: unknown,
   t: CodexCatalogTranslator
 ): string {
   const { message, catalog } = parseCodexCatalogError(error)
-  return catalog ? codexCatalogErrorText(catalog, t) : message
+  if (catalog) return codexCatalogErrorText(catalog, t)
+  if (STALE_SECRET.test(message)) {
+    const locale =
+      typeof document === "undefined" ? "en" : document.documentElement.lang
+    return coworkText(locale, "aiAccStaleSave")
+  }
+  return message
 }

@@ -126,6 +126,7 @@ export function AppPane({
           <AppPageView
             app={app}
             display={display}
+            startedAt={status?.startedAt}
             onShowLog={onShowLog}
             onBridgeError={webBlock.reportOpenError}
           />
@@ -147,11 +148,14 @@ export function AppPane({
 function AppPageView({
   app,
   display,
+  startedAt,
   onShowLog,
   onBridgeError,
 }: {
   app: WorkbenchApp
   display: AppDisplayState
+  /** When codeg started the process now serving the app, if it did. */
+  startedAt: string | undefined
   onShowLog: () => void
   onBridgeError: (error: unknown) => void
 }) {
@@ -160,10 +164,12 @@ function AppPageView({
   // In a browser the page is an iframe through the port bridge, and a new
   // mount is how it loads again; on the desktop the native surface reloads.
   const [mountKey, setMountKey] = useState(0)
+  const [stuck, setStuck] = useState(false)
   const reload = () => {
     if (isDesktop()) {
       void browserReload(appSurfaceId(app)).catch(() => {})
     } else {
+      setStuck(false)
       setMountKey((n) => n + 1)
     }
   }
@@ -171,17 +177,62 @@ function AppPageView({
   useEffect(() => {
     reloadRef.current = reload
   })
+  // In a browser the frame's grant lives in codeg's memory only: once codeg
+  // restarts or the listener idles away, whatever the page asks for is
+  // refused, and the refusal page tells the workbench so. Believed only from
+  // this pane's own frame, on that frame's own origin (the bridge's), and
+  // answered with a new grant and a fresh load. A refusal right after one
+  // means a new grant does not help (a browser that keeps no cookie for the
+  // frame, say): the pane says so instead of going round. Only while the
+  // service answers: with nobody serving the port codeg refuses the grant as
+  // not the user's, and the load once it answers again takes a new one.
+  const frameBoxRef = useRef<HTMLDivElement>(null)
+  const regrantedAtRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (isDesktop() || display !== "running") return
+    const onMessage = (event: MessageEvent) => {
+      if (event.data !== BRIDGE_EXPIRED_MESSAGE) return
+      const frame = frameBoxRef.current?.querySelector("iframe")
+      if (!frame || event.source !== frame.contentWindow) return
+      if (event.origin !== originOf(frame.src)) return
+      const now = Date.now()
+      const last = regrantedAtRef.current
+      if (last !== null && now - last < REGRANT_QUIET_MS) {
+        setStuck(true)
+        return
+      }
+      regrantedAtRef.current = now
+      reloadRef.current()
+    }
+    window.addEventListener("message", onMessage)
+    return () => window.removeEventListener("message", onMessage)
+  }, [display])
+  const reopen = () => {
+    regrantedAtRef.current = Date.now()
+    reload()
+  }
   // Down, then up again: the page lost its server under it, so it gets a
-  // fresh load rather than whatever half-state it was left in.
+  // fresh load rather than whatever half-state it was left in. Starting
+  // counts as down (it only shows while the address does not answer): a
+  // restart goes running → starting → running. So does answering from
+  // another process than last time without having been seen down — how an
+  // app codeg starts comes back after codeg itself restarted, and in a
+  // browser the frame's grant died with the old codeg.
   const wasDownRef = useRef(false)
+  const startedAtRef = useRef(startedAt)
   useEffect(() => {
     if (display === "running") {
-      if (wasDownRef.current) reloadRef.current()
+      const anotherProcess =
+        startedAt !== undefined &&
+        startedAtRef.current !== undefined &&
+        startedAt !== startedAtRef.current
+      if (wasDownRef.current || anotherProcess) reloadRef.current()
       wasDownRef.current = false
-    } else if (display !== "unknown" && display !== "starting") {
+      if (startedAt !== undefined) startedAtRef.current = startedAt
+    } else if (display !== "unknown") {
       wasDownRef.current = true
     }
-  }, [display])
+  }, [display, startedAt])
 
   const down = display !== "running" && display !== "unknown"
   return (
@@ -210,14 +261,62 @@ function AppPageView({
           />
         </div>
       ) : null}
-      <div className="min-h-0 flex-1">
-        <BrowserTabView
-          key={mountKey}
-          tab={tab}
-          onBridgeError={onBridgeError}
-        />
+      <div ref={frameBoxRef} className="min-h-0 flex-1">
+        {stuck ? (
+          <AppBridgeExpiredPanel name={app.name} onReopen={reopen} />
+        ) : (
+          <BrowserTabView
+            key={mountKey}
+            tab={tab}
+            onBridgeError={onBridgeError}
+          />
+        )}
       </div>
     </>
+  )
+}
+
+/** What the port bridge's refusal page says to the workbench around its
+ *  frame (`EXPIRED_MESSAGE` in `src-tauri/src/web/browser_bridge.rs`). */
+const BRIDGE_EXPIRED_MESSAGE = "codeg-bridge:expired"
+
+/** A refusal this soon after the last new grant: another one will not help. */
+const REGRANT_QUIET_MS = 30_000
+
+function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin
+  } catch {
+    return null
+  }
+}
+
+/** 网页和手机上，端口桥的授权刚重新拿过又失效了：说一声，让人自己再开一次。 */
+function AppBridgeExpiredPanel({
+  name,
+  onReopen,
+}: {
+  name: string
+  onReopen: () => void
+}) {
+  const t = useTranslations("Apps.pane")
+  return (
+    <div
+      data-app-bridge-expired=""
+      className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center"
+    >
+      <AlertTriangle className="size-10 text-muted-foreground/40" />
+      <div className="text-sm font-medium" data-app-status-title="">
+        {t("webExpiredTitle", { name })}
+      </div>
+      <p className="max-w-md text-xs text-muted-foreground">
+        {t("webExpiredHint")}
+      </p>
+      <Button type="button" size="sm" variant="outline" onClick={onReopen}>
+        <RotateCw className="size-3.5" />
+        {t("webReopen")}
+      </Button>
+    </div>
   )
 }
 

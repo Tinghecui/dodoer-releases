@@ -1,15 +1,16 @@
 "use client"
 
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { FolderPlus, KeyRound } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { WorkspaceFolderDialog } from "@/components/layout/workspace-folder-dialog"
 import { useIsMac } from "@/hooks/use-is-mac"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
+import { primeAiAccountsCapability } from "@/lib/cowork/ai-accounts"
 import { COWORK_BUILD } from "@/lib/cowork/brand"
 import { useCoworkText } from "@/lib/cowork/i18n"
 import { useCoworkInfo } from "@/lib/cowork/info"
-import { openCoworkAiAccounts } from "@/lib/cowork/sign-in"
+import { openModelsAndAccounts } from "@/lib/cowork/sign-in"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 
@@ -55,9 +56,16 @@ function GettingStartedSteps({ onOpenProject }: { onOpenProject: () => void }) {
   const projectsRoot = info?.projectsRoot ?? null
   const { shortcuts } = useShortcutSettings()
   const isMac = useIsMac()
+  const portal = info?.portal === true
 
-  // #2862：门户后面，agent 用的是员工在门户配的 AI 账户。新员工还没配时
-  // 第一句就会失败，所以先把这一步摆在最前面，按钮直接打开门户的 AI 账户。
+  // 按钮点下去要马上知道去设置还是去门户：卡片一画出来就问控制面一次
+  useEffect(() => {
+    if (portal) primeAiAccountsCapability()
+  }, [portal])
+
+  // #2862：门户后面，agent 用的是 CoTeam 管的账户。新员工还没配时第一句就会
+  // 失败，所以先把这一步摆在最前面，按钮打开设置 → 智能体顶上的「模型和账户」
+  //（控制面老、没有那块面板时照旧去门户）。
   const accountStep: Step[] = info?.portal
     ? [
         {
@@ -68,8 +76,8 @@ function GettingStartedSteps({ onOpenProject }: { onOpenProject: () => void }) {
               size="sm"
               variant="outline"
               className="mt-1.5"
-              // 不知道是哪个智能体，落在 AI 账户顶上；别把点击事件当成智能体传进去。
-              onClick={() => openCoworkAiAccounts()}
+              // 不知道是哪个智能体，不展开哪一栏；别把点击事件当成智能体传进去。
+              onClick={() => openModelsAndAccounts()}
             >
               <KeyRound className="h-3.5 w-3.5" />
               {t("signInViaPortal")}

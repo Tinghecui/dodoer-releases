@@ -41,6 +41,7 @@ import type {
   OpenCodeFormField,
   OpenCodeIntegration,
 } from "@/lib/types"
+import { useDialogLeave } from "@/components/settings/unsaved-question"
 
 const NPM_OPTIONS = [
   DEFAULT_OPENAI_COMPATIBLE_NPM,
@@ -131,10 +132,9 @@ export function OpenCodeConnectDialog({
     setError(null)
   }
 
-  const handleOpenChange = (next: boolean) => {
-    if (submitting) return
-    if (!next) reset()
-    onOpenChange(next)
+  const close = () => {
+    reset()
+    onOpenChange(false)
   }
 
   const isEditMode = Boolean(editProviderId)
@@ -180,6 +180,20 @@ export function OpenCodeConnectDialog({
   const baseUrlChanged =
     showBaseUrl && baseUrlOverride.trim() !== initialBaseUrl.trim()
 
+  const { requestClose, question } = useDialogLeave({
+    name: isEditMode
+      ? t("openCode.connect.editTitle")
+      : t("openCode.connect.title"),
+    // 选了哪一家不算，填进去的字才算
+    dirty:
+      open &&
+      (hasKey ||
+        baseUrlChanged ||
+        Object.values(answers).some((answer) => answer.trim())),
+    saving: submitting,
+    close,
+  })
+
   const canSubmit = useMemo(() => {
     if (submitting || !selected) return false
     if (hasKey) return Boolean(keyMethod) && !missingField
@@ -220,8 +234,7 @@ export function OpenCodeConnectDialog({
             : baseUrlOverride.trim() || undefined,
         replace: isEditMode,
       })
-      reset()
-      onOpenChange(false)
+      close()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -230,193 +243,202 @@ export function OpenCodeConnectDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Plug className="h-4 w-4" />
-            {isEditMode
-              ? t("openCode.connect.editTitle")
-              : t("openCode.connect.title")}
-          </DialogTitle>
-          <DialogDescription>
-            {isEditMode
-              ? t("openCode.connect.editDescription")
-              : t("openCode.connect.description")}
-          </DialogDescription>
-        </DialogHeader>
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) requestClose()
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Plug className="h-4 w-4" />
+              {isEditMode
+                ? t("openCode.connect.editTitle")
+                : t("openCode.connect.title")}
+            </DialogTitle>
+            <DialogDescription>
+              {isEditMode
+                ? t("openCode.connect.editDescription")
+                : t("openCode.connect.description")}
+            </DialogDescription>
+          </DialogHeader>
 
-        <div className="space-y-3">
-          {integrationsError && (
-            <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5 text-2xs text-amber-500">
-              {integrationsError}
-            </div>
-          )}
-
-          {!isEditMode && !integrationsError && (
-            <div className="space-y-1.5">
-              <label className="text-2xs text-muted-foreground">
-                {t("openCode.connect.pick")}
-              </label>
-              <Input
-                value={providerQuery}
-                onChange={(e) => setProviderQuery(e.target.value)}
-                placeholder={
-                  integrationsLoading
-                    ? t("openCode.connect.loading")
-                    : t("openCode.connect.search")
-                }
-              />
-              <div className="max-h-56 space-y-0.5 overflow-y-auto rounded-md border bg-background/40 p-1">
-                {filtered.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setSelected(item.id)
-                      setAnswers({})
-                    }}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-accent",
-                      selected === item.id && "bg-accent text-accent-foreground"
-                    )}
-                  >
-                    <span className="truncate">{item.name}</span>
-                    {item.connections.length > 0 && (
-                      <Badge
-                        variant="outline"
-                        className="px-1 text-[0.5625rem]"
-                      >
-                        {t("openCode.connect.connectedBadge")}
-                      </Badge>
-                    )}
-                    <span className="ml-auto shrink-0 pl-2 text-3xs text-muted-foreground">
-                      {item.id}
-                    </span>
-                  </button>
-                ))}
-                {integrationsLoading && filtered.length === 0 && (
-                  <div className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-2xs text-muted-foreground">
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    {t("openCode.connect.loading")}
-                  </div>
-                )}
-                {!integrationsLoading && filtered.length === 0 && (
-                  <div className="px-2.5 py-2 text-center text-2xs text-muted-foreground">
-                    {t("openCode.noMatchingModels")}
-                  </div>
-                )}
+          <div className="space-y-3">
+            {integrationsError && (
+              <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5 text-2xs text-amber-500">
+                {integrationsError}
               </div>
-            </div>
-          )}
-
-          {selected && (
-            <div className="space-y-3 rounded-md border bg-muted/20 p-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-medium">
-                  {integration?.name ?? catalogProvider?.name ?? selected}
-                </span>
-                {catalogProvider && (
-                  <span className="text-2xs text-muted-foreground">
-                    {t("openCode.connect.modelsAvailable", {
-                      count: catalogProvider.models.length,
-                    })}
-                  </span>
-                )}
-                {catalogProvider?.doc && (
-                  <BrowserLink
-                    href={catalogProvider.doc}
-                    className="inline-flex items-center gap-1 text-2xs text-primary hover:underline"
-                  >
-                    {t("openCode.connect.getKey")}
-                    <ExternalLink className="h-3 w-3" />
-                  </BrowserLink>
-                )}
-              </div>
-
-              {integration && !keyMethod && (
-                <p className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5 text-2xs text-amber-500">
-                  {t("openCode.connect.noKeyMethod")}
-                </p>
-              )}
-
-              {(keyMethod || isEditMode) && (
-                <ApiKeyField
-                  value={apiKey}
-                  onChange={setApiKey}
-                  reveal={revealKey}
-                  onToggleReveal={() => setRevealKey((v) => !v)}
-                  label={keyMethod?.label ?? t("openCode.connect.apiKey")}
-                  hint={
-                    isEditMode
-                      ? t("openCode.connect.apiKeyEditHint")
-                      : t("openCode.connect.apiKeyHint")
-                  }
-                  showLabel={t("actions.showKey")}
-                  hideLabel={t("actions.hideKey")}
-                />
-              )}
-
-              {fields.map((field) => (
-                <FormFieldInput
-                  key={field.key}
-                  field={field}
-                  value={answers[field.key] ?? ""}
-                  onChange={(value) =>
-                    setAnswers((prev) => ({ ...prev, [field.key]: value }))
-                  }
-                />
-              ))}
-
-              {showBaseUrl && (
-                <div className="space-y-1.5">
-                  <label className="text-2xs text-muted-foreground">
-                    {t("openCode.connect.baseUrlOptional")}
-                  </label>
-                  <Input
-                    value={baseUrlOverride}
-                    onChange={(e) => setBaseUrlOverride(e.target.value)}
-                    placeholder="https://proxy.example/v1"
-                  />
-                </div>
-              )}
-            </div>
-          )}
-
-          {error && (
-            <div className="rounded-md border border-red-500/30 bg-red-500/5 px-2.5 py-1.5 text-2xs text-red-400">
-              {error}
-            </div>
-          )}
-        </div>
-
-        <DialogFooter>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => handleOpenChange(false)}
-            disabled={submitting}
-          >
-            {t("actions.cancel")}
-          </Button>
-          <Button size="sm" onClick={handleConnect} disabled={!canSubmit}>
-            {submitting ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                {t("actions.saving")}
-              </>
-            ) : (
-              <>
-                <Plug className="h-3.5 w-3.5" />
-                {isEditMode
-                  ? t("openCode.connect.saveAction")
-                  : t("openCode.connect.action")}
-              </>
             )}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+
+            {!isEditMode && !integrationsError && (
+              <div className="space-y-1.5">
+                <label className="text-2xs text-muted-foreground">
+                  {t("openCode.connect.pick")}
+                </label>
+                <Input
+                  value={providerQuery}
+                  onChange={(e) => setProviderQuery(e.target.value)}
+                  placeholder={
+                    integrationsLoading
+                      ? t("openCode.connect.loading")
+                      : t("openCode.connect.search")
+                  }
+                />
+                <div className="max-h-56 space-y-0.5 overflow-y-auto rounded-md border bg-background/40 p-1">
+                  {filtered.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setSelected(item.id)
+                        setAnswers({})
+                      }}
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-accent",
+                        selected === item.id &&
+                          "bg-accent text-accent-foreground"
+                      )}
+                    >
+                      <span className="truncate">{item.name}</span>
+                      {item.connections.length > 0 && (
+                        <Badge
+                          variant="outline"
+                          className="px-1 text-[0.5625rem]"
+                        >
+                          {t("openCode.connect.connectedBadge")}
+                        </Badge>
+                      )}
+                      <span className="ml-auto shrink-0 pl-2 text-3xs text-muted-foreground">
+                        {item.id}
+                      </span>
+                    </button>
+                  ))}
+                  {integrationsLoading && filtered.length === 0 && (
+                    <div className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-2xs text-muted-foreground">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      {t("openCode.connect.loading")}
+                    </div>
+                  )}
+                  {!integrationsLoading && filtered.length === 0 && (
+                    <div className="px-2.5 py-2 text-center text-2xs text-muted-foreground">
+                      {t("openCode.noMatchingModels")}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {selected && (
+              <div className="space-y-3 rounded-md border bg-muted/20 p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium">
+                    {integration?.name ?? catalogProvider?.name ?? selected}
+                  </span>
+                  {catalogProvider && (
+                    <span className="text-2xs text-muted-foreground">
+                      {t("openCode.connect.modelsAvailable", {
+                        count: catalogProvider.models.length,
+                      })}
+                    </span>
+                  )}
+                  {catalogProvider?.doc && (
+                    <BrowserLink
+                      href={catalogProvider.doc}
+                      className="inline-flex items-center gap-1 text-2xs text-primary hover:underline"
+                    >
+                      {t("openCode.connect.getKey")}
+                      <ExternalLink className="h-3 w-3" />
+                    </BrowserLink>
+                  )}
+                </div>
+
+                {integration && !keyMethod && (
+                  <p className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5 text-2xs text-amber-500">
+                    {t("openCode.connect.noKeyMethod")}
+                  </p>
+                )}
+
+                {(keyMethod || isEditMode) && (
+                  <ApiKeyField
+                    value={apiKey}
+                    onChange={setApiKey}
+                    reveal={revealKey}
+                    onToggleReveal={() => setRevealKey((v) => !v)}
+                    label={keyMethod?.label ?? t("openCode.connect.apiKey")}
+                    hint={
+                      isEditMode
+                        ? t("openCode.connect.apiKeyEditHint")
+                        : t("openCode.connect.apiKeyHint")
+                    }
+                    showLabel={t("actions.showKey")}
+                    hideLabel={t("actions.hideKey")}
+                  />
+                )}
+
+                {fields.map((field) => (
+                  <FormFieldInput
+                    key={field.key}
+                    field={field}
+                    value={answers[field.key] ?? ""}
+                    onChange={(value) =>
+                      setAnswers((prev) => ({ ...prev, [field.key]: value }))
+                    }
+                  />
+                ))}
+
+                {showBaseUrl && (
+                  <div className="space-y-1.5">
+                    <label className="text-2xs text-muted-foreground">
+                      {t("openCode.connect.baseUrlOptional")}
+                    </label>
+                    <Input
+                      value={baseUrlOverride}
+                      onChange={(e) => setBaseUrlOverride(e.target.value)}
+                      placeholder="https://proxy.example/v1"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {error && (
+              <div className="rounded-md border border-red-500/30 bg-red-500/5 px-2.5 py-1.5 text-2xs text-red-400">
+                {error}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={requestClose}
+              disabled={submitting}
+            >
+              {t("actions.cancel")}
+            </Button>
+            <Button size="sm" onClick={handleConnect} disabled={!canSubmit}>
+              {submitting ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {t("actions.saving")}
+                </>
+              ) : (
+                <>
+                  <Plug className="h-3.5 w-3.5" />
+                  {isEditMode
+                    ? t("openCode.connect.saveAction")
+                    : t("openCode.connect.action")}
+                </>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {question}
+    </>
   )
 }
 
@@ -511,10 +533,9 @@ export function OpenCodeCustomProviderDialog({
     setError(null)
   }
 
-  const handleOpenChange = (next: boolean) => {
-    if (submitting) return
-    if (!next) reset()
-    onOpenChange(next)
+  const close = () => {
+    reset()
+    onOpenChange(false)
   }
 
   const customModelIds = useMemo(
@@ -552,6 +573,18 @@ export function OpenCodeCustomProviderDialog({
     }
   }, [customIdIssue, customId, t])
 
+  const { requestClose, question } = useDialogLeave({
+    name: t("openCode.customProvider.title"),
+    dirty:
+      open &&
+      ([customId, customName, customBaseUrl, customModels, apiKey].some(
+        (text) => text.trim()
+      ) ||
+        customNpm !== DEFAULT_OPENAI_COMPATIBLE_NPM),
+    saving: submitting,
+    close,
+  })
+
   const canSubmit = useMemo(() => {
     if (submitting) return false
     return (
@@ -574,8 +607,7 @@ export function OpenCodeCustomProviderDialog({
         modelIds: customModelIds,
         apiKey: apiKey.trim(),
       })
-      reset()
-      onOpenChange(false)
+      close()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -584,138 +616,146 @@ export function OpenCodeCustomProviderDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Plug className="h-4 w-4" />
-            {t("openCode.customProvider.title")}
-          </DialogTitle>
-          <DialogDescription>
-            {t("openCode.customProvider.description")}
-          </DialogDescription>
-        </DialogHeader>
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) requestClose()
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Plug className="h-4 w-4" />
+              {t("openCode.customProvider.title")}
+            </DialogTitle>
+            <DialogDescription>
+              {t("openCode.customProvider.description")}
+            </DialogDescription>
+          </DialogHeader>
 
-        <div className="grid gap-3 md:grid-cols-2">
-          <div className="space-y-1.5">
-            <label className="text-2xs text-muted-foreground">
-              {t("openCode.connect.providerId")}
-            </label>
-            <Input
-              value={customId}
-              onChange={(e) => setCustomId(e.target.value)}
-              placeholder="my-provider"
-              className={cn(customIdError && "border-red-500/60")}
-            />
-            {customIdError && (
-              <p className="text-3xs text-red-400">{customIdError}</p>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-2xs text-muted-foreground">
-              {t("openCode.connect.displayName")}
-            </label>
-            <Input
-              value={customName}
-              onChange={(e) => setCustomName(e.target.value)}
-              placeholder="My Provider"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-2xs text-muted-foreground">
-              {t("openCode.connect.package")}
-            </label>
-            <Select value={customNpm} onValueChange={setCustomNpm}>
-              <SelectTrigger className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="start">
-                {NPM_OPTIONS.map((npm) => (
-                  <SelectItem key={npm} value={npm}>
-                    {npm}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5">
-            <label className="text-2xs text-muted-foreground">
-              settings.baseURL
-            </label>
-            <Input
-              value={customBaseUrl}
-              onChange={(e) => setCustomBaseUrl(e.target.value)}
-              placeholder="https://api.example.com/v1"
-            />
-          </div>
-          <div className="space-y-1.5 md:col-span-2">
-            <ApiKeyField
-              value={apiKey}
-              onChange={setApiKey}
-              reveal={revealKey}
-              onToggleReveal={() => setRevealKey((v) => !v)}
-              label={t("openCode.connect.apiKey")}
-              hint={t("openCode.connect.apiKeyHint")}
-              showLabel={t("actions.showKey")}
-              hideLabel={t("actions.hideKey")}
-            />
-          </div>
-          <div className="space-y-1.5 md:col-span-2">
-            <div className="flex items-center justify-between gap-2">
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="space-y-1.5">
               <label className="text-2xs text-muted-foreground">
-                {t("openCode.connect.modelsList")}
+                {t("openCode.connect.providerId")}
               </label>
-              {modelsProtocol && (
-                <FetchedModelPicker
-                  state={providerModels}
-                  configured={customModelIds}
-                  onConfirm={(ids) => setCustomModels(ids.join("\n"))}
-                />
+              <Input
+                value={customId}
+                onChange={(e) => setCustomId(e.target.value)}
+                placeholder="my-provider"
+                className={cn(customIdError && "border-red-500/60")}
+              />
+              {customIdError && (
+                <p className="text-3xs text-red-400">{customIdError}</p>
               )}
             </div>
-            <Textarea
-              value={customModels}
-              onChange={(e) => setCustomModels(e.target.value)}
-              placeholder={"gpt-6-astra\nclaude-sonnet-5-5"}
-              className="min-h-20 font-mono text-xs"
-            />
-            <p className="text-3xs text-muted-foreground">
-              {t("openCode.connect.modelsHint")}
-            </p>
+            <div className="space-y-1.5">
+              <label className="text-2xs text-muted-foreground">
+                {t("openCode.connect.displayName")}
+              </label>
+              <Input
+                value={customName}
+                onChange={(e) => setCustomName(e.target.value)}
+                placeholder="My Provider"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-2xs text-muted-foreground">
+                {t("openCode.connect.package")}
+              </label>
+              <Select value={customNpm} onValueChange={setCustomNpm}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="start">
+                  {NPM_OPTIONS.map((npm) => (
+                    <SelectItem key={npm} value={npm}>
+                      {npm}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-2xs text-muted-foreground">
+                settings.baseURL
+              </label>
+              <Input
+                value={customBaseUrl}
+                onChange={(e) => setCustomBaseUrl(e.target.value)}
+                placeholder="https://api.example.com/v1"
+              />
+            </div>
+            <div className="space-y-1.5 md:col-span-2">
+              <ApiKeyField
+                value={apiKey}
+                onChange={setApiKey}
+                reveal={revealKey}
+                onToggleReveal={() => setRevealKey((v) => !v)}
+                label={t("openCode.connect.apiKey")}
+                hint={t("openCode.connect.apiKeyHint")}
+                showLabel={t("actions.showKey")}
+                hideLabel={t("actions.hideKey")}
+              />
+            </div>
+            <div className="space-y-1.5 md:col-span-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-2xs text-muted-foreground">
+                  {t("openCode.connect.modelsList")}
+                </label>
+                {modelsProtocol && (
+                  <FetchedModelPicker
+                    state={providerModels}
+                    configured={customModelIds}
+                    onConfirm={(ids) => setCustomModels(ids.join("\n"))}
+                  />
+                )}
+              </div>
+              <Textarea
+                value={customModels}
+                onChange={(e) => setCustomModels(e.target.value)}
+                placeholder={"gpt-6-astra\nclaude-sonnet-5-5"}
+                className="min-h-20 font-mono text-xs"
+              />
+              <p className="text-3xs text-muted-foreground">
+                {t("openCode.connect.modelsHint")}
+              </p>
+            </div>
           </div>
-        </div>
 
-        {error && (
-          <div className="rounded-md border border-red-500/30 bg-red-500/5 px-2.5 py-1.5 text-2xs text-red-400">
-            {error}
-          </div>
-        )}
+          {error && (
+            <div className="rounded-md border border-red-500/30 bg-red-500/5 px-2.5 py-1.5 text-2xs text-red-400">
+              {error}
+            </div>
+          )}
 
-        <DialogFooter>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => handleOpenChange(false)}
-            disabled={submitting}
-          >
-            {t("actions.cancel")}
-          </Button>
-          <Button size="sm" onClick={handleSubmit} disabled={!canSubmit}>
-            {submitting ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                {t("actions.saving")}
-              </>
-            ) : (
-              <>
-                <Plug className="h-3.5 w-3.5" />
-                {t("openCode.customProvider.action")}
-              </>
-            )}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={requestClose}
+              disabled={submitting}
+            >
+              {t("actions.cancel")}
+            </Button>
+            <Button size="sm" onClick={handleSubmit} disabled={!canSubmit}>
+              {submitting ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {t("actions.saving")}
+                </>
+              ) : (
+                <>
+                  <Plug className="h-3.5 w-3.5" />
+                  {t("openCode.customProvider.action")}
+                </>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {question}
+    </>
   )
 }
 

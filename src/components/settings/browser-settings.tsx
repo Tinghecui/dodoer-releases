@@ -24,6 +24,10 @@
  * what a server starting in a terminal does, and the terminal's link menu.
  * They have no other home — dropped outright, the local-server notice was a
  * notice nobody could turn off.
+ *
+ * On top of everything are the two switches that let agents use the browser at
+ * all (`browser-tools-settings.tsx`), which the server keeps. They are the only
+ * part a phone shows: the rest is about the computer the page is open on.
  */
 
 import { useEffect, useRef, useState } from "react"
@@ -51,7 +55,10 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { ScopeMark, ScopeMarkLine } from "@/components/settings/scope-mark"
+import { BrowserToolsSettingsSection } from "@/components/settings/browser-tools-settings"
 import { ChromeConnectSettings } from "@/components/settings/chrome-connect-settings"
+import { useSettingsTarget } from "@/components/settings/settings-scope"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import {
   AlertDialog,
@@ -74,6 +81,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { useHideDesktopOnly } from "@/hooks/use-hide-desktop-only"
 import { toErrorMessage } from "@/lib/app-error"
 import {
   browserCapabilitiesNow,
@@ -122,6 +130,7 @@ import type {
   WireHostRule,
 } from "@/lib/browser/types"
 import { isDesktop } from "@/lib/platform"
+import { hasServerSettings } from "@/lib/settings-scope"
 
 // Literal message keys per id — next-intl only resolves literal keys, so the
 // lookup tables keep the rows data-driven without losing key checking.
@@ -523,7 +532,26 @@ function ProfilesEditor({
 }
 
 export function BrowserSettings() {
+  return useHideDesktopOnly() ? <PhoneBrowserSettings /> : <FullSettings />
+}
+
+/** 手机上只有两个智能体开关：别的都是打开这一页的那台电脑的事 */
+function PhoneBrowserSettings() {
   const t = useTranslations("BrowserSettings")
+  return (
+    <ScrollArea className="h-full">
+      <div className="w-full space-y-4 p-3 md:p-4">
+        <h1 className="text-sm font-semibold">{t("title")}</h1>
+        <BrowserToolsSettingsSection />
+      </div>
+    </ScrollArea>
+  )
+}
+
+function FullSettings() {
+  const t = useTranslations("BrowserSettings")
+  // 没有本机服务的桌面版没有服务器可设，两个智能体开关不画
+  const served = hasServerSettings(useSettingsTarget())
   const prefs = useBrowserPrefs()
   // Which of the two runtimes this is. The rows that describe a browser
   // engine are the desktop's alone; the three that survive a browser session
@@ -667,6 +695,8 @@ export function BrowserSettings() {
           </p>
         </section>
 
+        {served ? <BrowserToolsSettingsSection /> : null}
+
         {policy && !policy.enabled ? (
           <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
             {t("managedDisabled")}
@@ -684,6 +714,7 @@ export function BrowserSettings() {
               icon={Link2}
               title={t("defaultTargetTitle")}
               description={t("defaultTargetHint")}
+              mark={<ScopeMark kind="device" />}
             >
               <div className="space-y-1.5">
                 {LINK_SOURCES.map((source) => {
@@ -728,6 +759,7 @@ export function BrowserSettings() {
             icon={ListFilter}
             title={t("rulesTitle")}
             description={desktop ? t("rulesHint") : t("rulesHintWeb")}
+            mark={<ScopeMark kind="device" />}
           >
             <HostRulesEditor
               rules={prefs.hostRules}
@@ -817,61 +849,72 @@ export function BrowserSettings() {
           </div>
         ) : null}
 
-        <SettingCard>
-          {/* Both rows are about the terminal: one is what a click on a link
-              does, the other what a server starting in it does — and a
-              terminal is a terminal in either runtime, so both stay in a
-              browser session. What the menu's "built-in" item can reach
-              there is what any link can: a local server, through the port
-              bridge. */}
-          <SettingRow
-            icon={ServerCog}
-            title={t("serviceOpenTitle")}
-            description={t("serviceOpenHint")}
-            control={
-              <Select
-                value={prefs.serviceAutoOpen}
-                onValueChange={(value) =>
-                  setBrowserServiceAutoOpen(value as ServiceAutoOpen)
-                }
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="w-44 bg-background text-xs"
-                  aria-label={t("serviceOpenTitle")}
+        <section className="space-y-2">
+          <ScopeMarkLine kind="device" className="px-3">
+            <h2 className="text-sm font-semibold">{t("sourceTerminal")}</h2>
+          </ScopeMarkLine>
+          <SettingCard>
+            {/* Both rows are about the terminal: one is what a click on a link
+                does, the other what a server starting in it does — and a
+                terminal is a terminal in either runtime, so both stay in a
+                browser session. What the menu's "built-in" item can reach
+                there is what any link can: a local server, through the port
+                bridge. */}
+            <SettingRow
+              icon={ServerCog}
+              title={t("serviceOpenTitle")}
+              description={t("serviceOpenHint")}
+              control={
+                <Select
+                  value={prefs.serviceAutoOpen}
+                  onValueChange={(value) =>
+                    setBrowserServiceAutoOpen(value as ServiceAutoOpen)
+                  }
                 >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent align="end">
-                  {SERVICE_AUTO_OPEN_MODES.map((mode) => (
-                    <SelectItem key={mode} value={mode}>
-                      {t(SERVICE_AUTO_OPEN_LABEL_KEYS[mode])}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            }
-          />
-          <SettingRow
-            icon={MousePointerClick}
-            title={t("terminalMenuTitle")}
-            description={t("terminalMenuHint")}
-            htmlFor="browser-terminal-menu"
-            control={
-              <Switch
-                id="browser-terminal-menu"
-                checked={prefs.terminalClickMenu}
-                onCheckedChange={(enabled) =>
-                  setBrowserTerminalClickMenu(enabled)
-                }
-              />
-            }
-          />
-          {/* From here down every row is about a webview: how it is hosted,
-              what it may be inspected with, where its downloads land, whose
-              profile it belongs to. */}
-          {desktop ? (
-            <>
+                  <SelectTrigger
+                    size="sm"
+                    className="w-44 bg-background text-xs"
+                    aria-label={t("serviceOpenTitle")}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    {SERVICE_AUTO_OPEN_MODES.map((mode) => (
+                      <SelectItem key={mode} value={mode}>
+                        {t(SERVICE_AUTO_OPEN_LABEL_KEYS[mode])}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              }
+            />
+            <SettingRow
+              icon={MousePointerClick}
+              title={t("terminalMenuTitle")}
+              description={t("terminalMenuHint")}
+              htmlFor="browser-terminal-menu"
+              control={
+                <Switch
+                  id="browser-terminal-menu"
+                  checked={prefs.terminalClickMenu}
+                  onCheckedChange={(enabled) =>
+                    setBrowserTerminalClickMenu(enabled)
+                  }
+                />
+              }
+            />
+          </SettingCard>
+        </section>
+
+        {desktop ? (
+          <section className="space-y-2">
+            <ScopeMarkLine kind="device" className="px-3">
+              <h2 className="text-sm font-semibold">{t("title")}</h2>
+            </ScopeMarkLine>
+            <SettingCard>
+              {/* Every row here is about a webview: how it is hosted,
+                  what it may be inspected with, where its downloads land, whose
+                  profile it belongs to. */}
               <SettingRow
                 icon={FileCode2}
                 title={t("htmlPreviewTitle")}
@@ -997,9 +1040,9 @@ export function BrowserSettings() {
                   }
                 />
               )}
-            </>
-          ) : null}
-        </SettingCard>
+            </SettingCard>
+          </section>
+        ) : null}
 
         {profilesSupported ? (
           <SettingCard>
@@ -1007,6 +1050,7 @@ export function BrowserSettings() {
               icon={UserRound}
               title={t("profilesTitle")}
               description={t("profilesHint")}
+              mark={<ScopeMark kind="device" />}
             >
               <ProfilesEditor
                 rows={profileRows}

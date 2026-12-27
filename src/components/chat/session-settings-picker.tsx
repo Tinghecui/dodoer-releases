@@ -3,6 +3,7 @@
 import {
   Fragment,
   useContext,
+  useEffect,
   useId,
   useState,
   type FocusEvent,
@@ -26,8 +27,12 @@ import { SelectorTooltip } from "@/components/chat/selector-tooltip"
 import { UPWARD_POPOVER_MAX_HEIGHT_CLASS } from "@/components/chat/composer/upward-menu"
 import { useScrollbarSafeDismiss } from "@/hooks/use-scrollbar-safe-dismiss"
 import { flattenModelGroups } from "@/lib/model-config-groups"
+import { primeSelfCcr, useSelfCcrNewVersion } from "@/lib/cowork/ai-accounts"
+import { noteCcrModels, useCcrModelsAdded } from "@/lib/cowork/ccr-models"
 import { useCoworkText } from "@/lib/cowork/i18n"
+import { useCachedCoworkInfo } from "@/lib/cowork/info"
 import { ModelSwitchContext, modelSwitchChip } from "@/lib/cowork/model-switch"
+import { openModelsAccountsSettings } from "@/lib/cowork/sign-in"
 import type {
   SessionChoiceSetting,
   SessionSetting,
@@ -84,6 +89,31 @@ export function SessionSettingsPicker({
   // `useScrollbarSafeDismiss`.
   const { contentRef, onPointerDownOutside, onFocusOutside } =
     useScrollbarSafeDismiss()
+
+  // Cowork fork: ccr only concerns Claude, behind the portal. Opening the
+  // popover asks the control plane (at most once in a while) whether there is
+  // a newer ccr, and hands over the model list this session reports so a past
+  // update can tell which models it added (see `ccr-models.ts`).
+  const ccrApplies =
+    useCachedCoworkInfo()?.portal === true && agentType === "claude_code"
+  const ccrNewVersion = useSelfCcrNewVersion()
+  const ccrModelsAdded = useCcrModelsAdded()
+  const modelSetting = settings.find(
+    (setting) => setting.kind !== "switch" && setting.isModel
+  )
+  const modelGroups =
+    modelSetting && modelSetting.kind !== "switch" ? modelSetting.groups : null
+  useEffect(() => {
+    if (!ccrApplies || !open) return
+    primeSelfCcr()
+    if (modelGroups) {
+      noteCcrModels(
+        modelGroups.flatMap((group) =>
+          group.options.map(({ value, name }) => ({ value, name }))
+        )
+      )
+    }
+  }, [ccrApplies, open, modelGroups])
 
   // A popover left open over a session that lost its settings would reopen
   // the moment they come back.
@@ -249,6 +279,37 @@ export function SessionSettingsPicker({
             })}
           </div>
         </ScrollArea>
+        {/* Cowork fork：从这里走到设置 → 智能体（门户后面，顶上的「模型和账户」
+            展开这个智能体那一栏）。放在滚动区外面，列表再长也看得见；只是一个
+            普通按钮，不是又一层 Radix 浮层（见上面组件说明）。 */}
+        <div className="shrink-0 border-t p-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 w-full justify-start gap-1.5 px-2 text-xs font-normal text-muted-foreground"
+            onClick={() => {
+              setOpen(false)
+              openModelsAccountsSettings(agentType)
+            }}
+          >
+            <Cog className="size-3.5" aria-hidden />
+            {coworkT("manageModelsAccounts")}
+            {ccrApplies && ccrNewVersion && (
+              <span className="ml-auto text-amber-700 dark:text-amber-400">
+                {coworkT("ccrNewVersionBadge")}
+              </span>
+            )}
+          </Button>
+          {ccrApplies && ccrModelsAdded && (
+            <p className="px-2 pb-1 text-xs text-muted-foreground">
+              {coworkT("aiAccCcrModelsAdded", {
+                models: ccrModelsAdded.added.join(
+                  coworkT("ccrModelsSeparator")
+                ),
+              })}
+            </p>
+          )}
+        </div>
       </PopoverContent>
     </Popover>
   )

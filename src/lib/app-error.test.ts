@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 
 import {
@@ -7,6 +9,7 @@ import {
   isServerUnreachableError,
   isRemoteTokenRejected,
   toErrorMessage,
+  toLocalizedErrorMessage,
 } from "./app-error"
 
 afterEach(() => {
@@ -51,6 +54,85 @@ describe("toErrorMessage for a request that got no response", () => {
 })
 
 // #366: 窗口口令被拒（代理打了标记）和命令自己登录失败要分得开。
+// A config text saved behind the portal, with an array item changed whose
+// secret is masked (`restore_json` in src-tauri/src/cowork.rs).
+describe("a masked array item that cannot be told", () => {
+  const refused = {
+    code: "invalid_input",
+    message: "Nothing was saved: cannot tell which stored secret belongs to …",
+    i18n_key: "cowork.maskedItemUnknown",
+    i18n_params: { places: "servers #2 (second) db_pass" },
+  }
+
+  it("says which one and what to type, in the page's language", () => {
+    document.documentElement.lang = "zh-CN"
+    expect(toErrorMessage(refused)).toBe(
+      "没有保存：认不准 servers #2 (second) db_pass 原来存的是哪个密钥。请在那里填上真正的值（现在显示的是 ********），再保存一次。原来的配置没有动。"
+    )
+    document.documentElement.lang = "de"
+    expect(toErrorMessage(refused)).toMatch(
+      /^Nicht gespeichert: .* servers #2 \(second\) db_pass /
+    )
+  })
+
+  it("says the same on a page that translates its own errors", () => {
+    document.documentElement.lang = "en"
+    // As next-intl answers for a key its messages do not have.
+    const translate = (key: string) => `AcpAgentSettings.${key}`
+    expect(toLocalizedErrorMessage(refused, translate)).toBe(
+      toErrorMessage(refused)
+    )
+    expect(toErrorMessage(refused)).toMatch(/^Not saved: /)
+    const other = { ...refused, i18n_key: "claudeSettings.badValue" }
+    expect(toLocalizedErrorMessage(other, translate)).toBe(
+      "AcpAgentSettings.claudeSettings.badValue"
+    )
+  })
+})
+
+// `refusal` in src-tauri/src/commands/provider_address.rs.
+describe("the user's own key at a model provider's address", () => {
+  const source = readFileSync(
+    join(process.cwd(), "src-tauri/src/commands/provider_address.rs"),
+    "utf8"
+  )
+  /** The text as the server words it, with `name` in it. */
+  const refusal = (name: string) => {
+    const written = /fn refusal[\s\S]*?format!\(\s*"([\s\S]*?[^\\])"\s*\)/
+    return (written.exec(source)?.[1] ?? "")
+      .replace(/\\\r?\n\s*/g, "")
+      .replace(/\\"/g, '"')
+      .replace("{provider}", name)
+  }
+
+  it("is said in the page's language, however the text arrives", () => {
+    const text = refusal('My "own" gateway')
+    expect(text).toMatch(/^Not saved: .*reload it first\.$/)
+    document.documentElement.lang = "zh-CN"
+    const said = expect.stringMatching(/^没有保存：.*「My "own" gateway」/)
+    const body = { code: "invalid_input", message: text }
+    for (const error of [
+      text,
+      new Error(text),
+      body,
+      new Error(JSON.stringify(body)),
+      // Codex's save commands add a line for the page.
+      new Error(
+        `${text}\n[codexCatalog] {"code":"provider_address","params":{}}`
+      ),
+    ]) {
+      expect(toErrorMessage(error)).toEqual(said)
+      expect(toLocalizedErrorMessage(error, (key) => key)).toEqual(said)
+    }
+  })
+
+  it("other errors keep their own text", () => {
+    expect(toErrorMessage(new Error("this address belongs to us"))).toBe(
+      "this address belongs to us"
+    )
+  })
+})
+
 describe("toErrorMessage for a plain error body", () => {
   it("takes the error field of { error } bodies instead of printing JSON", () => {
     expect(toErrorMessage({ error: "qa injected 500" })).toBe("qa injected 500")

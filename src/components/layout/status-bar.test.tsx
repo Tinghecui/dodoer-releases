@@ -60,7 +60,9 @@ vi.mock("@/contexts/sidebar-context", () => ({
 }))
 
 vi.mock("@/components/cowork/resource-meter", () => ({
-  ResourceMeter: () => <div data-testid="resource-meter" />,
+  ResourceMeter: ({ narrow }: { narrow?: boolean }) => (
+    <div data-testid="resource-meter" data-narrow={String(narrow === true)} />
+  ),
 }))
 vi.mock("@/components/cowork/status-bar-host-ssh", () => ({
   StatusBarHostSsh: () => <span data-testid="host-ssh" />,
@@ -118,6 +120,23 @@ describe("StatusBarLeft", () => {
     expect(screen.getByTestId("cowork-account")).toHaveAttribute(
       "data-show-name",
       "false"
+    )
+  })
+
+  it("侧栏展开时资源占用按这一排放不放得下选写法，收起成胶囊时固定用窄的", () => {
+    sidebar.ctx = { isOpen: true }
+    const { unmount } = render(<StatusBarLeft />)
+    const meter = screen.getByTestId("resource-meter")
+    expect(meter).toHaveAttribute("data-narrow", "false")
+    expect(meter.closest("[data-resource-meter-row]")).toBe(
+      document.querySelector("[data-status-bar-left]")
+    )
+    unmount()
+    sidebar.ctx = { isOpen: false }
+    render(<StatusBarLeft />)
+    expect(screen.getByTestId("resource-meter")).toHaveAttribute(
+      "data-narrow",
+      "true"
     )
   })
 
@@ -244,6 +263,10 @@ describe("StatusBar on a phone", () => {
     // 直接显示的一排不缩、不截断，剩下的宽度归「更多」按钮那一侧。
     expect(direct.className).toContain("shrink-0")
     expect(direct.className).not.toContain("truncate")
+    // 资源占用按这一整条放不放得下选写法，不会把它撑破。
+    const meter = screen.getByTestId("resource-meter")
+    expect(meter).toHaveAttribute("data-narrow", "false")
+    expect(meter.closest("[data-resource-meter-row]")).toBe(bar)
   })
 })
 

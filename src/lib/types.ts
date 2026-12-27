@@ -4642,6 +4642,11 @@ export type ModelSwitchPhase =
   | "applied"
   | "failed"
   | "cancelled"
+  // Not switches: which model answered (the Rust `acp::model_answer`). A reply
+  // by another model (`to_*`) than the selected one (`from_*`), and the
+  // selected one answering again after that.
+  | "answered_by_other"
+  | "answered_as_picked"
 
 export interface LiveSessionSnapshot {
   connection_id: string
@@ -4869,10 +4874,24 @@ export interface AcpAgentInfo {
    *  Claude Code only. */
   claude_model_picker?: string[] | null
   model_provider_id: number | null
+  /** While a model provider is bound: the user's own address and models from
+   *  before, for the page to put back when it is unbound. No key in it; not
+   *  there when nothing was kept, or from an older server. */
+  own_endpoint?: OwnEndpoint | null
   /** Display icon for a custom ACP agent — normally an inlined
    *  `data:image/…;base64,…` URL. Always null for built-ins, which ship
    *  hand-drawn marks in `agent-icon.tsx`. */
   icon_url: string | null
+}
+
+/** `OwnEndpoint` in src-tauri/src/commands/provider_address.rs. */
+export interface OwnEndpoint {
+  /** The address and the models by variable name, the ones that were set. */
+  env: Record<string, string>
+  /** Codex: the provider table config.toml had in use. */
+  codex_provider: string | null
+  /** Codex: the panel's own model list, as in `codex_model_catalog`. */
+  codex_model_catalog: string | null
 }
 
 /** Parsed sandbox / approval keys from ~/.codex/config.toml. Serialized
@@ -5165,13 +5184,80 @@ export interface AgentSkillItem {
   path: string
   description: string | null
   read_only: boolean
+  /**
+   * Where the skill comes from. Absent from a backend older than the merged
+   * Skills page, so every reader must cope with `undefined`.
+   */
+  origin?: AgentSkillOrigin
+  /** Which bundled pack owns it, when `origin` is `"builtin"`. */
+  pack?: "experts" | "science" | "office" | "ui" | null
+  /** What the entry points at, when it is a link. */
+  link_target?: string | null
+  /**
+   * Where the skill really is, every link on the way resolved: two entries with
+   * the same one are the same files.
+   */
+  real_path?: string
+  /**
+   * Where the entry itself is: links above it resolved, not the entry's own.
+   * Two paths with the same one are a single entry on disk.
+   */
+  entry_path?: string
+  /** Its files live in the central store (`~/.codeg/skills`). */
+  managed?: boolean
 }
+
+/**
+ * Which skill a caller has in mind, as it was listed. A read, save or delete
+ * that finds anything else in that place refuses instead of touching a
+ * namesake. Mirror of Rust `ExpectedSkill`.
+ */
+export interface ExpectedSkill {
+  path: string
+  realPath?: string
+  /** On a save: what the file held when it was opened. */
+  content?: string
+  /** On a save: see {@link SaveAnyway}. */
+  anyway?: SaveAnyway
+}
+
+/**
+ * What the user was asked about a save and said yes to; without it the save is
+ * refused. Mirror of Rust `SaveAnyway`.
+ */
+export interface SaveAnyway {
+  /** Someone else changed the skill since it was opened. */
+  changed?: boolean
+  /**
+   * What they changed it to is not UTF-8 and could not be shown: `changed` is
+   * then only for that, not for anything readable there by now. Older servers
+   * leave this out of account and write over whatever is there.
+   */
+  unreadable?: boolean
+  /** The save leaves nothing of what it held. */
+  empty?: boolean
+}
+
+export type AgentSkillOrigin = "builtin" | "global" | "folder" | "agent_bundled"
 
 export interface AgentSkillsListResult {
   supported: boolean
   message: string | null
   locations: AgentSkillLocation[]
   skills: AgentSkillItem[]
+}
+
+/**
+ * One agent's own skills in one place (its global directories, or one folder's).
+ * Mirror of Rust `AgentOwnSkills`.
+ */
+export interface AgentOwnSkills {
+  agent_type: AgentType
+  /** The folder asked about; `null` for the agent's global directories. */
+  workspace_path: string | null
+  skills: AgentSkillItem[]
+  /** Why part of this place could not be read. */
+  error: string | null
 }
 
 export interface AgentSkillContent {
@@ -5251,7 +5337,12 @@ export interface CustomSkillItem {
   name: string
   /** Best-effort one-line description from the SKILL.md frontmatter. */
   description: string | null
-  central_path: string
+  centralPath: string
+  /**
+   * The built-in skill this is the user's changed version of: startup moved it
+   * aside (`<id>.user-backup-<time>`) to put the original back.
+   */
+  backupOf?: string | null
 }
 
 /** Per-skill outcome of a batch delete (delete is skill-scoped, not per-agent). */
@@ -6304,6 +6395,30 @@ export interface AgentInstallEvent {
   kind: AgentInstallEventKind
   payload: string
 }
+
+/** 正在装、正在卸的一个（`acp_running_installs`）。Pi 的适配器和 `pi` 程序是两个包。 */
+export interface RunningInstall {
+  target:
+    | { kind: "agent"; agent_type: AgentType }
+    | { kind: "pi_program" }
+    | { kind: "uv" }
+  action: "install" | "upgrade" | "uninstall"
+  /** 日志事件用的那个号，拿它接着看 */
+  task_id: string
+  /** 有人点了停，还在收尾 */
+  stopping?: boolean
+}
+
+/** 停一次安装（`acp_stop_install`）的结果。 */
+export type StopInstallOutcome =
+  /** 停掉了，可以再来 */
+  | "stopped"
+  /** 点停的那一刻正好做完了，算做成 */
+  | "finished"
+  /** 没有这一次：早就做完了，或者还没开始 */
+  | "not_running"
+  /** 等了很久还没收完，它还占着 */
+  | "stopping"
 
 export type OfficecliInstallEventKind =
   | "started"

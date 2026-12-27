@@ -4411,7 +4411,7 @@ impl crate::acp::browser_tools::BrowserToolAccess for McpBrowserTools {
                 tab_id,
                 ERROR_EVAL_DISABLED,
                 "Running your own code on a page is switched off. The user can turn it on under \
-                 Settings → General → the tools an agent may use, next to the browser switch. It \
+                 Settings → Built-in browser, \"Run code in the built-in browser\". It \
                  is off by default and is theirs to turn on; the other browser tools still work.",
             );
         }

@@ -52,7 +52,7 @@ describe("AgentAccountsPortalNotice (#2993)", () => {
     const view = renderNotice()
     const notice = view.getByTestId("cowork-agent-accounts-notice")
     expect(notice.textContent).toContain(
-      "Claude Code、Codex、Grok 的 AI 账户由 CoTeam 管理"
+      "Claude Code、Codex、Grok 的账户由 CoTeam 管理"
     )
     for (const name of ["Claude Code", "Codex", "Grok"]) {
       expect(view.getByRole("button", { name })).toBeTruthy()
@@ -73,7 +73,7 @@ describe("AgentAccountsPortalNotice (#2993)", () => {
     const view = renderNotice("en")
     expect(
       view.getByTestId("cowork-agent-accounts-notice").textContent
-    ).toContain("AI accounts of Claude Code, Codex and Grok are managed")
+    ).toContain("The accounts of Claude Code, Codex and Grok are managed")
   })
 
   it("is not shown without the portal", () => {

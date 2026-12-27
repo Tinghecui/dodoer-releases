@@ -1,6 +1,6 @@
 // 安全：导入「全部聊天记录」的 ZIP 时，带越界路径（../）和软链的条目不能把文件写到数据目录外（S18，#2312）。
 // 用例在内存里拼一个 ZIP：两个看着像对话的文件夹，一个里面有 ../ 一路爬到 /tmp 的条目，另一个里面有指向 /tmp 的软链
-// 和顺着软链写的条目。从设置「系统」→「备份」→「导入记录」上传，两个对话都该被当成读不出来跳过，/tmp 下不该出现文件。
+// 和顺着软链写的条目。从设置「数据与同步」→「备份」→「导入记录」上传，两个对话都该被当成读不出来跳过，/tmp 下不该出现文件。
 // 不改账户设置；被拒的对话不会落盘，没有要收拾的数据，结束时只删可能漏出来的 /tmp 文件。
 import { existsSync, rmSync } from "node:fs"
 import {
@@ -107,9 +107,9 @@ test("S18 导入带软链和越界路径的备份包被拒 @pr", async ({ page }
 
   try {
     await enterWorkspace(page)
-    await page.goto(`${ME.url}/settings/system`)
+    await page.goto(`${ME.url}/settings/data`)
     await point(
-      "设置「系统」里切到「备份」页签，看得到「全部聊天记录」和「导入记录」按钮",
+      "设置「数据与同步」里切到「备份」页签，看得到「全部聊天记录」和「导入记录」按钮",
       "设置里找不到导入聊天记录的入口",
       async () => {
         await page.getByRole("tab", { name: "备份", exact: true }).click()

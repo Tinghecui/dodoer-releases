@@ -3,12 +3,8 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/lib/api", () => ({
-  getChatEventFilter: vi.fn(),
-  setChatEventFilter: vi.fn(),
   getChatEventWebhooks: vi.fn(),
   setChatEventWebhooks: vi.fn(),
-  getChatEventTopLevelOnly: vi.fn(),
-  setChatEventTopLevelOnly: vi.fn(),
 }))
 
 vi.mock("sonner", () => ({
@@ -20,23 +16,12 @@ vi.mock("sonner", () => ({
 
 import { ChannelEventsTab, isValidWebhookUrl } from "./channel-events-tab"
 import enMessages from "@/i18n/messages/en.json"
-import {
-  getChatEventFilter,
-  getChatEventTopLevelOnly,
-  getChatEventWebhooks,
-  setChatEventFilter,
-  setChatEventTopLevelOnly,
-  setChatEventWebhooks,
-} from "@/lib/api"
+import { getChatEventWebhooks, setChatEventWebhooks } from "@/lib/api"
 import { toast } from "sonner"
 import type { WebhookConfig } from "@/lib/types"
 
-const mockGetFilter = vi.mocked(getChatEventFilter)
-const mockSetFilter = vi.mocked(setChatEventFilter)
 const mockGetWebhooks = vi.mocked(getChatEventWebhooks)
 const mockSetWebhooks = vi.mocked(setChatEventWebhooks)
-const mockGetTopLevelOnly = vi.mocked(getChatEventTopLevelOnly)
-const mockSetTopLevelOnly = vi.mocked(setChatEventTopLevelOnly)
 
 function renderTab() {
   return render(
@@ -52,140 +37,37 @@ function hook(url: string, enabled = true): WebhookConfig {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mockGetFilter.mockResolvedValue(null)
-  mockSetFilter.mockResolvedValue(undefined)
   mockGetWebhooks.mockResolvedValue([])
   mockSetWebhooks.mockResolvedValue(undefined)
-  mockGetTopLevelOnly.mockResolvedValue(false)
-  mockSetTopLevelOnly.mockResolvedValue(undefined)
 })
 
-describe("ChannelEventsTab event filter (opt-in user_prompt_sent)", () => {
-  it("defaults user_prompt_sent OFF under a null filter while other events stay ON", async () => {
-    mockGetFilter.mockResolvedValue(null)
+describe("ChannelEventsTab：事件开关不在这里", () => {
+  it("只有 Webhook 和请求格式，不读也不写事件过滤；说明里指到「通知」页", async () => {
     renderTab()
-    const userMessageSwitch = await screen.findByRole("switch", {
-      name: "User Message",
-    })
-
-    expect(userMessageSwitch).not.toBeChecked()
-    expect(screen.getByRole("switch", { name: "Turn Complete" })).toBeChecked()
+    await screen.findByRole("button", { name: "Add Webhook" })
+    expect(screen.queryByRole("switch")).toBeNull()
     expect(
-      screen.getByRole("switch", { name: "Permission Request" })
-    ).toBeChecked()
-  })
-
-  it("enabling user_prompt_sent persists an explicit list including it (never null)", async () => {
-    mockGetFilter.mockResolvedValue(null)
-    renderTab()
-    const userMessageSwitch = await screen.findByRole("switch", {
-      name: "User Message",
-    })
-
-    fireEvent.click(userMessageSwitch)
-
-    await waitFor(() => expect(mockSetFilter).toHaveBeenCalled())
-    const calls = mockSetFilter.mock.calls
-    const arg = calls[calls.length - 1][0]
-    expect(arg).not.toBeNull()
-    expect(new Set(arg as string[])).toEqual(
-      new Set([
-        "turn_complete",
-        "error",
-        "permission_request",
-        "question_request",
-        "user_prompt_sent",
-      ])
-    )
-  })
-
-  it("disabling user_prompt_sent back to the default-on set collapses to null", async () => {
-    mockGetFilter.mockResolvedValue([
-      "turn_complete",
-      "error",
-      "permission_request",
-      "question_request",
-      "user_prompt_sent",
-    ])
-    renderTab()
-    await waitFor(() =>
-      expect(screen.getByRole("switch", { name: "User Message" })).toBeChecked()
-    )
-
-    fireEvent.click(screen.getByRole("switch", { name: "User Message" }))
-
-    await waitFor(() => expect(mockSetFilter).toHaveBeenCalledWith(null))
-  })
-})
-
-describe("ChannelEventsTab top-level sessions only", () => {
-  it("reflects the stored setting and persists a toggle", async () => {
-    mockGetTopLevelOnly.mockResolvedValue(true)
-    renderTab()
-    const toggle = await screen.findByRole("switch", {
-      name: "Top-level sessions only",
-    })
-    expect(toggle).toBeChecked()
-
-    fireEvent.click(toggle)
-
-    await waitFor(() => expect(mockSetTopLevelOnly).toHaveBeenCalledWith(false))
-    await waitFor(() => expect(toggle).not.toBeChecked())
-    // It is its own setting: the event filter is not rewritten.
-    expect(mockSetFilter).not.toHaveBeenCalled()
-  })
-
-  it("keeps the switch unchanged when the save fails", async () => {
-    mockSetTopLevelOnly.mockRejectedValue(new Error("boom"))
-    renderTab()
-    const toggle = await screen.findByRole("switch", {
-      name: "Top-level sessions only",
-    })
-
-    fireEvent.click(toggle)
-
-    await waitFor(() => expect(toast.error).toHaveBeenCalled())
-    expect(toggle).not.toBeChecked()
+      screen.getByRole("button", { name: "Settings → Notifications" })
+    ).toHaveAttribute("data-settings-link", "notifications")
   })
 })
 
 describe("ChannelEventsTab load failure", () => {
   it("shows a retry affordance and hides controls when the config fails to load", async () => {
-    mockGetFilter.mockRejectedValue(new Error("boom"))
-    renderTab()
-
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
-    )
-    // No event/webhook controls render, so a save can't persist a stale default
-    // snapshot over the real (unread) config.
-    expect(
-      screen.queryByRole("switch", { name: "User Message" })
-    ).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole("button", { name: "Add Webhook" })
-    ).not.toBeInTheDocument()
-    expect(mockSetFilter).not.toHaveBeenCalled()
-    expect(mockSetWebhooks).not.toHaveBeenCalled()
-  })
-
-  it("retrying after a failed load fetches the config again and renders it", async () => {
-    mockGetFilter.mockRejectedValueOnce(new Error("boom"))
-    mockGetFilter.mockResolvedValue([
-      "turn_complete",
-      "error",
-      "permission_request",
-      "question_request",
-      "user_prompt_sent",
-    ])
+    mockGetWebhooks.mockRejectedValueOnce(new Error("boom"))
+    mockGetWebhooks.mockResolvedValue([hook("https://a.test")])
     renderTab()
 
     const retry = await screen.findByRole("button", { name: "Retry" })
-    fireEvent.click(retry)
+    // No webhook controls render, so a save can't persist an empty snapshot
+    // over the real (unread) list.
+    expect(
+      screen.queryByRole("button", { name: "Add Webhook" })
+    ).not.toBeInTheDocument()
+    expect(mockSetWebhooks).not.toHaveBeenCalled()
 
-    await waitFor(() =>
-      expect(screen.getByRole("switch", { name: "User Message" })).toBeChecked()
-    )
+    fireEvent.click(retry)
+    expect(await screen.findByText("https://a.test")).toBeInTheDocument()
   })
 })
 

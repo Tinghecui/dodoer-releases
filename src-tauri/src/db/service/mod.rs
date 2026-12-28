@@ -8,6 +8,8 @@ pub mod chat_channel_service;
 pub mod conversation_service;
 pub mod conversation_tag_service;
 pub mod custom_agent_service;
+pub mod dispatch_matter_service;
+pub mod dispatch_watch_service;
 pub mod folder_command_service;
 pub mod folder_group_service;
 pub mod folder_link_service;

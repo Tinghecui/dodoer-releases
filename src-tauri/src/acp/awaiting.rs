@@ -300,6 +300,33 @@ pub async fn fill_list_awaiting_from(
             (row.id, link)
         })
         .collect();
+    link_ancestors(&own, conn, &mut links).await;
+    let shown = roll_up(&own, &links);
+    for row in rows {
+        row.awaiting = shown.get(&row.id).cloned();
+    }
+}
+
+/// 手上没有列表行时用（调度员页上方「派出去的活」）：每个对话该显示的原因，含子对话
+/// 往上传的。判断和列表行上的 `awaiting` 是同一份。
+pub(crate) async fn shown_awaiting(
+    own: &HashMap<i32, ConversationAwaiting>,
+    conn: &sea_orm::DatabaseConnection,
+) -> HashMap<i32, ConversationAwaiting> {
+    if own.is_empty() {
+        return HashMap::new();
+    }
+    let mut links = HashMap::new();
+    link_ancestors(own, conn, &mut links).await;
+    roll_up(own, &links)
+}
+
+/// 从每个在等的对话往上找，把一路上的对话补进 `links`（已经有的不再查）。
+async fn link_ancestors(
+    own: &HashMap<i32, ConversationAwaiting>,
+    conn: &sea_orm::DatabaseConnection,
+    links: &mut HashMap<i32, ConversationLink>,
+) {
     for &start in own.keys() {
         let mut at = Some(start);
         for _ in 0..MAX_DEPTH {
@@ -315,10 +342,6 @@ pub async fn fill_list_awaiting_from(
             };
             at = link.parent;
         }
-    }
-    let shown = roll_up(&own, &links);
-    for row in rows {
-        row.awaiting = shown.get(&row.id).cloned();
     }
 }
 

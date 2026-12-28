@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   CheckCircle2,
+  CircleStop,
   Cpu,
   Download,
   Eye,
@@ -43,8 +44,11 @@ import {
   type PiModelCatalog,
   type PiTrustEntry,
 } from "@/lib/api"
+import { isInstallStopped } from "@/lib/agent-install-error"
 import { toErrorMessage } from "@/lib/app-error"
 import { useAgentInstallStream } from "@/hooks/use-agent-install-stream"
+import { useRunningInstalls } from "@/hooks/use-running-installs"
+import { useStopInstall } from "@/hooks/use-stop-install"
 import { useProviderModels } from "@/hooks/use-provider-models"
 import {
   ModelIdInputWithFetch,
@@ -70,6 +74,10 @@ import {
 } from "@/lib/pi-thinking"
 import type { AcpAgentInfo } from "@/lib/types"
 import { cn, randomUUID } from "@/lib/utils"
+import {
+  usePanelReread,
+  usePanelUnsaved,
+} from "@/components/settings/panel-unsaved"
 
 const PI_COMMAND_ENV = "PI_ACP_PI_COMMAND"
 const PI_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR"
@@ -294,6 +302,22 @@ function PiModelLevelsHint({
   )
 }
 
+/** 「凭证和模型」那几格，合成一个能直接比的串 */
+function piCredsKey(
+  provider: string,
+  custom: { baseUrl: string; api: string } | null,
+  model: string,
+  thinkingLevel: string
+): string {
+  return JSON.stringify([
+    provider,
+    custom && [custom.baseUrl.trim(), custom.api],
+    model.trim(),
+    thinkingLevel,
+  ])
+}
+const NO_PI_CREDS = piCredsKey("", null, "", "")
+
 /**
  * Dedicated settings panel for pi. Two concerns, two stores:
  *  - Credentials/model — written to pi's native `~/.pi/agent/settings.json`
@@ -408,10 +432,42 @@ export function PiConfigPanel({
     )
   }
 
+  // 没保存的改动：和读进来（或者上次存下去）的那一份比。模型的推理声明、模型列表
+  // 各有自己存着的那一份，和它们比。
+  const credsNow = piCredsKey(
+    effectiveProvider,
+    isCustom ? { baseUrl: customBaseUrl, api: customApi } : null,
+    model,
+    thinkingLevel
+  )
+  const [credsSaved, setCredsSaved] = useState(NO_PI_CREDS)
+  const storedReasoning = customProviders
+    .find((provider) => provider.id === effectiveProvider)
+    ?.models?.find((entry) => entry.id === model.trim())
+  const credsUnsaved =
+    !loadingCreds &&
+    (apiKey.trim() !== "" ||
+      credsNow !== credsSaved ||
+      (isCustom &&
+        ((customModels !== null &&
+          customModels.join("\n") !== storedCustomModels.join("\n")) ||
+          JSON.stringify([reasoning.enabled, reasoningToMap(reasoning)]) !==
+            JSON.stringify(
+              [
+                reasoningFromModel(
+                  storedReasoning?.reasoning,
+                  storedReasoning?.thinkingLevelMap
+                ),
+              ].flatMap((stored) => [stored.enabled, reasoningToMap(stored)])
+            ))))
+
   // The form mirrors pi's native files in the agent dir, so it reloads when —
-  // and only when — that dir changes. Anything else (the command, the sessions
-  // dir, a save) leaves the files where they are, and reloading then would
-  // throw away edits the user has not saved yet.
+  // and only when — that dir changes, or the user comes back to this tab with
+  // nothing unsaved in the form (another window may have written the files).
+  // Anything else (the command, the sessions dir, a save) leaves the files
+  // where they are, and reloading then would throw away edits the user has not
+  // saved yet.
+  const reread = usePanelReread(credsUnsaved || savingCreds)
   useEffect(() => {
     let cancelled = false
     setLoadingCreds(true)
@@ -422,6 +478,7 @@ export function PiConfigPanel({
       setThinkingLevel("")
       setAuthProviders([])
       setCustomProviders([])
+      setCredsSaved(NO_PI_CREDS)
       setLoadingCreds(false)
       return
     }
@@ -435,6 +492,19 @@ export function PiConfigPanel({
         setCustomProviders(customs)
         const dp = cfg.defaultProvider ?? ""
         const matched = customs.find((c) => c.id === dp)
+        setCredsSaved(
+          piCredsKey(
+            dp.trim(),
+            matched
+              ? {
+                  baseUrl: matched.baseUrl,
+                  api: matched.api || PI_CUSTOM_API_PROTOCOLS[0],
+                }
+              : null,
+            cfg.defaultModel ?? "",
+            cfg.defaultThinkingLevel ?? ""
+          )
+        )
         if (matched) {
           // defaultProvider is a custom/self-hosted provider → custom mode.
           setSelectedProvider(PI_CUSTOM_SENTINEL)
@@ -455,6 +525,7 @@ export function PiConfigPanel({
         setThinkingLevel("")
         setAuthProviders([])
         setCustomProviders([])
+        setCredsSaved(NO_PI_CREDS)
         setConfigLoadError(toErrorMessage(error))
       })
       .finally(() => {
@@ -463,7 +534,7 @@ export function PiConfigPanel({
     return () => {
       cancelled = true
     }
-  }, [savedAgentDir, invalidSavedAgentDir])
+  }, [savedAgentDir, invalidSavedAgentDir, reread])
 
   useEffect(() => {
     let cancelled = false
@@ -581,6 +652,7 @@ export function PiConfigPanel({
         customModels:
           isCustom && customModels !== null ? customModels : undefined,
       })
+      setCredsSaved(credsNow)
       if (apiKey.trim()) {
         setApiKey("")
         setAuthProviders((prev) =>
@@ -645,6 +717,7 @@ export function PiConfigPanel({
     reasoning,
     apiKey,
     customModels,
+    credsNow,
     onSaved,
     t,
   ])
@@ -703,6 +776,17 @@ export function PiConfigPanel({
   const [piStatus, setPiStatus] = useState<PiValidation>(null)
   const [checkingPi, setCheckingPi] = useState(true)
   const [piOp, setPiOp] = useState<"install" | "uninstall" | null>(null)
+  // 停得掉的那一次（自己点的要等请求发出去）
+  const [piTask, setPiTask] = useState<{
+    id: string
+    stopping: boolean
+  } | null>(null)
+  const {
+    asked: stopAsked,
+    isSent: isInstallSent,
+    send: sendInstall,
+    stop: stopTask,
+  } = useStopInstall()
 
   const detectPiBinary = useCallback(async () => {
     setCheckingPi(true)
@@ -733,35 +817,108 @@ export function PiConfigPanel({
     const taskId = randomUUID()
     setPiOp("install")
     await startPiInstall(taskId)
+    setPiTask({ id: taskId, stopping: false })
     try {
-      await acpInstallPiBinary(taskId)
+      await sendInstall(taskId, () => acpInstallPiBinary(taskId)).finally(() =>
+        setPiTask(null)
+      )
       toast.success(t("toasts.piBinaryInstalled"))
       await detectPiBinary()
       setCatalogRevision((previous) => previous + 1)
     } catch (error) {
-      console.error("[Pi] install binary failed", error)
-      toast.error(t("toasts.piBinaryInstallFailed"))
+      if (isInstallStopped(toErrorMessage(error))) {
+        toast.info(t("toasts.installStopped", { name: "pi" }))
+        await detectPiBinary()
+      } else {
+        console.error("[Pi] install binary failed", error)
+        toast.error(t("toasts.piBinaryInstallFailed"))
+      }
     } finally {
       setPiOp(null)
     }
-  }, [startPiInstall, detectPiBinary, t])
+  }, [startPiInstall, sendInstall, detectPiBinary, t])
 
   const handleUninstallPi = useCallback(async () => {
     const taskId = randomUUID()
     setPiOp("uninstall")
     await startPiInstall(taskId)
+    setPiTask({ id: taskId, stopping: false })
     try {
-      await acpUninstallPiBinary(taskId)
+      await sendInstall(taskId, () => acpUninstallPiBinary(taskId)).finally(
+        () => setPiTask(null)
+      )
       toast.success(t("toasts.piBinaryUninstalled"))
       await detectPiBinary()
       setCatalogRevision((previous) => previous + 1)
     } catch (error) {
-      console.error("[Pi] uninstall binary failed", error)
-      toast.error(t("toasts.piBinaryUninstallFailed"))
+      if (isInstallStopped(toErrorMessage(error))) {
+        toast.info(t("toasts.uninstallStopped", { name: "pi" }))
+        await detectPiBinary()
+      } else {
+        console.error("[Pi] uninstall binary failed", error)
+        toast.error(t("toasts.piBinaryUninstallFailed"))
+      }
     } finally {
       setPiOp(null)
     }
-  }, [startPiInstall, detectPiBinary, t])
+  }, [startPiInstall, sendInstall, detectPiBinary, t])
+
+  // 刷新以前、换看别的智能体以前点的：接着显示，装完重新看一遍
+  const followedPiRef = useRef(false)
+  const checkRunningInstalls = useRunningInstalls(true, (running) => {
+    const install = running.find(({ target }) => target.kind === "pi_program")
+    // 跟着看的：别的窗口点了停，这边也显示
+    if (install && (followedPiRef.current || piOp === null)) {
+      setPiTask({ id: install.task_id, stopping: Boolean(install.stopping) })
+    }
+    if (install && !followedPiRef.current && piOp === null) {
+      followedPiRef.current = true
+      setPiOp(install.action === "uninstall" ? "uninstall" : "install")
+      startPiInstall(install.task_id).catch((error: unknown) =>
+        console.warn("[Pi] install log unavailable:", error)
+      )
+    } else if (!install && followedPiRef.current) {
+      followedPiRef.current = false
+      setPiTask(null)
+      setPiOp(null)
+      void detectPiBinary()
+      setCatalogRevision((previous) => previous + 1)
+    }
+    return followedPiRef.current
+  })
+  useEffect(() => {
+    if (piOp === null) checkRunningInstalls()
+  }, [checkRunningInstalls, piOp])
+
+  const stopPi = async () => {
+    if (!piTask) return
+    // 自己点的，停没停成由那一次的请求报
+    const own = isInstallSent(piTask.id)
+    try {
+      const outcome = await stopTask(piTask.id)
+      if (outcome === "stopping") {
+        toast.warning(t("toasts.installStillStopping", { name: "pi" }))
+      } else if (!own) {
+        if (outcome === "stopped") {
+          toast.info(
+            t(
+              piOp === "uninstall"
+                ? "toasts.uninstallStopped"
+                : "toasts.installStopped",
+              { name: "pi" }
+            )
+          )
+        }
+        checkRunningInstalls()
+      }
+    } catch (error) {
+      toast.error(t("toasts.stopInstallFailed", { name: "pi" }), {
+        description: toErrorMessage(error),
+      })
+    }
+  }
+  const piStopping =
+    piTask !== null && (piTask.stopping || stopAsked.has(piTask.id))
 
   // --- Runtime (bring-your-own-pi, persisted to env_json reserved keys) ---
   const [mode, setMode] = useState<PiRuntimeMode>(() =>
@@ -853,6 +1010,15 @@ export function PiConfigPanel({
       setValidating(false)
     }
   }, [command])
+
+  usePanelUnsaved(
+    credsUnsaved ||
+      (mode === "custom"
+        ? command.trim() !== savedPiCommand ||
+          configDir.trim() !== savedAgentDir.trim() ||
+          sessionDir.trim() !== (agent.env[PI_SESSION_DIR_ENV] ?? "").trim()
+        : savedPiCommand !== "")
+  )
 
   const customIncomplete = mode === "custom" && !command.trim()
   const invalidEnteredCommand =
@@ -998,6 +1164,29 @@ export function PiConfigPanel({
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
+                {piTask && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void stopPi()}
+                    disabled={piStopping}
+                    className="gap-1.5"
+                  >
+                    {piStopping ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CircleStop className="h-3.5 w-3.5" />
+                    )}
+                    {t(
+                      piStopping
+                        ? "actions.stoppingInstall"
+                        : piOp === "uninstall"
+                          ? "actions.stopUninstall"
+                          : "actions.stopInstall"
+                    )}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="ghost"

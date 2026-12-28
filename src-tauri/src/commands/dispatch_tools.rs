@@ -21,12 +21,15 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::acp::delegation::transport::DispatchOp;
+use super::dispatch_matter;
+use crate::acp::delegation::transport::{DispatchOp, MatterAsk};
 use crate::acp::manager::{ConnectionManager, FirstTurn, FIRST_TURN_TIMEOUT};
 use crate::acp::types::PromptInputBlock;
 use crate::db::entities::folder::{self, FolderKind};
+use crate::db::service::dispatch_matter_service::DispatcherTurn;
 use crate::db::service::{
     agent_setting_service, app_metadata_service, conversation_service, conversation_tag_service,
+    dispatch_watch_service,
 };
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
@@ -35,12 +38,18 @@ use crate::web::event_bridge::{emit_event, ConversationTagChange, EventEmitter};
 /// 调度员发出去的每条消息开头的那一行：让目标会话（和它的 agent）知道这条不是
 /// 用户亲手发的（风险和注意 6）。
 pub const FROM_DISPATCHER: &str = "〔来自调度员〕";
+/// 后端自己加在正文后面的那一段的开头。页面按它把这一段从气泡里分出来，写明是系统加的
+/// （前端 `components/message/ask-note.ts`）。
+pub const ASK_NOTE_MARK: &str = "〔系统附加〕";
+/// 派活时固定交代的一句，一个会话只交代一次。用普通文字问完就停的，后端看不出它在等人，
+/// 只会当成「跑完了」。
+pub const ASK_NOTE: &str = "〔系统附加〕需要用户定的，用提问工具问，别用普通文字问完就停；没有提问工具，就把问题单独放在最后一段。";
 /// 调度员开的会话带的全局标签。
 pub const DISPATCH_TAG_NAME: &str = "调度";
 /// 「调度」标签第一次建时的颜色。用户改了颜色不覆盖。
 const DISPATCH_TAG_COLOR: &str = "#6366f1";
 /// `app_metadata` 里记「调度」标签编号的键。
-pub const DISPATCH_TAG_KEY: &str = "dispatch.tag_id";
+pub use crate::db::service::dispatch_watch_service::DISPATCH_TAG_KEY;
 /// 调度员开的会话的连接属主。
 const OWNER_LABEL: &str = "dispatcher";
 /// 会话链接的前缀，和 `list_sessions` 的 `link` 一样。
@@ -158,12 +167,15 @@ impl SessionLauncher for ManagerLauncher {
             .map_err(|e| e.to_string())?;
         // 新会话和页面上新开的一样，套这个智能体的默认模型和模式
         // （`session_prefs`）；调度员指定了模型时用它指定的。
+        let named =
+            crate::acp::claude_named_model::of_launch(agent, &runtime_env, Some(working_dir));
         let prefs = crate::acp::session_prefs::resolve_connect_prefs(
             &self.db.conn,
             agent,
             None,
             None,
             std::collections::BTreeMap::new(),
+            named.as_ref(),
         )
         .await;
         let mut config = prefs.config_values;
@@ -313,17 +325,30 @@ impl DispatchTools {
                 session_id,
                 text,
                 mode,
-            } => match self
-                .sessions
-                .send_to_session(caller, session_id, &text, mode)
-                .await
-            {
-                Ok(sent) => DispatchAnswer::done(
-                    send_answer_text(&sent),
-                    serde_json::to_value(&sent).unwrap_or_default(),
-                ),
-                Err(message) => DispatchAnswer::refused(message),
-            },
+                matter,
+            } => {
+                let turn = self.sessions.turn_of(caller).await;
+                match self
+                    .sessions
+                    .send_to_session(caller, session_id, &text, mode)
+                    .await
+                {
+                    Ok(sent) => {
+                        let note = dispatch_matter::place(
+                            &self.db.conn,
+                            session_id,
+                            turn.as_ref(),
+                            &matter,
+                        )
+                        .await;
+                        DispatchAnswer::done(
+                            send_answer_text(&sent) + note.as_deref().unwrap_or_default(),
+                            serde_json::to_value(&sent).unwrap_or_default(),
+                        )
+                    }
+                    Err(message) => DispatchAnswer::refused(message),
+                }
+            }
             DispatchOp::WaitSessions {
                 session_ids,
                 wait_ms,
@@ -347,6 +372,7 @@ impl DispatchTools {
                 title,
                 worktree,
                 branch,
+                matter,
             } => {
                 let params = StartSessionParams {
                     project,
@@ -356,6 +382,8 @@ impl DispatchTools {
                     title,
                     worktree,
                     branch,
+                    turn: self.sessions.turn_of(caller).await,
+                    matter,
                 };
                 match start_session_core(&self.db, &self.emitter, self.launcher.as_ref(), params)
                     .await
@@ -696,6 +724,9 @@ pub struct StartSessionParams {
     pub worktree: bool,
     /// #2111：`worktree` 时新分支的名字；没给就起一个 `dispatch/` 开头的。
     pub branch: Option<String>,
+    /// 调度员正在跑的这一轮：同一轮里派出去的算一件事。
+    pub turn: Option<DispatcherTurn>,
+    pub matter: MatterAsk,
 }
 
 /// `start_session` 的结果。
@@ -713,6 +744,9 @@ pub struct StartedSession {
     /// #2111：开在工作树里时工作树的路径。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
+    /// 写的 `same_matter_as` 没用上时，要跟调度员说的一句。
+    #[serde(skip)]
+    pub matter_note: Option<String>,
 }
 
 /// 开一个普通会话并发出第一条消息。见模块说明。
@@ -820,10 +854,17 @@ pub async fn start_session_core(
         }
         Err(e) => tracing::warn!(conversation_id, "[dispatcher] dispatch tag: {e}"),
     }
-    // 标签打好以后再广播，侧栏第一次看到它时就带着「调度」。
+    let matter_note = dispatch_matter::place(
+        &db.conn,
+        conversation_id,
+        params.turn.as_ref(),
+        &params.matter,
+    )
+    .await;
+    // 标签打好、归好以后再广播，侧栏第一次看到它时就带着「调度」。
     launcher.announce(folder.id, conversation_id).await;
 
-    let text = format!("{FROM_DISPATCHER}\n{prompt}");
+    let text = dispatched_text(prompt, true);
     let mut conn_id = conn_id;
     let mut retried = false;
     loop {
@@ -880,6 +921,10 @@ pub async fn start_session_core(
             }
         }
     }
+    // 第一条已经带着那句交代，之后再发话不重复加。
+    if let Err(e) = dispatch_watch_service::claim_ask_note(&db.conn, conversation_id).await {
+        tracing::warn!(conversation_id, "[dispatcher] record the ask note: {e}");
+    }
     let agent_type = serde_json::to_value(agent)
         .ok()
         .and_then(|v| v.as_str().map(String::from))
@@ -897,7 +942,26 @@ pub async fn start_session_core(
         agent_type,
         branch,
         worktree_path,
+        matter_note,
     })
+}
+
+/// 调度员发给会话的一条话：开头写明是调度员发的；`with_ask_note` 时后面另起一段带上
+/// [`ASK_NOTE`]。
+pub(crate) fn dispatched_text(text: &str, with_ask_note: bool) -> String {
+    if with_ask_note {
+        format!("{FROM_DISPATCHER}\n{text}\n\n{ASK_NOTE}")
+    } else {
+        format!("{FROM_DISPATCHER}\n{text}")
+    }
+}
+
+/// 去掉 [`dispatched_text`] 加在后面的那一段，拿这条话起标题时用。别的话原样还回去。
+pub(crate) fn without_ask_note(text: &str) -> &str {
+    text.trim_end()
+        .strip_suffix(ASK_NOTE)
+        .filter(|rest| rest.trim_start().starts_with(FROM_DISPATCHER))
+        .map_or(text, str::trim_end)
 }
 
 /// #2111：`start_session` 要工作树又没给分支名时用的新分支：`dispatch/` 加一段
@@ -929,6 +993,7 @@ fn start_answer_text(started: &StartedSession) -> String {
         " Tell the user which session you started, with this link, and which branch and \
          worktree it works in.",
     );
+    text.push_str(started.matter_note.as_deref().unwrap_or_default());
     text
 }
 
@@ -1031,22 +1096,26 @@ pub struct WatchOutcome {
 
 /// `app_metadata` 里记着的「调度」标签编号；没记过、记坏了是 `None`。不建标签。
 async fn recorded_dispatch_tag(conn: &DatabaseConnection) -> Result<Option<i32>, String> {
-    Ok(app_metadata_service::get_value(conn, DISPATCH_TAG_KEY)
+    dispatch_watch_service::recorded_tag(conn)
         .await
-        .map_err(|e| format!("read {DISPATCH_TAG_KEY}: {e}"))?
-        .and_then(|raw| raw.trim().parse::<i32>().ok()))
+        .map_err(|e| format!("read {DISPATCH_TAG_KEY}: {e}"))
 }
 
-/// 巡检名单：带「调度」标签的、没删除的普通会话（`kind = regular`、不是子会话），
-/// 调度员文件夹里的对话就算被手动打了标签也不算。从小到大。
+/// 巡检名单：带「调度」标签的、没删除的普通会话（`kind = regular`、不是子会话），移出去的
+/// （`dispatch_watch_service` 记着）不算，调度员文件夹里的对话就算被手动打了标签也不算。
+/// 从小到大，不按条数截断。
 pub async fn watched_session_ids(conn: &DatabaseConnection) -> Result<Vec<i32>, String> {
     use crate::db::entities::conversation::{self as conv_entity, ConversationKind};
     let Some(tag_id) = recorded_dispatch_tag(conn).await? else {
         return Ok(Vec::new());
     };
-    let ids = conversation_tag_service::conversation_ids_with_tag(conn, tag_id)
+    let let_go = dispatch_watch_service::let_go_ids(conn)
         .await
         .map_err(|e| format!("read the watch list: {e}"))?;
+    let mut ids = conversation_tag_service::conversation_ids_with_tag(conn, tag_id)
+        .await
+        .map_err(|e| format!("read the watch list: {e}"))?;
+    ids.retain(|id| !let_go.contains(id));
     if ids.is_empty() {
         return Ok(ids);
     }
@@ -1111,7 +1180,8 @@ async fn watch_refusal(conn: &DatabaseConnection, caller: i32, id: i32) -> Optio
     None
 }
 
-/// 给会话打上「调度」标签（已经有就不动），并广播给侧栏。
+/// 开始盯这个会话：打上「调度」标签（已经有就不动）并广播给侧栏。移出过名单的（标签还在）
+/// 从这里重新盯上。
 pub async fn tag_for_watch(
     db: &AppDatabase,
     emitter: &EventEmitter,
@@ -1121,46 +1191,34 @@ pub async fn tag_for_watch(
     let row = conversation_service::get_by_id(&db.conn, conversation_id)
         .await
         .map_err(|e| format!("read session {conversation_id}: {e}"))?;
-    if row.tag_ids.contains(&tag_id) {
-        return Ok(());
+    if !row.tag_ids.contains(&tag_id) {
+        crate::commands::conversation_tags::update_conversation_tags_core(
+            emitter,
+            db,
+            conversation_id,
+            vec![tag_id],
+            Vec::new(),
+        )
+        .await
+        .map_err(|e| e.message)?;
     }
-    crate::commands::conversation_tags::update_conversation_tags_core(
-        emitter,
-        db,
-        conversation_id,
-        vec![tag_id],
-        Vec::new(),
-    )
-    .await
-    .map(|_| ())
-    .map_err(|e| e.message)
+    dispatch_watch_service::start_watching(&db.conn, conversation_id)
+        .await
+        .map_err(|e| format!("watch session {conversation_id}: {e}"))
 }
 
-/// 摘掉会话的「调度」标签（没有就不动），标签本身不删。
-async fn untag_for_watch(
-    db: &AppDatabase,
-    emitter: &EventEmitter,
-    conversation_id: i32,
-) -> Result<(), String> {
-    let Some(tag_id) = recorded_dispatch_tag(&db.conn).await? else {
-        return Ok(());
-    };
-    let row = conversation_service::get_by_id(&db.conn, conversation_id)
+/// 不再盯这个会话。「调度」标签留着：它还是派出去的活。没带标签的本来就没盯，不用记。
+async fn stop_watching_session(db: &AppDatabase, conversation_id: i32) -> Result<(), String> {
+    let failed = |e: String| format!("stop watching session {conversation_id}: {e}");
+    if !dispatch_watch_service::is_dispatched(&db.conn, conversation_id)
         .await
-        .map_err(|e| format!("read session {conversation_id}: {e}"))?;
-    if !row.tag_ids.contains(&tag_id) {
+        .map_err(|e| failed(e.to_string()))?
+    {
         return Ok(());
     }
-    crate::commands::conversation_tags::update_conversation_tags_core(
-        emitter,
-        db,
-        conversation_id,
-        Vec::new(),
-        vec![tag_id],
-    )
-    .await
-    .map(|_| ())
-    .map_err(|e| e.message)
+    dispatch_watch_service::stop_watching(&db.conn, conversation_id)
+        .await
+        .map_err(|e| failed(e.to_string()))
 }
 
 /// #1993：`watch_sessions` 除了读实时状态（`live`），还要交还会话、读「用户亲自接手」。
@@ -1175,8 +1233,8 @@ pub trait WatchListSource: crate::acp::session_info::LiveSessionSource {
     }
 }
 
-/// `watch_sessions`：`add` 打标签、`remove` 只摘掉这个会话的「调度」标签（不删标签
-/// 本身），都没给时只列名单。#1993：`handback` 交还用户亲自接手的会话（不改名单）。`caller` 是调度员自己的对话。
+/// `watch_sessions`：`add` 打标签并开始盯、`remove` 只是不再盯（「调度」标签留着），
+/// 都没给时只列名单。#1993：`handback` 交还用户亲自接手的会话（不改名单）。`caller` 是调度员自己的对话。
 pub async fn watch_sessions_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
@@ -1218,7 +1276,7 @@ pub async fn watch_sessions_core(
             let done = if adding {
                 tag_for_watch(db, emitter, id).await
             } else {
-                untag_for_watch(db, emitter, id).await
+                stop_watching_session(db, id).await
             };
             match (done, adding) {
                 (Ok(()), true) => added.push(id),
@@ -1671,11 +1729,42 @@ mod tests {
         assert_eq!(sends.len(), 1);
         assert_eq!(sends[0].0, "conn-1");
         assert_eq!((sends[0].1, sends[0].2), (folder_id, started.session_id));
-        assert_eq!(sends[0].3, format!("{FROM_DISPATCHER}\n修一下登录页"));
+        assert_eq!(
+            sends[0].3,
+            format!("{FROM_DISPATCHER}\n修一下登录页\n\n{ASK_NOTE}")
+        );
         assert_eq!(
             *launcher.announced.lock().await,
             vec![(folder_id, started.session_id)]
         );
+        // 第一条已经交代过，之后 `send_to_session` 不再重复。
+        assert!(
+            !dispatch_watch_service::claim_ask_note(&db.conn, started.session_id)
+                .await
+                .unwrap()
+        );
+    }
+
+    /// 系统加的那句以它的标记开头（页面按它分出来）；拿派出去的话起标题时去掉那句，
+    /// 用户自己写的话一个字不动。
+    #[test]
+    fn the_ask_note_is_marked_and_stays_out_of_titles() {
+        assert!(ASK_NOTE.starts_with(ASK_NOTE_MARK));
+        for point in ["用户定", "提问工具", "没有提问工具", "最后一段"] {
+            assert!(ASK_NOTE.contains(point), "ask note must mention `{point}`");
+        }
+        let sent = dispatched_text("修一下登录页", true);
+        assert_eq!(
+            without_ask_note(&sent),
+            dispatched_text("修一下登录页", false)
+        );
+        assert_eq!(
+            crate::parsers::title_from_user_text(&sent),
+            dispatched_text("修一下登录页", false)
+        );
+        let typed = format!("这句是什么意思：{ASK_NOTE}");
+        assert_eq!(without_ask_note(&typed), typed);
+        assert_eq!(without_ask_note("修一下 "), "修一下 ");
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
@@ -2128,6 +2217,11 @@ mod tests {
         assert_eq!(abandoned.len(), 2);
         assert_eq!(abandoned[1].0, "conn-2");
         assert!(abandoned[1].1.is_some(), "the created row is settled too");
+        // 那句交代也没送到：以后往这个会话发话时照样要带上。
+        let id = abandoned[1].1.unwrap();
+        assert!(dispatch_watch_service::claim_ask_note(&db.conn, id)
+            .await
+            .unwrap());
     }
 
     // -------- get_project_memory ---------------------------------------------
@@ -2434,8 +2528,8 @@ mod tests {
         assert_eq!(f.watched().await, vec![b]);
     }
 
-    /// 完成标准 3：`add` 打标签进名单，`remove` 只摘这个会话的标签（标签本身还在），
-    /// 都不给时只列名单；返回名单上每个会话的编号、标题、链接和 `live`。
+    /// 完成标准 3：`add` 打标签进名单，`remove` 只移出名单（标签留着，见
+    /// `leaving_the_watch_list_keeps_the_dispatch_tag`），都不给时只列名单；返回名单上每个会话的编号、标题、链接和 `live`。
     #[tokio::test]
     async fn watch_sessions_adds_removes_and_lists() {
         let f = watch_fixture().await;
@@ -2467,7 +2561,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![b]
         );
-        // 只摘这个会话的标签，标签本身还在，别的会话照旧带着。
+        // 标签本身还在，别的会话照旧在名单上。
         let tags = conversation_tag_service::list_tags(&f.db.conn)
             .await
             .unwrap();
@@ -2609,6 +2703,60 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(row.tag_ids.len(), 1);
+        assert_eq!(f.watched().await, vec![a]);
+    }
+
+    /// 移出名单只是不再盯：「调度」标签留着（调度员页上那一行靠它），没移出的照旧盯。
+    /// 再放进来、再给它发话（都走 `tag_for_watch`）就又盯上。
+    #[tokio::test]
+    async fn leaving_the_watch_list_keeps_the_dispatch_tag() {
+        let f = watch_fixture().await;
+        let (a, b) = (f.session().await, f.session().await);
+        f.watch(&[a, b], &[]).await.unwrap();
+
+        let out = f.watch(&[], &[a]).await.unwrap();
+        assert_eq!(out.removed, vec![a]);
+        assert_eq!(f.watched().await, vec![b]);
+        for id in [a, b] {
+            let row = conversation_service::get_by_id(&f.db.conn, id)
+                .await
+                .unwrap();
+            assert_eq!(row.tag_ids.len(), 1, "{id} keeps the dispatch tag");
+        }
+
+        tag_for_watch(&f.db, &EventEmitter::Noop, a).await.unwrap();
+        assert_eq!(f.watched().await, vec![a, b]);
+    }
+
+    /// 移出一个没派出去过的：没什么可移的，不留记录，以后派给它照样盯。
+    #[tokio::test]
+    async fn letting_go_of_a_session_never_handed_out_leaves_no_record() {
+        let f = watch_fixture().await;
+        let (a, b) = (f.session().await, f.session().await);
+        f.watch(&[a], &[]).await.unwrap();
+        let out = f.watch(&[], &[b]).await.unwrap();
+        assert_eq!(out.removed, vec![b]);
+        assert!(dispatch_watch_service::let_go_ids(&f.db.conn)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(f.watched().await, vec![a]);
+    }
+
+    /// 用户在侧栏：标签本来就在，再点一次不会把移出去的重新盯上；摘掉再打上才算。
+    #[tokio::test]
+    async fn only_newly_putting_the_tag_on_starts_watching_again() {
+        let f = watch_fixture().await;
+        let a = f.session().await;
+        f.watch(&[a], &[]).await.unwrap();
+        f.watch(&[], &[a]).await.unwrap();
+
+        f.tag(a).await;
+        assert!(f.watched().await.is_empty(), "the tag was there all along");
+
+        f.untag(a).await;
+        assert!(f.watched().await.is_empty());
+        f.tag(a).await;
         assert_eq!(f.watched().await, vec![a]);
     }
 

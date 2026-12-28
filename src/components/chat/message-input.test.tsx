@@ -37,6 +37,7 @@ import {
   emitAppendTextToSession,
 } from "@/lib/session-attachment-events"
 import type { DbConversationSummary } from "@/lib/types"
+import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import { MOBILE_LAYOUT_QUERY } from "@/lib/in-page-navigation"
 import {
   armComposerTypeahead,
@@ -947,6 +948,25 @@ describe("MessageInput injectContent", () => {
     )
   })
 
+  it("takes an undone skill back out, and only that skill", async () => {
+    const { view, editor } = await mount({})
+    view.rerender(
+      tree({
+        injectContent: { text: "look", skill: { id: "tdd", label: "TDD" } },
+      })
+    )
+    const text = () => serializeDocToText(editor.state.doc)
+    await waitFor(() => expect(text()).toBe("/tdd look"))
+    const onInjectConsumed = vi.fn()
+    view.rerender(
+      tree({ onInjectConsumed, injectContent: { dropSkill: "other" } })
+    )
+    await waitFor(() => expect(onInjectConsumed).toHaveBeenCalledTimes(1))
+    expect(text()).toBe("/tdd look")
+    view.rerender(tree({ injectContent: { dropSkill: "tdd" } }))
+    await waitFor(() => expect(text()).toBe("look"))
+  })
+
   it("still replaces the whole document in the default mode", async () => {
     const { view, editor } = await mount({})
     act(() => {
@@ -956,6 +976,38 @@ describe("MessageInput injectContent", () => {
     await waitFor(() =>
       expect(serializeDocToText(editor.state.doc)).toBe("quick action prompt")
     )
+  })
+
+  // A home card whose skill had to be enabled first lands a while after the
+  // click.
+  it("a late card replaces the draft it was clicked on, not one written since", async () => {
+    const { view, editor } = await mount({})
+    const text = () => serializeDocToText(editor.state.doc)
+    const card = { text: "card prompt", skill: { id: "tdd", label: "TDD" } }
+    act(() => {
+      editor.commands.insertContent("there before")
+    })
+    view.rerender(
+      tree({ injectContent: { ...card, since: performance.now() + 1 } })
+    )
+    await waitFor(() => expect(text()).toBe("/tdd card prompt"))
+
+    act(() => {
+      editor.commands.clearContent()
+    })
+    const since = performance.now() - 1
+    act(() => {
+      editor.commands.insertContent("written meanwhile")
+    })
+    view.rerender(tree({ injectContent: { ...card, since } }))
+    await waitFor(() => expect(text()).toBe("/tdd written meanwhile"))
+
+    // Emptied again in the meantime: nothing to keep.
+    act(() => {
+      editor.commands.clearContent(true)
+    })
+    view.rerender(tree({ injectContent: { ...card, since } }))
+    await waitFor(() => expect(text()).toBe("/tdd card prompt"))
   })
 
   // A send handed back undelivered (a canvas card's prompt that bounced off a
@@ -4448,9 +4500,423 @@ describe("MessageInput cancelling a queue edit (#425)", () => {
     expect(onSaveQueueEdit).toHaveBeenCalledTimes(1)
     expect(onSaveQueueEdit.mock.calls[0][0].displayText).toBe("S1 reply solo")
     view.rerender(tree({ onSaveQueueEdit }))
+    await waitFor(() => expect(composerHandle.current?.getText()).toBe("abc"))
+  })
+})
+
+// 编辑排队消息借用同一个输入框。编辑完（保存、取消、那条自己没了）输入框要回到点
+// 「编辑」之前的样子：字、附件、光标。
+describe("MessageInput after a queue edit", () => {
+  const KEY = "conv:425"
+  const STORAGE_KEY = `codeg:message-input-draft:v2:${KEY}`
+  const MQ = enMessages.Folder.chat.messageQueue
+  const MI = enMessages.Folder.chat.messageInput
+  const item = (id: string, text = `queued ${id}`) => ({
+    isEditingQueueItem: true,
+    editingItemId: id,
+    editingDraftBlocks: [{ type: "text" as const, text }],
+  })
+  const docOf = (text: string) => ({
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  })
+  const pause = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms))
+    })
+  const shown = () => composerHandle.current?.getText() ?? null
+  const editorOf = () => composerHandle.current!.getEditor()!
+  const caret = () => {
+    const { anchor, head } = editorOf().state.selection
+    return { anchor, head }
+  }
+  const type = (text: string) =>
+    act(() => {
+      editorOf().commands.insertContent(text)
+    })
+
+  beforeEach(() => {
+    localStorage.clear()
+    clearMessageInputDraftV2(KEY)
+  })
+  afterEach(() => {
+    cleanup()
+    composerHandle.current = null
+    clearMessageInputDraftV2(KEY)
+    __setDraftImageBackendForTests(undefined)
+  })
+
+  type Props = Partial<React.ComponentProps<typeof MessageInput>>
+  function tree(props: Props) {
+    return (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          draftStorageKey={KEY}
+          attachmentTabId="tab-1"
+          isActive
+          isPrompting
+          disabled
+          onCancel={vi.fn()}
+          onEnqueue={vi.fn()}
+          {...props}
+        />
+      </NextIntlClientProvider>
+    )
+  }
+  async function mount(props: Props = {}) {
+    const view = render(tree(props))
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
     await nextFrame()
     await nextFrame()
-    expect(composerHandle.current?.isEmpty()).toBe(true)
+    await pause(20)
+    return view
+  }
+  /** 点那条的「编辑」，等它填进输入框。 */
+  async function edit(
+    view: ReturnType<typeof render>,
+    id: string,
+    props: Props = {}
+  ) {
+    view.rerender(tree({ ...item(id), ...props }))
+    await waitFor(() => expect(shown()).toBe(`queued ${id}`))
+  }
+  /** 点「保存」；父组件随后把编辑状态清掉。 */
+  function save(view: ReturnType<typeof render>, props: Props = {}) {
+    const onSaveQueueEdit = vi.fn()
+    view.rerender(tree({ ...item("a"), ...props, onSaveQueueEdit }))
+    clickButton(MQ.saveEdit)
+    expect(onSaveQueueEdit).toHaveBeenCalledTimes(1)
+    view.rerender(tree(props))
+  }
+  /** 像真的点那样：焦点先到按钮上，编辑完按钮没了，焦点就落空。 */
+  function clickButton(title: string) {
+    const button = screen.getByTitle(title)
+    act(() => button.focus())
+    fireEvent.click(button)
+  }
+
+  it.each(["saved", "cancelled", "gone from the queue"] as const)(
+    "puts the words and the caret back once the item is %s",
+    async (how) => {
+      const view = await mount()
+      type("half a sentence")
+      act(() => {
+        editorOf().commands.setTextSelection({ from: 3, to: 7 })
+      })
+      await edit(view, "a")
+      type(" changed")
+      // 编辑开始时那次聚焦晚一帧才生效，等它过去再点按钮
+      await pause(50)
+      if (how === "saved") {
+        save(view)
+      } else {
+        const onCancelQueueEdit = vi.fn()
+        view.rerender(tree({ ...item("a"), onCancelQueueEdit }))
+        if (how === "cancelled") clickButton(MQ.cancelEdit)
+        view.rerender(tree({}))
+      }
+      await waitFor(() => expect(shown()).toBe("half a sentence"))
+      expect(caret()).toEqual({ anchor: 3, head: 7 })
+      await waitFor(() => expect(editorOf().view.hasFocus()).toBe(true))
+      // 接着打字：存下的是接着写的这一句，不是只剩新打的
+      type("LF")
+      await pause(350)
+      expect(shown()).toBe("haLF sentence")
+      expect(localStorage.getItem(STORAGE_KEY)).toContain("haLF sentence")
+    }
+  )
+
+  it("leaves the focus alone when it is somewhere else", async () => {
+    const elsewhere = document.createElement("input")
+    document.body.appendChild(elsewhere)
+    try {
+      const view = await mount()
+      type("half a sentence")
+      await edit(view, "a")
+      await nextFrame()
+      act(() => elsewhere.focus())
+      view.rerender(tree({}))
+      await waitFor(() => expect(shown()).toBe("half a sentence"))
+      await pause(50)
+      expect(document.activeElement).toBe(elsewhere)
+    } finally {
+      elsewhere.remove()
+    }
+  })
+
+  it("puts the images and a file only this page holds back too", async () => {
+    const backend = createMemoryDraftImageBackend()
+    __setDraftImageBackendForTests(backend)
+    const view = await mount()
+    view.rerender(
+      tree({
+        injectContent: {
+          handBack: [
+            { type: "text", text: "look at " },
+            { type: "image", data: "ZHJhZnQ=", mime_type: "image/png" },
+          ],
+        },
+      })
+    )
+    const images = () =>
+      attachmentsCapture.current?.imageAttachments.map((i) => i.data)
+    await waitFor(() => expect(images()).toEqual(["ZHJhZnQ="]))
+    act(() => {
+      emitAttachPageToSession({
+        tabId: "tab-1",
+        label: "button#export",
+        text: "Captured from a web page…",
+        uri: "https://example.com/orders",
+      })
+    })
+    const display = () => serializeDocToDisplayText(editorOf().state.doc)
+    await waitFor(() => expect(display()).toContain("button#export"))
+    const before = display()
+
+    await edit(view, "a")
+    expect(images()).toEqual([])
+    save(view)
+    await waitFor(() => expect(display()).toBe(before))
+    await waitFor(() => expect(images()).toEqual(["ZHJhZnQ="]))
+    await pause(50)
+    expect(images()).toEqual(["ZHJhZnQ="])
+
+    // 文件的内容也在：发出去的带着它
+    const onEnqueue = vi.fn()
+    view.rerender(tree({ onEnqueue }))
+    fireEvent.click(screen.getByTitle(MI.queueMessage))
+    expect(JSON.stringify(onEnqueue.mock.calls[0][0].blocks)).toContain(
+      "Captured from a web page"
+    )
+  })
+
+  it("does not leave an image uploading that finished during the edit", async () => {
+    const { uploadAttachment } = await import("@/lib/api")
+    let finish: () => void = () => {}
+    vi.mocked(uploadAttachment).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({ path: "/up/shot.png" } as Awaited<
+              ReturnType<typeof uploadAttachment>
+            >)
+        })
+    )
+    const view = await mount()
+    type("see this")
+    await act(async () => {
+      await Promise.race([
+        attachmentsCapture.current!.appendFilesFromInput([
+          new File(["png"], "shot.png", { type: "image/png" }),
+        ]),
+        new Promise((resolve) => setTimeout(resolve, 50)),
+      ])
+    })
+    await waitFor(() =>
+      expect(attachmentsCapture.current?.hasUploadingImage).toBe(true)
+    )
+    await edit(view, "a")
+    await act(async () => finish())
+    save(view)
+    await waitFor(() =>
+      expect(attachmentsCapture.current?.imageAttachments).toHaveLength(1)
+    )
+    expect(attachmentsCapture.current?.hasUploadingImage).toBe(false)
+    expect(attachmentsCapture.current?.imageAttachments[0].uri).toContain(
+      "/up/shot.png"
+    )
+  })
+
+  it("comes back after two items edited in a row", async () => {
+    const view = await mount()
+    type("half a sentence")
+    // 改着第一条直接点第二条的「编辑」
+    await edit(view, "a")
+    await edit(view, "b")
+    save(view, {})
+    // 保存完马上又点一条：输入框还没来得及放回去
+    view.rerender(tree(item("c")))
+    await waitFor(() => expect(shown()).toBe("queued c"))
+    save(view)
+    await waitFor(() => expect(shown()).toBe("half a sentence"))
+  })
+
+  it("comes back after a disconnect and a tab switch during the edit", async () => {
+    const view = await mount()
+    type("half a sentence")
+    await edit(view, "a")
+    view.rerender(tree({ ...item("a"), isPrompting: false }))
+    view.rerender(tree({ ...item("a"), isPrompting: false, isActive: false }))
+    await nextFrame()
+    view.rerender(tree({ ...item("a"), disabled: false, isPrompting: false }))
+    await nextFrame()
+    expect(shown()).toBe("queued a")
+    save(view, { disabled: false, isPrompting: false })
+    await waitFor(() => expect(shown()).toBe("half a sentence"))
+  })
+
+  it("reads the stored draft when the composer was mounted during the edit", async () => {
+    saveMessageInputDraftV2(KEY, docOf("half a sentence"))
+    const view = render(tree(item("a")))
+    await waitFor(() => expect(shown()).toBe("queued a"), { timeout: 5000 })
+    save(view)
+    await waitFor(() => expect(shown()).toBe("half a sentence"))
+  })
+
+  it("reads the stored draft when Edit came before it was shown", async () => {
+    saveMessageInputDraftV2(KEY, docOf("half a sentence"))
+    // 攥住下一帧：草稿要等它才放进输入框，「编辑」抢在它前面
+    const held = new Map<number, FrameRequestCallback>()
+    let lastId = 0
+    const raf = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback) => {
+        held.set(++lastId, callback)
+        return lastId
+      })
+    const caf = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((id) => void held.delete(id))
+    const view = render(tree({}))
+    try {
+      await waitFor(
+        () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+        { timeout: 5000 }
+      )
+      await pause(20)
+      expect(shown()).toBe("")
+      view.rerender(tree(item("a")))
+    } finally {
+      raf.mockRestore()
+      caf.mockRestore()
+    }
+    act(() => held.forEach((callback) => callback(performance.now())))
+    await waitFor(() => expect(shown()).toBe("queued a"))
+    save(view)
+    await waitFor(() => expect(shown()).toBe("half a sentence"))
+  })
+
+  it("keeps the queued message out of the stored draft during the edit", async () => {
+    const view = await mount()
+    // 打完字不到 300ms 就点了「编辑」：防抖里的那次保存还没落下
+    type("half a sentence")
+    await edit(view, "a")
+    await pause(350)
+    // 这时刷新、关标签，回来读到的是这一份
+    expect(localStorage.getItem(STORAGE_KEY)).toContain("half a sentence")
+    expect(localStorage.getItem(STORAGE_KEY)).not.toContain("queued a")
+  })
+
+  it("does not pop the slash menu open when the words come back", async () => {
+    const props: Props = {
+      agentType: "claude_code",
+      availableCommands: [{ name: "compact", description: "Compact" }],
+    }
+    const view = await mount(props)
+    const rows = () => view.container.querySelectorAll("[data-slash-row]")
+    type("run /com")
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    await edit(view, "a", props)
+    await waitFor(() => expect(rows()).toHaveLength(0))
+    save(view, props)
+    await waitFor(() => expect(shown()).toBe("run /com"))
+    await pause(50)
+    expect(rows()).toHaveLength(0)
+  })
+
+  it("does not put one conversation's words into another", async () => {
+    const OTHER = "conv:426"
+    saveMessageInputDraftV2(OTHER, docOf("other words"))
+    const view = await mount()
+    type("half a sentence")
+    await edit(view, "a")
+    // 同一个输入框换成了别的会话，编辑跟着结束
+    view.rerender(tree({ draftStorageKey: OTHER }))
+    await waitFor(() => expect(shown()).toBe("other words"))
+    expect(JSON.stringify(loadMessageInputDraftV2(KEY))).toContain(
+      "half a sentence"
+    )
+    clearMessageInputDraftV2(OTHER)
+  })
+
+  it("stays empty when another page sent the draft during the edit", async () => {
+    const view = await mount()
+    type("do the thing")
+    await pause(350)
+    expect(localStorage.getItem(STORAGE_KEY)).toContain("do the thing")
+    await edit(view, "a")
+    const oldValue = localStorage.getItem(STORAGE_KEY)
+    localStorage.removeItem(STORAGE_KEY)
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: STORAGE_KEY,
+        oldValue,
+        newValue: null,
+      })
+    )
+    save(view)
+    await nextFrame()
+    await nextFrame()
+    await pause(350)
+    expect(shown()).toBe("")
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+  })
+
+  it.each([
+    ["does not bring back a draft that was steered in during the edit", ""],
+    ["keeps what was added after steering when it lands during the edit", "!"],
+  ])("%s", async (_name, added) => {
+    const user = userEvent.setup()
+    let delivered: () => void = () => {}
+    const onSteer = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          delivered = resolve
+        })
+    )
+    const view = await mount({ onSteer })
+    type("go left")
+    await user.click(screen.getByLabelText(MI.steerAsNote))
+    await user.click(
+      await screen.findByRole("menuitem", { name: MI.steerAsNote })
+    )
+    await waitFor(() => expect(onSteer).toHaveBeenCalledTimes(1))
+    if (added) type(added)
+    await edit(view, "a", { onSteer })
+    await act(async () => delivered())
+    expect(shown()).toBe("queued a")
+    save(view, { onSteer })
+    await nextFrame()
+    await nextFrame()
+    await pause(20)
+    expect(shown()).toBe(added ? `go left${added}` : "")
+    if (added) expect(localStorage.getItem(STORAGE_KEY)).toContain("go left!")
+    else expect(loadMessageInputDraftV2(KEY)).toBeNull()
+  })
+
+  it("comes back to a recalled prompt with the draft still behind it", async () => {
+    const getSentHistory = () => ["an older one"]
+    const press = (key: string, at: "start" | "end") =>
+      act(() => {
+        editorOf().commands.focus(at)
+        editorOf().view.dom.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
+        )
+      })
+    const view = await mount({ getSentHistory })
+    type("half a sentence")
+    press("ArrowUp", "start")
+    expect(shown()).toBe("an older one")
+    await edit(view, "a", { getSentHistory })
+    save(view, { getSentHistory })
+    await waitFor(() => expect(shown()).toBe("an older one"))
+    press("ArrowDown", "end")
+    expect(shown()).toBe("half a sentence")
   })
 })
 
@@ -5357,5 +5823,360 @@ describe("MessageInput draft images survive a reload", () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(attachmentsCapture.current?.imageAttachments ?? []).toEqual([])
     expect(screen.queryByAltText("old.png")).toBeNull()
+  })
+})
+
+// 发出去的消息不能再回到输入框里，没发出去的字不能丢。`otherPage` 是同一个浏览器
+// 的另一个标签页：存储共用，浏览器只给别的标签页发 `storage` 事件，这里手动发。
+describe("MessageInput drafts after sending", () => {
+  const draftKey = "conv:37"
+  const storageKey = `codeg:message-input-draft:v2:${draftKey}`
+  const imageIndexKey = "codeg:message-input-draft-images:v1"
+  const docOf = (text: string) => ({
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  })
+  const otherPage = {
+    write(key: string, newValue: string | null) {
+      const oldValue = localStorage.getItem(key)
+      if (newValue === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, newValue)
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, oldValue, newValue })
+      )
+    },
+    saves: (text: string) =>
+      otherPage.write(storageKey, JSON.stringify({ doc: docOf(text) })),
+    sends: () => otherPage.write(storageKey, null),
+  }
+  const pause = (ms: number) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms))
+    })
+  const shown = () => composerHandle.current?.getText() ?? null
+  const type = (text: string) =>
+    act(() => {
+      composerHandle.current!.getEditor()!.commands.insertContent(text)
+    })
+
+  beforeEach(() => {
+    localStorage.clear()
+    clearMessageInputDraftV2(draftKey)
+  })
+  afterEach(() => {
+    cleanup()
+    composerHandle.current = null
+    clearMessageInputDraftV2(draftKey)
+    __setDraftImageBackendForTests(undefined)
+  })
+
+  function tree(props: Partial<React.ComponentProps<typeof MessageInput>>) {
+    return (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          draftStorageKey={draftKey}
+          {...props}
+        />
+      </NextIntlClientProvider>
+    )
+  }
+  async function mount(
+    props: Partial<React.ComponentProps<typeof MessageInput>> = {}
+  ) {
+    const view = render(tree(props))
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+    // 草稿在下一帧才读，负载高时那一帧来得晚：等过两帧
+    for (let i = 0; i < 2; i++)
+      await act(
+        () =>
+          new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+      )
+    await pause(20)
+    return view
+  }
+
+  describe("with the conversation open in another page", () => {
+    it("empties the composer once the other page sent the draft", async () => {
+      otherPage.saves("do the thing")
+      await mount()
+      expect(shown()).toBe("do the thing")
+
+      otherPage.sends()
+      await waitFor(() => expect(shown()).toBe(""))
+
+      // 卸掉再挂上（标签被挤掉又打开）也不再出现，也没有写回存储
+      cleanup()
+      composerHandle.current = null
+      await mount()
+      expect(shown()).toBe("")
+      await pause(350)
+      expect(localStorage.getItem(storageKey)).toBeNull()
+    })
+
+    it("does not write a draft it only restored back to storage", async () => {
+      otherPage.saves("do the thing")
+      await mount()
+      // 恢复之后 300ms 内那边发出去了，事件还没到
+      localStorage.removeItem(storageKey)
+      await pause(400)
+      expect(localStorage.getItem(storageKey)).toBeNull()
+
+      // 事件到了，输入框里的也去掉
+      otherPage.sends()
+      await waitFor(() => expect(shown()).toBe(""))
+      expect(localStorage.getItem(storageKey)).toBeNull()
+    })
+
+    it("does not bring it back when a letter is typed and taken out", async () => {
+      otherPage.saves("do the thing")
+      await mount()
+      localStorage.removeItem(storageKey)
+      type("x")
+      act(() => {
+        const editor = composerHandle.current!.getEditor()!
+        const { from } = editor.state.selection
+        editor.commands.deleteRange({ from: from - 1, to: from })
+      })
+      await pause(400)
+      expect(shown()).toBe("")
+      expect(localStorage.getItem(storageKey)).toBeNull()
+    })
+
+    it("keeps what was written on here when the other page sends", async () => {
+      otherPage.saves("do the thing")
+      await mount()
+      act(() => {
+        composerHandle.current!.getEditor()!.commands.focus("end")
+      })
+      type(" and more")
+      otherPage.sends()
+      await pause(400)
+      expect(shown()).toBe("do the thing and more")
+      expect(localStorage.getItem(storageKey)).toContain("and more")
+    })
+
+    it("shows the draft being written there, so typing here cannot wipe it", async () => {
+      await mount()
+      expect(shown()).toBe("")
+      otherPage.saves("half a thought")
+      await waitFor(() => expect(shown()).toBe("half a thought"))
+
+      type("x")
+      await pause(350)
+      expect(localStorage.getItem(storageKey)).toContain("half a thought")
+    })
+
+    it("takes the sent images out and leaves the ones added here", async () => {
+      const backend = createMemoryDraftImageBackend()
+      __setDraftImageBackendForTests(backend)
+      await backend.put(draftKey, [
+        {
+          id: "sent",
+          data: "b2xk",
+          uri: "file:///sent.png",
+          name: "sent.png",
+          mimeType: "image/png",
+        },
+      ])
+      localStorage.setItem(imageIndexKey, JSON.stringify({ [draftKey]: 4 }))
+      await mount()
+      expect(await screen.findByAltText("sent.png")).toBeInTheDocument()
+
+      otherPage.write(imageIndexKey, null)
+      await waitFor(() => expect(screen.queryByAltText("sent.png")).toBeNull())
+    })
+
+    it("does not write restored images back to storage", async () => {
+      const backend = createMemoryDraftImageBackend()
+      await backend.put(draftKey, [
+        {
+          id: "sent",
+          data: "b2xk",
+          uri: "file:///sent.png",
+          name: "sent.png",
+          mimeType: "image/png",
+        },
+      ])
+      const put = vi.spyOn(backend, "put")
+      __setDraftImageBackendForTests(backend)
+      localStorage.setItem(imageIndexKey, JSON.stringify({ [draftKey]: 4 }))
+      await mount()
+      expect(await screen.findByAltText("sent.png")).toBeInTheDocument()
+      await pause(100)
+      expect(put).not.toHaveBeenCalled()
+    })
+
+    it("waits until a recalled prompt or a queued message is put away", async () => {
+      const press = (key: string, caret: "start" | "end") =>
+        act(() => {
+          const editor = composerHandle.current!.getEditor()!
+          editor.commands.focus(caret)
+          editor.view.dom.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key,
+              bubbles: true,
+              cancelable: true,
+            })
+          )
+        })
+      otherPage.saves("do the thing")
+      const history = { getSentHistory: () => ["an older one"] }
+      const view = await mount(history)
+      press("ArrowUp", "start")
+      expect(shown()).toBe("an older one")
+      otherPage.saves("do the other thing")
+      await pause(50)
+      expect(shown()).toBe("an older one")
+      press("ArrowDown", "end")
+      expect(shown()).toBe("do the other thing")
+
+      const editing = { isEditingQueueItem: true, editingItemId: "q1" }
+      view.rerender(
+        tree({ ...history, ...editing, editingDraftText: "queued words" })
+      )
+      await waitFor(() => expect(shown()).toBe("queued words"))
+      otherPage.sends()
+      await pause(50)
+      expect(shown()).toBe("queued words")
+      view.rerender(tree(history))
+      await waitFor(() => expect(shown()).toBe(""))
+      await pause(350)
+      expect(localStorage.getItem(storageKey)).toBeNull()
+    })
+
+    it("keeps a file that only this page has, and the other page's text", async () => {
+      const onSend = vi.fn()
+      otherPage.saves("look at")
+      await mount({ onSend, attachmentTabId: "tab-1" })
+      act(() => {
+        emitAttachPageToSession({
+          tabId: "tab-1",
+          label: "button#export",
+          text: "Captured from a web page…",
+          uri: "https://example.com/orders",
+        })
+      })
+      const display = () =>
+        serializeDocToDisplayText(
+          composerHandle.current!.getEditor()!.state.doc
+        )
+      await waitFor(() => expect(display()).toContain("button#export"))
+      await pause(350)
+
+      // 文件的内容存不进本机存储：跟着那边变就丢了
+      otherPage.saves("look at something else")
+      await pause(50)
+      expect(display()).toContain("button#export")
+
+      await userEvent.click(
+        screen.getByTitle(enMessages.Folder.chat.messageInput.send)
+      )
+      expect(onSend).toHaveBeenCalledTimes(1)
+      expect(localStorage.getItem(storageKey)).toContain("something else")
+    })
+  })
+
+  describe("in the page that sent it", () => {
+    const MI = enMessages.Folder.chat.messageInput
+    const prompting = {
+      isPrompting: true,
+      disabled: true,
+      onCancel: vi.fn(),
+    }
+
+    it("drops a queued message's draft at once, not 300ms later", async () => {
+      const onEnqueue = vi.fn()
+      await mount({ ...prompting, onEnqueue })
+      type("next, please")
+      await pause(350)
+      act(() => window.dispatchEvent(new Event("pagehide")))
+      expect(localStorage.getItem(storageKey)).toContain("next, please")
+
+      await userEvent.click(screen.getByTitle(MI.queueMessage))
+      expect(onEnqueue).toHaveBeenCalledTimes(1)
+      expect(localStorage.getItem(storageKey)).toBeNull()
+
+      // 马上切走（预览标签换成别的会话），再打开
+      cleanup()
+      composerHandle.current = null
+      await mount()
+      expect(shown()).toBe("")
+    })
+
+    it("drops a steered message's draft with the text", async () => {
+      const user = userEvent.setup()
+      const onSteer = vi.fn(async () => {})
+      await mount({ ...prompting, onEnqueue: vi.fn(), onSteer })
+      type("go left")
+      await pause(350)
+      await user.click(screen.getByLabelText(MI.steerAsNote))
+      await user.click(
+        await screen.findByRole("menuitem", { name: MI.steerAsNote })
+      )
+      await waitFor(() => expect(shown()).toBe(""))
+      expect(loadMessageInputDraftV2(draftKey)).toBeNull()
+    })
+
+    it("keeps the last words typed right before the composer goes", async () => {
+      await mount()
+      type("typed just now")
+      cleanup()
+      composerHandle.current = null
+      await mount()
+      expect(shown()).toBe("typed just now")
+    })
+  })
+
+  describe("the note that a draft may have been sent", () => {
+    const hint = () => document.querySelector("[data-composer-maybe-sent]")
+    function sent(...prompts: string[]) {
+      const { appendOptimisticTurn } =
+        useConversationRuntimeStore.getState().actions
+      prompts.forEach((text, i) =>
+        appendOptimisticTurn(
+          37,
+          {
+            id: `u${i}`,
+            role: "user",
+            blocks: [{ type: "text", text }],
+            timestamp: "2026-01-01T00:00:00Z",
+          },
+          `t${i}`
+        )
+      )
+    }
+    afterEach(() => useConversationRuntimeStore.getState().actions.reset())
+
+    it("shows for a restored draft that matches a sent message, and goes with the edit", async () => {
+      sent("do the thing")
+      otherPage.saves("do the thing")
+      await mount({ contextConversationId: 37 })
+      expect(shown()).toBe("do the thing")
+      expect(hint()).toHaveTextContent(
+        enMessages.Folder.chat.messageInput.maybeSent
+      )
+
+      type("not ")
+      await pause(350)
+      expect(hint()).toBeNull()
+    })
+
+    it("stays away from a draft that was never sent and from fresh typing", async () => {
+      sent("do the thing")
+      otherPage.saves("something else")
+      await mount({ contextConversationId: 37 })
+      expect(hint()).toBeNull()
+
+      act(() => composerHandle.current!.clear())
+      await pause(350)
+      type("do the thing")
+      await pause(350)
+      expect(hint()).toBeNull()
+    })
   })
 })

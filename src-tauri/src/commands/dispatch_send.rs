@@ -543,10 +543,33 @@ const UNSENT_IN_REFUSAL_MAX: usize = 3;
 /// #2867：被挡下时报错里引用排队原文的前几个字。
 const UNSENT_EXCERPT_CHARS: usize = 40;
 
+/// #2867：被挡下时报错里引用的排队原文，每条取前几个字、加上书名号。
+fn quote_queued(texts: &[String]) -> String {
+    texts
+        .iter()
+        .map(|text| {
+            let head: String = text.trim().chars().take(UNSENT_EXCERPT_CHARS).collect();
+            let more = if text.trim().chars().count() > UNSENT_EXCERPT_CHARS {
+                "…"
+            } else {
+                ""
+            };
+            format!("「{head}{more}」")
+        })
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
 /// #1993：用户接手时 `send_to_session` 回的错误。#2867：`unsent` 是排给这个会话、
 /// 因为用户接手而没发出去的排队原文（已经丢掉的、还在等但也会被丢掉的），写明它们
-/// 没发出去、已作废，免得调度员以为已经送达。
-fn user_took_over_error(session_id: i32, took: &UserTakeOver, unsent: &[String]) -> String {
+/// 没发出去、已作废，免得调度员以为已经送达。#3422：`sent` 是排给这个会话、已经
+/// 发出去的排队原文，写明它们照常送达、没有被作废，免得调度员以为要重发。
+fn user_took_over_error(
+    session_id: i32,
+    took: &UserTakeOver,
+    unsent: &[String],
+    sent: &[String],
+) -> String {
     let said = took.excerpt.trim();
     let said = if said.is_empty() {
         "（只发了附件，没有文字）".to_string()
@@ -562,23 +585,18 @@ fn user_took_over_error(session_id: i32, took: &UserTakeOver, unsent: &[String])
         took.minutes_left
     );
     if !unsent.is_empty() {
-        let quoted: Vec<String> = unsent
-            .iter()
-            .map(|text| {
-                let head: String = text.trim().chars().take(UNSENT_EXCERPT_CHARS).collect();
-                let more = if text.trim().chars().count() > UNSENT_EXCERPT_CHARS {
-                    "…"
-                } else {
-                    ""
-                };
-                format!("「{head}{more}」")
-            })
-            .collect();
         error.push_str(&format!(
             "你之前排给这个会话的 {} 没有发出去（用户接手后已作废），不会自动再发，\
              会话里也没有这条：不要对用户说已送达，如实告诉用户没发出去；\
              要发，先问用户，用户同意后 `handback` 交还再重新发。",
-            quoted.join("、")
+            quote_queued(unsent)
+        ));
+    }
+    if !sent.is_empty() {
+        error.push_str(&format!(
+            "你之前排给这个会话的 {} 在用户接手前已经发出去了，照常算送达，没有被作废，\
+             不要对用户说它没发、也不用重发。",
+            quote_queued(sent)
         ));
     }
     error
@@ -691,8 +709,8 @@ impl DispatchSessions {
         let now = self.driver.now(session_id).await;
         // #1993：用户亲自接手着这个会话：四种发法都不做，不排队、不打标签。
         if let Some(took) = self.take_over_of(&row, &now).await {
-            let unsent = self.unsent_on_take_over(session_id);
-            return Err(user_took_over_error(session_id, &took, &unsent));
+            let (unsent, sent) = self.queued_on_take_over(session_id);
+            return Err(user_took_over_error(session_id, &took, &unsent, &sent));
         }
         let outcome = |result, queue_id, resumed| SendOutcome {
             session_id,
@@ -878,8 +896,9 @@ impl DispatchSessions {
 
     /// #2867：排给会话 `session_id`、因为用户接手没发出去的排队原文（最近的几条）：
     /// 已经因为用户接手丢掉的，和还在等的（用户接手着，排队任务一看就会丢掉它）。
+    /// #3422：第二个是排给这个会话、已经发出去的排队原文（最近的几条）。
     /// 调度员交还过的，只算交还以后排的。
-    fn unsent_on_take_over(&self, session_id: i32) -> Vec<String> {
+    fn queued_on_take_over(&self, session_id: i32) -> (Vec<String>, Vec<String>) {
         let handed_back = self
             .handed_back
             .lock()
@@ -887,22 +906,29 @@ impl DispatchSessions {
             .get(&session_id)
             .copied();
         let book = self.lock();
-        let mut unsent: Vec<String> = book
+        let mut unsent = Vec::new();
+        let mut sent = Vec::new();
+        for i in book
             .items
             .iter()
             .filter(|i| i.session_id == session_id)
             .filter(|i| handed_back.is_none_or(|back| i.created_at > back))
-            .filter(|i| match i.status {
-                QueueStatus::Waiting => true,
-                QueueStatus::Dropped => i.reason.as_deref() == Some(DROPPED_USER_TOOK_OVER),
-                _ => false,
-            })
-            .map(|i| i.text.clone())
-            .collect();
-        if unsent.len() > UNSENT_IN_REFUSAL_MAX {
-            unsent.drain(..unsent.len() - UNSENT_IN_REFUSAL_MAX);
+        {
+            match i.status {
+                QueueStatus::Waiting => unsent.push(i.text.clone()),
+                QueueStatus::Dropped if i.reason.as_deref() == Some(DROPPED_USER_TOOK_OVER) => {
+                    unsent.push(i.text.clone())
+                }
+                QueueStatus::Sent => sent.push(i.text.clone()),
+                QueueStatus::Dropped => {}
+            }
         }
-        unsent
+        for list in [&mut unsent, &mut sent] {
+            if list.len() > UNSENT_IN_REFUSAL_MAX {
+                list.drain(..list.len() - UNSENT_IN_REFUSAL_MAX);
+            }
+        }
+        (unsent, sent)
     }
 
     async fn in_dispatcher_folder(&self, folder_id: i32) -> bool {
@@ -2582,6 +2608,35 @@ mod tests {
             .await
             .unwrap_err();
         assert!(!error.contains("没有发出去"), "{error}");
+    }
+
+    /// #3422：排的那条已经自动发出去了，之后用户才亲自说话：被挡下时不能说它作废、
+    /// 没发出去，要写明它已经发出去、照常算送达。
+    #[tokio::test]
+    async fn the_refusal_does_not_call_an_already_sent_message_void() {
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        f.send(id, "做完后再输出一行 END", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        f.driver.set(id, |n| n.running = false);
+        f.driver.poke();
+        let d = f.driver.clone();
+        eventually("the queued message is sent", || d.sends().len() == 1).await;
+        f.user_spoke(id, -chrono::Duration::seconds(1), "只回复：收到");
+        let error = f
+            .send(id, "再看一下", DispatchSendMode::Queue)
+            .await
+            .unwrap_err();
+        for part in ["没有发出去", "已作废", "不会自动再发"] {
+            assert!(
+                !error.contains(part),
+                "`{part}` should not be said: {error}"
+            );
+        }
+        for part in ["做完后再输出一行 END", "已经发出去", "没有被作废"] {
+            assert!(error.contains(part), "`{part}` missing: {error}");
+        }
     }
 
     /// 完成标准 6：用户在排队之前说过话（已经交还过）的，照常发。

@@ -39,6 +39,11 @@ import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import { stampImageSource } from "./image-ref"
 import {
+  SKILLS_PAGE_PATH,
+  normalizeSkillParam,
+  type SkillGroupKey,
+} from "./skills-routes"
+import {
   appendCommitPathsParam,
   commitPathsTooLong,
   type CommitScope,
@@ -50,6 +55,8 @@ import type {
   JennyProgressDetail,
   LeakedTempReclaim,
   LeakedTempScan,
+  RunningInstall,
+  StopInstallOutcome,
   WorkbenchApp,
   WorkbenchAppLog,
   WorkbenchAppStatus,
@@ -120,6 +127,8 @@ import type {
   AcpRestartOutcome,
   LiveSessionSnapshot,
   FeedbackItem,
+  FinishedMessageQueueEdit,
+  MessageQueueEdit,
   QuestionAnswer,
   PlanApprovalAnswer,
   AcpAgentInfo,
@@ -145,11 +154,14 @@ import type {
   AgentSkillLayout,
   AgentSkillItem,
   AgentSkillsListResult,
+  AgentOwnSkills,
   AgentSkillContent,
+  ExpectedSkill,
   ExpertListItem,
   ExpertInstallStatus,
   LinkOp,
   LinkOpResult,
+  SaveAnyway,
   ScienceListItem,
   CustomSkillItem,
   CustomDeleteResult,
@@ -582,10 +594,20 @@ export async function acpDisconnect(connectionId: string): Promise<void> {
   return getTransport().call("acp_disconnect", { connectionId })
 }
 
+/**
+ * Whether the backend still holds this connection — and, unless `renew` is
+ * `false`, another stretch of idle time for it. A surface nobody is looking at
+ * asks with `renew: false`, so the question alone can't keep an idle agent
+ * running. A backend that predates the parameter ignores it and renews.
+ */
 export async function acpTouchConnection(
-  connectionId: string
+  connectionId: string,
+  renew = true
 ): Promise<boolean> {
-  return getTransport().call("acp_touch_connection", { connectionId })
+  return getTransport().call(
+    "acp_touch_connection",
+    renew ? { connectionId } : { connectionId, renew }
+  )
 }
 
 export async function acpListConnections(): Promise<ConnectionInfo[]> {
@@ -652,6 +674,18 @@ export async function acpEnvDiagnostics(
 
 export async function acpClearBinaryCache(agentType: AgentType): Promise<void> {
   return getTransport().call("acp_clear_binary_cache", { agentType })
+}
+
+/** 服务端正在装、正在卸的，不管是哪个窗口点的 */
+export async function acpRunningInstalls(): Promise<RunningInstall[]> {
+  return getTransport().call("acp_running_installs", {})
+}
+
+/** 停掉正在装、正在卸的那一次，收完尾才回来 */
+export async function acpStopInstall(
+  taskId: string
+): Promise<StopInstallOutcome> {
+  return getTransport().call("acp_stop_install", { taskId })
 }
 
 /** Read-only scan of the system temp dir for pre-isolation launch leftovers. */
@@ -824,6 +858,9 @@ export async function acpUpdateAgentConfig(
     /** Cursor structured controls (sandbox / permission rules); merged onto
      * the on-disk cli-config.json server-side. */
     cursor_structured?: CursorStructuredConfig | null
+    /** The file `config_json` was loaded from. Claude Code reads another one
+     *  once ccr is switched on or off; the save is refused then. */
+    config_file_path?: string | null
   }
 ): Promise<number> {
   return getTransport().call("acp_update_agent_config", {
@@ -840,6 +877,7 @@ export async function acpUpdateAgentConfig(
     grokStructured: params.grok_structured ?? null,
     cursorCliConfigJson: params.cursor_cli_config_json ?? null,
     cursorStructured: params.cursor_structured ?? null,
+    configFilePath: params.config_file_path ?? null,
   })
 }
 
@@ -1734,17 +1772,54 @@ export async function acpListAgentRuntimeSkills(params: {
   })
 }
 
+/**
+ * Every agent's own skills in one call: their global directories, plus those of
+ * each folder in `workspacePaths`. Skills whose files live in the central store
+ * are not in it ({@link customList} and the packs list those). A place that
+ * could not be read carries its `error`; the others are unaffected.
+ */
+export async function acpListOwnSkills(
+  workspacePaths: string[]
+): Promise<AgentOwnSkills[]> {
+  return getTransport().call("acp_list_own_skills", { workspacePaths })
+}
+
 export async function acpReadAgentSkill(params: {
   agentType: AgentType
   scope: AgentSkillScope
   skillId: string
   workspacePath?: string | null
+  /** Refuse unless this is the skill found there */
+  expect?: ExpectedSkill
 }): Promise<AgentSkillContent> {
   return getTransport().call("acp_read_agent_skill", {
     agentType: params.agentType,
     scope: params.scope,
     skillId: params.skillId,
     workspacePath: params.workspacePath ?? null,
+    expect: params.expect ?? null,
+  })
+}
+
+/**
+ * {@link acpSaveAgentSkill} for a skill that is not there yet: a name already
+ * taken in that place is refused instead of written over.
+ */
+export async function acpCreateAgentSkill(params: {
+  agentType: AgentType
+  scope: AgentSkillScope
+  skillId: string
+  content: string
+  workspacePath?: string | null
+  layout?: AgentSkillLayout | null
+}): Promise<AgentSkillItem> {
+  return getTransport().call("acp_create_agent_skill", {
+    agentType: params.agentType,
+    scope: params.scope,
+    skillId: params.skillId,
+    content: params.content,
+    workspacePath: params.workspacePath ?? null,
+    layout: params.layout ?? null,
   })
 }
 
@@ -1755,6 +1830,8 @@ export async function acpSaveAgentSkill(params: {
   content: string
   workspacePath?: string | null
   layout?: AgentSkillLayout | null
+  /** Refuse unless this is the skill found there */
+  expect?: ExpectedSkill
 }): Promise<AgentSkillItem> {
   return getTransport().call("acp_save_agent_skill", {
     agentType: params.agentType,
@@ -1763,6 +1840,7 @@ export async function acpSaveAgentSkill(params: {
     content: params.content,
     workspacePath: params.workspacePath ?? null,
     layout: params.layout ?? null,
+    expect: params.expect ?? null,
   })
 }
 
@@ -1771,12 +1849,15 @@ export async function acpDeleteAgentSkill(params: {
   scope: AgentSkillScope
   skillId: string
   workspacePath?: string | null
+  /** Refuse unless this is the skill found there */
+  expect?: ExpectedSkill
 }): Promise<void> {
   return getTransport().call("acp_delete_agent_skill", {
     agentType: params.agentType,
     scope: params.scope,
     skillId: params.skillId,
     workspacePath: params.workspacePath ?? null,
+    expect: params.expect ?? null,
   })
 }
 
@@ -1928,10 +2009,15 @@ export async function customCreateSkill(params: {
 export async function customSaveSkill(params: {
   id: string
   content: string
+  /** What it held when it was opened; refused when it holds something else now */
+  opened?: string
+  anyway?: SaveAnyway
 }): Promise<CustomSkillItem> {
   return getTransport().call("custom_save_skill", {
     id: params.id,
     content: params.content,
+    opened: params.opened ?? null,
+    anyway: params.anyway ?? null,
   })
 }
 
@@ -4048,6 +4134,7 @@ export async function openCommitWindow(
 
 export type SettingsSection =
   | "general"
+  | "notifications"
   | "appearance"
   | "agents"
   | "mcp"
@@ -4063,11 +4150,14 @@ export type SettingsSection =
   | "system"
   // Desktop only: the web nav has no Web service page.
   | "web-service"
+  | "changelog"
 
 interface OpenSettingsWindowOptions {
   agentType?: AgentType | null
   /** 页里要滚到的那张卡片；目前只有浏览器页的 `chrome`（#983） */
   focus?: SettingsFocus | null
+  /** 技能页里要滚到并展开的那个技能 */
+  skill?: string | null
 }
 
 /** 设置页里能直接滚到的卡片，后端只放行这几个值 */
@@ -4080,21 +4170,31 @@ export type SettingsFocus = "chrome"
  * （包括 `general`、`web-service`）都落到外观页。
  */
 const SETTINGS_SECTION_ROUTES: Partial<Record<SettingsSection, string>> = {
+  notifications: "/settings/notifications",
   appearance: "/settings/appearance",
   agents: "/settings/agents",
   mcp: "/settings/mcp",
   skills: "/settings/skills",
-  experts: "/settings/experts",
-  science: "/settings/science",
-  "office-tools": "/settings/office-tools",
+  // 「技能包」并进「技能」以后，这三个旧分区落到新页面的那一组（见下面
+  // `SKILLS_SECTION_GROUPS`），名字不变。
+  experts: "/settings/skills",
+  science: "/settings/skills",
+  "office-tools": "/settings/skills",
   collaboration: "/settings/collaboration",
   browser: "/settings/browser",
   "computer-use": "/settings/computer-use",
   "version-control": "/settings/version-control",
   shortcuts: "/settings/shortcuts",
   system: "/settings/system",
+  changelog: "/settings/changelog",
 }
 const DEFAULT_SETTINGS_ROUTE = "/settings/appearance"
+
+const SKILLS_SECTION_GROUPS: Partial<Record<SettingsSection, SkillGroupKey>> = {
+  experts: "coding",
+  science: "science",
+  "office-tools": "office",
+}
 
 /** 打开设置时要去的地址（含 `?agent=`、`?focus=`），规则同后端。 */
 export function settingsPagePath(
@@ -4109,6 +4209,16 @@ export function settingsPagePath(
     return agent && /^[a-z0-9_]+$/.test(agent)
       ? `${route}?agent=${agent}`
       : route
+  }
+  if (route === SKILLS_PAGE_PATH) {
+    const group = section ? SKILLS_SECTION_GROUPS[section] : undefined
+    const skill = normalizeSkillParam(options?.skill)
+    if (!group && !skill) return route
+    return (
+      `${route}?tab=builtin` +
+      (group ? `&group=${group}` : "") +
+      (skill ? `&skill=${skill}` : "")
+    )
   }
   if (route === "/settings/browser" && options?.focus?.trim() === "chrome") {
     return `${route}?focus=chrome`
@@ -4139,6 +4249,7 @@ export async function openSettingsWindow(
       section: section ?? null,
       agentType: options?.agentType ?? null,
       focus: options?.focus ?? null,
+      skill: options?.skill ?? null,
       locale,
       remoteConnectionId: getActiveRemoteConnectionId(),
     })
@@ -4158,12 +4269,19 @@ export async function openSettingsWindow(
     navigateInPage(path)
     return
   }
+  // 更新日志是装完新版来看的：网页换了、后端还没重启时，旧后端不认这个分区，会
+  // 打开外观页，所以地址在这里算
+  if (section === "changelog")
+    return openAppPage(`settings-${section}`, async () => ({
+      path: settingsPagePath(section),
+    }))
   // Web mode: open in new window
   return openAppPage(`settings-${section ?? "general"}`, () =>
     getTransport().call<{ path: string }>("open_settings_window", {
       section: section ?? null,
       agentType: options?.agentType ?? null,
       focus: options?.focus ?? null,
+      skill: options?.skill ?? null,
       locale,
     })
   )
@@ -6634,6 +6752,44 @@ export async function reorderMessageQueue(
 /** 失败的那条改回排队中；不是失败状态的返回 `false`。 */
 export async function retryMessageQueueItem(id: string): Promise<boolean> {
   return getTransport().call("retry_message_queue_item", { id })
+}
+
+/**
+ * 开始编辑：那条留在队列里先不发。`editor` 是这个标签页的编号；`renew` 只报「还在
+ * 改」，不把已经放回去的再停下。已经在发、发出去、删了的返回 `null`。
+ */
+export async function beginMessageQueueEdit(params: {
+  id: string
+  editor: string
+  renew?: boolean
+}): Promise<MessageQueueEdit | null> {
+  return getTransport().call("begin_message_queue_edit", { ...params })
+}
+
+/**
+ * 结束编辑：`save` 换成 `blocks`、回到排队中；`release` 放回点开之前的样子；`leave`
+ * 还停着，只是这边不改了。`base` 是开始编辑时给的指纹，对不上（别处先改了）不收。
+ */
+export async function finishMessageQueueEdit(params: {
+  id: string
+  editor: string
+  base: string
+  action: "save" | "release" | "leave"
+  blocks?: PromptInputBlock[]
+}): Promise<FinishedMessageQueueEdit> {
+  const { blocks, ...rest } = params
+  return getTransport().call("finish_message_queue_edit", {
+    ...rest,
+    ...(blocks
+      ? {
+          // 和入队同一条规则：已上传的图片只带引用
+          blocks: stripUploadedImagePayloads(
+            blocks,
+            !isDesktop() || getActiveRemoteConnectionId() !== null
+          ),
+        }
+      : {}),
+  })
 }
 
 /** 会话 `conversationId` 上调度员代答过的记录，旧的在前（只在内存里，重启就没了）。 */

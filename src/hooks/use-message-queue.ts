@@ -8,9 +8,12 @@ import {
   useRef,
   useState,
 } from "react"
+import { isEndpointNotImplementedError } from "@/lib/app-error"
 import {
   MESSAGE_QUEUE_CHANGED_EVENT,
+  type FinishedMessageQueueEdit,
   type MessageQueueChange,
+  type MessageQueueEdit,
   type MessageQueuePlacement,
   type MessageTurn,
   type PromptDraft,
@@ -18,8 +21,10 @@ import {
   type ServerQueuedMessage,
 } from "@/lib/types"
 import {
+  beginMessageQueueEdit,
   deleteMessageQueueItem,
   enqueueMessageQueueItem,
+  finishMessageQueueEdit,
   listMessageQueue,
   reorderMessageQueue,
   retryMessageQueueItem,
@@ -29,9 +34,11 @@ import { randomUUID } from "@/lib/utils"
 import {
   CLAIM_REFRESH_MS,
   acquireStoredQueue,
+  appendToStoredQueue,
   canClaimStoredQueue,
   claimStoredQueue,
   LEGACY_UNCERTAIN_SEND_MESSAGE,
+  messageQueueStorageKey,
   readStoredQueue,
   registerLiveQueue,
   releaseStoredQueue,
@@ -39,6 +46,24 @@ import {
   subscribeStoredQueueLeft,
   writeStoredQueue,
 } from "@/lib/cowork/message-queue-storage"
+import {
+  EDITED_ELSEWHERE_MESSAGE,
+  EDIT_ABANDONED_MS,
+  EDIT_RENEW_MS,
+  EDIT_SETTLE_MS,
+  clearQueueEdit,
+  closeQueueEdit,
+  isQueueEditKind,
+  isQueueEditLive,
+  landQueueEdit,
+  listQueueEdits,
+  openQueueEdit,
+  queueEditorId,
+  readQueueEdit,
+  setQueueEditBase,
+  warnQueueEditElsewhere,
+  writeQueueEdit,
+} from "@/lib/cowork/queue-edit"
 
 export {
   draftMessageQueueStorageKey,
@@ -142,6 +167,12 @@ export interface QueuedMessage {
    * 点重试清掉。
    */
   fromStorage?: true
+  /**
+   * 点过「编辑」、还没改完，在服务端停着先不发，后面的也等它。不算失败：不标红、
+   * 「全部重试」不带上它、会话不标「本轮未完成」。`retry` 就是照原样发出去。
+   * `error` 是上次保存没存上的原因（改过的字还在这台浏览器里）。
+   */
+  heldEdit?: { error?: string }
 }
 
 /** 点重试清掉的那些标记。 */
@@ -151,6 +182,7 @@ const RETRY_CLEARS = {
   failureMessage: undefined,
   uncertain: undefined,
   fromStorage: undefined,
+  heldEdit: undefined,
 } as const
 
 export type QueueFailureKind =
@@ -1103,13 +1135,15 @@ export function queuedFromServer(
     cached && blocksTextKey(cached.blocks) === blocksTextKey(item.blocks)
       ? cached
       : draftFromServerBlocks(item.blocks)
-  const failed = item.status === "failed"
+  const held = item.status === "failed" && isQueueEditKind(item.failureKind)
+  const failed = item.status === "failed" && !held
   return {
     id: item.id,
     draft,
     modeId: item.modeId,
     onServer: true,
     serverStatus: item.status === "sending" ? "sending" : "queued",
+    ...(held ? { heldEdit: {} } : {}),
     ...(failed
       ? {
           failed: true,
@@ -1149,6 +1183,36 @@ function splitLocalQueue(
   return { front, back, hidden }
 }
 
+/** 编辑中的那条。 */
+interface HeldEdit {
+  conversationId: number
+  /** 输入框里用的那份：接着改上次的，带着改到一半的内容。 */
+  item: QueuedMessage
+  /** 点开之前的样子。 */
+  original: QueuedMessage
+  /** 点开时在排队区里的位置。 */
+  index: number
+  /** 已经保存或取消、请求还没回来：只占着位置，不算还在改。 */
+  closing?: "save" | "cancel"
+}
+
+/**
+ * 服务端对「开始编辑」的回答：留在队列里先不发（`held`）；旧服务端没有这个接口，
+ * 照原来的做法撤回了、只剩这里一份（`withdrawn`）；已经在发、发出去或者没问成
+ * （`gone`）。
+ */
+type EditHold =
+  | { kind: "held"; base: string; wasHeld: boolean }
+  | { kind: "withdrawn" }
+  | { kind: "gone" }
+
+/** 停着的那条带上「上次没存上」的原因。 */
+function withEditError(item: QueuedMessage): QueuedMessage {
+  if (!item.heldEdit) return item
+  const error = readQueueEdit(item.id)?.error
+  return { ...item, heldEdit: error ? { error } : {} }
+}
+
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message
   if (typeof error === "string") return error
@@ -1182,6 +1246,8 @@ export function useMessageQueue(
      * 给了 true，读回来的不确定条目等比对过再交给服务端；不给的（画布）直接交。
      */
     checksDelivered?: boolean
+    /** 这个会话正显示在眼前（默认是）：编辑中的那条靠它判断人还在不在。 */
+    isActive?: boolean
   }
 ): UseMessageQueueReturn {
   const local = useLocalMessageQueue(storageKey, {
@@ -1236,24 +1302,23 @@ export function useMessageQueue(
   const fromServer = useCallback(
     (items: readonly ServerQueuedMessage[]) =>
       items.map((item) =>
-        queuedFromServer(item, draftCacheRef.current.get(item.id))
+        withEditError(
+          queuedFromServer(item, draftCacheRef.current.get(item.id))
+        )
       ),
     []
   )
-  // 编辑中、已经从服务端撤回的那条和它原来的位置（见 startEditing）
-  const [heldState, setHeldState] = useState<{
-    forId: number | null
-    item: QueuedMessage
-    index: number
-  } | null>(null)
-  const heldRef = useRef<{ item: QueuedMessage; index: number } | null>(null)
-  const setHeld = useCallback(
-    (next: { item: QueuedMessage; index: number } | null) => {
-      heldRef.current = next
-      setHeldState(next && { ...next, forId: serverIdRef.current })
-    },
-    []
-  )
+  // 编辑中的那条（见 startEditing）
+  const [held, setHeldState] = useState<HeldEdit | null>(null)
+  const heldRef = useRef<HeldEdit | null>(null)
+  const setHeld = useCallback((next: HeldEdit | null) => {
+    heldRef.current = next
+    setHeldState(next)
+  }, [])
+  /** 服务端对「开始编辑」的回答，按条目 id；结束编辑时按它决定怎么做。 */
+  const holdsRef = useRef<Map<string, EditHold>>(new Map())
+  /** 上次向服务端报「还在改」的时间。 */
+  const renewedAtRef = useRef(0)
   const [sendTimeMode, setSendTimeModeState] = useState<
     string | null | undefined
   >(undefined)
@@ -1291,9 +1356,9 @@ export function useMessageQueue(
     },
     [fromServer, setServerItems]
   )
+  const setAsideRef = useRef<(edit: HeldEdit) => void>(() => {})
   useEffect(() => {
     serverItemsRef.current = []
-    heldRef.current = null
     if (serverId == null) return
     const id = serverId
     let disposed = false
@@ -1317,6 +1382,9 @@ export function useMessageQueue(
     return () => {
       disposed = true
       for (const off of unsubs) off()
+      // 改到一半就关了标签、换了会话
+      const edit = heldRef.current
+      if (edit && !edit.closing) setAsideRef.current(edit)
     }
   }, [serverId, reload, fromServer, setServerItems])
 
@@ -1456,7 +1524,7 @@ export function useMessageQueue(
     () => (serverState.forId === serverId ? serverState.items : []),
     [serverState, serverId]
   )
-  const held = heldState && heldState.forId === serverId ? heldState : null
+  const heldHere = held && held.conversationId === serverId ? held : null
   const isServerId = useCallback(
     (id: string) =>
       serverItemsRef.current.some((item) => item.id === id) ||
@@ -1465,23 +1533,34 @@ export function useMessageQueue(
   )
 
   // 显示的排队区：前端失败的、要放队首的在前，服务端的居中，前端等着交到队尾
-  // 的在后（交过去也是排在队尾）；编辑中撤回的那条放回原位（排队区不显示编辑
-  // 中的那条，但位置要占着，拖动排序按它算）。
+  // 的在后（交过去也是排在队尾）；编辑中的那条换成输入框里用的那份，服务端已经
+  // 没有它的放回原位（排队区不显示编辑中的那条，但位置要占着，拖动排序按它算）。
   // #2832：服务端写库后先广播、再返回，事件到了而前端那份还没拿掉的那段时间，
   // 同一个 id 两边都有：以服务端那份为准，前端那份不显示、不算数。
   const localSplit = useMemo(
-    () => splitLocalQueue(localQueue, serverItems, held?.item.id ?? null),
-    [localQueue, serverItems, held]
+    () => splitLocalQueue(localQueue, serverItems, heldHere?.item.id ?? null),
+    [localQueue, serverItems, heldHere]
   )
   const serverView = useMemo(() => {
-    if (!held || serverItems.some((item) => item.id === held.item.id))
-      return serverItems
+    if (!heldHere) return serverItems
+    const { item: mine, index, closing } = heldHere
+    if (serverItems.some((item) => item.id === mine.id)) {
+      return serverItems.map((item) =>
+        item.id !== mine.id
+          ? item
+          : {
+              ...item,
+              draft: mine.draft,
+              ...(closing === "save" ? { heldEdit: undefined } : {}),
+            }
+      )
+    }
     const at = Math.max(
       0,
-      Math.min(held.index - localSplit.front.length, serverItems.length)
+      Math.min(index - localSplit.front.length, serverItems.length)
     )
-    return [...serverItems.slice(0, at), held.item, ...serverItems.slice(at)]
-  }, [serverItems, held, localSplit.front.length])
+    return [...serverItems.slice(0, at), mine, ...serverItems.slice(at)]
+  }, [serverItems, heldHere, localSplit.front.length])
   const queue = useMemo(
     () =>
       serverMode
@@ -1539,12 +1618,14 @@ export function useMessageQueue(
                   failed: undefined,
                   failure: undefined,
                   failureMessage: undefined,
+                  heldEdit: undefined,
                 }
               : item
           )
         )
         void runOp(async () => {
-          await retryMessageQueueItem(id)
+          // 停着的那条照原样发出去：改到一半的那份不要了
+          if (await retryMessageQueueItem(id)) clearQueueEdit(id)
         })
         return
       }
@@ -1601,13 +1682,13 @@ export function useMessageQueue(
       // 清掉编辑状态（排队区里没有这一条，本身不改）
       localRemove(id)
       if (heldRef.current?.item.id === id) {
-        // 编辑开始时已经从服务端撤回了
+        closeQueueEdit(id, false)
         setHeld(null)
-        return
       }
       setServerItems(serverItemsRef.current.filter((item) => item.id !== id))
       void runOp(async () => {
-        await deleteMessageQueueItem(id)
+        holdsRef.current.delete(id)
+        if (await deleteMessageQueueItem(id)) clearQueueEdit(id)
       })
     },
     [isServerId, localRemove, runOp, setHeld, setServerItems]
@@ -1663,11 +1744,10 @@ export function useMessageQueue(
         ...items.filter((item) => localIds.has(item.id)),
         ...hidden,
       ])
-      const heldId = heldRef.current?.item.id
+      // 编辑中的那条旧服务端已经撤回了，不在它的队列里
+      const onServer = new Set(serverItemsRef.current.map((item) => item.id))
       reorderServer(
-        items
-          .filter((item) => !localIds.has(item.id) && item.id !== heldId)
-          .map((item) => item.id)
+        items.filter((item) => onServer.has(item.id)).map((item) => item.id)
       )
     },
     [localReorder, splitNow, reorderServer]
@@ -1684,70 +1764,193 @@ export function useMessageQueue(
     [isServerId, localMoveToFront, reorderServer]
   )
 
-  /** 编辑中撤回的那条放回服务端：原来的位置（队首就是队首）。 */
-  const putBack = useCallback(
-    (item: QueuedMessage, draft: PromptDraft, index: number) => {
-      const conversationId = serverIdRef.current
-      if (conversationId == null) return
-      draftCacheRef.current.set(item.id, draft)
-      void runOp(async () => {
-        try {
-          const genAtRequest = genRef.current
-          const saved = await enqueueMessageQueueItem({
-            conversationId,
-            id: item.id,
-            blocks: draft.blocks,
-            modeId: item.modeId,
-            placement: "head",
-          })
-          noteServerItem(saved, "head", genAtRequest)
-          if (heldRef.current?.item.id === item.id) setHeld(null)
-          // 不是队首的放回原来的位置
-          const at = index - splitNow().front.length
-          if (at > 0) {
-            const ids = serverItemsRef.current
-              .map((entry) => entry.id)
-              .filter((id) => id !== item.id)
-            const pos = Math.min(at, ids.length)
-            const ordered = [...ids.slice(0, pos), item.id, ...ids.slice(pos)]
-            await reorderMessageQueue(conversationId, ordered)
-          }
-        } catch (error) {
-          // 放不回去：留在前端、标失败，点重试再交，不丢
-          draftCacheRef.current.delete(item.id)
-          if (heldRef.current?.item.id === item.id) setHeld(null)
-          pushFront({
-            id: item.id,
-            draft,
-            modeId: item.modeId,
-            failed: true,
-            failure: "send_failed",
-            failureMessage: errorText(error),
-          })
-        }
-      })
+  /** 交不出去的那条留在前端、标失败，点重试再交，不丢。已经换了会话的，存进原来
+   *  那个会话的排队区。 */
+  const keepFailed = useCallback(
+    (conversationId: number, item: QueuedMessage) => {
+      if (serverIdRef.current === conversationId) pushFront(item)
+      else appendToStoredQueue(messageQueueStorageKey(conversationId), [item])
     },
-    [noteServerItem, pushFront, splitNow, runOp, setHeld]
+    [pushFront]
   )
 
+  /** 旧服务端：编辑中撤回的那条放回去，原来的位置（队首就是队首）。 */
+  const putBack = useCallback(
+    async (edit: HeldEdit, draft: PromptDraft) => {
+      const { conversationId, original: item, index } = edit
+      draftCacheRef.current.set(item.id, draft)
+      try {
+        const genAtRequest = genRef.current
+        const saved = await enqueueMessageQueueItem({
+          conversationId,
+          id: item.id,
+          blocks: draft.blocks,
+          modeId: item.modeId,
+          placement: "head",
+        })
+        if (serverIdRef.current !== conversationId) return
+        noteServerItem(saved, "head", genAtRequest)
+        // 不是队首的放回原来的位置
+        const at = index - splitNow().front.length
+        if (at > 0) {
+          const ids = serverItemsRef.current
+            .map((entry) => entry.id)
+            .filter((id) => id !== item.id)
+          const pos = Math.min(at, ids.length)
+          const ordered = [...ids.slice(0, pos), item.id, ...ids.slice(pos)]
+          await reorderMessageQueue(conversationId, ordered)
+        }
+      } catch (error) {
+        draftCacheRef.current.delete(item.id)
+        keepFailed(conversationId, {
+          id: item.id,
+          draft,
+          modeId: item.modeId,
+          failed: true,
+          failure: "send_failed",
+          failureMessage: errorText(error),
+        })
+      }
+    },
+    [keepFailed, noteServerItem, splitNow]
+  )
+
+  /** 改过的内容没地方存回去了（那条在别处改掉、发走或删了）：另起一条留在这边，
+   *  不覆盖、不自己发，由用户再发或删掉。`uncertain`：原来那条多半已经发出去了，
+   *  会话不为这份副本标「本轮未完成」。 */
+  const keepEditedCopy = useCallback(
+    (conversationId: number, draft: PromptDraft, modeId: string | null) => {
+      keepFailed(conversationId, {
+        id: randomUUID(),
+        draft,
+        modeId,
+        failed: true,
+        failure: "send_failed",
+        failureMessage: EDITED_ELSEWHERE_MESSAGE,
+        uncertain: true,
+      })
+    },
+    [keepFailed]
+  )
+
+  /** 结束编辑的请求回来了：那条先照答的样子显示（变化事件可能还没到；到了的更新）。 */
+  const adoptFinished = useCallback(
+    (done: FinishedMessageQueueEdit, genAtRequest: number) => {
+      const saved = done.item
+      if (!saved || genRef.current !== genAtRequest) return
+      const [shown] = fromServer([saved])
+      setServerItems(
+        serverItemsRef.current.map((item) =>
+          item.id === saved.id ? shown : item
+        )
+      )
+    },
+    [fromServer, setServerItems]
+  )
+
+  /** 不保存就结束编辑（在 `runOp` 里跑）：`keep` 还停着，不然放回点开之前的样子。
+   *  请求没成就还停着，排队区里看得到。 */
+  const endEdit = useCallback(
+    async (edit: HeldEdit, keep: boolean) => {
+      const { id } = edit.original
+      const hold = holdsRef.current.get(id)
+      holdsRef.current.delete(id)
+      if (hold?.kind === "withdrawn") {
+        await putBack(edit, edit.original.draft)
+      } else if (hold?.kind === "held") {
+        const genAtRequest = genRef.current
+        const done = await finishMessageQueueEdit({
+          id,
+          editor: queueEditorId(),
+          base: hold.base,
+          // 点开时就停着的，取消后也还停着：别处可能正改着
+          action: keep || hold.wasHeld ? "leave" : "release",
+        })
+        if (serverIdRef.current === edit.conversationId)
+          adoptFinished(done, genAtRequest)
+      }
+    },
+    [adoptFinished, putBack]
+  )
+
+  /** 没保存就不改这条了（去改另一条、关了标签）：没动过就放回原样，动过就停着，
+   *  改到一半的字存在这台浏览器里。 */
+  const setAside = useCallback(
+    (edit: HeldEdit) => {
+      const { id } = edit.item
+      const changed = landQueueEdit(id)
+      closeQueueEdit(id, true)
+      setHeld(null)
+      void runOp(() => endEdit(edit, changed))
+    },
+    [endEdit, runOp, setHeld]
+  )
+  useLayoutEffect(() => {
+    setAsideRef.current = (edit) => {
+      localCancelEditing()
+      setAside(edit)
+    }
+  }, [localCancelEditing, setAside])
+
+  /** 点「编辑」：那条留在服务端先不发，后面的也等它，所以刷新、关标签、换设备都
+   *  不会丢。 */
   const startEditing = useCallback(
     (id: string) => {
+      const conversationId = serverIdRef.current
+      const previous = heldRef.current
+      if (previous && !previous.closing) {
+        if (previous.item.id === id) return
+        setAside(previous)
+      }
       localStartEditing(id)
-      if (serverIdRef.current == null) return
+      if (conversationId == null) return
       const index = queueRef.current.findIndex((item) => item.id === id)
-      const item = serverItemsRef.current.find((entry) => entry.id === id)
-      if (!item || index < 0) return
-      // 先从服务端撤回，编辑期间这一轮结束了也不会发出旧内容
-      setHeld({ item, index })
-      setServerItems(serverItemsRef.current.filter((entry) => entry.id !== id))
+      const original = serverItemsRef.current.find((entry) => entry.id === id)
+      if (!original || index < 0) return
+      const progress = openQueueEdit(id, conversationId, original.modeId)
+      const edit: HeldEdit = {
+        conversationId,
+        item: progress ? { ...original, draft: progress.draft } : original,
+        original,
+        index,
+      }
+      setHeld(edit)
       void runOp(async () => {
-        const withdrawn = await deleteMessageQueueItem(id).catch(() => false)
-        if (withdrawn) return
+        let begun: MessageQueueEdit | null = null
+        try {
+          begun = await beginMessageQueueEdit({ id, editor: queueEditorId() })
+        } catch (error) {
+          // 旧服务端没有这个接口：照原来的做法撤回，编辑期间这一轮结束了也不会
+          // 发出旧内容，但刷新会丢
+          if (
+            isEndpointNotImplementedError(error) &&
+            (await deleteMessageQueueItem(id).catch(() => false))
+          ) {
+            holdsRef.current.set(id, { kind: "withdrawn" })
+            closeQueueEdit(id, true)
+            if (serverIdRef.current === conversationId)
+              setServerItems(
+                serverItemsRef.current.filter((entry) => entry.id !== id)
+              )
+            return
+          }
+        }
+        if (begun) {
+          const base = setQueueEditBase(id, begun.base)
+          const { wasHeld, elsewhere } = begun
+          holdsRef.current.set(id, { kind: "held", base, wasHeld })
+          renewedAtRef.current = Date.now()
+          if (elsewhere) warnQueueEditElsewhere(id)
+          return
+        }
         // 已经在发了（或发出去了）：编辑不了，退出编辑
-        if (heldRef.current?.item.id === id) {
+        holdsRef.current.set(id, { kind: "gone" })
+        if (heldRef.current === edit) {
+          landQueueEdit(id)
+          closeQueueEdit(id, true)
           setHeld(null)
           localCancelEditing()
-          if (serverIdRef.current != null) reload(serverIdRef.current)
+          reload(conversationId)
         }
       })
     },
@@ -1756,6 +1959,7 @@ export function useMessageQueue(
       localStartEditing,
       reload,
       runOp,
+      setAside,
       setHeld,
       setServerItems,
     ]
@@ -1763,22 +1967,148 @@ export function useMessageQueue(
 
   const cancelEditing = useCallback(() => {
     localCancelEditing()
-    const h = heldRef.current
-    if (serverIdRef.current == null || !h) return
-    putBack(h.item, h.item.draft, h.index)
-  }, [localCancelEditing, putBack])
+    const edit = heldRef.current
+    if (serverIdRef.current == null || !edit || edit.closing) return
+    closeQueueEdit(edit.item.id, false)
+    const closing: HeldEdit = {
+      ...edit,
+      item: edit.original,
+      closing: "cancel",
+    }
+    setHeld(closing)
+    void runOp(() => endEdit(edit, false)).finally(() => {
+      if (heldRef.current === closing) setHeld(null)
+    })
+  }, [endEdit, localCancelEditing, runOp, setHeld])
+
+  /** 保存编辑（在 `runOp` 里跑）。 */
+  const saveEdit = useCallback(
+    async (edit: HeldEdit, draft: PromptDraft) => {
+      const { conversationId, original } = edit
+      const { id, modeId } = original
+      const hold = holdsRef.current.get(id)
+      holdsRef.current.delete(id)
+      if (hold?.kind === "withdrawn") return putBack(edit, draft)
+      if (hold?.kind !== "held") {
+        keepEditedCopy(conversationId, draft, modeId)
+        clearQueueEdit(id)
+        return
+      }
+      const cached = draftCacheRef.current.get(id)
+      draftCacheRef.current.set(id, draft)
+      try {
+        const genAtRequest = genRef.current
+        const done = await finishMessageQueueEdit({
+          id,
+          editor: queueEditorId(),
+          base: hold.base,
+          action: "save",
+          blocks: draft.blocks,
+        })
+        if (!done.applied) keepEditedCopy(conversationId, draft, modeId)
+        clearQueueEdit(id)
+        if (serverIdRef.current === conversationId)
+          adoptFinished(done, genAtRequest)
+      } catch (error) {
+        // 没存上：那条还停着，改过的字留着，点「接着改」回来
+        if (cached) draftCacheRef.current.set(id, cached)
+        else draftCacheRef.current.delete(id)
+        writeQueueEdit({
+          itemId: id,
+          conversationId,
+          modeId,
+          base: hold.base,
+          draft,
+          at: Date.now(),
+          error: errorText(error),
+        })
+        if (serverIdRef.current === conversationId)
+          setServerItems(serverItemsRef.current.map(withEditError))
+      }
+    },
+    [adoptFinished, keepEditedCopy, putBack, setServerItems]
+  )
 
   const updateItem = useCallback(
     (id: string, draft: PromptDraft) => {
-      const h = heldRef.current
-      if (serverIdRef.current == null || !h || h.item.id !== id)
+      const edit = heldRef.current
+      if (serverIdRef.current == null || edit?.item.id !== id || edit.closing)
         return localUpdateItem(id, draft)
       localCancelEditing()
-      setHeld({ item: { ...h.item, draft }, index: h.index })
-      putBack(h.item, draft, h.index)
+      // 先存下：请求还没回来就刷新了，改过的字也还在
+      landQueueEdit(id)
+      closeQueueEdit(id, true)
+      const closing: HeldEdit = {
+        ...edit,
+        item: { ...edit.item, draft },
+        closing: "save",
+      }
+      setHeld(closing)
+      void runOp(() => saveEdit(edit, draft)).finally(() => {
+        if (heldRef.current === closing) setHeld(null)
+      })
     },
-    [localCancelEditing, localUpdateItem, putBack, setHeld]
+    [localCancelEditing, localUpdateItem, runOp, saveEdit, setHeld]
   )
+
+  // 改着的这个页面有动静（打字、动鼠标、触屏）就隔一会儿报一次「还在改」。页面藏着、
+  // 切到了别的会话都不报：服务端两分钟没收到就当走开了，侧栏标上「等你」。
+  const isActive = opts?.isActive !== false
+  useEffect(() => {
+    if (serverId == null || editingItemId == null || !isActive) return
+    const id = editingItemId
+    const stir = () => {
+      if (document.visibilityState !== "visible") return
+      if (Date.now() - renewedAtRef.current < EDIT_RENEW_MS) return
+      if (holdsRef.current.get(id)?.kind !== "held") return
+      renewedAtRef.current = Date.now()
+      void runOp(async () => {
+        if (holdsRef.current.get(id)?.kind !== "held") return
+        await beginMessageQueueEdit({
+          id,
+          editor: queueEditorId(),
+          renew: true,
+        })
+      })
+    }
+    const kinds = ["keydown", "pointerdown", "pointermove", "wheel"] as const
+    const how = { capture: true, passive: true }
+    for (const kind of kinds) window.addEventListener(kind, stir, how)
+    return () => {
+      for (const kind of kinds) window.removeEventListener(kind, stir, how)
+    }
+  }, [serverId, editingItemId, isActive, runOp])
+
+  // 改到一半存下的字，那条却已经不在编辑中了（在别处照原样发了、改掉了、删了）：
+  // 交还给用户，不悄悄丢掉。稍等一下再看：别的标签页刚保存完，还没来得及清掉它。
+  useEffect(() => {
+    if (serverId == null || serverState.forId !== serverId) return
+    const id = serverId
+    let timer: ReturnType<typeof setTimeout>
+    const check = async () => {
+      if (serverIdRef.current !== id) return
+      let next = Infinity
+      for (const progress of listQueueEdits(id)) {
+        const { itemId, draft, modeId, at } = progress
+        if (isQueueEditLive(itemId)) continue
+        const row = serverItemsRef.current.find((item) => item.id === itemId)
+        if (row?.heldEdit) continue
+        const wait = at + EDIT_ABANDONED_MS - Date.now()
+        if (wait > 0) {
+          next = Math.min(next, wait)
+          continue
+        }
+        clearQueueEdit(itemId)
+        keepEditedCopy(id, draft, modeId)
+      }
+      if (next !== Infinity) later(next)
+    }
+    const later = (ms: number) => {
+      timer = setTimeout(() => void runOp(check), ms)
+    }
+    later(EDIT_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [serverId, serverState, keepEditedCopy, runOp])
 
   const getQueueLength = useCallback(() => {
     if (serverIdRef.current == null) return localGetQueueLength()

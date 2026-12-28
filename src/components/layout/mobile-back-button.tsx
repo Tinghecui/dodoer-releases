@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { leaveInPage, wasOpenedInPage } from "@/lib/in-page-navigation"
+import { leaveWithGuard } from "@/lib/leave-guard"
 import { isDesktop } from "@/lib/transport"
 import { isIosShell } from "@/lib/transport/detect"
 import { cn } from "@/lib/utils"
@@ -34,7 +35,7 @@ function currentOverride(): { current: () => void } | null {
 
 /**
  * `handler` 不为 null 时，{@link MobileBackButton} 按下去调它，不离开这页；
- * 给 null 或卸载时还回去。
+ * 给 null 或卸载时还回去。有没保存的字不用为了「先问」来接管，按钮自己会问。
  */
 export function useMobileBackOverride(handler: (() => void) | null): void {
   const handlerRef = useRef(handler)
@@ -61,6 +62,9 @@ export function useMobileBackOverride(handler: (() => void) | null): void {
  * 宽屏不显示：那时这些页面是单独的窗口，用窗口自己的关闭；但在当前页打开
  * 以后再拉宽的，还是显示（不然回不去）。桌面版不显示：窗口再窄，这些页面
  * 也是独立窗口。
+ *
+ * 页面上有没保存的字时先问（`lib/leave-guard.ts`）。不能指望拦后退那一段来问：
+ * 没有上一页时是直接换到工作区，没有 Navigation API 的浏览器又拦不了后退。
  */
 export function MobileBackButton() {
   const t = useTranslations("Folder.windowControls")
@@ -90,7 +94,9 @@ export function MobileBackButton() {
       )}
       aria-label={t("back")}
       title={t("back")}
-      onClick={() => (override ? override.current() : leaveInPage())}
+      onClick={() =>
+        override ? override.current() : leaveWithGuard(leaveInPage)
+      }
     >
       <ChevronLeft className="h-4 w-4" />
     </Button>

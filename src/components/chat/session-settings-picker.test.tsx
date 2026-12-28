@@ -45,6 +45,39 @@ vi.mock("@/components/ui/scroll-area", () => ({
   },
 }))
 
+const nav = vi.hoisted(() => ({ opened: [] as unknown[] }))
+// ccr 的新版本提示、更新后新增的模型（设置收拢第 2 步）
+const ccr = vi.hoisted(() => ({
+  newVersion: null as string | null,
+  added: null as { to: string | null; added: string[] } | null,
+  primed: 0,
+  noted: [] as unknown[],
+}))
+vi.mock("@/lib/cowork/ai-accounts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/cowork/ai-accounts")>()),
+  useSelfCcrNewVersion: () => ccr.newVersion,
+  primeSelfCcr: () => {
+    ccr.primed += 1
+  },
+}))
+vi.mock("@/lib/cowork/ccr-models", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/cowork/ccr-models")>()),
+  useCcrModelsAdded: () => ccr.added,
+  noteCcrModels: (models: unknown) => {
+    ccr.noted.push(models)
+  },
+}))
+vi.mock("@/lib/cowork/info", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/cowork/info")>()),
+  useCachedCoworkInfo: () => ({ projectsRoot: null, portal: true }),
+}))
+vi.mock("@/lib/cowork/sign-in", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/cowork/sign-in")>()),
+  openModelsAccountsSettings: (agentType: unknown) => {
+    nav.opened.push(agentType)
+  },
+}))
+
 import enMessages from "@/i18n/messages/en.json"
 import { SessionSettingsPicker } from "./session-settings-picker"
 import {
@@ -52,8 +85,12 @@ import {
   type AgentVocabularyTranslator,
 } from "@/lib/agent-label-vocabulary"
 import { buildSessionSettings } from "@/lib/session-settings"
-import { ModelSwitchContext } from "@/lib/cowork/model-switch"
+import {
+  AnsweredByOtherContext,
+  ModelSwitchContext,
+} from "@/lib/cowork/model-switch"
 import type {
+  AgentType,
   ModelSwitchInfo,
   SessionConfigOptionInfo,
   SessionConfigSelectOptionInfo,
@@ -138,28 +175,34 @@ function renderPicker({
   currentModeId = null,
   loadingLabel = null,
   modelSwitch = null,
+  answeredByOther = null,
+  agentType = "claude_code",
 }: {
+  agentType?: AgentType
   configOptions?: SessionConfigOptionInfo[]
   modes?: SessionModeInfo[]
   currentModeId?: string | null
   loadingLabel?: string | null
   modelSwitch?: ModelSwitchInfo | null
+  answeredByOther?: ModelSwitchInfo | null
 } = {}) {
   const onChange = vi.fn()
   const tree = (options: SessionConfigOptionInfo[]) => (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <ModelSwitchContext.Provider value={modelSwitch}>
-        <SessionSettingsPicker
-          agentType="claude_code"
-          settings={buildSessionSettings({
-            configOptions: options,
-            modes,
-            currentModeId,
-            modeTitle: MSGS.modeLabel,
-          })}
-          loadingLabel={loadingLabel}
-          onChange={onChange}
-        />
+        <AnsweredByOtherContext.Provider value={answeredByOther}>
+          <SessionSettingsPicker
+            agentType={agentType}
+            settings={buildSessionSettings({
+              configOptions: options,
+              modes,
+              currentModeId,
+              modeTitle: MSGS.modeLabel,
+            })}
+            loadingLabel={loadingLabel}
+            onChange={onChange}
+          />
+        </AnsweredByOtherContext.Provider>
       </ModelSwitchContext.Provider>
     </NextIntlClientProvider>
   )
@@ -242,6 +285,76 @@ describe("SessionSettingsPicker — the chip", () => {
     expect(tooltip).not.toHaveTextContent("Opus")
     // No native title alongside it — that would be a second hint.
     expect(trigger()).not.toHaveAttribute("title")
+  })
+})
+
+// Cowork fork: the last reply came from another model than the selected one.
+describe("SessionSettingsPicker — a reply by another model", () => {
+  const BY_OTHER: ModelSwitchInfo = {
+    id: "a1",
+    config_id: "model",
+    phase: "answered_by_other",
+    from_value: "opus",
+    from_name: "Opus 5.5",
+    to_value: "claude-fable-5-2",
+    to_name: "Fable 5.2",
+    at: "2026-11-15T06:30:00Z",
+  }
+  const HINT =
+    "The last reply came from Fable 5.2. Picking the model again can fix that."
+  const dot = () =>
+    trigger().querySelector('[data-slot="model-answered-by-other"]')
+
+  it("puts a dot by the model and says why on hover", async () => {
+    const user = userEvent.setup()
+    renderPicker({ answeredByOther: BY_OTHER })
+    expect(summary()).toBe("Opus 5.5/High")
+    expect(dot()?.previousSibling).toHaveTextContent("Opus 5.5")
+    expect(trigger()).toHaveAccessibleName(expect.stringContaining(HINT))
+    await user.hover(trigger())
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(HINT)
+  })
+
+  it("sends the model shown when it is picked again", async () => {
+    const user = userEvent.setup()
+    const { onChange } = renderPicker({ answeredByOther: BY_OTHER })
+    const popover = await openPopover(user)
+    await user.click(within(popover).getByRole("button", { name: /Opus 5\.5/ }))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(
+      { type: "config", configId: "model" },
+      "opus"
+    )
+  })
+
+  it("has no dot, and sends no repeat, with nothing to fix", async () => {
+    const user = userEvent.setup()
+    // None, or about a model that is no longer the selected one.
+    for (const answeredByOther of [
+      null,
+      { ...BY_OTHER, from_value: "haiku" },
+    ]) {
+      const { onChange, view } = renderPicker({ answeredByOther })
+      expect(dot()).toBeNull()
+      const popover = await openPopover(user)
+      await user.click(
+        within(popover).getByRole("button", { name: /Opus 5\.5/ })
+      )
+      expect(onChange).not.toHaveBeenCalled()
+      view.unmount()
+    }
+  })
+
+  it("gives way to a switch under way", () => {
+    const modelSwitch: ModelSwitchInfo = {
+      ...BY_OTHER,
+      id: "s1",
+      phase: "pending",
+      to_value: "sonnet",
+      to_name: "Sonnet 5.5",
+    }
+    renderPicker({ answeredByOther: BY_OTHER, modelSwitch })
+    expect(dot()).toBeNull()
+    expect(summary()).toBe("Switching to Sonnet 5.5…/High")
   })
 })
 
@@ -843,5 +956,82 @@ describe("SessionSettingsPicker — the popover", () => {
     expect(trigger()).toHaveAccessibleName(
       `${MSGS.agentSettings}: Model DeepSeek Flash`
     )
+  })
+})
+
+describe("SessionSettingsPicker — the way to Settings (Cowork fork)", () => {
+  it("ends with a plain button that opens the agent's models & accounts and closes the popover", async () => {
+    nav.opened = []
+    const user = userEvent.setup()
+    renderPicker()
+    const dialog = await openPopover(user)
+    const manage = within(dialog).getByRole("button", {
+      name: "Manage models & accounts",
+    })
+    // Last in the popover, after every setting, outside what scrolls.
+    expect(manage.closest('[data-slot="scroll-area"]')).toBeNull()
+    expect(
+      dialog.compareDocumentPosition(manage) &
+        Node.DOCUMENT_POSITION_CONTAINED_BY
+    ).toBeTruthy()
+
+    await user.click(manage)
+    expect(nav.opened).toEqual(["claude_code"])
+    expect(
+      screen.queryByRole("dialog", { name: MSGS.agentSettings })
+    ).toBeNull()
+  })
+
+  it("says so next to the button when ccr has a newer version (Claude only)", async () => {
+    ccr.newVersion = "2.1.354"
+    const user = userEvent.setup()
+    renderPicker()
+    const dialog = await openPopover(user)
+    expect(within(dialog).getByText("New ccr version")).toBeTruthy()
+    expect(ccr.primed).toBeGreaterThan(0)
+  })
+
+  // ccr is how Claude reaches the relay; no other agent runs through it. A
+  // newer ccr must not show up — or be asked about — under their menus.
+  it.each(["codex", "gemini"] as const)(
+    "says nothing about ccr under %s, even with a newer version known",
+    async (agentType) => {
+      ccr.newVersion = "2.1.354"
+      ccr.added = { to: "2.1.354", added: ["Opus 5.6"] }
+      ccr.primed = 0
+      ccr.noted = []
+      const user = userEvent.setup()
+      renderPicker({ agentType })
+      const dialog = await openPopover(user)
+      expect(
+        within(dialog).getByRole("button", { name: "Manage models & accounts" })
+      ).toBeTruthy()
+      expect(within(dialog).queryByText("New ccr version")).toBeNull()
+      expect(within(dialog).queryByText(/New after the update/)).toBeNull()
+      expect(ccr.primed).toBe(0)
+      expect(ccr.noted).toEqual([])
+      ccr.newVersion = null
+      ccr.added = null
+    }
+  )
+
+  it("says nothing when ccr is current", async () => {
+    ccr.newVersion = null
+    const user = userEvent.setup()
+    renderPicker()
+    const dialog = await openPopover(user)
+    expect(within(dialog).queryByText("New ccr version")).toBeNull()
+  })
+
+  it("lists the models a ccr update added, once a session reports them", async () => {
+    ccr.added = { to: "2.1.354", added: ["Opus 5.6", "Sonnet 5.6"] }
+    const user = userEvent.setup()
+    renderPicker()
+    const dialog = await openPopover(user)
+    expect(
+      within(dialog).getByText("New after the update: Opus 5.6, Sonnet 5.6")
+    ).toBeTruthy()
+    // The live model list was handed over for the comparison.
+    expect(ccr.noted.length).toBeGreaterThan(0)
   })
 })

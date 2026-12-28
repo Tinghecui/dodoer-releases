@@ -125,6 +125,11 @@ export interface ComposerAttachmentsOptions {
   onIntakeStart?: () => void
 }
 
+export interface ParkedAttachments {
+  items: InputAttachment[]
+  payloads: Map<string, PromptInputBlock>
+}
+
 export interface ComposerAttachments {
   attachments: InputAttachment[]
   /** Escape hatch for hosts that restore a whole attachment set at once (the
@@ -210,6 +215,11 @@ export interface ComposerAttachments {
   ) => void
   removeAttachment: (id: string) => void
   clearAttachments: () => void
+  /** 输入框要借给别的内容（编辑排队消息）时，把现在的附件收起来，返回收着的这份；
+   *  还在上传的图片传完了，收着的也跟着变。 */
+  parkAttachments: () => ParkedAttachments
+  /** 把收着的附件放回来，换掉现在的；给 null 就是清空。 */
+  unparkAttachments: (parked: ParkedAttachments | null) => void
   /** The image blocks for a send, in the encoding the agent accepts. Inline
    *  badge payloads are folded in by the caller's document walk. */
   imagePromptBlocks: () => PromptInputBlock[]
@@ -251,6 +261,18 @@ export function useComposerAttachments({
 
   const [attachments, setAttachments] = useState<InputAttachment[]>([])
   const embeddedPayloadsRef = useRef<Map<string, PromptInputBlock>>(new Map())
+  const attachmentsRef = useRef(attachments)
+  attachmentsRef.current = attachments
+  const parkedRef = useRef<ParkedAttachments | null>(null)
+  /** 上传有了结果：图片可能在输入框里，也可能正收着。 */
+  const settleUpload = useCallback(
+    (update: (items: InputAttachment[]) => InputAttachment[]) => {
+      setAttachments(update)
+      if (parkedRef.current)
+        parkedRef.current.items = update(parkedRef.current.items)
+    },
+    []
+  )
   const [isDragActive, setIsDragActive] = useState(false)
   const [isZoneDragActive, setIsZoneDragActive] = useState(false)
   const zoneDragActiveRef = useRef(false)
@@ -651,15 +673,13 @@ export function useComposerAttachments({
             try {
               const r = await uploadAttachment(file, attachmentTabId ?? null)
               const uri = buildFileUri(r.path)
-              setAttachments((prev) =>
+              settleUpload((prev) =>
                 prev.map((a) =>
                   a.id === attachment.id ? { ...a, uri, uploading: false } : a
                 )
               )
             } catch (error) {
-              setAttachments((prev) =>
-                prev.filter((a) => a.id !== attachment.id)
-              )
+              settleUpload((prev) => prev.filter((a) => a.id !== attachment.id))
               if (isEmptyAttachmentError(error)) {
                 console.warn(
                   `[${logLabel}] skipping empty image attachment: ${attachment.name}`
@@ -699,7 +719,7 @@ export function useComposerAttachments({
         )
       }
     },
-    [attachmentTabId, logLabel, showNativePaperclip, tAttach]
+    [attachmentTabId, logLabel, settleUpload, showNativePaperclip, tAttach]
   )
 
   const appendImagePathAttachments = useCallback(
@@ -1471,6 +1491,21 @@ export function useComposerAttachments({
     embeddedPayloadsRef.current.clear()
   }, [])
 
+  const parkAttachments = useCallback((): ParkedAttachments => {
+    const parked = {
+      items: attachmentsRef.current,
+      payloads: new Map(embeddedPayloadsRef.current),
+    }
+    parkedRef.current = parked
+    return parked
+  }, [])
+
+  const unparkAttachments = useCallback((parked: ParkedAttachments | null) => {
+    parkedRef.current = null
+    setAttachments(parked?.items ?? [])
+    embeddedPayloadsRef.current = new Map(parked?.payloads)
+  }, [])
+
   const imageAttachments = useMemo(
     () =>
       attachments.filter(
@@ -1530,6 +1565,8 @@ export function useComposerAttachments({
     hydrateFromBlocks,
     removeAttachment,
     clearAttachments,
+    parkAttachments,
+    unparkAttachments,
     imagePromptBlocks,
   }
 }

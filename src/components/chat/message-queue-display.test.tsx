@@ -18,6 +18,7 @@ import {
   LEGACY_UNCERTAIN_SEND_MESSAGE,
   SERVER_ENQUEUED_FAILED_MESSAGE,
 } from "@/lib/cowork/message-queue-storage"
+import { EDITED_ELSEWHERE_MESSAGE } from "@/lib/cowork/queue-edit"
 
 import { MessageQueueDisplay } from "./message-queue-display"
 
@@ -896,6 +897,68 @@ describe("MessageQueueDisplay — 服务端排队区（#2745）", () => {
     expect(
       container.querySelector("[data-queue-blocked-reason]")
     ).toHaveTextContent("Sign in first")
+  })
+
+  it("没改完、先停着的那条：不标红，给接着改、照原样发、删除，说清后面的在等它", async () => {
+    const held: QueuedMessage = {
+      ...item("a", "first"),
+      onServer: true,
+      heldEdit: {},
+    }
+    const onEdit = vi.fn()
+    const onRetry = vi.fn()
+    const { container, rerender } = renderDisplay({
+      queue: [held, item("b", "B")],
+      onEdit,
+      onRetry,
+      onRetryAll: vi.fn(),
+      onSteerItem: vi.fn(),
+    })
+    const hint = container.querySelector("[data-queue-hint]")
+    expect(hint).toHaveTextContent(TQ.heldHeadHint)
+    expect(container.querySelector("[data-queue-failed]")).toBeNull()
+    expect(container.querySelector("[data-queue-blocked]")).toBeNull()
+    expect(container.querySelector("[data-queue-retry-all]")).toBeNull()
+    const first = within(
+      container.querySelector('[data-queue-item="1"]') as HTMLElement
+    )
+    expect(first.getByText(TQ.heldEdit)).toBeTruthy()
+    // 引导也是照原样发出去，不给
+    expect(first.queryByText(TQ.steer)).toBeNull()
+    await userEvent.click(first.getByRole("button", { name: TQ.resumeEdit }))
+    expect(onEdit).toHaveBeenCalledWith("a")
+    await userEvent.click(first.getByRole("button", { name: TQ.sendAsIs }))
+    expect(onRetry).toHaveBeenCalledWith("a")
+    expect(first.getByTitle(TQ.deleteItem)).toBeTruthy()
+
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageQueueDisplay
+          queue={[{ ...held, heldEdit: { error: "offline" } }]}
+          onReorder={vi.fn()}
+          onEdit={onEdit}
+          onDelete={vi.fn()}
+          editingItemId={null}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(container.querySelector("[data-queue-hint]")).toHaveTextContent(
+      `${TQ.editNotSaved.replace("{reason}", "offline")}${TQ.heldSingleHint}`
+    )
+  })
+
+  it("在别处改过或发走、这里没发出去的副本：原因按界面语言写", () => {
+    const copy: QueuedMessage = {
+      ...item("a", "mine"),
+      failed: true,
+      failure: "send_failed",
+      failureMessage: EDITED_ELSEWHERE_MESSAGE,
+      uncertain: true,
+    }
+    const { container } = renderDisplay({ queue: [copy] })
+    expect(
+      container.querySelector("[data-queue-blocked-reason]")
+    ).toHaveTextContent(TQ.editedElsewhere)
   })
 
   it("服务端正在发的那条标「正在发送」", () => {

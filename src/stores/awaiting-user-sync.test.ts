@@ -135,6 +135,44 @@ describe("useAwaitingUserSync (#707)", () => {
     expect(listing).toHaveBeenCalledTimes(1)
   })
 
+  // 排队区停在一条没改完的消息上：这一轮已经结束，这个窗口接着那条连接也要标
+  it("marks a session stopped on an unfinished queue edit, attached or not", async () => {
+    useAwaitingUserStore.setState({ attachedSessions: new Set(["sess-a"]) })
+    listing.mockResolvedValue([
+      { conversation_id: 1, kind: "question", queue_edit: true },
+    ])
+    renderHook(() => useAwaitingUserSync())
+    await flush()
+    expect(kindOf1()).toBe("question")
+    // 改的人回来了：没有别的动静，隔几秒重读时清掉
+    listing.mockResolvedValue([])
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(kindOf1()).toBeNull()
+  })
+
+  it("re-reads when the queue stops on an edit, not on other queue changes", async () => {
+    listing.mockResolvedValue([])
+    renderHook(() => useAwaitingUserSync())
+    await flush()
+    listing.mockClear()
+    const queueChanges = async (...items: Array<{ failureKind: unknown }>) => {
+      const change = { kind: "upsert", conversationId: 1, items }
+      act(() => statusHandlers.forEach((h) => h(change)))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+    }
+    await queueChanges({ failureKind: null }, { failureKind: "editing" })
+    await queueChanges({ failureKind: "send_failed" })
+    await queueChanges()
+    expect(listing).not.toHaveBeenCalled()
+    await queueChanges({ failureKind: "editing" })
+    await queueChanges({ failureKind: "editing:auth" })
+    expect(listing).toHaveBeenCalledTimes(2)
+  })
+
   it("does not keep re-reading once nothing waits on the user", async () => {
     listing.mockResolvedValue([])
     renderHook(() => useAwaitingUserSync())

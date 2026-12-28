@@ -3720,6 +3720,7 @@ mod tests {
             title: None,
             worktree: false,
             branch: None,
+            matter: Default::default(),
         }
     }
 
@@ -3754,6 +3755,7 @@ mod tests {
             session_id: 5,
             text: "hi".into(),
             mode: crate::acp::delegation::transport::DispatchSendMode::Queue,
+            matter: Default::default(),
         }
     }
 

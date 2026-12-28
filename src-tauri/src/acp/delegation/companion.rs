@@ -1346,6 +1346,7 @@ async fn build_tools_call_spawn(
                         _ => false,
                     },
                     branch: text("branch"),
+                    matter: matter_ask(&arguments),
                 }
             } else {
                 DispatchOp::GetProjectMemory { project }
@@ -1394,6 +1395,7 @@ async fn build_tools_call_spawn(
                     session_id,
                     text,
                     mode,
+                    matter: matter_ask(&arguments),
                 }
             } else {
                 let ids = arguments.get("session_ids").and_then(Value::as_array);
@@ -2607,7 +2609,11 @@ fn truncate_chars(s: &str, cap: usize) -> String {
 /// hosts stringify integer args. `None` for missing / non-integer / out-of-range,
 /// which the dispatcher maps to a synchronous `-32602` the LLM can fix.
 fn parse_session_id(arguments: &Value) -> Option<i32> {
-    let v = arguments.get("session_id")?;
+    parse_id(arguments, "session_id")
+}
+
+fn parse_id(arguments: &Value, field: &str) -> Option<i32> {
+    let v = arguments.get(field)?;
     if let Some(n) = v.as_i64() {
         return i32::try_from(n).ok();
     }
@@ -2620,6 +2626,15 @@ fn parse_session_id(arguments: &Value) -> Option<i32> {
         return s.trim().parse::<i32>().ok();
     }
     None
+}
+
+/// `start_session`、`send_to_session` 里写明归到哪件事的两个参数。都可以不写，写得不对当没写：
+/// 只管页面上怎么归拢，不该因此派不出去。
+fn matter_ask(arguments: &Value) -> crate::acp::delegation::transport::MatterAsk {
+    crate::acp::delegation::transport::MatterAsk {
+        same_matter_as: parse_id(arguments, "same_matter_as"),
+        matter: optional_string(arguments, "matter"),
+    }
 }
 
 /// Parse the optional `max_messages` tuning arg robustly: a JSON number (integer
@@ -6760,6 +6775,57 @@ mod tests {
                 .await,
             );
             assert_eq!(resp.error.unwrap().code, -32602, "{bad}");
+        }
+    }
+
+    /// 归到哪件事的两个参数：不写、写得不对都照常发出去。
+    #[tokio::test]
+    async fn grouping_arguments_are_optional_and_never_refused() {
+        let ask = |args: Value| {
+            let ask = matter_ask(&args);
+            (ask.same_matter_as, ask.matter)
+        };
+        assert_eq!(ask(json!({})), (None, None));
+        assert_eq!(
+            ask(json!({ "same_matter_as": 12, "matter": " 登录页改版 " })),
+            (Some(12), Some("登录页改版".to_string()))
+        );
+        assert_eq!(ask(json!({ "same_matter_as": "12" })), (Some(12), None));
+        for odd in [
+            json!({ "same_matter_as": "登录页", "matter": 3 }),
+            json!({ "same_matter_as": [1, 2], "matter": "  " }),
+            json!({ "same_matter_as": null, "matter": null }),
+        ] {
+            assert_eq!(ask(odd.clone()), (None, None), "{odd}");
+            let mut start = json!({ "project": "shop", "prompt": "do it" });
+            let mut send = json!({ "session_id": 7, "text": "hi", "mode": "queue" });
+            for (tool, args) in [
+                ("start_session", &mut start),
+                ("send_to_session", &mut send),
+            ] {
+                let args = args.as_object_mut().unwrap();
+                args.extend(odd.as_object().unwrap().clone());
+                let line = dispatch_tool_line(tool, Value::Object(args.clone()));
+                assert!(
+                    matches!(
+                        dispatch_with_features(DISPATCH_ONLY, &line).await,
+                        LineAction::Spawn(_)
+                    ),
+                    "{tool} {odd}"
+                );
+            }
+        }
+        // 工具的参数表里有这两个，都不是必填。
+        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        for name in ["start_session", "send_to_session"] {
+            let schema = &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+            for (key, kind) in [("same_matter_as", "integer"), ("matter", "string")] {
+                assert_eq!(schema["properties"][key]["type"], kind, "{name} {key}");
+                assert!(
+                    !schema["required"].as_array().unwrap().contains(&json!(key)),
+                    "{name} {key}"
+                );
+            }
         }
     }
 

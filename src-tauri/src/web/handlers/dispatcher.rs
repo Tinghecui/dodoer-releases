@@ -40,6 +40,72 @@ pub async fn create_dispatcher_conversation(
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ListDispatchBoardParams {
+    /// 前端要显示的会话（没验收的）；正在跑、在等人的不点名也给。
+    pub conversation_ids: Vec<i32>,
+}
+
+/// 调度员页上方「派出去的活」那一条的实时状态，见 `commands::dispatch_board`。只读。
+pub async fn list_dispatch_board(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ListDispatchBoardParams>,
+) -> Result<Json<crate::commands::dispatch_board::DispatchBoard>, AppCommandError> {
+    crate::commands::dispatch_board::list_dispatch_board_core(
+        &state.db,
+        &state.connection_manager,
+        &params.conversation_ids,
+    )
+    .await
+    .map(Json)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveDispatchSessionParams {
+    pub conversation_id: i32,
+    /// 和这个会话算一件；没有是单独成一件。
+    #[serde(default)]
+    pub to_conversation_id: Option<i32>,
+}
+
+/// 把派出去的会话挪到别的事里，或者单独成一件。
+pub async fn move_dispatch_session(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<MoveDispatchSessionParams>,
+) -> Result<Json<()>, AppCommandError> {
+    crate::commands::dispatch_matter::move_dispatch_session_core(
+        &state.db.conn,
+        params.conversation_id,
+        params.to_conversation_id,
+    )
+    .await
+    .map(Json)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameDispatchMatterParams {
+    /// 那件事里的任意一个会话。
+    pub conversation_id: i32,
+    pub name: String,
+}
+
+/// 给会话所在的那件事改名。
+pub async fn rename_dispatch_matter(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<RenameDispatchMatterParams>,
+) -> Result<Json<()>, AppCommandError> {
+    crate::commands::dispatch_matter::rename_dispatch_matter_core(
+        &state.db.conn,
+        params.conversation_id,
+        &params.name,
+    )
+    .await
+    .map(Json)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ListDispatchQueueParams {
     pub conversation_id: i32,
 }

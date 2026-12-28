@@ -17,7 +17,7 @@ import zhTW from "@/i18n/messages/zh-TW.json"
 import { coworkText } from "@/lib/cowork/i18n"
 import type { CoworkInfo } from "@/lib/cowork/info"
 
-const nav = vi.hoisted(() => ({ pathname: "/settings/system" }))
+const nav = vi.hoisted(() => ({ pathname: "/settings/logs" }))
 const info = vi.hoisted(() => ({
   value: null as CoworkInfo | null,
   loaded: true,
@@ -114,7 +114,7 @@ describe("settingsNavItemsFor — 账户（#1986）", () => {
 describe("SettingsShell — 账户（#1986）", () => {
   it("门户模式：导航里有「账户」", () => {
     info.value = portalInfo
-    renderShell("/settings/system")
+    renderShell("/settings/logs")
     expect(
       screen.getByRole("button", { name: accountLabel })
     ).toBeInTheDocument()
@@ -122,7 +122,7 @@ describe("SettingsShell — 账户（#1986）", () => {
 
   it("iOS 壳里、没有门户：导航里也有", () => {
     win.__CODEG_SHELL__ = "ios"
-    renderShell("/settings/system")
+    renderShell("/settings/logs")
     expect(
       screen.getByRole("button", { name: accountLabel })
     ).toBeInTheDocument()
@@ -144,10 +144,12 @@ describe("SettingsShell — 账户（#1986）", () => {
     expect(screen.getByTestId("page")).toBeInTheDocument()
   })
 
-  it("服务器信息还没回来时不闪「这一页不可用」", () => {
+  it("服务器信息还没回来时说「正在读」，不闪「这一页不可用」", () => {
     info.loaded = false
     renderShell("/settings/account")
-    expect(screen.queryByRole("status")).toBeNull()
+    expect(screen.getByRole("status").textContent).toBe(
+      en.Folder.common.loading
+    )
     expect(screen.queryByTestId("page")).toBeNull()
   })
 

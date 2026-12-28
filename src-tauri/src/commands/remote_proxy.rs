@@ -107,6 +107,32 @@ const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(8);
 const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
 const WS_SILENCE_LIMIT: Duration = Duration::from_secs(45);
+/// #3378：本机子进程那条连接走回环，没有网络抖动，没回应就是真卡住了：
+/// 心跳更勤、静默上限更短，本机窗口约 20 秒内就能出「正在重连」。
+const LOCAL_WS_PING_INTERVAL: Duration = Duration::from_secs(5);
+const LOCAL_WS_SILENCE_LIMIT: Duration = Duration::from_secs(15);
+
+/// 事件 WebSocket 的心跳：多久 ping 一次、多久没收到东西算断。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WsHeartbeat {
+    ping_interval: Duration,
+    silence_limit: Duration,
+}
+
+/// 按连接取心跳：本机子进程用短的，远端服务器保持 15/45 秒。
+fn ws_heartbeat(connection_id: i32) -> WsHeartbeat {
+    if connection_id == crate::local_daemon::LOCAL_CONNECTION_ID {
+        WsHeartbeat {
+            ping_interval: LOCAL_WS_PING_INTERVAL,
+            silence_limit: LOCAL_WS_SILENCE_LIMIT,
+        }
+    } else {
+        WsHeartbeat {
+            ping_interval: WS_PING_INTERVAL,
+            silence_limit: WS_SILENCE_LIMIT,
+        }
+    }
+}
 
 /// Exponential backoff bounds for WS reconnect. 1s/2s/4s/8s/16s/32s.
 const WS_BACKOFF_INITIAL_SECS: u64 = 1;
@@ -2049,6 +2075,7 @@ async fn run_ws_task(
         &mut outbound_rx,
         |frame| forward_frame(&app, &entry, &event_name, frame),
         host,
+        ws_heartbeat(connection_id),
     )
     .await;
 
@@ -2122,6 +2149,8 @@ async fn stored_ws_target(
 /// sockets, failures and recovery without constructing native webviews.
 /// `target` is dialed first; every retry dials what `refresh_target` returns
 /// for the target before it, and the loop ends when it returns `None`.
+/// `heartbeat` 决定多久 ping 一次、多久没动静算断（见 [`ws_heartbeat`]）。
+#[allow(clippy::too_many_arguments)]
 async fn run_ws_connection<R, RFut, F, Fut>(
     mut target: WsTarget,
     mut refresh_target: R,
@@ -2133,6 +2162,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
     // takes it (`host_bridge::ws_host`). `None` for the app's own daemon,
     // which reaches the tabs over its loopback host bridge.
     host: Option<Arc<dyn WsHost>>,
+    heartbeat: WsHeartbeat,
 ) where
     R: FnMut(WsTarget) -> RFut,
     RFut: Future<Output = Option<WsTarget>>,
@@ -2224,7 +2254,10 @@ async fn run_ws_connection<R, RFut, F, Fut>(
         let mut takes_shells = false;
         let mut last_received = tokio::time::Instant::now();
         let connected_at = last_received;
-        let mut ping = tokio::time::interval_at(last_received + WS_PING_INTERVAL, WS_PING_INTERVAL);
+        let mut ping = tokio::time::interval_at(
+            last_received + heartbeat.ping_interval,
+            heartbeat.ping_interval,
+        );
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         // Read loop. Exits on shutdown, error, or remote close; the value is
@@ -2238,7 +2271,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                     }
                 }
                 _ = ping.tick() => {
-                    if last_received.elapsed() >= WS_SILENCE_LIMIT {
+                    if last_received.elapsed() >= heartbeat.silence_limit {
                         break WsDrop::Silent;
                     }
                     if !send_ws_message(&mut socket, Message::Ping(Vec::new().into())).await {
@@ -3599,6 +3632,19 @@ mod tests {
         R: FnMut(WsTarget) -> RFut + Send + 'static,
         RFut: Future<Output = Option<WsTarget>> + Send,
     {
+        start_test_socket_loop_full(target, refresh_target, host, ws_heartbeat(1))
+    }
+
+    fn start_test_socket_loop_full<R, RFut>(
+        target: WsTarget,
+        refresh_target: R,
+        host: Option<Arc<dyn WsHost>>,
+        heartbeat: WsHeartbeat,
+    ) -> TestSocketLoop
+    where
+        R: FnMut(WsTarget) -> RFut + Send + 'static,
+        RFut: Future<Output = Option<WsTarget>> + Send,
+    {
         let (entry, mut outbound_rx) = entry_with_outbound(8);
         let outbound = entry.outbound_tx.clone();
         let (shutdown, mut shutdown_rx) = watch::channel(false);
@@ -3615,6 +3661,7 @@ mod tests {
                     std::future::ready(())
                 },
                 host,
+                heartbeat,
             )
             .await;
         });
@@ -3977,6 +4024,73 @@ mod tests {
             next_test_frame(&mut client.frames).await["channel"],
             WS_DISCONNECTED_CHANNEL
         );
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        server.abort();
+    }
+
+    /// #3378：本机子进程那条连接 15 秒没回应就算断，远端仍是 15/45 秒。
+    #[test]
+    fn ws_heartbeat_is_short_for_the_local_daemon_only() {
+        assert_eq!(
+            ws_heartbeat(crate::local_daemon::LOCAL_CONNECTION_ID),
+            WsHeartbeat {
+                ping_interval: Duration::from_secs(5),
+                silence_limit: Duration::from_secs(15),
+            }
+        );
+        assert_eq!(
+            ws_heartbeat(7),
+            WsHeartbeat {
+                ping_interval: Duration::from_secs(15),
+                silence_limit: Duration::from_secs(45),
+            }
+        );
+    }
+
+    /// #3378：本机服务被暂停（kill -STOP）时 TCP 还开着、什么都不回；
+    /// 本机连接过了 15 秒多一点就要发 `__disconnected__`，前端才出重连提示。
+    #[tokio::test]
+    async fn ws_loop_drops_a_silent_local_daemon_within_twenty_seconds() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_test_socket(stream).await;
+            socket
+                .send(Message::Text(
+                    lifecycle_frame(WS_READY_CHANNEL).to_string().into(),
+                ))
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+            drop(socket);
+        });
+        let mut client = start_test_socket_loop_full(
+            test_ws_target(format!("ws://{address}/ws/events")),
+            |last| std::future::ready(Some(last)),
+            None,
+            ws_heartbeat(crate::local_daemon::LOCAL_CONNECTION_ID),
+        );
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_READY_CHANNEL
+        );
+        tokio::time::pause();
+        // 一步步推进，每一下让心跳跑一次；推到 20 秒为止。
+        let mut dropped = false;
+        for _ in 0..20 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            if let Ok(frame) = client.frames.try_recv() {
+                assert_eq!(frame["channel"], WS_DISCONNECTED_CHANNEL);
+                dropped = true;
+                break;
+            }
+        }
+        assert!(dropped, "silent local daemon must drop within 20s");
         client.shutdown.send(true).unwrap();
         client.task.await.unwrap();
         server.abort();

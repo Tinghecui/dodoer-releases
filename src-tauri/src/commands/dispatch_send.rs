@@ -24,12 +24,12 @@ use crate::acp::manager::ConnectionManager;
 use crate::acp::session_info::{LiveSessionSource, LiveSnapshot, SessionLive};
 use crate::acp::types::PromptInputBlock;
 use crate::db::entities::conversation::ConversationKind;
-use crate::db::service::conversation_service;
+use crate::db::service::{conversation_service, dispatch_watch_service};
 use crate::db::AppDatabase;
 use crate::models::DbConversationSummary;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
-use super::dispatch_tools::FROM_DISPATCHER;
+use super::dispatch_tools::dispatched_text;
 use super::dispatch_watch::WatchFact;
 use super::dispatch_watch::{DirectUserRecord, DIRECT_USER_HOLD};
 
@@ -224,12 +224,18 @@ impl ManagerDriver {
         // 模型和模式。不套的话连接起在智能体的默认模型上，`record_current`
         // 又把这个默认记成会话自己的，下次页面重连也跟着变（调度员一直回到
         // Fable）。
+        let named = crate::acp::claude_named_model::of_launch(
+            conversation.agent_type,
+            &runtime_env,
+            Some(&folder.path),
+        );
         let prefs = crate::acp::session_prefs::resolve_connect_prefs(
             &self.db.conn,
             conversation.agent_type,
             conversation.external_id.as_deref(),
             None,
             BTreeMap::new(),
+            named.as_ref(),
         )
         .await;
         self.manager
@@ -687,7 +693,6 @@ impl DispatchSessions {
                  instead."
             ));
         }
-        let body = format!("{FROM_DISPATCHER}\n{text}");
         let now = self.driver.now(session_id).await;
         // #1993：用户亲自接手着这个会话：四种发法都不做，不排队、不打标签。
         if let Some(took) = self.take_over_of(&row, &now).await {
@@ -708,7 +713,7 @@ impl DispatchSessions {
                     let queue_id = self.enqueue(session_id, text);
                     return Ok(outcome(SendResult::Queued, Some(queue_id), false));
                 }
-                match self.deliver(&row, &now, body).await {
+                match self.deliver_dispatched(&row, &now, text).await {
                     Ok(resumed) => Ok(outcome(SendResult::Sent, None, resumed)),
                     // 刚看的时候空着，发的时候又忙了（比如自己续跑的一轮）：排队。
                     Err(DriverError::Busy) => {
@@ -720,7 +725,12 @@ impl DispatchSessions {
             }
             DispatchSendMode::Steer => {
                 if let (Some(conn_id), true) = (now.conn_id.as_deref(), now.busy()) {
-                    match self.driver.steer(conn_id, body.clone()).await {
+                    let (body, noted) = self.dispatched_body(session_id, text).await;
+                    let steered = self.driver.steer(conn_id, body).await;
+                    if steered.is_err() {
+                        self.undo_ask_note(session_id, noted).await;
+                    }
+                    match steered {
                         Ok(()) => return Ok(outcome(SendResult::Steered, None, false)),
                         // 这一轮刚好结束了：当普通消息发（和界面一样）。
                         Err(DriverError::NoActiveTurn) => {}
@@ -735,7 +745,7 @@ impl DispatchSessions {
                     }
                 }
                 let now = self.driver.now(session_id).await;
-                match self.deliver(&row, &now, body).await {
+                match self.deliver_dispatched(&row, &now, text).await {
                     Ok(resumed) => Ok(outcome(SendResult::Sent, None, resumed)),
                     Err(e) => Err(send_failed(session_id, &e)),
                 }
@@ -762,7 +772,7 @@ impl DispatchSessions {
                         })?;
                     result = SendResult::InterruptedAndSent;
                 }
-                match self.deliver(&row, &now, body).await {
+                match self.deliver_dispatched(&row, &now, text).await {
                     Ok(resumed) => Ok(outcome(result, None, resumed)),
                     Err(e) => Err(send_failed(session_id, &e)),
                 }
@@ -788,6 +798,42 @@ impl DispatchSessions {
                 _ = tokio::time::sleep_until(deadline) => return None,
             }
         }
+    }
+
+    /// 拼好调度员发给 `session_id` 的一条话。这个会话还没交代过「用提问工具问」就带上那句，
+    /// 返回的第二项是带没带。带了又没发成要 [`Self::undo_ask_note`]。
+    async fn dispatched_body(&self, session_id: i32, text: &str) -> (String, bool) {
+        let noted = dispatch_watch_service::claim_ask_note(&self.db.conn, session_id)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(session_id, "[dispatcher] record the ask note: {e}");
+                false
+            });
+        (dispatched_text(text, noted), noted)
+    }
+
+    async fn undo_ask_note(&self, session_id: i32, noted: bool) {
+        if !noted {
+            return;
+        }
+        if let Err(e) = dispatch_watch_service::release_ask_note(&self.db.conn, session_id).await {
+            tracing::warn!(session_id, "[dispatcher] forget the ask note: {e}");
+        }
+    }
+
+    /// 把调度员的一条话发给会话 `row`，见 [`Self::dispatched_body`]。
+    async fn deliver_dispatched(
+        &self,
+        row: &DbConversationSummary,
+        now: &TargetNow,
+        text: &str,
+    ) -> Result<bool, DriverError> {
+        let (body, noted) = self.dispatched_body(row.id, text).await;
+        let sent = self.deliver(row, now, body).await;
+        if sent.is_err() {
+            self.undo_ask_note(row.id, noted).await;
+        }
+        sent
     }
 
     /// 发一条普通消息：没有活着的连接就先恢复会话。返回是不是恢复过。
@@ -1091,8 +1137,9 @@ impl DispatchSessions {
         if !self.is_waiting(&head.queue_id) {
             return Ok(());
         }
-        let body = format!("{FROM_DISPATCHER}\n{}", head.text);
-        self.deliver(&row, now, body).await.map(|_| ())
+        self.deliver_dispatched(&row, now, &head.text)
+            .await
+            .map(|_| ())
     }
 
     fn is_waiting(&self, queue_id: &str) -> bool {
@@ -1662,8 +1709,9 @@ mod tests {
         }
     }
 
+    /// 发给一个会话的第一条：后面带着交代的那句。
     fn body(text: &str) -> String {
-        format!("{FROM_DISPATCHER}\n{text}")
+        dispatched_text(text, true)
     }
 
     /// 等条件成立，最多 2 秒（排队任务在别的任务里跑）。
@@ -1799,7 +1847,8 @@ mod tests {
         f.driver.set(id, |n| n.running = false);
         f.driver.poke();
         eventually("second sent", || driver.sends().len() == 2).await;
-        assert!(f.driver.sends()[1].ends_with(&body("二")));
+        // 第二条不再重复交代。
+        assert!(f.driver.sends()[1].ends_with(&dispatched_text("二", false)));
     }
 
     /// 目标空着，但前面还有排着没发的：`queue` 也排到后面，不插队。
@@ -1883,6 +1932,56 @@ mod tests {
             f.driver.sends(),
             vec![format!("send conn-{id} {id} {}", body("补一句"))]
         );
+    }
+
+    /// 「用提问工具问」那句，一个会话只交代一次，三种发法都算；没发成的不算交代过。
+    #[tokio::test]
+    async fn the_ask_note_goes_out_once_per_session() {
+        use super::super::dispatch_tools::ASK_NOTE;
+        for mode in [
+            DispatchSendMode::Queue,
+            DispatchSendMode::Steer,
+            DispatchSendMode::Interrupt,
+        ] {
+            let f = fixture().await;
+            let running = mode != DispatchSendMode::Queue;
+            let id = f.live_target(running, false).await;
+            for text in ["第一句", "第二句"] {
+                f.send(id, text, mode).await.expect("sent");
+                f.driver.set(id, |n| n.running = running);
+            }
+            let said: Vec<String> = f
+                .driver
+                .calls()
+                .into_iter()
+                .filter(|c| !c.starts_with("cancel "))
+                .collect();
+            assert_eq!(said.len(), 2, "{mode:?} {said:?}");
+            assert!(said[0].ends_with(&body("第一句")), "{mode:?} {said:?}");
+            assert!(
+                said[1].ends_with(&dispatched_text("第二句", false)),
+                "{mode:?} {said:?}"
+            );
+
+            // 别的会话照样要交代。
+            let other = f.live_target(false, false).await;
+            f.send(other, "你好", mode).await.expect("sent");
+            assert!(f.driver.sends().last().unwrap().ends_with(ASK_NOTE));
+        }
+
+        // 发的时候会话刚好忙，这条没发成：下一条照样带上。
+        let f = fixture().await;
+        let id = f.live_target(false, false).await;
+        let row = conversation_service::get_by_id(&f.db.conn, id)
+            .await
+            .unwrap();
+        let seen = f.driver.now(id).await;
+        f.driver.set(id, |n| n.running = true);
+        let sent = f.sessions.deliver_dispatched(&row, &seen, "早了").await;
+        assert_eq!(sent, Err(DriverError::Busy));
+        f.driver.set(id, |n| n.running = false);
+        f.send(id, "再来", DispatchSendMode::Queue).await.unwrap();
+        assert!(f.driver.sends()[0].ends_with(&body("再来")));
     }
 
     /// `interrupt`：目标在跑时先停掉这一轮，等它停下再发。

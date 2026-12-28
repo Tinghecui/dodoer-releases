@@ -624,6 +624,8 @@ pub enum DispatchOp {
         /// #2111：`worktree` 时新分支的名字。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
+        #[serde(default, skip_serializing_if = "MatterAsk::is_empty")]
+        matter: MatterAsk,
     },
     /// `get_project_memory`：只读，`project` 的说明和记忆文件。
     GetProjectMemory { project: String },
@@ -632,6 +634,8 @@ pub enum DispatchOp {
         session_id: i32,
         text: String,
         mode: DispatchSendMode,
+        #[serde(default, skip_serializing_if = "MatterAsk::is_empty")]
+        matter: MatterAsk,
     },
     /// `wait_sessions`：等这些会话里任何一个有动静（这一轮结束、开始等人、出错、
     /// 排队的消息发出或丢弃），或者等到 `wait_ms` 超时。
@@ -654,7 +658,7 @@ pub enum DispatchOp {
         user_authorization: String,
     },
     /// `watch_sessions`（#1910）：把会话加进（`add`）或移出（`remove`）巡检名单
-    /// （「调度」标签），都不给时只列名单。
+    /// （移出的留着「调度」标签），都不给时只列名单。
     WatchSessions {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         add: Vec<i32>,
@@ -664,6 +668,22 @@ pub enum DispatchOp {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         handback: Vec<i32>,
     },
+}
+
+/// `start_session`、`send_to_session` 里写明的归法：和哪个会话是同一件事、这件事叫什么。都
+/// 可以不写。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatterAsk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_matter_as: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matter: Option<String>,
+}
+
+impl MatterAsk {
+    fn is_empty(&self) -> bool {
+        self.same_matter_as.is_none() && self.matter.is_none()
+    }
 }
 
 /// `send_to_session` 的 `mode`：目标在忙时怎么办。

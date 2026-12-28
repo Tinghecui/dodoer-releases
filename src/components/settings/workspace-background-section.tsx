@@ -13,6 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { ScopeMark } from "@/components/settings/scope-mark"
 import { useWorkspaceBackground } from "@/hooks/use-appearance"
 import { WorkspaceBackgroundMarketDialog } from "./workspace-background-market-dialog"
 import {
@@ -101,6 +102,7 @@ export function WorkspaceBackgroundSection() {
         <h2 className="text-sm font-semibold">
           {t("workspaceBackground.sectionTitle")}
         </h2>
+        <ScopeMark kind="device" className="ms-auto" />
       </div>
 
       <p className="text-xs text-muted-foreground leading-5">

@@ -9,7 +9,7 @@ use sea_orm::{
 use crate::db::entities::conversation::ConversationKind;
 use crate::db::entities::{conversation, folder, work_task};
 use crate::db::error::DbError;
-use crate::db::service::conversation_tag_service;
+use crate::db::service::{conversation_tag_service, dispatch_watch_service};
 use crate::models::{AgentType, AssistantRunSnapshot, DbConversationSummary};
 
 pub async fn create(
@@ -1660,6 +1660,7 @@ pub async fn list_live_origin_cwds(conn: &DatabaseConnection) -> Result<Vec<Stri
 }
 
 pub async fn soft_delete(conn: &DatabaseConnection, conversation_id: i32) -> Result<(), DbError> {
+    use sea_orm::{DbErr, TransactionTrait};
     let conv = conversation::Entity::find_by_id(conversation_id)
         .filter(conversation::Column::DeletedAt.is_null())
         .one(conn)
@@ -1667,8 +1668,19 @@ pub async fn soft_delete(conn: &DatabaseConnection, conversation_id: i32) -> Res
         .ok_or_else(|| DbError::NotFound(format!("Conversation not found: {conversation_id}")))?;
     let mut active: conversation::ActiveModel = conv.into();
     active.deleted_at = Set(Some(Utc::now()));
-    active.update(conn).await?;
-    Ok(())
+    // 调度员记着的那几行（移出名单了、最后的结果）一起删，免得越积越多。
+    conn.transaction::<_, (), DbErr>(|txn| {
+        Box::pin(async move {
+            active.update(txn).await?;
+            dispatch_watch_service::forget(txn, conversation_id).await
+        })
+    })
+    .await
+    .map_err(|e| match e {
+        sea_orm::TransactionError::Connection(e) | sea_orm::TransactionError::Transaction(e) => {
+            DbError::Database(e)
+        }
+    })
 }
 
 /// Undo [`soft_delete`] for a conversation the user re-selected in the
@@ -2350,6 +2362,38 @@ mod tests {
         let row_b = status_of(&db.conn, b).await;
         assert_eq!(row_b.status, S::Completed);
         assert_eq!(row_b.interrupted_at, None);
+    }
+
+    /// 调度员派出去的会话在 `app_metadata` 里有几行（移出名单了、最后的结果）：删会话时
+    /// 一起删，别的会话的不动。没删成的（本来就没有这个会话）什么都不清。
+    #[tokio::test]
+    async fn deleting_a_conversation_takes_its_dispatch_rows_along() {
+        use crate::db::service::app_metadata_service::{get_value, upsert_value};
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-dispatch-rows").await;
+        let gone = seed_conv(&db.conn, folder, "gone").await;
+        let kept = seed_conv(&db.conn, folder, "kept").await;
+        let keys = |id: i32| {
+            [
+                format!("dispatch.let_go.conversation.{id}"),
+                format!("dispatch.last_result.conversation.{id}"),
+            ]
+        };
+        for key in keys(gone).iter().chain(keys(kept).iter()) {
+            upsert_value(&db.conn, key, "{}").await.expect("seed row");
+        }
+
+        soft_delete(&db.conn, gone).await.expect("delete");
+        for key in keys(gone) {
+            assert_eq!(get_value(&db.conn, &key).await.unwrap(), None, "{key}");
+        }
+        for key in keys(kept) {
+            assert!(
+                get_value(&db.conn, &key).await.unwrap().is_some(),
+                "{key} belongs to a live conversation"
+            );
+        }
+        assert!(soft_delete(&db.conn, gone).await.is_err(), "already gone");
     }
 
     /// 恢复软删除的对话写状态（`pending_review`）时也清掉标记。

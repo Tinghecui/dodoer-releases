@@ -22,7 +22,11 @@ const account = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/cowork/account", () => account)
 
-const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }))
+const toast = vi.hoisted(() => ({
+  error: vi.fn(),
+  success: vi.fn(),
+  info: vi.fn(),
+}))
 vi.mock("sonner", () => ({ toast }))
 
 const telemetry = vi.hoisted(() => ({
@@ -209,6 +213,47 @@ describe("CoworkAccountMenu", () => {
     await userEvent.click(items[0])
     expect(account.openCoworkInDesktop).toHaveBeenCalledTimes(1)
     expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  // #3415：1.5.0 以前的桌面版连现在的服务器只会说「链接已失效」，所以跳过去以后
+  // 提示一句要 1.5.0 以上，并给下载新版的按钮。
+  it("tells which desktop version is needed and where to get it after handing off", async () => {
+    state.info = portalInfo
+    const open = vi.spyOn(window, "open").mockReturnValue(null)
+    renderMenu("zh-CN")
+    await userEvent.click(screen.getByRole("button", { name: "账户" }))
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "在桌面 app 里打开" })
+    )
+    await vi.waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1))
+    const [message, opts] = toast.info.mock.calls[0] as [
+      string,
+      { action: { label: string; onClick: () => void } },
+    ]
+    expect(message).toContain("1.5.0")
+    expect(message).toContain("链接已失效")
+    expect(opts.action.label).toBe("下载新版")
+    opts.action.onClick()
+    await vi.waitFor(() =>
+      expect(open).toHaveBeenCalledWith(
+        "https://github.com/Tinghecui/dodoer-releases/releases/latest/download/dodoer-macos-arm64.zip",
+        "_blank",
+        "noreferrer"
+      )
+    )
+    open.mockRestore()
+  })
+
+  it("doesn't show the version hint when the link couldn't be had", async () => {
+    state.info = portalInfo
+    account.openCoworkInDesktop.mockRejectedValue(new Error("请先登录门户"))
+    renderMenu("zh-CN")
+    await userEvent.click(screen.getByRole("button", { name: "账户" }))
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "在桌面 app 里打开" })
+    )
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(toast.info).not.toHaveBeenCalled()
   })
 
   it("says why when the desktop link can't be had", async () => {

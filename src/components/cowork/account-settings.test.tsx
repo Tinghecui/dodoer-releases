@@ -23,7 +23,11 @@ const account = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/cowork/account", () => account)
 
-const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }))
+const toast = vi.hoisted(() => ({
+  error: vi.fn(),
+  success: vi.fn(),
+  info: vi.fn(),
+}))
 vi.mock("sonner", () => ({ toast }))
 
 const telemetry = vi.hoisted(() => ({
@@ -146,6 +150,23 @@ describe("CoworkAccountSettings — 账户", () => {
     expect(
       screen.queryByRole("button", { name: "Report a problem" })
     ).not.toBeInTheDocument()
+  })
+
+  // #3415：和账户菜单一样，跳到桌面版以后提示要 1.5.0 以上，带下载新版的按钮。
+  it("在桌面版打开以后提示要 1.5.0 以上，并给下载新版的按钮", async () => {
+    state.info = portalInfo
+    account.canOpenInDesktop = true
+    renderPage("zh-CN")
+    await userEvent.click(
+      screen.getByRole("button", { name: "在桌面 app 里打开" })
+    )
+    await vi.waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1))
+    const [message, opts] = toast.info.mock.calls[0] as [
+      string,
+      { action: { label: string } },
+    ]
+    expect(message).toContain("1.5.0")
+    expect(opts.action.label).toBe("下载新版")
   })
 
   it("浏览器里没有「服务器」一节，也不调壳的接口", () => {

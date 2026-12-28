@@ -9,7 +9,6 @@ import {
   Server,
   UserRound,
 } from "lucide-react"
-import { toast } from "sonner"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -29,10 +28,10 @@ import {
   coworkCanSwitchServer,
   coworkSignOut,
   openCoworkAccount,
-  openCoworkInDesktop,
   switchCoworkServer,
 } from "@/lib/cowork/account"
 import { useCoworkText } from "@/lib/cowork/i18n"
+import { startOpenInDesktop } from "@/components/cowork/open-in-desktop"
 import { useCoworkIdentity } from "@/lib/cowork/identity"
 import { useCoworkInfo } from "@/lib/cowork/info"
 import { maybeRememberShellLogin } from "@/lib/cowork/shell-credentials"
@@ -167,17 +166,7 @@ export function CoworkAccountMenu({
             </>
           )}
           {portal && coworkCanOpenInDesktop() && (
-            <DropdownMenuItem
-              onSelect={() => {
-                openCoworkInDesktop().catch((err: unknown) => {
-                  toast.error(
-                    t("openInDesktopFailed", {
-                      message: err instanceof Error ? err.message : String(err),
-                    })
-                  )
-                })
-              }}
-            >
+            <DropdownMenuItem onSelect={() => startOpenInDesktop(t)}>
               <MonitorDown className="h-3.5 w-3.5 shrink-0" />
               {t("openInDesktop")}
             </DropdownMenuItem>

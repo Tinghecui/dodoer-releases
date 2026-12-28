@@ -224,12 +224,18 @@ impl ManagerDriver {
         // 模型和模式。不套的话连接起在智能体的默认模型上，`record_current`
         // 又把这个默认记成会话自己的，下次页面重连也跟着变（调度员一直回到
         // Fable）。
+        let named = crate::acp::claude_named_model::of_launch(
+            conversation.agent_type,
+            &runtime_env,
+            Some(&folder.path),
+        );
         let prefs = crate::acp::session_prefs::resolve_connect_prefs(
             &self.db.conn,
             conversation.agent_type,
             conversation.external_id.as_deref(),
             None,
             BTreeMap::new(),
+            named.as_ref(),
         )
         .await;
         self.manager
@@ -936,15 +942,21 @@ impl DispatchSessions {
     }
 
     /// #2898：`after` 以后用户往会话 `session_id` 的排队区排过一条（排着或正在发）。
+    /// 排着的那条正开着改、先停下的也算：用户说过话了，只是还没改完。
     /// 以失败交过来的（旧队列交接、本来就没发出去的）不算。读不了数据库时不算。
     async fn user_queued_after(&self, session_id: i32, after: DateTime<Utc>) -> bool {
+        use crate::commands::message_queue::EDITING_FAILURE_KIND;
         use crate::db::entities::message_queue_item::{self, MessageQueueStatus};
-        use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+        use sea_orm::{ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter};
         message_queue_item::Entity::find()
             .filter(message_queue_item::Column::ConversationId.eq(session_id))
             .filter(
-                message_queue_item::Column::Status
-                    .is_in([MessageQueueStatus::Queued, MessageQueueStatus::Sending]),
+                Condition::any()
+                    .add(
+                        message_queue_item::Column::Status
+                            .is_in([MessageQueueStatus::Queued, MessageQueueStatus::Sending]),
+                    )
+                    .add(message_queue_item::Column::FailureKind.eq(EDITING_FAILURE_KIND)),
             )
             .filter(message_queue_item::Column::CreatedAt.gt(after))
             .count(&self.db.conn)
@@ -2480,6 +2492,60 @@ mod tests {
         assert_eq!(dropped.len(), 1, "{dropped:?}");
         assert_eq!(dropped[0].queue_id, queue_id);
         assert_eq!(dropped[0].why, QueueDropWhy::UserTookOver);
+    }
+
+    /// 用户排了一条、又点开来改（先停着不发）：照样算接手，调度员那条不抢着发。
+    #[tokio::test]
+    async fn a_user_message_under_edit_still_counts_as_taking_over() {
+        use crate::commands::message_queue::{
+            begin_message_queue_edit_core, enqueue_message_core, BeginMessageEditParams,
+            EnqueueMessageParams, EnqueuePlacement,
+        };
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        f.send(id, "跑完以后接着改登录页", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        let uploads = tempfile::tempdir().unwrap();
+        enqueue_message_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            uploads.path(),
+            EnqueueMessageParams {
+                conversation_id: id,
+                id: "user-under-edit".into(),
+                blocks: vec![PromptInputBlock::Text {
+                    text: "我自己来".into(),
+                }],
+                mode_id: None,
+                placement: EnqueuePlacement::Tail,
+                failure_kind: None,
+                failure_message: None,
+            },
+        )
+        .await
+        .unwrap();
+        begin_message_queue_edit_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            BeginMessageEditParams {
+                id: "user-under-edit".into(),
+                editor: "tab".into(),
+                renew: false,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("under edit");
+        f.driver.set(id, |n| n.running = false);
+        f.driver.poke();
+        let sessions = f.sessions.clone();
+        eventually("the queued message is dropped", || {
+            sessions.waiting_for(id).is_empty()
+        })
+        .await;
+        assert!(f.driver.sends().is_empty(), "{:?}", f.driver.sends());
+        assert_eq!(f.sessions.take_dropped_for_watch().len(), 1);
     }
 
     /// #2898：排队区里只有调度员排之前就排着的、或者以失败交过来的条目，不算接手，

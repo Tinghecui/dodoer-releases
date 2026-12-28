@@ -23,6 +23,11 @@ vi.mock("@/lib/api", () => ({
   deleteMessageQueueItem: vi.fn(),
   reorderMessageQueue: vi.fn(),
   retryMessageQueueItem: vi.fn(),
+  // 这里的服务端没有编辑接口（旧的）；有的见 use-message-queue.edit.test.ts
+  beginMessageQueueEdit: vi.fn(async () => {
+    throw { code: "not_implemented", message: "501" }
+  }),
+  finishMessageQueueEdit: vi.fn(),
 }))
 
 import {

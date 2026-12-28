@@ -4,6 +4,7 @@ import type { ConversationFolderPickerOverride } from "@/components/chat/convers
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -36,8 +37,13 @@ import {
   subscribeComposerFocusRequest,
   takeComposerFocusRequest,
 } from "@/lib/composer-focus-request"
+import {
+  AnsweredByOtherContext,
+  isAnsweredByOther,
+} from "@/lib/cowork/model-switch"
 import { buildSessionSettings, modelBrief } from "@/lib/session-settings"
 import { AgentIcon } from "@/components/agent-icon"
+import { AnsweredByOtherDot } from "@/components/chat/answered-by-other-dot"
 import { GLASS_CARD_CLASS, useGlassRefraction } from "@/components/ui/glass"
 
 // jenny fork: the collapse / expand morph. The composer's outline grows from
@@ -319,17 +325,20 @@ export const ChatInput = memo(function ChatInput({
     }
   }
   // jenny fork: the model line on the folded bar.
-  const brief = useMemo(
+  const settings = useMemo(
     () =>
-      modelBrief(
-        buildSessionSettings({
-          configOptions: configOptions ?? [],
-          modes: [],
-          currentModeId: null,
-          modeTitle: "",
-        })
-      ),
+      buildSessionSettings({
+        configOptions: configOptions ?? [],
+        modes: [],
+        currentModeId: null,
+        modeTitle: "",
+      }),
     [configOptions]
+  )
+  const brief = useMemo(() => modelBrief(settings), [settings])
+  const lastByOther = useContext(AnsweredByOtherContext)
+  const answeredByOther = settings.some((setting) =>
+    isAnsweredByOther(setting, lastByOther)
   )
 
   const collapsed =
@@ -700,6 +709,7 @@ export const ChatInput = memo(function ChatInput({
                   .filter(Boolean)
                   .join(" · ")}
               </span>
+              {answeredByOther ? <AnsweredByOtherDot /> : null}
             </span>
           ) : null}
           <span
@@ -737,7 +747,9 @@ export const ChatInput = memo(function ChatInput({
               queue.length > 0 &&
               // Cowork fork: a failed head is not waiting for the agent — it
               // waits for the user's retry, and the queue's own hint says so.
+              // Nor is one left half-edited: it waits for the edit.
               !queue[0].failed &&
+              !queue[0].heldEdit &&
               ((!isConnected && !isPrompting) || selectorsLoading) && (
                 <div
                   className="flex items-center gap-2 px-1 pb-1 text-xs text-muted-foreground"

@@ -11,6 +11,7 @@ import {
   LEGACY_UNCERTAIN_SEND_MESSAGE,
   SERVER_ENQUEUED_FAILED_MESSAGE,
 } from "@/lib/cowork/message-queue-storage"
+import { EDITED_ELSEWHERE_MESSAGE } from "@/lib/cowork/queue-edit"
 import { COARSE_BOX_32, COARSE_HIT_32, TOUCH_GAP_1 } from "@/lib/touch-target"
 
 /**
@@ -100,8 +101,12 @@ interface QueueItemProps {
  */
 function failureReason(
   item: QueuedMessage,
-  uncertainText: string
+  uncertainText: string,
+  editedElsewhereText: string
 ): string | undefined {
+  // 改到一半，那条却在别处先改掉、发走了：存着的也是中文，按界面语言写
+  if (item.failureMessage === EDITED_ELSEWHERE_MESSAGE)
+    return editedElsewhereText
   if (
     item.failureMessage === LEGACY_UNCERTAIN_SEND_MESSAGE ||
     item.failureMessage === SERVER_ENQUEUED_FAILED_MESSAGE
@@ -131,6 +136,9 @@ function QueueItem({
   const dragControls = useDragControls()
   // 会自己重发的那条不算失败：不标红、不写「发送失败」
   const failed = item.failed === true && !pending
+  // 没改完、先停着的那条（{@link QueuedMessage.heldEdit}）：不标红，按钮换成接着改、
+  // 照原样发；引导也是照原样发出去，不给
+  const held = item.heldEdit
 
   // Keep the action visible, but disable a row that cannot be sent safely:
   // a draft carrying attachments on a pull-tool session. The pull channel
@@ -167,6 +175,7 @@ function QueueItem({
       )}
       data-queue-failed={failed ? "" : undefined}
       data-queue-pending={pending ? "" : undefined}
+      data-queue-held={held ? "" : undefined}
     >
       <button
         type="button"
@@ -184,9 +193,22 @@ function QueueItem({
       {failed && (
         <span
           className="shrink-0 text-3xs text-destructive"
-          title={hostReason ?? failureReason(item, t("uncertainSend"))}
+          title={
+            hostReason ??
+            failureReason(item, t("uncertainSend"), t("editedElsewhere"))
+          }
         >
           {t("sendFailed")}
+        </span>
+      )}
+      {held && (
+        <span
+          className="shrink-0 text-3xs text-muted-foreground"
+          title={
+            held.error ? t("editNotSaved", { reason: held.error }) : undefined
+          }
+        >
+          {t("heldEdit")}
         </span>
       )}
       {!failed && item.serverStatus === "sending" && (
@@ -226,30 +248,57 @@ function QueueItem({
           <span>{t("retry")}</span>
         </button>
       )}
-      <button
-        type="button"
-        onClick={() => void onSteerStart(item.id)}
-        disabled={steering || !canSteer}
-        className={`relative inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-1 text-primary hover:bg-primary/10 disabled:opacity-50 ${COARSE_HIT_32}`}
-        title={t(steerChannel === "pull" ? "steerItemAsNote" : "steerItemNow")}
-      >
-        {steerChannel === "pull" ? (
-          <Clock className="h-2.5 w-2.5" />
-        ) : (
-          <Zap className="h-2.5 w-2.5" />
-        )}
-        <span>{t("steer")}</span>
-      </button>
+      {held ? (
+        <>
+          <button
+            type="button"
+            onClick={() => onEdit(item.id)}
+            className={`relative inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-1 text-primary hover:bg-primary/10 ${COARSE_HIT_32}`}
+          >
+            <Pencil className="h-2.5 w-2.5" />
+            <span>{t("resumeEdit")}</span>
+          </button>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={() => onRetry(item.id)}
+              className={`relative inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-1 text-muted-foreground hover:bg-muted-foreground/15 ${COARSE_HIT_32}`}
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              <span>{t("sendAsIs")}</span>
+            </button>
+          )}
+        </>
+      ) : (
+        <button
+          type="button"
+          onClick={() => void onSteerStart(item.id)}
+          disabled={steering || !canSteer}
+          className={`relative inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-1 text-primary hover:bg-primary/10 disabled:opacity-50 ${COARSE_HIT_32}`}
+          title={t(
+            steerChannel === "pull" ? "steerItemAsNote" : "steerItemNow"
+          )}
+        >
+          {steerChannel === "pull" ? (
+            <Clock className="h-2.5 w-2.5" />
+          ) : (
+            <Zap className="h-2.5 w-2.5" />
+          )}
+          <span>{t("steer")}</span>
+        </button>
+      )}
       {/* 编辑、删除挨在一起：触屏上按钮本身撑到 32px，不用居中的 ::after，
           免得删除的点按区域盖住编辑的右半边。 */}
-      <button
-        type="button"
-        onClick={() => onEdit(item.id)}
-        className={`shrink-0 rounded-sm p-0.5 hover:bg-muted-foreground/15 text-muted-foreground ${COARSE_BOX_32}`}
-        title={t("editItem")}
-      >
-        <Pencil className="h-2.5 w-2.5" />
-      </button>
+      {!held && (
+        <button
+          type="button"
+          onClick={() => onEdit(item.id)}
+          className={`shrink-0 rounded-sm p-0.5 hover:bg-muted-foreground/15 text-muted-foreground ${COARSE_BOX_32}`}
+          title={t("editItem")}
+        >
+          <Pencil className="h-2.5 w-2.5" />
+        </button>
+      )}
       <button
         type="button"
         onClick={() => onDelete(item.id)}
@@ -335,7 +384,11 @@ export function MessageQueueDisplay({
   // #2823：读回来不确定送没送到、又没别的原因的，按界面语言写原因
   const headReason =
     failedHeadNotice?.reason ??
-    (headFailed ? failureReason(queue[0], t("uncertainSend")) : undefined)
+    (headFailed
+      ? failureReason(queue[0], t("uncertainSend"), t("editedElsewhere"))
+      : undefined)
+  // 队首没改完、先停着（正在这里改的也算）：后面的在等它
+  const headHeld = queue[0].heldEdit
   // Cowork（#2457）：队首会自己重发（断网、等智能体就绪），不当失败说
   const headAutoResend = headFailed
     ? (failedHeadNotice?.autoResend ?? null)
@@ -417,7 +470,18 @@ export function MessageQueueDisplay({
           className="mb-1 text-xs leading-relaxed text-muted-foreground"
         >
           {retryAllButton}
-          {t("hint")}
+          {headHeld?.error ? (
+            <span className="mr-1 text-destructive">
+              {t("editNotSaved", { reason: headHeld.error })}
+            </span>
+          ) : null}
+          {t(
+            !headHeld
+              ? "hint"
+              : queue.length > 1
+                ? "heldHeadHint"
+                : "heldSingleHint"
+          )}
         </p>
       )}
       <Reorder.Group

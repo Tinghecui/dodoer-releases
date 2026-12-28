@@ -59,6 +59,7 @@ import {
 } from "@/lib/cursor-model-variants"
 import { isDesktop, isRemoteDesktopMode } from "@/lib/transport"
 import { cn } from "@/lib/utils"
+import { sameEnv, usePanelUnsaved } from "@/components/settings/panel-unsaved"
 
 const CURSOR_API_KEY_ENV = "CURSOR_API_KEY"
 const CURSOR_API_BASE_URL_ENV = "CURSOR_API_BASE_URL"
@@ -307,6 +308,9 @@ function RuleListEditor({
   )
 }
 
+const sameRules = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((rule, i) => rule === b[i])
+
 /**
  * Dedicated settings panel for Cursor (cursor-agent CLI). The user first picks
  * an **authentication method** (a Select, matching the Codex panel's idiom).
@@ -398,6 +402,22 @@ export function CursorConfigPanel({
     () => agent.cursor_cli_config_json ?? ""
   )
   const [savingRaw, setSavingRaw] = useState(false)
+  usePanelUnsaved(
+    !sameEnv(
+      buildCursorEnv(agent.env, mode, apiKey, model, force),
+      buildCursorEnv(
+        agent.env,
+        inferCursorMode(agent.env),
+        agent.env[CURSOR_API_KEY_ENV] ?? "",
+        agent.env[CURSOR_MODEL_ENV] ?? "",
+        isCursorForceEnabled(agent.env)
+      )
+    ) ||
+      sandboxMode !== (settings?.sandbox_mode ?? "") ||
+      !sameRules(allowRules, settings?.permissions_allow ?? []) ||
+      !sameRules(denyRules, settings?.permissions_deny ?? []) ||
+      rawConfig !== (agent.cursor_cli_config_json ?? "")
+  )
 
   const mountedRef = useRef(true)
   useEffect(() => {

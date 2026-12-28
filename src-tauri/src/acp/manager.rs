@@ -99,16 +99,20 @@ const GOAL_CLEAR_SETTLE_WAIT: Duration = Duration::from_secs(20);
 
 /// #2826：清除目标停下那一轮时记下的「这一轮之后」的样子，后台收尾据它认出
 /// 等待期间有没有开始新的一轮。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct GoalClearMark {
     /// 停下的那一轮结束时记下的 codeg prompt 开始时间（`last_turn_prompt_started_at`）。
     last_prompt_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// 停下那一刻还开着的 `turn` 行（CLI 自己开的、被停掉或被「/goal clear」打断的
+    /// 那一轮）。等到时限目标还没报清掉时，只收这几行。
+    stopped_turn_ids: Vec<String>,
 }
 
 impl GoalClearMark {
     fn take(s: &crate::acp::session_state::SessionState) -> Self {
         Self {
             last_prompt_started_at: s.last_turn_prompt_started_at,
+            stopped_turn_ids: crate::acp::session_schedules::open_autonomous_turn_ids(s),
         }
     }
 
@@ -138,9 +142,12 @@ impl GoalClearMark {
 ///   用户想正常结束，所以改回正常结束的「待查看」。放在最后改：等待期间 CLI 自己
 ///   开的那一轮不会把「已取消」的行改回进行中，改成「待查看」以后就会。
 ///   只从「已取消」改，用户标了完成的不动。
-/// * 什么都不做、照旧留着红叉的情况：等到时限目标还没清或会话还在跑（可能真的
-///   还在跑，收了任务条上的停止按钮就没了）；等待期间 codeg 又发了一轮或连接
-///   断了（`GoalClearMark::superseded`，那一轮被停、失败的红叉不能抹掉）。
+/// * 等到时限目标还没报清掉（适配器不一定报）、会话也没在跑：照样收尾，但 `turn`
+///   行只收停下那一刻开着的那几行（`GoalClearMark::stopped_turn_ids`），之后新开的
+///   留着。
+/// * 什么都不做、照旧留着红叉的情况：等到时限会话还在跑（可能真的还在跑，收了
+///   任务条上的停止按钮就没了）；等待期间 codeg 又发了一轮或连接断了
+///   （`GoalClearMark::superseded`，那一轮被停、失败的红叉不能抹掉）。
 async fn settle_goal_clear_stop(
     db: DatabaseConnection,
     state: Arc<tokio::sync::RwLock<crate::acp::session_state::SessionState>>,
@@ -149,6 +156,7 @@ async fn settle_goal_clear_stop(
     mark: GoalClearMark,
 ) {
     let deadline = tokio::time::Instant::now() + GOAL_CLEAR_SETTLE_WAIT;
+    let mut timed_out = false;
     loop {
         {
             let s = state.read().await;
@@ -164,23 +172,43 @@ async fn settle_goal_clear_stop(
             }
         }
         if tokio::time::Instant::now() >= deadline {
+            timed_out = true;
+            break;
+        }
+        tokio::time::sleep(CONFIRM_GONE_POLL).await;
+    }
+    let (cid, closes) = {
+        // 收 turn 行和读会话号在同一把锁里重新确认一次：上面放锁以后可能刚好开了新的一轮。
+        let s = state.read().await;
+        if mark.superseded(&s)
+            || s.status == ConnectionStatus::Prompting
+            || (!timed_out && s.goal_active)
+        {
             tracing::warn!(
-                "[ACP] goal clear: the goal did not end in time, leaving the stopped turn \
+                "[ACP] goal clear: the session is still running, leaving the stopped turn \
                  and turn rows alone connection={conn_id}"
             );
             return;
         }
-        tokio::time::sleep(CONFIRM_GONE_POLL).await;
-    }
-    let cid = {
-        // 收 turn 行和读会话号在同一把锁里重新确认一次：上面放锁以后可能刚好开了新的一轮。
-        let s = state.read().await;
-        if mark.superseded(&s) || s.goal_active || s.status == ConnectionStatus::Prompting {
-            return;
-        }
-        s.conversation_id
+        let closes = if !timed_out {
+            crate::acp::session_schedules::close_autonomous_turns(&s)
+        } else {
+            // #2826 复测：等到时限适配器还没报目标清掉（可能根本不报），但会话没在跑。
+            // 只收停下那一刻开着的那几行（停掉的、被「/goal clear」打断的），
+            // 之后 CLI 真的又开了新的一轮的话，那一行和它的停止按钮留着。
+            tracing::warn!(
+                "[ACP] goal clear: the goal did not report ending in time, closing only \
+                 the turn rows the clear stopped connection={conn_id}"
+            );
+            let open = crate::acp::session_schedules::open_autonomous_turn_ids(&s);
+            crate::acp::session_schedules::close_turn_rows(
+                open.into_iter()
+                    .filter(|id| mark.stopped_turn_ids.contains(id))
+                    .collect(),
+            )
+        };
+        (s.conversation_id, closes)
     };
-    let closes = crate::acp::session_schedules::close_autonomous_turns(&*state.read().await);
     for close in closes {
         emit_with_state(&state, &emitter, close).await;
     }
@@ -2822,11 +2850,33 @@ impl ConnectionManager {
         if action == GoalControlAction::Clear
             && crate::acp::registry::goal_clear_stops_turn_first(agent_type)
         {
-            let busy = {
+            // #2826 复测：目标后面的各轮是 CLI 自己开的，不占 Prompting，只留一条
+            // 没收尾的 `turn` 行。这时也算在跑：先用 `_session/async_task/stop` 停掉
+            // 它（registry.rs 的 (gggg)），清除落地后照样收尾。
+            let (busy, autonomous_turns) = {
                 let s = state_arc.read().await;
-                s.goal_active && s.status == ConnectionStatus::Prompting
+                let prompting = s.goal_active && s.status == ConnectionStatus::Prompting;
+                let turns = if s.goal_active && !prompting {
+                    crate::acp::session_schedules::open_autonomous_turn_ids(&s)
+                } else {
+                    Vec::new()
+                };
+                (prompting, turns)
             };
-            let mut stopped = false;
+            for task_id in &autonomous_turns {
+                tracing::info!(
+                    "[ACP] goal clear on the CLI's own claude turn; stopping it first \
+                     connection={conn_id} task={task_id}"
+                );
+                // 停不下来也照旧发清除，收尾等到时限照样收这一行。
+                if let Err(e) = self.stop_async_task(conn_id, task_id).await {
+                    tracing::warn!(
+                        "[ACP] goal clear: stopping the CLI's own turn failed \
+                         connection={conn_id} task={task_id}: {e}"
+                    );
+                }
+            }
+            let mut stopped = !autonomous_turns.is_empty();
             if busy {
                 tracing::info!(
                     "[ACP] goal clear on a running claude turn; stopping the turn first connection={}",
@@ -2865,7 +2915,7 @@ impl ConnectionManager {
                     .await;
                 }
             }
-            if !busy {
+            if !busy && autonomous_turns.is_empty() {
                 return cmd_tx
                     .send(ConnectionCommand::GoalControl {
                         action,
@@ -8983,6 +9033,64 @@ mod tests {
             .unwrap()
             .expect("conversation row")
             .status
+    }
+
+    #[tokio::test]
+    async fn a_claude_goal_clear_during_the_clis_own_turn_stops_it_and_closes_its_row() {
+        // #2826 复测：目标后面的各轮是 CLI 自己开的，不占 Prompting。清除时要先停掉
+        // 这一轮（`_session/async_task/stop`），清除落地后把它的 turn 行收掉；
+        // 适配器既没发结束帧、也没报目标清掉时，等到时限照样收，不能一直挂着「1 running」。
+        let conn_id = "c-goal-claude-autonomous";
+        let (db, mgr, cid, state, mut rx) = goal_clear_fixture(conn_id).await;
+        {
+            let mut s = state.write().await;
+            s.status = ConnectionStatus::Connected;
+            s.apply_event(&AcpEvent::AsyncTask {
+                delta: serde_json::from_value(serde_json::json!({
+                    "task_id": "autonomous-turn-7", "spawned": true,
+                    "name": "Claude is working", "task_type": "turn",
+                    "state": "running", "can_stop": true
+                }))
+                .unwrap(),
+            });
+        }
+        tokio::time::pause();
+        let loop_stub = tokio::spawn(async move {
+            match rx.recv().await {
+                Some(ConnectionCommand::StopAsyncTask { task_id, reply }) => {
+                    assert_eq!(task_id, "autonomous-turn-7");
+                    let _ = reply.send(Ok(true));
+                }
+                _ => panic!("expected the CLI's own turn to be stopped first"),
+            }
+            match rx.recv().await {
+                Some(ConnectionCommand::GoalControl { action, reply }) => {
+                    assert_eq!(action, GoalControlAction::Clear);
+                    let _ = reply.expect("the clear waits for its answer").send(true);
+                }
+                _ => panic!("expected a GoalControl command after the stop"),
+            }
+            rx
+        });
+
+        mgr.goal_control(&db.conn, conn_id, GoalControlAction::Clear)
+            .await
+            .unwrap();
+        let _rx = loop_stub.await.unwrap();
+        // 适配器一直没报目标清掉（goal_active 还是 true）：等过时限。
+        tokio::time::sleep(GOAL_CLEAR_SETTLE_WAIT + Duration::from_secs(1)).await;
+        let row = state
+            .read()
+            .await
+            .async_tasks
+            .get("autonomous-turn-7")
+            .map(|r| r.state.clone());
+        assert_eq!(row.as_deref(), Some("completed"));
+        assert_eq!(
+            conversation_status_of(&db, cid).await,
+            ConversationStatus::InProgress,
+            "nothing marked it cancelled, so the status is left alone"
+        );
     }
 
     #[tokio::test]

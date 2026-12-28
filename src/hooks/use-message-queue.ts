@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react"
 import {
   MESSAGE_QUEUE_CHANGED_EVENT,
@@ -25,6 +26,12 @@ import {
   retryMessageQueueItem,
 } from "@/lib/api"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
+import { isServerUnreachableError } from "@/lib/app-error"
+import {
+  getWebConnectionServerSnapshot,
+  getWebConnectionSnapshot,
+  subscribeWebConnection,
+} from "@/lib/transport/web-connection-store"
 import { randomUUID } from "@/lib/utils"
 import {
   CLAIM_REFRESH_MS,
@@ -1354,10 +1361,19 @@ export function useMessageQueue(
   // 存下的），以失败交过去，服务端不会自动发它，交完这份存储就清掉；不确定送没
   // 送到的那几条等详情面板比对过（`dropDelivered`）再交。前端这次自己失败的
   // （直接发送失败、交不过去的）不交，留在前端。
+  // #2899：网页和服务器之间断着（服务停了、正在重连）时不交，留在前端排着、
+  // 不标失败；连上了这个 effect 重跑，自然交过去。桌面端一直算连着。
   const handingRef = useRef(false)
   const [handOverTick, setHandOverTick] = useState(0)
+  const webLinkUp =
+    useSyncExternalStore(
+      subscribeWebConnection,
+      getWebConnectionSnapshot,
+      getWebConnectionServerSnapshot
+    ) === "connected"
   useEffect(() => {
     if (serverId == null || handingRef.current) return
+    if (!webLinkUp) return
     if (inFlightCount() > 0) return
     const ready = localQueue.filter((item) => {
       if (item.id === editingItemId) return false
@@ -1419,11 +1435,15 @@ export function useMessageQueue(
         } catch (error) {
           draftCacheRef.current.delete(item.id)
           // 不确定的那条留着不确定（还能按 id 认出已经送到）；不再算读回来的，
-          // 不会一直重交
+          // 不会一直重交。#2899：请求没进服务器（门户回 502/503、浏览器连不上）
+          // 标 offline、不写原因，联网后由离线自动重发（useOfflineSendAutoRetry）
+          // 再交一次。本来就失败的旧条目（不确定送没送到的、要登录的、上一轮
+          // 失败的）照旧按失败留着，不改成 offline，免得联网后被自动重发出去
+          const unreachable = !item.failed && isServerUnreachableError(error)
           patchItem(item.id, {
             failed: true,
-            failure: "send_failed",
-            failureMessage: errorText(error),
+            failure: unreachable ? "offline" : "send_failed",
+            failureMessage: unreachable ? undefined : errorText(error),
             serverPlacement: undefined,
             fromStorage: undefined,
           })
@@ -1435,6 +1455,7 @@ export function useMessageQueue(
     })
   }, [
     serverId,
+    webLinkUp,
     localQueue,
     editingItemId,
     sendTimeMode,
@@ -1713,16 +1734,18 @@ export function useMessageQueue(
             await reorderMessageQueue(conversationId, ordered)
           }
         } catch (error) {
-          // 放不回去：留在前端、标失败，点重试再交，不丢
+          // 放不回去：留在前端、标失败，点重试再交，不丢。#2899：服务器连不上
+          // 的标 offline，联网后自动重交一次
           draftCacheRef.current.delete(item.id)
           if (heldRef.current?.item.id === item.id) setHeld(null)
+          const unreachable = isServerUnreachableError(error)
           pushFront({
             id: item.id,
             draft,
             modeId: item.modeId,
             failed: true,
-            failure: "send_failed",
-            failureMessage: errorText(error),
+            failure: unreachable ? "offline" : "send_failed",
+            ...(unreachable ? {} : { failureMessage: errorText(error) }),
           })
         }
       })

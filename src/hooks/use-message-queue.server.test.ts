@@ -25,6 +25,27 @@ vi.mock("@/lib/api", () => ({
   retryMessageQueueItem: vi.fn(),
 }))
 
+// #2899：网页和服务器之间的连接，测试里自己切换（默认连着）
+const webConn = vi.hoisted(() => ({
+  state: "connected" as "connected" | "reconnecting",
+  listeners: new Set<() => void>(),
+}))
+vi.mock("@/lib/transport/web-connection-store", () => ({
+  subscribeWebConnection: (cb: () => void) => {
+    webConn.listeners.add(cb)
+    return () => webConn.listeners.delete(cb)
+  },
+  getWebConnectionSnapshot: () => webConn.state,
+  getWebConnectionServerSnapshot: () => "connected",
+}))
+
+function setWebConn(state: "connected" | "reconnecting") {
+  act(() => {
+    webConn.state = state
+    for (const cb of [...webConn.listeners]) cb()
+  })
+}
+
 import {
   deleteMessageQueueItem,
   enqueueMessageQueueItem,
@@ -84,6 +105,8 @@ function texts(q: { draft: PromptDraft }[]): string[] {
 const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)))
 
 beforeEach(() => {
+  webConn.state = "connected"
+  webConn.listeners.clear()
   handlers.clear()
   sessionStorage.clear()
   localStorage.clear()
@@ -793,5 +816,132 @@ describe("确定没发出去的新会话第一条（#2823）", () => {
     await waitFor(() => expect(rows.size).toBe(1))
     const call = mockEnqueue.mock.calls.find(([p]) => p.id === "s-first")![0]
     expect(call.failure?.kind).toBe("send_failed")
+  })
+})
+
+describe("服务停着时交不过去（#2899）", () => {
+  it("网页连接断着时不交，留在前端排着、不标失败；连上后再交", async () => {
+    const { result } = renderHook(() =>
+      useMessageQueue(null, { serverConversationId: CONV })
+    )
+    await flush()
+    setWebConn("reconnecting")
+    act(() => {
+      result.current.enqueue(draft("offline hello"), null)
+    })
+    await flush()
+    expect(mockEnqueue).not.toHaveBeenCalled()
+    expect(texts(result.current.queue)).toEqual(["offline hello"])
+    expect(result.current.queue[0].failed).toBeFalsy()
+    expect(result.current.queue[0].onServer).toBeUndefined()
+    setWebConn("connected")
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(result.current.queue[0]).toMatchObject({ onServer: true })
+    )
+  })
+
+  it("交的时候门户回 502（服务停了）：标 offline、不写 HTTP 502", async () => {
+    mockEnqueue.mockRejectedValueOnce({
+      code: "network_error",
+      message: "HTTP 502",
+    })
+    const { result } = renderHook(() =>
+      useMessageQueue(null, { serverConversationId: CONV })
+    )
+    await flush()
+    act(() => {
+      result.current.enqueue(draft("hello"), null)
+    })
+    await waitFor(() => expect(result.current.queue[0]?.failed).toBe(true))
+    expect(result.current.queue[0].failure).toBe("offline")
+    expect(result.current.queue[0].failureMessage).toBeUndefined()
+  })
+
+  it("别的错误照旧是 send_failed、写上原因", async () => {
+    mockEnqueue.mockRejectedValueOnce({
+      code: "network_error",
+      message: "HTTP 504",
+    })
+    const { result } = renderHook(() =>
+      useMessageQueue(null, { serverConversationId: CONV })
+    )
+    await flush()
+    act(() => {
+      result.current.enqueue(draft("hello"), null)
+    })
+    await waitFor(() => expect(result.current.queue[0]?.failed).toBe(true))
+    expect(result.current.queue[0]).toMatchObject({
+      failure: "send_failed",
+      failureMessage: "HTTP 504",
+    })
+  })
+})
+
+// #2899 返工：读回来的、本来就失败的旧条目（不确定送没送到的、要登录的）交的时候
+// 碰到服务器连不上，不能改标成 offline：那样联网后会被离线自动重发悄悄发出去
+describe("本来就失败的旧条目交不过去（#2899）", () => {
+  const KEY = () => messageQueueStorageKey(CONV)
+
+  it("不确定送没送到的那条碰到 502：不标 offline，留着不确定", async () => {
+    localStorage.setItem(
+      KEY(),
+      JSON.stringify([
+        {
+          id: "s-uncertain",
+          draft: draft("可能发过了"),
+          modeId: null,
+          clientMessageId: "optimistic-u",
+          inFlight: true,
+        },
+      ])
+    )
+    mockEnqueue.mockRejectedValue({
+      code: "network_error",
+      message: "HTTP 502",
+    })
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), {
+        serverConversationId: CONV,
+        checksDelivered: true,
+      })
+    )
+    await settleClaim()
+    act(() => result.current.dropDelivered(new Set(), null, true, false))
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalled())
+    await flush()
+    const item = result.current.queue.find((q) => q.id === "s-uncertain")!
+    expect(item.failed).toBe(true)
+    expect(item.uncertain).toBe(true)
+    expect(item.failure).not.toBe("offline")
+  })
+
+  it("要登录的那条碰到 502：不标 offline", async () => {
+    localStorage.setItem(
+      KEY(),
+      JSON.stringify([
+        {
+          id: "s-auth",
+          draft: draft("要登录"),
+          modeId: null,
+          failed: true,
+          failure: "auth",
+          failureMessage: "需要先登录",
+        },
+      ])
+    )
+    mockEnqueue.mockRejectedValue({
+      code: "network_error",
+      message: "HTTP 502",
+    })
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalled())
+    await flush()
+    const item = result.current.queue.find((q) => q.id === "s-auth")!
+    expect(item.failed).toBe(true)
+    expect(item.failure).not.toBe("offline")
   })
 })

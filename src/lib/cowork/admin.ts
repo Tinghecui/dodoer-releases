@@ -57,6 +57,26 @@ export interface AdminPasswordReset {
   initialPassword: string
 }
 
+/**
+ * 重置别人密码前先确认是本人（控制面 0.18.6 起，#3421）：`users` 回的
+ * `confirm`，`twoFactor` 为真时还要输验证码。老控制面不回这一项（读成
+ * null），照旧点一下就重置。
+ */
+export interface AdminResetConfirm {
+  twoFactor: boolean
+}
+
+export interface AdminUsersList {
+  users: AdminUser[]
+  confirm: AdminResetConfirm | null
+}
+
+/** 重置时带上的、操作的人自己的登录密码和验证码；只用这一次，不存。 */
+export interface AdminSelfCheck {
+  password: string
+  code?: string
+}
+
 export interface AdminUserState {
   name: string
   disabled: boolean
@@ -165,6 +185,15 @@ export function normalizeAdminUsers(raw: unknown): AdminUser[] {
   return compact(arr(obj(raw).users).map(adminUser))
 }
 
+export function normalizeAdminUsersList(raw: unknown): AdminUsersList {
+  const r = obj(raw)
+  const confirm =
+    r.confirm && typeof r.confirm === "object" && !Array.isArray(r.confirm)
+      ? { twoFactor: (r.confirm as Raw).twoFactor === true }
+      : null
+  return { users: normalizeAdminUsers(raw), confirm }
+}
+
 export function normalizeAdminUserCreated(raw: unknown): AdminUserCreated {
   const r = obj(raw)
   const name = str(r.name)
@@ -263,6 +292,11 @@ export async function adminUsers(): Promise<AdminUser[]> {
   return normalizeAdminUsers(await callCoworkAdmin("users"))
 }
 
+/** 成员列表连同「重置前要不要确认是本人」（#3421）。 */
+export async function adminUsersList(): Promise<AdminUsersList> {
+  return normalizeAdminUsersList(await callCoworkAdmin("users"))
+}
+
 export async function adminUserAdd(
   name: string,
   label: string
@@ -282,11 +316,18 @@ export async function adminUserEnable(name: string): Promise<AdminUserState> {
   return normalizeAdminUserState(await callCoworkAdmin("user_enable", { name }))
 }
 
+/** `self`：自己的登录密码（和验证码）；老控制面不要，不传就只发登录名。 */
 export async function adminUserResetPassword(
-  name: string
+  name: string,
+  self?: AdminSelfCheck
 ): Promise<AdminPasswordReset> {
+  const args: Record<string, unknown> = { name }
+  if (self) {
+    args.password = self.password
+    if (self.code) args.code = self.code
+  }
   return normalizeAdminPasswordReset(
-    await callCoworkAdmin("user_reset_password", { name })
+    await callCoworkAdmin("user_reset_password", args)
   )
 }
 

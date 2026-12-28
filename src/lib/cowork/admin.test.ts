@@ -29,6 +29,7 @@ import {
   adminUserEnable,
   adminUserResetPassword,
   adminUsers,
+  adminUsersList,
   callCoworkAdmin,
   canManageTeam,
   normalizeAdminCcr,
@@ -169,6 +170,40 @@ describe("每个 op 发出的参数和读回来的结果", () => {
     })
     expect(lastCall()[1]).toEqual({ op: "user_reset_password", name: "bob" })
     expect(lastCall()[2]).toEqual({ timeoutMs: undefined })
+  })
+
+  it("user_reset_password 带上自己的登录密码和验证码（#3421）", async () => {
+    env.call.mockResolvedValue({ name: "bob", initialPassword: "fake-pass-3" })
+    await adminUserResetPassword("bob", { password: "假的自己密码" })
+    expect(lastCall()[1]).toEqual({
+      op: "user_reset_password",
+      name: "bob",
+      password: "假的自己密码",
+    })
+    await adminUserResetPassword("bob", {
+      password: "假的自己密码",
+      code: "123456",
+    })
+    expect(lastCall()[1]).toEqual({
+      op: "user_reset_password",
+      name: "bob",
+      password: "假的自己密码",
+      code: "123456",
+    })
+  })
+
+  it("users 的 confirm：新控制面回了才有，老的为 null（#3421）", async () => {
+    env.call.mockResolvedValue({ users: [], confirm: { twoFactor: true } })
+    expect(await adminUsersList()).toEqual({
+      users: [],
+      confirm: { twoFactor: true },
+    })
+    env.call.mockResolvedValue({ users: [], confirm: {} })
+    expect((await adminUsersList()).confirm).toEqual({ twoFactor: false })
+    env.call.mockResolvedValue({ users: [{ name: "bob" }] })
+    const old = await adminUsersList()
+    expect(old.confirm).toBeNull()
+    expect(old.users).toHaveLength(1)
   })
 
   it("ccr 和三个操作；只有安装用长超时", async () => {

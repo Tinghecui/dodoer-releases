@@ -39,8 +39,9 @@ import {
   adminUserDisable,
   adminUserEnable,
   adminUserResetPassword,
-  adminUsers,
+  adminUsersList,
   type AdminCcr,
+  type AdminResetConfirm,
   type AdminUser,
 } from "@/lib/cowork/admin"
 import {
@@ -549,6 +550,151 @@ function CcrPanel({
   )
 }
 
+/**
+ * 重置密码的确认框，控制面要先确认是本人时用（控制面 0.18.6 起，#3421）：
+ * 输自己的登录密码，开着两步验证的再输验证码（或一个备用码）。服务端回
+ * `second_factor_required`（打开这一页以后才开的两步验证）时补出验证码框、
+ * 密码留着；密码、验证码不对用界面语言提示，锁住这些照服务端原话。
+ * 出错时框不关，改了再点确认就是重试。密码只在这个框的内存里，关掉就没了。
+ */
+function ResetPasswordDialog({
+  user,
+  confirm,
+  portalUrl,
+  onReset,
+  onClose,
+}: {
+  user: AdminUser
+  confirm: AdminResetConfirm
+  portalUrl: string | null
+  onReset: (secret: OneTimeSecret) => void
+  onClose: () => void
+}) {
+  const t = useTranslations("CoworkTeam")
+  const passwordId = useId()
+  const codeId = useId()
+  const [password, setPassword] = useState("")
+  const [code, setCode] = useState("")
+  const [needCode, setNeedCode] = useState(confirm.twoFactor)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<CoworkTeamError | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  const name = user.name
+  const ready = !!password && (!needCode || !!code.trim()) && !submitting
+
+  const submit = () => {
+    if (!ready) return
+    setSubmitting(true)
+    setError(null)
+    adminUserResetPassword(name, {
+      password,
+      code: needCode ? code.trim() : undefined,
+    }).then(
+      (reset) => {
+        if (!mounted.current) return
+        setSubmitting(false)
+        onReset({
+          kind: "reset",
+          name: reset.name || name,
+          password: reset.initialPassword,
+        })
+      },
+      (err: unknown) => {
+        if (!mounted.current) return
+        setSubmitting(false)
+        const e = toCoworkTeamError(err)
+        if (e.code === "bad_password") {
+          setPassword("")
+          setCode("")
+          setError(new CoworkTeamError(e.code, t("adminResetBadPassword")))
+        } else if (e.code === "bad_code") {
+          setCode("")
+          setError(new CoworkTeamError(e.code, t("adminResetBadCode")))
+        } else if (e.code === "second_factor_required") {
+          setNeedCode(true)
+          setError(new CoworkTeamError(e.code, t("adminResetNeedCode")))
+        } else {
+          setError(e)
+        }
+      }
+    )
+  }
+
+  return (
+    <AlertDialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !submitting) onClose()
+      }}
+    >
+      <AlertDialogContent>
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault()
+            submit()
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("adminConfirmResetTitle", { name })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("adminConfirmResetBody")}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-1">
+            <Label htmlFor={passwordId} className="text-xs">
+              {t("adminResetSelfPassword")}
+            </Label>
+            <Input
+              id={passwordId}
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              disabled={submitting}
+              onChange={(event) => setPassword(event.target.value)}
+            />
+          </div>
+          {needCode && (
+            <div className="space-y-1">
+              <Label htmlFor={codeId} className="text-xs">
+                {t("adminResetSelfCode")}
+              </Label>
+              <Input
+                id={codeId}
+                dir="ltr"
+                autoComplete="one-time-code"
+                value={code}
+                disabled={submitting}
+                onChange={(event) => setCode(event.target.value)}
+              />
+            </div>
+          )}
+          {error && (
+            <TeamAdminErrorNotice error={error} portalUrl={portalUrl} />
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={submitting}>
+              {t("adminCancel")}
+            </AlertDialogCancel>
+            <Button type="submit" disabled={!ready}>
+              {t("adminConfirm")}
+            </Button>
+          </AlertDialogFooter>
+        </form>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
 function MemberRow({
   user,
   self,
@@ -661,6 +807,10 @@ export function TeamAdminMembers({
 }) {
   const t = useTranslations("CoworkTeam")
   const [users, setUsers] = useState<AdminUser[] | null>(null)
+  // 重置前要不要先确认是本人；老控制面为 null，照旧点一下就重置
+  const [resetConfirm, setResetConfirm] = useState<AdminResetConfirm | null>(
+    null
+  )
   const [loadError, setLoadError] = useState<CoworkTeamError | null>(null)
   const [secret, setSecret] = useState<OneTimeSecret | null>(null)
   const [pending, setPending] = useState<PendingAction | null>(null)
@@ -671,10 +821,11 @@ export function TeamAdminMembers({
   const mounted = useRef(true)
 
   const load = useCallback(() => {
-    adminUsers().then(
+    adminUsersList().then(
       (next) => {
         if (!mounted.current) return
-        setUsers(next)
+        setUsers(next.users)
+        setResetConfirm(next.confirm)
         setLoadError(null)
       },
       (err: unknown) => {
@@ -745,6 +896,10 @@ export function TeamAdminMembers({
     }, fail)
   }
 
+  // 要确认是本人的重置用自己的框（带密码输入），别的走下面的通用确认框
+  const resetWithConfirm =
+    pending?.kind === "reset" && resetConfirm !== null ? pending : null
+
   const confirmTexts = pending
     ? {
         disable: [
@@ -808,8 +963,22 @@ export function TeamAdminMembers({
           )}
         </>
       )}
+      {resetWithConfirm && resetConfirm && (
+        <ResetPasswordDialog
+          key={resetWithConfirm.user.name}
+          user={resetWithConfirm.user}
+          confirm={resetConfirm}
+          portalUrl={portalUrl}
+          onReset={(next) => {
+            setPending(null)
+            setRowError(resetWithConfirm.user.name, null)
+            setSecret(next)
+          }}
+          onClose={() => setPending(null)}
+        />
+      )}
       <AlertDialog
-        open={pending !== null}
+        open={pending !== null && resetWithConfirm === null}
         onOpenChange={(open) => {
           if (!open) setPending(null)
         }}

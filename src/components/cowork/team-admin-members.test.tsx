@@ -273,6 +273,150 @@ describe("停用 / 启用、重置密码", () => {
     })
   })
 
+  describe("重置前要再输一次自己的登录密码（#3421）", () => {
+    const usersWith = (twoFactor: boolean) => () => ({
+      users: USERS,
+      confirm: { twoFactor },
+    })
+
+    async function openReset() {
+      const bob = await rowOf("bob")
+      fireEvent.click(
+        within(bob).getByRole("button", { name: T.adminResetPassword })
+      )
+      return screen.findByRole("alertdialog")
+    }
+
+    it("确认框里有密码框，空着不能确认；输入后带上密码重置，显示新密码", async () => {
+      route({
+        users: usersWith(false),
+        user_reset_password: () => ({
+          name: "bob",
+          initialPassword: "假的新密码-己庚",
+        }),
+      })
+      renderMembers()
+      const dialog = await openReset()
+      const password = within(dialog).getByLabelText(T.adminResetSelfPassword)
+      expect(password).toHaveAttribute("type", "password")
+      expect(within(dialog).queryByLabelText(T.adminResetSelfCode)).toBeNull()
+      const ok = within(dialog).getByRole("button", { name: T.adminConfirm })
+      expect(ok).toBeDisabled()
+      fireEvent.change(password, { target: { value: "假的自己密码" } })
+      fireEvent.click(ok)
+      expect(await screen.findByText("假的新密码-己庚")).toBeInTheDocument()
+      expect(screen.getByText(T.adminPasswordOnce)).toBeInTheDocument()
+      expect(calls("user_reset_password")[0][1]).toEqual({
+        op: "user_reset_password",
+        name: "bob",
+        password: "假的自己密码",
+      })
+      expect(screen.queryByRole("alertdialog")).toBeNull()
+    })
+
+    it("开着两步验证的一起输验证码", async () => {
+      route({
+        users: usersWith(true),
+        user_reset_password: () => ({ name: "bob", initialPassword: "新-1" }),
+      })
+      renderMembers()
+      const dialog = await openReset()
+      fireEvent.change(
+        within(dialog).getByLabelText(T.adminResetSelfPassword),
+        { target: { value: "假的自己密码" } }
+      )
+      const ok = within(dialog).getByRole("button", { name: T.adminConfirm })
+      expect(ok).toBeDisabled()
+      fireEvent.change(within(dialog).getByLabelText(T.adminResetSelfCode), {
+        target: { value: "654321" },
+      })
+      fireEvent.click(ok)
+      expect(await screen.findByText("新-1")).toBeInTheDocument()
+      expect(calls("user_reset_password")[0][1]).toEqual({
+        op: "user_reset_password",
+        name: "bob",
+        password: "假的自己密码",
+        code: "654321",
+      })
+    })
+
+    it("服务端要验证码时补出验证码框，密码留着，带上验证码再重置", async () => {
+      let n = 0
+      route({
+        users: usersWith(false),
+        user_reset_password: () =>
+          ++n === 1
+            ? failWith("second_factor_required", "还要输入验证码")
+            : { name: "bob", initialPassword: "新-2" },
+      })
+      renderMembers()
+      const dialog = await openReset()
+      fireEvent.change(
+        within(dialog).getByLabelText(T.adminResetSelfPassword),
+        { target: { value: "假的自己密码" } }
+      )
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: T.adminConfirm })
+      )
+      const code = await within(dialog).findByLabelText(T.adminResetSelfCode)
+      expect(within(dialog).getByText(T.adminResetNeedCode)).toBeInTheDocument()
+      expect(
+        within(dialog).getByLabelText(T.adminResetSelfPassword)
+      ).toHaveValue("假的自己密码")
+      fireEvent.change(code, { target: { value: "112233" } })
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: T.adminConfirm })
+      )
+      expect(await screen.findByText("新-2")).toBeInTheDocument()
+      expect(calls("user_reset_password")[1][1]).toEqual({
+        op: "user_reset_password",
+        name: "bob",
+        password: "假的自己密码",
+        code: "112233",
+      })
+    })
+
+    it("密码不对在框里用界面语言提示，没有重置", async () => {
+      route({
+        users: usersWith(false),
+        user_reset_password: () => failWith("bad_password", "登录密码不对"),
+      })
+      renderMembers()
+      const dialog = await openReset()
+      const password = within(dialog).getByLabelText(T.adminResetSelfPassword)
+      fireEvent.change(password, { target: { value: "错的" } })
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: T.adminConfirm })
+      )
+      expect(
+        await within(dialog).findByText(T.adminResetBadPassword)
+      ).toBeInTheDocument()
+      expect(within(dialog).queryByText("登录密码不对")).toBeNull()
+      expect(password).toHaveValue("")
+      expect(screen.queryByText(T.adminPasswordOnce)).toBeNull()
+    })
+
+    it("锁住时照服务端原话", async () => {
+      route({
+        users: usersWith(false),
+        user_reset_password: () =>
+          failWith("locked", "错太多次，15 分钟后再试"),
+      })
+      renderMembers()
+      const dialog = await openReset()
+      fireEvent.change(
+        within(dialog).getByLabelText(T.adminResetSelfPassword),
+        { target: { value: "假的自己密码" } }
+      )
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: T.adminConfirm })
+      )
+      expect(
+        await within(dialog).findByText("错太多次，15 分钟后再试")
+      ).toBeInTheDocument()
+    })
+  })
+
   it("停用失败（invalid）显示服务端的 message", async () => {
     route({ user_disable: () => failWith("invalid", "不能停用自己") })
     renderMembers()

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import en from "@/i18n/messages/en.json"
 
-const nav = vi.hoisted(() => ({ pathname: "/settings/general" }))
+const nav = vi.hoisted(() => ({ pathname: "/settings/terminal" }))
 
 vi.mock("next/navigation", () => ({
   usePathname: () => nav.pathname,
@@ -33,7 +33,7 @@ describe("SettingsShell document title", () => {
     const { rerender, unmount } = render(shell())
     expect(document.title).toBe("Settings - CoTeam")
 
-    nav.pathname = "/settings/system"
+    nav.pathname = "/settings/logs"
     rerender(shell())
     document.title = "CoTeam"
     await waitFor(() => expect(document.title).toBe("Settings - CoTeam"))

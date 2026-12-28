@@ -1,28 +1,19 @@
 "use client"
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   ArrowUpCircle,
   CheckCircle2,
-  Languages,
   Loader2,
   Power,
   RefreshCw,
   RotateCcw,
-  RotateCw,
-  Wifi,
 } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { useAppI18n } from "@/components/i18n-provider"
-import { CliAccessSettings } from "@/components/settings/cli-access-settings"
-import { DataSyncSettings } from "@/components/settings/data-sync-settings"
+import { CloseBehaviorSettingsSection } from "@/components/settings/close-behavior-settings"
+import { CrashReportSettingsSection } from "@/components/settings/crash-report-settings"
+import { RenderingSettingsSection } from "@/components/settings/rendering-settings"
 import { AutoUpdateModeSetting } from "@/components/settings/auto-update-mode"
 import {
   UpdateChannelBadge,
@@ -30,6 +21,7 @@ import {
 } from "@/components/settings/update-channel"
 import { DesktopRollback } from "@/components/settings/desktop-rollback"
 import { ReleaseNotes } from "@/components/settings/release-notes"
+import { ScopeMark } from "@/components/settings/scope-mark"
 import { SettingsSection } from "@/components/shared/settings-section"
 import {
   AlertDialog,
@@ -42,31 +34,17 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import {
   getSystemAutostartSettings,
-  getSystemProxySettings,
   updateSystemAutostartSettings,
-  updateSystemLanguageSettings,
-  updateSystemProxySettings,
 } from "@/lib/api"
 import { isLocalDesktop, openUrl } from "@/lib/platform"
-import { SettingScopeBadge } from "@/components/settings/settings-scope"
-import type { AppLocale } from "@/lib/types"
 import { compareVersions } from "@/lib/cowork/compat"
 import { readLastCheck } from "@/lib/update-check-storage"
 import { describeAppUpdateError, usesTauriUpdater } from "@/lib/updater"
 import { useAppUpdate } from "@/components/providers/update-provider"
-import { APP_LOCALES } from "@/lib/i18n"
 import {
   SoftwareUpdateSection,
   updatesMayBeManaged,
@@ -77,12 +55,7 @@ import {
   useCoworkInfo,
   useCoworkInfoLoaded,
 } from "@/lib/cowork/info"
-import {
-  extractAppCommandError,
-  toErrorMessage,
-  toLocalizedErrorMessage,
-  type AppErrorTranslator,
-} from "@/lib/app-error"
+import { toErrorMessage } from "@/lib/app-error"
 import { useHideDesktopOnly } from "@/hooks/use-hide-desktop-only"
 import type { AppCommandError } from "@/lib/types"
 
@@ -113,54 +86,25 @@ function formatBytes(bytes: number): string {
 // manifest fetch; within a few minutes of the last one it would only repeat it.
 const PAGE_RECHECK_AFTER_MS = 5 * 60 * 1000
 
-const PROXY_EXAMPLE = "http://127.0.0.1:7890"
-// 后端报「代理地址非法」时带的 i18n key（app_error.rs 的 PROXY_I18N_KEY_INVALID_URL）。
-const PROXY_INVALID_URL_I18N_KEY = "systemProxy.error.invalidUrl"
-// Written exactly as the backend stores the list — comma-separated, no spaces —
-// so the example, the placeholder and the saved value all read the same.
-const PROXY_BYPASS_EXAMPLE = "git.example.com,.example.org,192.168.1.10"
-
-// A value in a hint, set apart from the prose so its punctuation is not read
-// as the sentence's. `dir="ltr"` keeps it intact in Arabic, where the leading
-// `.` of `.example.com` would otherwise move to the far end.
-const hintLiteral = (chunks: ReactNode) => (
-  <code dir="ltr" className="rounded bg-muted px-1 font-mono break-words">
-    {chunks}
-  </code>
-)
-const APP_LANGUAGE_VALUES = APP_LOCALES
-
-type LanguageSelectValue = "system" | AppLocale
-
-function isAppLocale(value: string): value is AppLocale {
-  return APP_LANGUAGE_VALUES.includes(value as AppLocale)
-}
-
 type UpdateAction = "check" | "install"
 
+/**
+ * 「设置 → 系统」：这台电脑上的 app 自己的事，软件更新、开机自启、关闭按钮、
+ * 硬件加速、诊断数据。代理和命令行访问在「终端和网络」，语言在「外观」，备份在
+ * 「数据与同步」。
+ */
 export function SystemNetworkSettings() {
   const t = useTranslations("SystemSettings")
-  const tLanguage = useTranslations("Language")
-  const tRoot = useTranslations()
   const locale = useLocale()
-  const { languageSettings, languageSettingsLoaded, setLanguageSettings } =
-    useAppI18n()
 
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [savingLanguage, setSavingLanguage] = useState(false)
-  const [enabled, setEnabled] = useState(false)
-  const [proxyUrl, setProxyUrl] = useState("")
-  const [proxyUrlError, setProxyUrlError] = useState<string | null>(null)
-  const [noProxy, setNoProxy] = useState("")
-  const [loadError, setLoadError] = useState<string | null>(null)
   const [rollbackConfirmOpen, setRollbackConfirmOpen] = useState(false)
 
   // Launch at login registers *this* machine's executable with the OS, so it
   // only means something for a local Tauri shell — a remote workspace window
   // routes every call to a server that has no login items to speak of.
-  // 手机布局（#1335）：开机自启、软件更新（含更新通道）、代理这几块只在电脑上
-  // 有用，不显示；语言等其余部分照旧。
+  // 手机布局（#1335）：这一页在手机上是空的，菜单不列，直接开地址会去「外观」
+  // （settings-shell.tsx）。
   const hideDesktopOnly = useHideDesktopOnly()
   const autostartVisible = isLocalDesktop() && !hideDesktopOnly
   const [autostartEnabled, setAutostartEnabled] = useState(false)
@@ -239,32 +183,6 @@ export function SystemNetworkSettings() {
       )
     : 0
 
-  const [appLanguage, setAppLanguage] = useState<LanguageSelectValue>(
-    languageSettings.mode === "system" ? "system" : languageSettings.language
-  )
-
-  useEffect(() => {
-    setAppLanguage(
-      languageSettings.mode === "system" ? "system" : languageSettings.language
-    )
-  }, [languageSettings])
-
-  const languageLabels = useMemo(
-    () => ({
-      en: tLanguage("english"),
-      zh_cn: tLanguage("simplifiedChinese"),
-      zh_tw: tLanguage("traditionalChinese"),
-      ja: tLanguage("japanese"),
-      ko: tLanguage("korean"),
-      es: tLanguage("spanish"),
-      de: tLanguage("german"),
-      fr: tLanguage("french"),
-      pt: tLanguage("portuguese"),
-      ar: tLanguage("arabic"),
-    }),
-    [tLanguage]
-  )
-
   const formattedLastCheckedAt = useMemo(() => {
     if (!lastCheckedAt) return null
     return new Intl.DateTimeFormat(locale, {
@@ -309,42 +227,26 @@ export function SystemNetworkSettings() {
 
   const loadSettings = useCallback(async () => {
     setLoading(true)
-    setLoadError(null)
-
-    try {
-      const [proxySettings, autostart] = await Promise.all([
-        getSystemProxySettings(),
-        // Kept out of the shared rejection path: a machine that cannot report
-        // its login items must not blank out the proxy and language cards.
-        autostartVisible
-          ? getSystemAutostartSettings().then(
-              (settings) => ({ settings, error: null }),
-              (err) => {
-                console.error("[Settings] load autostart settings failed:", err)
-                return { settings: null, error: toErrorMessage(err) }
-              }
-            )
-          : Promise.resolve(null),
-        // Cowork: known before the page leaves its spinner, so the update
-        // section never shows for a moment where it is managed. Never rejects.
-        loadCoworkInfo(),
-      ])
-
-      setEnabled(proxySettings.enabled)
-      setProxyUrl(proxySettings.proxy_url ?? "")
-      setNoProxy(proxySettings.no_proxy ?? "")
-
-      if (autostart) {
-        setAutostartEnabled(autostart.settings?.enabled ?? false)
-        setAutostartError(autostart.error)
-      }
-    } catch (err) {
-      const message = toErrorMessage(err)
-      setLoadError(message)
-      console.error("[Settings] load system settings failed:", err)
-    } finally {
-      setLoading(false)
+    const [autostart] = await Promise.all([
+      // A machine that cannot report its login items says so on that card.
+      autostartVisible
+        ? getSystemAutostartSettings().then(
+            (settings) => ({ settings, error: null }),
+            (err) => {
+              console.error("[Settings] load autostart settings failed:", err)
+              return { settings: null, error: toErrorMessage(err) }
+            }
+          )
+        : Promise.resolve(null),
+      // Cowork: known before the page leaves its spinner, so the update
+      // section never shows for a moment where it is managed. Never rejects.
+      loadCoworkInfo(),
+    ])
+    if (autostart) {
+      setAutostartEnabled(autostart.settings?.enabled ?? false)
+      setAutostartError(autostart.error)
     }
+    setLoading(false)
   }, [autostartVisible])
 
   useEffect(() => {
@@ -376,49 +278,6 @@ export function SystemNetworkSettings() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const saveProxySettings = useCallback(
-    async (
-      nextEnabled: boolean,
-      nextProxyUrl: string,
-      nextNoProxy: string,
-      previousEnabled: boolean
-    ) => {
-      if (nextEnabled && !nextProxyUrl.trim()) return
-      // The fields hold placeholders, not the stored proxy, until a read
-      // succeeds; a blur can still reach here, so refuse it too.
-      if (loadError !== null) return
-
-      setSaving(true)
-      try {
-        const next = await updateSystemProxySettings({
-          enabled: nextEnabled,
-          proxy_url: nextProxyUrl.trim() || null,
-          no_proxy: nextNoProxy.trim() || null,
-        })
-        setEnabled(next.enabled)
-        setProxyUrl(next.proxy_url ?? "")
-        setNoProxy(next.no_proxy ?? "")
-      } catch (err) {
-        // 没存进去：勾选框退回保存前的样子，和刷新后读到的一致。
-        setEnabled(previousEnabled)
-        const message = toLocalizedErrorMessage(
-          err,
-          tRoot as unknown as AppErrorTranslator
-        )
-        // 地址不对就在地址框下面直接说，不只靠右下角一闪而过的提示。
-        if (
-          extractAppCommandError(err)?.i18n_key === PROXY_INVALID_URL_I18N_KEY
-        ) {
-          setProxyUrlError(message)
-        }
-        toast.error(t("saveFailed", { message }))
-      } finally {
-        setSaving(false)
-      }
-    },
-    [loadError, t, tRoot]
-  )
-
   const saveAutostartSettings = useCallback(
     async (next: boolean, prev: boolean) => {
       setSavingAutostart(true)
@@ -438,27 +297,6 @@ export function SystemNetworkSettings() {
       }
     },
     [t]
-  )
-
-  const saveLanguage = useCallback(
-    async (lang: LanguageSelectValue) => {
-      setSavingLanguage(true)
-
-      try {
-        const next = await updateSystemLanguageSettings({
-          mode: lang === "system" ? "system" : "manual",
-          language: lang === "system" ? languageSettings.language : lang,
-        })
-
-        setLanguageSettings(next)
-      } catch (err) {
-        const message = toErrorMessage(err)
-        toast.error(t("languageSaveFailed", { message }))
-      } finally {
-        setSavingLanguage(false)
-      }
-    },
-    [languageSettings.language, setLanguageSettings, t]
   )
 
   const formatUpdateError = useCallback(
@@ -526,11 +364,6 @@ export function SystemNetworkSettings() {
     void refreshLocalStatus()
   }, [rollback, refreshLocalStatus])
 
-  // Without the saved proxy the card holds `enabled: false` and empty fields,
-  // and every control here saves the whole card on change or blur — one
-  // stray click would overwrite the real proxy. Lock it until a load succeeds.
-  const proxyLocked = saving || loadError !== null
-
   if (loading) {
     return (
       <div className="h-full flex items-center justify-center text-sm text-muted-foreground gap-2">
@@ -543,21 +376,16 @@ export function SystemNetworkSettings() {
   return (
     <ScrollArea className="h-full">
       <div className="w-full space-y-4 p-3 md:p-4">
-        <section className="space-y-1">
-          <div className="flex items-center justify-between">
-            <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
-            <Button
-              variant="ghost"
-              className="size-5 rounded-full"
-              onClick={() => openUrl("https://github.com/spacering-net/codeg")}
-            >
-              <GithubMarkIcon className="size-5" />
-            </Button>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {t("sectionDescription")}
-          </p>
-        </section>
+        <div className="flex items-center justify-between">
+          <h1 className="text-sm font-semibold">{t("sectionTitle")}</h1>
+          <Button
+            variant="ghost"
+            className="size-5 rounded-full"
+            onClick={() => openUrl("https://github.com/spacering-net/codeg")}
+          >
+            <GithubMarkIcon className="size-5" />
+          </Button>
+        </div>
 
         <SoftwareUpdateSection
           managed={updatesManaged || hideDesktopOnly}
@@ -574,6 +402,12 @@ export function SystemNetworkSettings() {
               <RefreshCw className="h-4 w-4 text-muted-foreground" />
             )}
             <h2 className="text-sm font-semibold">{t("versionTitle")}</h2>
+            {/* 桌面版更新的是这台电脑上的 app（连着服务器的窗口也是），网页版
+                更新的是服务器 */}
+            <ScopeMark
+              kind={usesTauriUpdater() ? "device" : "account"}
+              className="ms-auto"
+            />
           </div>
 
           <p className="text-xs text-muted-foreground leading-5">
@@ -859,180 +693,11 @@ export function SystemNetworkSettings() {
           </SettingsSection>
         )}
 
-        <CliAccessSettings />
+        <CloseBehaviorSettingsSection />
 
-        {!hideDesktopOnly && (
-          <section className="rounded-xl border bg-card p-4 space-y-4">
-            <div className="flex items-center gap-2">
-              <Wifi className="h-4 w-4 text-muted-foreground" />
-              <h2 className="text-sm font-semibold">{t("proxyTitle")}</h2>
-              <SettingScopeBadge scope="both" />
-            </div>
+        <RenderingSettingsSection />
 
-            <p className="text-xs text-muted-foreground leading-5">
-              {t("proxyDescription")}
-            </p>
-
-            {loadError && (
-              <div
-                role="alert"
-                className="flex items-center justify-between gap-3 rounded-md border border-red-500/30 bg-red-500/5 px-3 py-2 text-xs text-red-400"
-              >
-                <span className="min-w-0 break-words">
-                  {t("loadFailed", { message: loadError })}
-                </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="shrink-0"
-                  onClick={() => {
-                    loadSettings().catch((err) => {
-                      console.error(
-                        "[Settings] retry system settings failed:",
-                        err
-                      )
-                    })
-                  }}
-                >
-                  <RotateCw className="h-3.5 w-3.5" />
-                  {t("retry")}
-                </Button>
-              </div>
-            )}
-
-            <label className="inline-flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={enabled}
-                disabled={proxyLocked}
-                onChange={(event) => {
-                  const next = event.target.checked
-                  if (next && !proxyUrl.trim()) {
-                    setProxyUrlError(t("proxyRequired"))
-                    return
-                  }
-                  setProxyUrlError(null)
-                  setEnabled(next)
-                  saveProxySettings(next, proxyUrl, noProxy, enabled)
-                }}
-              />
-              {t("enableProxy")}
-            </label>
-
-            <div className="space-y-2">
-              <label className="text-xs font-medium text-muted-foreground">
-                {t("proxyAddress")}
-              </label>
-              <Input
-                value={proxyUrl}
-                onChange={(event) => {
-                  setProxyUrl(event.target.value)
-                  if (event.target.value.trim()) setProxyUrlError(null)
-                }}
-                onBlur={() => {
-                  if (enabled && !proxyUrl.trim()) {
-                    setProxyUrlError(t("proxyRequired"))
-                    return
-                  }
-                  setProxyUrlError(null)
-                  saveProxySettings(enabled, proxyUrl, noProxy, enabled)
-                }}
-                placeholder={PROXY_EXAMPLE}
-                disabled={proxyLocked}
-                aria-invalid={proxyUrlError ? true : undefined}
-              />
-              {proxyUrlError && (
-                <p className="text-2xs text-destructive">{proxyUrlError}</p>
-              )}
-              <p className="text-2xs text-muted-foreground">
-                {t("proxyHint", { example: PROXY_EXAMPLE })}
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <label
-                htmlFor="system-proxy-bypass"
-                className="text-xs font-medium text-muted-foreground"
-              >
-                {t("proxyBypass")}
-              </label>
-              <Input
-                id="system-proxy-bypass"
-                // Hosts read left to right in every locale; in Arabic an entry
-                // typed first as `.example.com` would show its dot at the end.
-                dir="ltr"
-                value={noProxy}
-                onChange={(event) => setNoProxy(event.target.value)}
-                onBlur={() =>
-                  saveProxySettings(enabled, proxyUrl, noProxy, enabled)
-                }
-                placeholder={PROXY_BYPASS_EXAMPLE}
-                disabled={proxyLocked}
-              />
-              <p className="text-2xs text-muted-foreground">
-                {t.rich("proxyBypassHint", {
-                  example: PROXY_BYPASS_EXAMPLE,
-                  code: hintLiteral,
-                })}
-              </p>
-            </div>
-          </section>
-        )}
-
-        <section className="rounded-xl border bg-card p-4 space-y-4">
-          <div className="flex items-center gap-2">
-            <Languages className="h-4 w-4 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">{t("languageTitle")}</h2>
-            <SettingScopeBadge scope="app-everywhere" />
-          </div>
-
-          <p className="text-xs text-muted-foreground leading-5">
-            {t("languageDescription")}
-          </p>
-
-          <div className="space-y-2">
-            <label className="text-xs font-medium text-muted-foreground">
-              {t("appLanguage")}
-            </label>
-            <Select
-              value={appLanguage}
-              onValueChange={(value) => {
-                let nextLang: LanguageSelectValue
-                if (value === "system") {
-                  nextLang = "system"
-                } else if (isAppLocale(value)) {
-                  nextLang = value
-                } else {
-                  return
-                }
-                setAppLanguage(nextLang)
-                saveLanguage(nextLang)
-              }}
-              disabled={savingLanguage || !languageSettingsLoaded}
-            >
-              <SelectTrigger className="w-full sm:w-56">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="start">
-                <SelectItem value="system">
-                  {tLanguage("followSystem")}
-                </SelectItem>
-                <SelectItem value="en">{languageLabels.en}</SelectItem>
-                <SelectItem value="zh_cn">{languageLabels.zh_cn}</SelectItem>
-                <SelectItem value="zh_tw">{languageLabels.zh_tw}</SelectItem>
-                <SelectItem value="ja">{languageLabels.ja}</SelectItem>
-                <SelectItem value="ko">{languageLabels.ko}</SelectItem>
-                <SelectItem value="es">{languageLabels.es}</SelectItem>
-                <SelectItem value="de">{languageLabels.de}</SelectItem>
-                <SelectItem value="fr">{languageLabels.fr}</SelectItem>
-                <SelectItem value="pt">{languageLabels.pt}</SelectItem>
-                <SelectItem value="ar">{languageLabels.ar}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </section>
-
-        <DataSyncSettings />
+        <CrashReportSettingsSection />
 
         <AlertDialog
           open={rollbackConfirmOpen}

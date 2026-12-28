@@ -9,9 +9,10 @@ use serde::Deserialize;
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
 use crate::commands::message_queue::{
-    delete_message_queue_item_core, enqueue_message_core, list_message_queue_core,
-    reorder_message_queue_core, retry_message_queue_item_core, EnqueueMessageParams,
-    QueuedUserMessage,
+    begin_message_queue_edit_core, delete_message_queue_item_core, enqueue_message_core,
+    finish_message_queue_edit_core, list_message_queue_core, reorder_message_queue_core,
+    retry_message_queue_item_core, BeginMessageEditParams, EnqueueMessageParams,
+    FinishMessageEditParams, FinishedMessageEdit, MessageEdit, QueuedUserMessage,
 };
 
 #[derive(Deserialize)]
@@ -98,5 +99,31 @@ pub async fn retry_message_queue_item(
 ) -> Result<Json<bool>, AppCommandError> {
     Ok(Json(
         retry_message_queue_item_core(&state.db.conn, &state.emitter, &params.id).await?,
+    ))
+}
+
+/// 开始编辑：那条留在队列里先不发；正在发、已发、不认识的返回 `null`。
+pub async fn begin_message_queue_edit(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<BeginMessageEditParams>,
+) -> Result<Json<Option<MessageEdit>>, AppCommandError> {
+    Ok(Json(
+        begin_message_queue_edit_core(&state.db.conn, &state.emitter, params).await?,
+    ))
+}
+
+/// 结束编辑：保存、取消或者走开。
+pub async fn finish_message_queue_edit(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<FinishMessageEditParams>,
+) -> Result<Json<FinishedMessageEdit>, AppCommandError> {
+    Ok(Json(
+        finish_message_queue_edit_core(
+            &state.db.conn,
+            &state.emitter,
+            &crate::paths::codeg_uploads_root(),
+            params,
+        )
+        .await?,
     ))
 }

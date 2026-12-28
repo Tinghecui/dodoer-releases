@@ -8,10 +8,13 @@ import {
 import type { ConnectionState } from "@/contexts/acp-connections-context"
 import { isTaskAwaitingUser } from "@/components/tasks/task-acceptance"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
+import { isQueueEditKind } from "@/lib/cowork/queue-edit"
 import {
   CONVERSATION_CHANGED_EVENT,
+  MESSAGE_QUEUE_CHANGED_EVENT,
   type AwaitingUserEntry,
   type ConversationChange,
+  type MessageQueueChange,
   type WorkTask,
 } from "@/lib/types"
 
@@ -59,6 +62,9 @@ interface AwaitingUserState {
   /** Cowork fork (#707): external session ids with a connection in this
    *  window — those rows go by `bySession`, not the server's reading. */
   attachedSessions: ReadonlySet<string>
+  /** 停在一条没改完的排队消息上的会话（`conversation.id`）。这一轮已经结束，没有
+   *  连接在等，所以不看这个窗口接没接着它；标成「等你回答」那个样子。 */
+  byQueueEdit?: ReadonlySet<number>
 }
 
 export const useAwaitingUserStore = create<AwaitingUserState>(() => ({
@@ -66,6 +72,7 @@ export const useAwaitingUserStore = create<AwaitingUserState>(() => ({
   byTaskConversation: new Set(),
   byConversation: new Map(),
   attachedSessions: new Set(),
+  byQueueEdit: new Set<number>(),
 }))
 
 type AwaitingConn = Pick<
@@ -215,11 +222,22 @@ export function replaceServerAwaitingUser(
   entries: Iterable<AwaitingUserEntry>
 ): void {
   const next = new Map<number, AwaitingUserKind>()
+  const edits = new Set<number>()
   for (const entry of entries) {
-    next.set(entry.conversation_id, kindOfEntry(entry))
+    if (entry.queue_edit) edits.add(entry.conversation_id)
+    else next.set(entry.conversation_id, kindOfEntry(entry))
   }
-  if (sameKinds(useAwaitingUserStore.getState().byConversation, next)) return
-  useAwaitingUserStore.setState({ byConversation: next })
+  const prev = useAwaitingUserStore.getState()
+  if (!sameKinds(prev.byConversation, next)) {
+    useAwaitingUserStore.setState({ byConversation: next })
+  }
+  const prevEdits = prev.byQueueEdit
+  if (
+    prevEdits?.size !== edits.size ||
+    ![...edits].every((id) => prevEdits.has(id))
+  ) {
+    useAwaitingUserStore.setState({ byQueueEdit: edits })
+  }
 }
 
 /** What one conversation waits on the user for, or `null`: its connection's
@@ -238,12 +256,15 @@ export function awaitingUserFor(
     const server = state.byConversation.get(conversationId)
     if (server) return server
   }
+  if (conversationId != null && state.byQueueEdit?.has(conversationId)) {
+    return "question"
+  }
   return conversationId != null && state.byTaskConversation.has(conversationId)
     ? "permission"
     : null
 }
 
-/** #2793：根会话停在用户身上（铃铛黄色「等你回复」算的就是这些）。子会话的
+/** #2793：根会话停在用户身上（「工作中」那一档黄色的数字算的就是这些）。子会话的
  *  提示已经记在父会话上，所以只看根会话。「进行中」的计数要跳过它们，
  *  免得同一个会话被数两次。 */
 export function isAwaitingRoot(
@@ -293,14 +314,15 @@ const POLL_WHILE_WAITING_MS = 5000
 export function useAwaitingUserSync(): void {
   useEffect(() => {
     let disposed = false
-    let unlisten: (() => void) | undefined
+    const unlisten: Array<() => void> = []
     let timer: ReturnType<typeof setTimeout> | undefined
     let pollTimer: ReturnType<typeof setTimeout> | undefined
 
     // While the listing still names a session, read it again in a while.
     const pollIfWaiting = () => {
       if (disposed) return
-      if (useAwaitingUserStore.getState().byConversation.size === 0) return
+      const { byConversation, byQueueEdit } = useAwaitingUserStore.getState()
+      if (byConversation.size === 0 && !byQueueEdit?.size) return
       if (pollTimer) clearTimeout(pollTimer)
       pollTimer = setTimeout(() => {
         pollTimer = undefined
@@ -345,7 +367,25 @@ export function useAwaitingUserSync(): void {
           dispose()
           return
         }
-        unlisten = dispose
+        unlisten.push(dispose)
+        // 排队区停在没改完的那条上、改的人走开了，或者回来了、放开了：会话状态
+        // 不动，只有这个事件。别的排队变化和「等你」无关，不重读。
+        const disposeQueue = await subscribe<MessageQueueChange>(
+          MESSAGE_QUEUE_CHANGED_EVENT,
+          (change) => {
+            const held = useAwaitingUserStore.getState().byQueueEdit
+            if (
+              isQueueEditKind(change.items?.[0]?.failureKind) ||
+              held?.has(change.conversationId)
+            )
+              resyncSoon()
+          }
+        )
+        if (disposed) {
+          disposeQueue()
+          return
+        }
+        unlisten.push(disposeQueue)
       } catch (err) {
         console.error("[AwaitingUser] subscribe failed:", err)
       }
@@ -358,7 +398,7 @@ export function useAwaitingUserSync(): void {
       disposed = true
       if (timer) clearTimeout(timer)
       if (pollTimer) clearTimeout(pollTimer)
-      unlisten?.()
+      for (const off of unlisten) off()
       offReconnect?.()
     }
   }, [])

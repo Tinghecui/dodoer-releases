@@ -12,7 +12,7 @@
 //!
 //! 和调度员的排队（`dispatch_send.rs` 的 `QueueBook`）是两个队列，互不相干。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration as StdDuration;
@@ -590,6 +590,7 @@ pub async fn delete_message_queue_item_core(
     // 图片目录在持锁时删：编辑队首是「删除 + 同一个 id 放回」，放锁后再删的话，
     // 可能把放回时刚写进同一个目录的图片删掉。
     remove_item_files(uploads_root, row.conversation_id, &row.id).await;
+    forget_editors(&row.id);
     drop(guard);
     announce_message_queue(conn, emitter, row.conversation_id).await;
     Ok(true)
@@ -639,6 +640,7 @@ pub async fn reorder_message_queue_core(
 }
 
 /// 重试：失败的那条改回排队中（清掉失败原因）。不是失败状态的返回 `false`。
+/// 没改完停着的那条也是这样「照原样发」。
 pub async fn retry_message_queue_item_core(
     conn: &DatabaseConnection,
     emitter: &EventEmitter,
@@ -655,6 +657,7 @@ pub async fn retry_message_queue_item_core(
     if row.status != MessageQueueStatus::Failed {
         return Ok(false);
     }
+    forget_editors(&row.id);
     let conversation_id = row.conversation_id;
     let mut active: message_queue_item::ActiveModel = row.into();
     active.status = Set(MessageQueueStatus::Queued);
@@ -740,6 +743,347 @@ pub async fn recover_message_queue_on_startup(
         remove_item_files(uploads_root, row.conversation_id, &row.id).await;
     }
     Ok((failed, purged))
+}
+
+// -------- 编辑中的那条 ---------------------------------------------------------
+
+/// 点「编辑」的那条留在队列里，标成失败、种类写这个：自动发送不发失败的，后面的
+/// 也不越过它。原来就失败的写 `editing:<原来的种类>`，取消时好还原。
+///
+/// 不新加一个状态：旧版读到不认识的状态会报错，换回旧版后整个会话的队列都读不出；
+/// 借用「失败」，旧版只是把它显示成一条发送失败，字还在、能重试。
+pub const EDITING_FAILURE_KIND: &str = "editing";
+const EDITING_FAILED_PREFIX: &str = "editing:";
+/// 编辑中那条的原因，给不认识 [`EDITING_FAILURE_KIND`] 的旧页面看。
+const EDITING_MESSAGE: &str = "这条还没改完，先不发。点重试会照原样发出去。";
+/// 改着的那个页面这么久没人碰（不打字、不动鼠标、不触屏），就算走开了。页面关了、
+/// 刷新了、断网了、合上电脑了，都是「没有再报」，一条规则全管住。
+const EDIT_AWAY_AFTER: StdDuration = StdDuration::from_secs(120);
+
+/// 谁在改哪条（条目 id、编辑者），到什么时候没有新动静就算走开。
+type Editors = BTreeMap<(String, String), tokio::time::Instant>;
+
+/// 只在内存里：服务重启后没有记录，就都算走开，页面还开着的下一次动静会再报。
+static EDITORS: StdMutex<Editors> = StdMutex::new(BTreeMap::new());
+
+fn editors() -> std::sync::MutexGuard<'static, Editors> {
+    EDITORS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 除了 `except`，还有没有人在改这条。过期的不在这里清（清了，到点的那次就不知道
+/// 要不要通知），由 [`announce_when_away`] 清。
+fn someone_editing(item_id: &str, except: Option<&str>) -> bool {
+    let now = tokio::time::Instant::now();
+    editors().iter().any(|((item, editor), until)| {
+        item == item_id && Some(editor.as_str()) != except && *until > now
+    })
+}
+
+/// 这条不用再管谁在改了（保存了、照原样发了、删了）。
+fn forget_editors(item_id: &str) {
+    editors().retain(|(item, _), _| item != item_id);
+}
+
+/// 到 `until` 还没有新动静：这个编辑者算走开了，告诉各窗口重读一遍（侧栏要标上
+/// 「等你」）。期间又动过、保存了、取消了的不归这次管。
+async fn announce_when_away(
+    conn: DatabaseConnection,
+    emitter: EventEmitter,
+    conversation_id: i32,
+    key: (String, String),
+    until: tokio::time::Instant,
+) {
+    tokio::time::sleep_until(until).await;
+    let away = {
+        let mut editors = editors();
+        let away = editors.get(&key) == Some(&until);
+        if away {
+            editors.remove(&key);
+        }
+        away
+    };
+    if away {
+        announce_message_queue(&conn, &emitter, conversation_id).await;
+    }
+}
+
+/// 失败种类是不是「编辑中」。
+fn is_editing_kind(kind: Option<&str>) -> bool {
+    kind.is_some_and(|k| k == EDITING_FAILURE_KIND || k.starts_with(EDITING_FAILED_PREFIX))
+}
+
+fn is_editing(row: &message_queue_item::Model) -> bool {
+    row.status == MessageQueueStatus::Failed && is_editing_kind(row.failure_kind.as_deref())
+}
+
+/// 内容的指纹：保存时拿它认出别处有没有先改掉。不用 `updated_at`：排序也会动它。
+fn content_fingerprint(row: &message_queue_item::Model) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(row.content.as_bytes()))
+}
+
+/// 开始编辑的参数。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeginMessageEditParams {
+    pub id: String,
+    /// 哪个标签页在改，它自己编的编号。
+    pub editor: String,
+    /// 只是报「还在改」：已经不在编辑中的（别处照原样发了、放回去了）不再标回去。
+    #[serde(default)]
+    pub renew: bool,
+}
+
+/// 开始编辑的结果。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageEdit {
+    pub item: QueuedUserMessage,
+    /// 内容的指纹，保存、取消时带回来。
+    pub base: String,
+    /// 点开之前就已经停着：别处在改，或者上次没改完。
+    pub was_held: bool,
+    /// 别处这一会儿也在改。
+    pub elsewhere: bool,
+}
+
+/// 开始编辑：标成编辑中，先不发。正在发、已经发出、不认识的返回 `None`。
+///
+/// 和自动发送的竞争：标「正在发」之前会在同一把锁里核对它还是排队中
+/// （`transition_head`），所以这里标上以后就不会再发出去。
+pub async fn begin_message_queue_edit_core(
+    conn: &DatabaseConnection,
+    emitter: &EventEmitter,
+    params: BeginMessageEditParams,
+) -> Result<Option<MessageEdit>, AppCommandError> {
+    validate_item_id(&params.id)?;
+    validate_item_id(&params.editor)?;
+    let key = (params.id, params.editor);
+    let guard = QUEUE_LOCK.lock().await;
+    let row = message_queue_item::Entity::find_by_id(key.0.clone())
+        .one(conn)
+        .await
+        .map_err(db_err)?
+        .filter(|row| {
+            matches!(
+                row.status,
+                MessageQueueStatus::Queued | MessageQueueStatus::Failed
+            )
+        })
+        .filter(|row| !params.renew || is_editing(row));
+    let Some(row) = row else {
+        editors().remove(&key);
+        return Ok(None);
+    };
+    let was_held = is_editing(&row);
+    let elsewhere = someone_editing(&key.0, Some(&key.1));
+    let was_away = !someone_editing(&key.0, None);
+    let row = if was_held {
+        row
+    } else {
+        let failed = row.status == MessageQueueStatus::Failed;
+        let kind = if failed {
+            let original = row.failure_kind.as_deref().unwrap_or(SEND_FAILURE_KIND);
+            format!("{EDITING_FAILED_PREFIX}{original}")
+        } else {
+            EDITING_FAILURE_KIND.to_string()
+        };
+        let mut active: message_queue_item::ActiveModel = row.into();
+        active.status = Set(MessageQueueStatus::Failed);
+        active.failure_kind = Set(Some(kind));
+        if !failed {
+            active.failure_message = Set(Some(EDITING_MESSAGE.to_string()));
+        }
+        active.updated_at = Set(Utc::now());
+        active.update(conn).await.map_err(db_err)?
+    };
+    let until = tokio::time::Instant::now() + EDIT_AWAY_AFTER;
+    editors().insert(key.clone(), until);
+    drop(guard);
+    let conversation_id = row.conversation_id;
+    tokio::spawn(announce_when_away(
+        conn.clone(),
+        emitter.clone(),
+        conversation_id,
+        key,
+        until,
+    ));
+    // 刚停下，或者走开了又回来：队列、侧栏都要跟着变
+    if !was_held || was_away {
+        announce_message_queue(conn, emitter, conversation_id).await;
+    }
+    Ok(Some(MessageEdit {
+        base: content_fingerprint(&row),
+        item: to_message(row),
+        was_held,
+        elsewhere,
+    }))
+}
+
+/// 怎么结束编辑。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FinishEditAction {
+    /// 保存：换成改过的内容，回到排队中，位置不变。
+    Save,
+    /// 取消：放回点开之前的样子（排队中，或者原来的失败）。
+    Release,
+    /// 走开：还停着，只是这个编辑者不改了。
+    Leave,
+}
+
+/// 结束编辑的参数。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishMessageEditParams {
+    pub id: String,
+    pub editor: String,
+    /// 开始编辑时给的 [`MessageEdit::base`]。
+    pub base: String,
+    pub action: FinishEditAction,
+    /// 改过的内容，只有保存时有。
+    #[serde(default)]
+    pub blocks: Option<Vec<PromptInputBlock>>,
+}
+
+/// 结束编辑的结果。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishedMessageEdit {
+    /// 照做了没有。保存时为 `false`：别处先改掉了、发走了或者删了，这次的内容没收。
+    pub applied: bool,
+    /// 那条现在的样子；已经没有了就是 `None`。
+    pub item: Option<QueuedUserMessage>,
+}
+
+/// 结束编辑：保存、取消或者走开。
+///
+/// 两边同时改时先保存的算数：内容和开始编辑时不一样了，后来的保存不收、不覆盖。
+/// 别处还在改时取消不放回去，不然那边改到一半就发出去了。
+pub async fn finish_message_queue_edit_core(
+    conn: &DatabaseConnection,
+    emitter: &EventEmitter,
+    uploads_root: &Path,
+    params: FinishMessageEditParams,
+) -> Result<FinishedMessageEdit, AppCommandError> {
+    validate_item_id(&params.id)?;
+    let guard = QUEUE_LOCK.lock().await;
+    editors().remove(&(params.id.clone(), params.editor.clone()));
+    let Some(row) = message_queue_item::Entity::find_by_id(params.id.clone())
+        .one(conn)
+        .await
+        .map_err(db_err)?
+    else {
+        return Ok(FinishedMessageEdit {
+            applied: false,
+            item: None,
+        });
+    };
+    let conversation_id = row.conversation_id;
+    let unchanged = content_fingerprint(&row) == params.base;
+    let applies = unchanged
+        && match params.action {
+            FinishEditAction::Save => matches!(
+                row.status,
+                MessageQueueStatus::Queued | MessageQueueStatus::Failed
+            ),
+            FinishEditAction::Release => is_editing(&row) && !someone_editing(&row.id, None),
+            FinishEditAction::Leave => false,
+        };
+    let row = if !applies {
+        row
+    } else if params.action == FinishEditAction::Save {
+        let blocks = params.blocks.unwrap_or_default();
+        let content = match edited_content(conn, uploads_root, &row, blocks).await {
+            Ok(content) => content,
+            Err(e) => {
+                // 没收：那条还停着，这边也不改了，侧栏要跟着变
+                drop(guard);
+                announce_message_queue(conn, emitter, conversation_id).await;
+                return Err(e);
+            }
+        };
+        forget_editors(&row.id);
+        let mut active: message_queue_item::ActiveModel = row.into();
+        active.content = Set(content);
+        active.status = Set(MessageQueueStatus::Queued);
+        active.failure_kind = Set(None);
+        active.failure_message = Set(None);
+        active.updated_at = Set(Utc::now());
+        active.update(conn).await.map_err(db_err)?
+    } else {
+        let original = row
+            .failure_kind
+            .as_deref()
+            .and_then(|k| k.strip_prefix(EDITING_FAILED_PREFIX))
+            .map(String::from);
+        let mut active: message_queue_item::ActiveModel = row.into();
+        if original.is_none() {
+            active.status = Set(MessageQueueStatus::Queued);
+            active.failure_message = Set(None);
+        }
+        active.failure_kind = Set(original);
+        active.updated_at = Set(Utc::now());
+        active.update(conn).await.map_err(db_err)?
+    };
+    drop(guard);
+    announce_message_queue(conn, emitter, conversation_id).await;
+    Ok(FinishedMessageEdit {
+        applied: applies || params.action == FinishEditAction::Leave,
+        item: (row.status != MessageQueueStatus::Sent).then(|| to_message(row)),
+    })
+}
+
+/// 保存编辑：查上限（这条原来的附件不算进会话合计），内联图片写成文件，返回要存的
+/// 内容。原来的图片可能还在用，所以新图写进单独的子目录，不和它们抢文件名；
+/// 不再用的旧图等这条删掉、过期时跟着整个目录清。
+async fn edited_content(
+    conn: &DatabaseConnection,
+    uploads_root: &Path,
+    row: &message_queue_item::Model,
+    mut blocks: Vec<PromptInputBlock>,
+) -> Result<String, AppCommandError> {
+    let mut total = check_item_limits(&blocks).await?;
+    for other in active_rows(conn, row.conversation_id).await? {
+        if other.id != row.id {
+            let existing: Vec<PromptInputBlock> =
+                serde_json::from_str(&other.content).unwrap_or_default();
+            total = total.saturating_add(attachment_bytes(&existing).await);
+        }
+    }
+    if total > MAX_CONVERSATION_ATTACHMENT_BYTES {
+        return Err(AppCommandError::invalid_input(format!(
+            "这个会话排队消息的附件合计会超过 {} MiB，等前面的发出去再改。",
+            mib(MAX_CONVERSATION_ATTACHMENT_BYTES)
+        )));
+    }
+    let dir = item_dir(uploads_root, row.conversation_id, &row.id)
+        .join(format!("edit-{}", uuid::Uuid::new_v4()));
+    externalize_inline_images(&mut blocks, &dir).await?;
+    serde_json::to_string(&blocks)
+        .map_err(|e| AppCommandError::invalid_input(format!("排队消息的内容写不进去：{e}")))
+}
+
+/// 停在没改完的那条上、等用户回来的会话，补进侧栏「等你」的名单
+/// （`acp_list_awaiting_user`）。自动发送没起来（测试里）就不补。
+pub async fn append_unfinished_edits(entries: &mut Vec<crate::acp::types::AwaitingUserEntry>) {
+    let Some(pump) = PUMP.get() else {
+        return;
+    };
+    for conversation_id in pump.waiting_on_edit().await {
+        if entries.iter().any(|e| e.conversation_id == conversation_id) {
+            continue;
+        }
+        entries.push(crate::acp::types::AwaitingUserEntry {
+            conversation_id,
+            external_id: None,
+            kind: crate::acp::types::AwaitingUserKind::Question,
+            tool_call: None,
+            queue_edit: true,
+        });
+    }
 }
 
 // -------- 自动发送 -------------------------------------------------------------
@@ -1179,6 +1523,34 @@ impl UserQueuePump {
         }
     }
 
+    /// 队首停在没改完的那条上、没人正在改、会话又闲着的会话：后面的都在等，要让人
+    /// 看得出来（[`append_unfinished_edits`]）。这一轮还在跑、在等批准的不算。
+    async fn waiting_on_edit(&self) -> Vec<i32> {
+        let held = message_queue_item::Entity::find()
+            .filter(message_queue_item::Column::Status.eq(MessageQueueStatus::Failed))
+            .filter(message_queue_item::Column::FailureKind.starts_with(EDITING_FAILURE_KIND))
+            .all(&self.conn)
+            .await;
+        let held: BTreeSet<i32> = match held {
+            Ok(rows) => rows.iter().map(|r| r.conversation_id).collect(),
+            Err(e) => {
+                tracing::warn!("[message-queue] could not list items under edit: {e}");
+                return Vec::new();
+            }
+        };
+        let mut waiting = Vec::new();
+        for conversation_id in held {
+            let stopped = self
+                .head(conversation_id)
+                .await
+                .is_some_and(|h| is_editing(&h) && !someone_editing(&h.id, None));
+            if stopped && !self.driver.now(conversation_id).await.busy() {
+                waiting.push(conversation_id);
+            }
+        }
+        waiting
+    }
+
     /// 一个会话的任务：队首排队中、会话空着就发；队首失败（等用户点重试）或者队列
     /// 空了就退出，之后队列一变再起。
     async fn pump(self: Arc<Self>, conversation_id: i32) {
@@ -1543,6 +1915,51 @@ pub async fn retry_message_queue_item(
 ) -> Result<bool, AppCommandError> {
     let emitter = EventEmitter::from_app(&app);
     retry_message_queue_item_core(&db.conn, &emitter, &id).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn begin_message_queue_edit(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, crate::db::AppDatabase>,
+    id: String,
+    editor: String,
+    renew: Option<bool>,
+) -> Result<Option<MessageEdit>, AppCommandError> {
+    let emitter = EventEmitter::from_app(&app);
+    let params = BeginMessageEditParams {
+        id,
+        editor,
+        renew: renew.unwrap_or_default(),
+    };
+    begin_message_queue_edit_core(&db.conn, &emitter, params).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn finish_message_queue_edit(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, crate::db::AppDatabase>,
+    id: String,
+    editor: String,
+    base: String,
+    action: FinishEditAction,
+    blocks: Option<Vec<PromptInputBlock>>,
+) -> Result<FinishedMessageEdit, AppCommandError> {
+    let emitter = EventEmitter::from_app(&app);
+    finish_message_queue_edit_core(
+        &db.conn,
+        &emitter,
+        &crate::paths::codeg_uploads_root(),
+        FinishMessageEditParams {
+            id,
+            editor,
+            base,
+            action,
+            blocks,
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -2390,17 +2807,44 @@ mod tests {
         }
     }
 
-    /// 等条件成立，最多 2 秒（自动发送在别的任务里跑）。
+    /// 等一件事发生的上限：只有真的不会发生时才会等满，机器再忙也够。
+    const PATIENCE: StdDuration = StdDuration::from_secs(30);
+
+    /// 等条件成立（自动发送在别的任务里跑）。
     async fn eventually(what: &str, cond: impl Fn() -> bool) {
-        for _ in 0..400 {
-            if cond() {
-                return;
-            }
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while !cond() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for: {what}"
+            );
             tokio::time::sleep(StdDuration::from_millis(5)).await;
         }
-        panic!("timed out waiting for: {what}");
     }
 
+    /// 等 `id` 这条在库里变成 `want`：发送、失败以后还要写库，假 driver 上看不出写完没有。
+    async fn until_status(conn: &DatabaseConnection, id: &str, want: MessageQueueStatus) {
+        let deadline = std::time::Instant::now() + PATIENCE;
+        loop {
+            let got = message_queue_item::Entity::find_by_id(id.to_string())
+                .one(conn)
+                .await
+                .unwrap()
+                .unwrap()
+                .status;
+            if got == want {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{id} stayed {got:?}, want {want:?}"
+            );
+            tokio::time::sleep(StdDuration::from_millis(5)).await;
+        }
+    }
+
+    /// 等一会儿，确认不该发生的没发生（机器慢只会看漏，不会假红）。等一件该发生的事
+    /// 用 [`eventually`]、[`until_status`]。
     async fn settle() {
         tokio::time::sleep(StdDuration::from_millis(40)).await;
     }
@@ -2429,9 +2873,9 @@ mod tests {
                 format!("send conn-{c} {c} one one Some(Sending)"),
             ]
         );
-        settle().await;
-        assert_eq!(f.status("one").await, MessageQueueStatus::Sent);
+        until_status(&f.db.conn, "one", MessageQueueStatus::Sent).await;
         assert_eq!(ids(&f.list().await), ["two"]);
+        settle().await;
         assert_eq!(f.driver.sends().len(), 1, "the second waits for that turn");
 
         f.driver.end_turn(c);
@@ -2441,7 +2885,7 @@ mod tests {
             format!("send conn-{c} {c} two two Some(Sending)"),
             "no mode recorded: the mode is left alone"
         );
-        settle().await;
+        until_status(&f.db.conn, "two", MessageQueueStatus::Sent).await;
         assert!(f.list().await.is_empty());
     }
 
@@ -2470,7 +2914,9 @@ mod tests {
         f.live(false);
         *f.driver.busy_once.lock().unwrap() = true;
         f.enqueue("b", None).await;
-        settle().await;
+        let d = f.driver.clone();
+        eventually("refused as busy", || !*d.busy_once.lock().unwrap()).await;
+        until_status(&f.db.conn, "b", MessageQueueStatus::Queued).await;
         assert!(f.driver.sends().is_empty());
         let list = f.list().await;
         assert_eq!(ids(&list), ["b"]);
@@ -2478,7 +2924,6 @@ mod tests {
         assert_eq!(list[0].failure_kind, None);
 
         f.driver.end_turn(c);
-        let d = f.driver.clone();
         eventually("sent on the next wake", || d.sends().len() == 1).await;
     }
 
@@ -2531,7 +2976,7 @@ mod tests {
         });
         f.enqueue("a", None).await;
         f.enqueue("b", None).await;
-        settle().await;
+        until_status(&f.db.conn, "a", MessageQueueStatus::Failed).await;
         let list = f.list().await;
         assert_eq!(ids(&list), ["a", "b"]);
         assert_eq!(list[0].status, MessageQueueStatus::Failed);
@@ -2602,7 +3047,7 @@ mod tests {
         *f.driver.resume_failure.lock().unwrap() =
             Some(QueueFailure::send("接不上会话：agent exited"));
         f.enqueue("x", None).await;
-        settle().await;
+        until_status(&f.db.conn, "x", MessageQueueStatus::Failed).await;
         let list = f.list().await;
         assert_eq!(list[0].status, MessageQueueStatus::Failed);
         assert_eq!(list[0].failure_kind.as_deref(), Some("send_failed"));
@@ -2615,7 +3060,7 @@ mod tests {
         g.live(false);
         *g.driver.mode_failure.lock().unwrap() = Some(QueueFailure::send("切换模式失败"));
         g.enqueue("y", Some("plan")).await;
-        settle().await;
+        until_status(&g.db.conn, "y", MessageQueueStatus::Failed).await;
         let list = g.list().await;
         assert_eq!(list[0].status, MessageQueueStatus::Failed);
         assert_eq!(list[0].failure_message.as_deref(), Some("切换模式失败"));
@@ -3019,8 +3464,7 @@ mod tests {
         f.driver.end_turn(c);
         let d = f.driver.clone();
         eventually("sent", || d.sends().len() == 1).await;
-        settle().await;
-        assert!(!dir.exists(), "files go once the message is sent");
+        eventually("files go once the message is sent", || !dir.exists()).await;
     }
 
     /// 完成标准 8：写入两条（加一条「正在发」）→ 重建服务（同一个库）→ 两条按顺序
@@ -3078,6 +3522,7 @@ mod tests {
         driver.end_turn(conv);
         eventually("second sent", || d.sends().len() == 2).await;
         assert!(driver.sends()[1].contains(" second second "));
+        until_status(&db.conn, "second", MessageQueueStatus::Sent).await;
         driver.end_turn(conv);
         settle().await;
         assert_eq!(driver.sends().len(), 2, "the in-flight one is not resent");
@@ -3088,6 +3533,318 @@ mod tests {
             list[0].failure_message.as_deref(),
             Some(RESTART_FAILURE_MESSAGE)
         );
+    }
+
+    // -------- 编辑中的那条 --------
+
+    /// 谁在改哪条的记录是全进程一份：条目 id 每个测试自己编。
+    fn edit_item_id() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
+    async fn begin(f: &PumpFixture, id: &str, editor: &str, renew: bool) -> Option<MessageEdit> {
+        let edit = begin_message_queue_edit_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            BeginMessageEditParams {
+                id: id.to_string(),
+                editor: editor.to_string(),
+                renew,
+            },
+        )
+        .await
+        .expect("begin edit");
+        f.pump.kick(f.conv);
+        edit
+    }
+
+    async fn finish(
+        f: &PumpFixture,
+        id: &str,
+        editor: &str,
+        base: &str,
+        action: FinishEditAction,
+        blocks: Option<Vec<PromptInputBlock>>,
+    ) -> Result<FinishedMessageEdit, AppCommandError> {
+        let done = finish_message_queue_edit_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            f.root.path(),
+            FinishMessageEditParams {
+                id: id.to_string(),
+                editor: editor.to_string(),
+                base: base.to_string(),
+                action,
+                blocks,
+            },
+        )
+        .await;
+        f.pump.kick(f.conv);
+        done
+    }
+
+    /// 这个编辑者的两分钟到了。
+    fn walk_away(id: &str, editor: &str) {
+        let key = (id.to_string(), editor.to_string());
+        *editors().get_mut(&key).expect("is editing") = tokio::time::Instant::now();
+    }
+
+    /// 编辑中的留在队列里：这一轮结束了也不发，后面的也等着；保存以后发改过的，
+    /// 再发后面的。
+    #[tokio::test]
+    async fn item_under_edit_stays_and_holds_the_queue_until_saved() {
+        let f = pump_fixture().await;
+        let (c, a, b) = (f.conv, edit_item_id(), edit_item_id());
+        f.live(true);
+        f.enqueue(&a, None).await;
+        f.enqueue(&b, None).await;
+        let edit = begin(&f, &a, "tab", false).await.expect("editable");
+        assert!(!edit.was_held && !edit.elsewhere, "{edit:?}");
+        assert_eq!(edit.item.blocks, text(&a));
+
+        f.driver.end_turn(c);
+        settle().await;
+        assert!(f.driver.sends().is_empty(), "{:?}", f.driver.sends());
+        let list = f.list().await;
+        assert_eq!(ids(&list), [a.as_str(), b.as_str()]);
+        assert_eq!(list[0].status, MessageQueueStatus::Failed);
+        assert_eq!(list[0].failure_kind.as_deref(), Some(EDITING_FAILURE_KIND));
+
+        let saved = finish(
+            &f,
+            &a,
+            "tab",
+            &edit.base,
+            FinishEditAction::Save,
+            Some(text("changed")),
+        )
+        .await
+        .unwrap();
+        assert!(saved.applied);
+        let d = f.driver.clone();
+        eventually("the edited one goes out", || d.sends().len() == 1).await;
+        assert!(f.driver.sends()[0].contains(&format!(" {a} changed ")));
+        until_status(&f.db.conn, &a, MessageQueueStatus::Sent).await;
+        f.driver.end_turn(c);
+        eventually("then the one behind it", || d.sends().len() == 2).await;
+        assert!(f.driver.sends()[1].contains(&format!(" {b} {b} ")));
+    }
+
+    /// 取消：放回点开之前的样子。排队中的照原样发；原来就失败的还是原来的失败。
+    #[tokio::test]
+    async fn releasing_an_edit_restores_what_it_was() {
+        let f = pump_fixture().await;
+        let (a, b) = (edit_item_id(), edit_item_id());
+        f.live(true);
+        f.enqueue(&a, None).await;
+        let mut failed = params(f.conv, &b, text("b"));
+        failed.failure_kind = Some("auth".into());
+        failed.failure_message = Some("请先登录".into());
+        enqueue_message_core(&f.db.conn, &EventEmitter::Noop, f.root.path(), failed)
+            .await
+            .unwrap();
+        for id in [&a, &b] {
+            let edit = begin(&f, id, "tab", false).await.expect("editable");
+            let done = finish(&f, id, "tab", &edit.base, FinishEditAction::Release, None)
+                .await
+                .unwrap();
+            assert!(done.applied);
+        }
+        let list = f.list().await;
+        assert_eq!(list[0].status, MessageQueueStatus::Queued);
+        assert_eq!(list[0].failure_kind, None);
+        assert_eq!(list[0].failure_message, None);
+        assert_eq!(list[1].status, MessageQueueStatus::Failed);
+        assert_eq!(list[1].failure_kind.as_deref(), Some("auth"));
+        assert_eq!(list[1].failure_message.as_deref(), Some("请先登录"));
+    }
+
+    /// 两边同时改：先保存的算数，后保存的不收、不覆盖；别处还在改时取消不放回去。
+    #[tokio::test]
+    async fn the_first_save_wins_and_the_later_one_is_refused() {
+        let f = pump_fixture().await;
+        let a = edit_item_id();
+        f.live(true);
+        f.enqueue(&a, None).await;
+        let one = begin(&f, &a, "one", false).await.expect("editable");
+        let two = begin(&f, &a, "two", false).await.expect("editable");
+        assert!(two.was_held && two.elsewhere, "{two:?}");
+        assert_eq!(one.base, two.base);
+
+        let cancelled = finish(&f, &a, "one", &one.base, FinishEditAction::Release, None)
+            .await
+            .unwrap();
+        assert!(!cancelled.applied, "two is still at it");
+        assert!(is_editing_kind(f.list().await[0].failure_kind.as_deref()));
+
+        let one = begin(&f, &a, "one", false).await.expect("editable");
+        let first = Some(text("from one"));
+        let saved = finish(&f, &a, "one", &one.base, FinishEditAction::Save, first)
+            .await
+            .unwrap();
+        assert!(saved.applied);
+        assert_eq!(begin(&f, &a, "two", true).await, None, "no longer held");
+        let late = Some(text("from two"));
+        let refused = finish(&f, &a, "two", &two.base, FinishEditAction::Save, late)
+            .await
+            .unwrap();
+        assert!(!refused.applied);
+        assert_eq!(refused.item.expect("still queued").blocks, text("from one"));
+        assert_eq!(f.list().await[0].blocks, text("from one"));
+    }
+
+    /// 已经发出去的：开不了编辑，存不回来；不认识的也一样。
+    #[tokio::test]
+    async fn an_item_already_out_can_not_be_edited() {
+        let f = pump_fixture().await;
+        let a = edit_item_id();
+        f.live(false);
+        f.enqueue(&a, None).await;
+        until_status(&f.db.conn, &a, MessageQueueStatus::Sent).await;
+        assert_eq!(begin(&f, &a, "tab", false).await, None);
+        let late = Some(text("late"));
+        let done = finish(&f, &a, "tab", "x", FinishEditAction::Save, late)
+            .await
+            .unwrap();
+        assert_eq!((done.applied, done.item), (false, None));
+        assert_eq!(begin(&f, &edit_item_id(), "tab", false).await, None);
+        assert_eq!(f.driver.sends().len(), 1);
+    }
+
+    /// 重启：编辑中的还停着，不自动发、不当成发到一半的；照原样发就发原来的内容。
+    #[tokio::test]
+    async fn restart_keeps_an_item_under_edit() {
+        let f = pump_fixture().await;
+        let a = edit_item_id();
+        f.live(true);
+        f.enqueue(&a, None).await;
+        begin(&f, &a, "tab", false).await.expect("editable");
+        recover_message_queue_on_startup(&f.db.conn, f.root.path())
+            .await
+            .unwrap();
+        f.driver.end_turn(f.conv);
+        f.pump.kick_all_queued().await;
+        settle().await;
+        assert!(f.driver.sends().is_empty());
+        assert_eq!(
+            f.list().await[0].failure_kind.as_deref(),
+            Some(EDITING_FAILURE_KIND)
+        );
+
+        assert!(
+            retry_message_queue_item_core(&f.db.conn, &EventEmitter::Noop, &a)
+                .await
+                .unwrap()
+        );
+        f.pump.kick(f.conv);
+        let d = f.driver.clone();
+        eventually("sent as it was", || d.sends().len() == 1).await;
+        assert!(f.driver.sends()[0].contains(&format!(" {a} {a} ")));
+    }
+
+    /// 侧栏「等你」：停在队首、没人在改、会话闲着才算；正在改的、这一轮还在跑的、
+    /// 前面还有别的在等的都不算。
+    #[tokio::test]
+    async fn a_conversation_stopped_on_an_unfinished_edit_waits_for_the_user() {
+        let f = pump_fixture().await;
+        let (c, a, b) = (f.conv, edit_item_id(), edit_item_id());
+        f.live(true);
+        f.enqueue(&a, None).await;
+        f.enqueue(&b, None).await;
+        begin(&f, &b, "tab", false).await.expect("editable");
+        walk_away(&b, "tab");
+        // 等自动发送看完这一眼：不然它会赶上下面这一下，把队首发出去
+        settle().await;
+        f.driver.set(c, |n| n.running = false);
+        assert!(f.pump.waiting_on_edit().await.is_empty(), "not the head");
+
+        f.driver.set(c, |n| n.running = true);
+        begin(&f, &a, "tab", false).await.expect("editable");
+        f.driver.set(c, |n| n.running = false);
+        assert!(f.pump.waiting_on_edit().await.is_empty(), "being edited");
+
+        walk_away(&a, "tab");
+        assert_eq!(f.pump.waiting_on_edit().await, [c]);
+        f.driver.set(c, |n| n.running = true);
+        assert!(f.pump.waiting_on_edit().await.is_empty(), "turn running");
+        f.driver.set(c, |n| n.running = false);
+
+        // 回来接着动了一下
+        begin(&f, &a, "tab", true).await.expect("still held");
+        assert!(f.pump.waiting_on_edit().await.is_empty(), "back at it");
+        finish(&f, &a, "tab", "", FinishEditAction::Leave, None)
+            .await
+            .unwrap();
+        assert_eq!(f.pump.waiting_on_edit().await, [c], "left it unfinished");
+    }
+
+    /// 走开的那一刻要通知各窗口重读；期间又动过的，原来那次到点不通知。
+    #[tokio::test]
+    async fn walking_away_is_announced_once() {
+        let f = pump_fixture().await;
+        let a = edit_item_id();
+        f.live(true);
+        f.enqueue(&a, None).await;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut events = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+        let key = (a.clone(), "tab".to_string());
+        let old = tokio::time::Instant::now();
+        let newer = old + StdDuration::from_millis(1);
+        editors().insert(key.clone(), newer);
+        let conn = f.db.conn.clone();
+        announce_when_away(conn.clone(), emitter.clone(), f.conv, key.clone(), old).await;
+        assert!(events.try_recv().is_err(), "touched since");
+        assert!(editors().contains_key(&key));
+        announce_when_away(conn, emitter, f.conv, key.clone(), newer).await;
+        assert_eq!(
+            events.try_recv().unwrap().channel,
+            MESSAGE_QUEUE_CHANGED_EVENT
+        );
+        assert!(!editors().contains_key(&key));
+    }
+
+    /// 保存时原来的图片还在用、又贴了一张新的：新图不能盖掉旧图（原来是先删目录
+    /// 再写，按序号命名不会撞）。内容不合规的不收，那条原样停着。
+    #[tokio::test]
+    async fn saving_an_edit_keeps_the_images_it_still_uses() {
+        let f = pump_fixture().await;
+        let a = edit_item_id();
+        f.live(true);
+        enqueue_message_core(
+            &f.db.conn,
+            &EventEmitter::Noop,
+            f.root.path(),
+            params(f.conv, &a, vec![inline_image(3)]),
+        )
+        .await
+        .unwrap();
+        let edit = begin(&f, &a, "tab", false).await.expect("editable");
+        let refused = finish(&f, &a, "tab", &edit.base, FinishEditAction::Save, None).await;
+        assert!(refused.is_err(), "an empty message is refused");
+        assert!(is_editing_kind(f.list().await[0].failure_kind.as_deref()));
+
+        // 新图排在前面，序号正好是旧图的文件名
+        let blocks = vec![inline_image(5), edit.item.blocks[0].clone()];
+        finish(
+            &f,
+            &a,
+            "tab",
+            &edit.base,
+            FinishEditAction::Save,
+            Some(blocks),
+        )
+        .await
+        .unwrap();
+        let sizes: Vec<u64> = f.list().await[0]
+            .blocks
+            .iter()
+            .map(|block| match block_attachment(block) {
+                Some((Attachment::File(path), _)) => std::fs::metadata(path).unwrap().len(),
+                _ => panic!("saved as a file: {block:?}"),
+            })
+            .collect();
+        assert_eq!(sizes, [5, 3]);
     }
 
     #[test]

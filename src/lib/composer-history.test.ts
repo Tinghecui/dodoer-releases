@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  looksAlreadySent,
   stepComposerHistory,
   userPromptHistory,
   type HistoryStep,
@@ -137,5 +138,27 @@ describe("stepComposerHistory", () => {
       index: null,
       enters: false,
     })
+  })
+})
+
+describe("looksAlreadySent", () => {
+  const long =
+    "please go through every open pull request and write down what is left"
+
+  it("matches a prompt sent word for word, whitespace aside", () => {
+    expect(looksAlreadySent("go  left\n", ["first", "go left"])).toBe(true)
+  })
+
+  it("matches a long prompt that was written on after it was sent", () => {
+    expect(looksAlreadySent(`${long}\nalso the drafts`, [long])).toBe(true)
+  })
+
+  it("does not take a short prompt inside other words for a resend", () => {
+    expect(looksAlreadySent("go left, then stop", ["go left"])).toBe(false)
+  })
+
+  it("says nothing for an empty box or a session with no prompts", () => {
+    expect(looksAlreadySent("  ", [""])).toBe(false)
+    expect(looksAlreadySent(long, [])).toBe(false)
   })
 })

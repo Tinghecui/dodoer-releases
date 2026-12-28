@@ -14,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { sameEnv, usePanelUnsaved } from "@/components/settings/panel-unsaved"
 import type { AcpAgentInfo } from "@/lib/types"
 
 /** Kiro CLI's non-interactive sign-in (what its headless mode requires). */
@@ -80,6 +81,16 @@ export function KiroConfigPanel({
   )
   const [apiKey, setApiKey] = useState(() => agent.env[KIRO_API_KEY_ENV] ?? "")
   const [showKey, setShowKey] = useState(false)
+  usePanelUnsaved(
+    !sameEnv(
+      buildKiroEnv(agent.env, apiKey, mode),
+      buildKiroEnv(
+        agent.env,
+        agent.env[KIRO_API_KEY_ENV] ?? "",
+        kiroPermissionModeFromEnv(agent.env)
+      )
+    )
+  )
 
   const handleSave = useCallback(async () => {
     try {

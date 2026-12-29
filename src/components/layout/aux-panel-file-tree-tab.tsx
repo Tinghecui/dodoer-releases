@@ -20,6 +20,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
+import { useAuxTabActive } from "@/hooks/use-aux-tab-active"
 import { useTabStore } from "@/contexts/tab-context"
 import { useTerminalContext } from "@/contexts/terminal-context"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -1463,6 +1464,53 @@ export function FileTreeTab() {
     )
   }, [selectedTreePath, focusedTreePath, lastRevealPath, nodes])
 
+  // 从别处（顶栏搜索、文件标签、「在文件树里定位」）打开的文件，要把那一行
+  // 滚进视口（#3453）：几千个文件的目录里，排在后面的那一行选中了也看不到。
+  // 目标记在 ref 里，等那一行真的渲染出来（子项懒加载、上限调大都要几轮渲染）
+  // 并且面板这一页没被藏起来时才滚，滚过就清掉。用户在树里点的行本来就在
+  // 眼前，打开它不再滚（userPickedTreePathRef）。
+  const pendingScrollPathRef = useRef<string | null>(null)
+  const userPickedTreePathRef = useRef<string | null>(null)
+  useEffect(() => {
+    const picked = userPickedTreePathRef.current
+    userPickedTreePathRef.current = null
+    if (!selectedTreePath || picked === selectedTreePath) {
+      pendingScrollPathRef.current = null
+      return
+    }
+    pendingScrollPathRef.current = selectedTreePath
+  }, [selectedTreePath, folder?.path])
+  useEffect(() => {
+    if (!lastRevealPath) return
+    // 顶栏搜索打开子目录里的文件时，会同时定位它的父目录（只展开、不打开）。
+    // 这时要滚的是那个文件，不能被父目录盖掉、也不能滚回父目录。
+    if (selectedTreePath?.startsWith(`${lastRevealPath}/`)) {
+      pendingScrollPathRef.current = selectedTreePath
+      return
+    }
+    pendingScrollPathRef.current = lastRevealPath
+    // selectedTreePath 只用来判断父子关系，它变了由上一个 effect 处理。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastRevealPath])
+  // 文件页是不是在前台：页签是 forceMount 的，切到别的页时只是 CSS 藏起来
+  // （data-state="inactive"），不能看 hidden 属性。
+  const fileTreeTabActive = useAuxTabActive("file_tree")
+  // 不带依赖：每次渲染都试一次，没有要滚的目标时什么都不做。
+  useEffect(() => {
+    const path = pendingScrollPathRef.current
+    const container = treeContainerRef.current
+    if (!path || !container) return
+    // 文件页没在前台（被别的辅助面板页藏起来、或被整页的工作台盖住）时滚不动，
+    // 目标留着，切回文件页那次渲染再滚。
+    if (!fileTreeTabActive) return
+    const row = container.querySelector<HTMLElement>(
+      `[data-tree-row-path="${CSS.escape(path)}"]`
+    )
+    if (!row) return
+    row.scrollIntoView({ block: "center" })
+    pendingScrollPathRef.current = null
+  })
+
   const activeSessionTabId = useMemo(() => {
     const activeTab = tabs.find((tab) => tab.id === activeTabId)
     if (!activeTab) return null
@@ -1870,6 +1918,8 @@ export function FileTreeTab() {
     (path: string) => {
       // Focus any clicked row (file or directory); only files open a preview.
       setFocusedTreePath(path)
+      // 点的行就在眼前：打开它不再把树滚一遍（见上面的滚动 effect）。
+      userPickedTreePathRef.current = path
       // Home keyboard focus to the stable container so arrow keys work right
       // after a click, and a later re-render can't strand DOM focus on the
       // clicked row (which may unmount on lazy-load / git refresh).
@@ -1960,6 +2010,8 @@ export function FileTreeTab() {
           break
         case "open":
           focusTreeRow(action.path)
+          // 键盘打开的行已经滚进视口了，不再居中滚一遍。
+          userPickedTreePathRef.current = action.path
           void openFilePreview(action.path)
           break
         case "noop":

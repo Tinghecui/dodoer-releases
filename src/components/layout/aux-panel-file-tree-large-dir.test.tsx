@@ -16,6 +16,12 @@ import type { FileTreeNode } from "@/lib/types"
 const ROOT = "/tmp/fixture-repo"
 
 const activeFile = vi.hoisted(() => ({ path: null as string | null }))
+// 辅助面板的状态：面板开没开、前台是哪一页、有没有待定位的路径。
+const auxPanel = vi.hoisted(() => ({
+  isOpen: true,
+  activeTab: "file_tree" as string,
+  pendingRevealPath: null as string | null,
+}))
 
 const mocks = vi.hoisted(() => ({
   getFileTree: vi.fn(),
@@ -78,8 +84,12 @@ vi.mock("@/contexts/active-folder-context", () => ({
 
 vi.mock("@/contexts/aux-panel-context", () => ({
   useAuxPanelContext: () => ({
-    pendingRevealPath: null,
-    consumePendingRevealPath: vi.fn(),
+    isOpen: auxPanel.isOpen,
+    activeTab: auxPanel.activeTab,
+    pendingRevealPath: auxPanel.pendingRevealPath,
+    consumePendingRevealPath: () => {
+      auxPanel.pendingRevealPath = null
+    },
     setOpen: vi.fn(),
   }),
 }))
@@ -178,6 +188,9 @@ async function expandMany() {
 describe("文件树：很大的目录分批显示", () => {
   beforeEach(() => {
     activeFile.path = null
+    auxPanel.isOpen = true
+    auxPanel.activeTab = "file_tree"
+    auxPanel.pendingRevealPath = null
     mocks.getFileTree.mockReset()
     installBackend()
   })
@@ -232,5 +245,132 @@ describe("文件树：很大的目录分批显示", () => {
       () => expect(screen.queryByText(fileName(999))).not.toBeNull(),
       { timeout: 10_000 }
     )
+  })
+
+  it("从别处打开排在很后面的文件：文件树滚到那一行；点树里的行不再滚（#3453）", async () => {
+    const scrollSpy = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined)
+    try {
+      activeFile.path = `${ROOT}/many/${fileName(999)}`
+      const { rerender } = render(<FileTreeTab />)
+      await screen.findByText("many")
+      await expandMany()
+      await waitFor(
+        () => expect(screen.queryByText(fileName(999))).not.toBeNull(),
+        { timeout: 10_000 }
+      )
+      const target = document.querySelector(
+        `[data-tree-row-path="many/${fileName(999)}"]`
+      )
+      await waitFor(() =>
+        expect(
+          scrollSpy.mock.contexts.filter((el) => el === target)
+        ).toHaveLength(1)
+      )
+
+      // 再从别处换一个文件：滚到新的那一行
+      scrollSpy.mockClear()
+      activeFile.path = `${ROOT}/many/${fileName(10)}`
+      rerender(<FileTreeTab />)
+      const second = document.querySelector(
+        `[data-tree-row-path="many/${fileName(10)}"]`
+      )
+      await waitFor(() =>
+        expect(
+          scrollSpy.mock.contexts.filter((el) => el === second)
+        ).toHaveLength(1)
+      )
+
+      // 点树里的一行（它本来就在眼前）：打开它不再额外滚动
+      scrollSpy.mockClear()
+      const clicked = document.querySelector<HTMLElement>(
+        `[data-tree-row-path="many/${fileName(20)}"]`
+      )
+      if (!clicked) throw new Error("no row for file0020")
+      await act(async () => {
+        fireEvent.click(clicked)
+      })
+      activeFile.path = `${ROOT}/many/${fileName(20)}`
+      rerender(<FileTreeTab />)
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50))
+      })
+      expect(scrollSpy).not.toHaveBeenCalled()
+    } finally {
+      scrollSpy.mockRestore()
+    }
+  })
+
+  it("文件页不在前台时先不滚，切回文件页再滚（#3453）", async () => {
+    const scrollSpy = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined)
+    try {
+      // 辅助面板停在别的页：文件页还挂着（forceMount），只是看不见
+      auxPanel.activeTab = "git_changes"
+      activeFile.path = `${ROOT}/many/${fileName(999)}`
+      const { rerender } = render(<FileTreeTab />)
+      await screen.findByText("many")
+      await expandMany()
+      await waitFor(
+        () => expect(screen.queryByText(fileName(999))).not.toBeNull(),
+        { timeout: 10_000 }
+      )
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50))
+      })
+      expect(scrollSpy).not.toHaveBeenCalled()
+
+      // 切回文件页：这时才滚到那一行
+      auxPanel.activeTab = "file_tree"
+      rerender(<FileTreeTab />)
+      const target = document.querySelector(
+        `[data-tree-row-path="many/${fileName(999)}"]`
+      )
+      await waitFor(() =>
+        expect(
+          scrollSpy.mock.contexts.filter((el) => el === target)
+        ).toHaveLength(1)
+      )
+    } finally {
+      scrollSpy.mockRestore()
+    }
+  })
+
+  it("搜索打开子目录里的文件（同时定位父目录）：滚到文件，不滚回父目录（#3453）", async () => {
+    const scrollSpy = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined)
+    try {
+      // 顶栏搜索的做法：打开文件，同时对父目录 revealInFileTree(..., { open: false })
+      activeFile.path = `${ROOT}/many/${fileName(999)}`
+      auxPanel.pendingRevealPath = "many"
+      render(<FileTreeTab />)
+      await waitFor(
+        () => expect(screen.queryByText(fileName(999))).not.toBeNull(),
+        { timeout: 10_000 }
+      )
+      const target = document.querySelector(
+        `[data-tree-row-path="many/${fileName(999)}"]`
+      )
+      await waitFor(() =>
+        expect(
+          scrollSpy.mock.contexts.filter((el) => el === target)
+        ).toHaveLength(1)
+      )
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50))
+      })
+      const parentRow = document.querySelector('[data-tree-row-path="many"]')
+      expect(
+        scrollSpy.mock.contexts.filter((el) => el === parentRow)
+      ).toHaveLength(0)
+      // 最后一次滚的是文件那一行
+      const contexts = scrollSpy.mock.contexts
+      expect(contexts[contexts.length - 1]).toBe(target)
+    } finally {
+      scrollSpy.mockRestore()
+    }
   })
 })

@@ -28,12 +28,24 @@ vi.mock("sonner", () => ({
     success: vi.fn(),
     warning: vi.fn(),
     message: vi.fn(),
+    dismiss: vi.fn(),
   },
 }))
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string, params?: Record<string, unknown>) =>
     params ? `${key}:${JSON.stringify(params)}` : key,
+}))
+
+// 状态按钮的告警列表：按 key 记，和真的 AlertProvider 一样同 key 覆盖、收回删除。
+const alerts = vi.hoisted(() => new Map<string, string>())
+vi.mock("@/contexts/alert-context", () => ({
+  recordAlert: (input: { key?: string; message: string }) => {
+    if (input.key) alerts.set(input.key, input.message)
+  },
+  resolveAlert: (key: string) => {
+    alerts.delete(key)
+  },
 }))
 
 const sendPrompt = vi.fn()
@@ -77,7 +89,11 @@ vi.mock("@/hooks/use-connection", () => ({
   }),
 }))
 
-import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
+import {
+  queueAwaitsResend,
+  resolveWillResendAlert,
+  useConnectionLifecycle,
+} from "@/hooks/use-connection-lifecycle"
 
 function draft() {
   return {
@@ -104,6 +120,101 @@ async function flush() {
 describe("useConnectionLifecycle send-failure surfacing", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // 「会自动发出」的会话记在模块里，上一个用例留下的不带到下一个
+    resolveWillResendAlert("ctx-1")
+    alerts.clear()
+  })
+
+  // #3455：断网时发的进了排队区、告警写「连接恢复后会自动发出」；联网后排队区
+  // 自动重发成功，这条告警要跟着收掉，不能一直挂在状态按钮上。
+  it("takes the will-resend alert back once the resent message goes out", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    document.documentElement.lang = "zh-CN"
+    sendPrompt.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    const onSendFailed = vi.fn(() => "auto_resend" as const)
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft(), null, { onSendFailed })
+      await flush()
+    })
+    expect(alerts.get("send-failed:ctx-1")).toContain("连接恢复后会自动发出")
+
+    sendPrompt.mockResolvedValueOnce(undefined)
+    await act(async () => {
+      result.current.handleSend(draft(), null, { onSendFailed })
+      await flush()
+    })
+    expect(alerts.has("send-failed:ctx-1")).toBe(false)
+    document.documentElement.lang = ""
+    consoleError.mockRestore()
+  })
+
+  // #3455 返工：已保存的会话由服务端排队区重发，不再经过 handleSend；面板在
+  // 排队区里没有等着发的消息了（或服务器回传收到了）时收掉这条告警。
+  it("lets the panel take the will-resend alert back when the server queue sent it", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    sendPrompt.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    const onSendFailed = vi.fn(() => "auto_resend" as const)
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft(), null, { onSendFailed })
+      await flush()
+    })
+    expect(alerts.has("send-failed:ctx-1")).toBe(true)
+
+    resolveWillResendAlert("ctx-1")
+    expect(alerts.has("send-failed:ctx-1")).toBe(false)
+    consoleError.mockRestore()
+  })
+
+  it("leaves a plain send failure's alert when the panel clears will-resend ones", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    sendPrompt.mockRejectedValueOnce({
+      code: "http_error",
+      message: "HTTP 413",
+    })
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft())
+      await flush()
+    })
+    resolveWillResendAlert("ctx-1")
+    expect(alerts.get("send-failed:ctx-1")).toContain("HTTP 413")
+    consoleError.mockRestore()
+  })
+
+  it("counts queued and offline-failed messages as still waiting to go out", () => {
+    expect(queueAwaitsResend([])).toBe(false)
+    expect(queueAwaitsResend([{ failed: false }])).toBe(true)
+    expect(queueAwaitsResend([{ failed: true, failure: "offline" }])).toBe(true)
+    expect(queueAwaitsResend([{ failed: true, failure: "send_failed" }])).toBe(
+      false
+    )
+  })
+
+  // 没说会自动发出的失败（服务器拒收这类）不是这次发出去的那条，告警留着。
+  it("keeps a plain send failure's alert after a later send succeeds", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    sendPrompt.mockRejectedValueOnce({
+      code: "http_error",
+      message: "HTTP 413",
+    })
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft())
+      await flush()
+    })
+    sendPrompt.mockResolvedValueOnce(undefined)
+    await act(async () => {
+      result.current.handleSend(draft())
+      await flush()
+    })
+    expect(alerts.get("send-failed:ctx-1")).toContain("HTTP 413")
+    consoleError.mockRestore()
   })
 
   it("toasts a structured backend error with its message", async () => {

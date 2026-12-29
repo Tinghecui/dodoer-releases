@@ -11,7 +11,7 @@ import {
   isServerUnreachableError,
   toErrorMessage,
 } from "@/lib/app-error"
-import { notify } from "@/lib/notify"
+import { notify, resolveNotification } from "@/lib/notify"
 import { onTransportReady } from "@/lib/platform"
 import {
   isConnectionBusy,
@@ -38,6 +38,36 @@ export type SendFailedCallback = (
   error: unknown,
   info?: { uncertain: boolean }
 ) => "delivered" | "auto_resend" | void
+
+/**
+ * #3455：告警列表里 `send-failed:<contextKey>` 现在挂的是「连接恢复后会自动
+ * 发出」的那几个会话。排队区重发成功（或确认已送到）时收掉这条；别的失败
+ * （服务器拒收、图片太大）说的是另一条没发出的消息，后来发成功也不收。
+ * 放在模块里：切走再切回来钩子会重新挂载，告警列表却还在。
+ */
+const willResendAlerts = new Set<string>()
+
+/**
+ * #3455：收掉这个会话「连接恢复后会自动发出」的告警（挂着别的发送失败告警的
+ * 不动）。已保存的会话由服务端排队区发（#2745），重发成功不经过 handleSend，
+ * 由会话面板在排队区里没有等着重发的消息、或服务器回传确认收到时调用。
+ */
+export function resolveWillResendAlert(contextKey: string): void {
+  if (willResendAlerts.delete(contextKey)) {
+    resolveNotification(`send-failed:${contextKey}`)
+  }
+}
+
+/**
+ * #3455：排队区里还有等着发出去的消息：没标失败的（在排队、交给服务端了还没
+ * 发），或者因为连不上服务器、联网后会自动重发的。都没有了，「连接恢复后会
+ * 自动发出」那条告警就过时了。
+ */
+export function queueAwaitsResend(
+  queue: readonly { failed?: boolean; failure?: string }[]
+): boolean {
+  return queue.some((item) => !item.failed || item.failure === "offline")
+}
 
 interface UseConnectionLifecycleOptions {
   contextKey: string
@@ -757,6 +787,8 @@ export function useConnectionLifecycle({
         }
         await sendPrompt(draft.blocks, opts)
         opts?.onSendAccepted?.()
+        // #3455：之前说「连接恢复后会自动发出」的，现在发出去了，告警收掉。
+        resolveWillResendAlert(contextKey)
       })().catch((e: unknown) => {
         if (e instanceof TurnBusyError) {
           // A turn was already in flight on the connection (another
@@ -791,6 +823,7 @@ export function useConnectionLifecycle({
         // #2493：分叉没存上，后端拒了这条连接上的发送并在关连接，对话会按原来的
         // 会话重新连上。说清楚这条没发出，消息交回调用方放回排队区。
         if (isForkUnsavedError(e)) {
+          willResendAlerts.delete(contextKey)
           notify({
             level: "error",
             key: `send-failed:${contextKey}`,
@@ -809,6 +842,7 @@ export function useConnectionLifecycle({
         // sizes, instead of the backend's English sentence.
         const imagesTooLarge = asPromptImagesTooLarge(e)
         if (imagesTooLarge) {
+          willResendAlerts.delete(contextKey)
           notify({
             level: "error",
             key: `send-failed:${contextKey}`,
@@ -838,11 +872,17 @@ export function useConnectionLifecycle({
           : unreachable
             ? onSendFailed?.(e)
             : undefined
-        if (uncertain && verdict === "delivered") return
+        if (uncertain && verdict === "delivered") {
+          // 确认送到了，之前「会自动发出」的告警也不再成立。
+          resolveWillResendAlert(contextKey)
+          return
+        }
         const appError = extractAppCommandError(e)
         const message =
           appError?.message ??
           (e == null ? "unknown error" : toErrorMessage(e) || "unknown error")
+        if (verdict === "auto_resend") willResendAlerts.add(contextKey)
+        else willResendAlerts.delete(contextKey)
         notify({
           level: "error",
           key: `send-failed:${contextKey}`,

@@ -467,6 +467,18 @@ describe("a draft sent before the agent is ready is saved at once", () => {
     )
   })
 
+  // #3455：已保存的会话由服务端排队区发，重发成功不经过 handleSend。排队区
+  // 空了、服务器回传收到了，都要收掉「连接恢复后会自动发出」的告警。
+  it("takes the will-resend alert back when the queue has nothing left to send", () => {
+    expect(source).toMatch(
+      /const queueWaitingToSend = queueAwaitsResend\(msgQueue\)\s*useEffect\(\(\) => \{\s*if \(!queueWaitingToSend\) resolveWillResendAlert\(tabId\)/
+    )
+    const echoes = source.match(
+      /mqRemoveIfUnchanged\(uncertainCopy\.queueItemId, uncertainCopy\.draft\)\s*(?:\/\/[^\n]*\s*)?resolveWillResendAlert\(tabId\)/g
+    )
+    expect(echoes).toHaveLength(2)
+  })
+
   it("re-runs the queue flush after a failed early create", () => {
     const early = between(
       "const createDraftConversationEarly = useCallback(",

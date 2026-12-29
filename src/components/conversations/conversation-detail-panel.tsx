@@ -81,6 +81,8 @@ import {
 import { useContinuePromptDrain } from "@/lib/cowork/continue-handoff"
 import { startAgentHandoff } from "@/lib/agent-handoff"
 import {
+  queueAwaitsResend,
+  resolveWillResendAlert,
   useConnectionLifecycle,
   type SendFailedCallback,
 } from "@/hooks/use-connection-lifecycle"
@@ -1745,6 +1747,13 @@ const ConversationTabView = memo(function ConversationTabView({
     ready: connectionReady && !selectorsLoading,
     retry: mqRetry,
   })
+  // #3455：已保存的会话由服务端排队区发，联网后重发成功不经过 handleSend。
+  // 排队区里没有等着发出去的消息了（发出去了、确认送到拿掉了、用户删了），
+  // 「连接恢复后会自动发出」那条告警就收掉；还挂着的别的发送失败告警不动。
+  const queueWaitingToSend = queueAwaitsResend(msgQueue)
+  useEffect(() => {
+    if (!queueWaitingToSend) resolveWillResendAlert(tabId)
+  }, [queueWaitingToSend, tabId])
 
   // Cowork 加的（#1120）：对话最后一行是「连接断了」的失败（底下的 CLI 被杀、
   // 崩了），那一行后面给「重试」：把这一轮的消息放进排队区，连接没起来的先连上，
@@ -1857,8 +1866,11 @@ const ConversationTabView = memo(function ConversationTabView({
     // 失败副本拿掉（用户消息由下面补回对话里）。用户改过、正在改的副本是
     // 用户自己的了，留着（第 1 次返工）。
     const uncertainCopy = uncertainSends.noteEcho(pending.messageId)
-    if (uncertainCopy)
+    if (uncertainCopy) {
       mqRemoveIfUnchanged(uncertainCopy.queueItemId, uncertainCopy.draft)
+      // #3455：确认送到了，「连接恢复后会自动发出」的告警也收掉
+      resolveWillResendAlert(tabId)
+    }
     appendViewerUserTurn(
       effectiveConversationId,
       buildUserTurnFromMessageBlocks(pending.messageId, pending.blocks)
@@ -1869,6 +1881,7 @@ const ConversationTabView = memo(function ConversationTabView({
     appendViewerUserTurn,
     uncertainSends,
     mqRemoveIfUnchanged,
+    tabId,
   ])
 
   // Cross-client VIEWER (Bug 2): a `user_message` event for THIS connection
@@ -1883,8 +1896,10 @@ const ConversationTabView = memo(function ConversationTabView({
         if (envelope.connection_id !== conn.connectionId) return
         // #984：同上，服务器收下了没等到回应的那条，失败副本拿掉。
         const uncertainCopy = uncertainSends.noteEcho(envelope.message_id)
-        if (uncertainCopy)
+        if (uncertainCopy) {
           mqRemoveIfUnchanged(uncertainCopy.queueItemId, uncertainCopy.draft)
+          resolveWillResendAlert(tabId)
+        }
         appendViewerUserTurn(
           effectiveConversationId,
           buildUserTurnFromMessageBlocks(envelope.message_id, envelope.blocks)
@@ -1896,6 +1911,7 @@ const ConversationTabView = memo(function ConversationTabView({
         appendViewerUserTurn,
         uncertainSends,
         mqRemoveIfUnchanged,
+        tabId,
       ]
     )
   )

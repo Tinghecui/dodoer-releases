@@ -105,8 +105,10 @@ const HTTP_TIMEOUT_MAX: Duration = Duration::from_secs(600);
 
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(8);
-const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
-const WS_SILENCE_LIMIT: Duration = Duration::from_secs(45);
+/// #3446：远端连接 5 秒 ping 一次、20 秒什么都没收到就算断（断网后约 20 秒
+/// 出「正在重连」）；重连后会自动补齐，弱网偶尔多重连一次代价很小。
+const WS_PING_INTERVAL: Duration = Duration::from_secs(5);
+const WS_SILENCE_LIMIT: Duration = Duration::from_secs(20);
 /// #3378：本机子进程那条连接走回环，没有网络抖动，没回应就是真卡住了：
 /// 心跳更勤、静默上限更短，本机窗口约 20 秒内就能出「正在重连」。
 const LOCAL_WS_PING_INTERVAL: Duration = Duration::from_secs(5);
@@ -119,7 +121,7 @@ struct WsHeartbeat {
     silence_limit: Duration,
 }
 
-/// 按连接取心跳：本机子进程用短的，远端服务器保持 15/45 秒。
+/// 按连接取心跳：本机子进程 5/15 秒，远端服务器 5/20 秒。
 fn ws_heartbeat(connection_id: i32) -> WsHeartbeat {
     if connection_id == crate::local_daemon::LOCAL_CONNECTION_ID {
         WsHeartbeat {
@@ -2270,6 +2272,12 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                         break 'reconnect;
                     }
                 }
+                // #3446：静默到上限就断，不等下一次 ping 再查（否则最后一帧
+                // 落在两次 ping 之间时要多等将近一个周期）。每收到一帧
+                // `last_received` 变了，下一轮循环就按新时间重新设。
+                () = tokio::time::sleep_until(last_received + heartbeat.silence_limit) => {
+                    break WsDrop::Silent;
+                }
                 _ = ping.tick() => {
                     if last_received.elapsed() >= heartbeat.silence_limit {
                         break WsDrop::Silent;
@@ -4029,7 +4037,7 @@ mod tests {
         server.abort();
     }
 
-    /// #3378：本机子进程那条连接 15 秒没回应就算断，远端仍是 15/45 秒。
+    /// #3378：本机子进程那条连接 15 秒没回应就算断；#3446：远端 5/20 秒。
     #[test]
     fn ws_heartbeat_is_short_for_the_local_daemon_only() {
         assert_eq!(
@@ -4042,8 +4050,8 @@ mod tests {
         assert_eq!(
             ws_heartbeat(7),
             WsHeartbeat {
-                ping_interval: Duration::from_secs(15),
-                silence_limit: Duration::from_secs(45),
+                ping_interval: Duration::from_secs(5),
+                silence_limit: Duration::from_secs(20),
             }
         );
     }
@@ -4091,6 +4099,71 @@ mod tests {
             }
         }
         assert!(dropped, "silent local daemon must drop within 20s");
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        server.abort();
+    }
+
+    /// #3446：远端连接在流式输出中途断网——最后一帧落在两次心跳之间，
+    /// 也要在静默上限（20 秒）到点就断开，不能再多等一个心跳周期。
+    #[tokio::test]
+    async fn ws_loop_drops_a_silent_remote_at_the_silence_limit_mid_stream() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_test_socket(stream).await;
+            socket
+                .send(Message::Text(
+                    lifecycle_frame(WS_READY_CHANNEL).to_string().into(),
+                ))
+                .await
+                .unwrap();
+            // 等测试说一声，再发最后一帧「回复」，之后什么都不回（断网）。
+            go_rx.await.unwrap();
+            socket
+                .send(Message::Text(r#"{"channel":"reply","payload":1}"#.into()))
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+            drop(socket);
+        });
+        let mut client = start_test_socket_loop_full(
+            test_ws_target(format!("ws://{address}/ws/events")),
+            |last| std::future::ready(Some(last)),
+            None,
+            ws_heartbeat(7),
+        );
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_READY_CHANNEL
+        );
+        tokio::time::pause();
+        // 最后一帧落在两次心跳之间。
+        tokio::time::advance(Duration::from_secs(1)).await;
+        go_tx.send(()).unwrap();
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            "reply"
+        );
+        let mut dropped_after = None;
+        for second in 1..=22 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            if let Ok(frame) = client.frames.try_recv() {
+                assert_eq!(frame["channel"], WS_DISCONNECTED_CHANNEL);
+                dropped_after = Some(second);
+                break;
+            }
+        }
+        let dropped_after = dropped_after.expect("silent remote must drop within ~20s");
+        assert!(
+            (20..=21).contains(&dropped_after),
+            "dropped after {dropped_after}s"
+        );
         client.shutdown.send(true).unwrap();
         client.task.await.unwrap();
         server.abort();

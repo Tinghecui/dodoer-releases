@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useSyncExternalStore } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { TriangleAlert, X } from "lucide-react"
 import { useAppUpdate } from "@/components/providers/update-provider"
 import { Button } from "@/components/ui/button"
@@ -155,6 +155,21 @@ export function RemoteCompatBanner() {
     () => state,
     () => state
   )
+  // #3444：「检查更新」是用户明确要升级：查到新版就直接下载（不看「自动更新」
+  // 开关和 6 小时限频），查的结果、下载进度、「重启并更新」都写在横幅上。
+  // 不用右下角 toast：内置浏览器开着时会被盖住（#3161）。
+  const [check, setCheck] = useState<"idle" | "checking" | "checked">("idle")
+  // 这次点击的检查结果还没看过：只在检查刚结束的那次渲染里看一次。看过就
+  // 清掉，之后后台定时检查、别的窗口查到新版都不会让横幅自己开始下载。
+  const installPending = useRef(false)
+  // 检查结束后的那次渲染里，update 已经是新的结果了：查到新版就下载。
+  useEffect(() => {
+    if (check !== "checked" || !installPending.current) return
+    installPending.current = false
+    if (!update || update.checkError || !update.available) return
+    void update.startUpdate()
+  }, [check, update])
+
   const { verdict } = current
   if (verdict.kind === "ok") return null
   if (current.dismissedKey === verdictKey(verdict)) return null
@@ -168,6 +183,69 @@ export function RemoteCompatBanner() {
       })
     : t("serverTooOldHint")
 
+  const lifecycle = update?.state
+  // 正在重启换包（macOS 拷贝、换包、等管理员密码可能要好一会儿）：只说在
+  // 重启，不给按钮，免得连点重启或者中途又去查、去下。
+  const restarting =
+    !!update?.isRestarting || lifecycle?.status === "restarting"
+  const ready = !restarting && lifecycle?.status === "ready_to_restart"
+  const downloading = !restarting && !ready && !!update?.isUpdating
+  const busy = restarting || ready || downloading
+  const checking = !busy && check === "checking"
+  const checked = !busy && check === "checked" && !!update
+  let updateStatus: string | null = null
+  if (restarting) {
+    updateStatus = t("updateRestarting")
+  } else if (downloading) {
+    // 后端下完才填 state.version，下载中版本号取查到的那一版。
+    const version = lifecycle?.version || update?.available?.version || ""
+    const percent =
+      lifecycle?.status === "downloading" &&
+      lifecycle.total &&
+      lifecycle.total > 0
+        ? Math.min(
+            100,
+            Math.round(((lifecycle.downloaded ?? 0) / lifecycle.total) * 100)
+          )
+        : null
+    if (version) {
+      updateStatus =
+        percent === null
+          ? t("updateDownloading", { version })
+          : t("updateDownloadingPercent", {
+              version,
+              percent: String(percent),
+            })
+    } else {
+      updateStatus =
+        percent === null
+          ? t("updateDownloadingUnknown")
+          : t("updateDownloadingUnknownPercent", { percent: String(percent) })
+    }
+  } else if (checking) {
+    updateStatus = null
+  } else if (checked && update.checkError) {
+    updateStatus = t("updateCheckFailed")
+  } else if (lifecycle?.status === "error") {
+    // 下载、验签或安装失败：后端把状态置成 error，不弹提示，写在横幅上；
+    // 按钮还是「检查更新」，再点一次就重试。
+    updateStatus = t("updateInstallFailed")
+  } else if (checked && !update.available) {
+    updateStatus = t("noNewerVersion")
+  }
+
+  const onUpdateClick = () => {
+    if (!update) return
+    if (ready) {
+      void update.restart()
+      return
+    }
+    installPending.current = true
+    setCheck("checking")
+    // checkNow 不会抛错：查失败记在 checkError 里（并弹错误提示）。
+    void update.checkNow({ silent: false }).finally(() => setCheck("checked"))
+  }
+
   return (
     <div
       data-testid="remote-compat-banner"
@@ -180,14 +258,27 @@ export function RemoteCompatBanner() {
         <span className="font-medium">{title}</span>
         <span className="ml-1 text-muted-foreground">{hint}</span>
       </div>
-      {desktopTooOld && (
+      {desktopTooOld && updateStatus && (
+        <span
+          className="leading-snug shrink-0"
+          data-testid="compat-update-status"
+        >
+          {updateStatus}
+        </span>
+      )}
+      {desktopTooOld && !downloading && !restarting && (
         <Button
           variant="ghost"
           size="xs"
           className="h-5 px-1.5 -my-0.5 shrink-0 text-amber-700 dark:text-amber-400 hover:bg-amber-200/60 dark:hover:bg-amber-900/40"
-          onClick={() => void update?.checkNow({ silent: false })}
+          disabled={checking}
+          onClick={onUpdateClick}
         >
-          {t("checkForUpdate")}
+          {ready
+            ? t("restartToUpdate")
+            : checking
+              ? t("checkingForUpdate")
+              : t("checkForUpdate")}
         </Button>
       )}
       <Button

@@ -26,9 +26,28 @@ vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => env.version }))
 const toast = vi.hoisted(() => ({ warning: vi.fn(), dismiss: vi.fn() }))
 vi.mock("sonner", () => ({ toast }))
 
-const update = vi.hoisted(() => ({ checkNow: vi.fn() }))
+// 横幅读的 useAppUpdate()：测试里直接改字段，组件下次渲染就读到新值。
+// 每次渲染给一个新对象，和真的 context 值一样（字段变了引用就变）。
+const update = vi.hoisted(() => ({
+  checkNow: vi.fn(),
+  startUpdate: vi.fn(),
+  restart: vi.fn(),
+  available: null as { version: string } | null,
+  checkError: null as string | null,
+  checking: false,
+  isUpdating: false,
+  isRestarting: false,
+  state: { seq: 0, status: "idle" } as {
+    seq: number
+    status: string
+    version?: string
+    downloaded?: number
+    total?: number | null
+    error?: string
+  },
+}))
 vi.mock("@/components/providers/update-provider", () => ({
-  useAppUpdate: () => update,
+  useAppUpdate: () => ({ ...update }),
 }))
 
 import {
@@ -61,6 +80,16 @@ describe("RemoteCompatNotice + RemoteCompatBanner", () => {
     toast.warning.mockReset()
     toast.dismiss.mockReset()
     update.checkNow.mockReset()
+    update.checkNow.mockResolvedValue(undefined)
+    update.startUpdate.mockReset()
+    update.startUpdate.mockResolvedValue(undefined)
+    update.restart.mockReset()
+    update.available = null
+    update.checkError = null
+    update.checking = false
+    update.isUpdating = false
+    update.isRestarting = false
+    update.state = { seq: 0, status: "idle" }
     env.serverInfo.clear()
     resetRemoteCompatForTests()
   })
@@ -177,5 +206,134 @@ describe("RemoteCompatNotice + RemoteCompatBanner", () => {
     expect(
       screen.queryByRole("button", { name: "Check for update" })
     ).toBeNull()
+  })
+
+  // #3444：「检查更新」以前只在后台查一下，查到新版也要看「自动更新」开没开、
+  // 6 小时内下过没有，横幅里什么都不说，点了像没反应。
+  describe("check for update button (#3444)", () => {
+    async function showTooOld() {
+      env.health = { api_version: 2, min_desktop_version: "1.3.0" }
+      return renderNotice()
+    }
+
+    it("installs the newer release it finds, keeping the banner up", async () => {
+      update.checkNow.mockImplementation(async () => {
+        update.available = { version: "1.6.0" }
+      })
+      await showTooOld()
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Check for update" })
+      )
+      expect(update.checkNow).toHaveBeenCalledWith({ silent: false })
+      await waitFor(() => expect(update.startUpdate).toHaveBeenCalledTimes(1))
+      expect(screen.getByTestId("remote-compat-banner")).toBeTruthy()
+    })
+
+    it("says so when there is no newer release", async () => {
+      await showTooOld()
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Check for update" })
+      )
+      const banner = screen.getByTestId("remote-compat-banner")
+      await waitFor(() =>
+        expect(banner.textContent).toMatch(/no newer version/i)
+      )
+      expect(update.startUpdate).not.toHaveBeenCalled()
+    })
+
+    it("says the check failed when it did", async () => {
+      update.checkNow.mockImplementation(async () => {
+        update.checkError = "offline"
+      })
+      await showTooOld()
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Check for update" })
+      )
+      const banner = screen.getByTestId("remote-compat-banner")
+      await waitFor(() => expect(banner.textContent).toMatch(/couldn't check/i))
+      expect(update.startUpdate).not.toHaveBeenCalled()
+    })
+
+    it("shows the download in the banner", async () => {
+      // 后端在下载阶段不填 state.version（只有下完才填），版本号取 available。
+      update.available = { version: "1.6.0" }
+      update.isUpdating = true
+      update.state = {
+        seq: 3,
+        status: "downloading",
+        downloaded: 50,
+        total: 200,
+      }
+      await showTooOld()
+      const banner = await screen.findByTestId("remote-compat-banner")
+      expect(banner.textContent).toMatch(/Downloading 1\.6\.0.*25%/)
+      expect(
+        screen.queryByRole("button", { name: "Check for update" })
+      ).toBeNull()
+    })
+
+    it("leaves out the version when it isn't known yet", async () => {
+      update.isUpdating = true
+      update.state = { seq: 3, status: "downloading" }
+      await showTooOld()
+      const status = await screen.findByTestId("compat-update-status")
+      expect(status.textContent).toBe("Downloading the update…")
+    })
+
+    it("does not download a release found later without a click", async () => {
+      const view = await showTooOld()
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Check for update" })
+      )
+      const banner = screen.getByTestId("remote-compat-banner")
+      await waitFor(() =>
+        expect(banner.textContent).toMatch(/no newer version/i)
+      )
+      // 之后后台定时检查查到了新版：不是这次点击查到的，不该自己下载。
+      update.available = { version: "1.6.0" }
+      view.rerender(
+        <NextIntlClientProvider locale="en" messages={{}}>
+          <RemoteCompatNotice />
+          <RemoteCompatBanner />
+        </NextIntlClientProvider>
+      )
+      await new Promise((r) => setTimeout(r, 20))
+      expect(update.startUpdate).not.toHaveBeenCalled()
+    })
+
+    it("says the update is restarting and offers no button meanwhile", async () => {
+      update.isRestarting = true
+      update.state = { seq: 5, status: "restarting", version: "1.6.0" }
+      await showTooOld()
+      const status = await screen.findByTestId("compat-update-status")
+      expect(status.textContent).toMatch(/restarting/i)
+      expect(
+        screen.queryByRole("button", { name: "Check for update" })
+      ).toBeNull()
+      expect(
+        screen.queryByRole("button", { name: "Restart to update" })
+      ).toBeNull()
+    })
+
+    it("says the update failed when the download or install did", async () => {
+      update.available = { version: "1.6.0" }
+      update.state = { seq: 6, status: "error", error: "network" }
+      await showTooOld()
+      const status = await screen.findByTestId("compat-update-status")
+      expect(status.textContent).toMatch(/couldn't install/i)
+      // 还能再点一次重试。
+      expect(
+        screen.getByRole("button", { name: "Check for update" })
+      ).toBeTruthy()
+    })
+
+    it("offers the restart once the update is downloaded", async () => {
+      update.state = { seq: 4, status: "ready_to_restart", version: "1.6.0" }
+      await showTooOld()
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Restart to update" })
+      )
+      expect(update.restart).toHaveBeenCalledTimes(1)
+    })
   })
 })

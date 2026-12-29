@@ -704,6 +704,34 @@ describe("WebTransport.call when the server rate-limits (429)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
+  // #3452：侧栏要自己告诉用户「被限流了、约 N 秒后重试」，不能让传输层悄悄
+  // 等上一分半钟。传 rateLimitRetries: 0 时第一次 429 就抛，带上要等多久。
+  it("rateLimitRetries: 0 throws on the first 429 with retryAfterMs", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue(resp429("30"))
+    const result = t
+      .call("list_all_conversations", {}, { rateLimitRetries: 0 })
+      .catch((e: unknown) => e)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await result).toMatchObject({
+      code: "rate_limited",
+      retryAfterMs: 30_000,
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("still retries a read 3 times by default before reporting retryAfterMs", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue(resp429("1"))
+    const result = t.call("list_all_conversations").catch((e: unknown) => e)
+    await vi.runAllTimersAsync()
+    expect(await result).toMatchObject({
+      code: "rate_limited",
+      retryAfterMs: 1_000,
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
   it("does not retry a write, but still reports rate_limited", async () => {
     const t = new WebTransport("http://localhost")
     fetchMock.mockResolvedValue(resp429("0"))
@@ -729,6 +757,7 @@ describe("WebTransport.call when the server rate-limits (429)", () => {
     expect(await settled).toEqual({
       code: "rate_limited",
       message: "留言太频繁，1 分钟后再试",
+      retryAfterMs: 0,
     })
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
@@ -741,7 +770,11 @@ describe("WebTransport.call when the server rate-limits (429)", () => {
     })
     const result = t.call("create_folder_group").catch((e: unknown) => e)
     await vi.runAllTimersAsync()
-    expect(await result).toEqual({ code: "rate_limited", message: "慢一点" })
+    expect(await result).toEqual({
+      code: "rate_limited",
+      message: "慢一点",
+      retryAfterMs: 0,
+    })
   })
 })
 

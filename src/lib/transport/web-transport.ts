@@ -49,16 +49,21 @@ function isRetryableRead(command: string): boolean {
 /** 下一次重试前等多久：Retry-After（秒数或 HTTP 日期）优先，没有就指数退避。 */
 function rateLimitDelayMs(retryAfter: string | null, attempt: number): number {
   const jitter = Math.random() * RATE_LIMIT_JITTER_MS
-  if (retryAfter !== null && retryAfter.trim() !== "") {
-    const seconds = Number(retryAfter)
-    const fromHeader = Number.isFinite(seconds)
-      ? seconds * 1000
-      : Date.parse(retryAfter) - Date.now()
-    if (Number.isFinite(fromHeader)) {
-      return Math.min(Math.max(fromHeader, 0), RATE_LIMIT_MAX_DELAY_MS) + jitter
-    }
+  const fromHeader = retryAfterMsOf(retryAfter)
+  if (fromHeader !== null) {
+    return Math.min(fromHeader, RATE_LIMIT_MAX_DELAY_MS) + jitter
   }
   return RATE_LIMIT_BASE_DELAY_MS * 2 ** attempt + jitter
+}
+
+/** Retry-After（秒数或 HTTP 日期）换成毫秒；没有或看不懂就是 null。 */
+function retryAfterMsOf(retryAfter: string | null): number | null {
+  if (retryAfter === null || retryAfter.trim() === "") return null
+  const seconds = Number(retryAfter)
+  const fromHeader = Number.isFinite(seconds)
+    ? seconds * 1000
+    : Date.parse(retryAfter) - Date.now()
+  return Number.isFinite(fromHeader) ? Math.max(fromHeader, 0) : null
 }
 
 /**
@@ -66,15 +71,23 @@ function rateLimitDelayMs(retryAfter: string | null, attempt: number): number {
  * （团队服务是 `{ error: { code, message } }`，codeg 是 `{ code, message }`），
  * 照抄它的文字；没写（nginx 自己的 HTML 页）就用看得懂的「请求太频繁」。
  */
-function rateLimitedError(serverMessage: string | null): {
+function rateLimitedError(
+  serverMessage: string | null,
+  retryAfter: string | null
+): {
   code: string
   message: string
+  retryAfterMs?: number
 } {
-  if (serverMessage) return { code: RATE_LIMITED_CODE, message: serverMessage }
-  return {
+  const error: { code: string; message: string; retryAfterMs?: number } = {
     code: RATE_LIMITED_CODE,
-    message: coworkText(pageLocale(), "rateLimited"),
+    message: serverMessage || coworkText(pageLocale(), "rateLimited"),
   }
+  // #3452：服务器说了要等多久的，带给调用方，侧栏据此写「约 N 秒后自动重试」、
+  // 到点再取。
+  const retryAfterMs = retryAfterMsOf(retryAfter)
+  if (retryAfterMs !== null) error.retryAfterMs = retryAfterMs
+  return error
 }
 
 /** 页面显示的语言（i18n provider 写在 <html lang> 上），兜底文案用。 */
@@ -261,11 +274,12 @@ export class WebTransport implements Transport {
     options?: CallOptions
   ): Promise<T> {
     const retryable = isRetryableRead(command)
+    const maxRetries = options?.rateLimitRetries ?? RATE_LIMIT_MAX_RETRIES
     for (let attempt = 0; ; attempt++) {
       const outcome = await this.callOnce<T>(command, args, options)
       if (outcome.kind === "ok") return outcome.value
-      if (!retryable || attempt >= RATE_LIMIT_MAX_RETRIES) {
-        throw rateLimitedError(outcome.serverMessage)
+      if (!retryable || attempt >= maxRetries) {
+        throw rateLimitedError(outcome.serverMessage, outcome.retryAfter)
       }
       const delay = rateLimitDelayMs(outcome.retryAfter, attempt)
       await new Promise<void>((resolve) => window.setTimeout(resolve, delay))

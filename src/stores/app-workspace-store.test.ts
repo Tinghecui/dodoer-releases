@@ -1080,6 +1080,38 @@ describe("rate limited lists retry on their own (#336)", () => {
     ).toEqual([3])
   })
 
+  // #3452：侧栏自己说「被限流了」，所以不让传输层悄悄重试；服务器给了
+  // Retry-After 的，按它等，不是固定 5 秒。成功以后限流的标记清掉。
+  it("refreshConversations waits Retry-After, not 5 s, and clears the mark on success", async () => {
+    const { listAllConversations } = await import("@/lib/api")
+    const mockList = vi.mocked(listAllConversations)
+    const row = makeSummary({ id: 4 })
+    mockList.mockClear()
+    mockList
+      .mockRejectedValueOnce({ ...rateLimited, retryAfterMs: 30_000 })
+      .mockResolvedValueOnce([row])
+
+    await useAppWorkspaceStore.getState().refreshConversations()
+    expect(mockList).toHaveBeenCalledWith(
+      { include_loops: true },
+      { rateLimitRetries: 0 }
+    )
+    expect(useAppWorkspaceStore.getState().conversationsError).toBe(
+      "Too many requests."
+    )
+    expect(useAppWorkspaceStore.getState().conversationsRetryInMs).toBe(30_000)
+
+    await vi.advanceTimersByTimeAsync(29_000)
+    expect(mockList).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(mockList).toHaveBeenCalledTimes(2)
+    expect(useAppWorkspaceStore.getState().conversationsError).toBeNull()
+    expect(useAppWorkspaceStore.getState().conversationsRetryInMs).toBeNull()
+    expect(
+      useAppWorkspaceStore.getState().conversations.map((c) => c.id)
+    ).toEqual([4])
+  })
+
   it("does not retry other failures", async () => {
     const { listAllConversations } = await import("@/lib/api")
     const mockList = vi.mocked(listAllConversations)

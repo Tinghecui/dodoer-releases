@@ -1061,6 +1061,8 @@ export function SidebarConversationList({
   // 不然看起来像会话全没了；取到过以后的后台刷新照旧显示列表。
   const initialLoading = loading && !conversationsLoaded
   const error = useAppWorkspaceStore((s) => s.conversationsError)
+  // #3452：被限流时 store 多久后自己再取；不是限流是 null。
+  const retryInMs = useAppWorkspaceStore((s) => s.conversationsRetryInMs)
   // #2161：拉失败了但手上还有上次的列表：不换成错误页，列表照常显示，
   // 上面加一行「离线，显示的是上次的列表」。一条都没有时才是错误页。
   const staleListError = !!error && conversations.length > 0
@@ -4041,17 +4043,28 @@ export function SidebarConversationList({
         </div>
       ) : error && !staleListError ? (
         // 列表没加载出来、手上一条都没有：说清楚、给「重试」（#439，定的是只给
-        // 按钮、不自动重试；限流的照旧由 store 每 5 秒自己重试），点了不用刷新整页。
+        // 按钮、不自动重试），点了不用刷新整页。被限流的（#3452）写明「请求太
+        // 频繁，约 N 秒后自动重试」，store 按服务器给的等待时间自己再取。
         <div
           role="alert"
           className="flex-1 flex flex-col items-center justify-center gap-2 px-3 text-center"
         >
-          <p className="text-xs font-medium text-destructive">
-            {t("loadFailed")}
-          </p>
-          <p className="max-w-full break-words text-xs text-muted-foreground">
-            {error}
-          </p>
+          {retryInMs != null ? (
+            <p className="max-w-full break-words text-xs font-medium text-muted-foreground">
+              {tCowork("conversationsRateLimited", {
+                seconds: String(Math.max(1, Math.round(retryInMs / 1000))),
+              })}
+            </p>
+          ) : (
+            <>
+              <p className="text-xs font-medium text-destructive">
+                {t("loadFailed")}
+              </p>
+              <p className="max-w-full break-words text-xs text-muted-foreground">
+                {error}
+              </p>
+            </>
+          )}
           <Button
             type="button"
             size="sm"

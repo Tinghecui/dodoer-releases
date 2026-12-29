@@ -476,6 +476,33 @@ describe("SidebarConversationList — load failure offers a retry", () => {
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
+  // #3452：被限流时说清楚「请求太频繁，约 N 秒后自动重试」，照样给「重试」，
+  // 不能停在「加载中」。
+  it("says the list is rate limited, with the wait and a Retry button", async () => {
+    const refresh = vi.fn(async () => {})
+    const folders = [folder(1, "demo")]
+    useAppWorkspaceStore.setState({
+      folders,
+      allFolders: folders,
+      conversations: [],
+      conversationsLoaded: true,
+      conversationsError: "Too many requests.",
+      conversationsRetryInMs: 30_000,
+      refreshConversations: refresh,
+    })
+    const { getByRole, getByText, queryAllByText } = render(tree())
+    expect(
+      getByText("Too many requests. Retrying automatically in about 30 s.")
+    ).not.toBeNull()
+    expect(queryAllByText(enMessages.Folder.common.loading)).toHaveLength(0)
+    await act(async () => {
+      fireEvent.click(
+        getByRole("button", { name: enMessages.Folder.sidebar.retry })
+      )
+    })
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
   // #540: 项目列表没取到时不能显示成新员工空态，要说清楚、给「重试」。
   it("shows a projects load failure instead of the empty workspace", async () => {
     brand.cowork = true

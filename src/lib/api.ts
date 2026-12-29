@@ -37,6 +37,7 @@ import type { ConversationTaxonomy } from "./conversation-taxonomy"
 import { asConversationMovedError } from "./conversation-moved"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
+import type { CallOptions } from "./transport/types"
 import { stampImageSource } from "./image-ref"
 import {
   appendCommitPathsParam,
@@ -2495,24 +2496,31 @@ export async function getFolder(folderId: number): Promise<FolderDetail> {
   return getTransport().call("get_folder", { folderId })
 }
 
-export async function listAllConversations(params?: {
-  folder_ids?: number[] | null
-  agent_type?: AgentType | null
-  search?: string | null
-  sort_by?: string | null
-  status?: string | null
-  include_children?: boolean | null
-  include_loops?: boolean | null
-}): Promise<DbConversationSummary[]> {
-  return getTransport().call("list_all_conversations", {
-    folderIds: params?.folder_ids ?? null,
-    agentType: params?.agent_type ?? null,
-    search: params?.search ?? null,
-    sortBy: params?.sort_by ?? null,
-    status: params?.status ?? null,
-    includeChildren: params?.include_children ?? null,
-    includeLoops: params?.include_loops ?? null,
-  })
+export async function listAllConversations(
+  params?: {
+    folder_ids?: number[] | null
+    agent_type?: AgentType | null
+    search?: string | null
+    sort_by?: string | null
+    status?: string | null
+    include_children?: boolean | null
+    include_loops?: boolean | null
+  },
+  options?: CallOptions
+): Promise<DbConversationSummary[]> {
+  return getTransport().call(
+    "list_all_conversations",
+    {
+      folderIds: params?.folder_ids ?? null,
+      agentType: params?.agent_type ?? null,
+      search: params?.search ?? null,
+      sortBy: params?.sort_by ?? null,
+      status: params?.status ?? null,
+      includeChildren: params?.include_children ?? null,
+      includeLoops: params?.include_loops ?? null,
+    },
+    options
+  )
 }
 
 export async function listChildConversations(

@@ -93,6 +93,12 @@ export interface CallOptions {
    * backend can return its own structured error.
    */
   timeoutMs?: number
+  /**
+   * Cowork fork (#3452): 网页版读接口被限流（429）时，传输层自己悄悄重试几次
+   * （默认 3 次）。调用方要自己告诉用户「被限流了、多久后再试」的，传 0，
+   * 第一次 429 就拿到 `rate_limited`（带 `retryAfterMs`）。其他传输层不管它。
+   */
+  rateLimitRetries?: number
 }
 
 export interface Transport {

@@ -72,6 +72,9 @@ export interface AppWorkspaceStoreState {
    *  tell a Loop row from a conversation with an agent to reconnect. */
   conversationsLoaded: boolean
   conversationsError: string | null
+  /** Cowork fork (#3452): 会话列表被限流时，store 多久后自己再取（毫秒）。
+   *  侧栏据此写「请求太频繁，约 N 秒后自动重试」；不是限流就是 null。 */
+  conversationsRetryInMs: number | null
 
   /**
    * Display branch name per folder (null when detached or non-repo).
@@ -376,6 +379,22 @@ function rollbackAndResync(
 // 过一会儿自己再取一次，限流解除后侧栏不用手动刷新就恢复。每个列表同一时间
 // 只排一个定时器，几个并发请求一起失败也只补一次。
 const RATE_LIMIT_RETRY_MS = 5_000
+// #3452：服务器给了 Retry-After 的按它等（至少 5 秒），但最多 5 分钟，
+// 不会因为一个离谱的值让侧栏一直不动。
+const RATE_LIMIT_RETRY_MAX_MS = 5 * 60_000
+
+/** 限流后多久再取：错误里带的 `retryAfterMs`（transport 从 Retry-After 算的）
+ *  优先，夹在 5 秒到 5 分钟之间；没带就 5 秒。 */
+function rateLimitRetryDelayMs(err: unknown): number {
+  const raw =
+    err && typeof err === "object"
+      ? (err as { retryAfterMs?: unknown }).retryAfterMs
+      : undefined
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return RATE_LIMIT_RETRY_MS
+  }
+  return Math.min(Math.max(raw, RATE_LIMIT_RETRY_MS), RATE_LIMIT_RETRY_MAX_MS)
+}
 let foldersRetryTimer: ReturnType<typeof setTimeout> | null = null
 let conversationsRetryTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -432,6 +451,7 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
     conversationsLoading: true,
     conversationsLoaded: false,
     conversationsError: null,
+    conversationsRetryInMs: null,
 
     branches: new Map(),
     gitHeads: new Map(),
@@ -513,12 +533,26 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
     refreshConversations: async () => {
       set({ conversationsLoading: true })
       try {
-        const list = await listAllConversations({ include_loops: true })
-        set({ ...withConversations(list), conversationsError: null })
+        // #3452：限流不让 transport 悄悄重试（那要等上一分半钟、界面只能写
+        // 「加载中」），第一次 429 就回到这里，侧栏说清楚、按 Retry-After 再取。
+        const list = await listAllConversations(
+          { include_loops: true },
+          { rateLimitRetries: 0 }
+        )
+        set({
+          ...withConversations(list),
+          conversationsError: null,
+          conversationsRetryInMs: null,
+        })
         // #2161：存一份到本机，离线时侧栏从这里读。不等它存完。
         void saveConversationListToCache(list)
       } catch (err) {
-        set({ conversationsError: toErrorMessage(err) })
+        const rateLimited = isRateLimitedError(err)
+        const retryInMs = rateLimited ? rateLimitRetryDelayMs(err) : null
+        set({
+          conversationsError: toErrorMessage(err),
+          conversationsRetryInMs: retryInMs,
+        })
         // #2161：离线、手上一条都没有（没网时打开、刷新页面）：拿本机存的上一份
         // 列表来显示。错误照旧记着，侧栏据此加一行「离线，显示的是上次的列表」；
         // 联网后下一次拉成功就整份换成服务器的。
@@ -534,11 +568,11 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
             set(withConversations(cached.conversations))
           }
         }
-        if (isRateLimitedError(err) && conversationsRetryTimer === null) {
+        if (rateLimited && conversationsRetryTimer === null) {
           conversationsRetryTimer = setTimeout(() => {
             conversationsRetryTimer = null
             void get().refreshConversations()
-          }, RATE_LIMIT_RETRY_MS)
+          }, retryInMs ?? RATE_LIMIT_RETRY_MS)
         }
       } finally {
         set({ conversationsLoading: false, conversationsLoaded: true })

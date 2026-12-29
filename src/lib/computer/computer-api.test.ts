@@ -12,14 +12,25 @@ vi.mock("@/lib/platform", () => ({
     return () => {}
   },
 }))
-const transport = vi.hoisted(() => ({ call: vi.fn() }))
-vi.mock("@/lib/transport", () => ({ getTransport: () => transport }))
+const transport = vi.hoisted(() => ({ call: vi.fn(), subscribe: vi.fn() }))
+/** 这台电脑上的 app（远端窗口里 getTransport() 是远端服务器，它不是）。 */
+const local = vi.hoisted(() => ({ call: vi.fn(), subscribe: vi.fn() }))
+const env = vi.hoisted(() => ({ desktop: false, remote: false }))
+vi.mock("@/lib/transport", () => ({
+  getTransport: () => (env.desktop && !env.remote ? local : transport),
+  getLocalTransport: () => (env.desktop ? local : transport),
+  isDesktop: () => env.desktop,
+}))
 
 import {
   askComputerServed,
   computerAvailable,
   computerServerPlatform,
+  getComputerToolsSettings,
   resetComputerServedForTest,
+  setComputerToolsEnabled,
+  setComputerToolsPreferences,
+  subscribeComputerToolsSettings,
   useComputerAvailable,
 } from "./computer-api"
 
@@ -27,6 +38,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   platform.local = false
   platform.reconnect = null
+  env.desktop = false
+  env.remote = false
   resetComputerServedForTest()
 })
 
@@ -112,5 +125,48 @@ describe("computer use availability", () => {
     })
     await waitFor(() => expect(computerAvailable()).toBe(true))
     expect(transport.call).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("the settings record", () => {
+  /** 远端窗口（#3447）：设置里「Computer Use」这一页挂在「这台电脑的 app」
+   * 下面，读写、听变化都去这台电脑上的 app，不去远端服务器——服务器按自己
+   * 的平台（Linux）列默认黑名单。 */
+  it("is this computer's in a desktop window bound to a remote server", async () => {
+    env.desktop = true
+    env.remote = true
+    local.call.mockResolvedValue({ enabled: true })
+    local.subscribe.mockResolvedValue(() => {})
+    await getComputerToolsSettings()
+    expect(local.call).toHaveBeenCalledWith("get_computer_tools_settings")
+    expect(transport.call).not.toHaveBeenCalled()
+    await setComputerToolsEnabled(false)
+    await setComputerToolsPreferences({ grantTtlMinutes: 10 })
+    const handler = vi.fn()
+    await subscribeComputerToolsSettings(handler)
+    expect(local.call).toHaveBeenCalledWith("get_computer_tools_settings")
+    expect(local.call).toHaveBeenCalledWith("set_computer_tools_enabled", {
+      enabled: false,
+    })
+    expect(local.call).toHaveBeenCalledWith("set_computer_tools_preferences", {
+      grantTtlMinutes: 10,
+    })
+    expect(local.subscribe).toHaveBeenCalledWith(
+      "computer-tools-settings://changed",
+      handler
+    )
+    expect(transport.call).not.toHaveBeenCalled()
+    expect(transport.subscribe).not.toHaveBeenCalled()
+  })
+
+  /** 网页版没有「这台电脑上的 app」，记录是它连着的服务器的。 */
+  it("is the server's in a web window", async () => {
+    transport.call.mockResolvedValue({ enabled: true })
+    transport.subscribe.mockResolvedValue(() => {})
+    await getComputerToolsSettings()
+    await subscribeComputerToolsSettings(() => {})
+    expect(transport.call).toHaveBeenCalledWith("get_computer_tools_settings")
+    expect(transport.subscribe).toHaveBeenCalled()
+    expect(local.call).not.toHaveBeenCalled()
   })
 })

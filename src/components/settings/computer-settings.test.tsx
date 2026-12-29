@@ -18,6 +18,11 @@ vi.mock("@/lib/computer/computer-api", () => ({
   computerServerPlatform: vi.fn(() => where.serverPlatform),
   askComputerServed: vi.fn(async () => true),
   computerStopKeyStatus: vi.fn(),
+  computerSettingsAreThisComputer: () => where.thisComputer,
+  subscribeComputerToolsSettings: (handler: (p: unknown) => void) => {
+    handlers.set("computer-tools-settings://changed", handler)
+    return Promise.resolve(() => {})
+  },
 }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/hooks/use-is-mac", () => ({ useIsMac: () => false }))
@@ -25,6 +30,8 @@ vi.mock("@/hooks/use-is-mac", () => ({ useIsMac: () => false }))
  *  server that shares its screen (and that server's machine). */
 const where = vi.hoisted(() => ({
   local: true,
+  /** 桌面版（本机窗口或远端窗口）：设置记录是这台电脑上 app 的。 */
+  thisComputer: true,
   serverPlatform: null as "macos" | "windows" | "linux" | null,
 }))
 const platform = vi.hoisted(() => ({ isLinux: false }))
@@ -52,6 +59,7 @@ import {
   computerStopKeyStatus,
   getComputerToolsSettings,
   setComputerToolsPreferences,
+  useComputerAvailable,
 } from "@/lib/computer/computer-api"
 import type { ComputerToolsSettings, DefaultBlock } from "@/lib/computer/types"
 
@@ -129,7 +137,9 @@ beforeEach(() => {
   mockStopKey.mockResolvedValue({ active: DEFAULT_KEY })
   platform.isLinux = false
   where.local = true
+  where.thisComputer = true
   where.serverPlatform = null
+  vi.mocked(useComputerAvailable).mockReturnValue(true)
 })
 
 /** The shortcut button, once the stored values are in. */
@@ -595,6 +605,7 @@ describe("ComputerSettingsSection", () => {
    *  its own machine can, whatever machine this page shows on. */
   it("on a server, leaves out what only the desktop app has", async () => {
     where.local = false
+    where.thisComputer = false
     where.serverPlatform = "windows"
     platform.isLinux = true
     mount()
@@ -608,10 +619,29 @@ describe("ComputerSettingsSection", () => {
     expect(screen.queryByText("Stop shortcut")).toBeNull()
   })
 
+  /** 桌面版连远端服务器的窗口（#3447）：服务器没开放电脑操作，这一页照样
+   *  是这台电脑上 app 的那一份——默认黑名单是读回来的这台电脑的，本机才有
+   *  的几行（停止快捷键、浮动条、前台、启动应用）也都在。 */
+  it("in a remote desktop window, shows this computer's settings", async () => {
+    where.local = false
+    where.thisComputer = true
+    vi.mocked(useComputerAvailable).mockReturnValue(false)
+    mount()
+    expect(await screen.findByText("System Settings")).toBeInTheDocument()
+    expect(
+      screen.getByRole("switch", { name: "Floating stop bar" })
+    ).toBeInTheDocument()
+    expect(screen.getByText("Stop shortcut")).toBeInTheDocument()
+    expect(
+      screen.getByRole("switch", { name: "Let agents use the clipboard" })
+    ).toBeInTheDocument()
+  })
+
   /** A Linux server offers no entire screen, whatever machine the page
    *  shows on. */
   it("on a Linux server, has no entire screen to offer", async () => {
     where.local = false
+    where.thisComputer = false
     where.serverPlatform = "linux"
     mount()
     await screen.findByRole("switch", { name: "Let agents use the clipboard" })

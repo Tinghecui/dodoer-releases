@@ -53,14 +53,13 @@ import {
   DISPATCH_SETTINGS_CHANGED_EVENT,
 } from "@/lib/types"
 import {
+  computerSettingsAreThisComputer,
   getComputerToolsSettings,
   setComputerToolsEnabled,
+  subscribeComputerToolsSettings,
   useComputerAvailable,
 } from "@/lib/computer/computer-api"
-import {
-  COMPUTER_TOOLS_SETTINGS_CHANGED_EVENT,
-  type ComputerToolsSettings,
-} from "@/lib/computer/types"
+import type { ComputerToolsSettings } from "@/lib/computer/types"
 import {
   getBrowserToolsSettings,
   getChatAuthoringSettings,
@@ -209,7 +208,11 @@ export function AgentToolsSettingsSection() {
   const t = useTranslations("AgentToolsSettings")
   const tools = useTranslations(AGENT_TOOLS_NAMESPACE)
   const computerSwitch = useTranslations("ComputerUse.settings.switch")
-  const computerServed = useComputerAvailable()
+  const served = useComputerAvailable()
+  // 桌面版（远端窗口也算）这个开关读写的是这台电脑上 app 的那一份（见
+  // computerSettingsAreThisComputer），能不能用也按这台电脑算，和设置 →
+  // 电脑操作那一页一致；网页版才看服务器开没开放。
+  const computerServed = computerSettingsAreThisComputer() || served
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [values, setValues] = useState<AgentToolValues>(DEFAULTS)
@@ -476,21 +479,18 @@ export function AgentToolsSettingsSection() {
   useEffect(() => {
     let disposed = false
     let unsubscribe: (() => void) | undefined
-    void subscribe<ComputerToolsSettings>(
-      COMPUTER_TOOLS_SETTINGS_CHANGED_EVENT,
-      (remote) => {
-        remoteGenRef.current.computer += 1
-        setUnread(known(["computer"]))
-        const current = valuesRef.current
-        const base = baselineRef.current
-        setValues((prev) =>
-          current.computer === base.computer
-            ? { ...prev, computer: remote.enabled }
-            : prev
-        )
-        setBaseline((prev) => ({ ...prev, computer: remote.enabled }))
-      }
-    )
+    void subscribeComputerToolsSettings((remote: ComputerToolsSettings) => {
+      remoteGenRef.current.computer += 1
+      setUnread(known(["computer"]))
+      const current = valuesRef.current
+      const base = baselineRef.current
+      setValues((prev) =>
+        current.computer === base.computer
+          ? { ...prev, computer: remote.enabled }
+          : prev
+      )
+      setBaseline((prev) => ({ ...prev, computer: remote.enabled }))
+    })
       .then((fn) => {
         if (disposed) fn()
         else unsubscribe = fn

@@ -57,8 +57,10 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Switch } from "@/components/ui/switch"
 import { useIsMac } from "@/hooks/use-is-mac"
 import { toErrorMessage } from "@/lib/app-error"
+import { isLocalDesktop } from "@/lib/platform"
 import {
   computerServerPlatform,
+  computerSettingsAreThisComputer,
   setComputerToolsEnabled,
   useComputerAvailable,
 } from "@/lib/computer/computer-api"
@@ -74,7 +76,13 @@ export function ComputerUseSettings() {
   const t = useTranslations("ComputerUse.settings")
   // The driver and the permissions are where computer use is served: the
   // desktop app's machine, or a server's that shares the screen it runs on.
-  const desktop = useComputerAvailable()
+  const served = useComputerAvailable()
+  // 桌面版的远端窗口里，开关和下面的设置是这台电脑上 app 的那一份（和本机
+  // 窗口同一份），开关按这台电脑能用来算。驱动和权限还是去问窗口连着的
+  // 那一边，远端窗口里不显示，到本机窗口里管。
+  const thisComputer = computerSettingsAreThisComputer()
+  const desktop = thisComputer || served
+  const showMachine = thisComputer ? isLocalDesktop() : served
   const { enabled, mark, applySince } = useComputerEnabled({
     desktopOnly: false,
   })
@@ -132,9 +140,9 @@ export function ComputerUseSettings() {
           )}
         </SettingsSection>
 
-        {desktop && <DriverSection />}
+        {showMachine && <DriverSection />}
 
-        {desktop && <PermissionsSection enabled={enabled === true} />}
+        {showMachine && <PermissionsSection enabled={enabled === true} />}
 
         <ComputerSettingsSection />
       </div>

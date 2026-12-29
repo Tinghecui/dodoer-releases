@@ -17,11 +17,19 @@ vi.mock("@/lib/api", () => ({
   setDispatchSettings: vi.fn(),
 }))
 
-const computerServed = vi.hoisted(() => ({ available: true }))
+const computerServed = vi.hoisted(() => ({
+  available: true,
+  thisComputer: false,
+}))
 vi.mock("@/lib/computer/computer-api", () => ({
   getComputerToolsSettings: vi.fn(),
   setComputerToolsEnabled: vi.fn(),
   useComputerAvailable: () => computerServed.available,
+  computerSettingsAreThisComputer: () => computerServed.thisComputer,
+  subscribeComputerToolsSettings: (handler: (p: unknown) => void) => {
+    handlers.set("computer-tools-settings://changed", handler)
+    return Promise.resolve(unsubscribeSpy)
+  },
 }))
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
@@ -934,6 +942,36 @@ describe("AgentToolsSettingsSection", () => {
       expect(mockSetComputer).toHaveBeenCalledTimes(1)
     } finally {
       computerServed.available = true
+    }
+  })
+
+  /** 桌面版的远端窗口：电脑操作开关读写的是这台电脑上的那一份，远端服务器
+   * 没开放电脑操作也不置灰、不提示「这里用不了」，能打开、能保存。 */
+  it("in a remote desktop window, switches this computer's computer use on", async () => {
+    computerServed.available = false
+    computerServed.thisComputer = true
+    try {
+      primeBackend({ computer: false })
+
+      renderWithIntl()
+      await loaded()
+
+      const row = screen.getByLabelText(LABELS.computer)
+      expect(row).not.toBeDisabled()
+      expect(row).toHaveAttribute("data-state", "unchecked")
+      expect(
+        screen.queryByText(
+          enMessages.ComputerUse.settings.switch.unavailableHere
+        )
+      ).not.toBeInTheDocument()
+
+      fireEvent.click(row)
+      expect(row).toHaveAttribute("data-state", "checked")
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+      await waitFor(() => expect(mockSetComputer).toHaveBeenCalledWith(true))
+    } finally {
+      computerServed.available = true
+      computerServed.thisComputer = false
     }
   })
 

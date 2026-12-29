@@ -11,13 +11,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { subscribe } from "@/lib/platform"
-
-import { getComputerToolsSettings, useComputerAvailable } from "./computer-api"
 import {
-  COMPUTER_TOOLS_SETTINGS_CHANGED_EVENT,
-  type ComputerToolsSettings,
-} from "./types"
+  getComputerToolsSettings,
+  subscribeComputerToolsSettings,
+  useComputerAvailable,
+} from "./computer-api"
+import type { ComputerToolsSettings } from "./types"
 
 export function useComputerEnabled({
   desktopOnly,
@@ -45,13 +44,10 @@ export function useComputerEnabled({
         })
         .catch(() => {})
     }
-    subscribe<ComputerToolsSettings>(
-      COMPUTER_TOOLS_SETTINGS_CHANGED_EVENT,
-      (s) => {
-        heardRef.current += 1
-        setEnabled(s.enabled)
-      }
-    )
+    subscribeComputerToolsSettings((s) => {
+      heardRef.current += 1
+      setEnabled(s.enabled)
+    })
       .then((fn) => {
         if (disposed) fn()
         else unsubscribe = fn

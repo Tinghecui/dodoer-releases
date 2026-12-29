@@ -10,7 +10,13 @@
 import { useEffect, useSyncExternalStore } from "react"
 
 import { isLocalDesktop, onTransportReconnect } from "@/lib/platform"
-import { getTransport } from "@/lib/transport"
+import {
+  getLocalTransport,
+  getTransport,
+  isDesktop,
+  type Transport,
+  type UnsubscribeFn,
+} from "@/lib/transport"
 
 import type {
   ComputerDelivery,
@@ -26,16 +32,46 @@ import type {
   GrantLevel,
   StopKeyStatus,
 } from "./types"
+import { COMPUTER_TOOLS_SETTINGS_CHANGED_EVENT } from "./types"
+
+/** 设置这一份记录归哪台机器：桌面版（远端窗口也算）是这台电脑上的 app，
+ *  设置里「Computer Use」这一页挂在「这台电脑的 app」下面，远端窗口里看到、
+ *  改到的要和本机窗口是同一份；网页版是它连着的服务器。 */
+export function computerSettingsAreThisComputer(): boolean {
+  return isDesktop()
+}
+
+/** 读写设置记录走的 transport：桌面版是本机（远端窗口的 getTransport() 是
+ *  远端服务器，那边按服务器的平台列默认黑名单），网页版是服务器。 */
+function computerSettingsTransport(): Transport {
+  return computerSettingsAreThisComputer()
+    ? getLocalTransport()
+    : getTransport()
+}
+
+/** 听设置记录的变化（`computer-tools-settings://changed`），和读写走同一个
+ *  transport：听的是读到的那一份。拿 transport 出错时给一个失败的 promise，
+ *  不在调用处同步抛出（调用方都在 effect 里用 `.catch` 接）。 */
+export async function subscribeComputerToolsSettings(
+  handler: (settings: ComputerToolsSettings) => void
+): Promise<UnsubscribeFn> {
+  return computerSettingsTransport().subscribe(
+    COMPUTER_TOOLS_SETTINGS_CHANGED_EVENT,
+    handler
+  )
+}
 
 export async function getComputerToolsSettings(): Promise<ComputerToolsSettings> {
-  return getTransport().call("get_computer_tools_settings")
+  return computerSettingsTransport().call("get_computer_tools_settings")
 }
 
 /** Move only the group switch. */
 export async function setComputerToolsEnabled(
   enabled: boolean
 ): Promise<ComputerToolsSettings> {
-  return getTransport().call("set_computer_tools_enabled", { enabled })
+  return computerSettingsTransport().call("set_computer_tools_enabled", {
+    enabled,
+  })
 }
 
 /** Move the grant timeout, the blocklist, the stop shortcut, the strip,
@@ -56,7 +92,10 @@ export async function setComputerToolsPreferences(preferences: {
   clipboardEnabled?: boolean
   screenEnabled?: boolean
 }): Promise<ComputerToolsSettings> {
-  return getTransport().call("set_computer_tools_preferences", preferences)
+  return computerSettingsTransport().call(
+    "set_computer_tools_preferences",
+    preferences
+  )
 }
 
 /** What a server says of computer use (`computer_available`). */

@@ -14,6 +14,13 @@ const api = vi.hoisted(() => ({
   askComputerServed: vi.fn(async () => api.computerAvailable()),
   subscribeComputerServed: vi.fn(() => () => {}),
   computerServerPlatform: vi.fn(() => null),
+  /** 桌面版（本机或远端窗口）为真；默认按网页版算，`computerAvailable`
+   *  就是服务器开没开放。 */
+  computerSettingsAreThisComputer: vi.fn(() => false),
+  subscribeComputerToolsSettings: (handler: (p: unknown) => void) => {
+    handlers.set("computer-tools-settings://changed", handler)
+    return Promise.resolve(() => {})
+  },
   getComputerToolsSettings: vi.fn<() => Promise<ComputerToolsSettings>>(),
   setComputerToolsEnabled:
     vi.fn<(enabled: boolean) => Promise<ComputerToolsSettings>>(),
@@ -34,8 +41,9 @@ vi.mock("@/lib/computer/computer-api", () => api)
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/hooks/use-is-mac", () => ({ useIsMac: () => true }))
 const handlers = new Map<string, (p: unknown) => void>()
+const where = vi.hoisted(() => ({ local: true }))
 vi.mock("@/lib/platform", () => ({
-  isLocalDesktop: () => true,
+  isLocalDesktop: () => where.local,
   subscribe: vi.fn((event: string, handler: (p: unknown) => void) => {
     handlers.set(event, handler)
     return Promise.resolve(() => {})
@@ -101,6 +109,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   handlers.clear()
   api.computerAvailable.mockReturnValue(true)
+  api.computerSettingsAreThisComputer.mockReturnValue(false)
+  where.local = true
   api.getComputerToolsSettings.mockResolvedValue(settings(false))
   api.setComputerToolsEnabled.mockImplementation(async (enabled) =>
     settings(enabled)
@@ -314,6 +324,32 @@ describe("ComputerUseSettings", () => {
     expect(
       screen.queryByText(enMessages.ComputerUse.settings.switch.unavailableHere)
     ).toBeNull()
+  })
+
+  /** 桌面版连远端服务器的窗口（#3447）：服务器没开放电脑操作，开关照样是
+   *  这台电脑上 app 的、能打开，不写「这里用不了」；驱动和权限去问的是窗口
+   *  连着的服务器，这里不显示。 */
+  it("in a remote desktop window, switches this computer's computer use", async () => {
+    api.computerAvailable.mockReturnValue(false)
+    api.computerSettingsAreThisComputer.mockReturnValue(true)
+    where.local = false
+    api.getComputerToolsSettings.mockResolvedValue(settings(false))
+    api.setComputerToolsEnabled.mockResolvedValue(settings(true))
+    mount()
+    const toggle = await screen.findByRole("switch", {
+      name: "Enable computer use",
+    })
+    await waitFor(() => expect(toggle).not.toBeDisabled())
+    expect(
+      screen.queryByText(enMessages.ComputerUse.settings.switch.unavailableHere)
+    ).toBeNull()
+    expect(screen.queryByText("Driver")).toBeNull()
+    expect(screen.queryByText("Permissions")).toBeNull()
+    expect(api.computerDriverInfo).not.toHaveBeenCalled()
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(api.setComputerToolsEnabled).toHaveBeenCalledWith(true)
+    )
   })
 
   it("keeps the sharing settings in a browser session", async () => {

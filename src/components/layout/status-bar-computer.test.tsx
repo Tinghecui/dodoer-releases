@@ -32,6 +32,10 @@ const api = vi.hoisted(() => ({
   computerListShareableWindows: vi.fn(),
   computerWindowThumbnail: vi.fn(),
   computerStopKeyStatus: vi.fn(async (): Promise<StopKeyStatus> => ({})),
+  subscribeComputerToolsSettings: (handler: (p: unknown) => void) => {
+    handlers.set("computer-tools-settings://changed", handler)
+    return Promise.resolve(() => {})
+  },
 }))
 vi.mock("@/lib/computer/computer-api", () => api)
 vi.mock("@/hooks/use-is-mac", () => ({ useIsMac: () => true }))

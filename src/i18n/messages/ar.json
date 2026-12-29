@@ -8507,7 +8507,7 @@
       "ownedWindow": "تُعرض هذه الصفحة في نافذة مستقلة.",
       "ownedWindowShow": "إظهار النافذة",
       "remoteBanner": "فُتح عبر {host}",
-      "remoteBannerDown": "انقطع الاتصال بـ {host}. ستتم إعادة المحاولة مع الطلب التالي.",
+      "remoteBannerDown": "انقطع الاتصال بـ {host}. تجري إعادة الاتصال تلقائيًا…",
       "navigationBlocked": "تم حظر الانتقال: {host}",
       "navigationBlockedRule": "محظور بقاعدة موقع",
       "navigationBlockedScheme": "لا يمكن فتح هذا النوع من العناوين هنا",

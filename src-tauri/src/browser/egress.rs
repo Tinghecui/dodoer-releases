@@ -62,6 +62,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// hammering a server that just said no.
 const RETRY_AFTER: Duration = Duration::from_secs(2);
 
+/// 隧道意外断开后，后台自动重连：第一次马上试，失败了先等这么久再试，每次
+/// 翻倍，最多等 `RECONNECT_MAX_DELAY`。要比 `RETRY_AFTER` 长，否则重试会被
+/// 上一次失败的记录直接挡回来。
+const RECONNECT_FIRST_DELAY: Duration = Duration::from_secs(3);
+const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(30);
+
 /// Keeps the WebSocket alive through proxies that close idle connections.
 const PING_EVERY: Duration = Duration::from_secs(20);
 
@@ -508,6 +514,12 @@ pub struct Egress {
     reported: std::sync::atomic::AtomicBool,
     failures: Mutex<std::collections::VecDeque<(Instant, SocksTarget, StreamFailure)>>,
     accept: tokio::task::AbortHandle,
+    /// 自己的弱引用：隧道意外断开时，后台重连的任务靠它找回这个出口。
+    this: Weak<Egress>,
+    /// 后台重连的任务正在跑：同一时间只要一个。
+    reconnecting: AtomicBool,
+    /// `close` 过了（连接被删）：不再自动重连。
+    closed: AtomicBool,
 }
 
 impl Drop for Egress {
@@ -536,6 +548,9 @@ impl Egress {
                 reported: std::sync::atomic::AtomicBool::new(false),
                 failures: Mutex::new(std::collections::VecDeque::new()),
                 accept,
+                this: weak.clone(),
+                reconnecting: AtomicBool::new(false),
+                closed: AtomicBool::new(false),
             }
         });
         Ok(egress)
@@ -590,6 +605,7 @@ impl Egress {
     /// that was deleted. The port is not needed again: no tab of the profile
     /// is ever opened after this.
     pub async fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         self.accept.abort();
         self.reset().await;
     }
@@ -664,7 +680,54 @@ impl Egress {
         failures.push_back((Instant::now(), target.clone(), failure));
     }
 
+    /// 隧道意外断开（断网、服务端重启）后在后台把它连回来，不等页面的下一个
+    /// 请求：页面静止不动时没人发请求，红条会一直挂着。第一次马上试，之后按
+    /// `RECONNECT_FIRST_DELAY` 起翻倍、封顶 `RECONNECT_MAX_DELAY` 地退避；连上、
+    /// 远端明说不支持或关了、出口被 `close` 或丢掉时停下。
+    fn reconnect_in_background(&self) {
+        if self.closed.load(Ordering::SeqCst) || self.reconnecting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let weak = self.this.clone();
+        tokio::spawn(async move {
+            let mut delay = RECONNECT_FIRST_DELAY;
+            loop {
+                let Some(egress) = weak.upgrade() else { return };
+                if egress.closed.load(Ordering::SeqCst) {
+                    egress.reconnecting.store(false, Ordering::SeqCst);
+                    return;
+                }
+                match egress.session_quietly().await {
+                    Ok(_) | Err(EgressStatus::Unsupported) | Err(EgressStatus::Disabled) => {
+                        egress.reconnecting.store(false, Ordering::SeqCst);
+                        // 刚连上又断了：那次断开的收尾看到本任务还在、没另起一个，
+                        // 这里接着重连。
+                        if !matches!(egress.status(), EgressStatus::Down { .. })
+                            || egress.reconnecting.swap(true, Ordering::SeqCst)
+                        {
+                            return;
+                        }
+                    }
+                    Err(_) => {}
+                }
+                drop(egress);
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(RECONNECT_MAX_DELAY);
+            }
+        });
+    }
+
+    /// 后台重连用的 `session`：已经是 Down 时试连期间不报 Connecting，免得
+    /// 每次重试红条都闪回「已连接」的样子。
+    async fn session_quietly(&self) -> Result<Arc<Session>, EgressStatus> {
+        self.open_session(true).await
+    }
+
     async fn session(&self) -> Result<Arc<Session>, EgressStatus> {
+        self.open_session(false).await
+    }
+
+    async fn open_session(&self, quiet: bool) -> Result<Arc<Session>, EgressStatus> {
         let mut current = self.session.lock().await;
         if let Some(session) = current.as_ref().filter(|s| s.is_open()) {
             return Ok(session.clone());
@@ -679,7 +742,9 @@ impl Egress {
         if let Some(status) = recent_failure {
             return Err(status);
         }
-        self.status.send_replace(EgressStatus::Connecting);
+        if !(quiet && matches!(self.status(), EgressStatus::Down { .. })) {
+            self.status.send_replace(EgressStatus::Connecting);
+        }
         match self.open_socket().await {
             Ok(socket) => {
                 let (frames, outgoing) = mpsc::channel(OUTGOING_QUEUE);
@@ -696,12 +761,16 @@ impl Egress {
                 self.status.send_replace(EgressStatus::Ready);
                 let status = self.status.clone();
                 let watched = session.clone();
+                let egress = self.this.clone();
                 tokio::spawn(async move {
                     run_session(socket, watched.clone(), outgoing).await;
                     if !watched.retired.load(Ordering::SeqCst) {
                         status.send_replace(EgressStatus::Down {
                             reason: "the tunnel closed".into(),
                         });
+                        if let Some(egress) = egress.upgrade() {
+                            egress.reconnect_in_background();
+                        }
                     }
                 });
                 *current = Some(session.clone());
@@ -1274,6 +1343,88 @@ mod tests {
         egress.renew().await;
         settle().await;
         assert_eq!(registry.statuses(), vec![(7, EgressStatus::Ready)]);
+    }
+
+    /// 假的远端隧道：头 `dropped` 个 WebSocket 一接上就被服务端关掉（像断网后
+    /// 服务端那头没了），之后接的都一直开着。返回地址和接过几个的计数。
+    async fn flaky_tunnel(dropped: usize) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = accepted.clone();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                #[allow(clippy::result_large_err)]
+                let socket = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                     mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                        response.headers_mut().insert(
+                            "sec-websocket-protocol",
+                            tokio_tungstenite::tungstenite::http::HeaderValue::from_static(TUNNEL_PROTOCOL),
+                        );
+                        Ok(response)
+                    },
+                )
+                .await;
+                let Ok(mut socket) = socket else { continue };
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                if n < dropped {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let _ = socket.close(None).await;
+                } else {
+                    held.push(socket);
+                }
+            }
+        });
+        (format!("ws://127.0.0.1:{port}/tunnel"), accepted)
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_dropped_by_the_network_comes_back_without_a_request() {
+        let (ws_url, accepted) = flaky_tunnel(1).await;
+        let fixed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let egress = Egress::start(switchable_loader(ws_url, fixed))
+            .await
+            .unwrap();
+        egress.connect().await.unwrap();
+        // 断线：服务端关掉了隧道。页面静止，不再发任何请求。
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            egress.status(),
+            EgressStatus::Ready,
+            "隧道断了以后要自己连回来"
+        );
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_closed_egress_does_not_keep_reconnecting() {
+        let (ws_url, _) = flaky_tunnel(1).await;
+        let fixed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let inner = switchable_loader(ws_url, fixed.clone());
+        let counted = loads.clone();
+        let loader: TargetLoader = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            inner()
+        });
+        let egress = Egress::start(loader).await.unwrap();
+        egress.connect().await.unwrap();
+        // 之后再连都连不上：自动重连一直失败、隔一阵再试。
+        fixed.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert!(matches!(egress.status(), EgressStatus::Down { .. }));
+        let before = loads.load(Ordering::SeqCst);
+        assert!(before >= 2, "断了以后应该自己试过重连");
+        // 连接被删：不再重连。
+        egress.close().await;
+        tokio::time::sleep(RECONNECT_FIRST_DELAY + Duration::from_millis(1500)).await;
+        assert_eq!(loads.load(Ordering::SeqCst), before);
     }
 
     #[test]

@@ -8507,7 +8507,7 @@
       "ownedWindow": "このページは別ウィンドウに表示されています。",
       "ownedWindowShow": "ウィンドウを表示",
       "remoteBanner": "{host} 経由で開いています",
-      "remoteBannerDown": "{host} との接続が切れました。次のリクエストで再接続します。",
+      "remoteBannerDown": "{host} との接続が切れました。自動で再接続しています…",
       "navigationBlocked": "移動をブロックしました: {host}",
       "navigationBlockedRule": "サイトルールによりブロック",
       "navigationBlockedScheme": "この種類のアドレスはここでは開けません",

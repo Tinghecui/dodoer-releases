@@ -146,8 +146,8 @@ export function BrowserNoticeBar({
   const t = useTranslations("Browser.status")
   const notice = useBrowserTabNotice(tab.id)
   // A remote tab's tunnel: the banner that names the remote host turns red
-  // while it carries nothing, and back once a page's next request has opened
-  // it again.
+  // while it carries nothing, and back once it is open again (the desktop
+  // reconnects it in the background, or a page's next request opens it).
   const tunnelDown = egressIsDown(
     useBrowserEgressStatus(remoteConnectionOfProfile(state?.profile))
   )

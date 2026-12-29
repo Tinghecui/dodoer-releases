@@ -8507,7 +8507,7 @@
       "ownedWindow": "该页面显示在独立窗口中。",
       "ownedWindowShow": "显示窗口",
       "remoteBanner": "经由 {host} 打开",
-      "remoteBannerDown": "与 {host} 的连接已断开，下一次请求时会重新连接。",
+      "remoteBannerDown": "与 {host} 的连接已断开，正在自动重新连接…",
       "navigationBlocked": "已阻止跳转：{host}",
       "navigationBlockedRule": "被站点规则阻止",
       "navigationBlockedScheme": "此类地址不能在这里打开",

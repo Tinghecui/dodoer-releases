@@ -8507,7 +8507,7 @@
       "ownedWindow": "Diese Seite wird in einem eigenen Fenster angezeigt.",
       "ownedWindowShow": "Fenster anzeigen",
       "remoteBanner": "Geöffnet über {host}",
-      "remoteBannerDown": "Die Verbindung zu {host} ist unterbrochen. Beim nächsten Aufruf wird sie neu aufgebaut.",
+      "remoteBannerDown": "Die Verbindung zu {host} ist unterbrochen. Sie wird automatisch neu aufgebaut…",
       "navigationBlocked": "Navigation blockiert: {host}",
       "navigationBlockedRule": "durch eine Site-Regel blockiert",
       "navigationBlockedScheme": "diese Adressart kann hier nicht geöffnet werden",

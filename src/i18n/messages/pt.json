@@ -8507,7 +8507,7 @@
       "ownedWindow": "Esta página é exibida em uma janela própria.",
       "ownedWindowShow": "Mostrar janela",
       "remoteBanner": "Aberto via {host}",
-      "remoteBannerDown": "A conexão com {host} caiu. Ela será tentada de novo na próxima solicitação.",
+      "remoteBannerDown": "A conexão com {host} caiu. Reconectando automaticamente…",
       "navigationBlocked": "Navegação bloqueada: {host}",
       "navigationBlockedRule": "bloqueada por uma regra de site",
       "navigationBlockedScheme": "este tipo de endereço não pode ser aberto aqui",

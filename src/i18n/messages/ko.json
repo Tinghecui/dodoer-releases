@@ -8507,7 +8507,7 @@
       "ownedWindow": "이 페이지는 별도의 창에 표시됩니다.",
       "ownedWindowShow": "창 표시",
       "remoteBanner": "{host}을(를) 통해 열림",
-      "remoteBannerDown": "{host}와(과)의 연결이 끊겼습니다. 다음 요청 때 다시 연결합니다.",
+      "remoteBannerDown": "{host}와(과)의 연결이 끊겼습니다. 자동으로 다시 연결하는 중…",
       "navigationBlocked": "이동이 차단됨: {host}",
       "navigationBlockedRule": "사이트 규칙으로 차단됨",
       "navigationBlockedScheme": "이 종류의 주소는 여기서 열 수 없습니다",

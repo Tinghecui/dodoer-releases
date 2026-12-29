@@ -8507,7 +8507,7 @@
       "ownedWindow": "This page is shown in its own window.",
       "ownedWindowShow": "Show window",
       "remoteBanner": "Opened through {host}",
-      "remoteBannerDown": "Lost the connection to {host}. It is tried again on the next request.",
+      "remoteBannerDown": "Lost the connection to {host}. Reconnecting automatically…",
       "navigationBlocked": "Navigation blocked: {host}",
       "navigationBlockedRule": "blocked by a site rule",
       "navigationBlockedScheme": "address type not allowed here",

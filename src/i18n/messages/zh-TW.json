@@ -8507,7 +8507,7 @@
       "ownedWindow": "此頁面顯示在獨立視窗中。",
       "ownedWindowShow": "顯示視窗",
       "remoteBanner": "經由 {host} 開啟",
-      "remoteBannerDown": "與 {host} 的連線已中斷，下一次請求時會重新連線。",
+      "remoteBannerDown": "與 {host} 的連線已中斷，正在自動重新連線…",
       "navigationBlocked": "已阻止跳轉：{host}",
       "navigationBlockedRule": "被站點規則阻止",
       "navigationBlockedScheme": "此類位址不能在這裡開啟",

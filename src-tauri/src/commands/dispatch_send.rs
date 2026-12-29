@@ -426,6 +426,35 @@ pub struct SendOutcome {
     /// 目标原来没有活着的连接，先恢复了会话。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub resumed: bool,
+    /// 排队（`queued`）时它在等什么，只有排队才有（#3454）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<QueuedBehind>,
+}
+
+/// 排队的消息在等什么：调度员靠它跟用户说清会话是在跑还是停在等用户（#3454）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueuedBehind {
+    /// 会话停在权限请求、提问或计划审批上，要用户在那个会话里答了才会发。
+    AwaitingUser,
+    /// 会话有一轮在跑，这一轮结束才会发。
+    RunningTurn,
+    /// 会话空着，但前面还有调度员排着的消息，按顺序发。
+    EarlierQueued,
+}
+
+impl QueuedBehind {
+    /// 按目标这一刻的样子判断排队在等什么；卡在用户身上的优先（一边跑一边等批准时，
+    /// 用户不答这一轮也结束不了）。
+    fn of(now: &TargetNow) -> Self {
+        if now.awaiting {
+            Self::AwaitingUser
+        } else if now.running {
+            Self::RunningTurn
+        } else {
+            Self::EarlierQueued
+        }
+    }
 }
 
 /// `wait_sessions` 为什么返回。
@@ -718,20 +747,27 @@ impl DispatchSessions {
             result,
             queue_id,
             resumed,
+            waiting_on: None,
         };
         match mode {
             DispatchSendMode::Queue => {
                 // 前面还有排着的，或者目标在忙：排到最后，按顺序发。
                 if now.busy() || self.has_waiting(session_id) {
                     let queue_id = self.enqueue(session_id, text);
-                    return Ok(outcome(SendResult::Queued, Some(queue_id), false));
+                    return Ok(SendOutcome {
+                        waiting_on: Some(QueuedBehind::of(&now)),
+                        ..outcome(SendResult::Queued, Some(queue_id), false)
+                    });
                 }
                 match self.deliver(&row, &now, body).await {
                     Ok(resumed) => Ok(outcome(SendResult::Sent, None, resumed)),
                     // 刚看的时候空着，发的时候又忙了（比如自己续跑的一轮）：排队。
                     Err(DriverError::Busy) => {
                         let queue_id = self.enqueue(session_id, text);
-                        Ok(outcome(SendResult::Queued, Some(queue_id), false))
+                        Ok(SendOutcome {
+                            waiting_on: Some(QueuedBehind::RunningTurn),
+                            ..outcome(SendResult::Queued, Some(queue_id), false)
+                        })
                     }
                     Err(e) => Err(send_failed(session_id, &e)),
                 }
@@ -1777,6 +1813,48 @@ mod tests {
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].queue_id, queue_id);
         assert_eq!(report[0].status, QueueStatus::Sent);
+    }
+
+    /// #3454：排队的回执说清在等什么：停在等用户（一边跑一边等批准也算）、
+    /// 在跑、前面还有排着的；直接发出去的不带。
+    #[tokio::test]
+    async fn queued_outcome_says_what_it_waits_behind() {
+        let f = fixture().await;
+        let awaiting = f.live_target(false, true).await;
+        let out = f
+            .send(awaiting, "收到", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        assert_eq!(out.waiting_on, Some(QueuedBehind::AwaitingUser));
+
+        let both = f.live_target(true, true).await;
+        let out = f.send(both, "收到", DispatchSendMode::Queue).await.unwrap();
+        assert_eq!(out.waiting_on, Some(QueuedBehind::AwaitingUser));
+
+        let running = f.live_target(true, false).await;
+        let out = f
+            .send(running, "收到", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        assert_eq!(out.waiting_on, Some(QueuedBehind::RunningTurn));
+        let out = f
+            .send(running, "再一条", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        assert_eq!(out.waiting_on, Some(QueuedBehind::RunningTurn));
+        // 这一轮结束了、前一条还没来得及发：排在它后面。
+        f.driver.set(running, |n| n.running = false);
+        let out = f
+            .send(running, "第三条", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        assert_eq!(out.result, SendResult::Queued);
+        assert_eq!(out.waiting_on, Some(QueuedBehind::EarlierQueued));
+
+        let idle = f.live_target(false, false).await;
+        let out = f.send(idle, "收到", DispatchSendMode::Queue).await.unwrap();
+        assert_eq!(out.result, SendResult::Sent);
+        assert_eq!(out.waiting_on, None);
     }
 
     /// `queue`：目标卡在提问上时，等用户回答（不卡着了）才发。

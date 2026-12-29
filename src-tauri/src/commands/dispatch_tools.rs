@@ -491,7 +491,7 @@ fn join_ids(ids: &[i32]) -> String {
 
 /// `send_to_session` 回给调度员读的那句话。
 fn send_answer_text(sent: &crate::commands::dispatch_send::SendOutcome) -> String {
-    use crate::commands::dispatch_send::SendResult;
+    use crate::commands::dispatch_send::{QueuedBehind, SendResult};
     let what = match sent.result {
         SendResult::Sent => "Sent the message to session".to_string(),
         SendResult::Queued => format!(
@@ -503,13 +503,32 @@ fn send_answer_text(sent: &crate::commands::dispatch_send::SendOutcome) -> Strin
             "Stopped the running turn and sent the message to session".to_string()
         }
     };
+    // #3454：说清排队在等什么。目标停在等用户批准（或回答）时要明说，不然调度员
+    // 会猜成「还在跑」，也不会提醒用户去批准。
     let queued_hint = if sent.result == SendResult::Queued {
-        " It goes out once that session's turn ends and nothing waits on the user; \
-         wait_sessions reports when it is sent, or `dropped` with the reason (for example \
-         the user cancelled it in the session). The queue_id is internal, only for \
-         wait_sessions: never show it to the user, refer to the message by its content."
+        let behind = match sent.waiting_on {
+            Some(QueuedBehind::AwaitingUser) => {
+                " The session is not running: it is stopped waiting for the user to approve \
+                 a permission request (or answer a question or review a plan) there, and the \
+                 message goes out only after the user answers it. Tell the user the session \
+                 is waiting for their approval and ask them to approve it in the session; do \
+                 not say it is still running."
+            }
+            Some(QueuedBehind::EarlierQueued) => {
+                " It goes out after the earlier queued messages for that session, once \
+                 nothing waits on the user."
+            }
+            Some(QueuedBehind::RunningTurn) | None => {
+                " It goes out once that session's turn ends and nothing waits on the user."
+            }
+        };
+        format!(
+            "{behind} wait_sessions reports when it is sent, or `dropped` with the reason (for \
+             example the user cancelled it in the session). The queue_id is internal, only \
+             for wait_sessions: never show it to the user, refer to the message by its content."
+        )
     } else {
-        ""
+        String::new()
     };
     format!(
         "{what} {}: {}.{queued_hint} Tell the user which session you used, with this link.",
@@ -1512,10 +1531,42 @@ mod tests {
             result: SendResult::Queued,
             queue_id: Some("q7-abc-1".to_string()),
             resumed: false,
+            waiting_on: None,
         });
         assert!(text.contains("q7-abc-1"), "{text}");
         assert!(text.contains("internal"), "{text}");
         assert!(text.contains("never show it to the user"), "{text}");
+    }
+
+    /// #3454：目标停在等用户批准（或回答）时，回执要说它在等用户、让调度员提醒用户
+    /// 去批准，不能说「这一轮结束才发」让调度员以为它还在跑；在跑的照旧那么说。
+    #[test]
+    fn the_queued_receipt_says_when_the_session_waits_on_the_user() {
+        use crate::commands::dispatch_send::{QueuedBehind, SendOutcome, SendResult};
+        let receipt = |waiting_on| {
+            send_answer_text(&SendOutcome {
+                session_id: 9,
+                link: "codeg://session/9".to_string(),
+                result: SendResult::Queued,
+                queue_id: Some("q9-abc-1".to_string()),
+                resumed: false,
+                waiting_on,
+            })
+        };
+        let text = receipt(Some(QueuedBehind::AwaitingUser));
+        assert!(text.contains("waiting for the user"), "{text}");
+        assert!(text.contains("approve"), "{text}");
+        assert!(text.contains("not running"), "{text}");
+        assert!(!text.contains("turn ends"), "{text}");
+        assert!(text.contains("never show it to the user"), "{text}");
+
+        let text = receipt(Some(QueuedBehind::RunningTurn));
+        assert!(text.contains("turn ends"), "{text}");
+        assert!(!text.contains("waiting for the user"), "{text}");
+
+        let text = receipt(Some(QueuedBehind::EarlierQueued));
+        assert!(text.contains("earlier"), "{text}");
+        assert!(!text.contains("waiting for the user"), "{text}");
     }
     use crate::db::entities::folder as folder_entity;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};

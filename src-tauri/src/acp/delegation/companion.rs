@@ -230,7 +230,8 @@ pub struct CompanionFeatures {
     pub relocate: bool,
     /// 调度员（#1730）：`start_session` / `send_to_session` / `wait_sessions` /
     /// `get_pending_prompt` / `answer_session_prompt` / `get_project_memory` /
-    /// `watch_sessions`（#1910）。
+    /// `watch_sessions`（#1910）/ `schedule_message` / `list_scheduled_messages` /
+    /// `cancel_scheduled_message`（定时消息）。
     /// 只在父进程认出这条连接是调度员的对话时给（`commands::dispatcher`）；
     /// 调用时父进程还会按会话所在的文件夹再查一次身份。
     pub dispatch: bool,
@@ -369,7 +370,10 @@ impl CompanionFeatures {
             | "get_pending_prompt"
             | "answer_session_prompt"
             | "get_project_memory"
-            | "watch_sessions" => self.dispatch,
+            | "watch_sessions"
+            | "schedule_message"
+            | "list_scheduled_messages"
+            | "cancel_scheduled_message" => self.dispatch,
             "brainstorm_result" => self.brainstorm,
             "delegate_to_agent"
             | "get_delegation_status"
@@ -1532,6 +1536,103 @@ async fn build_tools_call_spawn(
                     remove,
                     handback,
                 },
+            };
+            let round_trip =
+                Box::pin(async move { client_dispatch_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_dispatch_result).await
+        }
+        // 定时消息：`schedule_message` / `list_scheduled_messages` /
+        // `cancel_scheduled_message`。只整理参数、拒掉类型不对的；时间对不对、目标能不能发、
+        // 调用者是不是调度员都由父进程查（`commands::dispatch_schedule`）。
+        "schedule_message" | "list_scheduled_messages" | "cancel_scheduled_message" => {
+            use crate::acp::delegation::transport::{
+                client_dispatch_round_trip, BrokerDispatchRequest, DispatchOp, DispatchSendMode,
+            };
+            let bad =
+                |message: &str| LineAction::Respond(err(id.clone(), -32602, message.to_string()));
+            let int = |key: &str| {
+                arguments
+                    .get(key)
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok())
+            };
+            let op = match name.as_str() {
+                "schedule_message" => {
+                    let Some(session_id) = int("session_id") else {
+                        return bad("`session_id` is required: a session id (see list_sessions)");
+                    };
+                    let Some(text) = arguments
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_string)
+                    else {
+                        return bad("`text` is required and must not be empty");
+                    };
+                    let at = match arguments.get("at") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(at)) if !at.trim().is_empty() => {
+                            Some(at.trim().to_string())
+                        }
+                        Some(_) => {
+                            return bad("`at` must be an ISO 8601 time with a time zone");
+                        }
+                    };
+                    let delay_seconds = match arguments.get("delay_seconds") {
+                        None | Some(Value::Null) => None,
+                        Some(v) => match v.as_u64() {
+                            Some(secs) => Some(secs),
+                            None => {
+                                return bad(
+                                    "`delay_seconds` must be a non-negative number of seconds",
+                                )
+                            }
+                        },
+                    };
+                    if at.is_some() == delay_seconds.is_some() {
+                        return bad("give exactly one of `at` and `delay_seconds`");
+                    }
+                    let mode = match arguments.get("mode") {
+                        None | Some(Value::Null) => DispatchSendMode::Queue,
+                        Some(v) => match v.as_str().and_then(DispatchSendMode::parse) {
+                            Some(mode) => mode,
+                            None => {
+                                return bad("`mode` must be one of `queue`, `steer`, `interrupt`")
+                            }
+                        },
+                    };
+                    DispatchOp::ScheduleMessage {
+                        session_id,
+                        text,
+                        at,
+                        delay_seconds,
+                        mode,
+                    }
+                }
+                "list_scheduled_messages" => {
+                    let session_id = match arguments.get("session_id") {
+                        None | Some(Value::Null) => None,
+                        Some(_) => match int("session_id") {
+                            Some(id) => Some(id),
+                            None => return bad("`session_id` must be a session id"),
+                        },
+                    };
+                    DispatchOp::ListScheduledMessages { session_id }
+                }
+                _ => {
+                    let Some(schedule_id) = int("schedule_id") else {
+                        return bad(
+                            "`schedule_id` is required: the id schedule_message returned \
+                             (see list_scheduled_messages)",
+                        );
+                    };
+                    DispatchOp::CancelScheduledMessage { schedule_id }
+                }
+            };
+            let req = BrokerDispatchRequest {
+                token: ctx.token.clone(),
+                op,
             };
             let round_trip =
                 Box::pin(async move { client_dispatch_round_trip(&socket, &req).await });
@@ -6854,7 +6955,11 @@ mod tests {
                 t["name"]
             );
         }
-        assert_eq!(with_rules, 7, "every dispatcher tool carries the rules");
+        assert_eq!(
+            with_rules,
+            crate::commands::dispatcher::DISPATCH_TOOLS.len(),
+            "every dispatcher tool carries the rules"
+        );
     }
 
     /// 调度员（#1730 第 3 行）：`send_to_session` 要 `session_id`、非空的 `text` 和
@@ -7158,6 +7263,104 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// 定时消息：`schedule_message` 带齐 `session_id`、`text` 和 `at` / `delay_seconds`
+    /// 之一时发出去，`mode` 不给就是 `queue`；缺必填、两个时间都给或都不给、类型不对时
+    /// 当场拒绝。`list_scheduled_messages` 的 `session_id` 可选；`cancel_scheduled_message`
+    /// 要 `schedule_id`。三个工具都只跟 `dispatch` 组给。
+    #[tokio::test]
+    async fn scheduled_message_tools_check_their_arguments() {
+        for ok in [
+            json!({ "session_id": 3, "text": "到点了", "at": "2026-12-30T16:52:00Z" }),
+            json!({ "session_id": 3, "text": "到点了", "delay_seconds": 600, "mode": "steer" }),
+        ] {
+            assert!(
+                matches!(
+                    dispatch_with_features(
+                        DISPATCH_ONLY,
+                        &dispatch_tool_line("schedule_message", ok.clone())
+                    )
+                    .await,
+                    LineAction::Spawn(_)
+                ),
+                "{ok}"
+            );
+        }
+        for bad in [
+            json!({ "text": "x", "delay_seconds": 5 }),
+            json!({ "session_id": 3, "text": " ", "delay_seconds": 5 }),
+            json!({ "session_id": 3, "text": "x" }),
+            json!({ "session_id": 3, "text": "x", "at": "2026-12-30T16:52:00Z", "delay_seconds": 5 }),
+            json!({ "session_id": 3, "text": "x", "delay_seconds": -5 }),
+            json!({ "session_id": 3, "text": "x", "at": 1652 }),
+            json!({ "session_id": 3, "text": "x", "delay_seconds": 5, "mode": "later" }),
+        ] {
+            let resp = unwrap_respond(
+                dispatch_with_features(
+                    DISPATCH_ONLY,
+                    &dispatch_tool_line("schedule_message", bad.clone()),
+                )
+                .await,
+            );
+            assert_eq!(resp.error.unwrap().code, -32602, "{bad}");
+        }
+        for (tool, ok, bad) in [
+            (
+                "list_scheduled_messages",
+                json!({}),
+                json!({ "session_id": "x" }),
+            ),
+            (
+                "list_scheduled_messages",
+                json!({ "session_id": 3 }),
+                json!({ "session_id": [3] }),
+            ),
+            (
+                "cancel_scheduled_message",
+                json!({ "schedule_id": 9 }),
+                json!({}),
+            ),
+        ] {
+            assert!(
+                matches!(
+                    dispatch_with_features(DISPATCH_ONLY, &dispatch_tool_line(tool, ok)).await,
+                    LineAction::Spawn(_)
+                ),
+                "{tool}"
+            );
+            let resp = unwrap_respond(
+                dispatch_with_features(DISPATCH_ONLY, &dispatch_tool_line(tool, bad.clone())).await,
+            );
+            assert_eq!(resp.error.unwrap().code, -32602, "{tool} {bad}");
+        }
+        for tool in [
+            "schedule_message",
+            "list_scheduled_messages",
+            "cancel_scheduled_message",
+        ] {
+            let line = dispatch_tool_line(tool, json!({ "session_id": 3, "schedule_id": 1 }));
+            let resp = unwrap_respond(dispatch_with_features(SESSIONS_ONLY, &line).await);
+            assert!(
+                resp.error.unwrap().message.contains("unknown tool"),
+                "{tool}"
+            );
+        }
+        // 传给父进程的形状：`mode` 默认 `queue`。
+        let op: crate::acp::delegation::transport::DispatchOp = serde_json::from_value(json!({
+            "op": "schedule_message", "session_id": 3, "text": "x", "delay_seconds": 5,
+            "mode": "queue"
+        }))
+        .unwrap();
+        assert!(matches!(
+            op,
+            crate::acp::delegation::transport::DispatchOp::ScheduleMessage {
+                session_id: 3,
+                delay_seconds: Some(5),
+                at: None,
+                ..
+            }
+        ));
     }
 
     #[test]

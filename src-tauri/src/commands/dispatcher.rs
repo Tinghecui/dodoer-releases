@@ -42,8 +42,8 @@ pub const USER_RULE_FILES: [&str; 2] = ["CLAUDE.md", "AGENTS.md"];
 
 /// codeg-mcp `--features` 里调度员这一组的名字。
 pub const COMPANION_FEATURE: &str = "dispatch";
-/// `dispatch` 组的七个工具。
-pub const DISPATCH_TOOLS: [&str; 7] = [
+/// `dispatch` 组的十个工具（后三个是定时消息，`commands::dispatch_schedule`）。
+pub const DISPATCH_TOOLS: [&str; 10] = [
     "start_session",
     "send_to_session",
     "wait_sessions",
@@ -51,6 +51,9 @@ pub const DISPATCH_TOOLS: [&str; 7] = [
     "answer_session_prompt",
     "get_project_memory",
     "watch_sessions",
+    "schedule_message",
+    "list_scheduled_messages",
+    "cancel_scheduled_message",
 ];
 /// 不是调度员的会话调 `dispatch` 组的工具时回的错误。
 pub const DISPATCH_ONLY_ERROR: &str =
@@ -137,6 +140,14 @@ pub const RULES_CONTENT: &str = "\
 - 巡检消息里看到「用户 N 分钟前亲自在这个会话里说过」「这一轮是用户亲自发的」时，那是用户自己推动的，不是你安排的结果：把用户交代的细节记进笔记或记忆，不要按你原来的计划去纠正、覆盖用户说的话。
 - 用户亲自说话后 30 分钟内，后端会挡住你往这个会话发话（`send_to_session` 的 `queue`、`steer`、`interrupt` 都会被拒）；你之前排给这个会话、还排着没发出去的消息会被作废，没有发出去（不是已经发过了），也不会自动补发；已经发出去的照常算送达，不受影响。哪条作废了以被挡下时的报错和巡检为准：作废的会写「没有发出去」或「排着的那条没发」，已经发出去的会写明没有被作废；报错里没说没发的，不要对用户说它作废了、要重发。作废的那几条不要对用户说已送达，如实告诉用户没发出去，要发先问用户。
 - 要往这个会话发话，先问用户。只有用户明确说「交还」「你接着管」「可以发了」这类话时，才用 `watch_sessions` 的 `handback` 交还，再发。`watch_sessions` 返回的 `user_took_over_minutes_ago` 说明用户接手了几分钟。
+
+## 到点提醒
+
+- 会话说「X 点做 Y」「等到 X 点再…」「过两小时再看」时，它这一轮结束后不会自己到点醒来；它自己在后台 `sleep` 当闹钟，超过 1 小时没动静会被 codeg 连同智能体进程一起停掉。所以由你用 `schedule_message` 约好到点给它发一条消息（`at` 写带时区的时间，或者 `delay_seconds`），内容写清到点要做什么，比如「现在到 X 点了，按你之前说的做 Y」。约好以后告诉用户约了哪个会话、几点（带会话链接）。
+- 定时消息存在 codeg 的数据库里，codeg 重启也不丢；到点按 `send_to_session` 的规矩发，默认 `queue`。重启后晚了 2 小时以内的照发（消息里写明晚了多久），更晚的不发、算失败。
+- 用户亲自说话后 30 分钟内，到点的定时消息同样被挡下、算失败，不会偷偷补发。没发出去的会在巡检里告诉你原因：如实告诉用户没发出去，要补发先问用户。
+- 计划变了、用户说不用了，用 `cancel_scheduled_message` 取消；用户问约了什么，用 `list_scheduled_messages` 查（`sent` 发出去了，`failed` 看 `failure_reason`）。
+- 巡检里说某个会话的后台任务被停掉了：它在等的时间点不会自己醒，先看它原来打算几点做什么，再用 `schedule_message` 到点叫醒它，或者用 `send_to_session` 让它接着做，并告诉用户。
 
 ## 排着的消息
 
@@ -740,6 +751,40 @@ mod tests {
             assert!(
                 section.contains(point),
                 "watch rules must mention `{point}`"
+            );
+        }
+    }
+
+    /// 定时消息：内置规矩有「到点提醒」一节：会话说「X 点做 Y」时用 `schedule_message`
+    /// 到点叫醒它；后台 sleep 会被停掉；重启不丢、晚太久不发；30 分钟限制同样挡下、
+    /// 失败会在巡检里报；怎么取消、怎么查；后台任务被停掉时怎么办。
+    #[test]
+    fn rules_content_states_the_scheduled_message_rules() {
+        let section = RULES_CONTENT
+            .split("## 到点提醒")
+            .nth(1)
+            .and_then(|s| s.split("\n## ").next())
+            .expect("rules must have a 「到点提醒」 section");
+        for point in [
+            "X 点做 Y",
+            "不会自己到点醒来",
+            "`sleep`",
+            "schedule_message",
+            "`at`",
+            "`delay_seconds`",
+            "会话链接",
+            "重启也不丢",
+            "2 小时",
+            "30 分钟内",
+            "不会偷偷补发",
+            "巡检",
+            "cancel_scheduled_message",
+            "list_scheduled_messages",
+            "后台任务被停掉",
+        ] {
+            assert!(
+                section.contains(point),
+                "scheduled-message rules must mention `{point}`"
             );
         }
     }

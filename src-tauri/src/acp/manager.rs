@@ -4856,6 +4856,11 @@ impl ConnectionManager {
                         &target.tasks,
                         &sample,
                     );
+                    // 后台任务自己的进程（写它输出文件的）还活着：给空闲回收的豁免续期
+                    // （`SessionState::has_live_async_task`）。这次刚绑上的写进程也是活的。
+                    if crate::acp::process_watch::background_process_alive(&sample) {
+                        s.background_process_alive_at = Some(plan.input.now);
+                    }
                 }
                 // 已经不在跑也不在等后台：旧结论清掉。#1452：「智能体进程已经退出」不会因为
                 // 计数归零就不成立，留着，等有进展的事件或断开再清。
@@ -6871,6 +6876,7 @@ fn report_agent_chosen_values(
 pub mod auto_resume_send;
 mod fork_unsynced;
 mod idle_reap;
+pub use idle_reap::{reaped_background_work, ReapedBackgroundWork};
 #[cfg(test)]
 mod idle_reap_tests;
 mod resume_dedup;

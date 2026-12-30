@@ -494,6 +494,20 @@ pub(crate) fn sample(reader: &dyn ProcReader, target: &WatchTarget) -> WatchSamp
     out
 }
 
+/// 这次采样看到了还活着的后台任务进程：绑过的写进程里有活着的，或者这次刚绑上了
+/// 写进程（找到它时它在写输出文件，就是活的）。空闲回收的豁免按它续期
+/// （`SessionState::background_process_alive_at`）。
+pub(crate) fn background_process_alive(sample: &WatchSample) -> bool {
+    sample
+        .writers_alive
+        .iter()
+        .any(|(_, alive)| *alive == Some(true))
+        || sample
+            .new_writers
+            .iter()
+            .any(|(_, writers)| !writers.is_empty())
+}
+
 /// 判「?」时连接自己的样子（不碰进程）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WatchInput {

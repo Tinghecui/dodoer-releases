@@ -94,7 +94,7 @@ impl DispatchAnswer {
         }
     }
 
-    fn done(text: impl Into<String>, result: Value) -> Self {
+    pub(crate) fn done(text: impl Into<String>, result: Value) -> Self {
         Self {
             ok: true,
             text: text.into(),
@@ -424,6 +424,12 @@ impl DispatchTools {
                     ),
                     Err(message) => DispatchAnswer::refused(message),
                 }
+            }
+            // 定时消息（`commands::dispatch_schedule`）。
+            op @ (DispatchOp::ScheduleMessage { .. }
+            | DispatchOp::ListScheduledMessages { .. }
+            | DispatchOp::CancelScheduledMessage { .. }) => {
+                super::dispatch_schedule::answer(caller, op).await
             }
             DispatchOp::WatchSessions {
                 add,

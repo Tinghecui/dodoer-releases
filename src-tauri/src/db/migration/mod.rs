@@ -60,6 +60,7 @@ mod m20261106_000001_work_task_source_key;
 mod m20261112_000001_work_task_writeback_drafts;
 mod m20261115_000001_conversation_interrupted_at;
 mod m20261208_000001_message_queue_item;
+mod m20261230_000001_dispatch_queue_item;
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -126,6 +127,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261112_000001_work_task_writeback_drafts::Migration),
             Box::new(m20261115_000001_conversation_interrupted_at::Migration),
             Box::new(m20261208_000001_message_queue_item::Migration),
+            Box::new(m20261230_000001_dispatch_queue_item::Migration),
         ]
     }
 }

@@ -39,14 +39,82 @@ pub const MAX_SESSION_MESSAGES: u32 = 200;
 /// the UDS frame and the agent's context window stay bounded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMessageItem {
+    /// 这一轮在整个会话里的序号（从 0 起），传给 `get_session_info` 的 `turn`
+    /// 能读这一轮的全文。
+    #[serde(default)]
+    pub index: u32,
     /// `"user"` | `"assistant"` | `"system"`.
     pub role: String,
-    /// Concatenated text/thinking content of the turn, truncated to a per-turn
-    /// character budget.
+    /// Concatenated text content of the turn (no thinking — see `thinking`),
+    /// truncated to a per-turn character budget.
     pub text: String,
+    /// `text` 被截过时，这一轮正文的总字数（按字符）。没截时不出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chars: Option<u32>,
+    /// 思考过程。只在 `include_thinking` 时给，单独截、不占正文的额度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     /// Tool names invoked in this turn (deduped, first-seen order); empty when
     /// the turn ran no tools.
     pub tools: Vec<String>,
+}
+
+/// 读某一轮时的一页默认（也是最多）这么多个字符。
+pub const TURN_PAGE_MAX_CHARS: u32 = 20_000;
+
+/// `get_session_info` 要读哪一轮。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnPick {
+    /// 按序号：`>= 0` 是会话里的第几轮（和 `messages.items[].index` 一样），负数从末尾
+    /// 倒着数（`-1` 是最后一轮）。
+    Index(i64),
+    /// 最后一段回复：最后一个 assistant 轮里、最后一次工具调用之后的正文，和巡检、
+    /// `wait_sessions` 的 `last_reply` 是同一段（去掉首尾空白）。
+    LastReply,
+}
+
+/// `get_session_info` 的读法：不读某一轮时全是默认，行为和以前一样（只是思考过程
+/// 默认不再算进每轮的正文）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionReadOptions {
+    /// 读这一轮的全文（分页）。`None` 时只给最近几轮的摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnPick>,
+    /// 从第几个字符读起（按字符，不是字节）。只在读某一轮时有用。
+    #[serde(default)]
+    pub offset: u32,
+    /// 这一页最多几个字符，默认也是上限 [`TURN_PAGE_MAX_CHARS`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_chars: Option<u32>,
+    /// 带上思考过程（单独的字段，不算进正文的字数）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_thinking: bool,
+}
+
+/// 读某一轮时的一页。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTurnPage {
+    /// 这一轮在会话里的序号。
+    pub index: u32,
+    pub role: String,
+    /// 这一页是「最后一段回复」（`TurnPick::LastReply`），不是整轮的正文。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_reply: bool,
+    /// 这一轮（或最后一段回复）正文的总字数（按字符）。
+    pub total_chars: u32,
+    /// 这一页从第几个字符起。
+    pub offset: u32,
+    pub text: String,
+    /// 下一页从哪里读；读完了是 `null`。
+    pub next_offset: Option<u32>,
+    pub tools: Vec<String>,
+    /// 思考过程（只在 `include_thinking` 时给）：前 `max_chars` 个字符，不分页。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    /// 思考过程的总字数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_chars: Option<u32>,
 }
 
 /// The recent-messages slice of a [`SessionInfo`], present only when the caller
@@ -114,6 +182,9 @@ pub struct SessionInfo {
     pub stats: Option<SessionStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub messages: Option<SessionMessages>,
+    /// 要了某一轮（`turn` / `last_reply`）时的那一页。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<SessionTurnPage>,
     /// Human-readable note for a not-found result, or a partial one (e.g. the
     /// transcript parse timed out so `messages` is absent). `None` on a clean
     /// full result.
@@ -427,6 +498,17 @@ pub trait SessionInfoAccess: Send + Sync {
     /// most recent compacted turns (capped at [`MAX_SESSION_MESSAGES`]). A
     /// missing / deleted id yields [`SessionInfo::not_found`].
     async fn resolve(&self, session_id: i32, max_messages: u32) -> SessionInfo;
+
+    /// 带读法的 [`Self::resolve`]：读某一轮全文（分页）、带不带思考过程。默认忽略
+    /// 读法（测试里的桩不用管）；生产实现覆盖它。
+    async fn resolve_with(
+        &self,
+        session_id: i32,
+        max_messages: u32,
+        _read: &SessionReadOptions,
+    ) -> SessionInfo {
+        self.resolve(session_id, max_messages).await
+    }
 
     /// `list_sessions`：按 `query` 列出会话。`self_id` 是调用者自己所在的会话，
     /// 它那一行带 `is_self`。默认什么都不列（测试里的桩不用管这个工具）。

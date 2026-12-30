@@ -75,11 +75,30 @@ pub(crate) async fn stand_in(
         "[history] transcript lost turns; showing the saved history"
     );
     let (_, stats, model) = parsed;
-    (
-        stored.turns,
-        stats.or(stored.session_stats),
-        model.or(stored.summary.model),
-    )
+    let stats = shown_stats(stats.or(stored.session_stats), &stored.turns);
+    (stored.turns, stats, model.or(stored.summary.model))
+}
+
+/// The session stats for the turns shown in place of a shortened transcript:
+/// the totals the transcript alone gives cover only what is left of it, so
+/// they are recounted over every shown turn when that comes to more. The
+/// context window is the transcript's: it describes the live prompt.
+pub(crate) fn shown_stats(
+    parsed: Option<SessionStats>,
+    shown: &[MessageTurn],
+) -> Option<SessionStats> {
+    let Some(whole) = crate::parsers::compute_session_stats(shown) else {
+        return parsed;
+    };
+    let Some(mut stats) = parsed else {
+        return Some(whole);
+    };
+    if whole.total_tokens.unwrap_or(0) > stats.total_tokens.unwrap_or(0) {
+        stats.total_usage = whole.total_usage;
+        stats.total_tokens = whole.total_tokens;
+    }
+    stats.total_duration_ms = stats.total_duration_ms.max(whole.total_duration_ms);
+    Some(stats)
 }
 
 /// The saved history with `source`'s unsaved turns after it, when `source`
@@ -117,7 +136,26 @@ pub(crate) fn stored_instead(
     if order.is_none() && source.len() >= saved_turns {
         return None;
     }
+    let mut merged = merged;
+    renumber_repeated_ids(&mut merged.turns);
     Some(merged)
+}
+
+/// The saved turns keep the ids of the parse that saved them and the unsaved
+/// ones carry the current parse's; with positional ids (`turn-<n>`) a source
+/// that lost its beginning numbers its turns from 0 again, so ids repeat.
+/// Paging and the usage facts tell turns apart by id, so when any id repeats
+/// every turn is numbered by its shown position, the parsers' own scheme.
+fn renumber_repeated_ids(turns: &mut [MessageTurn]) {
+    let repeated = {
+        let mut seen = std::collections::HashSet::new();
+        !turns.iter().all(|turn| seen.insert(turn.id.as_str()))
+    };
+    if repeated {
+        for (index, turn) in turns.iter_mut().enumerate() {
+            turn.id = format!("turn-{index}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -186,6 +186,63 @@ pub fn read_merged(
     Ok((detail, saved_turns))
 }
 
+/// The turns of the last saved source in its own order (`source_order`), and
+/// nothing else: the other versions of a turn the record keeps are skipped
+/// without being read. `None` for a record written before the order was kept.
+/// Opening a long transcript takes the turns before its last compaction from
+/// here (`history_capture::fallback::open_detail`).
+pub fn read_saved_source(
+    root: &Path,
+    agent: AgentType,
+    id: &str,
+) -> io::Result<Option<Vec<MessageTurn>>> {
+    check_dir(root)?;
+    let dir = directory(root, agent, id);
+    check_dir(&dir)?;
+    let mut reader = BufReader::new(open_record(&dir.join(RECORD))?);
+    let (_, saved) = read_header(&mut reader, agent, id)?;
+    let Some(order) = saved.source_order else {
+        return Ok(None);
+    };
+    let mut wanted = std::collections::HashMap::with_capacity(order.len());
+    for (position, &stored) in order.iter().enumerate() {
+        if wanted.insert(stored, position).is_some() {
+            return Err(invalid("source order repeats a stored turn"));
+        }
+    }
+    let mut slots: Vec<Option<MessageTurn>> = (0..order.len()).map(|_| None).collect();
+    let mut stored = 0usize;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        // Segment markers are not stored turns. Every other line is a turn;
+        // only the wanted ones are deserialized, straight into a turn (the
+        // untagged `Entry` buffers each line first).
+        if line.starts_with(b"{\"segment\"") {
+            continue;
+        }
+        if let Some(&position) = wanted.get(&stored) {
+            slots[position] = Some(serde_json::from_slice(&line)?);
+        }
+        stored += 1;
+    }
+    slots
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .map(Some)
+        .ok_or_else(|| invalid("source order points past the stored turns"))
+}
+
+/// Whether two turns are the same by the rule a save matches them with
+/// (every field but the positional `id`, recorded timestamps included).
+pub fn same_turn(a: &MessageTurn, b: &MessageTurn) -> io::Result<bool> {
+    Ok(alignment::fingerprint(a, TimestampSource::Recorded)?
+        == alignment::fingerprint(b, TimestampSource::Recorded)?)
+}
+
 /// Checks that `root/<name>` holds a readable record whose identity hashes to
 /// `name`, so a copied folder can be published under that name as is.
 pub fn verify(root: &Path, name: &str) -> io::Result<()> {

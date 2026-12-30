@@ -1189,6 +1189,13 @@ export function useMessageQueue(
      * 给了 true，读回来的不确定条目等比对过再交给服务端；不给的（画布）直接交。
      */
     checksDelivered?: boolean
+    /**
+     * #3492：这条（前端那条 offline 失败）还在等离线自动重发
+     * （useOfflineSendAutoRetry 的 `awaitingRetry`）。有这样一条的时候，前端
+     * 排着的都先不交给服务端：服务端见会话空闲马上就发，会抢在它前面。等它
+     * 重发了（或用户点了重试、删了），再按排队顺序一起交过去。
+     */
+    awaitingOfflineResend?: (queueItemId: string) => boolean
   }
 ): UseMessageQueueReturn {
   const local = useLocalMessageQueue(storageKey, {
@@ -1196,6 +1203,10 @@ export function useMessageQueue(
   })
   const serverId = opts?.serverConversationId ?? null
   const checksDelivered = opts?.checksDelivered === true
+  const awaitingOfflineResendRef = useRef(opts?.awaitingOfflineResend)
+  useLayoutEffect(() => {
+    awaitingOfflineResendRef.current = opts?.awaitingOfflineResend
+  })
   const {
     patchItem,
     dropItem,
@@ -1375,6 +1386,16 @@ export function useMessageQueue(
     if (serverId == null || handingRef.current) return
     if (!webLinkUp) return
     if (inFlightCount() > 0) return
+    // #3492：断网时直接发送失败的那条在等离线自动重发，排在它后面的不能先交
+    const awaitingResend = awaitingOfflineResendRef.current
+    if (
+      awaitingResend &&
+      localQueue.some(
+        (item) =>
+          item.failed && item.failure === "offline" && awaitingResend(item.id)
+      )
+    )
+      return
     const ready = localQueue.filter((item) => {
       if (item.id === editingItemId) return false
       if (item.adoptSendTimeMode && sendTimeMode === undefined) return false

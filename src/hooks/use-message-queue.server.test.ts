@@ -841,6 +841,70 @@ describe("服务停着时交不过去（#2899）", () => {
     )
   })
 
+  it("#3492：断网排两条，联网后等第一条（等着离线自动重发）先交，第二条排在它后面", async () => {
+    const awaiting = new Set<string>()
+    const { result } = renderHook(() =>
+      useMessageQueue(null, {
+        serverConversationId: CONV,
+        awaitingOfflineResend: (id) => awaiting.has(id),
+      })
+    )
+    await flush()
+    setWebConn("reconnecting")
+    let firstId = ""
+    act(() => {
+      // 第一条直接发送没出去，放回队首、标 offline（详情面板的 onSendFailed）
+      firstId = result.current.requeueFailed(draft("第一条"), null, "offline")
+    })
+    awaiting.add(firstId)
+    act(() => {
+      result.current.enqueue(draft("第二条"), null)
+    })
+    await flush()
+    expect(texts(result.current.queue)).toEqual(["第一条", "第二条"])
+    setWebConn("connected")
+    await flush()
+    await flush()
+    // 第一条还在等离线自动重发：第二条不能先交给服务端（交了服务端马上就发）
+    expect(mockEnqueue).not.toHaveBeenCalled()
+    // 离线自动重发：清掉失败、放队首交给服务端
+    awaiting.delete(firstId)
+    act(() => {
+      result.current.retry(firstId)
+    })
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(2))
+    expect(
+      mockEnqueue.mock.calls.map(([p]) => [
+        p.blocks[0]?.type === "text" ? p.blocks[0].text : "",
+        p.placement,
+      ])
+    ).toEqual([
+      ["第一条", "head"],
+      ["第二条", "tail"],
+    ])
+  })
+
+  it("#3492：离线那条自动重发用过了（不再等），后面的照常交", async () => {
+    const { result } = renderHook(() =>
+      useMessageQueue(null, {
+        serverConversationId: CONV,
+        awaitingOfflineResend: () => false,
+      })
+    )
+    await flush()
+    setWebConn("reconnecting")
+    act(() => {
+      result.current.requeueFailed(draft("第一条"), null, "offline")
+      result.current.enqueue(draft("第二条"), null)
+    })
+    await flush()
+    setWebConn("connected")
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1))
+    expect(mockEnqueue.mock.calls[0][0].blocks).toEqual([
+      { type: "text", text: "第二条" },
+    ])
+  })
+
   it("交的时候门户回 502（服务停了）：标 offline、不写 HTTP 502", async () => {
     mockEnqueue.mockRejectedValueOnce({
       code: "network_error",

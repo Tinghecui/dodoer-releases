@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react"
 
 import type { QueuedMessage } from "./use-message-queue"
 
@@ -26,12 +26,28 @@ export function useOfflineSendAutoRetry({
   /** 连接就绪、会话初始化完，自动发送能发了。 */
   ready: boolean
   retry: (id: string) => void
-}): { wasAutoRetried: (queueItemId: string | null | undefined) => boolean } {
+}): {
+  wasAutoRetried: (queueItemId: string | null | undefined) => boolean
+  /**
+   * #3492：这条现在是队首的 offline 失败、已经看到过连接断开、还没自动重试
+   * 过，联网后会由这里重发。
+   * 排队区据此先不把排在它后面的交给服务端，免得后面的抢在它前面发出去。
+   */
+  awaitingRetry: (queueItemId: string) => boolean
+} {
   const retriedRef = useRef(new Set<string>())
   // 看到过连接断开的那条（排队 id）。
   const sawDownRef = useRef<string | null>(null)
   const headId = head?.id ?? null
   const offline = head?.failed === true && head.failure === "offline"
+  // 现在排在队首、还标着 offline 失败的那条。这里只盯队首：别的条目排到它
+  // 前面（断连轮次的「重试」、拖动排序）或者它的失败被清掉了，就不会由这里
+  // 重发，awaitingRetry 也不能再说它在等，不然排队区不交前面那条，两边互相
+  // 等、整排卡死。layout effect 里更新，排队区交接的 effect 读到的是这一次的。
+  const offlineHeadRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    offlineHeadRef.current = offline ? headId : null
+  }, [offline, headId])
   useEffect(() => {
     if (!offline || headId == null) return
     if (!linkUp) {
@@ -50,5 +66,12 @@ export function useOfflineSendAutoRetry({
       queueItemId != null && retriedRef.current.has(queueItemId),
     []
   )
-  return { wasAutoRetried }
+  const awaitingRetry = useCallback(
+    (queueItemId: string) =>
+      offlineHeadRef.current === queueItemId &&
+      sawDownRef.current === queueItemId &&
+      !retriedRef.current.has(queueItemId),
+    []
+  )
+  return { wasAutoRetried, awaitingRetry }
 }

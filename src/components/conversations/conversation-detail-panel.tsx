@@ -8,6 +8,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -929,6 +930,13 @@ const ConversationTabView = memo(function ConversationTabView({
   // 换成按会话号存，标签那份由 useMessageQueue 清掉。
   // 第 8 次返工：标签绑上会话、排队区还没挪到会话号下就刷新的，刷新回来
   // 第一次读回时把标签那份也读进来（alsoReadKey）。
+  // #3492：离线自动重发（下面的 useOfflineSendAutoRetry）还在等的那条，排队区
+  // 先不把排在它后面的交给服务端。那个 hook 要用排队区，排在这之后，经 ref 接上。
+  const offlineAwaitingRetryRef = useRef<(id: string) => boolean>(() => false)
+  const awaitingOfflineResend = useCallback(
+    (id: string) => offlineAwaitingRetryRef.current(id),
+    []
+  )
   const messageQueue = useMessageQueue(
     dbConversationId != null
       ? messageQueueStorageKey(dbConversationId)
@@ -939,6 +947,7 @@ const ConversationTabView = memo(function ConversationTabView({
       serverConversationId: dbConversationId,
       // 读回来不确定送没送到的，等下面拿会话详情比对过再交给服务端
       checksDelivered: true,
+      awaitingOfflineResend,
     }
   )
   const {
@@ -1741,12 +1750,18 @@ const ConversationTabView = memo(function ConversationTabView({
   // offline 失败（见 handleSend 里的 onSendFailed）。离线标记消失、智能体能发
   // 了，就自动重试一次，由排队区照常发出；又失败的照常留着失败和重试按钮。
   // 桌面端连接一直算好的，也不会有这种失败。（webLinkUp 在上面排队保护那里算。）
-  const { wasAutoRetried: wasOfflineAutoRetried } = useOfflineSendAutoRetry({
+  const {
+    wasAutoRetried: wasOfflineAutoRetried,
+    awaitingRetry: offlineAwaitingRetry,
+  } = useOfflineSendAutoRetry({
     head: msgQueue[0] ?? null,
     linkUp: webLinkUp,
     ready: connectionReady && !selectorsLoading,
     retry: mqRetry,
   })
+  useLayoutEffect(() => {
+    offlineAwaitingRetryRef.current = offlineAwaitingRetry
+  }, [offlineAwaitingRetry])
   // #3455：已保存的会话由服务端排队区发，联网后重发成功不经过 handleSend。
   // 排队区里没有等着发出去的消息了（发出去了、确认送到拿掉了、用户删了），
   // 「连接恢复后会自动发出」那条告警就收掉；还挂着的别的发送失败告警不动。

@@ -1479,6 +1479,23 @@ export function FileTreeTab() {
       return
     }
     pendingScrollPathRef.current = selectedTreePath
+    // 面板收起时文件树整个卸掉，重新打开时展开的目录都没了（#3494）；外面
+    // 换了文件时它所在的目录也可能是折叠的。把每一级父目录展开，那一行才会
+    // 渲染出来，上面的滚动和高亮才有东西可落。文件本身不加：它不是目录。
+    const ancestors: string[] = []
+    let idx = selectedTreePath.indexOf("/")
+    while (idx !== -1) {
+      ancestors.push(selectedTreePath.slice(0, idx))
+      idx = selectedTreePath.indexOf("/", idx + 1)
+    }
+    if (ancestors.length === 0) return
+    setExpandedPaths((prev) => {
+      if (ancestors.every((dir) => prev.has(dir))) return prev
+      const next = new Set(prev)
+      next.add(FILE_TREE_ROOT_PATH)
+      for (const dir of ancestors) next.add(dir)
+      return next
+    })
   }, [selectedTreePath, folder?.path])
   useEffect(() => {
     if (!lastRevealPath) return

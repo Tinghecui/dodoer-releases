@@ -180,6 +180,8 @@ async function expandMany() {
     'button[data-tree-row-path="many"]'
   )
   if (!row) throw new Error("no row for many")
+  // 当前打开的文件在 many 里时，文件树挂上就会自己展开它（#3494），再点就收起了。
+  if (row.getAttribute("aria-expanded") === "true") return
   await act(async () => {
     fireEvent.click(row)
   })
@@ -328,6 +330,32 @@ describe("文件树：很大的目录分批显示", () => {
       const target = document.querySelector(
         `[data-tree-row-path="many/${fileName(999)}"]`
       )
+      await waitFor(() =>
+        expect(
+          scrollSpy.mock.contexts.filter((el) => el === target)
+        ).toHaveLength(1)
+      )
+    } finally {
+      scrollSpy.mockRestore()
+    }
+  })
+
+  it("面板收起后重新打开：文件树自己展开到当前文件、滚过去并高亮（#3494）", async () => {
+    const scrollSpy = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined)
+    try {
+      // 搜索那次的定位已经在面板收起前用掉了，重新挂载时只剩「当前打开的文件」
+      activeFile.path = `${ROOT}/many/${fileName(999)}`
+      render(<FileTreeTab />)
+      await waitFor(
+        () => expect(screen.queryByText(fileName(999))).not.toBeNull(),
+        { timeout: 10_000 }
+      )
+      const target = document.querySelector(
+        `[data-tree-row-path="many/${fileName(999)}"]`
+      )
+      expect(target?.getAttribute("aria-selected")).toBe("true")
       await waitFor(() =>
         expect(
           scrollSpy.mock.contexts.filter((el) => el === target)

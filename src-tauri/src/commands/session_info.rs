@@ -25,9 +25,9 @@ use crate::acp::session_info::{
     turn_state_of, ListSessionsQuery, LiveSessionSource, LiveSnapshot, LiveStateKind,
     NoLiveSessions, ProjectList, ProjectListItem, ProjectWorktree, SessionInfo, SessionInfoAccess,
     SessionInfoConfig, SessionInfoRuntimeConfig, SessionList, SessionListItem, SessionLive,
-    SessionMessageItem, SessionMessages, SessionProject, SessionProjectRoot, SessionTurnError,
-    LIST_SESSIONS_DEFAULT_LIMIT, LIST_SESSIONS_MAX_LIMIT, LIST_TITLE_MAX_CHARS,
-    MAX_SESSION_MESSAGES,
+    SessionMessageItem, SessionMessages, SessionProject, SessionProjectRoot, SessionReadOptions,
+    SessionTurnError, SessionTurnPage, TurnPick, LIST_SESSIONS_DEFAULT_LIMIT,
+    LIST_SESSIONS_MAX_LIMIT, LIST_TITLE_MAX_CHARS, MAX_SESSION_MESSAGES, TURN_PAGE_MAX_CHARS,
 };
 use crate::app_error::AppCommandError;
 use crate::commands::conversations::get_folder_conversation_core;
@@ -39,9 +39,11 @@ use crate::web::event_bridge::{emit_event, EventEmitter, SESSION_INFO_SETTINGS_C
 
 /// Upper bound on a single compacted turn's text. Keeps one chatty turn from
 /// dominating the budget; longer text is truncated with an ellipsis marker.
+/// 思考过程不算在里面（默认不给；`include_thinking` 时单独截这么多）。
 const PER_TURN_CHARS: usize = 1_500;
 
-/// Overall character budget across all included turns (text AND tool names).
+/// Overall character budget across all included turns (text, thinking when
+/// asked for, AND tool names).
 /// Walked newest-first so the most recent context survives; older turns are
 /// dropped once this is exhausted.
 const OVERALL_CHARS: usize = 16_000;
@@ -134,6 +136,16 @@ impl LiveSessionSource for ConnectionManagerLiveSessions {
 #[async_trait]
 impl SessionInfoAccess for DbSessionInfoLookup {
     async fn resolve(&self, session_id: i32, max_messages: u32) -> SessionInfo {
+        self.resolve_with(session_id, max_messages, &SessionReadOptions::default())
+            .await
+    }
+
+    async fn resolve_with(
+        &self,
+        session_id: i32,
+        max_messages: u32,
+        read: &SessionReadOptions,
+    ) -> SessionInfo {
         let conn = &self.db.conn;
         // get_by_id is the authoritative existence + metadata source (cheap PK
         // lookup, already filters soft-deleted). Resolve it FIRST so a missing
@@ -171,10 +183,12 @@ impl SessionInfoAccess for DbSessionInfoLookup {
             is_delegation_child: summary.parent_id.is_some(),
             stats: None,
             messages: None,
+            turn: None,
             note: None,
         };
 
-        if max_messages == 0 {
+        // 要读某一轮时，就算 max_messages 是 0 也要解析记录。
+        if max_messages == 0 && read.turn.is_none() {
             return info;
         }
         let max = max_messages.min(MAX_SESSION_MESSAGES);
@@ -195,7 +209,15 @@ impl SessionInfoAccess for DbSessionInfoLookup {
                 // parsed turn count — more accurate than the stored row.
                 info.message_count = Some(detail.summary.message_count);
                 info.stats = detail.session_stats;
-                info.messages = Some(compact_turns(&detail.turns, max));
+                if max > 0 {
+                    info.messages = Some(compact_turns(&detail.turns, max, read.include_thinking));
+                }
+                if let Some(pick) = read.turn {
+                    match turn_page(&detail.turns, pick, read) {
+                        Ok(page) => info.turn = Some(page),
+                        Err(note) => info.note = Some(note),
+                    }
+                }
             }
             ParseSlot::Ready(Err(_)) => {
                 info.note = Some(
@@ -779,25 +801,23 @@ fn agent_type_str(at: AgentType) -> String {
 /// Compact the most recent `max` turns into [`SessionMessages`]. Walks the turns
 /// newest-first so the freshest context is kept under [`OVERALL_CHARS`], always
 /// retaining at least the newest turn, then restores chronological order.
-fn compact_turns(turns: &[MessageTurn], max: u32) -> SessionMessages {
+fn compact_turns(turns: &[MessageTurn], max: u32, include_thinking: bool) -> SessionMessages {
     let total = turns.len();
     let max = max as usize;
     let mut items: Vec<SessionMessageItem> = Vec::new();
     let mut budget = OVERALL_CHARS;
 
-    for turn in turns.iter().rev() {
+    for (index, turn) in turns.iter().enumerate().rev() {
         if items.len() >= max {
             break;
         }
-        let item = compact_turn(turn);
-        // Charge BOTH the text and the (bounded) tool names against the budget so
-        // a turn can't smuggle an oversized payload through `tools`.
+        let item = compact_turn(turn, index, include_thinking);
+        // Charge the text, the thinking (when asked for) and the (bounded) tool
+        // names against the budget so a turn can't smuggle an oversized payload
+        // through `tools`.
         let cost = item.text.chars().count()
-            + item
-                .tools
-                .iter()
-                .map(|t| t.chars().count())
-                .sum::<usize>();
+            + item.thinking.as_deref().map_or(0, |t| t.chars().count())
+            + item.tools.iter().map(|t| t.chars().count()).sum::<usize>();
         // Always keep the newest turn; stop once the budget can't fit the next.
         if !items.is_empty() && cost > budget {
             break;
@@ -816,26 +836,31 @@ fn compact_turns(turns: &[MessageTurn], max: u32) -> SessionMessages {
     }
 }
 
-/// One turn → role + truncated text (Text/Thinking blocks, and a failed
-/// turn's account of the failure) + tool names.
-fn compact_turn(turn: &MessageTurn) -> SessionMessageItem {
-    let role = match turn.role {
-        TurnRole::User => "user",
-        TurnRole::Assistant => "assistant",
-        TurnRole::System => "system",
-    }
-    .to_string();
+/// 一轮里拆出来的几样：正文（Text 和失败说明）、思考过程、工具名。
+struct TurnParts<'a> {
+    text: Vec<&'a str>,
+    thinking: Vec<&'a str>,
+    tools: Vec<String>,
+}
 
-    let mut parts: Vec<&str> = Vec::new();
-    let mut tools: Vec<String> = Vec::new();
+fn turn_parts(turn: &MessageTurn) -> TurnParts<'_> {
+    let mut parts = TurnParts {
+        text: Vec::new(),
+        thinking: Vec::new(),
+        tools: Vec::new(),
+    };
     for block in &turn.blocks {
         match block {
-            ContentBlock::Text { text }
-            | ContentBlock::Thinking { text }
-            | ContentBlock::TurnError { message: text, .. } => {
+            ContentBlock::Text { text } | ContentBlock::TurnError { message: text, .. } => {
                 let t = text.trim();
                 if !t.is_empty() {
-                    parts.push(t);
+                    parts.text.push(t);
+                }
+            }
+            ContentBlock::Thinking { text } => {
+                let t = text.trim();
+                if !t.is_empty() {
+                    parts.thinking.push(t);
                 }
             }
             // Bound the count per turn and each name's length; dedup on the
@@ -843,11 +868,11 @@ fn compact_turn(turn: &MessageTurn) -> SessionMessageItem {
             // MAX_TOOLS_PER_TURN * MAX_TOOL_NAME_CHARS. Once the cap is hit the
             // guard fails and further ToolUse blocks fall through to `_`.
             ContentBlock::ToolUse { tool_name, .. }
-                if tools.len() < MAX_TOOLS_PER_TURN && !tool_name.is_empty() =>
+                if parts.tools.len() < MAX_TOOLS_PER_TURN && !tool_name.is_empty() =>
             {
                 let name = truncate_chars(tool_name, MAX_TOOL_NAME_CHARS);
-                if !tools.contains(&name) {
-                    tools.push(name);
+                if !parts.tools.contains(&name) {
+                    parts.tools.push(name);
                 }
             }
             // Tool results, images, and image-generation carry no useful plain
@@ -855,8 +880,158 @@ fn compact_turn(turn: &MessageTurn) -> SessionMessageItem {
             _ => {}
         }
     }
-    let text = truncate_chars(&parts.join("\n"), PER_TURN_CHARS);
-    SessionMessageItem { role, text, tools }
+    parts
+}
+
+fn role_str(role: &TurnRole) -> String {
+    match role {
+        TurnRole::User => "user",
+        TurnRole::Assistant => "assistant",
+        TurnRole::System => "system",
+    }
+    .to_string()
+}
+
+/// One turn → role + truncated text (Text blocks, and a failed turn's account of
+/// the failure) + tool names. 思考过程不算进正文：默认不给，`include_thinking` 时
+/// 放进单独的 `thinking`，另截 [`PER_TURN_CHARS`]。
+fn compact_turn(turn: &MessageTurn, index: usize, include_thinking: bool) -> SessionMessageItem {
+    let parts = turn_parts(turn);
+    let full = parts.text.join("\n");
+    let chars = full.chars().count();
+    let text = truncate_chars(&full, PER_TURN_CHARS);
+    let thinking = (include_thinking && !parts.thinking.is_empty())
+        .then(|| truncate_chars(&parts.thinking.join("\n"), PER_TURN_CHARS));
+    SessionMessageItem {
+        index: index as u32,
+        role: role_str(&turn.role),
+        text,
+        chars: (chars > PER_TURN_CHARS).then_some(chars as u32),
+        thinking,
+        tools: parts.tools,
+    }
+}
+
+/// 一轮的「最后一段回复」：最后一次工具调用之后的正文，按原样拼起来（和连接上
+/// `last_assistant_text` 的拼法一样），去掉首尾空白。
+fn final_reply_of(turn: &MessageTurn) -> String {
+    let after_last_tool = turn
+        .blocks
+        .iter()
+        .rposition(|b| matches!(b, ContentBlock::ToolUse { .. }))
+        .map_or(0, |i| i + 1);
+    turn.blocks[after_last_tool..]
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// 找「最后一段回复」所在的一轮：从末尾往前看 assistant 轮，跳过系统轮；
+/// 遇到用户轮（新的一轮提问）就停。最后一段回复是空的、而且这一轮以工具调用
+/// 收尾时也停（这一轮没有收尾的话）。
+fn last_reply_turn(turns: &[MessageTurn]) -> Option<(usize, String)> {
+    for (index, turn) in turns.iter().enumerate().rev() {
+        match turn.role {
+            TurnRole::System => continue,
+            TurnRole::User => return None,
+            TurnRole::Assistant => {
+                let reply = final_reply_of(turn);
+                if !reply.is_empty() {
+                    return Some((index, reply));
+                }
+                if turn
+                    .blocks
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 按字符切一页：`[offset, offset + max)`。返回这一页、总字数和下一页的起点
+/// （读完了是 `None`）。
+fn page_chars(text: &str, offset: usize, max: usize) -> (String, usize, Option<usize>) {
+    let total = text.chars().count();
+    let page: String = text.chars().skip(offset).take(max).collect();
+    let end = offset.saturating_add(max);
+    let next = (end < total).then_some(end);
+    (page, total, next)
+}
+
+/// `get_session_info` 读某一轮：按 `read.offset`、`read.max_chars` 切一页。找不到
+/// 那一轮时返回一句给模型看的说明（放进 `note`）。
+fn turn_page(
+    turns: &[MessageTurn],
+    pick: TurnPick,
+    read: &SessionReadOptions,
+) -> Result<SessionTurnPage, String> {
+    let total_turns = turns.len();
+    let (index, body, last_reply) = match pick {
+        TurnPick::LastReply => match last_reply_turn(turns) {
+            Some((index, reply)) => (index, reply, true),
+            None => {
+                return Err(
+                    "No final reply found: the session's last turn ended without \
+                     text after its last tool call (or is still running). Read the recent \
+                     messages, or pick a turn by `turn`."
+                        .to_string(),
+                )
+            }
+        },
+        TurnPick::Index(n) => {
+            let index = if n < 0 {
+                usize::try_from(n.unsigned_abs())
+                    .ok()
+                    .and_then(|back| total_turns.checked_sub(back))
+            } else {
+                usize::try_from(n).ok().filter(|i| *i < total_turns)
+            };
+            let Some(index) = index else {
+                return Err(format!(
+                    "Turn {n} does not exist: the session has {total_turns} turns \
+                     (0..{}; negative counts from the end, -1 is the last).",
+                    total_turns.saturating_sub(1)
+                ));
+            };
+            let body = turn_parts(&turns[index]).text.join("\n");
+            (index, body, false)
+        }
+    };
+    let turn = &turns[index];
+    let parts = turn_parts(turn);
+    let max = read
+        .max_chars
+        .unwrap_or(TURN_PAGE_MAX_CHARS)
+        .clamp(1, TURN_PAGE_MAX_CHARS) as usize;
+    let (text, total, next) = page_chars(&body, read.offset as usize, max);
+    let (thinking, thinking_chars) = if read.include_thinking && !parts.thinking.is_empty() {
+        let all = parts.thinking.join("\n");
+        let (page, total, _) = page_chars(&all, 0, max);
+        (Some(page), Some(total as u32))
+    } else {
+        (None, None)
+    };
+    Ok(SessionTurnPage {
+        index: index as u32,
+        role: role_str(&turn.role),
+        last_reply,
+        total_chars: total as u32,
+        offset: read.offset,
+        text,
+        next_offset: next.map(|n| n as u32),
+        tools: parts.tools,
+        thinking,
+        thinking_chars,
+    })
 }
 
 /// Truncate to at most `cap` characters, appending an ellipsis marker when cut.
@@ -992,35 +1167,45 @@ mod tests {
             duration_ms: None,
             model: None,
             completed_at: None,
-        agent_message_id: None,
+            agent_message_id: None,
         }
     }
 
     #[test]
     fn compact_turn_joins_text_and_collects_tools() {
-        let item = compact_turn(&turn(
-            TurnRole::Assistant,
-            vec![
-                ContentBlock::Text { text: "hello".into() },
-                ContentBlock::ToolUse {
-                    tool_use_id: None,
-                    tool_name: "Read".into(),
-                    input_preview: None,
-                    status: None,
-                    meta: None,
-                },
-                ContentBlock::ToolUse {
-                    tool_use_id: None,
-                    tool_name: "Read".into(),
-                    input_preview: None,
-                    status: None,
-                    meta: None,
-                },
-                ContentBlock::Thinking { text: "hmm".into() },
-            ],
-        ));
+        let item = compact_turn(
+            &turn(
+                TurnRole::Assistant,
+                vec![
+                    ContentBlock::Text {
+                        text: "hello".into(),
+                    },
+                    ContentBlock::ToolUse {
+                        tool_use_id: None,
+                        tool_name: "Read".into(),
+                        input_preview: None,
+                        status: None,
+                        meta: None,
+                    },
+                    ContentBlock::ToolUse {
+                        tool_use_id: None,
+                        tool_name: "Read".into(),
+                        input_preview: None,
+                        status: None,
+                        meta: None,
+                    },
+                    ContentBlock::Thinking { text: "hmm".into() },
+                ],
+            ),
+            3,
+            false,
+        );
         assert_eq!(item.role, "assistant");
-        assert_eq!(item.text, "hello\nhmm");
+        assert_eq!(item.index, 3);
+        // 思考过程默认不算进正文、也不给。
+        assert_eq!(item.text, "hello");
+        assert_eq!(item.thinking, None);
+        assert_eq!(item.chars, None);
         assert_eq!(item.tools, vec!["Read".to_string()]); // deduped
     }
 
@@ -1028,13 +1213,17 @@ mod tests {
     /// session sees that the turn failed, and why.
     #[test]
     fn compact_turn_keeps_a_failed_turn_s_account() {
-        let item = compact_turn(&turn(
-            TurnRole::System,
-            vec![ContentBlock::TurnError {
-                message: "API Error: 503".into(),
-                kind: None,
-            }],
-        ));
+        let item = compact_turn(
+            &turn(
+                TurnRole::System,
+                vec![ContentBlock::TurnError {
+                    message: "API Error: 503".into(),
+                    kind: None,
+                }],
+            ),
+            0,
+            false,
+        );
         assert_eq!(item.role, "system");
         assert_eq!(item.text, "API Error: 503");
     }
@@ -1051,7 +1240,7 @@ mod tests {
                 )
             })
             .collect();
-        let out = compact_turns(&turns, 2);
+        let out = compact_turns(&turns, 2, false);
         assert_eq!(out.total, 5);
         assert_eq!(out.included, 2);
         assert!(out.truncated);
@@ -1073,7 +1262,7 @@ mod tests {
                 meta: None,
             })
             .collect();
-        let item = compact_turn(&turn(TurnRole::Assistant, blocks));
+        let item = compact_turn(&turn(TurnRole::Assistant, blocks), 0, false);
         assert!(item.tools.len() <= MAX_TOOLS_PER_TURN);
         for name in &item.tools {
             assert!(name.chars().count() <= MAX_TOOL_NAME_CHARS + 1); // +1 for the ellipsis
@@ -1098,7 +1287,7 @@ mod tests {
             turn(TurnRole::Assistant, blocks)
         };
         let turns: Vec<MessageTurn> = (0..500).map(|_| one_turn()).collect();
-        let out = compact_turns(&turns, 500);
+        let out = compact_turns(&turns, 500, false);
         // Total payload chars (text + tools) stays within ~one turn of the budget.
         let total_chars: usize = out
             .items
@@ -1117,9 +1306,11 @@ mod tests {
     fn compact_turns_not_truncated_when_all_fit() {
         let turns = vec![turn(
             TurnRole::User,
-            vec![ContentBlock::Text { text: "only".into() }],
+            vec![ContentBlock::Text {
+                text: "only".into(),
+            }],
         )];
-        let out = compact_turns(&turns, 20);
+        let out = compact_turns(&turns, 20, false);
         assert_eq!(out.total, 1);
         assert_eq!(out.included, 1);
         assert!(!out.truncated);
@@ -1129,6 +1320,263 @@ mod tests {
     fn truncate_chars_marks_when_cut() {
         assert_eq!(truncate_chars("abc", 5), "abc");
         assert_eq!(truncate_chars("abcdef", 3), "abc…");
+    }
+
+    fn text(t: &str) -> ContentBlock {
+        ContentBlock::Text { text: t.into() }
+    }
+
+    fn thinking(t: &str) -> ContentBlock {
+        ContentBlock::Thinking { text: t.into() }
+    }
+
+    fn tool(name: &str) -> ContentBlock {
+        ContentBlock::ToolUse {
+            tool_use_id: None,
+            tool_name: name.into(),
+            input_preview: None,
+            status: None,
+            meta: None,
+        }
+    }
+
+    fn read(turn: TurnPick, offset: u32, max_chars: Option<u32>) -> SessionReadOptions {
+        SessionReadOptions {
+            turn: Some(turn),
+            offset,
+            max_chars,
+            include_thinking: false,
+        }
+    }
+
+    /// 思考过程很长时不再挤掉正文：正文照样有 1500 字的额度；`include_thinking`
+    /// 时思考过程放在单独的字段里，另截。
+    #[test]
+    fn compact_turn_keeps_thinking_out_of_the_text_budget() {
+        let t = turn(
+            TurnRole::Assistant,
+            vec![thinking(&"想".repeat(5_000)), text(&"答".repeat(1_000))],
+        );
+        let item = compact_turn(&t, 0, false);
+        assert_eq!(item.text, "答".repeat(1_000));
+        assert_eq!(item.thinking, None);
+
+        let item = compact_turn(&t, 0, true);
+        assert_eq!(item.text, "答".repeat(1_000));
+        let th = item.thinking.unwrap();
+        assert_eq!(th.chars().count(), PER_TURN_CHARS + 1); // 加省略号
+        assert!(th.starts_with('想'));
+    }
+
+    /// 正文被截时写明总字数和序号，模型知道可以用 `turn` 读全文。
+    #[test]
+    fn compact_turn_reports_total_chars_when_cut() {
+        let t = turn(TurnRole::Assistant, vec![text(&"长".repeat(4_000))]);
+        let item = compact_turn(&t, 9, false);
+        assert_eq!(item.index, 9);
+        assert_eq!(item.chars, Some(4_000));
+        assert_eq!(item.text.chars().count(), PER_TURN_CHARS + 1);
+    }
+
+    /// 默认读法（不传新参数）的列表：思考过程不在序列化结果里，没截的轮也没有
+    /// `chars`，其余字段和以前一样。
+    #[test]
+    fn default_listing_serializes_without_new_optional_fields() {
+        let turns = vec![turn(
+            TurnRole::Assistant,
+            vec![thinking("hmm"), text("ok"), tool("Read")],
+        )];
+        let v = serde_json::to_value(compact_turns(&turns, 20, false)).unwrap();
+        let item = &v["items"][0];
+        assert_eq!(item["text"], "ok");
+        assert_eq!(item["index"], 0);
+        assert_eq!(item["tools"][0], "Read");
+        assert!(item.get("thinking").is_none(), "{v}");
+        assert!(item.get("chars").is_none(), "{v}");
+    }
+
+    /// 按字符分页：多字节的中文按字符切，不按字节；下一页的起点接得上，最后一页
+    /// `next_offset` 是 None；起点正好在末尾或超过末尾时是空页。
+    #[test]
+    fn turn_page_pages_by_chars_with_next_offset() {
+        let body = format!("{}{}", "甲".repeat(2_000), "乙".repeat(1_500));
+        let turns = vec![
+            turn(TurnRole::User, vec![text("问")]),
+            turn(TurnRole::Assistant, vec![text(&body)]),
+        ];
+        let p1 = turn_page(
+            &turns,
+            TurnPick::Index(1),
+            &read(TurnPick::Index(1), 0, Some(2_000)),
+        )
+        .unwrap();
+        assert_eq!(p1.index, 1);
+        assert_eq!(p1.total_chars, 3_500);
+        assert_eq!(p1.text, "甲".repeat(2_000));
+        assert_eq!(p1.next_offset, Some(2_000));
+
+        let p2 = turn_page(
+            &turns,
+            TurnPick::Index(-1),
+            &read(TurnPick::Index(-1), 2_000, Some(2_000)),
+        )
+        .unwrap();
+        assert_eq!(p2.index, 1);
+        assert_eq!(p2.offset, 2_000);
+        assert_eq!(p2.text, "乙".repeat(1_500));
+        assert_eq!(p2.next_offset, None);
+
+        // 正好读到末尾：没有下一页。
+        let exact = turn_page(
+            &turns,
+            TurnPick::Index(1),
+            &read(TurnPick::Index(1), 1_500, Some(2_000)),
+        )
+        .unwrap();
+        assert_eq!(exact.text.chars().count(), 2_000);
+        assert_eq!(exact.next_offset, None);
+
+        // 起点在末尾 / 超过末尾：空页，读完了。
+        for offset in [3_500, 9_999] {
+            let p = turn_page(
+                &turns,
+                TurnPick::Index(1),
+                &read(TurnPick::Index(1), offset, None),
+            )
+            .unwrap();
+            assert_eq!(p.text, "");
+            assert_eq!(p.next_offset, None);
+            assert_eq!(p.total_chars, 3_500);
+        }
+
+        // 不给 max_chars 时一页 20000 字；超过上限按上限算。
+        let long = vec![turn(TurnRole::Assistant, vec![text(&"字".repeat(50_000))])];
+        let p = turn_page(
+            &long,
+            TurnPick::Index(0),
+            &read(TurnPick::Index(0), 0, None),
+        )
+        .unwrap();
+        assert_eq!(p.text.chars().count(), TURN_PAGE_MAX_CHARS as usize);
+        assert_eq!(p.next_offset, Some(TURN_PAGE_MAX_CHARS));
+        let p = turn_page(
+            &long,
+            TurnPick::Index(0),
+            &read(TurnPick::Index(0), 0, Some(999_999)),
+        )
+        .unwrap();
+        assert_eq!(p.text.chars().count(), TURN_PAGE_MAX_CHARS as usize);
+        // 页面序列化时读完了也带 `next_offset: null`。
+        let v = serde_json::to_value(&p2).unwrap();
+        assert!(
+            v["next_offset"].is_null() && v.get("next_offset").is_some(),
+            "{v}"
+        );
+    }
+
+    /// 没有这一轮：说明里写清有几轮、负数怎么数。
+    #[test]
+    fn turn_page_out_of_range_explains() {
+        let turns = vec![turn(TurnRole::User, vec![text("问")])];
+        for n in [1, -2] {
+            let err = turn_page(
+                &turns,
+                TurnPick::Index(n),
+                &read(TurnPick::Index(n), 0, None),
+            )
+            .unwrap_err();
+            assert!(err.contains("has 1 turns"), "{err}");
+        }
+    }
+
+    /// 读某一轮时思考过程默认不给、不算进正文的字数；`include_thinking` 时放进
+    /// 单独的字段。
+    #[test]
+    fn turn_page_thinking_only_when_asked() {
+        let turns = vec![turn(
+            TurnRole::Assistant,
+            vec![
+                thinking("先想一想"),
+                text("结论"),
+                tool("Bash"),
+                text("收尾"),
+            ],
+        )];
+        let mut opts = read(TurnPick::Index(0), 0, None);
+        let p = turn_page(&turns, TurnPick::Index(0), &opts).unwrap();
+        assert_eq!(p.text, "结论\n收尾");
+        assert_eq!(p.total_chars, 5);
+        assert_eq!(p.thinking, None);
+        assert_eq!(p.tools, vec!["Bash".to_string()]);
+        opts.include_thinking = true;
+        let p = turn_page(&turns, TurnPick::Index(0), &opts).unwrap();
+        assert_eq!(p.total_chars, 5);
+        assert_eq!(p.thinking.as_deref(), Some("先想一想"));
+        assert_eq!(p.thinking_chars, Some(4));
+    }
+
+    /// `last_reply`：最后一个 assistant 轮里最后一次工具调用之后的正文（和巡检的
+    /// last_reply 同一段），跳过后面的系统轮；offset 2000 接着巡检摘的往下读。
+    #[test]
+    fn turn_page_last_reply_matches_the_watch_excerpt() {
+        let reply = format!("{}{}", "前".repeat(2_000), "后".repeat(300));
+        let turns = vec![
+            turn(TurnRole::User, vec![text("去做")]),
+            turn(
+                TurnRole::Assistant,
+                vec![text("我先看看"), tool("Read"), thinking("想好了")],
+            ),
+            turn(
+                TurnRole::Assistant,
+                vec![thinking("写总结"), text("\n\n"), text(&reply[..])],
+            ),
+            turn(
+                TurnRole::System,
+                vec![ContentBlock::TurnError {
+                    message: "context compacted".into(),
+                    kind: None,
+                }],
+            ),
+        ];
+        let opts = read(TurnPick::LastReply, 2_000, None);
+        let p = turn_page(&turns, TurnPick::LastReply, &opts).unwrap();
+        assert!(p.last_reply);
+        assert_eq!(p.index, 2);
+        assert_eq!(p.total_chars, 2_300);
+        assert_eq!(p.text, "后".repeat(300));
+        assert_eq!(p.next_offset, None);
+
+        // 一轮里最后一次工具调用之后的才算。
+        let one = vec![turn(
+            TurnRole::Assistant,
+            vec![text("中间的话"), tool("Bash"), text("最后的话")],
+        )];
+        let p = turn_page(
+            &one,
+            TurnPick::LastReply,
+            &read(TurnPick::LastReply, 0, None),
+        )
+        .unwrap();
+        assert_eq!(p.text, "最后的话");
+
+        // 最后是用户新发的一轮、或以工具调用收尾：没有最后回复。
+        let pending = vec![
+            turn(TurnRole::Assistant, vec![text("旧的回复")]),
+            turn(TurnRole::User, vec![text("新问题")]),
+        ];
+        assert!(turn_page(
+            &pending,
+            TurnPick::LastReply,
+            &read(TurnPick::LastReply, 0, None)
+        )
+        .is_err());
+        let mid = vec![turn(TurnRole::Assistant, vec![text("看看"), tool("Bash")])];
+        assert!(turn_page(
+            &mid,
+            TurnPick::LastReply,
+            &read(TurnPick::LastReply, 0, None)
+        )
+        .is_err());
     }
 
     #[test]
@@ -2362,6 +2810,70 @@ mod tests {
             assert!(row.get("interrupted").is_none(), "{row}");
             assert!(row.get("last_error").is_none(), "{row}");
         }
+    }
+
+    /// 从会话记录读：默认读法照旧给最近几轮（被截的轮带全文字数），不附某一轮；
+    /// `last_reply` + `offset` 接着巡检摘的 2000 字往下读，只读一轮时不附列表。
+    #[tokio::test]
+    async fn resolve_with_reads_the_last_reply_from_the_transcript() {
+        let db = fresh_in_memory_db().await;
+        let config_dir = tempfile::tempdir().unwrap();
+        let work = folder(&db, "/tmp/si-read/work", None, None, FolderKind::Regular).await;
+        let id = conv(&db, work, "long reply", ConversationKind::Regular, None, 1).await;
+        let reply = format!("{}{}", "前".repeat(2_000), "后".repeat(1_000));
+        claude_session(
+            &db,
+            config_dir.path(),
+            id,
+            "6e2e3f50-6b7c-4d8e-9fa0-1b2c3d4e5f22",
+            "/tmp/si-read/work",
+            "写个长总结",
+            &reply,
+        )
+        .await;
+        let lookup = lookup(&db);
+
+        let info = lookup.resolve(id, 20).await;
+        assert!(info.turn.is_none());
+        let messages = info.messages.expect("messages");
+        let last = messages.items.last().unwrap();
+        assert_eq!(last.role, "assistant");
+        assert_eq!(last.chars, Some(3_000));
+        assert_eq!(last.index, messages.total - 1);
+
+        let info = lookup
+            .resolve_with(
+                id,
+                0,
+                &SessionReadOptions {
+                    turn: Some(TurnPick::LastReply),
+                    offset: 2_000,
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(info.messages.is_none(), "{:?}", info.messages);
+        let page = info.turn.expect("turn page");
+        assert!(page.last_reply);
+        assert_eq!(page.total_chars, 3_000);
+        assert_eq!(page.text, "后".repeat(1_000));
+        assert_eq!(page.next_offset, None);
+        assert_eq!(info.note, None);
+
+        // 没有这一轮：给说明，不报错。
+        let info = lookup
+            .resolve_with(
+                id,
+                0,
+                &SessionReadOptions {
+                    turn: Some(TurnPick::Index(99)),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(info.found);
+        assert!(info.turn.is_none());
+        assert!(info.note.unwrap().contains("does not exist"));
     }
 
     #[tokio::test]

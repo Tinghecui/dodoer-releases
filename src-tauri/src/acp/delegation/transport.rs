@@ -204,6 +204,13 @@ pub struct BrokerSessionRequest {
     /// [`crate::acp::session_info::MAX_SESSION_MESSAGES`] by the resolver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_messages: Option<u32>,
+    /// 读某一轮全文（分页）、带不带思考过程。旧的 companion 不带这一项，按默认读。
+    #[serde(default, skip_serializing_if = "is_default_read")]
+    pub read: crate::acp::session_info::SessionReadOptions,
+}
+
+fn is_default_read(read: &crate::acp::session_info::SessionReadOptions) -> bool {
+    *read == crate::acp::session_info::SessionReadOptions::default()
 }
 
 /// `list_sessions` 工具：按项目、实时状态、关键词列出会话。和
@@ -1300,6 +1307,7 @@ mod tests {
             token: "tok".into(),
             session_id: 42,
             max_messages: Some(20),
+            read: Default::default(),
         });
         write_frame(&mut a, &msg).await.unwrap();
         let got: BrokerMessage = read_frame(&mut b).await.unwrap();
@@ -1311,6 +1319,37 @@ mod tests {
             }
             other => panic!("expected SessionInfo variant, got {other:?}"),
         }
+    }
+
+    /// 读某一轮的读法跟着请求走；旧 companion 不带 `read` 的请求按默认读。
+    #[test]
+    fn session_request_carries_read_options_and_defaults_when_absent() {
+        use crate::acp::session_info::{SessionReadOptions, TurnPick};
+        let req = BrokerSessionRequest {
+            token: "tok".into(),
+            session_id: 7,
+            max_messages: Some(0),
+            read: SessionReadOptions {
+                turn: Some(TurnPick::LastReply),
+                offset: 2000,
+                max_chars: Some(500),
+                include_thinking: true,
+            },
+        };
+        let json = serde_json::to_value(&req).unwrap();
+        let back: BrokerSessionRequest = serde_json::from_value(json).unwrap();
+        assert_eq!(back.read, req.read);
+
+        let old: BrokerSessionRequest = serde_json::from_value(serde_json::json!({
+            "token": "tok",
+            "session_id": 7,
+            "max_messages": 20,
+        }))
+        .unwrap();
+        assert_eq!(old.read, SessionReadOptions::default());
+        // 默认读法不写进帧，和旧版一样。
+        let plain = serde_json::to_value(&old).unwrap();
+        assert!(plain.get("read").is_none(), "{plain}");
     }
 
     #[tokio::test]

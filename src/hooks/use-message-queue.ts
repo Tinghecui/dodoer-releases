@@ -38,6 +38,7 @@ import {
   acquireStoredQueue,
   canClaimStoredQueue,
   claimStoredQueue,
+  EDIT_REFRESH_UNSENT_MESSAGE,
   LEGACY_UNCERTAIN_SEND_MESSAGE,
   readStoredQueue,
   registerLiveQueue,
@@ -447,6 +448,9 @@ function useLocalMessageQueue(
   // #2745：在路上的那些变了（出队、hold、settle）就加一，服务端排队区等
   // 在路上的都有了着落再把前端排着的交过去。
   const [inFlightVersion, setInFlightVersion] = useState(0)
+  // #3493：只存、不在排队区里的（服务端排队区编辑中、已经从服务端撤回的那条）。
+  // 跟着排队区一起存在最后，刷新回来读回成失败、交回服务端，不丢。
+  const parkedRef = useRef<QueuedMessage[]>([])
 
   // Update the authoritative ref first, then schedule the render. A plain value
   // (not a functional updater) is correct because `queueRef.current` is always
@@ -468,7 +472,7 @@ function useLocalMessageQueue(
     // 认领丢了的情况留给下面的 effect 处理（它会 loseClaim）
     persistQueue(
       storageKeyRef.current,
-      [...inFlightRef.current, ...next],
+      [...inFlightRef.current, ...next, ...parkedRef.current],
       ownedKeyRef.current,
       earlyWrittenRef
     )
@@ -521,8 +525,11 @@ function useLocalMessageQueue(
           canClaimStoredQueue(key)
       )
       const sources = readBackRef.current ? [...extra, storageKey] : []
+      // #3493 返工：编辑中存的那份是自己写的，不当旧存储读回来
       const seen = new Set(
-        [...inFlightRef.current, ...queueRef.current].map((item) => item.id)
+        [...inFlightRef.current, ...queueRef.current, ...parkedRef.current].map(
+          (item) => item.id
+        )
       )
       const back: QueuedMessage[] = []
       for (const key of sources) {
@@ -539,6 +546,7 @@ function useLocalMessageQueue(
         writeStoredQueue(storageKey, [
           ...inFlightRef.current,
           ...queueRef.current,
+          ...parkedRef.current,
         ])
       const stale = new Set([lastOwnedKeyRef.current, ...sources])
       lastOwnedKeyRef.current = storageKey
@@ -570,8 +578,11 @@ function useLocalMessageQueue(
         storageKeyRef.current !== storageKey
       )
         return
+      // #3493 返工：编辑中存的那份是自己写的，不当旧存储读回来
       const seen = new Set(
-        [...inFlightRef.current, ...queueRef.current].map((item) => item.id)
+        [...inFlightRef.current, ...queueRef.current, ...parkedRef.current].map(
+          (item) => item.id
+        )
       )
       const landed = readStoredQueue(storageKey).filter(
         (item) => !seen.has(item.id)
@@ -619,7 +630,7 @@ function useLocalMessageQueue(
     if (
       !persistQueue(
         storageKey,
-        [...inFlightRef.current, ...queue],
+        [...inFlightRef.current, ...queue, ...parkedRef.current],
         ownedKeyRef.current,
         earlyWrittenRef
       )
@@ -894,7 +905,11 @@ function useLocalMessageQueue(
     if (!key) return
     if (ownedKeyRef.current === key) {
       if (claimStoredQueue(key))
-        writeStoredQueue(key, [...inFlightRef.current, ...queueRef.current])
+        writeStoredQueue(key, [
+          ...inFlightRef.current,
+          ...queueRef.current,
+          ...parkedRef.current,
+        ])
       return
     }
     // 认领还没确认、或者已经卸载：只拿掉这一条，别的原样留着
@@ -1005,6 +1020,16 @@ function useLocalMessageQueue(
     [commit]
   )
   const readQueue = useCallback(() => queueRef.current, [])
+  /** #3493：换掉只存不显示的那条（null 清掉），当场写进存储。 */
+  const setParked = useCallback(
+    (item: QueuedMessage | null) => {
+      if (!item && parkedRef.current.length === 0) return
+      parkedRef.current = item ? [item] : []
+      // 排队区本身没变，只是让存储当场写上（或拿掉）这一条
+      commit(queueRef.current)
+    },
+    [commit]
+  )
   const inFlightCount = useCallback(() => inFlightRef.current.length, [])
 
   const startEditing = useCallback(
@@ -1047,6 +1072,7 @@ function useLocalMessageQueue(
       dropItem,
       pushFront,
       readQueue,
+      setParked,
       inFlightCount,
       inFlightVersion,
       deliveryChecked,
@@ -1063,6 +1089,7 @@ interface LocalQueue extends UseMessageQueueReturn {
     dropItem: (id: string) => void
     pushFront: (item: QueuedMessage) => void
     readQueue: () => QueuedMessage[]
+    setParked: (item: QueuedMessage | null) => void
     inFlightCount: () => number
     inFlightVersion: number
     deliveryChecked: (id: string) => boolean
@@ -1156,6 +1183,23 @@ function splitLocalQueue(
   return { front, back, hidden }
 }
 
+/** #3493：编辑中撤回的那条存进浏览器的样子：没发出的失败（原因是
+ *  「编辑时刷新、没发出」，排队区按界面语言显示），原来就失败的保留种类和
+ *  原因。 */
+function parkedCopy(item: QueuedMessage): QueuedMessage {
+  const failureMessage = item.failed
+    ? item.failureMessage
+    : EDIT_REFRESH_UNSENT_MESSAGE
+  return {
+    id: item.id,
+    draft: item.draft,
+    modeId: item.modeId,
+    failed: true,
+    failure: item.failed ? (item.failure ?? "send_failed") : "send_failed",
+    ...(failureMessage ? { failureMessage } : {}),
+  }
+}
+
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.message
   if (typeof error === "string") return error
@@ -1212,6 +1256,7 @@ export function useMessageQueue(
     dropItem,
     pushFront,
     readQueue,
+    setParked,
     inFlightCount,
     inFlightVersion,
     deliveryChecked,
@@ -1265,12 +1310,16 @@ export function useMessageQueue(
     index: number
   } | null>(null)
   const heldRef = useRef<{ item: QueuedMessage; index: number } | null>(null)
+  // #3493：撤回的那条同时存一份到浏览器（标成没发出）：编辑中刷新，刷新回来
+  // 以失败交回服务端、留在排队区等用户点重试，不自动发。放回服务端、删掉、
+  // 退出编辑时跟着清掉。
   const setHeld = useCallback(
     (next: { item: QueuedMessage; index: number } | null) => {
       heldRef.current = next
       setHeldState(next && { ...next, forId: serverIdRef.current })
+      setParked(next && parkedCopy(next.item))
     },
-    []
+    [setParked]
   )
   const [sendTimeMode, setSendTimeModeState] = useState<
     string | null | undefined
@@ -1312,6 +1361,7 @@ export function useMessageQueue(
   useEffect(() => {
     serverItemsRef.current = []
     heldRef.current = null
+    setParked(null)
     if (serverId == null) return
     const id = serverId
     let disposed = false
@@ -1336,7 +1386,7 @@ export function useMessageQueue(
       disposed = true
       for (const off of unsubs) off()
     }
-  }, [serverId, reload, fromServer, setServerItems])
+  }, [serverId, reload, fromServer, setServerItems, setParked])
 
   /** 服务端回来的一条先放进列表（事件可能还没到），不重复放。
    * `genAtRequest` 是发请求前的 `genRef`：请求期间来过变化事件、列表里又没有

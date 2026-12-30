@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils"
 import { draftRidesBlocks } from "@/lib/prompt-draft"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
 import {
+  EDIT_REFRESH_UNSENT_MESSAGE,
   LEGACY_UNCERTAIN_SEND_MESSAGE,
   SERVER_ENQUEUED_FAILED_MESSAGE,
 } from "@/lib/cowork/message-queue-storage"
@@ -97,11 +98,18 @@ interface QueueItemProps {
  * #2897：只有发送类失败（没写种类的按发送失败算）才可能是不确定；没配 AI 账户
  * （`auth`）、发出去后这一轮失败（`turn_failed`）的，那两句是交给服务端时补的
  * 占位，不是真原因，当没写原因（由宿主给的说明来写）。
+ * #3493：编辑中刷新放回排队区的那条（`EDIT_REFRESH_UNSENT_MESSAGE`）按界面语言
+ * 显示 `editRefreshText`。
  */
 function failureReason(
   item: QueuedMessage,
-  uncertainText: string
+  uncertainText: string,
+  editRefreshText: string
 ): string | undefined {
+  // #3493：编辑中刷新放回来的那条明确没发出，按界面语言写，不说成不确定
+  if (item.failureMessage === EDIT_REFRESH_UNSENT_MESSAGE) {
+    return editRefreshText
+  }
   if (
     item.failureMessage === LEGACY_UNCERTAIN_SEND_MESSAGE ||
     item.failureMessage === SERVER_ENQUEUED_FAILED_MESSAGE
@@ -184,7 +192,10 @@ function QueueItem({
       {failed && (
         <span
           className="shrink-0 text-3xs text-destructive"
-          title={hostReason ?? failureReason(item, t("uncertainSend"))}
+          title={
+            hostReason ??
+            failureReason(item, t("uncertainSend"), t("editRefreshUnsent"))
+          }
         >
           {t("sendFailed")}
         </span>
@@ -335,7 +346,9 @@ export function MessageQueueDisplay({
   // #2823：读回来不确定送没送到、又没别的原因的，按界面语言写原因
   const headReason =
     failedHeadNotice?.reason ??
-    (headFailed ? failureReason(queue[0], t("uncertainSend")) : undefined)
+    (headFailed
+      ? failureReason(queue[0], t("uncertainSend"), t("editRefreshUnsent"))
+      : undefined)
   // Cowork（#2457）：队首会自己重发（断网、等智能体就绪），不当失败说
   const headAutoResend = headFailed
     ? (failedHeadNotice?.autoResend ?? null)

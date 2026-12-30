@@ -55,7 +55,9 @@ import {
 } from "@/lib/api"
 import { useMessageQueue } from "./use-message-queue"
 import {
+  appendToStoredQueue,
   CLAIM_SETTLE_MS,
+  EDIT_REFRESH_UNSENT_MESSAGE,
   LEGACY_UNCERTAIN_SEND_MESSAGE,
   messageQueueStorageKey,
 } from "@/lib/cowork/message-queue-storage"
@@ -1007,5 +1009,178 @@ describe("本来就失败的旧条目交不过去（#2899）", () => {
     const item = result.current.queue.find((q) => q.id === "s-auth")!
     expect(item.failed).toBe(true)
     expect(item.failure).not.toBe("offline")
+  })
+})
+
+// #3493：服务端排队区的一条点了「编辑」（已经从服务端撤回）还没保存就刷新，
+// 这条不能丢：刷新回来放回排队区、标成没发出，带重试，不自动发。
+describe("编辑中刷新，撤回的那条不丢（#3493）", () => {
+  const KEY = () => messageQueueStorageKey(CONV)
+
+  it("编辑中存一份到浏览器；刷新回来以失败交回服务端，不自动发", async () => {
+    const rows = fakeServer()
+    mockList.mockResolvedValue([
+      serverItem("a", "编辑刷新测试"),
+      serverItem("b", "B"),
+    ])
+    const first = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(first.result.current.queue).toHaveLength(2))
+    act(() => {
+      first.result.current.startEditing("a")
+    })
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("a"))
+    expect(localStorage.getItem(KEY())).toContain("编辑刷新测试")
+    expect(localStorage.getItem(KEY())).toContain(EDIT_REFRESH_UNSENT_MESSAGE)
+
+    // 刷新：页面卸载，服务端已经没有这条了
+    first.unmount()
+    mockList.mockResolvedValue([serverItem("b", "B")])
+    const second = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1))
+    expect(mockEnqueue.mock.calls[0][0]).toMatchObject({
+      conversationId: CONV,
+      id: "a",
+      blocks: [{ type: "text", text: "编辑刷新测试" }],
+      failure: { kind: "send_failed", message: EDIT_REFRESH_UNSENT_MESSAGE },
+    })
+    expect(rows.get("a")?.status).toBe("failed")
+    await waitFor(() =>
+      expect(second.result.current.queue).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "a", failed: true, onServer: true }),
+        ])
+      )
+    )
+    expect(mockRetry).not.toHaveBeenCalled()
+  })
+
+  it("保存了改的内容就存改后的；放回服务端以后浏览器里那份清掉", async () => {
+    mockList.mockResolvedValue([serverItem("a", "A"), serverItem("b", "B")])
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(result.current.queue).toHaveLength(2))
+    act(() => {
+      result.current.startEditing("a")
+    })
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("a"))
+    expect(localStorage.getItem(KEY())).toContain('"displayText":"A"')
+    act(() => {
+      result.current.updateItem("a", draft("A edited"))
+    })
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1))
+    await flush()
+    expect(localStorage.getItem(KEY())).toBeNull()
+  })
+
+  it("取消编辑放回服务端以后、撤回不了退出编辑以后，浏览器里那份都清掉", async () => {
+    mockList.mockResolvedValue([serverItem("a", "A")])
+    const one = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(one.result.current.queue).toHaveLength(1))
+    act(() => {
+      one.result.current.startEditing("a")
+    })
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("a"))
+    expect(localStorage.getItem(KEY())).toContain('"displayText":"A"')
+    act(() => {
+      one.result.current.cancelEditing()
+    })
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1))
+    await flush()
+    expect(localStorage.getItem(KEY())).toBeNull()
+    one.unmount()
+
+    mockDelete.mockResolvedValue(false)
+    const two = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(two.result.current.queue).toHaveLength(1))
+    act(() => {
+      two.result.current.startEditing("a")
+    })
+    await waitFor(() => expect(two.result.current.editingItemId).toBeNull())
+    expect(localStorage.getItem(KEY())).toBeNull()
+  })
+
+  // 返工：刚挂上、认领还没确认（150ms 内）就点了编辑，存储里那份是自己存的，
+  // 认领确认时不能当成旧存储读回排队区（不然会以旧内容再交一次失败）
+  it("认领确认前点了编辑，确认时不把自己存的那份读回排队区", async () => {
+    fakeServer()
+    mockList.mockResolvedValue([serverItem("a", "A"), serverItem("b", "B")])
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await waitFor(() => expect(result.current.queue).toHaveLength(2))
+    act(() => {
+      result.current.startEditing("a")
+    })
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("a"))
+    await settleClaim()
+    await flush()
+    expect(result.current.editingItemId).toBe("a")
+    expect(mockEnqueue).not.toHaveBeenCalled()
+    // 取消编辑放回服务端以后，不能再拿读回的旧份以失败交一次
+    act(() => {
+      result.current.cancelEditing()
+    })
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalled())
+    await settleClaim()
+    await flush()
+    const calls = mockEnqueue.mock.calls.filter(([p]) => p.id === "a")
+    expect(calls).toHaveLength(1)
+    expect(calls[0][0].failure).toBeUndefined()
+  })
+
+  // 返工：编辑期间别处往同一个 key 接了消息（画布卡片卸载交出来的），
+  // 读进来的只能是新接的，不能把编辑中存的那份也读回排队区
+  it("编辑期间别处接进来消息，只读新接的，不读编辑中存的那份", async () => {
+    fakeServer()
+    mockList.mockResolvedValue([serverItem("a", "A"), serverItem("b", "B")])
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(result.current.queue).toHaveLength(2))
+    act(() => {
+      result.current.startEditing("a")
+    })
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledWith("a"))
+    act(() => {
+      appendToStoredQueue(KEY(), [{ id: "c", draft: draft("C"), modeId: null }])
+    })
+    await waitFor(() =>
+      expect(mockEnqueue).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "c" })
+      )
+    )
+    await flush()
+    expect(mockEnqueue).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: "a" })
+    )
+    expect(result.current.editingItemId).toBe("a")
+    act(() => {
+      result.current.cancelEditing()
+    })
+    await waitFor(() =>
+      expect(mockEnqueue).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "a" })
+      )
+    )
+    await settleClaim()
+    await flush()
+    const calls = mockEnqueue.mock.calls.filter(([p]) => p.id === "a")
+    expect(calls).toHaveLength(1)
+    expect(calls[0][0].failure).toBeUndefined()
   })
 })

@@ -195,6 +195,12 @@ export const LEGACY_UNCERTAIN_SEND_MESSAGE =
 export const SERVER_ENQUEUED_FAILED_MESSAGE =
   "这条之前没有发出去，请确认后再点重试。"
 
+/** #3493：服务端排队区点了「编辑」、还没保存就刷新的那条，存进浏览器、
+ *  刷新回来交回服务端时带的原因：明确没发出（不是「不确定发出去没有」）。
+ *  排队区按界面语言显示（`editRefreshUnsent`），不原样显示这句中文。 */
+export const EDIT_REFRESH_UNSENT_MESSAGE =
+  "编辑这条时页面刷新了，它还没有发出去，确认后再点重试。"
+
 /** Read `key`'s queue back (see the header for what comes back failed).
  *  Anything unreadable reads as an empty queue. */
 export function readStoredQueue(key: string): QueuedMessage[] {

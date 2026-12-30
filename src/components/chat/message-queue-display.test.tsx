@@ -15,6 +15,7 @@ import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
 import {
+  EDIT_REFRESH_UNSENT_MESSAGE,
   LEGACY_UNCERTAIN_SEND_MESSAGE,
   SERVER_ENQUEUED_FAILED_MESSAGE,
 } from "@/lib/cowork/message-queue-storage"
@@ -307,6 +308,28 @@ describe("MessageQueueDisplay with a failed head", () => {
     expect(screen.getByText(TQ.sendFailed)).toHaveAttribute(
       "title",
       TQ.uncertainSend
+    )
+  })
+
+  // #3493：编辑中刷新、放回排队区的那条明确是「没发出」，按界面语言显示，
+  // 不说成「正在发送、不确定发出去没有」
+  it("explains an edit-then-refresh unsent item in the UI language", () => {
+    const { container } = renderDisplay({
+      queue: [
+        {
+          ...failed("q1", "use pnpm"),
+          onServer: true,
+          failureMessage: EDIT_REFRESH_UNSENT_MESSAGE,
+        },
+      ],
+      onRetry: vi.fn(),
+    })
+    const reason = container.querySelector("[data-queue-blocked-reason]")
+    expect(reason).toHaveTextContent(TQ.editRefreshUnsent)
+    expect(reason).not.toHaveTextContent(TQ.uncertainSend)
+    expect(screen.getByText(TQ.sendFailed)).toHaveAttribute(
+      "title",
+      TQ.editRefreshUnsent
     )
   })
 

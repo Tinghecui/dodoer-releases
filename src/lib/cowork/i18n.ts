@@ -21,8 +21,9 @@ const en = {
   myAccount: "My account",
   openInDesktop: "Open in desktop app",
   openInDesktopFailed: "Couldn't open the desktop app: {message}",
-  openInDesktopVersionHint:
-    "Needs desktop app {version} or later. An older app will say the link has expired; download the new version first.",
+  openInDesktopVersionHint: "Needs desktop app {version} or later.",
+  openInDesktopVersionDetail:
+    "An older app will say the link has expired; download the new version first.",
   downloadDesktop: "Download new version",
   signOut: "Sign out / switch account",
   switchServer: "Switch server",
@@ -442,8 +443,8 @@ const zhCN: Record<CoworkTextKey, string> = {
   myAccount: "我的账户",
   openInDesktop: "在桌面 app 里打开",
   openInDesktopFailed: "没能打开桌面 app：{message}",
-  openInDesktopVersionHint:
-    "需要桌面版 {version} 以上。旧版点了会提示「链接已失效」，请先下载新版。",
+  openInDesktopVersionHint: "需要桌面版 {version} 以上。",
+  openInDesktopVersionDetail: "旧版点了会提示「链接已失效」，请先下载新版。",
   downloadDesktop: "下载新版",
   signOut: "退出 / 切换账户",
   switchServer: "切换服务器",
@@ -774,8 +775,8 @@ const zhTW: Record<CoworkTextKey, string> = {
   myAccount: "我的帳戶",
   openInDesktop: "在桌面 app 中開啟",
   openInDesktopFailed: "無法開啟桌面 app：{message}",
-  openInDesktopVersionHint:
-    "需要桌面版 {version} 以上。舊版會提示「連結已失效」，請先下載新版。",
+  openInDesktopVersionHint: "需要桌面版 {version} 以上。",
+  openInDesktopVersionDetail: "舊版會提示「連結已失效」，請先下載新版。",
   downloadDesktop: "下載新版",
   signOut: "登出 / 切換帳戶",
   switchServer: "切換伺服器",

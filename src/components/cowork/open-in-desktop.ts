@@ -20,6 +20,8 @@ export function startOpenInDesktop(t: Translate): void {
       toast.info(
         t("openInDesktopVersionHint", { version: COWORK_DESKTOP_MIN_VERSION }),
         {
+          // 后半句放说明里：标题统一限三行（#1393），整句当标题英文会被截掉（#3465）
+          description: t("openInDesktopVersionDetail"),
           duration: 15000,
           action: {
             label: t("downloadDesktop"),

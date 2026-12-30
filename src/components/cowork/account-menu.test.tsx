@@ -228,10 +228,14 @@ describe("CoworkAccountMenu", () => {
     await vi.waitFor(() => expect(toast.info).toHaveBeenCalledTimes(1))
     const [message, opts] = toast.info.mock.calls[0] as [
       string,
-      { action: { label: string; onClick: () => void } },
+      {
+        description: string
+        action: { label: string; onClick: () => void }
+      },
     ]
     expect(message).toContain("1.5.0")
-    expect(message).toContain("链接已失效")
+    // 后半句放说明里，标题限三行时不会被截掉（#3465）
+    expect(opts.description).toContain("链接已失效")
     expect(opts.action.label).toBe("下载新版")
     opts.action.onClick()
     await vi.waitFor(() =>

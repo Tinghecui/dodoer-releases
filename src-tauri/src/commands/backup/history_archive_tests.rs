@@ -126,6 +126,40 @@ fn export_then_import_moves_every_conversation_and_twice_adds_nothing() {
 }
 
 #[test]
+fn export_finishes_a_save_cut_short_before_copying() {
+    let source = tempfile::tempdir().unwrap();
+    let root_a = history_root(source.path());
+    let before = detail("claude_code", "cut-short", &["hello", "hi there"]);
+    let after = detail(
+        "claude_code",
+        "cut-short",
+        &["hello", "hi there", "more", "sure"],
+    );
+    // A committed redo, then no save or read before the export.
+    history_store::cut_short_for_test(&root_a, &before, &after);
+
+    let out = tempfile::tempdir().unwrap();
+    let zip_path = out.path().join("history.zip");
+    assert_eq!(export_history(&root_a, &zip_path).unwrap().conversations, 1);
+    let target = tempfile::tempdir().unwrap();
+    let root_b = history_root(target.path());
+    assert_eq!(
+        import_history(&root_b, &zip_path).unwrap(),
+        HistoryImportSummary {
+            imported: 1,
+            skipped: 0,
+            invalid: 0
+        }
+    );
+    let imported = history_store::read(&root_b, AgentType::ClaudeCode, "cut-short").unwrap();
+    assert_eq!(imported.turns.len(), 4);
+    assert_same(
+        &imported,
+        &history_store::read(&root_a, AgentType::ClaudeCode, "cut-short").unwrap(),
+    );
+}
+
+#[test]
 fn import_keeps_the_local_copy_of_a_conversation_already_here() {
     let source = tempfile::tempdir().unwrap();
     let root_a = history_root(source.path());

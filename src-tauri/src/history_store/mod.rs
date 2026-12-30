@@ -1,6 +1,9 @@
 //! Portable, versioned local history. The caller supplies the history directory.
 mod alignment;
+#[cfg(test)]
+mod bench_tests;
 mod files;
+mod record;
 #[cfg(test)]
 mod tests;
 
@@ -11,9 +14,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use tempfile::NamedTempFile;
+
+pub(crate) use record::RecordWrite;
 
 const VERSION: u32 = 1;
 /// The history directory's name under the application data directory.
@@ -66,7 +70,7 @@ struct Header {
 }
 
 /// What a save carries over from the stored header.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Saved {
     source_order: Option<Vec<usize>>,
     raw: BTreeMap<String, String>,
@@ -131,8 +135,12 @@ pub fn contains(root: &Path, agent: AgentType, id: &str) -> bool {
 
 pub fn read(root: &Path, agent: AgentType, id: &str) -> io::Result<ConversationDetail> {
     check_dir(root)?;
-    let dir = directory(root, agent, id);
-    check_dir(&dir)?;
+    read_dir_record(&directory(root, agent, id), agent, id)
+}
+
+fn read_dir_record(dir: &Path, agent: AgentType, id: &str) -> io::Result<ConversationDetail> {
+    check_dir(dir)?;
+    let _lock = record::lock_for_reading(dir)?;
     let mut reader = BufReader::new(open_record(&dir.join(RECORD))?);
     let (mut detail, _) = read_header(&mut reader, agent, id)?;
     for line in reader.lines() {
@@ -150,6 +158,7 @@ pub fn source_order(root: &Path, agent: AgentType, id: &str) -> io::Result<Optio
     check_dir(root)?;
     let dir = directory(root, agent, id);
     check_dir(&dir)?;
+    let _lock = record::lock_for_reading(&dir)?;
     let mut reader = BufReader::new(open_record(&dir.join(RECORD))?);
     Ok(read_header(&mut reader, agent, id)?.1.source_order)
 }
@@ -166,6 +175,7 @@ pub fn read_merged(
     check_dir(root)?;
     let dir = directory(root, agent, id);
     check_dir(&dir)?;
+    let _lock = record::lock_for_reading(&dir)?;
     let mut reader = BufReader::new(open_record(&dir.join(RECORD))?);
     let (mut detail, saved) = read_header(&mut reader, agent, id)?;
     let mut alignment = alignment::History::new(TimestampSource::Synthesized);
@@ -200,7 +210,7 @@ pub fn verify(root: &Path, name: &str) -> io::Result<()> {
     if directory(root, agent, id) != root.join(name) {
         return Err(invalid("history folder name does not match its record"));
     }
-    read(root, agent, id).map(drop)
+    read_dir_record(&root.join(name), agent, id).map(drop)
 }
 
 /// Opens the raw revisions the record names, keyed by source key. A shared
@@ -210,8 +220,10 @@ pub fn open_raw(root: &Path, agent: AgentType, id: &str) -> io::Result<BTreeMap<
     check_dir(root)?;
     let dir = directory(root, agent, id);
     check_dir(&dir)?;
-    let lock = open_record(&dir.join(LOCK))?;
-    lock.lock_shared()?;
+    // A folder no save has locked has no revisions to open either.
+    let Some(_lock) = record::lock_for_reading(&dir)? else {
+        return Err(io::Error::from(io::ErrorKind::NotFound));
+    };
     let mut reader = BufReader::new(open_record(&dir.join(RECORD))?);
     let (_, saved) = read_header(&mut reader, agent, id)?;
     let raw = dir.join("raw");
@@ -229,6 +241,53 @@ pub fn open_raw(root: &Path, agent: AgentType, id: &str) -> io::Result<BTreeMap<
             Ok((key, file))
         })
         .collect()
+}
+
+/// The shared lock a reader of a whole conversation folder holds (the
+/// history export): an in-place save cut short is finished first, so the
+/// folder is read as one complete save. `None` when the folder has no lock
+/// file or it cannot be taken; the caller then reads without one, as before.
+pub(crate) fn lock_folder_for_reading(dir: &Path) -> Option<File> {
+    match record::lock_for_reading(dir) {
+        Ok(lock) => lock,
+        Err(error) => {
+            tracing::warn!(%error, "history: locking a conversation folder for reading failed");
+            None
+        }
+    }
+}
+
+/// Leaves the record of `after.summary` as a save from `before` to `after`
+/// that was cut short after its redo file was committed: half the new lines
+/// written, the header torn. For tests outside this module.
+#[cfg(test)]
+pub(crate) fn cut_short_for_test(
+    root: &Path,
+    before: &ConversationDetail,
+    after: &ConversationDetail,
+) {
+    save(root, before, &[]).unwrap();
+    let dir = directory(root, after.summary.agent_type, &after.summary.id);
+    let file = dir.join(RECORD);
+    let old = fs::read(&file).unwrap();
+    save(root, after, &[]).unwrap();
+    let new = fs::read(&file).unwrap();
+    let header_len = old.iter().position(|&b| b == b'\n').unwrap();
+    let appended = &new[old.len()..];
+    assert!(!appended.is_empty(), "the second save must append");
+    let mut torn = new[..old.len()].to_vec();
+    torn[..header_len / 2].copy_from_slice(&old[..header_len / 2]);
+    torn.extend_from_slice(&appended[..appended.len() / 2]);
+    fs::write(&file, &torn).unwrap();
+    record::forget_cache();
+    record::redo_for_test(
+        &dir,
+        old.len() as u64,
+        header_len as u64,
+        &new[..header_len],
+        appended,
+    )
+    .unwrap();
 }
 
 /// 写的时候用的历史目录。Windows 上换成 `\\?\` 开头的完整路径：
@@ -269,6 +328,27 @@ pub fn save_with_timestamp_source(
     raw: &[PathBuf],
     timestamps: TimestampSource,
 ) -> io::Result<()> {
+    save_measured(root, detail, raw, timestamps).map(drop)
+}
+
+/// What one save wrote, for tests and measurements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Written {
+    pub(crate) record: RecordWrite,
+    /// Bytes written into raw revisions.
+    pub(crate) raw: u64,
+}
+
+/// A save writes only what is new: the record gets its new lines appended
+/// and its header rewritten in place (`record`), a raw revision of a source
+/// that only grew gets the new bytes appended (`files`), and images are saved
+/// only for the turns this save appends.
+pub(crate) fn save_measured(
+    root: &Path,
+    detail: &ConversationDetail,
+    raw: &[PathBuf],
+    timestamps: TimestampSource,
+) -> io::Result<Written> {
     files::private_directory(root)?;
     let root = &long_path_root(root)?;
     let agent = detail.summary.agent_type;
@@ -285,25 +365,17 @@ pub fn save_with_timestamp_source(
     }
     let lock = opts.open(dir.join(LOCK))?;
     lock.lock()?;
+    // A save cut short (crash, power loss) is finished before anything else.
+    record::recover(&dir)?;
     let path = dir.join(RECORD);
-    let mut alignment = alignment::History::new(timestamps);
-    let mut stored = Vec::new();
-    let mut saved = Saved::default();
-    match open_record(&path) {
-        Ok(file) => {
-            let mut reader = BufReader::new(file);
-            saved = read_header(&mut reader, agent, id)?.1;
-            for line in reader.lines() {
-                let line = line?;
-                if let Entry::Turn(turn) = serde_json::from_str(&line)? {
-                    alignment.record(&turn)?;
-                }
-                stored.push(line);
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
+    let (old, mut alignment) = match record::load(&path, agent, id, timestamps)? {
+        Some((old, history)) => (Some(old), history),
+        None => (None, alignment::History::new(timestamps)),
+    };
+    let mut saved = old
+        .as_ref()
+        .map(|old| old.saved.clone())
+        .unwrap_or_default();
     let mut added = Vec::new();
     let appended = alignment.append(&mut added, &detail.turns, saved.source_order.as_deref())?;
     // The source may have lost turns the archive keeps; count those that are
@@ -311,42 +383,42 @@ pub fn save_with_timestamp_source(
     let mut summary = detail.summary.clone();
     let kept = u32::try_from(appended.kept_messages).unwrap_or(u32::MAX);
     summary.message_count = summary.message_count.saturating_add(kept);
-    // Attachments and raw revisions are new content-addressed files; the
-    // record names the revisions, so persisting it is the one commit point.
-    let revisions = files::stage(&dir, detail, raw)?;
+    // Attachments and raw revisions are content-addressed files written
+    // before the record names them; the record write is the commit point.
+    // Turns already stored had their images saved when they were appended.
+    let new_turns = appended.written.iter().map(|&i| &detail.turns[i]);
+    let revisions = files::stage(&dir, new_turns, raw, &saved.raw)?;
     revisions.record(&mut saved.raw);
-    let mut staged = NamedTempFile::new_in(&dir)?;
-    {
-        let mut writer = BufWriter::new(staged.as_file_mut());
-        let mut meta = json!({"summary": summary});
-        if let Some(stats) = &detail.session_stats {
-            meta["session_stats"] = serde_json::to_value(stats)?;
-        }
-        if let Some(bytes) = detail.transcript_watermark {
-            meta["transcript_watermark"] = bytes.into();
-        }
-        write_line(
-            &mut writer,
-            &json!({
-                "version": VERSION,
-                "conversation": meta,
-                "source_order": appended.order,
-                "raw": saved.raw,
-            }),
-        )?;
-        for line in &stored {
-            writeln!(writer, "{line}")?;
-        }
-        writer.write_all(&added)?;
-        writer.flush()?;
+    let mut meta = json!({"summary": summary});
+    if let Some(stats) = &detail.session_stats {
+        meta["session_stats"] = serde_json::to_value(stats)?;
     }
-    staged.as_file().sync_all()?;
-    staged.persist(path)?;
-    files::sync_directory(&dir)?;
-    files::sync_directory(root)?;
+    if let Some(bytes) = detail.transcript_watermark {
+        meta["transcript_watermark"] = bytes.into();
+    }
+    let header = serde_json::to_vec(&json!({
+        "version": VERSION,
+        "conversation": meta,
+        "source_order": appended.order,
+        "raw": saved.raw,
+    }))?;
+    // The fingerprints of the appended turns as a later read sees them.
+    for line in added.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
+        if let Entry::Turn(turn) = serde_json::from_slice(line)? {
+            alignment.record(&turn)?;
+        }
+    }
+    let record = record::write(&dir, old.as_ref(), &header, &added, timestamps, alignment)?;
+    if record.rewritten {
+        files::sync_directory(root)?;
+    }
+    let raw_bytes = revisions.written();
     // The save is committed; a cleanup that fails here is redone by the next save.
     if let Err(error) = revisions.prune() {
         tracing::warn!(%error, "history: removing superseded raw revisions failed");
     }
-    Ok(())
+    Ok(Written {
+        record,
+        raw: raw_bytes,
+    })
 }

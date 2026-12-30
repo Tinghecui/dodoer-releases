@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 
 use super::backfill::{backfill, finish, Tally, MARKER};
-use super::{save_target_with, save_with, Saved, Target};
+use super::{save_target_with, save_unless_unchanged, save_with, Saved, Target};
 use crate::history_store;
 use crate::models::{AgentType, ConversationDetail, ConversationSummary};
 use crate::parsers::{AgentParser, ParseError};
@@ -121,6 +121,58 @@ fn each_save_appends_only_the_new_turns_and_copies_the_transcript() {
     let mut copied = String::new();
     std::io::Read::read_to_string(raw.values_mut().next().unwrap(), &mut copied).unwrap();
     assert_eq!(copied, "line one\n");
+}
+
+#[test]
+fn a_pass_over_an_unchanged_transcript_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("history");
+    let transcript = dir.path().join("s.jsonl");
+    std::fs::write(&transcript, b"line one\n").unwrap();
+    let mut parser = FakeParser::new(false);
+    parser.raw.insert("s".into(), transcript.clone());
+    parser.set("s", &["hi", "hello"]);
+    let (saved, stamp) = save_unless_unchanged(&parser, &root, "s", true, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved, Saved::Saved(2));
+    assert!(stamp.is_some());
+    // What the parser would return changed, the files did not: nothing is read.
+    parser.set("s", &["hi", "hello", "more", "sure"]);
+    assert!(
+        save_unless_unchanged(&parser, &root, "s", true, stamp.as_ref())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(texts(&root, "s").len(), 2);
+
+    // The transcript grew: saved.
+    std::fs::write(&transcript, b"line one\nline two\n").unwrap();
+    let (saved, grown) = save_unless_unchanged(&parser, &root, "s", true, stamp.as_ref())
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved, Saved::Saved(4));
+    assert_ne!(grown, stamp);
+
+    // A subagent transcript the parser reads alongside counts as a change.
+    let subagents = dir.path().join("s").join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(subagents.join("agent-a.jsonl"), b"{}\n").unwrap();
+    assert!(
+        save_unless_unchanged(&parser, &root, "s", true, grown.as_ref())
+            .unwrap()
+            .is_some()
+    );
+
+    // Without transcript files to compare, a pass is never skipped.
+    parser.set("t", &["hi"]);
+    let (_, none) = save_unless_unchanged(&parser, &root, "t", false, None)
+        .unwrap()
+        .unwrap();
+    assert!(none.is_none());
+    assert!(save_unless_unchanged(&parser, &root, "t", false, None)
+        .unwrap()
+        .is_some());
 }
 
 #[test]

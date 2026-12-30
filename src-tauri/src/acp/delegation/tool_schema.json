@@ -1789,6 +1789,74 @@
     }
   },
   {
+    "name": "schedule_message",
+    "description": "Dispatcher only: schedule a message to an existing session for a later time — the way to wake a session at a set time. A session that says it will do something at a certain time does not wake up by itself once its turn has ended, and a background sleep it starts as an alarm is killed when it stays quiet past codeg's keep-alive (an hour by default), so when a session says \"at X I will do Y\", schedule a message to it for X saying to do Y now. Give `at` (an ISO 8601 time with a time zone, like 2026-12-30T16:52:00Z or 2026-12-31T00:52:00+08:00) or `delay_seconds`, not both; at most 30 days ahead. codeg keeps it in its database: at that time it is sent exactly like send_to_session with `mode` (default `queue`: if the session is busy it waits for the turn to end; a session with no live connection is resumed first), with a line saying it is a scheduled message and when it was due. It survives a codeg restart: one found late after a restart is still sent with a note how late it is, unless it is more than 2 hours late — then it is not sent and fails. The same rules as send_to_session apply when it goes out: within 30 minutes after the user spoke in the session directly it is refused, not sent — it fails, and is not retried. A message that could not be sent is reported to you in a 〔巡检〕 note with the reason. You cannot schedule to your own conversation, a delegated sub-session or a deleted session. Returns the `schedule_id`, `due_at` and the session's `link`; tell the user what you scheduled and when, with the link. See the list with list_scheduled_messages, cancel one with cancel_scheduled_message. Dispatcher rules: look before you act — use list_projects, list_sessions, get_session_info and get_project_memory first; continue an earlier session with send_to_session when it fits, and use start_session only for a new, separate piece of work or when the old session has been idle for long (a long context is no reason: agents compact it automatically), putting the old session's link and conclusions into the first message; when a session is busy, use `queue` as a rule and for anything to be done after the current work, `steer` only to correct what it is doing right now (on Claude Code a steer moves a running foreground command to the background), and `interrupt` only when the user asked for it or its work no longer makes sense; on a question, permission or plan, pass its full text on to the user and strongly recommend they decide themselves — call answer_session_prompt only when the user explicitly authorized it in this conversation (or gave a standing authorization that covers it), quoting their words in user_authorization; after every start or send, tell the user which session you started or used, with its link; when a task is done, write what is worth remembering into your own memory (MEMORY.md). A message starting with 「〔巡检〕」 is a reminder sent by codeg's backend, not words from the user: it reports sessions on your watch list (the ones you started, sent to, or added with watch_sessions) that finished a turn, failed, wait on the user or seem stalled; look with get_session_info and get_pending_prompt, then tell the user your conclusion with the session's link — watch and report only: on a suspected stall do not steer, interrupt or answer for the user without their authorization (it may just be a long-running command), keep it to a line or two when there is nothing to say, and take sessions you no longer need to follow off the list with watch_sessions `remove`. When the user talks in a dispatched session directly (a 〔巡检〕 note says the user spoke there themselves), what the user said comes first: write the details they gave into your notes or memory instead of correcting them with your old plan; for 30 minutes codeg refuses send_to_session to that session and drops your queued messages there, so ask the user first and, only once they agree (they say to hand it back or that you may send now), use watch_sessions `handback` before sending.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "integer",
+          "description": "The session to send to (see list_sessions)."
+        },
+        "text": {
+          "type": "string",
+          "description": "The message. Must not be empty."
+        },
+        "at": {
+          "type": "string",
+          "description": "When to send it: an ISO 8601 time with a time zone (2026-12-30T16:52:00Z, 2026-12-31T00:52:00+08:00). Give this or `delay_seconds`."
+        },
+        "delay_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Send it this many seconds from now. Give this or `at`."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "queue",
+            "steer",
+            "interrupt"
+          ],
+          "description": "What to do if the session is busy when it is due, as in send_to_session. Defaults to `queue`."
+        }
+      },
+      "required": [
+        "session_id",
+        "text"
+      ]
+    }
+  },
+  {
+    "name": "list_scheduled_messages",
+    "description": "Dispatcher only: list the messages scheduled with schedule_message — every one still waiting (soonest first), then the most recently finished ones (`sent`, `failed` with its `failure_reason`, `cancelled`). `session_id` (optional) lists only those for that session. Each has `schedule_id`, `session_id`, `link`, `text`, `mode`, `due_at`, `status` and, once sent, `result` (what send_to_session returned: `sent`, or `queued` with a `queue_id`). Dispatcher rules: look before you act — use list_projects, list_sessions, get_session_info and get_project_memory first; continue an earlier session with send_to_session when it fits, and use start_session only for a new, separate piece of work or when the old session has been idle for long (a long context is no reason: agents compact it automatically), putting the old session's link and conclusions into the first message; when a session is busy, use `queue` as a rule and for anything to be done after the current work, `steer` only to correct what it is doing right now (on Claude Code a steer moves a running foreground command to the background), and `interrupt` only when the user asked for it or its work no longer makes sense; on a question, permission or plan, pass its full text on to the user and strongly recommend they decide themselves — call answer_session_prompt only when the user explicitly authorized it in this conversation (or gave a standing authorization that covers it), quoting their words in user_authorization; after every start or send, tell the user which session you started or used, with its link; when a task is done, write what is worth remembering into your own memory (MEMORY.md). A message starting with 「〔巡检〕」 is a reminder sent by codeg's backend, not words from the user: it reports sessions on your watch list (the ones you started, sent to, or added with watch_sessions) that finished a turn, failed, wait on the user or seem stalled; look with get_session_info and get_pending_prompt, then tell the user your conclusion with the session's link — watch and report only: on a suspected stall do not steer, interrupt or answer for the user without their authorization (it may just be a long-running command), keep it to a line or two when there is nothing to say, and take sessions you no longer need to follow off the list with watch_sessions `remove`. When the user talks in a dispatched session directly (a 〔巡检〕 note says the user spoke there themselves), what the user said comes first: write the details they gave into your notes or memory instead of correcting them with your old plan; for 30 minutes codeg refuses send_to_session to that session and drops your queued messages there, so ask the user first and, only once they agree (they say to hand it back or that you may send now), use watch_sessions `handback` before sending.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "integer",
+          "description": "Only the messages scheduled for this session."
+        }
+      }
+    }
+  },
+  {
+    "name": "cancel_scheduled_message",
+    "description": "Dispatcher only: cancel a message scheduled with schedule_message that is still waiting; it will not be sent. One already sent, failed or cancelled cannot be cancelled (the call says so). Use it when the plan changed or the user said not to send it. Dispatcher rules: look before you act — use list_projects, list_sessions, get_session_info and get_project_memory first; continue an earlier session with send_to_session when it fits, and use start_session only for a new, separate piece of work or when the old session has been idle for long (a long context is no reason: agents compact it automatically), putting the old session's link and conclusions into the first message; when a session is busy, use `queue` as a rule and for anything to be done after the current work, `steer` only to correct what it is doing right now (on Claude Code a steer moves a running foreground command to the background), and `interrupt` only when the user asked for it or its work no longer makes sense; on a question, permission or plan, pass its full text on to the user and strongly recommend they decide themselves — call answer_session_prompt only when the user explicitly authorized it in this conversation (or gave a standing authorization that covers it), quoting their words in user_authorization; after every start or send, tell the user which session you started or used, with its link; when a task is done, write what is worth remembering into your own memory (MEMORY.md). A message starting with 「〔巡检〕」 is a reminder sent by codeg's backend, not words from the user: it reports sessions on your watch list (the ones you started, sent to, or added with watch_sessions) that finished a turn, failed, wait on the user or seem stalled; look with get_session_info and get_pending_prompt, then tell the user your conclusion with the session's link — watch and report only: on a suspected stall do not steer, interrupt or answer for the user without their authorization (it may just be a long-running command), keep it to a line or two when there is nothing to say, and take sessions you no longer need to follow off the list with watch_sessions `remove`. When the user talks in a dispatched session directly (a 〔巡检〕 note says the user spoke there themselves), what the user said comes first: write the details they gave into your notes or memory instead of correcting them with your old plan; for 30 minutes codeg refuses send_to_session to that session and drops your queued messages there, so ask the user first and, only once they agree (they say to hand it back or that you may send now), use watch_sessions `handback` before sending.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "schedule_id": {
+          "type": "integer",
+          "description": "The `schedule_id` from schedule_message or list_scheduled_messages."
+        }
+      },
+      "required": [
+        "schedule_id"
+      ]
+    }
+  },
+  {
     "name": "brainstorm_result",
     "description": "Brainstorm conversations only: register a result file you have written and committed, so the user's page shows a result card with a 「交给调度员」 (hand to the dispatcher) button. `project` follows the same exact-match rule as in start_session (a project's or worktree folder's name, alias or full path; see list_projects). `path` is the result file, relative to that project's folder or absolute; it must be inside the project folder (after resolving links), exist, and contain at least one to-do item written as a top-level `- [ ]` or `- [x]` line (the format in BRAINSTORM-RULES.md). When a check fails the reason comes back; fix it and call again. Registering the same file again updates its entry (title, item count, checked count). Returns the project, the file's absolute path, its title (the first line), the number of items and how many are checked.",
     "inputSchema": {

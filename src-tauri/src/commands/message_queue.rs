@@ -943,28 +943,37 @@ impl QueueSessionDriver {
         &self,
         conversation: &DbConversationSummary,
     ) -> Option<String> {
-        let session_id = conversation
-            .external_id
-            .as_deref()
-            .filter(|sid| !sid.is_empty())?;
-        let manager = self.inner.manager();
-        let found = crate::commands::acp::acp_find_connection_for_conversation_core(
-            manager,
-            &self.inner.db().conn,
-            conversation.id,
-            Some(session_id),
-            conversation.agent_type,
-        )
-        .await
-        .ok()
-        .flatten()?;
-        let state = manager.get_state(&found.connection_id).await?;
-        let linked = state.read().await.conversation_id;
-        if linked.is_some_and(|id| id != conversation.id) {
-            return None;
-        }
-        Some(found.connection_id)
+        same_session_connection(self.inner.manager(), self.inner.db(), conversation).await
     }
+}
+
+/// [`QueueSessionDriver::same_session_connection`] 的实现。调度员恢复会话
+/// （`ManagerDriver::resume`）也先找它，不另起一条续同一个会话。
+pub(crate) async fn same_session_connection(
+    manager: &crate::acp::manager::ConnectionManager,
+    db: &crate::db::AppDatabase,
+    conversation: &DbConversationSummary,
+) -> Option<String> {
+    let session_id = conversation
+        .external_id
+        .as_deref()
+        .filter(|sid| !sid.is_empty())?;
+    let found = crate::commands::acp::acp_find_connection_for_conversation_core(
+        manager,
+        &db.conn,
+        conversation.id,
+        Some(session_id),
+        conversation.agent_type,
+    )
+    .await
+    .ok()
+    .flatten()?;
+    let state = manager.get_state(&found.connection_id).await?;
+    let linked = state.read().await.conversation_id;
+    if linked.is_some_and(|id| id != conversation.id) {
+        return None;
+    }
+    Some(found.connection_id)
 }
 
 #[async_trait]

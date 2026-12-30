@@ -205,12 +205,12 @@ pub enum WatchEventKind {
         since: DateTime<Utc>,
     },
     /// #1993：调度员排着的一条消息，排队以后用户亲自在这个会话里说了话，没发出去
-    /// （`send_to_session` 的排队任务丢掉的）。
+    /// （`send_to_session` 的排队任务丢掉的）。也报发送出错、重启后作废的。
     QueuedDropped {
         queue_id: String,
         /// 原文的前 [`QUEUED_DROPPED_EXCERPT_CHARS`] 个字符。
         text_excerpt: String,
-        /// #2705：用户亲自接手，还是用户在会话里取消了。
+        /// #2705：用户亲自接手、用户在会话里取消了、发送出错、重启后作废。
         why: QueueDropWhy,
     },
     /// 在跑，但从 `last_progress_at` 起安静了至少卡住分钟数。
@@ -310,10 +310,19 @@ impl WatchEvent {
                 text_excerpt, why, ..
             } => {
                 let what = match why {
-                    QueueDropWhy::UserTookOver => "用户亲自接手了",
-                    QueueDropWhy::UserCancelled => "用户在会话里取消了",
+                    QueueDropWhy::UserTookOver => "没发：用户亲自接手了".to_string(),
+                    QueueDropWhy::UserCancelled => "没发：用户在会话里取消了".to_string(),
+                    QueueDropWhy::SendFailed(reason) => {
+                        format!("没发出去：发送出错「{}」", excerpt(reason))
+                    }
+                    QueueDropWhy::InterruptedByRestart => {
+                        "不确定发出去没有：正在发的时候 codeg 重启了，没有补发，先到会话里看一眼再决定要不要重发".to_string()
+                    }
+                    QueueDropWhy::ExpiredAfterRestart { hours } => format!(
+                        "没发：codeg 重启后发现它已经排了 {hours} 小时，太久了，作废了"
+                    ),
                 };
-                format!("排着的那条没发：{what}（原文：「{}」）", text_excerpt.trim())
+                format!("排着的那条{what}（原文：「{}」）", text_excerpt.trim())
             }
             WatchEventKind::AwaitingUser {
                 reason, via_child, ..
@@ -2585,6 +2594,71 @@ mod task_tests {
         assert!(text.contains("「END-2 收尾」"), "{text}");
         assert!(!text.contains("亲自接手"), "{text}");
         assert!(!text.contains(&queue_id), "{text}");
+    }
+
+    /// 调度员排着的一条轮到发时出错：巡检写「排着的那条没发出去：发送出错」和原因、原文。
+    #[test]
+    fn a_queued_message_that_failed_to_send_is_described_with_the_error() {
+        let event = WatchEvent {
+            conversation_id: 7,
+            title: "任务7".to_string(),
+            kind: WatchEventKind::QueuedDropped {
+                queue_id: "q7-x-1".to_string(),
+                text_excerpt: "跑完以后提交".to_string(),
+                why: QueueDropWhy::SendFailed(
+                    "could not resume it: agent not installed".to_string(),
+                ),
+            },
+            direct_user: None,
+        };
+        let text = event.describe();
+        assert_eq!(
+            text,
+            "排着的那条没发出去：发送出错「could not resume it: agent not installed」\
+             （原文：「跑完以后提交」）"
+        );
+        assert!(!text.contains("q7-x-1"), "{text}");
+    }
+
+    /// codeg 重启时正在发的那条（库里是 `sending`）：读回来不补发，下一条巡检消息
+    /// 写「不确定发出去没有」和原文。
+    #[tokio::test]
+    async fn a_queued_message_cut_off_by_a_restart_is_reported() {
+        use crate::commands::dispatch_queue_store;
+        use crate::commands::dispatch_send::{QueueStatus, QueuedMessage};
+        let w = w().await;
+        let s = w.watched().await;
+        let _d = w.dispatcher().await;
+        let item = QueuedMessage {
+            queue_id: format!("q{s}-old-1"),
+            session_id: s,
+            text: "合并以后发版".to_string(),
+            created_at: Utc::now(),
+            status: QueueStatus::Waiting,
+            reason: None,
+        };
+        dispatch_queue_store::insert(&w.db.conn, &item)
+            .await
+            .unwrap();
+        dispatch_queue_store::mark_sending(&w.db.conn, &item.queue_id)
+            .await
+            .unwrap();
+        assert_eq!(w.sessions.restore_queue().await, 0);
+
+        w.see(SessionSight {
+            conversation_id: s,
+            title: format!("任务{s}"),
+            connection_id: Some(format!("c-{s}")),
+            ..Default::default()
+        });
+        w.at(60).await;
+        let pending = w.watch.pending_events().await;
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].conversation_id, s);
+        let text = pending[0].describe();
+        assert!(text.contains("排着的那条不确定发出去没有"), "{text}");
+        assert!(text.contains("「合并以后发版」"), "{text}");
+        assert!(w.driver.sends().is_empty(), "{:?}", w.driver.sends());
     }
 
     /// 完成标准 8：到点有在跑的会话时发汇总（不等合并窗口），没有时跳过；间隔从上一次

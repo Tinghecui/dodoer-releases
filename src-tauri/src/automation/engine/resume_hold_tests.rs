@@ -35,6 +35,7 @@ async fn engine() -> (Arc<AutomationEngine>, tempfile::TempDir) {
         root_locks: Arc::new(Mutex::new(HashMap::new())),
         resume_holds: Default::default(),
         launching: Default::default(),
+        conn_states: Default::default(),
         _engine_lock: lock,
     });
     (engine, dir)

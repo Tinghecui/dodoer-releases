@@ -297,6 +297,64 @@
     }
   },
   {
+    "name": "list_automations",
+    "description": "List the codeg Automations saved on this machine: id, name, whether it is enabled, trigger (`schedule` or `manual`), cron, agent, action, the last run's status and time, and the next fire time. Use it to find an automation's id before `set_automation_enabled` or `list_automation_runs`, or when the user asks what automations exist or which are on.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "set_automation_enabled",
+    "description": "Switch a codeg Automation on or off, exactly as its switch on the Automations page does. Switching a scheduled automation on computes its next fire time; switching it off stops it firing (its runs so far are kept). Only do this when the user asked for it (or a standing rule of theirs covers it), and tell them what you switched. Returns the automation as `list_automations` shows it.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "automation_id",
+        "enabled"
+      ],
+      "properties": {
+        "automation_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The automation's id, from `list_automations`."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "true to switch it on, false to switch it off."
+        }
+      }
+    }
+  },
+  {
+    "name": "list_automation_runs",
+    "description": "List one codeg Automation's runs, newest first: run id, status (`running`, `succeeded`, `failed`, `cancelled`, `skipped`), trigger, scheduled/start/end times, the session it ran in (`conversation_id`, `link`), `stop_reason`, `error`, and `summary` (the agent's last reply; cut to 1500 characters, with `summary_truncated: true` when cut). Use it to see whether an automation has been running well and why a run failed. When `next_before_run_id` is set there are older runs: call again with `before_run_id` set to it.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "automation_id"
+      ],
+      "properties": {
+        "automation_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The automation's id, from `list_automations`."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "How many runs (default 20, at most 200)."
+        },
+        "before_run_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Only runs older than this run id: the `next_before_run_id` of the previous call."
+        }
+      }
+    }
+  },
+  {
     "name": "create_work_task",
     "description": "Queue a card on codeg's to-dos. A task is a unit of work an agent later executes on its own branch/worktree, then hands back for the user to review and merge. Use it when the user wants work PARKED rather than done now — 'add a task to…', 'put this on the board', 'we should also fix X later' — or when you are splitting a large request into reviewable pieces and the user asked for that. Do NOT use it to do the thing the user just asked you to do in this conversation, and do NOT queue a task per trivial step. The executing agent starts cold with no view of this chat, so `prompt` must carry the full briefing. Screenshots, mockups, logs or other files that belong to the briefing go in `attachments`. The tool returns the task id; the user tracks it in their to-dos.",
     "inputSchema": {

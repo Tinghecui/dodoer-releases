@@ -51,6 +51,8 @@ async fn the_cli_routes_take_the_main_token() {
         "/api/cli_automations",
         "/api/cli_automation_run",
         "/api/cli_automation_run_get",
+        "/api/cli_automation_set_enabled",
+        "/api/cli_automation_runs",
         "/api/cli_agent_install",
         "/api/cli_agent_install_get",
         "/api/cli_agents",

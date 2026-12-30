@@ -1,5 +1,7 @@
 //! Chat-authoring domain types — backing the `create_automation` and
-//! `create_work_task` MCP tools.
+//! `create_work_task` MCP tools, and (Cowork fork) the automation-control
+//! tools beside `create_automation`: `list_automations`,
+//! `set_automation_enabled`, `list_automation_runs`.
 //!
 //! These are the first codeg-mcp tools that *write* app state: an agent talking
 //! to the user in an ordinary chat can park recurring work as an automation, or
@@ -165,6 +167,55 @@ impl AuthoringOutcome {
     }
 }
 
+/// Cowork fork: what one of the automation-control tools asks
+/// (`list_automations`, `set_automation_enabled`, `list_automation_runs`).
+/// The companion has already checked the arguments' shapes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AutomationControlOp {
+    List,
+    SetEnabled {
+        automation_id: i32,
+        enabled: bool,
+    },
+    Runs {
+        automation_id: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_run_id: Option<i32>,
+    },
+}
+
+/// Cowork fork: the answer to an [`AutomationControlOp`]. `text` is what the
+/// agent reads; `result` the data behind it. A refusal (`ok: false`) is an
+/// error result, so the agent does not read it as done.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AutomationControlAnswer {
+    pub ok: bool,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub result: serde_json::Value,
+}
+
+impl AutomationControlAnswer {
+    pub fn done(text: impl Into<String>, result: serde_json::Value) -> Self {
+        Self {
+            ok: true,
+            text: text.into(),
+            result,
+        }
+    }
+
+    pub fn refused(text: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            text: text.into(),
+            result: serde_json::Value::Null,
+        }
+    }
+}
+
 /// Listener-facing access for the two authoring tools. The production impl
 /// (`crate::commands::chat_authoring::DbChatAuthoring`) re-checks the feature
 /// flags, resolves the target folder, and writes through the same `*_create_core`
@@ -185,6 +236,13 @@ pub trait ChatAuthoringAccess: Send + Sync {
         ctx: AuthoringContext,
         spec: NewWorkTaskSpec,
     ) -> AuthoringOutcome;
+
+    /// Cowork fork: list automations, switch one on or off, list its runs.
+    /// Same switch as `create_automation`, re-checked at call time. Not every
+    /// impl serves it (test stubs, mostly): by default it is refused.
+    async fn automation_control(&self, _op: AutomationControlOp) -> AutomationControlAnswer {
+        AutomationControlAnswer::refused("Managing automations is not available here.")
+    }
 }
 
 /// The two independently-toggled feature flags. Both default OFF: unlike the

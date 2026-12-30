@@ -59,6 +59,9 @@ pub fn routes(service: Arc<CliRunService>) -> Router {
         .route("/cli_automations", post(automations))
         .route("/cli_automation_run", post(automation_run))
         .route("/cli_automation_run_get", post(automation_run_get))
+        // Cowork fork: `automations enable|disable|runs`.
+        .route("/cli_automation_set_enabled", post(automation_set_enabled))
+        .route("/cli_automation_runs", post(automation_runs))
         .route("/cli_agent_install", post(agent_install))
         .route("/cli_agent_install_get", post(agent_install_get))
         .route("/cli_agents", post(agents))
@@ -188,6 +191,20 @@ async fn automation_run_get(
     Json(req): Json<wire::AutomationRunGetRequest>,
 ) -> Result<Json<wire::AutomationRunState>, CliError> {
     service.automation_run_get(&req).await.map(Json)
+}
+
+async fn automation_set_enabled(
+    Extension(service): Extension<Arc<CliRunService>>,
+    Json(req): Json<wire::AutomationSetEnabledRequest>,
+) -> Result<Json<wire::AutomationEntry>, CliError> {
+    service.automation_set_enabled(&req).await.map(Json)
+}
+
+async fn automation_runs(
+    Extension(service): Extension<Arc<CliRunService>>,
+    Json(req): Json<wire::AutomationRunsRequest>,
+) -> Result<Json<wire::AutomationRunsResponse>, CliError> {
+    service.automation_runs(&req).await.map(Json)
 }
 
 async fn agent_install(

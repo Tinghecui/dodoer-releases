@@ -24,8 +24,9 @@ use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::chat_authoring::{
-    local_timezone, AuthoringContext, AuthoringOutcome, ChatAuthoringAccess, ChatAuthoringConfig,
-    ChatAuthoringRuntimeConfig, NewAutomationSpec, NewWorkTaskSpec, MAX_ATTACHMENT_IMAGE_BYTES,
+    local_timezone, AuthoringContext, AuthoringOutcome, AutomationControlAnswer,
+    AutomationControlOp, ChatAuthoringAccess, ChatAuthoringConfig, ChatAuthoringRuntimeConfig,
+    NewAutomationSpec, NewWorkTaskSpec, MAX_ATTACHMENT_IMAGE_BYTES,
     MAX_ATTACHMENT_IMAGE_TOTAL_BYTES,
 };
 use crate::acp::types::{attachment_marker, PromptInputBlock};
@@ -569,6 +570,128 @@ impl ChatAuthoringAccess for DbChatAuthoring {
             Err(e) => AuthoringOutcome::rejected(KIND_WORK_TASK, e.to_string()),
         }
     }
+
+    /// Cowork fork: `list_automations` / `set_automation_enabled` /
+    /// `list_automation_runs`, through the same code as `codeg-cli
+    /// automations` (`cli_run::automations`), so the two read alike and a
+    /// switch flipped here is announced to the Automations page.
+    async fn automation_control(&self, op: AutomationControlOp) -> AutomationControlAnswer {
+        // Same switch as `create_automation`, and re-checked for the same
+        // reason: "off" has to mean off for sessions already running.
+        if !self.config.automations_enabled().await {
+            return AutomationControlAnswer::refused(AUTOMATIONS_OFF_NOTE);
+        }
+        automation_control_answer(&self.db, &self.emitter, op).await
+    }
+}
+
+const AUTOMATIONS_OFF_NOTE: &str = "Managing automations from chat is turned off in codeg's \
+     settings (Settings → General → Create from chat). Ask the user to enable it.";
+
+/// How much of each run's summary `list_automation_runs` hands the agent. The
+/// whole of it is a click away (`link`) or one `codeg-cli automations runs
+/// --json` off; a page of runs should not fill the agent's context.
+pub const MCP_RUN_SUMMARY_MAX_CHARS: usize = 1_500;
+
+/// [`ChatAuthoringAccess::automation_control`] behind its switch.
+async fn automation_control_answer(
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+    op: AutomationControlOp,
+) -> AutomationControlAnswer {
+    use crate::cli_run::automations;
+    let refused = |e: crate::cli_run::service::CliError| {
+        AutomationControlAnswer::refused(format!(
+            "{} ({})",
+            e.body.error.message, e.body.error.code
+        ))
+    };
+    match op {
+        AutomationControlOp::List => match automations::list(db).await {
+            Ok(list) => AutomationControlAnswer::done(
+                format!(
+                    "{} automation{} (enabled ones fire on their schedule; next_run_at is \
+                     the next fire):",
+                    list.len(),
+                    if list.len() == 1 { "" } else { "s" }
+                ),
+                serde_json::json!({ "automations": list }),
+            ),
+            Err(e) => refused(e),
+        },
+        AutomationControlOp::SetEnabled {
+            automation_id,
+            enabled,
+        } => match automations::set_enabled(db, emitter, automation_id, enabled).await {
+            Ok(a) => {
+                let next = match (&a.next_run_at, a.enabled) {
+                    (Some(at), _) => format!("; next run {at}"),
+                    (None, true) => "; it has no schedule, so it runs only when started".into(),
+                    (None, false) => String::new(),
+                };
+                AutomationControlAnswer::done(
+                    format!(
+                        "Automation #{} ({}) is now {}{next}.",
+                        a.id,
+                        a.name,
+                        if a.enabled { "enabled" } else { "disabled" }
+                    ),
+                    serde_json::json!({ "automation": a }),
+                )
+            }
+            Err(e) => refused(e),
+        },
+        AutomationControlOp::Runs {
+            automation_id,
+            limit,
+            before_run_id,
+        } => {
+            let req = crate::cli_run::wire::AutomationRunsRequest {
+                automation_id,
+                limit,
+                before_run_id,
+            };
+            match automations::runs(db, &req).await {
+                Ok(page) => {
+                    let mut text = format!(
+                        "{} run{} of automation #{automation_id}, newest first",
+                        page.runs.len(),
+                        if page.runs.len() == 1 { "" } else { "s" }
+                    );
+                    if let Some(before) = page.next_before_run_id {
+                        text.push_str(&format!(
+                            " (older runs: call again with before_run_id {before})"
+                        ));
+                    }
+                    text.push(':');
+                    AutomationControlAnswer::done(text, runs_for_agent(&page))
+                }
+                Err(e) => refused(e),
+            }
+        }
+    }
+}
+
+/// A page of runs as the agent gets it: every field, each summary cut to
+/// [`MCP_RUN_SUMMARY_MAX_CHARS`] with `summary_truncated` saying so.
+fn runs_for_agent(page: &crate::cli_run::wire::AutomationRunsResponse) -> serde_json::Value {
+    let mut value = serde_json::to_value(page).unwrap_or_default();
+    if let Some(runs) = value
+        .get_mut("runs")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for run in runs {
+            let Some(summary) = run.get("summary").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if summary.chars().count() > MCP_RUN_SUMMARY_MAX_CHARS {
+                let cut: String = summary.chars().take(MCP_RUN_SUMMARY_MAX_CHARS).collect();
+                run["summary"] = serde_json::Value::String(cut);
+                run["summary_truncated"] = serde_json::Value::Bool(true);
+            }
+        }
+    }
+    value
 }
 
 // ===========================================================================
@@ -872,6 +995,155 @@ mod tests {
             folder_path: None,
             attachments: Vec::new(),
         }
+    }
+
+    // -- Cowork fork: automation-control tools --------------------------------
+
+    /// Off means off for these too: nothing listed, nothing switched.
+    #[tokio::test]
+    async fn automation_control_refuses_when_disabled() {
+        let (db, access, _cfg) = harness(false, true).await;
+        folder_service::add_folder(&db.conn, "/repo/app")
+            .await
+            .unwrap();
+        let on = harness_automation(&db).await;
+        for op in [
+            AutomationControlOp::List,
+            AutomationControlOp::SetEnabled {
+                automation_id: on,
+                enabled: false,
+            },
+            AutomationControlOp::Runs {
+                automation_id: on,
+                limit: None,
+                before_run_id: None,
+            },
+        ] {
+            let answer = access.automation_control(op).await;
+            assert!(!answer.ok);
+            assert!(answer.text.contains("turned off"), "{}", answer.text);
+        }
+        assert!(automation_service::get(&db.conn, on).await.unwrap().enabled);
+    }
+
+    /// An automation saved straight through the service, switched on with a
+    /// schedule: the switch under test is the tool's, not the create path's.
+    async fn harness_automation(db: &AppDatabase) -> i32 {
+        let draft = AutomationDraft {
+            name: "Nightly audit".into(),
+            enabled: true,
+            trigger_kind: TriggerKind::Schedule,
+            cron: Some("0 3 * * *".into()),
+            timezone: "UTC".into(),
+            agent_type: "claude_code".into(),
+            root_folder_id: None,
+            isolation: IsolationMode::WorktreePerRun,
+            branch: None,
+            is_remote_branch: false,
+            config: serde_json::json!({ "display_text": "audit", "prompt_blocks": [] }),
+        };
+        automation_service::create(&db.conn, draft)
+            .await
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test]
+    async fn automation_control_lists_switches_and_reads_runs() {
+        use crate::models::AutomationRunStatus;
+        let (db, access, _cfg) = harness(true, false).await;
+        let id = harness_automation(&db).await;
+
+        let listed = access.automation_control(AutomationControlOp::List).await;
+        assert!(listed.ok, "{}", listed.text);
+        assert_eq!(listed.result["automations"][0]["id"], id);
+        assert_eq!(listed.result["automations"][0]["enabled"], true);
+
+        let off = access
+            .automation_control(AutomationControlOp::SetEnabled {
+                automation_id: id,
+                enabled: false,
+            })
+            .await;
+        assert!(off.ok, "{}", off.text);
+        assert!(off.text.contains("disabled"), "{}", off.text);
+        let stored = automation_service::get(&db.conn, id).await.unwrap();
+        assert!(!stored.enabled);
+        assert!(stored.next_run_at.is_none());
+        let on = access
+            .automation_control(AutomationControlOp::SetEnabled {
+                automation_id: id,
+                enabled: true,
+            })
+            .await;
+        assert!(on.ok && on.text.contains("next run"), "{}", on.text);
+        assert!(automation_service::get(&db.conn, id)
+            .await
+            .unwrap()
+            .next_run_at
+            .is_some());
+
+        let missing = access
+            .automation_control(AutomationControlOp::SetEnabled {
+                automation_id: id + 100,
+                enabled: true,
+            })
+            .await;
+        assert!(!missing.ok);
+        assert!(
+            missing.text.contains("unknown_automation"),
+            "{}",
+            missing.text
+        );
+
+        // Runs carry error and summary; a long summary is cut and says so.
+        let long = "x".repeat(MCP_RUN_SUMMARY_MAX_CHARS + 10);
+        for summary in ["short", long.as_str()] {
+            let run = automation_service::start_run(&db.conn, id, "schedule", None)
+                .await
+                .unwrap();
+            automation_service::settle_run(
+                &db.conn,
+                run.id,
+                AutomationRunStatus::Failed,
+                Some("error".into()),
+                Some("agent exited".into()),
+                Some(summary.into()),
+            )
+            .await
+            .unwrap();
+        }
+        let runs = access
+            .automation_control(AutomationControlOp::Runs {
+                automation_id: id,
+                limit: Some(1),
+                before_run_id: None,
+            })
+            .await;
+        assert!(runs.ok, "{}", runs.text);
+        let newest = &runs.result["runs"][0];
+        assert_eq!(newest["error"], "agent exited");
+        assert_eq!(newest["status"], "failed");
+        assert_eq!(newest["summary_truncated"], true);
+        assert_eq!(
+            newest["summary"].as_str().unwrap().chars().count(),
+            MCP_RUN_SUMMARY_MAX_CHARS
+        );
+        let next = runs.result["next_before_run_id"].as_i64().unwrap();
+        assert!(
+            runs.text.contains(&format!("before_run_id {next}")),
+            "{}",
+            runs.text
+        );
+        let older = access
+            .automation_control(AutomationControlOp::Runs {
+                automation_id: id,
+                limit: Some(1),
+                before_run_id: Some(next as i32),
+            })
+            .await;
+        assert_eq!(older.result["runs"][0]["summary"], "short");
+        assert!(older.result["runs"][0].get("summary_truncated").is_none());
     }
 
     /// The headline invariant: with the switch off the tool writes NOTHING, even

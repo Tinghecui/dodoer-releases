@@ -329,6 +329,30 @@ pub async fn list_runs(
     Ok(rows.into_iter().map(run_to_info).collect())
 }
 
+/// One page of an automation's runs, newest first: at most `limit`, and only
+/// runs older than `before_run_id` when given (`codeg-cli automations runs`,
+/// the `list_automation_runs` MCP tool). Ordered by id, not by `created_at`:
+/// ids only grow, so a cursor never skips or repeats a run, even two created
+/// in the same instant.
+pub async fn list_runs_page(
+    conn: &DatabaseConnection,
+    automation_id: i32,
+    limit: u64,
+    before_run_id: Option<i32>,
+) -> Result<Vec<AutomationRunInfo>, DbError> {
+    let mut query = automation_run::Entity::find()
+        .filter(automation_run::Column::AutomationId.eq(automation_id));
+    if let Some(before) = before_run_id {
+        query = query.filter(automation_run::Column::Id.lt(before));
+    }
+    let rows = query
+        .order_by_desc(automation_run::Column::Id)
+        .limit(limit)
+        .all(conn)
+        .await?;
+    Ok(rows.into_iter().map(run_to_info).collect())
+}
+
 /// One run, by id (`codeg-cli automations run --wait` follows it).
 pub async fn get_run(
     conn: &DatabaseConnection,

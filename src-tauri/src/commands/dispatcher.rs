@@ -144,6 +144,10 @@ pub const RULES_CONTENT: &str = "\
 - `dropped` 的照 `reason` 告诉用户为什么没发：写着用户在会话里取消的，就说这条被用户取消了，不要再说它很快会发；巡检写「排着的那条没发」时也一样。
 - `queue_id` 是内部编号，只在调 `wait_sessions` 时用，不要写进给用户的回复：向用户提到某条排队消息时，用它的内容指代（比如「让它收尾的那条」）。
 
+## 自动化
+
+- 查自动化、看它最近几次跑得怎么样、为什么失败，用 `list_automations` 和 `list_automation_runs`（带 `error` 和 `summary`）；启用或停用用 `set_automation_enabled`，只在用户要求或事先授权过时做，做完告诉用户。没有这几个工具时（设置里关了「从聊天创建」）用 `codeg-cli automations`、`codeg-cli automations runs ID`、`codeg-cli automations enable|disable ID`。不要直接改 codeg 的数据库。
+
 ## 汇报和记忆
 
 - 每次开会话或发话后，告诉用户开了或用了哪个会话（带链接）。
@@ -631,6 +635,19 @@ mod tests {
             "已经没有意义",
             "stale",
             "not_allowed",
+        ] {
+            assert!(
+                RULES_CONTENT.contains(point),
+                "rules must mention `{point}`"
+            );
+        }
+        // 自动化的开关和运行历史走工具或 codeg-cli，不直接改数据库。
+        for point in [
+            "## 自动化",
+            "list_automation_runs",
+            "set_automation_enabled",
+            "codeg-cli automations enable|disable ID",
+            "不要直接改 codeg 的数据库",
         ] {
             assert!(
                 RULES_CONTENT.contains(point),

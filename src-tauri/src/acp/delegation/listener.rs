@@ -618,6 +618,21 @@ impl DelegationListener {
             BrokerMessage::CreateWorkTask(req) => {
                 authoring_response(self.process_create_work_task(req).await)?
             }
+            BrokerMessage::AutomationControl(req) => {
+                // Cowork fork. Bounded DB reads and one write, like
+                // CreateAutomation: nothing to race the peer's close with.
+                let answer = match self.tokens.lookup(&req.token).await {
+                    Some(_) => self.authoring.automation_control(req.op).await,
+                    None => crate::acp::chat_authoring::AutomationControlAnswer::refused(
+                        "invalid token",
+                    ),
+                };
+                BrokerResponse {
+                    outcome: serde_json::to_value(&answer).map_err(|e| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+                    })?,
+                }
+            }
             BrokerMessage::BrowserTabs(req) => {
                 // A registry read. No peer-close race for the same reason as
                 // SessionInfo: it cannot block on anything.
@@ -2312,6 +2327,7 @@ mod tests {
     struct StubAuthoring {
         automations: tokio::sync::Mutex<Vec<(AuthoringContext, NewAutomationSpec)>>,
         work_tasks: tokio::sync::Mutex<Vec<(AuthoringContext, NewWorkTaskSpec)>>,
+        controls: tokio::sync::Mutex<Vec<crate::acp::chat_authoring::AutomationControlOp>>,
     }
     #[async_trait]
     impl ChatAuthoringAccess for StubAuthoring {
@@ -2340,6 +2356,16 @@ mod tests {
                 id: Some(9),
                 ..Default::default()
             }
+        }
+        async fn automation_control(
+            &self,
+            op: crate::acp::chat_authoring::AutomationControlOp,
+        ) -> crate::acp::chat_authoring::AutomationControlAnswer {
+            self.controls.lock().await.push(op);
+            crate::acp::chat_authoring::AutomationControlAnswer::done(
+                "1 automation",
+                serde_json::json!({ "automations": [] }),
+            )
         }
     }
 
@@ -4123,6 +4149,52 @@ mod tests {
         assert_eq!(resp.outcome["created"], false);
         assert_eq!(resp.outcome["kind"], "automation");
         assert!(authoring.automations.lock().await.is_empty());
+    }
+
+    /// Cowork fork: the automation-control tools go to the impl with a valid
+    /// token, and never without one.
+    #[tokio::test]
+    async fn automation_control_needs_a_valid_token() {
+        use crate::acp::chat_authoring::AutomationControlOp;
+        use crate::acp::delegation::transport::BrokerAutomationControlRequest;
+
+        let authoring = Arc::new(StubAuthoring::default());
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/repo/app"),
+                },
+            )
+            .await;
+        for (token, ok) in [("bogus", false), ("tok", true)] {
+            let listener = make_authoring_listener(tokens.clone(), authoring.clone(), Some(1));
+            let (mut client, mut server) = duplex(8 * 1024);
+            let server_task = tokio::spawn(async move {
+                listener.serve_one(&mut server).await.unwrap();
+            });
+            let msg = BrokerMessage::AutomationControl(BrokerAutomationControlRequest {
+                token: token.into(),
+                op: AutomationControlOp::SetEnabled {
+                    automation_id: 6,
+                    enabled: false,
+                },
+            });
+            write_frame(&mut client, &msg).await.unwrap();
+            let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+            server_task.await.unwrap();
+            assert_eq!(resp.outcome["ok"], ok, "{token}");
+        }
+        assert_eq!(
+            *authoring.controls.lock().await,
+            vec![AutomationControlOp::SetEnabled {
+                automation_id: 6,
+                enabled: false
+            }]
+        );
     }
 
     /// `CommitFeedback` marks the named ids delivered, scoped (via the token) to

@@ -181,6 +181,8 @@ codeg-cli result      RUN [--wait DUR] [--output-format FORMAT] [-o FILE]
 codeg-cli cancel      RUN [--json]
 codeg-cli automations [list] [--json]
 codeg-cli automations run ID [--wait DUR] [--json]
+codeg-cli automations enable|disable ID [--json]
+codeg-cli automations runs ID [--limit N] [--before RUN_ID] [--json]
 codeg-cli taxonomy projects [--all] [--json]
 codeg-cli taxonomy export   PROJECT [-o FILE]
 codeg-cli taxonomy apply    PROJECT PLAN [--dry-run] [--json]
@@ -202,7 +204,7 @@ or with another command, they are a usage error rather than quietly dropped.
 | `open` | Start the desktop app unless it is running, and wait until it answers. This computer's desktop app only |
 | `result` | The result of a run: one started with `--detach`, or one whose `codeg-cli` lost its Codeg. See [Detached runs](#detached-runs) |
 | `cancel` | Cancel a run |
-| `automations` | The automations saved in Codeg; `automations run ID` runs one now. See [Automations](#automations) |
+| `automations` | The automations saved in Codeg; `automations run ID` runs one now, `enable`/`disable ID` switches one on or off, `runs ID` lists its runs. See [Automations](#automations) |
 | `taxonomy` | The conversation mind map's categories: list the projects, export one, apply a new plan. See [Conversation mind map](#conversation-mind-map) |
 
 Global options:
@@ -311,6 +313,34 @@ run:
 Of the Codegs that share a data directory, only the first to start runs
 automations. `run` on another one fails with `automations_elsewhere`: pick the
 right one with `--runtime`. Waiting never cancels a run.
+
+Cowork fork: `codeg-cli automations enable ID` and `codeg-cli automations
+disable ID` switch an automation on or off, as its switch on the Automations
+page does. Switched on, a scheduled automation gets its next fire time
+(`next_run_at`); switched off, it has none and no longer fires. A schedule that
+never fires again cannot be switched on (`cannot_enable`). They print one
+line, or with `--json` the automation as `codeg-cli automations --json` lists
+it.
+
+`codeg-cli automations runs ID` lists an automation's runs, newest first: run
+id, status, trigger, start and end time, the session it ran in, why it stopped,
+and under each run its error and the first 80 characters of its summary (the
+agent's last reply). `--limit N` (1–200, default 20) is how many; when there
+are more, it says how to ask for the next page: `--before RUN_ID`, the last run
+id shown. `--json` prints the page whole, summaries in full:
+
+```json
+{"v": 1, "type": "automation_runs", "automation_id": 3, "runs": [{"run_id": 41, "status": "failed", "trigger": "schedule", "scheduled_for": "…", "started_at": "…", "ended_at": "…", "created_at": "…", "conversation_id": 214, "link": "codeg://session/214", "stop_reason": "error", "error": "…", "summary": "…"}], "next_before_run_id": 41}
+```
+
+`next_before_run_id` is there only when the page is full, so there may be
+older runs. All three read and write the database, so they work on any of the
+Codegs sharing a data directory, and with `--standalone`. A Codeg too old for
+them lacks the `automation_control` capability, and they say to upgrade it.
+Agents in CoTeam
+have the same three as tools (`list_automations`, `set_automation_enabled`,
+`list_automation_runs`) when the setting that lets them create automations
+from chat is on.
 
 ## Conversation mind map
 
@@ -598,6 +628,8 @@ change. `next_steps` are commands or actions to try, when there are any.
 | `bad_data_dir` | `error_usage` | `--standalone --data-dir` with a directory that cannot be made absolute |
 | `bad_run_id` | `error_usage` | `result` or `cancel` with something that is not a run id, or fewer than 8 of its characters |
 | `unknown_automation` | `error_usage` | No automation has that id |
+| `cannot_enable` | `error_usage` | `automations enable` of a schedule that never fires again |
+| `bad_limit` | `error_usage` | A request for `automations runs` with a limit of 0 (`codeg-cli` refuses it before asking) |
 | `unknown_project` | `error_usage` | `taxonomy`: no project has that id or path |
 | `bad_plan` | `error_usage` | `taxonomy apply`: the plan cannot be read, is not JSON, or breaks a rule. The message says which |
 | `bad_request` | `error_usage` | `taxonomy`: a conversation or category that does not exist, or a conversation that is not on a map |

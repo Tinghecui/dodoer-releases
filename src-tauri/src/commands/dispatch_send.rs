@@ -491,9 +491,40 @@ pub struct WaitedSession {
     pub turn_ended_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_reply: Option<String>,
+    /// `last_reply` 被截了、或者连接上读不到时，怎么用 `get_session_info` 读全文。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_reply_note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub queue: Vec<QueueEntry>,
+}
+
+/// `wait_sessions` 的 `last_reply`（去掉首尾空白、前 [`LAST_REPLY_MAX_CHARS`] 字，和
+/// 巡检同一个摘法）和给它的说明：截了时写全文多长、怎么接着读；会话没在跑、
+/// 连接上也没有跑完过一轮（没有连接，或连接断过、换了新连接，内存里的最后回复
+/// 没了）时，说怎么从会话记录里读。只给说明、不在这里读会话记录：大会话整份
+/// 解析很慢，`wait_sessions` 又会反复调，调度员要看时再读。
+fn waited_last_reply(now: &TargetNow, session_id: i32) -> (Option<String>, Option<String>) {
+    let reply = now.last_reply.as_deref();
+    let running = now.busy();
+    match reply.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(reply) => {
+            let total = reply.chars().count();
+            let note = (total > LAST_REPLY_MAX_CHARS)
+                .then(|| super::dispatch_watch::cut_reply_hint(session_id, total));
+            (
+                Some(reply.chars().take(LAST_REPLY_MAX_CHARS).collect()),
+                note,
+            )
+        }
+        None if !running && now.turn_ended_at.is_none() => (
+            None,
+            Some(format!(
+                "连接上没有最后的回复（连接断开或重连过）；要看最后的回复，用 get_session_info(session_id={session_id}, last_reply=true) 从会话记录里读"
+            )),
+        ),
+        None => (None, None),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1399,6 +1430,10 @@ impl DispatchSessions {
                         background.contains(&id),
                     )
                 });
+                let (last_reply, last_reply_note) = match row {
+                    Some(_) => waited_last_reply(&o.now, id),
+                    None => (None, None),
+                };
                 let error = match row {
                     None => Some(format!(
                         "No session with id {id}: it does not exist or was deleted."
@@ -1415,10 +1450,8 @@ impl DispatchSessions {
                         .map(String::from),
                     live,
                     turn_ended_at: o.now.turn_ended_at,
-                    last_reply: o
-                        .now
-                        .last_reply
-                        .map(|t| t.chars().take(LAST_REPLY_MAX_CHARS).collect()),
+                    last_reply,
+                    last_reply_note,
                     error,
                     queue: o.queue,
                 }
@@ -2129,6 +2162,20 @@ mod tests {
             first.last_reply.as_ref().unwrap().chars().count(),
             LAST_REPLY_MAX_CHARS
         );
+        // 截了：说明全文多长、怎么接着读。
+        let note = first.last_reply_note.as_deref().unwrap();
+        assert!(
+            note.contains(&format!("全文 {} 字", LAST_REPLY_MAX_CHARS + 10)),
+            "{note}"
+        );
+        assert!(
+            note.contains(&format!(
+                "get_session_info(session_id={id}, last_reply=true, offset=2000)"
+            )),
+            "{note}"
+        );
+        // 在跑的那个没有最后回复，也不给说明。
+        assert_eq!(out.sessions[1].last_reply_note, None);
         assert_eq!(
             first.live.as_ref().unwrap().state,
             crate::acp::session_info::LiveStateKind::Idle
@@ -2137,6 +2184,41 @@ mod tests {
             out.sessions[1].live.as_ref().unwrap().state,
             crate::acp::session_info::LiveStateKind::Running
         );
+    }
+
+    /// `wait_sessions` 的 last_reply：去掉首尾空白后按字符摘前 2000 字，正好 2000 字
+    /// 不算截；连接上没有跑完过一轮、又没在跑时，指到 get_session_info 的 last_reply。
+    #[test]
+    fn waited_last_reply_notes_cuts_and_lost_replies() {
+        let now = |reply: Option<String>, running: bool, ended: bool| TargetNow {
+            running,
+            last_reply: reply,
+            turn_ended_at: ended.then(Utc::now),
+            ..Default::default()
+        };
+        // 正好 2000 字（前后带空白）：整段给，不截、没说明。
+        let (reply, note) = waited_last_reply(
+            &now(Some(format!("\n {} \n", "字".repeat(2_000))), false, true),
+            5,
+        );
+        assert_eq!(reply.unwrap().chars().count(), 2_000);
+        assert_eq!(note, None);
+        // 2001 字：截。
+        let (reply, note) = waited_last_reply(&now(Some("字".repeat(2_001)), false, true), 5);
+        assert_eq!(reply.unwrap(), "字".repeat(2_000));
+        assert_eq!(
+            note.unwrap(),
+            "回复较长，只摘了前 2000 字；全文 2001 字，用 get_session_info(session_id=5, last_reply=true, offset=2000) 继续读"
+        );
+        // 重连以后：没在跑、新连接上没跑完过一轮 → 指到会话记录。
+        let (reply, note) = waited_last_reply(&now(None, false, false), 5);
+        assert_eq!(reply, None);
+        assert!(note
+            .unwrap()
+            .contains("get_session_info(session_id=5, last_reply=true)"));
+        // 在跑、或这条连接上跑完的一轮本来就没留下文字：不给说明。
+        assert_eq!(waited_last_reply(&now(None, true, false), 5), (None, None));
+        assert_eq!(waited_last_reply(&now(None, false, true), 5), (None, None));
     }
 
     /// 开始等人（卡在提问上）时返回。

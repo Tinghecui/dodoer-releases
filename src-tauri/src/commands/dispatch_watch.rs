@@ -191,8 +191,9 @@ pub enum WatchEventKind {
         ended_at: DateTime<Utc>,
         /// 最后一段回复的前 [`WATCH_REPLY_EXCERPT_CHARS`] 个字符。
         reply_excerpt: Option<String>,
-        /// #2115：最后一段回复比 [`WATCH_REPLY_EXCERPT_CHARS`] 长，只摘了一部分。
-        reply_cut: bool,
+        /// #2115：最后一段回复比 [`WATCH_REPLY_EXCERPT_CHARS`] 长，只摘了一部分；
+        /// 这时是全文的字数（按字符）。
+        reply_cut: Option<usize>,
         /// #1993：这一轮是用户亲自在这个会话里发起的。
         by_user: bool,
     },
@@ -290,14 +291,15 @@ impl WatchEvent {
                 } else {
                     "这一轮跑完了"
                 };
-                match reply_excerpt {
-                    // #2115：截过的写明。get_session_info 每轮也只给 1500 字、读不到全文，
-                    // 所以不指过去，只说后面的要到会话里看，让调度员如实告诉用户。
-                    Some(reply) if !reply.trim().is_empty() && *reply_cut => format!(
-                        "{finished}，最后的回复：「{}」（回复较长，只摘了前 {WATCH_REPLY_EXCERPT_CHARS} 字，后面的内容要到会话里看）",
-                        reply.trim()
+                match (reply_excerpt, reply_cut) {
+                    // #2115：截过的写明全文多长、怎么接着读（get_session_info 的
+                    // last_reply 读的是同一段，offset 从摘到的地方接上）。
+                    (Some(reply), Some(total)) if !reply.trim().is_empty() => format!(
+                        "{finished}，最后的回复：「{}」（{}）",
+                        reply.trim(),
+                        cut_reply_hint(self.conversation_id, *total)
                     ),
-                    Some(reply) if !reply.trim().is_empty() => {
+                    (Some(reply), _) if !reply.trim().is_empty() => {
                         format!("{finished}，最后的回复：「{}」", reply.trim())
                     }
                     _ => finished.to_string(),
@@ -358,11 +360,20 @@ fn excerpt(text: &str) -> String {
     text.trim().chars().take(WATCH_EXCERPT_CHARS).collect()
 }
 
-/// #2115：最后回复的摘录和它有没有被截。
-fn reply_excerpt(text: &str) -> (String, bool) {
+/// #2115：最后回复的摘录；被截时带全文的字数。
+fn reply_excerpt(text: &str) -> (String, Option<usize>) {
     let text = text.trim();
-    let cut = text.chars().count() > WATCH_REPLY_EXCERPT_CHARS;
+    let total = text.chars().count();
+    let cut = (total > WATCH_REPLY_EXCERPT_CHARS).then_some(total);
     (text.chars().take(WATCH_REPLY_EXCERPT_CHARS).collect(), cut)
+}
+
+/// 最后回复被截成前 [`WATCH_REPLY_EXCERPT_CHARS`] 字时给调度员的提示：全文多长、
+/// 用哪个调用接着读。巡检和 `wait_sessions` 共用这一句。
+pub(crate) fn cut_reply_hint(conversation_id: i32, total_chars: usize) -> String {
+    format!(
+        "回复较长，只摘了前 {WATCH_REPLY_EXCERPT_CHARS} 字；全文 {total_chars} 字，用 get_session_info(session_id={conversation_id}, last_reply=true, offset={WATCH_REPLY_EXCERPT_CHARS}) 继续读"
+    )
 }
 
 /// 一个会话上一次看到的样子和已经报过的东西。
@@ -1235,7 +1246,7 @@ mod tests {
     }
 
     /// #2115：最后回复很长时巡检带前 2000 字（和 `wait_sessions` 的 `last_reply` 一样），
-    /// 并写明只摘了一部分、后面的要到会话里看，免得调度员拿半句当全文去汇报。
+    /// 并写明只摘了一部分、全文多长、用哪个调用接着读，免得调度员拿半句当全文去汇报。
     #[test]
     fn a_long_reply_is_cut_at_2000_chars_and_says_so() {
         let r = roster(&[7], &[]);
@@ -1260,9 +1271,14 @@ mod tests {
         }
         let text = events[0].describe();
         assert!(text.contains("只摘了前 2000 字"), "{text}");
-        // get_session_info 每轮也只给 1500 字，读不到全文，不能指过去（PR #2129 审查）。
-        assert!(!text.contains("get_session_info"), "{text}");
-        assert!(text.contains("后面的内容要到会话里看"), "{text}");
+        // 全文 1500 + 2 + 1500 = 3002 字，写明怎么接着读（get_session_info 的
+        // last_reply 读的是同一段，从 2000 接上）。
+        assert!(text.contains("全文 3002 字"), "{text}");
+        assert!(
+            text.contains("用 get_session_info(session_id=7, last_reply=true, offset=2000) 继续读"),
+            "{text}"
+        );
+        assert!(!text.contains("要到会话里看"), "{text}");
     }
 
     /// 跑完了：`turn_ended_at` 变新、没出错，带最后一段回复（300 字整段带上）；同一轮只报一次。

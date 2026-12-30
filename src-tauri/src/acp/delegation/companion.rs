@@ -1168,13 +1168,24 @@ async fn build_tools_call_spawn(
                     ));
                 }
             };
+            // 读某一轮全文（分页）、带不带思考过程；类型不对时同步拒绝。
+            let read = match parse_session_read_args(&arguments) {
+                Ok(read) => read,
+                Err(msg) => return LineAction::Respond(err(id, -32602, msg)),
+            };
             // Default to a modest recent-message window; `0` means metadata-only.
-            // Robust against stringified / oversized values (see helper).
-            let max_messages = parse_max_messages(&arguments);
+            // Robust against stringified / oversized values (see helper). 读某一轮
+            // 时没给 `max_messages` 就不附最近几轮的列表，只给那一页。
+            let max_messages = if read.turn.is_some() && arguments.get("max_messages").is_none() {
+                0
+            } else {
+                parse_max_messages(&arguments)
+            };
             let req = BrokerSessionRequest {
                 token: ctx.token.clone(),
                 session_id,
                 max_messages: Some(max_messages),
+                read,
             };
             // No external_handle: a read-only lookup has nothing to cancel
             // broker-side — canceling only suppresses the response.
@@ -2648,6 +2659,82 @@ fn parse_max_messages(arguments: &Value) -> u32 {
         Some(n) => n.min(u64::from(MAX_SESSION_MESSAGES)) as u32,
         None => DEFAULT_MAX_MESSAGES,
     }
+}
+
+/// 解析 `get_session_info` 读某一轮的参数：`turn`（整数，负数从末尾数）、
+/// `last_reply`、`offset`、`max_chars`、`include_thinking`。都是可选的；给了但类型
+/// 不对、或者只给 `offset` / `max_chars` 没说读哪一轮时，返回一句能让模型改对的
+/// 说明（调用方转成 `-32602`）。整数也接受数字字符串，和 `session_id` 一样。
+fn parse_session_read_args(
+    arguments: &Value,
+) -> Result<crate::acp::session_info::SessionReadOptions, String> {
+    use crate::acp::session_info::{SessionReadOptions, TurnPick, TURN_PAGE_MAX_CHARS};
+    let present = |key: &str| arguments.get(key).filter(|v| !v.is_null());
+    let integer = |key: &str| -> Result<Option<i64>, String> {
+        let Some(v) = present(key) else {
+            return Ok(None);
+        };
+        let n = if let Some(n) = v.as_i64() {
+            Some(n)
+        } else if let Some(f) = v.as_f64() {
+            (f.fract() == 0.0 && f.abs() < 9.0e15).then_some(f as i64)
+        } else if let Some(s) = v.as_str() {
+            s.trim().parse::<i64>().ok()
+        } else {
+            None
+        };
+        n.map(Some)
+            .ok_or_else(|| format!("get_session_info: `{key}` must be an integer"))
+    };
+    let flag = |key: &str| -> Result<bool, String> {
+        match present(key) {
+            None => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(Value::String(s)) if s.trim() == "true" => Ok(true),
+            Some(Value::String(s)) if s.trim() == "false" => Ok(false),
+            Some(_) => Err(format!("get_session_info: `{key}` must be true or false")),
+        }
+    };
+    let turn = integer("turn")?;
+    let last_reply = flag("last_reply")?;
+    let pick = match (turn, last_reply) {
+        (Some(_), true) => {
+            return Err(
+                "get_session_info: pass either `turn` or `last_reply: true`, not both".to_string(),
+            )
+        }
+        (Some(n), false) => Some(TurnPick::Index(n)),
+        (None, true) => Some(TurnPick::LastReply),
+        (None, false) => None,
+    };
+    let offset = match integer("offset")? {
+        None => 0,
+        Some(n) if n >= 0 => u32::try_from(n).unwrap_or(u32::MAX),
+        Some(_) => return Err("get_session_info: `offset` must be 0 or more".to_string()),
+    };
+    let max_chars = match integer("max_chars")? {
+        None => None,
+        // 超过上限按上限算。
+        Some(n) if n >= 1 => Some(
+            u32::try_from(n)
+                .unwrap_or(u32::MAX)
+                .min(TURN_PAGE_MAX_CHARS),
+        ),
+        Some(_) => return Err("get_session_info: `max_chars` must be 1 or more".to_string()),
+    };
+    if pick.is_none() && (present("offset").is_some() || max_chars.is_some()) {
+        return Err(
+            "get_session_info: `offset` / `max_chars` page through one turn: \
+             also pass `turn` (e.g. -1 for the last turn) or `last_reply: true`"
+                .to_string(),
+        );
+    }
+    Ok(SessionReadOptions {
+        turn: pick,
+        offset,
+        max_chars,
+        include_thinking: flag("include_thinking")?,
+    })
 }
 
 /// 解析 `list_sessions` 的参数。都是可选的；给了但类型不对时返回一句能让模型改对的
@@ -5180,15 +5267,82 @@ fn render_session_summary_text(o: &Value) -> String {
                     .and_then(|v| v.as_array())
                     .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
                     .unwrap_or_default();
-                out.push_str(&format!("- [{role}] {body}"));
+                let index = item.get("index").and_then(|v| v.as_u64());
+                match index {
+                    Some(i) => out.push_str(&format!("- #{i} [{role}] {body}")),
+                    None => out.push_str(&format!("- [{role}] {body}")),
+                }
+                if let (Some(chars), Some(i)) = (item.get("chars").and_then(|v| v.as_u64()), index)
+                {
+                    out.push_str(&format!(
+                        " [cut: {chars} chars in full; read it with turn={i}]"
+                    ));
+                }
                 if !tools.is_empty() {
                     out.push_str(&format!(" (tools: {})", tools.join(", ")));
                 }
                 out.push('\n');
+                if let Some(th) = item.get("thinking").and_then(|v| v.as_str()) {
+                    out.push_str(&format!("  (thinking) {th}\n"));
+                }
             }
         }
     }
+    if let Some(page) = o.get("turn") {
+        render_turn_page(&mut out, id, page);
+    }
     out
+}
+
+/// `get_session_info` 读某一轮的那一页：先说是第几轮、这一页是哪几个字、全文多长，
+/// 再给正文；没读完时写明下一页怎么读（原样可以抄的调用）。
+fn render_turn_page(out: &mut String, session_id: i64, page: &Value) {
+    let u = |k: &str| page.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+    let index = u("index");
+    let total = u("total_chars");
+    let offset = u("offset");
+    let role = page.get("role").and_then(|v| v.as_str()).unwrap_or("?");
+    let last_reply = page
+        .get("last_reply")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let body = page.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let end = offset + body.chars().count() as u64;
+    let what = if last_reply {
+        format!("Final reply of turn #{index} ({role})")
+    } else {
+        format!("Turn #{index} ({role})")
+    };
+    out.push_str(&format!(
+        "\n{what}, chars {offset}-{end} of {total} (thinking not counted):\n{body}\n"
+    ));
+    match page.get("next_offset").and_then(|v| v.as_u64()) {
+        Some(next) => {
+            let pick = if last_reply {
+                "last_reply=true".to_string()
+            } else {
+                format!("turn={index}")
+            };
+            out.push_str(&format!(
+                "[More: {} chars left. Continue with get_session_info(session_id={session_id}, {pick}, offset={next})]\n",
+                total.saturating_sub(next)
+            ));
+        }
+        None => out.push_str("[End of this turn's text]\n"),
+    }
+    if let Some(tools) = page.get("tools").and_then(|v| v.as_array()) {
+        let names: Vec<&str> = tools.iter().filter_map(|x| x.as_str()).collect();
+        if !names.is_empty() {
+            out.push_str(&format!("Tools: {}\n", names.join(", ")));
+        }
+    }
+    if let Some(th) = page.get("thinking").and_then(|v| v.as_str()) {
+        let all = page
+            .get("thinking_chars")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        out.push_str(&format!("Thinking ({all} chars, first page only):\n{th}\n"));
+    }
 }
 
 /// Map a serialized [`super::types::DelegationTaskReport`] into MCP `tools/call`
@@ -7670,6 +7824,119 @@ mod tests {
         assert!(text.contains("- [assistant] done (tools: Read, Edit)"));
         // Full structured envelope preserved for hosts that keep it.
         assert_eq!(rendered["structuredContent"]["session_id"], 214);
+    }
+
+    /// 读某一轮的参数：`turn`（负数从末尾数）、`last_reply`、`offset`、`max_chars`、
+    /// `include_thinking`；不传时是默认读法（兼容旧调用）。
+    #[test]
+    fn parse_session_read_args_reads_turn_paging_and_thinking() {
+        use crate::acp::session_info::{SessionReadOptions, TurnPick};
+        assert_eq!(
+            parse_session_read_args(&json!({ "session_id": 1, "max_messages": 5 })).unwrap(),
+            SessionReadOptions::default()
+        );
+        let r = parse_session_read_args(&json!({ "turn": -1, "offset": "2000", "max_chars": 500 }))
+            .unwrap();
+        assert_eq!(r.turn, Some(TurnPick::Index(-1)));
+        assert_eq!(r.offset, 2000);
+        assert_eq!(r.max_chars, Some(500));
+        assert!(!r.include_thinking);
+        let r = parse_session_read_args(&json!({
+            "last_reply": true, "offset": 2000, "max_chars": 999_999, "include_thinking": "true"
+        }))
+        .unwrap();
+        assert_eq!(r.turn, Some(TurnPick::LastReply));
+        // 超过上限按上限算。
+        assert_eq!(r.max_chars, Some(20_000));
+        assert!(r.include_thinking);
+        // 只要思考过程、不读某一轮：可以。
+        let r = parse_session_read_args(&json!({ "include_thinking": true })).unwrap();
+        assert_eq!(r.turn, None);
+        assert!(r.include_thinking);
+        // 写错的都同步拒，说明里点名是哪个参数。
+        for (args, key) in [
+            (json!({ "turn": 1, "last_reply": true }), "not both"),
+            (json!({ "turn": "x" }), "`turn`"),
+            (json!({ "turn": 1.5 }), "`turn`"),
+            (json!({ "turn": 0, "offset": -1 }), "`offset`"),
+            (json!({ "turn": 0, "max_chars": 0 }), "`max_chars`"),
+            (json!({ "last_reply": "yes" }), "`last_reply`"),
+            (json!({ "offset": 2000 }), "also pass `turn`"),
+            (json!({ "max_chars": 10 }), "also pass `turn`"),
+        ] {
+            let e = parse_session_read_args(&args).unwrap_err();
+            assert!(e.contains(key), "{args}: {e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn get_session_info_bad_read_args_rejected_synchronously() {
+        let line = json!({
+            "jsonrpc": "2.0", "id": 34, "method": "tools/call",
+            "params": { "name": "get_session_info", "arguments": { "session_id": 1, "offset": 5 } }
+        })
+        .to_string();
+        let resp = unwrap_respond(dispatch_with_features(SESSIONS_ONLY, &line).await);
+        assert_eq!(resp.error.expect("rejected").code, -32602);
+    }
+
+    /// 读某一轮的那一页：写明第几轮、第几到第几个字、全文多长，没读完时给出原样
+    /// 能抄的下一页调用；读完了写明读完了。列表里被截的轮带全文字数和序号。
+    #[test]
+    fn render_session_result_renders_a_turn_page_and_how_to_continue() {
+        let mut outcome = json!({
+            "found": true,
+            "session_id": 214,
+            "agent_type": "claude_code",
+            "messages": {
+                "total": 3, "included": 1, "truncated": true,
+                "items": [
+                    { "index": 2, "role": "assistant", "text": "长…", "chars": 4000,
+                      "thinking": "想过了", "tools": [] }
+                ]
+            },
+            "turn": {
+                "index": 2, "role": "assistant", "last_reply": true,
+                "total_chars": 4500, "offset": 2000, "text": "后面的话",
+                "next_offset": 2004, "tools": ["Bash"],
+                "thinking": "先想", "thinking_chars": 2
+            }
+        });
+        let text = render_session_result(&outcome)["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            text.contains("- #2 [assistant] 长… [cut: 4000 chars in full; read it with turn=2]"),
+            "{text}"
+        );
+        assert!(text.contains("(thinking) 想过了"), "{text}");
+        assert!(
+            text.contains("Final reply of turn #2 (assistant), chars 2000-2004 of 4500"),
+            "{text}"
+        );
+        assert!(text.contains("后面的话"), "{text}");
+        assert!(
+            text.contains(
+                "Continue with get_session_info(session_id=214, last_reply=true, offset=2004)"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("Tools: Bash"), "{text}");
+        assert!(text.contains("Thinking (2 chars"), "{text}");
+
+        outcome["turn"]["last_reply"] = json!(false);
+        outcome["turn"]["next_offset"] = Value::Null;
+        let text = render_session_result(&outcome)["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            text.contains("Turn #2 (assistant), chars 2000-2004 of 4500"),
+            "{text}"
+        );
+        assert!(text.contains("[End of this turn's text]"), "{text}");
+        assert!(!text.contains("Continue with"), "{text}");
     }
 
     #[test]

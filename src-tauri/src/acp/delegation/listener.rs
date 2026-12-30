@@ -1008,7 +1008,7 @@ impl DelegationListener {
             return SessionInfo::not_found(req.session_id);
         }
         self.session_info
-            .resolve(req.session_id, req.max_messages.unwrap_or(0))
+            .resolve_with(req.session_id, req.max_messages.unwrap_or(0), &req.read)
             .await
     }
 
@@ -3393,6 +3393,7 @@ mod tests {
             token: "tok".into(),
             session_id: 42,
             max_messages: Some(15),
+            read: Default::default(),
         });
         write_frame(&mut client, &msg).await.unwrap();
         let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
@@ -3437,6 +3438,7 @@ mod tests {
                 token: "tok".into(),
                 session_id: id,
                 max_messages: Some(0),
+                read: Default::default(),
             });
             write_frame(&mut client, &msg).await.unwrap();
             let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
@@ -3940,6 +3942,7 @@ mod tests {
             token: "bogus".into(),
             session_id: 42,
             max_messages: None,
+            read: Default::default(),
         });
         write_frame(&mut client, &msg).await.unwrap();
         let resp: BrokerResponse = read_frame(&mut client).await.unwrap();

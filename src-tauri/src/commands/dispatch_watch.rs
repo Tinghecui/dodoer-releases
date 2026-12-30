@@ -2313,6 +2313,50 @@ mod task_tests {
         assert!(w.watch.pending_events().await.is_empty());
     }
 
+    /// Chat 会话（`kind = chat`，开在 `chat-sessions/` 临时目录里的）打上「调度」标签
+    /// 以后和普通会话一样进名单：一轮跑完照样报给调度员。
+    #[tokio::test]
+    async fn a_tagged_chat_session_is_watched_like_any_other() {
+        use crate::db::entities::{conversation, folder};
+        use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+        let w = w().await;
+        let chat_folder = seed_folder(&w.db, "/tmp/data/chat-sessions/2026-12-30/abc").await;
+        let mut f = folder::Entity::find_by_id(chat_folder)
+            .one(&w.db.conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        f.kind = Set(folder::FolderKind::Chat);
+        f.update(&w.db.conn).await.unwrap();
+        let s = seed_conversation(&w.db, chat_folder, AgentType::ClaudeCode).await;
+        let mut c = conversation::Entity::find_by_id(s)
+            .one(&w.db.conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        c.kind = Set(conversation::ConversationKind::Chat);
+        c.update(&w.db.conn).await.unwrap();
+        // send_to_session 发成了就是这样打的标签。
+        crate::commands::dispatch_tools::tag_for_watch(&w.db, &EventEmitter::Noop, s)
+            .await
+            .unwrap();
+        assert!(w.watch.roster().await.unwrap().includes(s));
+
+        let d = w.dispatcher().await;
+        w.see(running(s, t0()));
+        w.at(0).await;
+        w.see(finished(s, t0() + secs(10)));
+        w.at(10).await;
+        assert_eq!(w.watch.pending_events().await.len(), 1);
+        w.at(200).await;
+        let sends = w.driver.sends();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert!(sends[0].starts_with(&format!("send conn-{d} {d} ")));
+        assert!(sends[0].contains(&format!("codeg://session/{s}")));
+    }
+
     /// 完成标准 7：2 分钟内的三件事合成一条；消息有「〔巡检〕」开头、每个会话的链接、
     /// 结尾的规矩提醒；合并窗口没到不发。
     #[tokio::test]

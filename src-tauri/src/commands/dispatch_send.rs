@@ -999,19 +999,30 @@ impl DispatchSessions {
 
     /// #2898：`after` 以后用户往会话 `session_id` 的排队区排过一条（排着或正在发）。
     /// 以失败交过来的（旧队列交接、本来就没发出去的）不算。读不了数据库时不算。
+    /// 排的是维护会话的斜杠命令（`/compact`、`/model opus`，口径同
+    /// [`crate::acp::manager::direct_user_excerpt`]）的不算。
     async fn user_queued_after(&self, session_id: i32, after: DateTime<Utc>) -> bool {
         use crate::db::entities::message_queue_item::{self, MessageQueueStatus};
-        use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
-        message_queue_item::Entity::find()
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let Ok(rows) = message_queue_item::Entity::find()
             .filter(message_queue_item::Column::ConversationId.eq(session_id))
             .filter(
                 message_queue_item::Column::Status
                     .is_in([MessageQueueStatus::Queued, MessageQueueStatus::Sending]),
             )
             .filter(message_queue_item::Column::CreatedAt.gt(after))
-            .count(&self.db.conn)
+            .all(&self.db.conn)
             .await
-            .is_ok_and(|n| n > 0)
+        else {
+            return false;
+        };
+        rows.iter().any(|row| {
+            // 内容读不出来的按用户说了话算（和以前一样）。
+            match serde_json::from_str::<Vec<PromptInputBlock>>(&row.content) {
+                Ok(blocks) => crate::acp::manager::direct_user_excerpt(&blocks).is_some(),
+                Err(_) => true,
+            }
+        })
     }
 
     /// #1993：取走因为用户接手而丢掉的排队消息（巡检放进待发列表）。
@@ -2631,6 +2642,57 @@ mod tests {
         let d = f.driver.clone();
         eventually("the queued message is sent", || d.sends().len() == 1).await;
         assert!(f.sessions.take_dropped_for_watch().is_empty());
+    }
+
+    /// 用户在排队区排的是维护会话的斜杠命令（`/compact`、`/model opus`）：不算接手，
+    /// 调度员排着的那条照发、不作废；之后调度员再发也不被 30 分钟限制挡住。
+    #[tokio::test]
+    async fn a_queued_slash_command_does_not_count_as_taking_over() {
+        use crate::commands::message_queue::{
+            enqueue_message_core, EnqueueMessageParams, EnqueuePlacement,
+        };
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        let out = f
+            .send(id, "跑完以后接着改登录页", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        assert!(out.queue_id.is_some(), "queued");
+        let uploads = tempfile::tempdir().unwrap();
+        for (item, text) in [("user-compact", "/compact"), ("user-model", "/model opus")] {
+            enqueue_message_core(
+                &f.db.conn,
+                &EventEmitter::Noop,
+                uploads.path(),
+                EnqueueMessageParams {
+                    conversation_id: id,
+                    id: item.into(),
+                    blocks: vec![PromptInputBlock::Text { text: text.into() }],
+                    mode_id: None,
+                    placement: EnqueuePlacement::Tail,
+                    failure_kind: None,
+                    failure_message: None,
+                },
+            )
+            .await
+            .expect("user enqueue");
+        }
+        f.driver.set(id, |n| n.running = false);
+        f.driver.poke();
+        let d = f.driver.clone();
+        eventually("the queued message is sent", || d.sends().len() == 1).await;
+        assert!(f.sessions.take_dropped_for_watch().is_empty());
+        assert_eq!(
+            f.sessions.queue_report(id, &[])[0].status,
+            QueueStatus::Sent
+        );
+        assert_eq!(f.sessions.user_took_over_minutes_ago(id).await, None);
+        f.driver.set(id, |n| n.running = false);
+        let again = f
+            .send(id, "改完了吗", DispatchSendMode::Queue)
+            .await
+            .expect("not held by a slash command");
+        assert_eq!(again.result, SendResult::Sent);
     }
 
     /// #2867：排着的那条因为用户接手被丢掉后，调度员再往这个会话发被挡下时，

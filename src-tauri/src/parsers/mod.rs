@@ -2,6 +2,7 @@ pub mod acp_native;
 mod agent_env;
 pub mod antigravity;
 pub mod claude;
+pub(crate) mod claude_tail;
 pub mod cline;
 pub mod codebuddy;
 pub mod codex;
@@ -26,7 +27,7 @@ pub mod pi;
 pub mod qoder;
 mod summary_cache;
 mod trae_usage;
-mod transcript_cache;
+pub(crate) mod transcript_cache;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -491,6 +492,17 @@ pub trait AgentParser {
     fn transcript_files(&self, _conversation_id: &str) -> Vec<PathBuf> {
         Vec::new()
     }
+
+    /// 只解析记录里最后一次压缩之后的部分（Claude，见 `parsers::claude_tail`）：
+    /// 轮次只有切点之后的，摘要和统计照整份解析的规则算。`None` 为这个解析器
+    /// 不支持、或者这份记录不值得切；调用方（`history_capture::fallback::open_detail`）
+    /// 拿存档补上切点之前的轮次，补不上就改用 [`Self::get_conversation`]。
+    fn get_conversation_after_compaction(
+        &self,
+        _conversation_id: &str,
+    ) -> Result<Option<ConversationDetail>, ParseError> {
+        Ok(None)
+    }
 }
 
 /// The ONE place a history parser is constructed.
@@ -611,33 +623,48 @@ impl AgentParser for RouteSanitized {
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
         let mut detail = self.0.get_conversation(conversation_id)?;
-        let before = detail.turns.len();
-        detail.turns.retain_mut(|turn| {
-            if !matches!(turn.role, TurnRole::User) {
-                return true;
-            }
-            turn.blocks.retain_mut(|block| {
-                let ContentBlock::Text { text } = block else {
-                    return true;
-                };
-                // Only a block that actually HELD a frame is eligible to go: an
-                // empty text block a parser produced for some other reason is
-                // left exactly as it was found.
-                !(sanitize_text(text) && text.trim().is_empty())
-            });
-            // A turn whose ONLY content was the frame carried no user message.
-            !turn.blocks.iter().all(|block| match block {
-                ContentBlock::Text { text } => text.trim().is_empty(),
-                _ => false,
-            })
-        });
-        // Keep the count the sidebar shows in step with the turns actually
-        // rendered; the summary rides along inside the detail.
-        let dropped = (before - detail.turns.len()) as u32;
-        detail.summary.message_count = detail.summary.message_count.saturating_sub(dropped);
-        sanitize_summary(&mut detail.summary);
+        sanitize_detail(&mut detail);
         Ok(detail)
     }
+
+    fn get_conversation_after_compaction(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<ConversationDetail>, ParseError> {
+        let mut detail = self.0.get_conversation_after_compaction(conversation_id)?;
+        if let Some(detail) = detail.as_mut() {
+            sanitize_detail(detail);
+        }
+        Ok(detail)
+    }
+}
+
+fn sanitize_detail(detail: &mut ConversationDetail) {
+    let before = detail.turns.len();
+    detail.turns.retain_mut(|turn| {
+        if !matches!(turn.role, TurnRole::User) {
+            return true;
+        }
+        turn.blocks.retain_mut(|block| {
+            let ContentBlock::Text { text } = block else {
+                return true;
+            };
+            // Only a block that actually HELD a frame is eligible to go: an
+            // empty text block a parser produced for some other reason is
+            // left exactly as it was found.
+            !(sanitize_text(text) && text.trim().is_empty())
+        });
+        // A turn whose ONLY content was the frame carried no user message.
+        !turn.blocks.iter().all(|block| match block {
+            ContentBlock::Text { text } => text.trim().is_empty(),
+            _ => false,
+        })
+    });
+    // Keep the count the sidebar shows in step with the turns actually
+    // rendered; the summary rides along inside the detail.
+    let dropped = (before - detail.turns.len()) as u32;
+    detail.summary.message_count = detail.summary.message_count.saturating_sub(dropped);
+    sanitize_summary(&mut detail.summary);
 }
 
 fn sanitize_summary(summary: &mut ConversationSummary) {

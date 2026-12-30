@@ -634,19 +634,35 @@ interface BatchStartCapture {
  * watermark rule applies; otherwise an entry is retired only when its
  * timestamp is STRICTLY greater (its persisted twin is provably inside the
  * returned window). Returns the input array identity when nothing retires.
+ *
+ * `previousWatermark` is the watermark of the detail this fetch replaces. A
+ * smaller new one means the transcript was cut short (replaced by a shorter
+ * file) in between: an entry above the PREVIOUS watermark measured the old,
+ * longer file, so its offset says nothing about the new one — its bytes were
+ * already on disk before the cut, and the new detail carries them (from the
+ * shortened file or the saved history). Such an entry is judged as covered;
+ * the window rule above still applies to it. Entries at or below the previous
+ * watermark keep the plain rule: one above the new watermark can be a fresh
+ * entry measured against the shortened file.
  */
 function retireCoveredBackgroundTurns(
   backgroundTurns: BackgroundOverlayEntry[],
   detailWatermark: number | null,
-  uncoveredMaxTs: string | null
+  uncoveredMaxTs: string | null,
+  previousWatermark: number | null = null
 ): BackgroundOverlayEntry[] {
   if (detailWatermark === null || backgroundTurns.length === 0) {
     return backgroundTurns
   }
+  const shrunkFrom =
+    previousWatermark !== null && detailWatermark < previousWatermark
+      ? previousWatermark
+      : null
   const uncoveredMaxMs =
     uncoveredMaxTs === null ? null : Date.parse(uncoveredMaxTs)
   const retained = backgroundTurns.filter((e) => {
-    if (e.watermark > detailWatermark) return true
+    const measuredOldFile = shrunkFrom !== null && e.watermark > shrunkFrom
+    if (e.watermark > detailWatermark && !measuredOldFile) return true
     if (uncoveredMaxMs === null) return false
     if (!Number.isFinite(uncoveredMaxMs)) return true
     const entryMs = Date.parse(e.turn.timestamp)
@@ -2396,7 +2412,8 @@ function reducer(
       const nextBackgroundTurns = retireCoveredBackgroundTurns(
         current.backgroundTurns,
         action.detail.transcript_watermark ?? null,
-        action.detail.uncovered_prefix_max_ts ?? null
+        action.detail.uncovered_prefix_max_ts ?? null,
+        current.detail?.transcript_watermark ?? null
       )
 
       const nextSession: ConversationRuntimeSession = {

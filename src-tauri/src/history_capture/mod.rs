@@ -6,9 +6,13 @@
 //! transcript; `history_store` only appends what it does not hold yet, so
 //! saving the same conversation again is harmless.
 mod backfill;
+#[cfg(test)]
+mod compact_tail_tests;
 pub(crate) mod fallback;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transcript_shrink_tests;
 
 use std::collections::HashSet;
 use std::future::Future;

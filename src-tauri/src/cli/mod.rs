@@ -187,6 +187,10 @@ fn output_format(cli: &Cli) -> args::OutputFormat {
         },
         Some(Command::Automations(a)) => match &a.action {
             Some(AutomationsAction::Run(r)) => json(r.json),
+            Some(AutomationsAction::Enable(t)) | Some(AutomationsAction::Disable(t)) => {
+                json(t.json)
+            }
+            Some(AutomationsAction::Runs(r)) => json(r.json),
             Some(AutomationsAction::List(l)) => json(a.json || l.json),
             None => json(a.json),
         },

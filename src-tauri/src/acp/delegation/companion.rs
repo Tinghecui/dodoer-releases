@@ -321,7 +321,12 @@ impl CompanionFeatures {
             "get_session_info" | "list_sessions" | "list_projects" => self.sessions,
             "task_progress" | "task_complete" => self.tasks,
             "submit_result" => self.result,
-            "create_automation" => self.automations,
+            // Cowork fork: the automation-control tools go with
+            // `create_automation`, under the same setting.
+            "create_automation"
+            | "list_automations"
+            | "set_automation_enabled"
+            | "list_automation_runs" => self.automations,
             "create_work_task" => self.taskboard,
             "browser_list_tabs"
             | "browser_snapshot"
@@ -1904,6 +1909,30 @@ async fn build_tools_call_spawn(
                 Box::pin(async move { client_create_automation_round_trip(&socket, &req).await });
             register_and_spawn(inflight, id, None, round_trip, render_authoring_result).await
         }
+        // Cowork fork: list automations, switch one on or off, list its runs.
+        "list_automations" | "set_automation_enabled" | "list_automation_runs" => {
+            use crate::acp::delegation::transport::{
+                client_automation_control_round_trip, BrokerAutomationControlRequest,
+            };
+            let op = match parse_automation_control(name.as_str(), &arguments) {
+                Ok(op) => op,
+                Err(msg) => return LineAction::Respond(err(id, -32602, msg)),
+            };
+            let req = BrokerAutomationControlRequest {
+                token: ctx.token.clone(),
+                op,
+            };
+            let round_trip =
+                Box::pin(async move { client_automation_control_round_trip(&socket, &req).await });
+            register_and_spawn(
+                inflight,
+                id,
+                None,
+                round_trip,
+                render_automation_control_result,
+            )
+            .await
+        }
         "create_work_task" => {
             let spec = match parse_work_task_spec(&arguments) {
                 Ok(s) => s,
@@ -2551,6 +2580,79 @@ fn parse_automation_spec(arguments: &Value) -> Result<NewAutomationSpec, String>
             .get("enabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(true),
+    })
+}
+
+/// Cowork fork: validate the automation-control tools' arguments.
+/// `automation_id` / `before_run_id` are positive integers, `enabled` a
+/// boolean, `limit` 1 or more (more than the most is read as the most).
+fn parse_automation_control(
+    tool: &str,
+    arguments: &Value,
+) -> Result<crate::acp::chat_authoring::AutomationControlOp, String> {
+    use crate::acp::chat_authoring::AutomationControlOp;
+    use crate::cli_run::wire::AUTOMATION_RUNS_MAX_LIMIT;
+    let present = |key: &str| arguments.get(key).filter(|v| !v.is_null());
+    let positive = |key: &str| -> Result<Option<i64>, String> {
+        let Some(v) = present(key) else {
+            return Ok(None);
+        };
+        match v.as_i64() {
+            Some(n) if n >= 1 => Ok(Some(n)),
+            _ => Err(format!("{tool}: `{key}` must be a positive integer")),
+        }
+    };
+    let automation_id = || -> Result<i32, String> {
+        let n = positive("automation_id")?
+            .ok_or_else(|| format!("{tool} requires `automation_id` (from list_automations)"))?;
+        i32::try_from(n).map_err(|_| format!("{tool}: no automation {n}"))
+    };
+    match tool {
+        "list_automations" => Ok(AutomationControlOp::List),
+        "set_automation_enabled" => {
+            let automation_id = automation_id()?;
+            let enabled = match present("enabled") {
+                Some(Value::Bool(b)) => *b,
+                _ => return Err(format!("{tool} requires `enabled`: true or false")),
+            };
+            Ok(AutomationControlOp::SetEnabled {
+                automation_id,
+                enabled,
+            })
+        }
+        _ => {
+            let automation_id = automation_id()?;
+            let limit =
+                positive("limit")?.map(|n| n.min(i64::from(AUTOMATION_RUNS_MAX_LIMIT)) as u32);
+            let before_run_id =
+                positive("before_run_id")?.map(|n| i32::try_from(n).unwrap_or(i32::MAX));
+            Ok(AutomationControlOp::Runs {
+                automation_id,
+                limit,
+                before_run_id,
+            })
+        }
+    }
+}
+
+/// Cowork fork: an automation-control answer (a serialized
+/// [`crate::acp::chat_authoring::AutomationControlAnswer`]) as an MCP result:
+/// its text, then its data as JSON; a refusal is an error result.
+pub fn render_automation_control_result(outcome: &Value) -> Value {
+    let done = outcome.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let mut text = outcome
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("Managing automations is not available here.")
+        .to_string();
+    if let Some(result) = outcome.get("result").filter(|v| !v.is_null()) {
+        text.push('\n');
+        text.push_str(&serde_json::to_string(result).unwrap_or_default());
+    }
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": !done,
+        "structuredContent": outcome.clone(),
     })
 }
 
@@ -7306,7 +7408,15 @@ mod tests {
         assert!(!names.contains(&"create_work_task".to_string()));
 
         let names = list_tool_names(dispatch_with_features(AUTOMATIONS_ONLY, list).await);
-        assert_eq!(names, vec!["create_automation".to_string()]);
+        assert_eq!(
+            names,
+            vec![
+                "create_automation".to_string(),
+                "list_automations".to_string(),
+                "set_automation_enabled".to_string(),
+                "list_automation_runs".to_string(),
+            ]
+        );
 
         let names = list_tool_names(dispatch_with_features(TASKBOARD_ONLY, list).await);
         assert_eq!(names, vec!["create_work_task".to_string()]);
@@ -7319,6 +7429,12 @@ mod tests {
         for (name, args) in [
             ("create_automation", json!({ "name": "n", "prompt": "p" })),
             ("create_work_task", json!({ "title": "t", "prompt": "p" })),
+            ("list_automations", json!({})),
+            (
+                "set_automation_enabled",
+                json!({ "automation_id": 1, "enabled": false }),
+            ),
+            ("list_automation_runs", json!({ "automation_id": 1 })),
         ] {
             let line = json!({
                 "jsonrpc": "2.0", "id": 40, "method": "tools/call",
@@ -7376,6 +7492,152 @@ mod tests {
             assert_eq!(e.code, -32602);
             assert!(e.message.contains(expect), "got: {}", e.message);
         }
+    }
+
+    /// Cowork fork: well-formed calls go to codeg; malformed ones are refused
+    /// on the spot, naming what to fix.
+    #[tokio::test]
+    async fn automation_control_tools_check_their_arguments() {
+        for (name, args) in [
+            ("list_automations", json!({})),
+            (
+                "set_automation_enabled",
+                json!({ "automation_id": 6, "enabled": true }),
+            ),
+            ("list_automation_runs", json!({ "automation_id": 6 })),
+            (
+                "list_automation_runs",
+                json!({ "automation_id": 6, "limit": 5, "before_run_id": 40 }),
+            ),
+        ] {
+            let line = json!({
+                "jsonrpc": "2.0", "id": 45, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            })
+            .to_string();
+            assert!(
+                matches!(
+                    dispatch_with_features(AUTOMATIONS_ONLY, &line).await,
+                    LineAction::Spawn(_)
+                ),
+                "{name} {args}"
+            );
+        }
+        for (name, args, expect) in [
+            (
+                "set_automation_enabled",
+                json!({ "enabled": true }),
+                "automation_id",
+            ),
+            (
+                "set_automation_enabled",
+                json!({ "automation_id": 6 }),
+                "enabled",
+            ),
+            (
+                "set_automation_enabled",
+                json!({ "automation_id": 6, "enabled": "yes" }),
+                "enabled",
+            ),
+            (
+                "set_automation_enabled",
+                json!({ "automation_id": 0, "enabled": true }),
+                "automation_id",
+            ),
+            (
+                "set_automation_enabled",
+                json!({ "automation_id": "6", "enabled": true }),
+                "automation_id",
+            ),
+            ("list_automation_runs", json!({}), "automation_id"),
+            (
+                "list_automation_runs",
+                json!({ "automation_id": 6, "limit": 0 }),
+                "limit",
+            ),
+            (
+                "list_automation_runs",
+                json!({ "automation_id": 6, "before_run_id": -2 }),
+                "before_run_id",
+            ),
+            (
+                "list_automation_runs",
+                json!({ "automation_id": 99_999_999_999i64 }),
+                "no automation",
+            ),
+        ] {
+            let line = json!({
+                "jsonrpc": "2.0", "id": 46, "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            })
+            .to_string();
+            let resp = unwrap_respond(dispatch_with_features(AUTOMATIONS_ONLY, &line).await);
+            let e = resp.error.expect("bad arguments must be rejected");
+            assert_eq!(e.code, -32602);
+            assert!(e.message.contains(expect), "{name} {args}: {}", e.message);
+        }
+    }
+
+    #[test]
+    fn parse_automation_control_reads_each_tool() {
+        use crate::acp::chat_authoring::AutomationControlOp;
+        assert_eq!(
+            parse_automation_control("list_automations", &json!({})).unwrap(),
+            AutomationControlOp::List
+        );
+        assert_eq!(
+            parse_automation_control(
+                "set_automation_enabled",
+                &json!({ "automation_id": 3, "enabled": false })
+            )
+            .unwrap(),
+            AutomationControlOp::SetEnabled {
+                automation_id: 3,
+                enabled: false
+            }
+        );
+        // No limit is the server's default; too big a one is the most there is.
+        assert_eq!(
+            parse_automation_control("list_automation_runs", &json!({ "automation_id": 3 }))
+                .unwrap(),
+            AutomationControlOp::Runs {
+                automation_id: 3,
+                limit: None,
+                before_run_id: None
+            }
+        );
+        assert_eq!(
+            parse_automation_control(
+                "list_automation_runs",
+                &json!({ "automation_id": 3, "limit": 10_000, "before_run_id": null })
+            )
+            .unwrap(),
+            AutomationControlOp::Runs {
+                automation_id: 3,
+                limit: Some(crate::cli_run::wire::AUTOMATION_RUNS_MAX_LIMIT),
+                before_run_id: None
+            }
+        );
+    }
+
+    #[test]
+    fn automation_control_results_carry_their_data_and_refusals_are_errors() {
+        let done = render_automation_control_result(&json!({
+            "ok": true, "text": "1 run of automation #3, newest first:",
+            "result": { "runs": [{ "run_id": 15, "error": "agent exited" }] }
+        }));
+        assert_eq!(done["isError"], false);
+        let text = done["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("1 run of automation #3"));
+        assert!(text.contains("\"error\":\"agent exited\""), "{text}");
+        let refused = render_automation_control_result(&json!({
+            "ok": false, "text": "Managing automations from chat is turned off"
+        }));
+        assert_eq!(refused["isError"], true);
+        assert_eq!(
+            refused["content"][0]["text"],
+            "Managing automations from chat is turned off"
+        );
     }
 
     #[tokio::test]

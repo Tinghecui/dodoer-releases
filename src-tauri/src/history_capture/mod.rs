@@ -2,20 +2,23 @@
 //! turn re-saves its conversation, and the first start saves every
 //! conversation in the list once, in the background ([`backfill`]).
 //!
-//! A save always re-reads the whole conversation from the agent's own
-//! transcript; `history_store` only appends what it does not hold yet, so
-//! saving the same conversation again is harmless.
+//! A save re-reads the whole conversation from the agent's own transcript
+//! (unless the transcript files are exactly as the previous pass found them);
+//! `history_store` only appends what it does not hold yet, so saving the same
+//! conversation again is harmless.
 mod backfill;
 pub(crate) mod fallback;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transcript_shrink_tests;
 
 use std::collections::HashSet;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
 use sea_orm::sea_query::Expr;
@@ -92,19 +95,102 @@ pub(crate) enum Saved {
     Unreadable,
 }
 
+/// Transcripts at least this large get the freed heap handed back to the
+/// system after a save ([`release_heap`]).
+const TRIM_AFTER_BYTES: u64 = 16 << 20;
+
+/// The transcript files of one conversation as a save found them, taken
+/// before reading them: a later save finding the same stamp skips the
+/// reading and writing (the second pass after a turn, when nothing landed
+/// late). Sizes and modification times of the transcript files and of the
+/// Claude `<session>/subagents/` files the parser reads with them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SourceStamp {
+    id: String,
+    files: Vec<(PathBuf, u64, Option<SystemTime>)>,
+}
+
+impl SourceStamp {
+    fn take(parser: &dyn AgentParser, id: &str) -> Option<Self> {
+        let transcripts = parser.transcript_files(id);
+        if transcripts.is_empty() {
+            return None; // a parser reading other storage: never skipped
+        }
+        let mut files = Vec::new();
+        for path in transcripts {
+            let meta = std::fs::metadata(&path).ok()?;
+            let subagents = path.with_extension("").join("subagents");
+            files.push((path, meta.len(), meta.modified().ok()));
+            if let Ok(entries) = std::fs::read_dir(&subagents) {
+                let mut found = Vec::new();
+                for entry in entries {
+                    let entry = entry.ok()?;
+                    let meta = entry.metadata().ok()?;
+                    found.push((entry.path(), meta.len(), meta.modified().ok()));
+                }
+                found.sort();
+                files.extend(found);
+            }
+        }
+        Some(Self {
+            id: id.to_owned(),
+            files,
+        })
+    }
+
+    fn bytes(&self) -> u64 {
+        self.files.iter().map(|(_, len, _)| len).sum()
+    }
+}
+
+/// Hands memory freed after reading a large transcript back to the system.
+/// glibc keeps freed heap in its arenas, so without this a server process
+/// that once parsed a 175 MB transcript stays that large. Only glibc has
+/// `malloc_trim`; elsewhere this does nothing.
+pub(crate) fn release_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `malloc_trim` only returns free memory to the system; it takes
+    // the allocator's own locks and touches no live allocation.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// Reads conversation `id` with `parser` and saves it under `root`.
+#[cfg(test)]
 pub(crate) fn save_with(
     parser: &dyn AgentParser,
     root: &Path,
     id: &str,
     copy_raw: bool,
 ) -> io::Result<Saved> {
+    // Never skipped: there is no earlier stamp to match.
+    let saved = save_unless_unchanged(parser, root, id, copy_raw, None)?;
+    Ok(saved.map_or(Saved::Unreadable, |(saved, _)| saved))
+}
+
+/// [`save_with`], skipped (`None`) when the transcript files still match
+/// `last`, the stamp the previous save returned.
+pub(crate) fn save_unless_unchanged(
+    parser: &dyn AgentParser,
+    root: &Path,
+    id: &str,
+    copy_raw: bool,
+    last: Option<&SourceStamp>,
+) -> io::Result<Option<(Saved, Option<SourceStamp>)>> {
+    let mut stamp = SourceStamp::take(parser, id);
+    if stamp.is_some() && stamp.as_ref() == last {
+        return Ok(None);
+    }
     let started = Utc::now();
     let detail = match parser.get_conversation(id) {
         Ok(detail) => detail,
-        Err(ParseError::ConversationNotFound(_)) => return Ok(Saved::Unreadable),
+        Err(ParseError::ConversationNotFound(_)) => return Ok(Some((Saved::Unreadable, None))),
         Err(error) => return Err(io::Error::other(error.to_string())),
     };
+    if detail.summary.id != id {
+        stamp = None; // read under another id; the stamp may not cover it
+    }
     // A parser that stamps a turn with the time it was read (no time in the
     // transcript) would make every save look like new turns; a stamp no
     // earlier than this read can only be such a stamp.
@@ -129,7 +215,16 @@ pub(crate) fn save_with(
         &detail.turns,
     );
     let turns = shown.as_ref().map_or(&detail.turns, |shown| &shown.turns);
-    Ok(Saved::Saved(message_turn_count(turns)))
+    let count = message_turn_count(turns);
+    drop(shown);
+    drop(detail);
+    if stamp
+        .as_ref()
+        .is_some_and(|stamp| stamp.bytes() >= TRIM_AFTER_BYTES)
+    {
+        release_heap();
+    }
+    Ok(Some((Saved::Saved(count), stamp)))
 }
 
 /// Saves one conversation from the agent's transcript, read with the
@@ -159,8 +254,26 @@ pub(crate) async fn save_target_with<B>(
 where
     B: FnOnce(&AgentEnv) -> Box<dyn AgentParser> + Send + 'static,
 {
+    // Never skipped: there is no earlier stamp to match.
+    let saved = save_target_unless_unchanged(conn, root, target, copy_raw, None, build).await?;
+    Ok(saved.map_or(Saved::Unreadable, |(saved, _)| saved))
+}
+
+/// [`save_target_with`], skipped (`None`) when the transcript files still
+/// match `last` (see [`save_unless_unchanged`]).
+pub(crate) async fn save_target_unless_unchanged<B>(
+    conn: &DatabaseConnection,
+    root: &Path,
+    target: Target,
+    copy_raw: bool,
+    last: Option<SourceStamp>,
+    build: B,
+) -> io::Result<Option<(Saved, Option<SourceStamp>)>>
+where
+    B: FnOnce(&AgentEnv) -> Box<dyn AgentParser> + Send + 'static,
+{
     let Some(id) = target.session else {
-        return Ok(Saved::NoSession);
+        return Ok(Some((Saved::NoSession, None)));
     };
     let env = agent_setting_service::load_agent_env(conn, target.agent).await;
     let root = root.to_path_buf();
@@ -168,12 +281,12 @@ where
     let saved = tokio::task::spawn_blocking(move || {
         let copy_raw = copy_raw && room_for_raw(&root);
         let parser = build(&env);
-        save_with(parser.as_ref(), &root, &id, copy_raw)
+        save_unless_unchanged(parser.as_ref(), &root, &id, copy_raw, last.as_ref())
     })
     .await
     .map_err(io::Error::other)??;
-    if let Saved::Saved(count) = saved {
-        set_message_count(conn, target.conversation_id, &session, count)
+    if let Some((Saved::Saved(count), _)) = &saved {
+        set_message_count(conn, target.conversation_id, &session, *count)
             .await
             .map_err(io::Error::other)?;
     }
@@ -260,6 +373,8 @@ async fn save_after_turn(
     conversation_id: i32,
     pending: Arc<Mutex<HashSet<i32>>>,
 ) {
+    // What the previous pass read; a pass finding it unchanged is skipped.
+    let mut last: Option<SourceStamp> = None;
     for (pass, delay) in SAVE_DELAYS.into_iter().enumerate() {
         tokio::time::sleep(delay).await;
         if pass == 1 {
@@ -271,11 +386,22 @@ async fn save_after_turn(
             Ok(row) => Target::from(&row),
             Err(_) => break, // deleted meanwhile
         };
-        match save_target(&conn, &root, target, true).await {
-            Ok(Saved::Saved(_)) => {
+        let agent = target.agent;
+        let build = move |env: &AgentEnv| build_agent_parser(agent, env);
+        match save_target_unless_unchanged(&conn, &root, target, true, last.clone(), build).await {
+            Ok(None) => {
+                tracing::debug!(
+                    conversation_id,
+                    pass,
+                    "[history] transcript unchanged; save skipped"
+                )
+            }
+            Ok(Some((Saved::Saved(_), stamp))) => {
+                last = stamp;
                 tracing::debug!(conversation_id, pass, "[history] saved after turn")
             }
-            Ok(outcome) => {
+            Ok(Some((outcome, _))) => {
+                last = None;
                 tracing::debug!(
                     conversation_id,
                     ?outcome,
@@ -283,6 +409,7 @@ async fn save_after_turn(
                 )
             }
             Err(error) => {
+                last = None;
                 tracing::warn!(conversation_id, %error, "[history] saving after turn failed")
             }
         }

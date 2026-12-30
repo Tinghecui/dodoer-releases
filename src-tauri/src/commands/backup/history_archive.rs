@@ -142,8 +142,9 @@ fn write_export(root: &Path, file: File) -> Result<HistoryExportSummary, AppComm
     for name in conversation_folders(root)? {
         let dir = root.join(&name);
         // Same shared lock readers of raw copies take: a save can't swap the
-        // record or prune a revision it names halfway through this copy.
-        let _lock = lock_shared(&dir);
+        // record or prune a revision it names halfway through this copy. A
+        // save cut short is finished first, so a complete record is exported.
+        let _lock = crate::history_store::lock_folder_for_reading(&dir);
         let mut files = Vec::new();
         collect_files(&dir, Path::new(""), &mut files)
             .map_err(|e| io_err("Read history folder", e))?;
@@ -201,16 +202,6 @@ fn conversation_folders(root: &Path) -> Result<Vec<String>, AppCommandError> {
     }
     names.sort();
     Ok(names)
-}
-
-fn lock_shared(dir: &Path) -> Option<File> {
-    let path = dir.join(LOCK);
-    if !fs::symlink_metadata(&path).ok()?.is_file() {
-        return None;
-    }
-    let file = File::open(path).ok()?;
-    file.lock_shared().ok()?;
-    Some(file)
 }
 
 /// Regular files of a conversation folder that belong in an export, relative

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::models::{AgentType, ConversationDetail};
+use crate::models::{AgentType, ConversationDetail, MessageTurn};
 use crate::parsers::{
     acp_native::AcpNativeParser, antigravity::AntigravityParser, claude::ClaudeParser,
     cline::ClineParser, codebuddy::CodeBuddyParser, codex::CodexParser, cursor::CursorParser,
@@ -389,7 +389,7 @@ fn record_header_names_the_raw_revision_it_was_saved_with() {
         .unwrap()
         .unwrap()
         .path();
-    // "first" is a prefix of its successor and was dropped; the rewrite kept it.
+    // The revision named and the one named before it; "first" is gone.
     assert_eq!(fs::read_dir(versions).unwrap().count(), 2);
 }
 
@@ -439,7 +439,8 @@ fn a_reader_holding_the_shared_lock_keeps_its_named_revision() {
     assert_eq!(fs::read(&first).unwrap(), b"first");
     drop(lock);
     writer.join().unwrap().unwrap();
-    assert!(!first.exists());
+    // Kept as the revision named before; the next growth is appended to it.
+    assert_eq!(fs::read(&first).unwrap(), b"first");
 }
 
 #[cfg(unix)]
@@ -470,4 +471,271 @@ fn open_raw_refuses_a_symlinked_revision_directory() {
         fs::rename(&to, from).unwrap();
     }
     assert!(super::open_raw(root, agent, "audit-acp-001").is_ok());
+}
+
+fn text_turn(n: usize) -> MessageTurn {
+    serde_json::from_value(serde_json::json!({
+        "id": format!("turn-{n}"), "role": if n.is_multiple_of(2) { "user" } else { "assistant" },
+        "timestamp": "2025-01-01T00:00:00Z",
+        "blocks": [{"type": "text", "text": format!("message number {n}")}]
+    }))
+    .unwrap()
+}
+
+fn text_detail(turns: usize) -> ConversationDetail {
+    serde_json::from_value(serde_json::json!({
+        "summary": {
+            "id": "incremental", "agent_type": "claude_code", "title": "t",
+            "folder_path": null, "started_at": "2025-01-01T00:00:00Z",
+            "ended_at": null, "message_count": turns, "model": null, "git_branch": null
+        },
+        "turns": (0..turns).map(text_turn).collect::<Vec<_>>()
+    }))
+    .unwrap()
+}
+
+fn texts(root: &Path) -> Vec<String> {
+    super::read(root, AgentType::ClaudeCode, "incremental")
+        .unwrap()
+        .turns
+        .iter()
+        .map(|turn| match &turn.blocks[0] {
+            crate::models::ContentBlock::Text { text } => text.clone(),
+            other => panic!("unexpected block {other:?}"),
+        })
+        .collect()
+}
+
+fn expected_texts(turns: usize) -> Vec<String> {
+    (0..turns).map(|n| format!("message number {n}")).collect()
+}
+
+fn save_detail(root: &Path, detail: &ConversationDetail, raw: &[PathBuf]) -> super::Written {
+    super::save_measured(root, detail, raw, super::TimestampSource::Recorded).unwrap()
+}
+
+#[test]
+fn a_new_turn_is_appended_and_the_header_rewritten_in_place() {
+    let archive = tempfile::tempdir().unwrap();
+    let root = archive.path();
+    let first = save_detail(root, &text_detail(40), &[]);
+    assert!(first.record.rewritten);
+    let file = history_file(root);
+    let before = fs::read(&file).unwrap();
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&file).unwrap());
+
+    let detail = text_detail(41);
+    let written = save_detail(root, &detail, &[]);
+    assert!(!written.record.rewritten);
+    let after = fs::read(&file).unwrap();
+    let header_len = after.iter().position(|&b| b == b'\n').unwrap();
+    let new_line = serde_json::to_vec(&detail.turns[40]).unwrap().len() + 1;
+    assert_eq!(written.record.bytes, (header_len + new_line) as u64);
+    // Every stored line is byte-for-byte where it was; one line was added.
+    let first_line = before.iter().position(|&b| b == b'\n').unwrap();
+    assert_eq!(header_len, first_line, "the header kept its room");
+    assert_eq!(&after[header_len..before.len()], &before[first_line..]);
+    assert_eq!(after.len(), before.len() + new_line);
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::ino(&fs::metadata(&file).unwrap()),
+        inode
+    );
+    assert_eq!(texts(root), expected_texts(41));
+    check_count(&file, 41);
+    let header: serde_json::Value = serde_json::from_slice(&after[..header_len]).unwrap();
+    assert_eq!(header["source_order"].as_array().unwrap().len(), 41);
+
+    // The same source again writes nothing at all.
+    assert_eq!(save_detail(root, &detail, &[]), super::Written::default());
+    assert_eq!(fs::read(&file).unwrap(), after);
+}
+
+#[test]
+fn a_header_outgrowing_its_room_rewrites_the_record_once() {
+    let archive = tempfile::tempdir().unwrap();
+    let root = archive.path();
+    save_detail(root, &text_detail(1), &[]);
+    // 600 more entries in `source_order` do not fit the room left.
+    let written = save_detail(root, &text_detail(600), &[]);
+    assert!(written.record.rewritten);
+    assert_eq!(texts(root), expected_texts(600));
+    let written = save_detail(root, &text_detail(601), &[]);
+    assert!(!written.record.rewritten);
+    assert_eq!(texts(root), expected_texts(601));
+    check_count(&history_file(root), 601);
+}
+
+#[test]
+fn a_record_written_by_someone_else_is_read_again() {
+    let archive = tempfile::tempdir().unwrap();
+    let root = archive.path();
+    save_detail(root, &text_detail(3), &[]);
+    let file = history_file(root);
+    // An older version rewrites the record without room after the header.
+    let text = fs::read_to_string(&file).unwrap();
+    let compact: Vec<String> = text
+        .lines()
+        .enumerate()
+        .map(|(i, line)| {
+            if i == 0 {
+                line.trim_end().to_owned()
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    fs::write(&file, compact.join("\n") + "\n").unwrap();
+    let written = save_detail(root, &text_detail(4), &[]);
+    assert!(written.record.rewritten);
+    assert_eq!(texts(root), expected_texts(4));
+    // And the cached fingerprints follow a file changed under the same name.
+    let more = text_detail(5);
+    save_detail(root, &more, &[]);
+    assert_eq!(texts(root), expected_texts(5));
+}
+
+/// A save cut short after its redo file was committed: the record holds part
+/// of the new line and a torn header. The next reader, or the next save,
+/// finishes it; nothing stored is lost or doubled.
+#[test]
+fn a_save_cut_short_is_finished_by_the_next_reader_or_save() {
+    for finish_by_save in [false, true] {
+        let archive = tempfile::tempdir().unwrap();
+        let root = archive.path();
+        save_detail(root, &text_detail(10), &[]);
+        let file = history_file(root);
+        let dir = file.parent().unwrap().to_path_buf();
+        let before = fs::read(&file).unwrap();
+        save_detail(root, &text_detail(11), &[]);
+        let after = fs::read(&file).unwrap();
+        let header_len = before.iter().position(|&b| b == b'\n').unwrap();
+        let appended = &after[before.len()..];
+
+        let mut torn = after[..before.len()].to_vec();
+        torn[..header_len / 2].copy_from_slice(&before[..header_len / 2]);
+        torn.extend_from_slice(&appended[..appended.len() / 2]);
+        fs::write(&file, &torn).unwrap();
+        super::record::forget_cache();
+        super::record::redo_for_test(
+            &dir,
+            before.len() as u64,
+            header_len as u64,
+            &after[..header_len],
+            appended,
+        )
+        .unwrap();
+        if finish_by_save {
+            let written = save_detail(root, &text_detail(11), &[]);
+            assert_eq!(written.record, super::RecordWrite::default());
+        } else {
+            assert_eq!(texts(root), expected_texts(11));
+        }
+        assert_eq!(fs::read(&file).unwrap(), after);
+        assert!(!dir.join(super::record::REDO).exists());
+        assert_eq!(texts(root), expected_texts(11));
+        check_count(&file, 11);
+    }
+}
+
+#[test]
+fn a_save_cut_short_before_its_redo_was_committed_leaves_the_old_record() {
+    let archive = tempfile::tempdir().unwrap();
+    let root = archive.path();
+    save_detail(root, &text_detail(10), &[]);
+    let file = history_file(root);
+    let dir = file.parent().unwrap().to_path_buf();
+    let before = fs::read(&file).unwrap();
+    // The redo's temporary file, never renamed into place.
+    fs::write(dir.join(".tmpRedo01"), b"{\"base_len\":1").unwrap();
+    assert_eq!(texts(root), expected_texts(10));
+    assert_eq!(fs::read(&file).unwrap(), before);
+    save_detail(root, &text_detail(11), &[]);
+    assert_eq!(texts(root), expected_texts(11));
+}
+
+#[test]
+fn a_stale_redo_for_a_replaced_record_is_dropped() {
+    let archive = tempfile::tempdir().unwrap();
+    let root = archive.path();
+    save_detail(root, &text_detail(10), &[]);
+    let file = history_file(root);
+    let dir = file.parent().unwrap().to_path_buf();
+    let len = fs::metadata(&file).unwrap().len();
+    // Written for a record whose header room was elsewhere.
+    super::record::redo_for_test(&dir, len, 7, b"{}", b"{\"segment\":1}\n").unwrap();
+    let before = fs::read(&file).unwrap();
+    assert_eq!(texts(root), expected_texts(10));
+    assert_eq!(fs::read(&file).unwrap(), before);
+    assert!(!dir.join(super::record::REDO).exists());
+}
+
+#[test]
+fn raw_revision_of_a_growing_transcript_is_appended_to() {
+    let source = tempfile::tempdir().unwrap();
+    let raw_file = source.path().join("session.jsonl");
+    let archive = tempfile::tempdir().unwrap();
+    let root = archive.path();
+    let mut content = String::new();
+    let mut raw_written = Vec::new();
+    for turns in 1..=5usize {
+        content.push_str(&format!(
+            "{{\"line\":{turns},\"pad\":\"{}\"}}\n",
+            "x".repeat(1000)
+        ));
+        fs::write(&raw_file, &content).unwrap();
+        let written = save_detail(root, &text_detail(turns), std::slice::from_ref(&raw_file));
+        raw_written.push(written.raw);
+    }
+    // Two full copies (nothing to append to yet), then two lines per save:
+    // the kept revision is one save behind.
+    let line = 1000 + 20;
+    assert_eq!(raw_written[0], line as u64);
+    assert_eq!(raw_written[1], 2 * line as u64);
+    for written in &raw_written[2..] {
+        assert_eq!(*written, 2 * line as u64);
+    }
+    let mut opened = super::open_raw(root, AgentType::ClaudeCode, "incremental").unwrap();
+    let mut bytes = String::new();
+    std::io::Read::read_to_string(opened.values_mut().next().unwrap(), &mut bytes).unwrap();
+    assert_eq!(bytes, content);
+    let versions = fs::read_dir(history_file(root).parent().unwrap().join("raw"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(fs::read_dir(versions).unwrap().count(), 2);
+}
+
+#[test]
+fn only_new_turns_have_their_images_saved() {
+    use crate::models::ContentBlock;
+    let archive = tempfile::tempdir().unwrap();
+    let root = archive.path();
+    let mut detail = text_detail(2);
+    let image = |bytes: &[u8]| -> ContentBlock {
+        serde_json::from_value(serde_json::json!({
+            "type": "image",
+            "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+            "mime_type": "image/png",
+        }))
+        .unwrap()
+    };
+    detail.turns[0].blocks.push(image(b"first image"));
+    save_detail(root, &detail, &[]);
+    let attachments = history_file(root).parent().unwrap().join("attachments");
+    let stored = attachments.join(format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(b"first image")
+    ));
+    // Removed behind the store's back: a turn already stored is not saved again.
+    fs::remove_file(&stored).unwrap();
+    let mut next = detail.clone();
+    next.turns.push(text_turn(2));
+    next.turns[2].blocks.push(image(b"second image"));
+    save_detail(root, &next, &[]);
+    assert!(!stored.exists());
+    assert_eq!(fs::read_dir(&attachments).unwrap().count(), 1);
 }

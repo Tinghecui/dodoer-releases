@@ -26,6 +26,8 @@ const transport = vi.hoisted(() => ({ call: vi.fn() }))
 
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ call: transport.call }),
+  // 门户网页版会问一次服务器开没开放电脑操作（#3495）
+  isDesktop: () => false,
 }))
 vi.mock("@/lib/cowork/info", () => ({
   useCoworkInfo: () => info.value,

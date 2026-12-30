@@ -57,6 +57,10 @@ import { useHideDesktopOnly } from "@/hooks/use-hide-desktop-only"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { SettingsPageUnavailable } from "@/components/cowork/settings-page-unavailable"
 import { useTeamAdminAccess } from "@/lib/cowork/admin"
+import {
+  askComputerServed,
+  subscribeComputerServed,
+} from "@/lib/computer/computer-api"
 import { useCoworkInfo, useCoworkInfoLoaded } from "@/lib/cowork/info"
 import { brandTitle } from "@/lib/cowork/brand"
 import { useDocumentTitle } from "@/lib/cowork/document-title"
@@ -250,17 +254,22 @@ interface SettingsShellProps {
  *
  * `account`：门户模式或在 iOS 壳里（#1986，和账户菜单 `CoworkAccountMenu`
  * 显示的条件一样）；不是时没有「账户」这一项。
+ *
+ * `computerUse`：网页版的服务器有没有开放电脑操作（#3495）。没开放时网页版
+ * 没有「电脑操作」这一项；桌面版不看它。
  */
 export function settingsNavItemsFor(
   env: TransportEnvironment,
   target: SettingsTarget = settingsTargetFor(env, null, null),
   mobile = false,
   teamAdmin = false,
-  account = false
+  account = false,
+  computerUse = true
 ): SettingsNavItem[] {
   return SETTINGS_NAV_ITEMS.filter(
     (item) =>
       !(item.labelKey === "web_service" && env === "web") &&
+      !(item.labelKey === "computer_use" && env === "web" && !computerUse) &&
       !(item.labelKey === "team_admin" && !teamAdmin) &&
       !(item.labelKey === "account" && !account) &&
       !(mobile && DESKTOP_ONLY_SETTINGS.has(item.labelKey)) &&
@@ -288,14 +297,20 @@ export function isSettingsPageHidden(
   target: SettingsTarget = settingsTargetFor(env, null, null),
   mobile = false,
   teamAdmin = false,
-  account = false
+  account = false,
+  computerUse = true
 ): boolean {
   const path = normalizePath(pathname)
   return (
     SETTINGS_NAV_ITEMS.some((item) => isNavPage(path, item.href)) &&
-    !settingsNavItemsFor(env, target, mobile, teamAdmin, account).some((item) =>
-      isNavPage(path, item.href)
-    )
+    !settingsNavItemsFor(
+      env,
+      target,
+      mobile,
+      teamAdmin,
+      account,
+      computerUse
+    ).some((item) => isNavPage(path, item.href))
   )
 }
 
@@ -305,6 +320,7 @@ function isNavPage(path: string, href: string): boolean {
 
 const TEAM_ADMIN_HREF = "/settings/team-admin"
 const ACCOUNT_HREF = "/settings/account"
+const COMPUTER_USE_HREF = "/settings/computer-use"
 
 function isWindowsRuntime(): boolean {
   if (typeof navigator === "undefined") return false
@@ -421,12 +437,41 @@ export function SettingsShell({ children }: SettingsShellProps) {
   )
 
   const env = detectEnvironment()
+  // 「电脑操作」（#3495）：门户模式的网页版，服务器没开放电脑操作时不列。
+  // 只在门户网页版问服务器；null 是还没问完（问不通算没开放），重连后
+  // 服务器改了口径时跟着变。
+  const askComputer = env === "web" && account
+  const [computerServed, setComputerServed] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (!askComputer) return
+    let live = true
+    const update = () =>
+      void askComputerServed().then((available) => {
+        if (live) setComputerServed(available)
+      })
+    update()
+    const unsubscribe = subscribeComputerServed(update)
+    return () => {
+      live = false
+      unsubscribe()
+    }
+  }, [askComputer])
+  // 网页版、服务器信息还没回来（又不在 iOS 壳里）时还不知道是不是门户，
+  // 门户网页版还没问完服务器时也不知道开没开放：先不列、不挂这一页，
+  // 免得先闪出来再拿掉（打开了的服务器问完再出现）。
+  const computerPending =
+    env === "web" &&
+    ((!account && !coworkInfoLoaded) ||
+      (askComputer && computerServed === null))
+  const computerUse =
+    !computerPending && (!askComputer || computerServed === true)
   const filteredNavItems = settingsNavItemsFor(
     env,
     target,
     hideDesktopOnly,
     teamAdmin,
-    account
+    account,
+    computerUse
   )
   // 打开设置后把导航里的每一页预取一次（#2740），切分类时不再等下载；
   // 导航里后来多出来的（团队管理、账户）出现时补上，已经预取过的不再取
@@ -445,7 +490,8 @@ export function SettingsShell({ children }: SettingsShellProps) {
     target,
     hideDesktopOnly,
     teamAdmin,
-    account
+    account,
+    computerUse
   )
   // 直接打开团队管理、status 还没探回来：先什么都不画，不闪「不可用」。
   // 「账户」同理：服务器信息还没回来、又不在 iOS 壳里时还不知道是不是门户。
@@ -454,11 +500,21 @@ export function SettingsShell({ children }: SettingsShellProps) {
       isNavPage(normalizedPathname, TEAM_ADMIN_HREF)) ||
     (!account &&
       !coworkInfoLoaded &&
-      isNavPage(normalizedPathname, ACCOUNT_HREF))
+      isNavPage(normalizedPathname, ACCOUNT_HREF)) ||
+    // 电脑操作同理：服务器信息或开没开放还没回话时不挂这一页、不闪「不可用」
+    (computerPending && isNavPage(normalizedPathname, COMPUTER_USE_HREF))
   // 只因为是手机才藏的页：说「请在电脑上使用」，不说「这里不可用」
   const pageDesktopOnly =
     pageHidden &&
-    !isSettingsPageHidden(pathname, env, target, false, teamAdmin, account)
+    !isSettingsPageHidden(
+      pathname,
+      env,
+      target,
+      false,
+      teamAdmin,
+      account,
+      computerUse
+    )
   const navGroups: { scope: SettingsScope; label: string }[] = [
     { scope: "app", label: appLabel },
     { scope: "server", label: serverLabel },

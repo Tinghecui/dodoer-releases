@@ -7,7 +7,7 @@ use std::io::{self, Write};
 /// gains a tool result, an image, usage or a completion time no longer matches
 /// its stored copy and is kept as a new version instead of being dropped.
 /// Synthesized clocks say nothing about a turn, so they are left out.
-fn fingerprint(turn: &MessageTurn, source: TimestampSource) -> io::Result<[u8; 32]> {
+pub(super) fn fingerprint(turn: &MessageTurn, source: TimestampSource) -> io::Result<[u8; 32]> {
     let mut value = serde_json::to_value(turn)?;
     let fields = value
         .as_object_mut()

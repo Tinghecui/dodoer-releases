@@ -40,6 +40,9 @@ pub mod capability {
     pub const WORKTREE: &str = "worktree";
     /// `cli_automations`, `cli_automation_run`, `cli_automation_run_get`.
     pub const AUTOMATIONS: &str = "automations";
+    /// Cowork fork: `cli_automation_set_enabled`, `cli_automation_runs` —
+    /// `codeg-cli automations enable|disable|runs`.
+    pub const AUTOMATION_CONTROL: &str = "automation_control";
     /// `cli_agent_install`, `cli_agent_install_get`.
     pub const AGENT_INSTALL: &str = "agent_install";
     /// `outputSchema` in `cli_run_start`, and `structured_output` in the
@@ -396,6 +399,77 @@ impl AutomationRunState {
     pub fn is_over(&self) -> bool {
         self.status != "running"
     }
+}
+
+/// Cowork fork: `POST /api/cli_automation_set_enabled` — switch an automation
+/// on or off, as its switch on the Automations page does. Answered with the
+/// automation as `cli_automations` lists it (its `next_run_at` recomputed when
+/// switched on, cleared when switched off).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationSetEnabledRequest {
+    pub automation_id: i32,
+    pub enabled: bool,
+}
+
+/// How many runs `cli_automation_runs` answers with when not told.
+pub const AUTOMATION_RUNS_DEFAULT_LIMIT: u32 = 20;
+/// The most it answers with at once; a bigger `limit` is read as this.
+pub const AUTOMATION_RUNS_MAX_LIMIT: u32 = 200;
+
+/// Cowork fork: `POST /api/cli_automation_runs` — an automation's runs,
+/// newest first. Page back with `beforeRunId` set to the last answer's
+/// `next_before_run_id`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationRunsRequest {
+    pub automation_id: i32,
+    /// Default [`AUTOMATION_RUNS_DEFAULT_LIMIT`], at most
+    /// [`AUTOMATION_RUNS_MAX_LIMIT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Only runs older than this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_run_id: Option<i32>,
+}
+
+/// One past or running automation run, as `cli_automation_runs` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationRunEntry {
+    pub run_id: i32,
+    /// `running`, `succeeded`, `failed`, `cancelled` or `skipped`.
+    pub status: String,
+    /// `schedule` or `manual`.
+    pub trigger: String,
+    /// RFC 3339, like every time below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    pub created_at: String,
+    pub conversation_id: Option<i32>,
+    pub link: Option<String>,
+    pub stop_reason: Option<String>,
+    pub error: Option<String>,
+    /// The agent's last reply (or, for an `enqueue_task` run, which task it
+    /// queued), whole.
+    pub summary: Option<String>,
+}
+
+/// The answer to `cli_automation_runs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationRunsResponse {
+    pub v: u32,
+    /// `"automation_runs"`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub automation_id: i32,
+    pub runs: Vec<AutomationRunEntry>,
+    /// Set when there may be older runs: ask again with `beforeRunId` = this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_before_run_id: Option<i32>,
 }
 
 /// `POST /api/cli_agent_install` — install an agent, or join its install in

@@ -534,6 +534,7 @@ impl CliRunService {
             capability::RUN_LOOKUP.to_string(),
             capability::WORKTREE.to_string(),
             capability::AUTOMATIONS.to_string(),
+            capability::AUTOMATION_CONTROL.to_string(),
             capability::AGENT_INSTALL.to_string(),
             capability::OUTPUT_SCHEMA.to_string(),
             capability::TAXONOMY.to_string(),
@@ -2781,6 +2782,23 @@ impl CliRunService {
         req: &wire::AutomationRunGetRequest,
     ) -> Result<wire::AutomationRunState, CliError> {
         super::automations::get_waiting(&self.db, req).await
+    }
+
+    /// Cowork fork: `codeg-cli automations enable|disable`.
+    pub async fn automation_set_enabled(
+        &self,
+        req: &wire::AutomationSetEnabledRequest,
+    ) -> Result<wire::AutomationEntry, CliError> {
+        super::automations::set_enabled(&self.db, &self.emitter, req.automation_id, req.enabled)
+            .await
+    }
+
+    /// Cowork fork: `codeg-cli automations runs`.
+    pub async fn automation_runs(
+        &self,
+        req: &wire::AutomationRunsRequest,
+    ) -> Result<wire::AutomationRunsResponse, CliError> {
+        super::automations::runs(&self.db, req).await
     }
 
     pub fn agent_install(

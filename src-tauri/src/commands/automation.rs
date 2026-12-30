@@ -54,6 +54,17 @@ pub async fn automation_runs_core(
     automation_service::list_runs(&db.conn, automation_id, limit).await
 }
 
+/// One page of an automation's runs, newest first, older than `before_run_id`
+/// when given (`codeg-cli automations runs`, `list_automation_runs`).
+pub async fn automation_runs_page_core(
+    db: &AppDatabase,
+    automation_id: i32,
+    limit: u64,
+    before_run_id: Option<i32>,
+) -> Result<Vec<AutomationRunInfo>, DbError> {
+    automation_service::list_runs_page(&db.conn, automation_id, limit, before_run_id).await
+}
+
 pub async fn automation_create_core(
     emitter: &EventEmitter,
     db: &AppDatabase,

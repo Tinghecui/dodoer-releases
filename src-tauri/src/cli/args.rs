@@ -426,6 +426,45 @@ pub enum AutomationsAction {
     List(ListArgs),
     /// Run an automation now, as its Run now button does.
     Run(AutomationRunArgs),
+    /// Switch an automation on, as its switch on the Automations page does
+    /// (a schedule then gets its next fire time).
+    Enable(AutomationToggleArgs),
+    /// Switch an automation off: it no longer fires on its schedule.
+    Disable(AutomationToggleArgs),
+    /// An automation's runs, newest first: status, trigger, times, session,
+    /// stop reason, error and the start of its summary.
+    Runs(AutomationRunsArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AutomationToggleArgs {
+    /// The automation's id (`codeg-cli automations`).
+    #[arg(value_name = "ID")]
+    pub id: i32,
+
+    /// Print JSON instead of a line.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct AutomationRunsArgs {
+    /// The automation's id (`codeg-cli automations`).
+    #[arg(value_name = "ID")]
+    pub id: i32,
+
+    /// How many runs, newest first (default 20, at most 200).
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=200))]
+    pub limit: Option<u32>,
+
+    /// Only runs older than this run id (the next page: the last run id of
+    /// the one before).
+    #[arg(long, value_name = "RUN_ID")]
+    pub before: Option<i32>,
+
+    /// Print JSON (the whole answer, summaries in full) instead of a table.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -1056,6 +1095,87 @@ mod tests {
                 .exit_code(),
             2
         );
+    }
+
+    #[test]
+    fn automations_switch_on_off_and_list_runs() {
+        for (word, on) in [("enable", true), ("disable", false)] {
+            match parse(&["automations", word, "7", "--json"])
+                .unwrap()
+                .command
+            {
+                Some(Command::Automations(AutomationsArgs {
+                    action: Some(AutomationsAction::Enable(t)),
+                    ..
+                })) if on => {
+                    assert_eq!(t.id, 7);
+                    assert!(t.json);
+                }
+                Some(Command::Automations(AutomationsArgs {
+                    action: Some(AutomationsAction::Disable(t)),
+                    ..
+                })) if !on => {
+                    assert_eq!(t.id, 7);
+                    assert!(t.json);
+                }
+                other => panic!("{word}: {other:?}"),
+            }
+            // An id is required, and a number.
+            assert_eq!(parse(&["automations", word]).unwrap_err().exit_code(), 2);
+            assert_eq!(
+                parse(&["automations", word, "seven"])
+                    .unwrap_err()
+                    .exit_code(),
+                2
+            );
+        }
+        match parse(&["automations", "runs", "3"]).unwrap().command {
+            Some(Command::Automations(AutomationsArgs {
+                action: Some(AutomationsAction::Runs(r)),
+                ..
+            })) => {
+                assert_eq!(r.id, 3);
+                assert_eq!(r.limit, None);
+                assert_eq!(r.before, None);
+                assert!(!r.json);
+            }
+            other => panic!("{other:?}"),
+        }
+        match parse(&[
+            "automations",
+            "runs",
+            "3",
+            "--limit",
+            "5",
+            "--before",
+            "40",
+            "--json",
+        ])
+        .unwrap()
+        .command
+        {
+            Some(Command::Automations(AutomationsArgs {
+                action: Some(AutomationsAction::Runs(r)),
+                ..
+            })) => {
+                assert_eq!(r.limit, Some(5));
+                assert_eq!(r.before, Some(40));
+                assert!(r.json);
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in ["0", "201", "-1", "many"] {
+            assert_eq!(
+                parse(&["automations", "runs", "3", "--limit", bad])
+                    .unwrap_err()
+                    .exit_code(),
+                2,
+                "--limit {bad}"
+            );
+        }
+        // Reading the database is all they do: fine with --standalone.
+        assert!(parse(&["--standalone", "automations", "disable", "3"]).is_ok());
+        assert!(parse(&["--standalone", "automations", "runs", "3"]).is_ok());
     }
 
     #[test]

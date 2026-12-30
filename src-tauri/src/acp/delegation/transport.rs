@@ -60,7 +60,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::acp::chat_authoring::{NewAutomationSpec, NewWorkTaskSpec};
+use crate::acp::chat_authoring::{AutomationControlOp, NewAutomationSpec, NewWorkTaskSpec};
 use crate::acp::question::QuestionSpec;
 
 /// One delegation call's worth of input forwarded from the companion to the
@@ -283,6 +283,18 @@ pub struct BrokerCreateAutomationRequest {
     pub spec: NewAutomationSpec,
 }
 
+/// Cowork fork: list automations, switch one on or off, or list its runs.
+/// Backs `list_automations` / `set_automation_enabled` /
+/// `list_automation_runs`; authenticated by the per-launch `token` like
+/// `create_automation`, and, like it, not scoped to the caller's project.
+/// Answered with a serialized
+/// [`crate::acp::chat_authoring::AutomationControlAnswer`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerAutomationControlRequest {
+    pub token: String,
+    pub op: AutomationControlOp,
+}
+
 /// Queue a task on the work-task board from the chat the caller is in. Backs the
 /// `create_work_task` MCP tool; same token scoping as the automation arm.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -484,6 +496,8 @@ pub enum BrokerMessage {
     SubmitResult(BrokerSubmitResultRequest),
     CreateAutomation(BrokerCreateAutomationRequest),
     CreateWorkTask(BrokerCreateWorkTaskRequest),
+    /// Cowork fork: the automation-control tools beside `create_automation`.
+    AutomationControl(BrokerAutomationControlRequest),
     BrowserTabs(BrokerBrowserTabsRequest),
     BrowserSnapshot(BrokerBrowserSnapshotRequest),
     BrowserAct(BrokerBrowserActRequest),
@@ -986,6 +1000,15 @@ pub async fn client_create_automation_round_trip(
     req: &BrokerCreateAutomationRequest,
 ) -> io::Result<BrokerResponse> {
     message_round_trip(socket_path, &BrokerMessage::CreateAutomation(req.clone())).await
+}
+
+/// Dispatch an automation-control request and read back the serialized
+/// [`crate::acp::chat_authoring::AutomationControlAnswer`].
+pub async fn client_automation_control_round_trip(
+    socket_path: &str,
+    req: &BrokerAutomationControlRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::AutomationControl(req.clone())).await
 }
 
 /// Dispatch a `create_work_task` request and read back the serialized

@@ -13,13 +13,14 @@ use tokio::time::Instant;
 
 use crate::cli_run::wire::{
     capability, AgentInstallGetRequest, AgentInstallRequest, AgentInstallState, AutomationEntry,
-    AutomationRunGetRequest, AutomationRunRequest, AutomationRunState, Subtype,
+    AutomationRunEntry, AutomationRunGetRequest, AutomationRunRequest, AutomationRunState,
+    AutomationRunsRequest, AutomationRunsResponse, AutomationSetEnabledRequest, Subtype,
     STILL_RUNNING_EXIT_CODE,
 };
 
 use super::args::{
-    AgentInstallArgs, AutomationRunArgs, AutomationsAction, AutomationsArgs, GlobalArgs,
-    OutputFormat,
+    AgentInstallArgs, AutomationRunArgs, AutomationRunsArgs, AutomationToggleArgs,
+    AutomationsAction, AutomationsArgs, GlobalArgs, OutputFormat,
 };
 use super::connect::{self, Connection, Env};
 use super::follow::{follow, LOOK_SLACK};
@@ -180,7 +181,174 @@ pub async fn automations(global: &GlobalArgs, args: &AutomationsArgs, env: &Env)
             list(global, args.json || list_args.json, env).await
         }
         Some(AutomationsAction::Run(run_args)) => run(global, run_args, env).await,
+        Some(AutomationsAction::Enable(t)) => set_enabled(global, t, true, env).await,
+        Some(AutomationsAction::Disable(t)) => set_enabled(global, t, false, env).await,
+        Some(AutomationsAction::Runs(runs_args)) => runs(global, runs_args, env).await,
     }
+}
+
+/// `automations enable|disable ID`: the automation as it stands after.
+async fn set_enabled(
+    global: &GlobalArgs,
+    args: &AutomationToggleArgs,
+    enabled: bool,
+    env: &Env,
+) -> i32 {
+    let out = Output::new(format(args.json), global);
+    let what = if enabled { "enable" } else { "disable" };
+    let switched = async {
+        let (conn, _) = connect::connect(global, env).await?;
+        needs(
+            &conn,
+            capability::AUTOMATION_CONTROL,
+            &format!("{what} automations"),
+        )?;
+        conn.post::<_, AutomationEntry>(
+            "cli_automation_set_enabled",
+            &AutomationSetEnabledRequest {
+                automation_id: args.id,
+                enabled,
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    };
+    let automation = match switched.await {
+        Ok(a) => a,
+        Err(f) => {
+            out.failure(&f, &RunRef::default());
+            return f.exit_code();
+        }
+    };
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&automation).expect("serializes")
+        );
+        return 0;
+    }
+    let next = match (&automation.next_run_at, automation.enabled) {
+        (Some(at), _) => format!("; next run {at}"),
+        (None, true) => "; it runs when started (no schedule)".to_string(),
+        (None, false) => String::new(),
+    };
+    println!(
+        "automation {} ({}): {}{next}",
+        automation.id,
+        automation.name,
+        if automation.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
+    0
+}
+
+/// How much of a run's summary the `runs` table shows.
+const SUMMARY_PREVIEW_CHARS: usize = 80;
+
+/// `automations runs ID`: a page of the automation's runs, newest first.
+async fn runs(global: &GlobalArgs, args: &AutomationRunsArgs, env: &Env) -> i32 {
+    let out = Output::new(format(args.json), global);
+    let listed = async {
+        let (conn, _) = connect::connect(global, env).await?;
+        needs(
+            &conn,
+            capability::AUTOMATION_CONTROL,
+            "list automation runs",
+        )?;
+        conn.post::<_, AutomationRunsResponse>(
+            "cli_automation_runs",
+            &AutomationRunsRequest {
+                automation_id: args.id,
+                limit: args.limit,
+                before_run_id: args.before,
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    };
+    let page = match listed.await {
+        Ok(p) => p,
+        Err(f) => {
+            out.failure(&f, &RunRef::default());
+            return f.exit_code();
+        }
+    };
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&page).expect("serializes")
+        );
+        return 0;
+    }
+    if page.runs.is_empty() {
+        match args.before {
+            // A page asked for past the last full one.
+            Some(before) => println!(
+                "automation {} has no runs older than run {before}",
+                page.automation_id
+            ),
+            None => println!("automation {} has no runs yet", page.automation_id),
+        }
+        return 0;
+    }
+    for line in runs_table(&page.runs) {
+        println!("{line}");
+    }
+    if let Some(before) = page.next_before_run_id {
+        out.note(&format!(
+            "codeg-cli: older runs: codeg-cli automations runs {} --before {before}",
+            page.automation_id
+        ));
+    }
+    0
+}
+
+/// The `runs` table: one line per run, then its error and the start of its
+/// summary indented under it.
+fn runs_table(runs: &[AutomationRunEntry]) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{:>6}  {:9}  {:8}  {:25}  {:25}  {:>7}  STOP",
+        "RUN", "STATUS", "TRIGGER", "STARTED", "ENDED", "SESSION"
+    )];
+    for r in runs {
+        lines.push(format!(
+            "{:>6}  {:9}  {:8}  {:25}  {:25}  {:>7}  {}",
+            r.run_id,
+            r.status,
+            r.trigger,
+            r.started_at.as_deref().unwrap_or("-"),
+            r.ended_at.as_deref().unwrap_or("-"),
+            r.conversation_id
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "-".into()),
+            r.stop_reason.as_deref().unwrap_or("-"),
+        ));
+        if let Some(error) = r.error.as_deref().filter(|e| !e.trim().is_empty()) {
+            lines.push(format!("        error: {}", one_line(error, usize::MAX)));
+        }
+        if let Some(summary) = r.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+            lines.push(format!(
+                "        summary: {}",
+                one_line(summary, SUMMARY_PREVIEW_CHARS)
+            ));
+        }
+    }
+    lines
+}
+
+/// `text` on one line — its whitespace runs folded to a space — cut to
+/// `max` characters with an ellipsis.
+fn one_line(text: &str, max: usize) -> String {
+    let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if folded.chars().count() <= max {
+        return folded;
+    }
+    let mut cut: String = folded.chars().take(max).collect();
+    cut.push('…');
+    cut
 }
 
 async fn list(global: &GlobalArgs, json: bool, env: &Env) -> i32 {
@@ -322,5 +490,60 @@ fn report_run(out: &Output, json: bool, state: &AutomationRunState, waited: bool
     ));
     if let Some(error) = &state.error {
         out.error_lines(error, &[]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(id: i32, error: Option<&str>, summary: Option<&str>) -> AutomationRunEntry {
+        AutomationRunEntry {
+            run_id: id,
+            status: "failed".into(),
+            trigger: "schedule".into(),
+            scheduled_for: None,
+            started_at: Some("2026-12-30T03:00:00+00:00".into()),
+            ended_at: None,
+            created_at: "2026-12-30T03:00:00+00:00".into(),
+            conversation_id: Some(214),
+            link: Some("codeg://session/214".into()),
+            stop_reason: Some("error".into()),
+            error: error.map(str::to_owned),
+            summary: summary.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_runs_table_shows_errors_and_the_start_of_summaries() {
+        let long = "word ".repeat(100);
+        let lines = runs_table(&[
+            run(15, Some("agent exited:\n  out of memory"), Some(&long)),
+            run(14, None, None),
+        ]);
+        assert!(lines[0].starts_with("   RUN  STATUS"), "{}", lines[0]);
+        assert!(lines[1].contains("    15  failed"), "{}", lines[1]);
+        assert!(lines[1].contains("214"), "{}", lines[1]);
+        assert!(lines[1].ends_with("error"), "{}", lines[1]);
+        assert_eq!(lines[2], "        error: agent exited: out of memory");
+        assert!(lines[3].starts_with("        summary: word word"));
+        assert!(lines[3].ends_with('…'));
+        assert_eq!(
+            lines[3]
+                .trim_start_matches("        summary: ")
+                .chars()
+                .count(),
+            SUMMARY_PREVIEW_CHARS + 1
+        );
+        // A run with neither gets one line, and the ended time reads as "-".
+        assert_eq!(lines.len(), 5);
+        assert!(lines[4].contains("    14  failed"));
+    }
+
+    #[test]
+    fn one_line_folds_whitespace_and_cuts_on_characters() {
+        assert_eq!(one_line("a\n\n b\tc", 10), "a b c");
+        assert_eq!(one_line("每日构建检查", 3), "每日构…");
+        assert_eq!(one_line("short", 5), "short");
     }
 }

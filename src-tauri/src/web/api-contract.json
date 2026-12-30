@@ -170,6 +170,8 @@
     "POST /api/cli_assistants": "codeg-cli（cli_run/http.rs）",
     "POST /api/cli_automation_run": "codeg-cli（cli_run/http.rs）",
     "POST /api/cli_automation_run_get": "codeg-cli（cli_run/http.rs）",
+    "POST /api/cli_automation_runs": "codeg-cli（cli_run/http.rs）",
+    "POST /api/cli_automation_set_enabled": "codeg-cli（cli_run/http.rs）",
     "POST /api/cli_automations": "codeg-cli（cli_run/http.rs）",
     "POST /api/cli_hello": "codeg-cli（cli_run/http.rs）",
     "GET /api/cli_host_check": "ssh 连之前的 desktop check（codeg-cli，web/host_tunnel.rs）",

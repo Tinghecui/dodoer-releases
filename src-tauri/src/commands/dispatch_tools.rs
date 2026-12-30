@@ -1056,10 +1056,10 @@ async fn recorded_dispatch_tag(conn: &DatabaseConnection) -> Result<Option<i32>,
         .and_then(|raw| raw.trim().parse::<i32>().ok()))
 }
 
-/// 巡检名单：带「调度」标签的、没删除的普通会话（`kind = regular`、不是子会话），
-/// 调度员文件夹里的对话就算被手动打了标签也不算。从小到大。
+/// 巡检名单：带「调度」标签的、没删除的会话（普通会话和 Chat 会话，不是子会话、
+/// 不是 Loop），调度员文件夹里的对话就算被手动打了标签也不算。从小到大。
 pub async fn watched_session_ids(conn: &DatabaseConnection) -> Result<Vec<i32>, String> {
-    use crate::db::entities::conversation::{self as conv_entity, ConversationKind};
+    use crate::db::entities::conversation as conv_entity;
     let Some(tag_id) = recorded_dispatch_tag(conn).await? else {
         return Ok(Vec::new());
     };
@@ -1087,7 +1087,7 @@ pub async fn watched_session_ids(conn: &DatabaseConnection) -> Result<Vec<i32>, 
     let mut out: Vec<i32> = rows
         .into_iter()
         .filter(|r| {
-            r.kind == ConversationKind::Regular
+            watchable_kind(&r.kind)
                 && r.parent_id.is_none()
                 && !dispatcher_folders.contains(&r.folder_id)
         })
@@ -1124,10 +1124,19 @@ async fn watch_refusal(conn: &DatabaseConnection, caller: i32, id: i32) -> Optio
     if row.parent_id.is_some() || row.kind == ConversationKind::Delegate {
         return Some("it is a delegated sub-session; watch its parent session instead".to_string());
     }
-    if row.kind != ConversationKind::Regular {
-        return Some("it is not an ordinary session".to_string());
+    if !watchable_kind(&row.kind) {
+        return Some("it is a Loop session, which codeg cannot watch".to_string());
     }
     None
+}
+
+/// 能进巡检名单的会话种类：普通会话和 Chat 会话。Chat 会话只是开在
+/// `chat-sessions/` 下的临时目录里，连接和状态机和普通会话一样，`send_to_session`
+/// 也能发给它（还会打「调度」标签），名单不认它就成了「有标签、永远不盯」。
+/// Loop 由自己的进度文件推动、不走一轮一轮的状态，委托子会话跟着父会话报。
+fn watchable_kind(kind: &crate::db::entities::conversation::ConversationKind) -> bool {
+    use crate::db::entities::conversation::ConversationKind;
+    matches!(kind, ConversationKind::Regular | ConversationKind::Chat)
 }
 
 /// 给会话打上「调度」标签（已经有就不动），并广播给侧栏。
@@ -1799,6 +1808,18 @@ mod tests {
         assert_ne!(row.folder_id, folder_id, "opened in the worktree folder");
         assert_eq!(row.git_branch.as_deref(), Some("aiqa/flow-k"));
         assert_eq!(started.project.path, wt_path);
+        // #2659：开在工作树里的会话照样带「调度」标签、进巡检名单；广播给侧栏的是
+        // 工作树那个文件夹，而且是打好标签以后才广播。
+        let tag = ensure_dispatch_tag(&db, &EventEmitter::Noop).await.unwrap();
+        assert!(row.tag_ids.contains(&tag), "{:?}", row.tag_ids);
+        assert_eq!(
+            watched_session_ids(&db.conn).await.unwrap(),
+            vec![started.session_id]
+        );
+        assert_eq!(
+            *launcher.announced.lock().await,
+            vec![(row.folder_id, started.session_id)]
+        );
     }
 
     /// #2111：没给 `branch` 时起一个 `dispatch/` 开头的新分支；不是 git 仓库的
@@ -2632,6 +2653,51 @@ mod tests {
             "{}",
             partly.text
         );
+    }
+
+    /// Chat 会话（开在 `chat-sessions/` 临时目录里的）和普通会话一样能盯：`add`
+    /// 进名单、`remove` 出名单，侧栏直接打的标签也算。Loop 会话照旧拒绝，打了标签
+    /// 也不进名单。
+    #[tokio::test]
+    async fn chat_sessions_can_be_watched_and_loops_cannot() {
+        let f = watch_fixture().await;
+        let chat_folder = seed_folder(&f.db, "/tmp/data/chat-sessions/2026-12-30/abc").await;
+        set_folder(&f.db, chat_folder, |am| am.kind = Set(FolderKind::Chat)).await;
+        let chat = seed_conversation(&f.db, chat_folder, AgentType::ClaudeCode).await;
+        f.edit(chat, |am| am.kind = Set(ConversationKind::Chat))
+            .await;
+        let tagged_chat = seed_conversation(&f.db, chat_folder, AgentType::ClaudeCode).await;
+        f.edit(tagged_chat, |am| am.kind = Set(ConversationKind::Chat))
+            .await;
+        let looped = f.session().await;
+        f.edit(looped, |am| am.kind = Set(ConversationKind::Loop))
+            .await;
+
+        let out = f.watch(&[chat, looped], &[]).await.expect("watch");
+        assert_eq!(out.added, vec![chat]);
+        assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+        assert_eq!(out.refused[0].session_id, looped);
+        assert!(out.refused[0].reason.contains("Loop"), "{:?}", out.refused);
+        assert_eq!(
+            out.sessions
+                .iter()
+                .map(|s| s.session_id)
+                .collect::<Vec<_>>(),
+            vec![chat]
+        );
+        let row = conversation_service::get_by_id(&f.db.conn, looped)
+            .await
+            .unwrap();
+        assert!(row.tag_ids.is_empty(), "a refused Loop is not tagged");
+
+        // 侧栏直接打的标签（或 send_to_session 打的）：Chat 进名单，Loop 不进。
+        f.tag(tagged_chat).await;
+        f.tag(looped).await;
+        assert_eq!(f.watched().await, vec![chat, tagged_chat]);
+
+        let out = f.watch(&[], &[chat]).await.expect("remove");
+        assert_eq!(out.removed, vec![chat]);
+        assert_eq!(f.watched().await, vec![tagged_chat]);
     }
 
     /// 每个列表最多 50 个；同一个编号不能又加又减。整次调用拒绝，什么都不改。

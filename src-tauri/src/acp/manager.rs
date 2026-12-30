@@ -502,10 +502,13 @@ pub(crate) const DIRECT_USER_EXCERPT_CHARS: usize = 200;
 /// 「〔来自调度员〕」或「〔巡检〕」开头就算。算的话给出要记的前
 /// [`DIRECT_USER_EXCERPT_CHARS`] 个字符（按字符截），不算是 `None`。
 /// 用户自己手打这两个前缀的会被当成不是亲自说的，可以接受（#1993 已定的决定 4）。
+/// 维护会话的斜杠命令（[`is_housekeeping_slash_command`]，如 `/compact`、`/model opus`）
+/// 也不算。
 pub(crate) fn direct_user_excerpt_of_text(text: &str) -> Option<String> {
     let text = text.trim_start();
     if text.starts_with(crate::commands::dispatch_tools::FROM_DISPATCHER)
         || text.starts_with(crate::commands::dispatch_watch::WATCH_MARK)
+        || is_housekeeping_slash_command(text)
     {
         return None;
     }
@@ -515,6 +518,45 @@ pub(crate) fn direct_user_excerpt_of_text(text: &str) -> Option<String> {
             .take(DIRECT_USER_EXCERPT_CHARS)
             .collect(),
     )
+}
+
+/// 只维护会话、不给智能体派活的斜杠命令（命令名，不带 `/`）。用户发这些不算亲自
+/// 接手会话：调度员排着的消息照发，`send_to_session` 也不挡。
+///
+/// 用白名单而不是「所有以 `/` 开头的」：用户自定义的命令（`.claude/commands/` 里的
+/// `/foo`）和 `/init`、`/review` 这类内置命令是在下任务，要算接手；以 `/` 开头的
+/// 普通文字（`/home/x 这个文件…`）也要算。`/clear`、`/new`、`/reset` 只清空上下文，
+/// 也不算接手（不另外告诉调度员）。见 `.cowork/journal/2026-12-30-slash-commands-not-takeover.md`。
+pub(crate) const HOUSEKEEPING_SLASH_COMMANDS: &[&str] = &[
+    "compact",
+    "model",
+    "clear",
+    "new",
+    "reset",
+    "context",
+    "cost",
+    "usage",
+    "status",
+    "help",
+    "config",
+    "mcp",
+    "doctor",
+    "permissions",
+    "approvals",
+];
+
+/// `text`（已去掉开头空白）是不是一条维护会话的斜杠命令：以 `/` 开头，`/` 后面到第一个
+/// 空白为止的命令名（不分大小写）在 [`HOUSEKEEPING_SLASH_COMMANDS`] 里。命令后面跟什么
+/// 参数都行（`/compact 保留登录页的讨论`、`/model opus`）；命令名后面直接接别的字
+/// （`/model/x`、`/compact保留`）不算。
+fn is_housekeeping_slash_command(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('/') else {
+        return false;
+    };
+    let name = rest.split(char::is_whitespace).next().unwrap_or("");
+    HOUSEKEEPING_SLASH_COMMANDS
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
 }
 
 /// #1993：一个 prompt 看第一个文字块（附件、引用排在前面也没关系）；一个文字块
@@ -10446,6 +10488,75 @@ mod tests {
         }
     }
 
+    /// 用户发维护会话的斜杠命令（`/compact`、`/model opus`、`/clear`……）只是在维护会话，
+    /// 不算亲自接手：照常发出去，但不记时间、不记原文。
+    #[tokio::test]
+    async fn housekeeping_slash_commands_are_not_direct_user() {
+        for (conn_id, text) in [
+            ("conn-du-compact", "/compact"),
+            ("conn-du-compact-args", "  /compact 保留登录页的讨论"),
+            ("conn-du-compact-nl", "/compact\n只留结论"),
+            ("conn-du-model", "/model opus"),
+            ("conn-du-model-case", "/Model opus"),
+            ("conn-du-clear", "/clear"),
+            ("conn-du-context", "/context"),
+            ("conn-du-cost", "/cost"),
+        ] {
+            let state = direct_user_after_linked_send(conn_id, text.into()).await;
+            let s = state.read().await;
+            assert!(s.turn_in_flight, "{text}: the prompt was still sent");
+            assert_eq!(s.last_direct_user_at, None, "{text}");
+            assert_eq!(s.last_direct_user_excerpt, None, "{text}");
+        }
+    }
+
+    /// 自定义命令（`.claude/commands/` 里的）、下任务的内置命令、以 `/` 开头的路径、
+    /// 命令名后面直接接字的，都还算用户亲自说话。
+    #[test]
+    fn other_slash_texts_are_still_direct_user() {
+        for text in [
+            "/fix-login 按新接口改",
+            "/init",
+            "/review",
+            "/home/x/notes.md 这个文件看一下",
+            "/model/x 是什么",
+            "/compact保留登录页",
+            "/",
+            "看一下 /compact 的效果",
+        ] {
+            assert_eq!(
+                direct_user_excerpt_of_text(text).as_deref(),
+                Some(text),
+                "{text}"
+            );
+        }
+        // 附件排在前面、第一个文字块是维护命令：也不算。
+        let blocks = vec![
+            PromptInputBlock::Image {
+                data: String::new(),
+                mime_type: "image/png".into(),
+                uri: None,
+            },
+            PromptInputBlock::Text {
+                text: "/compact".into(),
+            },
+        ];
+        assert_eq!(direct_user_excerpt(&blocks), None);
+    }
+
+    /// 之前亲自说过话的记录，不会被之后的 `/compact` 盖掉或清掉。
+    #[tokio::test]
+    async fn a_slash_command_keeps_the_earlier_direct_user_record() {
+        let state = direct_user_after_linked_send("conn-du-keep", "我自己来".into()).await;
+        let earlier = state.read().await.last_direct_user_at;
+        assert!(earlier.is_some());
+        let direct_user = direct_user_excerpt_of_text("/compact");
+        record_direct_user(&state, direct_user).await;
+        let s = state.read().await;
+        assert_eq!(s.last_direct_user_at, earlier);
+        assert_eq!(s.last_direct_user_excerpt.as_deref(), Some("我自己来"));
+    }
+
     /// #1993：委托子会话的 prompt 不算用户亲自发的。
     #[tokio::test]
     async fn delegated_child_prompts_are_not_direct_user() {
@@ -14619,6 +14730,11 @@ mod tests {
         assert_eq!(state.read().await.last_direct_user_at, None);
         state.write().await.turn_in_flight = true;
         mgr.submit_feedback("c1", format!("{FROM_DISPATCHER}\n先别动数据库"), None)
+            .await
+            .unwrap();
+        assert_eq!(state.read().await.last_direct_user_at, None);
+        // 插一句维护会话的斜杠命令也不记。
+        mgr.submit_feedback("c1", "/compact".into(), None)
             .await
             .unwrap();
         assert_eq!(state.read().await.last_direct_user_at, None);

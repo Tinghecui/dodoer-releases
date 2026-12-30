@@ -23,6 +23,7 @@ use tokio::sync::Mutex;
 use tokio::time::MissedTickBehavior;
 
 use crate::acp::manager::{ConnectionManager, FirstTurn, FIRST_TURN_TIMEOUT};
+use crate::acp::session_state::SessionState;
 use crate::acp::types::{AcpEvent, EventEnvelope};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
@@ -59,6 +60,9 @@ const RUN_RETENTION_DAYS: i64 = 30;
 
 mod resume_hold;
 mod run_prompt;
+
+#[cfg(test)]
+mod ended_error_tests;
 
 static ENGINE: OnceLock<Arc<AutomationEngine>> = OnceLock::new();
 
@@ -103,6 +107,11 @@ pub struct AutomationEngine {
     /// 之前没了时 `launch` 要换一条新连接重发，中间旧连接已经不在、会话行可能已经
     /// 被标成已取消：对账（`reconcile_once`）这时不能拿它结算这一次运行。
     launching: Arc<std::sync::Mutex<HashSet<i32>>>,
+    /// 每次运行用过的连接的状态，按连接号。连接一结束就从 manager 的表里摘掉了，
+    /// 可它收尾时报的错（`last_error`，握手失败、进程中途死、传输断）就在这份
+    /// 状态里：结算时从这里读，写进 `automation_run.error`（见
+    /// [`Self::ended_connection_error`]）。对账时按 `index` 清掉不再跟踪的。
+    conn_states: ConnStates,
     /// Held for the engine's lifetime: an exclusive advisory lock on the DB's
     /// sidecar lock file. The engine is only ever built while holding this lock
     /// (see [`build_engine`]), so its mere existence proves this process is the
@@ -136,6 +145,35 @@ impl Drop for LaunchingGuard {
         if let Ok(mut runs) = self.set.lock() {
             runs.remove(&self.run_id);
         }
+    }
+}
+
+type ConnStates = std::sync::Mutex<HashMap<String, Arc<tokio::sync::RwLock<SessionState>>>>;
+
+/// 运行结束时连接留下的样子：收尾报的错，或者没报错时它停在哪。
+#[derive(Debug, Default)]
+struct EndedConnection {
+    /// 连接最后报的错，已打码、截短（[`crate::acp::terminal_error::run_error_text`]）。
+    error: Option<String>,
+    /// 没报错时写进通用话的线索：连接最后的状态、拿没拿到会话。
+    last_status: Option<String>,
+}
+
+impl EndedConnection {
+    /// 运行失败时写进 `automation_run.error` 的话。`fallback` 是以前写死的那句通用话，
+    /// 只在连接没报错时用，后面带上连接和会话最后的状态。
+    fn run_error(&self, fallback: &str, conversation_status: Option<&str>) -> String {
+        if let Some(error) = &self.error {
+            return format!("the agent's connection ended with an error: {error}");
+        }
+        let mut clues = vec!["no error was reported".to_string()];
+        if let Some(status) = conversation_status {
+            clues.push(format!("conversation status: {status}"));
+        }
+        if let Some(status) = &self.last_status {
+            clues.push(status.clone());
+        }
+        format!("{fallback} ({})", clues.join("; "))
     }
 }
 
@@ -194,6 +232,7 @@ pub fn build_engine(
         root_locks: Arc::new(Mutex::new(HashMap::new())),
         resume_holds: Default::default(),
         launching: Default::default(),
+        conn_states: Default::default(),
         _engine_lock: engine_lock,
     });
     let _ = ENGINE.set(engine.clone());
@@ -548,6 +587,11 @@ impl AutomationEngine {
             )
             .await
             .map_err(|e| e.to_string())?;
+        // 一起来就登记：建会话行、锁标题这段空档里进程就可能没了，那时连接已经从
+        // manager 的表里摘掉，再取就晚了。
+        if let Some(state) = self.manager.get_state(&conn_id).await {
+            self.remember_state(&conn_id, state);
+        }
 
         // Create the conversation row, then adopt it in send_prompt (Branch A).
         // Named after the AUTOMATION, not its prompt — the same name the
@@ -627,6 +671,9 @@ impl AutomationEngine {
         loop {
             // 发之前取：连接结束后就从表里摘掉了。
             let state = self.manager.get_state(&conn_id).await;
+            if let Some(state) = &state {
+                self.remember_state(&conn_id, state.clone());
+            }
             if let Err(e) = self
                 .manager
                 .send_prompt_linked_with_message_id(
@@ -640,6 +687,15 @@ impl AutomationEngine {
                 )
                 .await
             {
+                // 发不出去多半是连接已经没了（`ConnectionNotFound`、`ProcessExited`）：
+                // 它收尾时报的错才是原因。
+                let error = match self.ended_connection_error(&conn_id).await.error {
+                    Some(ended) => format!(
+                        "could not send the prompt ({e}); the agent's connection ended with an \
+                         error: {ended}"
+                    ),
+                    None => e.to_string(),
+                };
                 self.index.lock().await.remove(&conn_id);
                 let _ = self.manager.disconnect(&conn_id).await;
                 // The conversation row was created `InProgress`; with the prompt
@@ -647,7 +703,7 @@ impl AutomationEngine {
                 // and reconcile won't revisit a Failed run — so flip it terminal
                 // here to avoid stranding a stuck-in-progress conversation.
                 self.cancel_conversation(conversation_id).await;
-                return Err(e.to_string());
+                return Err(error);
             }
             // 放进连接的通道不算送到：握手失败时通道连同消息一起丢掉。
             let outcome = match &state {
@@ -657,9 +713,19 @@ impl AutomationEngine {
             let reason = match outcome {
                 // 等到上限还没开跑：连接还在、消息还排着，照常交给 TurnComplete。
                 FirstTurn::Started | FirstTurn::TimedOut => return Ok(()),
-                FirstTurn::NotStarted(reason) => {
-                    reason.unwrap_or_else(|| "no error was reported".to_string())
-                }
+                // 连接报的错带上 details（还没拿到会话时是 stderr 的最后几行），
+                // 打码、截短；状态里没有时退回 `wait_first_turn` 给的原文。
+                FirstTurn::NotStarted(reason) => self
+                    .ended_connection_error(&conn_id)
+                    .await
+                    .error
+                    .or(reason.map(|r| {
+                        crate::acp::terminal_error::excerpt(
+                            &r,
+                            crate::acp::terminal_error::RUN_ERROR_MAX_CHARS,
+                        )
+                    }))
+                    .unwrap_or_else(|| "no error was reported".to_string()),
             };
             self.index.lock().await.remove(&conn_id);
             tracing::warn!(
@@ -697,7 +763,12 @@ impl AutomationEngine {
             }
             .await;
             conn_id = match respawned {
-                Ok(id) => id,
+                Ok(id) => {
+                    if let Some(state) = self.manager.get_state(&id).await {
+                        self.remember_state(&id, state);
+                    }
+                    id
+                }
                 Err(e) => {
                     self.cancel_conversation(conversation_id).await;
                     return Err(format!(
@@ -919,6 +990,7 @@ impl AutomationEngine {
     // ── reconcile backstop ────────────────────────────────────────────────────
 
     async fn reconcile_once(&self) {
+        self.forget_untracked_states().await;
         let active = match automation_service::list_active_runs(&self.db.conn).await {
             Ok(v) => v,
             Err(e) => {
@@ -962,8 +1034,16 @@ impl AutomationEngine {
                 }
                 // Connection gone but still Running: the TurnComplete can never
                 // arrive. Settle from the conversation's terminal status, else
-                // fail. Either way drop the now-dead index entry.
-                let handled = self.settle_from_conversation(&run).await;
+                // fail. Either way drop the now-dead index entry. 连接收尾时报的错
+                // （握手失败、进程中途死、传输断）就是失败原因，写进运行记录。
+                let ended = self.ended_connection_error(conn_id).await;
+                if let Some(error) = &ended.error {
+                    tracing::warn!(
+                        "[automation] run {}: the agent's connection {conn_id} ended: {error}",
+                        run.id
+                    );
+                }
+                let handled = self.settle_from_conversation(&run, &ended).await;
                 self.index.lock().await.remove(conn_id);
                 if !handled
                     && automation_service::settle_run(
@@ -971,7 +1051,7 @@ impl AutomationEngine {
                         run.id,
                         AutomationRunStatus::Failed,
                         None,
-                        Some("run lost its worker".to_string()),
+                        Some(ended.run_error("run lost its worker", None)),
                         None,
                     )
                     .await
@@ -985,7 +1065,10 @@ impl AutomationEngine {
             // Not owned (lost index, or another process). Recover from the
             // conversation's terminal status (a dropped TurnComplete), else fail
             // once the run blows past a generous absolute deadline.
-            if self.settle_from_conversation(&run).await {
+            if self
+                .settle_from_conversation(&run, &EndedConnection::default())
+                .await
+            {
                 continue;
             }
             if let Some(started) = run.started_at {
@@ -1010,8 +1093,14 @@ impl AutomationEngine {
     /// If the produced conversation reached a terminal status, settle the run
     /// accordingly (CAS) and emit. Returns true if the conversation was terminal
     /// (run handled — even if the CAS was lost to a concurrent settle); false if
-    /// still InProgress or there is no produced conversation.
-    async fn settle_from_conversation(&self, run: &crate::models::AutomationRunInfo) -> bool {
+    /// still InProgress or there is no produced conversation. `ended` is what the
+    /// run's connection left behind: its error, when it reported one, is the
+    /// run's error instead of the generic "agent cancelled or refused".
+    async fn settle_from_conversation(
+        &self,
+        run: &crate::models::AutomationRunInfo,
+        ended: &EndedConnection,
+    ) -> bool {
         let Some(conv_id) = run.conversation_id else {
             return false;
         };
@@ -1025,7 +1114,7 @@ impl AutomationEngine {
             ConversationStatus::Cancelled => (
                 AutomationRunStatus::Failed,
                 "failed",
-                Some("agent cancelled or refused".to_string()),
+                Some(ended.run_error("agent cancelled or refused", Some("cancelled"))),
             ),
             ConversationStatus::InProgress => return false,
         };
@@ -1045,6 +1134,51 @@ impl AutomationEngine {
             .ok()
             .flatten()
             .map(|m| m.status)
+    }
+
+    /// 记下这次运行用的连接的状态（见 `conn_states`）。
+    fn remember_state(&self, conn_id: &str, state: Arc<tokio::sync::RwLock<SessionState>>) {
+        if let Ok(mut states) = self.conn_states.lock() {
+            states.insert(conn_id.to_string(), state);
+        }
+    }
+
+    /// `conn_id` 结束时留下的报错和最后的状态，读完就不再留着这份状态。只在连接
+    /// 已经从 manager 摘掉以后调：那时 `last_error` 不会再变。它在每一轮开始时清空，
+    /// 自动化只发一轮，读到的就是这次运行的。
+    async fn ended_connection_error(&self, conn_id: &str) -> EndedConnection {
+        let state = self
+            .conn_states
+            .lock()
+            .ok()
+            .and_then(|mut states| states.remove(conn_id));
+        let Some(state) = state else {
+            return EndedConnection::default();
+        };
+        let s = state.read().await;
+        EndedConnection {
+            error: s
+                .last_error
+                .as_ref()
+                .and_then(crate::acp::terminal_error::run_error_text),
+            last_status: Some(format!(
+                "connection last status: {:?}, session {}",
+                s.status,
+                if s.external_id.is_some() {
+                    "started"
+                } else {
+                    "never started"
+                }
+            )),
+        }
+    }
+
+    /// 清掉不在 `index` 里的连接状态（运行已经结算、或者换了连接）。
+    async fn forget_untracked_states(&self) {
+        let index = self.index.lock().await;
+        if let Ok(mut states) = self.conn_states.lock() {
+            states.retain(|conn_id, _| index.contains_key(conn_id));
+        }
     }
 
     // ── cancel ────────────────────────────────────────────────────────────────

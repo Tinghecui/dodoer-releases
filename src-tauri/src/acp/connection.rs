@@ -3205,15 +3205,22 @@ where
 
                 if let Err(e) = result {
                     let code = e.code().map(String::from);
-                    let details = terminal_error_details(&e, &report_stderr_tail);
+                    let (conversation_id, session_started) = {
+                        let s = state_clone.read().await;
+                        (s.conversation_id, s.external_id.is_some())
+                    };
+                    let details = terminal_error_details(&e, &report_stderr_tail, session_started);
                     // 连接从表里摘掉以后就没有状态可读了，还没连上来的客户端也收不到
                     // 下面的事件：日志是唯一留得下终止原因的地方（握手、建会话失败时
-                    // 以前只看得到 `Connected -> Error`，原因只能去库里反查）。
-                    tracing::warn!(
-                        connection_id = %conn_id,
-                        agent_type = %agent_type,
-                        code = ?code,
-                        "[ACP] connection ended with an error: {e}"
+                    // 以前只看得到 `Connected -> Error`，原因只能去库里反查）。退出报告
+                    // 带着没打码的 stderr，打码、截短后才进日志。
+                    crate::acp::terminal_error::log_connection_ended(
+                        &conn_id,
+                        conversation_id,
+                        &agent_type.to_string(),
+                        code.as_deref(),
+                        &e.to_string(),
+                        details.as_deref(),
                     );
                     emit_with_state(
                         &state_clone,
@@ -15156,12 +15163,31 @@ fn with_stderr_tail(
 /// Cowork 加的（#1510）：连接收尾那条报错的折叠区内容。`session_lost` 不带智能体的
 /// 原文（见 [`SESSION_LOST_SENTINEL`]），可底下的进程是怎么没的（`Process exited with
 /// signal: 9`）就在智能体 stderr 的最后几行里：放进 `details`，前端收进警报的「详情」，
-/// 不进弹窗。别的报错的原文本来就在 message 里，不加。
-fn terminal_error_details(e: &AcpError, stderr_tail: &StderrTail) -> Option<String> {
-    if !matches!(e, AcpError::SessionLost) {
+/// 不进弹窗。
+///
+/// 还没拿到会话就断了的（握手、`session/new` 失败）也带：智能体回的往往只是一句
+/// `Internal error`，为什么只在它的 stderr 里（自动化 run 失败时就只剩这一句）。
+/// message 里已经有 stderr 的（退出报告 `Process exited with …`、
+/// [`with_stderr_tail`] 补过的）不重复带。拿到会话以后别的报错的原文本来就在
+/// message 里，不加。
+fn terminal_error_details(
+    e: &AcpError,
+    stderr_tail: &StderrTail,
+    session_started: bool,
+) -> Option<String> {
+    if matches!(e, AcpError::SessionLost) {
+        return stderr_tail_block(stderr_tail);
+    }
+    if session_started || message_carries_stderr(&e.to_string()) {
         return None;
     }
     stderr_tail_block(stderr_tail)
+}
+
+/// `message` 里已经带着智能体的 stderr：`agent_process` 的退出报告，或者
+/// [`with_stderr_tail`] 补上的那段。
+fn message_carries_stderr(message: &str) -> bool {
+    message.contains("Process exited with") || message.contains("\nstderr (last ")
 }
 
 /// 智能体 stderr 的最后几行，排成「stderr (last N lines):」一段；没有就 `None`。
@@ -54728,20 +54754,53 @@ mod tests {
         let tail = StderrTail::new();
         tail.push("[debug] query ended");
         tail.push("Process exited with signal: 9 (SIGKILL)");
-        let details = terminal_error_details(&AcpError::SessionLost, &tail)
+        let details = terminal_error_details(&AcpError::SessionLost, &tail, true)
             .expect("session_lost should carry the stderr tail");
         assert!(
             details.contains("Process exited with signal: 9"),
             "{details}"
         );
-        // 原文本来就在 message 里的报错不重复带。
+        // 拿到会话以后，原文本来就在 message 里的报错不重复带。
         assert_eq!(
-            terminal_error_details(&AcpError::protocol("boom".to_string()), &tail),
+            terminal_error_details(&AcpError::protocol("boom".to_string()), &tail, true),
             None
         );
         // stderr 什么都没有时不给空的详情。
         assert_eq!(
-            terminal_error_details(&AcpError::SessionLost, &StderrTail::new()),
+            terminal_error_details(&AcpError::SessionLost, &StderrTail::new(), true),
+            None
+        );
+    }
+
+    /// 还没拿到会话就断了（握手、`session/new` 失败）：智能体回的常常只是一句
+    /// `Internal error`，原因在 stderr 里，也带上；message 里已经有 stderr 的不重复带。
+    #[test]
+    fn an_error_before_the_session_carries_the_agent_stderr_tail() {
+        let tail = StderrTail::new();
+        tail.push("Error: please log in first");
+        let details = terminal_error_details(
+            &AcpError::protocol("Internal error".to_string()),
+            &tail,
+            false,
+        )
+        .expect("a pre-session error should carry the stderr tail");
+        assert!(details.contains("please log in first"), "{details}");
+
+        let exit_report = AcpError::protocol(
+            "Process exited with exit status: 1: Error: please log in first".to_string(),
+        );
+        assert_eq!(terminal_error_details(&exit_report, &tail, false), None);
+        let with_tail = AcpError::protocol(
+            "Incoming transport closed\nstderr (last 1 lines):\n  Error: please log in first"
+                .to_string(),
+        );
+        assert_eq!(terminal_error_details(&with_tail, &tail, false), None);
+        assert_eq!(
+            terminal_error_details(
+                &AcpError::protocol("Internal error".to_string()),
+                &StderrTail::new(),
+                false
+            ),
             None
         );
     }

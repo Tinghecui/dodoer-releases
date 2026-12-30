@@ -68,6 +68,7 @@ pub mod session_title;
 pub mod session_state;
 pub mod stderr_tail;
 pub mod temp_reclaim;
+pub mod terminal_error;
 pub mod terminal_runtime;
 pub mod trae;
 pub mod turn_failure;

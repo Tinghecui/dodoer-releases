@@ -9,6 +9,8 @@ mod backfill;
 pub(crate) mod fallback;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transcript_shrink_tests;
 
 use std::collections::HashSet;
 use std::future::Future;

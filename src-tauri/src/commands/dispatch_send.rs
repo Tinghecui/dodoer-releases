@@ -3,8 +3,9 @@
 //!
 //! 碰连接的几步（看目标现在在不在跑、恢复没有连接的会话、发话、插话、停止、
 //! 连接上有动静时叫醒）都在 [`SessionDriver`] 后面：生产上是 [`ManagerDriver`]，
-//! 测试里换成桩。排队只放在内存里（[`DispatchSessions`]），codeg 重启就丢；丢了的
-//! 排队编号在 `wait_sessions` 里报 `dropped`。
+//! 测试里换成桩。排队在内存里走（[`DispatchSessions`]），每次变化写一遍库
+//! （[`super::dispatch_queue_store`]）：codeg 重启后 [`DispatchSessions::restore_queue`]
+//! 读回来接着发，排队编号照旧能在 `wait_sessions` 里查。
 //!
 //! 调用者是不是调度员，由 `DelegationListener::require_dispatcher` 在调用时查过了
 //! 才会到这里。不限制同时在跑的会话数（已定的决定 4）。
@@ -60,6 +61,9 @@ const OWNER_LABEL: &str = "dispatcher";
 const SESSION_LINK_PREFIX: &str = "codeg://session/";
 /// `wait_sessions` 报给调度员的事，每个会话记最近这么多件（巡检去重用）。
 const TOLD_KEEP: usize = 16;
+/// 重启后读回的排队消息，过这么久才开始发：让页面先把开着的会话重新连上，排队
+/// 发到页面那条连接上，不另起一条（和 #2764 一类的「两条连接续同一个会话」）。
+const RESTORE_GRACE: Duration = Duration::from_secs(20);
 
 // -------- 碰连接的几步 -------------------------------------------------------
 
@@ -310,6 +314,14 @@ impl SessionDriver for ManagerDriver {
     }
 
     async fn resume(&self, conversation: &DbConversationSummary) -> Result<String, String> {
+        // 页面自己连着这个智能体会话（刷新、重启后接上、还没发过消息，`now` 看不到）：
+        // 发到它上面，不另起一条续同一个会话（和用户排队区 #3188 同一个口径）。
+        if let Some(conn_id) =
+            super::message_queue::same_session_connection(&self.manager, &self.db, conversation)
+                .await
+        {
+            return Ok(conn_id);
+        }
         self.resume_as(conversation, OWNER_LABEL)
             .await
             .map_err(|e| e.to_string())
@@ -510,12 +522,18 @@ struct Observed {
 }
 
 /// 排着的一条为什么没发（巡检消息里按它写）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueDropWhy {
     /// #1993：排队以后用户亲自在这个会话里说了话。
     UserTookOver,
     /// #2705：用户在会话里点了取消。
     UserCancelled,
+    /// 轮到它发的时候出错了（恢复不了会话、会话删了、智能体报错），带原文。
+    SendFailed(String),
+    /// codeg 重启时它正在发：不知道发出去没有，没有补发。
+    InterruptedByRestart,
+    /// codeg 重启后读回来，已经排了这么多小时，作废了。
+    ExpiredAfterRestart { hours: i64 },
 }
 
 /// #1993：排队以后用户亲自接手、没发出去的一条，交给巡检在下一条消息里报；
@@ -565,6 +583,19 @@ fn user_take_over(
 
 /// #1993：排队以后用户亲自接手、被丢掉的那条记的原因。
 const DROPPED_USER_TOOK_OVER: &str = "the user took over the session after it was queued";
+
+/// codeg 重启时正在发的那条记的原因。
+const DROPPED_INTERRUPTED_BY_RESTART: &str = "codeg restarted while this message was being \
+     sent; it may or may not have reached the session, so it was not sent again \
+     (codeg 重启时这条正在发，不确定发出去没有，没有补发)";
+
+/// codeg 重启后读回来、排得太久作废的那条记的原因。
+fn dropped_expired_after_restart(hours: i64) -> String {
+    format!(
+        "codeg restarted and this message had been queued for {hours} hours, too long to \
+         still send; it was not sent (codeg 重启后发现这条已经排了 {hours} 小时，作废了，没有发)"
+    )
+}
 
 /// #2867：被挡下时报错里列出的、排给这个会话却没发出去的消息，最多几条。
 const UNSENT_IN_REFUSAL_MAX: usize = 3;
@@ -643,6 +674,8 @@ pub struct DispatchSessions {
     boot: String,
     interrupt_timeout: Duration,
     queue_recheck: Duration,
+    /// 重启后读回的排队消息过多久才开始发（[`RESTORE_GRACE`]）。
+    restore_grace: Duration,
     /// `wait_sessions` 报给调度员的一轮结束、卡、错误（#1910）：巡检发之前去掉这些，
     /// 调度员已经知道的不再报。只在内存。
     told: StdMutex<std::collections::HashMap<i32, std::collections::VecDeque<WatchFact>>>,
@@ -665,6 +698,7 @@ impl DispatchSessions {
             boot,
             interrupt_timeout: INTERRUPT_TIMEOUT,
             queue_recheck: QUEUE_RECHECK,
+            restore_grace: RESTORE_GRACE,
             told: StdMutex::new(std::collections::HashMap::new()),
             handed_back: StdMutex::new(std::collections::HashMap::new()),
             dropped_for_watch: StdMutex::new(Vec::new()),
@@ -676,6 +710,7 @@ impl DispatchSessions {
     fn with_timings(mut self, interrupt_timeout: Duration, queue_recheck: Duration) -> Self {
         self.interrupt_timeout = interrupt_timeout;
         self.queue_recheck = queue_recheck;
+        self.restore_grace = Duration::ZERO;
         self
     }
 
@@ -753,7 +788,7 @@ impl DispatchSessions {
             DispatchSendMode::Queue => {
                 // 前面还有排着的，或者目标在忙：排到最后，按顺序发。
                 if now.busy() || self.has_waiting(session_id) {
-                    let queue_id = self.enqueue(session_id, text);
+                    let queue_id = self.enqueue(session_id, text).await;
                     return Ok(SendOutcome {
                         waiting_on: Some(QueuedBehind::of(&now)),
                         ..outcome(SendResult::Queued, Some(queue_id), false)
@@ -763,7 +798,7 @@ impl DispatchSessions {
                     Ok(resumed) => Ok(outcome(SendResult::Sent, None, resumed)),
                     // 刚看的时候空着，发的时候又忙了（比如自己续跑的一轮）：排队。
                     Err(DriverError::Busy) => {
-                        let queue_id = self.enqueue(session_id, text);
+                        let queue_id = self.enqueue(session_id, text).await;
                         Ok(SendOutcome {
                             waiting_on: Some(QueuedBehind::RunningTurn),
                             ..outcome(SendResult::Queued, Some(queue_id), false)
@@ -1049,28 +1084,158 @@ impl DispatchSessions {
             .any(|i| i.session_id == session_id && i.status == QueueStatus::Waiting)
     }
 
-    /// 记下一条排队消息，确保这个目标有一个排队任务在跑。
-    fn enqueue(self: &Arc<Self>, session_id: i32, text: &str) -> String {
-        let (queue_id, start_pump) = {
+    /// 记下一条排队消息（先写库，重启后读得回来），确保这个目标有一个排队任务在跑。
+    async fn enqueue(self: &Arc<Self>, session_id: i32, text: &str) -> String {
+        let item = {
             let mut book = self.lock();
             book.next += 1;
-            let queue_id = format!("q{session_id}-{}-{}", self.boot, book.next);
-            book.items.push(QueuedMessage {
-                queue_id: queue_id.clone(),
+            QueuedMessage {
+                queue_id: format!("q{session_id}-{}-{}", self.boot, book.next),
                 session_id,
                 text: text.to_string(),
                 created_at: Utc::now(),
                 status: QueueStatus::Waiting,
                 reason: None,
-            });
-            (queue_id, book.pumping.insert(session_id))
+            }
         };
+        if let Err(e) = super::dispatch_queue_store::insert(&self.db.conn, &item).await {
+            tracing::warn!(session_id, "[dispatcher] save the queued message: {e}");
+        }
+        let queue_id = item.queue_id.clone();
+        self.lock().items.push(item);
         self.announce(session_id);
-        if start_pump {
+        self.ensure_pump(session_id);
+        queue_id
+    }
+
+    /// 确保目标 `session_id` 有一个排队任务在跑。
+    fn ensure_pump(self: &Arc<Self>, session_id: i32) {
+        if self.lock().pumping.insert(session_id) {
             let me = Arc::clone(self);
             tokio::spawn(async move { me.pump(session_id).await });
         }
-        queue_id
+    }
+
+    /// codeg 启动时读回库里的排队消息：还没发完的接着排（[`RESTORE_GRACE`] 以后开始
+    /// 发），最近发完的放回来给 `wait_sessions` 按编号报状态。重启前正在发的、用户
+    /// 已经接手的、排得太久的（[`super::dispatch_queue_store::RESTORE_STALE_HOURS`]）
+    /// 不补发，作废并交给巡检报给调度员。返回接着排的条数。
+    pub async fn restore_queue(self: &Arc<Self>) -> usize {
+        use super::dispatch_queue_store::{self as store, Recovery};
+        let mut loaded = match store::load(&self.db.conn, FINISHED_KEEP).await {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                tracing::warn!("[dispatcher] read the saved queue: {e}");
+                return 0;
+            }
+        };
+        // 这个进程自己排的（读库之前调度员已经排了一条）已经在内存里，不再读一份。
+        let mine = format!("-{}-", self.boot);
+        loaded
+            .unfinished
+            .retain(|u| !u.item.queue_id.contains(&mine));
+        loaded.finished.retain(|i| !i.queue_id.contains(&mine));
+        let now = Utc::now();
+        let mut keep = Vec::new();
+        let mut dropped = Vec::new();
+        for unfinished in loaded.unfinished {
+            let item = &unfinished.item;
+            let took_over = !unfinished.was_sending
+                && store::user_queued_since(&self.db.conn, item.session_id, item.created_at).await
+                && !self.session_in_dispatcher_folder(item.session_id).await;
+            let (reason, why) = match store::recovery_of(&unfinished, took_over, now) {
+                Recovery::Resend => {
+                    keep.push(unfinished.item);
+                    continue;
+                }
+                Recovery::Interrupted => (
+                    DROPPED_INTERRUPTED_BY_RESTART.to_string(),
+                    QueueDropWhy::InterruptedByRestart,
+                ),
+                Recovery::UserTookOver => (
+                    DROPPED_USER_TOOK_OVER.to_string(),
+                    QueueDropWhy::UserTookOver,
+                ),
+                Recovery::Expired { hours } => (
+                    dropped_expired_after_restart(hours),
+                    QueueDropWhy::ExpiredAfterRestart { hours },
+                ),
+            };
+            if let Err(e) = store::finish(
+                &self.db.conn,
+                &item.queue_id,
+                QueueStatus::Dropped,
+                Some(reason.clone()),
+            )
+            .await
+            {
+                tracing::warn!(item.session_id, "[dispatcher] save the queue state: {e}");
+            }
+            dropped.push((
+                QueuedMessage {
+                    status: QueueStatus::Dropped,
+                    reason: Some(reason),
+                    ..unfinished.item.clone()
+                },
+                why,
+            ));
+        }
+        let restored = keep.len();
+        let mut sessions: Vec<i32> = Vec::new();
+        {
+            let mut book = self.lock();
+            // 读回的都比这个进程里新排的早：放在前面，按原来的先后。
+            let mut items = loaded.finished;
+            items.extend(dropped.iter().map(|(item, _)| item.clone()));
+            items.extend(keep);
+            for item in &items {
+                if item.status == QueueStatus::Waiting && !sessions.contains(&item.session_id) {
+                    sessions.push(item.session_id);
+                }
+            }
+            items.append(&mut book.items);
+            book.items = items;
+        }
+        if !dropped.is_empty() {
+            let mut watch = self
+                .dropped_for_watch
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (item, why) in dropped {
+                watch.push(DroppedForWatch {
+                    session_id: item.session_id,
+                    queue_id: item.queue_id,
+                    text: item.text,
+                    why,
+                });
+            }
+        }
+        for &session_id in &sessions {
+            self.announce(session_id);
+        }
+        if !sessions.is_empty() {
+            tracing::info!(
+                restored,
+                sessions = sessions.len(),
+                "[dispatcher] restored queued messages"
+            );
+            let me = Arc::clone(self);
+            let grace = self.restore_grace;
+            tokio::spawn(async move {
+                tokio::time::sleep(grace).await;
+                for session_id in sessions {
+                    me.ensure_pump(session_id);
+                }
+            });
+        }
+        restored
+    }
+
+    async fn session_in_dispatcher_folder(&self, session_id: i32) -> bool {
+        match conversation_service::get_by_id(&self.db.conn, session_id).await {
+            Ok(row) => self.in_dispatcher_folder(row.folder_id).await,
+            Err(_) => false,
+        }
     }
 
     /// 一个目标的排队任务：目标空下来（这一轮结束、没有卡着的提问）就按顺序发，
@@ -1096,33 +1261,41 @@ impl DispatchSessions {
             let now = self.driver.now(session_id).await;
             // #1993：排队以后用户亲自接手了：这条不发、不重新排队，告诉巡检。
             if self.user_spoke_after_queueing(&head, &now).await {
-                if self.finish(
-                    &head.queue_id,
-                    QueueStatus::Dropped,
-                    Some(DROPPED_USER_TOOK_OVER.to_string()),
-                ) {
-                    self.dropped_for_watch
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .push(DroppedForWatch {
-                            session_id,
-                            queue_id: head.queue_id.clone(),
-                            text: head.text.clone(),
-                            why: QueueDropWhy::UserTookOver,
-                        });
-                }
+                self.drop_saved(
+                    &head,
+                    DROPPED_USER_TOOK_OVER.to_string(),
+                    QueueDropWhy::UserTookOver,
+                )
+                .await;
                 continue;
             }
             if !now.busy() {
+                // 先在库里记「正在发」：发到一半重启的，读回来不补发（不知道发出去没有）。
+                if let Err(e) =
+                    super::dispatch_queue_store::mark_sending(&self.db.conn, &head.queue_id).await
+                {
+                    tracing::warn!(session_id, "[dispatcher] save the queue state: {e}");
+                }
                 match self.deliver_queued(&head, &now).await {
                     Ok(()) => {
-                        self.finish(&head.queue_id, QueueStatus::Sent, None);
+                        self.finish_saved(&head.queue_id, QueueStatus::Sent, None)
+                            .await;
                         continue;
                     }
                     // 后端说还在跑：等下一次动静。
-                    Err(DriverError::Busy) => {}
+                    Err(DriverError::Busy) => {
+                        if let Err(e) =
+                            super::dispatch_queue_store::mark_waiting(&self.db.conn, &head.queue_id)
+                                .await
+                        {
+                            tracing::warn!(session_id, "[dispatcher] save the queue state: {e}");
+                        }
+                    }
+                    // 发不出去：作废，交给巡检报给调度员（调度员不会以为发出去了）。
                     Err(e) => {
-                        self.finish(&head.queue_id, QueueStatus::Dropped, Some(e.to_string()));
+                        let reason = e.to_string();
+                        self.drop_saved(&head, reason.clone(), QueueDropWhy::SendFailed(reason))
+                            .await;
                         continue;
                     }
                 }
@@ -1201,6 +1374,51 @@ impl DispatchSessions {
         true
     }
 
+    /// [`Self::finish`]，改成了就写库。
+    async fn finish_saved(
+        &self,
+        queue_id: &str,
+        status: QueueStatus,
+        reason: Option<String>,
+    ) -> bool {
+        if !self.finish(queue_id, status, reason.clone()) {
+            return false;
+        }
+        if let Err(e) =
+            super::dispatch_queue_store::finish(&self.db.conn, queue_id, status, reason).await
+        {
+            tracing::warn!(queue_id, "[dispatcher] save the queue state: {e}");
+        }
+        true
+    }
+
+    /// 把还在等的 `head` 作废：先改内存、交给巡检，再写库（等的人一看到它不在等了，
+    /// 巡检那边就已经有了）。已经不在等的不动。
+    async fn drop_saved(&self, head: &QueuedMessage, reason: String, why: QueueDropWhy) {
+        if !self.finish(&head.queue_id, QueueStatus::Dropped, Some(reason.clone())) {
+            return;
+        }
+        self.dropped_for_watch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(DroppedForWatch {
+                session_id: head.session_id,
+                queue_id: head.queue_id.clone(),
+                text: head.text.clone(),
+                why,
+            });
+        if let Err(e) = super::dispatch_queue_store::finish(
+            &self.db.conn,
+            &head.queue_id,
+            QueueStatus::Dropped,
+            Some(reason),
+        )
+        .await
+        {
+            tracing::warn!(head.session_id, "[dispatcher] save the queue state: {e}");
+        }
+    }
+
     /// 告诉界面和等待的调用：这个会话的排队有变化。
     fn announce(&self, session_id: i32) {
         let _ = self.changes.send(());
@@ -1246,8 +1464,26 @@ impl DispatchSessions {
         let reason = format!(
             "cancelled by the user in the session (用户在会话里取消了这条，原文：「{head}」)"
         );
-        if !self.finish(queue_id, QueueStatus::Dropped, Some(reason)) {
+        if !self.finish(queue_id, QueueStatus::Dropped, Some(reason.clone())) {
             return false;
+        }
+        // 这里是同步的（界面的取消接口）：写库放到后台。库里只改还在等、正在发的行，
+        // 和排队任务的写入谁先谁后都不会改错。
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let conn = self.db.conn.clone();
+            let queue_id = queue_id.to_string();
+            rt.spawn(async move {
+                if let Err(e) = super::dispatch_queue_store::finish(
+                    &conn,
+                    &queue_id,
+                    QueueStatus::Dropped,
+                    Some(reason),
+                )
+                .await
+                {
+                    tracing::warn!(queue_id, "[dispatcher] save the queue state: {e}");
+                }
+            });
         }
         self.dropped_for_watch
             .lock()
@@ -1319,8 +1555,9 @@ impl DispatchSessions {
         out
     }
 
-    /// 会话 `session_id` 的排队记录：这个进程里的最近 [`QUEUE_REPORT_MAX`] 条，加上
-    /// 调度员给的、这个进程不认识的编号（codeg 重启过，消息丢了）。
+    /// 会话 `session_id` 的排队记录：最近 [`QUEUE_REPORT_MAX`] 条（重启前排的从库里
+    /// 读回来了），加上调度员给的、不认识的编号（记录过期清掉了，或者是存库以前的
+    /// 版本排的，重启时丢了）。
     fn queue_report(&self, session_id: i32, queue_ids: &[String]) -> Vec<QueueEntry> {
         let book = self.lock();
         let mine: Vec<&QueuedMessage> = book
@@ -1348,7 +1585,8 @@ impl DispatchSessions {
                 queue_id: queue_id.clone(),
                 status: QueueStatus::Dropped,
                 reason: Some(
-                    "codeg restarted (or the record expired); the queued message was not sent"
+                    "no record of this queue_id any more (the record expired, or it was queued \
+                     before an older codeg restarted); treat it as not sent"
                         .to_string(),
                 ),
             });
@@ -2787,5 +3025,389 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    // -------- 排队存库、重启后读回 ------------------------------------------
+
+    impl Fixture {
+        /// 模拟 codeg 重启：同一个库上新建一份 `DispatchSessions`，连接都没了（新的桩）。
+        /// 还没读回库里的排队（测试自己调 `restore_queue`）。
+        fn restart(&self) -> (Arc<StubDriver>, Arc<DispatchSessions>) {
+            let driver = Arc::new(StubDriver::new());
+            let sessions = Arc::new(
+                DispatchSessions::new(
+                    AppDatabase {
+                        conn: self.db.conn.clone(),
+                    },
+                    EventEmitter::Noop,
+                    driver.clone(),
+                )
+                .with_timings(Duration::from_secs(5), Duration::from_secs(3600)),
+            );
+            (driver, sessions)
+        }
+
+        /// 库里这条排队消息的状态。
+        async fn saved_status(
+            &self,
+            queue_id: &str,
+        ) -> crate::db::entities::dispatch_queue_item::DispatchQueueStatus {
+            use crate::db::entities::dispatch_queue_item;
+            use sea_orm::{ColumnTrait, QueryFilter};
+            dispatch_queue_item::Entity::find()
+                .filter(dispatch_queue_item::Column::QueueId.eq(queue_id))
+                .one(&self.db.conn)
+                .await
+                .unwrap()
+                .expect("saved row")
+                .status
+        }
+
+        /// 等库里这条变成 `status`（取消是在后台写库的）。
+        async fn saved_becomes(
+            &self,
+            queue_id: &str,
+            status: crate::db::entities::dispatch_queue_item::DispatchQueueStatus,
+        ) {
+            for _ in 0..400 {
+                if self.saved_status(queue_id).await == status {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("timed out waiting for {queue_id} to be saved as {status:?}");
+        }
+
+        /// 直接改库里这条排队消息（造重启前的状态）。
+        async fn edit_saved(
+            &self,
+            queue_id: &str,
+            edit: impl FnOnce(&mut crate::db::entities::dispatch_queue_item::ActiveModel),
+        ) {
+            use crate::db::entities::dispatch_queue_item;
+            use sea_orm::{ColumnTrait, QueryFilter};
+            let row = dispatch_queue_item::Entity::find()
+                .filter(dispatch_queue_item::Column::QueueId.eq(queue_id))
+                .one(&self.db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut am = row.into_active_model();
+            edit(&mut am);
+            am.update(&self.db.conn).await.unwrap();
+        }
+    }
+
+    /// codeg 重启后，排着的消息从库里读回来，按原来的先后接着发（目标没有连接就先
+    /// 恢复会话）；重启前拿到的排队编号在 `wait_sessions` 里报真实状态。
+    #[tokio::test]
+    async fn queued_messages_survive_a_restart_and_go_out_in_order() {
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        let a = f
+            .send(id, "第一条", DispatchSendMode::Queue)
+            .await
+            .unwrap()
+            .queue_id
+            .unwrap();
+        let b = f
+            .send(id, "第二条", DispatchSendMode::Queue)
+            .await
+            .unwrap()
+            .queue_id
+            .unwrap();
+
+        let (driver, sessions) = f.restart();
+        assert_eq!(sessions.restore_queue().await, 2);
+        let texts: Vec<String> = sessions
+            .waiting_for(id)
+            .into_iter()
+            .map(|q| q.text)
+            .collect();
+        assert_eq!(texts, ["第一条", "第二条"]);
+        let d = driver.clone();
+        eventually("the first restored message is sent", || {
+            d.sends().len() == 1
+        })
+        .await;
+        assert_eq!(
+            driver.calls(),
+            vec![
+                format!("resume {id}"),
+                format!("send conn-r{id} {id} {}", body("第一条")),
+            ]
+        );
+        // 发了第一条，目标在跑：第二条等这一轮结束。
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(driver.sends().len(), 1);
+        driver.set(id, |n| n.running = false);
+        driver.poke();
+        let d = driver.clone();
+        eventually("the second restored message is sent", || {
+            d.sends().len() == 2
+        })
+        .await;
+        assert_eq!(
+            driver.sends()[1],
+            format!("send conn-r{id} {id} {}", body("第二条"))
+        );
+        f.saved_becomes(
+            &b,
+            crate::db::entities::dispatch_queue_item::DispatchQueueStatus::Sent,
+        )
+        .await;
+
+        let out = sessions
+            .wait_sessions(&[id], Some(0), &[a.clone(), b.clone()])
+            .await
+            .unwrap();
+        let queue: Vec<(String, QueueStatus)> = out.sessions[0]
+            .queue
+            .iter()
+            .map(|q| (q.queue_id.clone(), q.status))
+            .collect();
+        assert_eq!(queue, vec![(a, QueueStatus::Sent), (b, QueueStatus::Sent)]);
+    }
+
+    /// 读库之前这个进程自己已经排了一条（热升级交接过来的调度员抢先排的）：读回时不再
+    /// 读一份，不会发两遍。
+    #[tokio::test]
+    async fn restoring_does_not_duplicate_what_this_process_queued() {
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        f.send(id, "抢先排的", DispatchSendMode::Queue)
+            .await
+            .unwrap();
+        assert_eq!(f.sessions.restore_queue().await, 0);
+        assert_eq!(f.sessions.waiting_for(id).len(), 1);
+        assert!(f.sessions.take_dropped_for_watch().is_empty());
+        f.driver.set(id, |n| n.running = false);
+        f.driver.poke();
+        let driver = f.driver.clone();
+        eventually("it is sent", || driver.sends().len() == 1).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(f.driver.sends().len(), 1);
+    }
+
+    /// `wait_sessions` 跨重启：重启前发出的报 `sent`、取消的报 `dropped` 带原来的原因、
+    /// 还在等的报 `waiting`，都不是「codeg 重启了」。重启前发出、取消的不会再发。
+    #[tokio::test]
+    async fn wait_sessions_reports_real_states_across_a_restart() {
+        use crate::db::entities::dispatch_queue_item::DispatchQueueStatus;
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        let sent = f
+            .send(id, "先发的", DispatchSendMode::Queue)
+            .await
+            .unwrap()
+            .queue_id
+            .unwrap();
+        f.driver.set(id, |n| n.running = false);
+        f.driver.poke();
+        let driver = f.driver.clone();
+        eventually("the first one is sent", || driver.sends().len() == 1).await;
+        let cancelled = f
+            .send(id, "取消的", DispatchSendMode::Queue)
+            .await
+            .unwrap()
+            .queue_id
+            .unwrap();
+        assert!(f.sessions.cancel_queued(&cancelled));
+        let waiting = f
+            .send(id, "还在等的", DispatchSendMode::Queue)
+            .await
+            .unwrap()
+            .queue_id
+            .unwrap();
+        f.saved_becomes(&cancelled, DispatchQueueStatus::Dropped)
+            .await;
+        f.saved_becomes(&sent, DispatchQueueStatus::Sent).await;
+
+        let (driver, sessions) = f.restart();
+        // 重启后目标一接上就在跑（比如页面续上了它自己的一轮）。
+        driver.set(id, |n| {
+            n.conn_id = Some(format!("conn-{id}"));
+            n.running = true;
+        });
+        assert_eq!(sessions.restore_queue().await, 1);
+        let out = sessions
+            .wait_sessions(
+                &[id],
+                Some(0),
+                &[sent.clone(), cancelled.clone(), waiting.clone()],
+            )
+            .await
+            .unwrap();
+        let queue = &out.sessions[0].queue;
+        let of = |queue_id: &str| queue.iter().find(|q| q.queue_id == queue_id).unwrap();
+        assert_eq!(of(&sent).status, QueueStatus::Sent);
+        assert_eq!(of(&cancelled).status, QueueStatus::Dropped);
+        assert!(
+            of(&cancelled).reason.as_deref().unwrap().contains("取消"),
+            "{queue:?}"
+        );
+        assert_eq!(of(&waiting).status, QueueStatus::Waiting);
+        assert!(
+            queue
+                .iter()
+                .all(|q| !q.reason.as_deref().unwrap_or("").contains("no record")),
+            "{queue:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(driver.sends().is_empty(), "{:?}", driver.sends());
+    }
+
+    /// 重启前用户已经亲自接手（排队以后往这个会话的排队区排过话，已经发出去了也算）：
+    /// 重启后不补发，记成用户接手作废，交给巡检。
+    #[tokio::test]
+    async fn a_restart_does_not_resend_what_the_user_took_over() {
+        use crate::db::entities::message_queue_item::{self, MessageQueueStatus};
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        let queue_id = f
+            .send(id, "跑完以后改登录页", DispatchSendMode::Queue)
+            .await
+            .unwrap()
+            .queue_id
+            .unwrap();
+        // 用户随后在排队区排了一句，已经发出去了（连接上记的亲自发话随重启没了）。
+        let later = Utc::now() + chrono::Duration::seconds(1);
+        message_queue_item::ActiveModel {
+            id: Set("user-item-1".into()),
+            conversation_id: Set(id),
+            position: Set(1),
+            content: Set(r#"[{"type":"text","text":"我自己来"}]"#.into()),
+            mode_id: Set(None),
+            status: Set(MessageQueueStatus::Sent),
+            failure_kind: Set(None),
+            failure_message: Set(None),
+            created_at: Set(later),
+            updated_at: Set(later),
+        }
+        .insert(&f.db.conn)
+        .await
+        .unwrap();
+
+        let (driver, sessions) = f.restart();
+        assert_eq!(sessions.restore_queue().await, 0);
+        assert!(sessions.waiting_for(id).is_empty());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(driver.calls().is_empty(), "{:?}", driver.calls());
+        let report = sessions.queue_report(id, &[]);
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].status, QueueStatus::Dropped);
+        assert_eq!(report[0].reason.as_deref(), Some(DROPPED_USER_TOOK_OVER));
+        let dropped = sessions.take_dropped_for_watch();
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(dropped[0].queue_id, queue_id);
+        assert_eq!(dropped[0].why, QueueDropWhy::UserTookOver);
+        assert_eq!(
+            f.saved_status(&queue_id).await,
+            crate::db::entities::dispatch_queue_item::DispatchQueueStatus::Dropped
+        );
+        // 被挡下时的报错也把它算成没发出去的。
+        let (unsent, _) = sessions.queued_on_take_over(id);
+        assert_eq!(unsent, ["跑完以后改登录页"]);
+    }
+
+    /// 重启时正在发的（不知道发出去没有）和排得太久的不补发，各自带原因交给巡检；
+    /// 别的照发。
+    #[tokio::test]
+    async fn a_restart_drops_half_sent_and_stale_messages() {
+        use crate::db::entities::dispatch_queue_item::DispatchQueueStatus;
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        let mut ids = Vec::new();
+        for text in ["发到一半的", "排太久的", "照发的"] {
+            ids.push(
+                f.send(id, text, DispatchSendMode::Queue)
+                    .await
+                    .unwrap()
+                    .queue_id
+                    .unwrap(),
+            );
+        }
+        f.edit_saved(&ids[0], |am| am.status = Set(DispatchQueueStatus::Sending))
+            .await;
+        let hours = super::super::dispatch_queue_store::RESTORE_STALE_HOURS + 1;
+        f.edit_saved(&ids[1], |am| {
+            am.created_at = Set(Utc::now() - chrono::Duration::hours(hours))
+        })
+        .await;
+
+        let (driver, sessions) = f.restart();
+        assert_eq!(sessions.restore_queue().await, 1);
+        let d = driver.clone();
+        eventually("the fresh one is sent", || d.sends().len() == 1).await;
+        assert_eq!(
+            driver.sends(),
+            vec![format!("send conn-r{id} {id} {}", body("照发的"))]
+        );
+        let mut dropped = sessions.take_dropped_for_watch();
+        dropped.sort_by(|a, b| a.queue_id.cmp(&b.queue_id));
+        let whys: Vec<(String, QueueDropWhy)> =
+            dropped.into_iter().map(|d| (d.queue_id, d.why)).collect();
+        assert_eq!(
+            whys,
+            vec![
+                (ids[0].clone(), QueueDropWhy::InterruptedByRestart),
+                (ids[1].clone(), QueueDropWhy::ExpiredAfterRestart { hours }),
+            ]
+        );
+        let report = sessions.queue_report(id, &[]);
+        let reason = |queue_id: &str| {
+            report
+                .iter()
+                .find(|q| q.queue_id == queue_id)
+                .unwrap()
+                .reason
+                .clone()
+                .unwrap()
+        };
+        assert!(reason(&ids[0]).contains("不确定发出去没有"));
+        assert!(reason(&ids[1]).contains(&format!("{hours} 小时")));
+        assert_eq!(f.saved_status(&ids[0]).await, DispatchQueueStatus::Dropped);
+        assert_eq!(f.saved_status(&ids[1]).await, DispatchQueueStatus::Dropped);
+    }
+
+    /// 轮到它发时出错（这里是会话被删了）：作废、记原因，交给巡检报「没发出去」；
+    /// 库里也记成作废，重启后不会再发。
+    #[tokio::test]
+    async fn a_queued_message_that_fails_to_send_is_reported_to_the_watch() {
+        use crate::db::entities::dispatch_queue_item::DispatchQueueStatus;
+        let f = fixture().await;
+        let id = f.live_target(true, false).await;
+        let queue_id = f
+            .send(id, "跑完以后提交", DispatchSendMode::Queue)
+            .await
+            .unwrap()
+            .queue_id
+            .unwrap();
+        f.mark(id, |am| am.deleted_at = Set(Some(Utc::now()))).await;
+        f.driver.set(id, |n| n.running = false);
+        f.driver.poke();
+        let sessions = f.sessions.clone();
+        eventually("the queued message is dropped", || {
+            sessions.waiting_for(id).is_empty()
+        })
+        .await;
+        assert!(f.driver.sends().is_empty(), "{:?}", f.driver.sends());
+        let report = f.sessions.queue_report(id, &[]);
+        assert_eq!(report[0].status, QueueStatus::Dropped);
+        assert_eq!(report[0].reason.as_deref(), Some("the session was deleted"));
+        let dropped = f.sessions.take_dropped_for_watch();
+        assert_eq!(dropped.len(), 1, "{dropped:?}");
+        assert_eq!(dropped[0].queue_id, queue_id);
+        assert_eq!(dropped[0].text, "跑完以后提交");
+        assert_eq!(
+            dropped[0].why,
+            QueueDropWhy::SendFailed("the session was deleted".into())
+        );
+        f.saved_becomes(&queue_id, DispatchQueueStatus::Dropped)
+            .await;
+
+        let (_, restarted) = f.restart();
+        assert_eq!(restarted.restore_queue().await, 0);
+        assert!(restarted.take_dropped_for_watch().is_empty());
     }
 }

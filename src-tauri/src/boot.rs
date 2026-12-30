@@ -476,6 +476,15 @@ pub fn spawn_daemon_services(daemon: &Daemon<'_>, options: &DaemonOptions) -> Da
         .start(),
     );
 
+    // 重启前调度员排着的消息从库里读回来接着发。和上面用户排队一样放在生命周期订阅、
+    // 热升级连接认领之后（调度员工具在第 5 步 `start_delegation_service` 装好了）。
+    if let Some(tools) = crate::commands::dispatch_tools::installed() {
+        let sessions = tools.sessions().clone();
+        tokio::spawn(async move {
+            sessions.restore_queue().await;
+        });
+    }
+
     // Cowork fork (dodoer #1294): a finished turn re-saves its conversation
     // into the local history (`history_store`), and the first start saves the
     // existing ones in the background, throttled. Subscribes before it

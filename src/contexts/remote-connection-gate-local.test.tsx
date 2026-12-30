@@ -14,6 +14,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(""),
 }))
 vi.mock("@/lib/transport", () => ({
+  updateRemoteDesktopTransportTarget: vi.fn(),
   configureRemoteDesktopTransport: vi.fn(),
   clearRemoteDesktopTransport: vi.fn(),
   getTransport: () => mocks.transport,
@@ -23,6 +24,7 @@ vi.mock("@/lib/transport/local-daemon", () => ({
   isLocalChildDaemon: () => mocks.childDaemon,
 }))
 vi.mock("@/lib/remote-workspace", () => ({
+  listenRemoteConnectionChanged: async () => () => {},
   getRemoteWorkspaceConnection: vi.fn(),
   listenRemoteConnectionTokenUpdated: async () => () => {},
 }))

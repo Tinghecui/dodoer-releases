@@ -29,6 +29,7 @@ vi.mock("next/navigation", () => {
 })
 
 vi.mock("@/lib/transport", () => ({
+  updateRemoteDesktopTransportTarget: vi.fn(),
   clearRemoteDesktopTransport: vi.fn(),
   configureRemoteDesktopTransport: mocks.configureRemoteDesktopTransport,
   getTransport: vi.fn(),
@@ -50,6 +51,7 @@ vi.mock("@/components/connection/remote-connection-status", () => ({
 }))
 
 vi.mock("@/lib/remote-workspace", () => ({
+  listenRemoteConnectionChanged: async () => () => {},
   getRemoteWorkspaceConnection: mocks.getRemoteWorkspaceConnection,
   openLocalWorkspace: mocks.openLocalWorkspace,
   listenRemoteConnectionTokenUpdated: async (

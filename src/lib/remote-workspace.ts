@@ -79,3 +79,27 @@ export async function listenRemoteConnectionTokenUpdated(
     handler(event.payload)
   )
 }
+
+/**
+ * #3448：连接在「管理服务器」里存好后，后端发给这个连接开着的远端窗口的事件。
+ * `moved` = 地址、令牌或请求头改了（事件连接已经由代理换到新地址）。
+ * 后端 `commands/remote_workspace.rs` 用同一个名字。
+ */
+export const REMOTE_CONNECTION_CHANGED_EVENT = "remote-connection://changed"
+
+export interface RemoteConnectionChange {
+  id: number
+  moved: boolean
+}
+
+/** 订阅「这个连接刚在管理服务器里改过」。和令牌更新一样走 Tauri 本机事件。 */
+export async function listenRemoteConnectionChanged(
+  handler: (change: RemoteConnectionChange) => void
+): Promise<() => void> {
+  if (!isDesktop()) return () => {}
+  const { listen } = await import("@tauri-apps/api/event")
+  return listen<RemoteConnectionChange>(
+    REMOTE_CONNECTION_CHANGED_EVENT,
+    (event) => handler(event.payload)
+  )
+}

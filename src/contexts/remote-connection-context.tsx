@@ -17,6 +17,7 @@ import {
   clearRemoteDesktopTransport,
   configureRemoteDesktopTransport,
   getTransport,
+  updateRemoteDesktopTransportTarget,
 } from "@/lib/transport"
 import type { RemoteDesktopTransport } from "@/lib/transport/remote-desktop-transport"
 import { RemoteConnectionStatus } from "@/components/connection/remote-connection-status"
@@ -25,6 +26,7 @@ import type { LocalDaemonTransport } from "@/lib/transport/local-daemon-transpor
 import { resetBackendScopedStores } from "@/stores/backend-scoped-store-reset"
 import {
   getRemoteWorkspaceConnection,
+  listenRemoteConnectionChanged,
   listenRemoteConnectionTokenUpdated,
   openLocalWorkspace,
 } from "@/lib/remote-workspace"
@@ -227,6 +229,47 @@ export function RemoteConnectionGate({ children }: { children: ReactNode }) {
     listenRemoteConnectionTokenUpdated((connectionId) => {
       if (connectionId !== remoteConnectionId || !stuckRef.current) return
       setReloadNonce((n) => n + 1)
+    })
+      .then((fn) => {
+        if (disposed) fn()
+        else unlisten = fn
+      })
+      .catch(() => {})
+    return () => {
+      disposed = true
+      unlisten?.()
+    }
+  }, [remoteConnectionId])
+
+  // #3448：连接在「管理服务器」里改了名字、地址。停在死胡同页的照旧整个重读；
+  // 正常连着的只重读连接换上新名字和地址，不重建 transport：本机代理已经把
+  // 事件连接换到新地址，界面照常重连、补齐，标签和没发的草稿都在。
+  useEffect(() => {
+    if (remoteConnectionId === null || !Number.isFinite(remoteConnectionId)) {
+      return
+    }
+    let disposed = false
+    let unlisten: (() => void) | null = null
+    listenRemoteConnectionChanged(({ id }) => {
+      if (id !== remoteConnectionId) return
+      if (stuckRef.current) {
+        setReloadNonce((n) => n + 1)
+        return
+      }
+      getRemoteWorkspaceConnection(remoteConnectionId)
+        .then((next) => {
+          if (disposed) return
+          updateRemoteDesktopTransportTarget({
+            name: next.name,
+            baseUrl: next.base_url,
+          })
+          setState((prev) =>
+            prev.loadedId === remoteConnectionId && prev.connection
+              ? { ...prev, connection: next }
+              : prev
+          )
+        })
+        .catch(() => {})
     })
       .then((fn) => {
         if (disposed) fn()

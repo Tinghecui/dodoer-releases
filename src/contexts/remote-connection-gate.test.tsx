@@ -18,12 +18,14 @@ vi.mock("next/navigation", () => ({
     new URLSearchParams("remoteConnectionId=17&remoteWindowId=window-instance"),
 }))
 vi.mock("@/lib/transport", () => ({
+  updateRemoteDesktopTransportTarget: vi.fn(),
   configureRemoteDesktopTransport: mocks.configure,
   clearRemoteDesktopTransport: mocks.clear,
   getTransport: () => mocks.transport,
   isDesktop: () => true,
 }))
 vi.mock("@/lib/remote-workspace", () => ({
+  listenRemoteConnectionChanged: async () => () => {},
   getRemoteWorkspaceConnection: mocks.readConnection,
   listenRemoteConnectionTokenUpdated: async (
     handler: (connectionId: number) => void

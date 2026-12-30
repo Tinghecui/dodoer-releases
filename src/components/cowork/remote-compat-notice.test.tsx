@@ -6,12 +6,15 @@ const env = vi.hoisted(() => ({
   remote: true,
   health: {} as unknown,
   version: "1.2.0",
+  // 这个远端窗口连的是哪个连接。
+  connectionId: 7 as number | null,
   call: vi.fn(),
   // The transport's WS `server_info` listeners (`server-info.ts`).
   serverInfo: new Set<(info: unknown) => void>(),
 }))
 vi.mock("@/lib/transport", () => ({
   isRemoteDesktopMode: () => env.remote,
+  getActiveRemoteConnectionId: () => env.connectionId,
   getTransport: () => ({
     call: env.call,
     onServerInfo: (cb: (info: unknown) => void) => {
@@ -21,6 +24,25 @@ vi.mock("@/lib/transport", () => ({
   }),
 }))
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => env.version }))
+
+// #3448：「管理服务器」里改了这个窗口的连接（`remote-connection://changed`）。
+const changed = vi.hoisted(() => ({
+  handlers: new Set<(change: { id: number; moved: boolean }) => void>(),
+}))
+vi.mock("@/lib/remote-workspace", () => ({
+  listenRemoteConnectionChanged: async (
+    handler: (change: { id: number; moved: boolean }) => void
+  ) => {
+    changed.handlers.add(handler)
+    return () => changed.handlers.delete(handler)
+  },
+}))
+
+function emitConnectionChanged(moved: boolean, id = 7) {
+  act(() => {
+    for (const handler of changed.handlers) handler({ id, moved })
+  })
+}
 
 // #3161：提示不再走右下角 toast（会被内置浏览器的原生网页盖住）。
 const toast = vi.hoisted(() => ({ warning: vi.fn(), dismiss: vi.fn() }))
@@ -91,6 +113,7 @@ describe("RemoteCompatNotice + RemoteCompatBanner", () => {
     update.isRestarting = false
     update.state = { seq: 0, status: "idle" }
     env.serverInfo.clear()
+    changed.handlers.clear()
     resetRemoteCompatForTests()
   })
 
@@ -206,6 +229,60 @@ describe("RemoteCompatNotice + RemoteCompatBanner", () => {
     expect(
       screen.queryByRole("button", { name: "Check for update" })
     ).toBeNull()
+  })
+
+  // #3448：窗口开着时连接改到了另一台服务器。老服务器不会在 WS 上说
+  // server_info，只能重新问一次 health。
+  it("checks again when the connection is moved to another server", async () => {
+    env.health = { api_version: 2, min_desktop_version: "1.2.0" }
+    renderNotice()
+    await waitFor(() => expect(env.call).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(changed.handlers.size).toBe(1))
+
+    env.health = { api_version: 1, min_desktop_version: "1.2.0" }
+    emitConnectionChanged(true)
+    const banner = await screen.findByTestId("remote-compat-banner")
+    expect(banner.textContent).toMatch(/server is too old/i)
+    expect(env.call).toHaveBeenCalledTimes(2)
+  })
+
+  it("forgets a close made for the old server once the connection moves", async () => {
+    env.health = { api_version: 2, min_desktop_version: "1.3.0" }
+    renderNotice()
+    await screen.findByTestId("remote-compat-banner")
+    await waitFor(() => expect(changed.handlers.size).toBe(1))
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    expect(screen.queryByTestId("remote-compat-banner")).toBeNull()
+
+    // 新服务器要求同样的版本：那是另一台服务器，要重新提示。
+    emitConnectionChanged(true)
+    await screen.findByTestId("remote-compat-banner")
+  })
+
+  // 事件是全局 listen 收的，别的远端窗口的连接改址也会收到：不是这个窗口的
+  // 连接，不能清掉这里关过的横幅。
+  it("ignores a move of another window's connection", async () => {
+    env.health = { api_version: 2, min_desktop_version: "1.3.0" }
+    renderNotice()
+    await screen.findByTestId("remote-compat-banner")
+    await waitFor(() => expect(changed.handlers.size).toBe(1))
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    expect(screen.queryByTestId("remote-compat-banner")).toBeNull()
+
+    emitConnectionChanged(true, 8)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(env.call).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId("remote-compat-banner")).toBeNull()
+  })
+
+  it("does not ask again when only the name changed", async () => {
+    env.health = { api_version: 2, min_desktop_version: "1.2.0" }
+    renderNotice()
+    await waitFor(() => expect(env.call).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(changed.handlers.size).toBe(1))
+    emitConnectionChanged(false)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(env.call).toHaveBeenCalledTimes(1)
   })
 
   // #3444：「检查更新」以前只在后台查一下，查到新版也要看「自动更新」开没开、

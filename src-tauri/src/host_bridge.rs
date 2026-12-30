@@ -667,6 +667,11 @@ pub mod ws_host {
         async fn relent(&self) -> Option<i64> {
             None
         }
+        /// #3448：连接在「管理服务器」里改了地址，socket 要改连 `server`。
+        /// 从这以后借出什么（命令行、隧道、停止）都按 `server` 查。
+        async fn follow(&self, server: &str) {
+            let _ = server;
+        }
     }
 
     /// The window behind the socket got focus.

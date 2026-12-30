@@ -5,7 +5,7 @@ use serde::Deserialize;
 #[cfg(feature = "tauri-runtime")]
 use std::time::Duration;
 #[cfg(feature = "tauri-runtime")]
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(feature = "tauri-runtime")]
 use crate::app_error::AppCommandError;
@@ -20,6 +20,18 @@ use crate::models::{RemoteWorkspaceConnectionInfo, RemoteWorkspaceHeader, ToHead
 
 #[cfg(feature = "tauri-runtime")]
 const REMOTE_HEALTH_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// #3448：连接在「管理服务器」里存好后，发给前端的事件，载荷
+/// `{ id, moved }`（`moved` = 地址、令牌或请求头改了）。开着的远端窗口收到它
+/// 重读连接、换上新名字；前端 `src/lib/remote-workspace.ts` 用同一个名字。
+#[cfg(feature = "tauri-runtime")]
+pub const CONNECTION_CHANGED_EVENT: &str = "remote-connection://changed";
+
+/// 远端窗口的标题：建窗口时用，连接改了名也用它换。
+#[cfg(feature = "tauri-runtime")]
+fn remote_workspace_title(name: &str) -> String {
+    format!("CoTeam - {name}")
+}
 
 #[cfg(feature = "tauri-runtime")]
 pub(crate) fn new_remote_window_instance_id() -> String {
@@ -171,6 +183,24 @@ pub async fn update_remote_workspace_connection(
     });
     if moved {
         crate::browser::remote::connection_changed(&app, id).await;
+        // #3448：开着的远端窗口的事件连接也跟过去：断开旧的、马上连新地址，
+        // 界面照常重连、补齐，标签和草稿都在。HTTP 请求本来就每次读存着的连接。
+        if let Some(proxy) =
+            app.try_state::<std::sync::Arc<crate::commands::remote_proxy::RemoteProxyState>>()
+        {
+            proxy.inner().redial(id).await;
+        }
+    }
+    // #3448：开着的窗口换上新名字，前端重读连接（状态栏的名字、内置浏览器的地址）。
+    let label = WorkspaceWindow::Remote { connection_id: id }.label();
+    if let Some(window) = app.get_webview_window(&label) {
+        if let Err(e) = window.set_title(&remote_workspace_title(&updated.name)) {
+            tracing::warn!("[remote-workspace] retitle {label}: {e}");
+        }
+        let payload = serde_json::json!({ "id": id, "moved": moved });
+        if let Err(e) = app.emit_to(&label, CONNECTION_CHANGED_EVENT, payload) {
+            tracing::warn!("[remote-workspace] emit {CONNECTION_CHANGED_EVENT}: {e}");
+        }
     }
     Ok(updated)
 }
@@ -245,7 +275,7 @@ pub(crate) fn build_remote_workspace_window(
         format!("workspace?remoteConnectionId={id}&remoteWindowId={window_instance_id}").into(),
     );
     let builder = WebviewWindowBuilder::new(app, &label, url)
-        .title(format!("CoTeam - {}", connection.name))
+        .title(remote_workspace_title(&connection.name))
         .focused(focus);
     // 按所在显示器的可用区域收小、居中，小屏上不会有一截跑到屏幕外（#1061）。
     let builder = crate::commands::windows::fit_builder_to_monitor(
@@ -289,4 +319,38 @@ pub(crate) fn build_remote_workspace_window(
         crate::commands::workspace_windows::note_opened(app, window);
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "tauri-runtime"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_changed_event_matches_the_frontend() {
+        // 名字对不上，开着的远端窗口就收不到，一直显示旧名字
+        let frontend = include_str!("../../../src/lib/remote-workspace.ts");
+        assert!(frontend.contains(&format!("\"{CONNECTION_CHANGED_EVENT}\"")));
+    }
+
+    #[test]
+    fn remote_workspace_title_names_the_connection() {
+        assert_eq!(remote_workspace_title("Lab box"), "CoTeam - Lab box");
+    }
+
+    #[test]
+    fn saving_a_connection_updates_its_open_window() {
+        // #3448：存好以后，开着的窗口要换标题、收到事件，改了地址的事件连接要重连
+        let source = include_str!("remote_workspace.rs");
+        let start = source
+            .find("pub async fn update_remote_workspace_connection")
+            .unwrap();
+        let end = start
+            + source[start..]
+                .find("pub async fn delete_remote_workspace_connection")
+                .unwrap();
+        let body = &source[start..end];
+        assert!(body.contains("set_title(&remote_workspace_title(&updated.name))"));
+        assert!(body.contains("emit_to(&label, CONNECTION_CHANGED_EVENT"));
+        assert!(body.contains(".redial(id)"));
+    }
 }

@@ -49,6 +49,17 @@ export function configureRemoteDesktopTransport(
   _remoteTransport = new RemoteDesktopTransport(config)
 }
 
+/// #3448：连接改了名字、地址，窗口不重建 transport（订阅、标签、草稿都留着；
+/// 请求和事件连接由本机代理按存着的连接走），只换掉这里记着的名字和地址，
+/// `getServerBaseUrl()` 拼的直链跟着指向新地址。
+export function updateRemoteDesktopTransportTarget(target: {
+  name: string
+  baseUrl: string
+}): void {
+  if (!_remoteConfig) return
+  _remoteConfig = { ..._remoteConfig, ...target }
+}
+
 export function clearRemoteDesktopTransport(): void {
   _remoteTransport?.destroy?.()
   _remoteTransport = null

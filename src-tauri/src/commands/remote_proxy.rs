@@ -191,6 +191,9 @@ struct WsTaskEntry {
     /// #1842：当前这条底层连接的编号，同一个任务里每连上一次加 1（从 1
     /// 开始，0 = 还没连上过）。给新窗口补发「已连上」时带上它。
     connection_seq: std::sync::atomic::AtomicU64,
+    /// #3448：连接在「管理服务器」里改了地址、令牌或请求头，加 1。连着的
+    /// 底层连接断开，马上按存着的新连接重连；正在退避等重试的也不再等。
+    redial: watch::Sender<u64>,
 }
 
 /// #1842：代理在「已连上」「断线」帧顶层加的连接编号字段。界面
@@ -509,6 +512,15 @@ impl RemoteProxyState {
                     .await;
             });
         });
+    }
+
+    /// #3448：这个连接刚改过地址、令牌或请求头。开着的事件连接断开、按存着的
+    /// 新连接重连（界面收到断线、再连上，照常重新 attach、补齐），窗口不用关。
+    /// 没有开着的事件连接就什么都不做：下次订阅本来就读新的。
+    pub async fn redial(&self, connection_id: i32) {
+        if let Some(entry) = self.tasks.lock().await.get(&connection_id) {
+            entry.redial.send_modify(|n| *n = n.wrapping_add(1));
+        }
     }
 
     /// Remove one subscription by its opaque ID. Shuts down the WS task if
@@ -1897,6 +1909,7 @@ pub async fn remote_ws_subscribe(
         outbound_tx,
         lends_host: Default::default(),
         connection_seq: Default::default(),
+        redial: watch::channel(0).0,
     });
 
     // Insert under the proxy lock. If a concurrent subscribe raced us, fold
@@ -1934,7 +1947,7 @@ pub async fn remote_ws_subscribe(
     tauri::async_runtime::spawn(async move {
         // Cowork fork: this window's server is one this computer's shell may
         // be lent to, for as long as the window is open (`host_ssh`).
-        let _open_window =
+        let open_window =
             crate::commands::host_ssh::window_opened(&task_app, connection_id, &task_server).await;
         run_ws_task(
             task_app,
@@ -1942,6 +1955,7 @@ pub async fn remote_ws_subscribe(
             task_db,
             connection_id,
             task_server,
+            open_window,
             target,
             task_entry,
             shutdown_rx,
@@ -2056,6 +2070,9 @@ async fn run_ws_task(
     db: DatabaseConnection,
     connection_id: i32,
     server: String,
+    // Cowork fork: this window's server counts as open for lending the shell
+    // (`host_ssh`); the host moves it along when the address is edited.
+    open_window: Option<crate::host_ssh::OpenWindow>,
     target: WsTarget,
     entry: Arc<WsTaskEntry>,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -2063,12 +2080,15 @@ async fn run_ws_task(
 ) {
     let event_name = format!("remote-ws-event-{connection_id}");
     // The app's own daemon reaches the tabs over its loopback host bridge.
+    let mut open_window = Some(open_window);
     let host = if connection_id == crate::local_daemon::LOCAL_CONNECTION_ID {
         None
     } else {
-        DesktopWsHost::new(&app, connection_id, server)
+        DesktopWsHost::new(&app, connection_id, server, &mut open_window)
             .map(|host| Arc::new(host) as Arc<dyn WsHost>)
     };
+    // 没有 host 时（拿不到浏览器工具的配置），窗口照旧按打开时的地址登记到任务结束。
+    let _open_window = open_window;
     run_ws_connection(
         target,
         |last_known| stored_ws_target(db.clone(), connection_id, last_known),
@@ -2099,6 +2119,8 @@ struct WsTarget {
     url: String,
     token: String,
     headers: HeaderMap,
+    /// 连接存着的服务器地址（`base_url`）：借出本机命令行按它算（`host_ssh`）。
+    server: String,
 }
 
 impl WsTarget {
@@ -2107,6 +2129,7 @@ impl WsTarget {
             url: http_url_to_ws_url(&connection.base_url, WS_EVENTS_PATH),
             token: connection.token.clone(),
             headers: connection.headers.to_header_map(),
+            server: connection.base_url.clone(),
         }
     }
 }
@@ -2180,6 +2203,8 @@ async fn run_ws_connection<R, RFut, F, Fut>(
     // #1842：这个任务里第几条连上的连接；断了从什么时候起（记重连日志用）。
     let mut seq: u64 = 0;
     let mut down_since: Option<tokio::time::Instant> = None;
+    // #3448：连接改了地址、令牌或请求头（`RemoteProxyState::redial`）。
+    let mut redial_rx = entry.redial.subscribe();
 
     'reconnect: loop {
         if *shutdown_rx.borrow() {
@@ -2190,7 +2215,15 @@ async fn run_ws_connection<R, RFut, F, Fut>(
         // subscribe has just read.
         if fail_count > 0 {
             match refresh_target(target.clone()).await {
-                Some(current) => target = current,
+                Some(current) => {
+                    // #3448：改了地址，借出的东西也按新服务器算，再去连它。
+                    if current.server != target.server {
+                        if let Some(host) = &host {
+                            host.follow(&current.server).await;
+                        }
+                    }
+                    target = current;
+                }
                 None => break,
             }
         }
@@ -2201,6 +2234,11 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                 if changed.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
+                continue;
+            }
+            // 正在连的可能还是旧地址：放下它，按存着的新连接重连。
+            Ok(()) = redial_rx.changed() => {
+                fail_count = fail_count.max(1);
                 continue;
             }
             res = connect_with_subprotocol_auth(&target.url, WS_EVENT_PROTOCOL, &target.token, &target.headers) => res,
@@ -2220,12 +2258,14 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                 down_since.get_or_insert_with(tokio::time::Instant::now);
                 emit(lifecycle_frame(WS_DISCONNECTED_CHANNEL)).await;
                 fail_count = fail_count.saturating_add(1);
-                if backoff_sleep(shutdown_rx, fail_count).await {
+                if backoff_or_redial(shutdown_rx, &mut redial_rx, fail_count).await {
                     break;
                 }
                 continue;
             }
         };
+        // 这条是按最新存着的连接连上的，之前攒下的改动不用再断一次。
+        redial_rx.borrow_and_update();
 
         // Connect succeeded — reset fail count. We do not emit `__ready__`
         // here; the remote server emits the real `__ready__` only after it
@@ -2272,6 +2312,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                         break 'reconnect;
                     }
                 }
+                Ok(()) = redial_rx.changed() => break WsDrop::Redial,
                 // #3446：静默到上限就断，不等下一次 ping 再查（否则最后一帧
                 // 落在两次 ping 之间时要多等将近一个周期）。每收到一帧
                 // `last_received` 变了，下一轮循环就按新时间重新设。
@@ -2425,7 +2466,11 @@ async fn run_ws_connection<R, RFut, F, Fut>(
         ))
         .await;
         fail_count = fail_count.saturating_add(1);
-        if backoff_sleep(shutdown_rx, fail_count).await {
+        // 改了连接：不用等，马上连新的。
+        if matches!(why, WsDrop::Redial) {
+            continue;
+        }
+        if backoff_or_redial(shutdown_rx, &mut redial_rx, fail_count).await {
             break;
         }
     }
@@ -2476,6 +2521,19 @@ async fn backoff_sleep(shutdown_rx: &mut watch::Receiver<bool>, fail_count: u32)
         biased;
         changed = shutdown_rx.changed() => changed.is_err() || *shutdown_rx.borrow(),
         _ = tokio::time::sleep(Duration::from_secs(secs)) => false,
+    }
+}
+
+/// [`backoff_sleep`]，但连接改了（#3448）就不再等，马上按新连接重试。
+/// 返回 true 表示要停。
+async fn backoff_or_redial(
+    shutdown_rx: &mut watch::Receiver<bool>,
+    redial_rx: &mut watch::Receiver<u64>,
+    fail_count: u32,
+) -> bool {
+    tokio::select! {
+        stop = backoff_sleep(shutdown_rx, fail_count) => stop,
+        Ok(()) = redial_rx.changed() => *shutdown_rx.borrow(),
     }
 }
 
@@ -2553,6 +2611,8 @@ enum WsDrop {
     ServerClosed,
     /// 读连接出错。
     ReadError,
+    /// #3448：连接改了地址、令牌或请求头，主动断开、连新的。
+    Redial,
 }
 
 impl WsDrop {
@@ -2562,6 +2622,7 @@ impl WsDrop {
             WsDrop::SendFailed => "send failed",
             WsDrop::ServerClosed => "server closed",
             WsDrop::ReadError => "read error",
+            WsDrop::Redial => "connection edited",
         }
     }
 }
@@ -2777,14 +2838,25 @@ struct DesktopWsHost {
     config: crate::acp::browser_tools::BrowserToolsRuntimeConfig,
     tools: crate::host_bridge::HostTools,
     /// Cowork fork: the server's address, as the connection stores it — what
-    /// a lending of the shell is kept by (`host_ssh::server_key`).
-    server: String,
+    /// a lending of the shell is kept by (`host_ssh::server_key`). #3448：
+    /// 连接改了地址、socket 改连新服务器时跟着换（`follow`）。
+    server: std::sync::RwLock<String>,
+    connection_id: i32,
+    /// 这个窗口按哪个服务器算「开着」（`host_ssh::window_opened`），跟着
+    /// `server` 换。
+    open_window: Mutex<Option<crate::host_ssh::OpenWindow>>,
     /// The lendings of this computer's shell (`host_ssh`).
     lending: Option<Arc<crate::host_ssh::Lending>>,
 }
 
 impl DesktopWsHost {
-    fn new(app: &AppHandle, connection_id: i32, server: String) -> Option<Self> {
+    /// `open_window` is taken when the host is made, left alone otherwise.
+    fn new(
+        app: &AppHandle,
+        connection_id: i32,
+        server: String,
+        open_window: &mut Option<Option<crate::host_ssh::OpenWindow>>,
+    ) -> Option<Self> {
         use tauri::Manager;
         let config = app
             .try_state::<crate::acp::browser_tools::BrowserToolsRuntimeConfig>()?
@@ -2807,9 +2879,19 @@ impl DesktopWsHost {
                 browser: Arc::new(browser),
                 computer: Arc::new(crate::acp::computer_tools::NoComputerDesktop),
             },
-            server,
+            server: std::sync::RwLock::new(server),
+            connection_id,
+            open_window: Mutex::new(open_window.take().flatten()),
             lending,
         })
+    }
+
+    /// The server's address now.
+    fn server(&self) -> String {
+        self.server
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 }
 
@@ -2820,7 +2902,7 @@ impl WsHost for DesktopWsHost {
         // Cowork fork: stopped from another device, nothing is lent until
         // the person lends again here (`docs/devices.md` 7.2).
         let stopped = match &self.lending {
-            Some(lending) => lending.is_stopped(&self.server).await,
+            Some(lending) => lending.is_stopped(&self.server()).await,
             None => false,
         };
         if stopped {
@@ -2856,20 +2938,36 @@ impl WsHost for DesktopWsHost {
     }
 
     async fn shell(&self) -> Option<crate::host_ssh::ShellHost> {
-        self.lending.as_ref()?.shell_for(&self.server).await
+        self.lending.as_ref()?.shell_for(&self.server()).await
     }
 
     async fn stopped(&self, at: i64) {
         use crate::commands::host_ssh::stopped_from_elsewhere;
-        stopped_from_elsewhere(&self.app, &self.server, at).await;
+        stopped_from_elsewhere(&self.app, &self.server(), at).await;
     }
 
     async fn relent(&self) -> Option<i64> {
-        self.lending.as_ref()?.lent_again_after(&self.server).await
+        self.lending
+            .as_ref()?
+            .lent_again_after(&self.server())
+            .await
     }
 
     fn changes(&self) -> Option<watch::Receiver<u64>> {
         Some(HOST_CHANGES.subscribe())
+    }
+
+    /// #3448：连接改了地址。先按新地址登记「窗口开着」，再放掉旧地址的登记，
+    /// 之后借出、停止、隧道都按新服务器算。
+    async fn follow(&self, server: &str) {
+        *self
+            .server
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = server.to_string();
+        let opened =
+            crate::commands::host_ssh::window_opened(&self.app, self.connection_id, server).await;
+        let previous = std::mem::replace(&mut *self.open_window.lock().await, opened);
+        drop(previous);
     }
 
     /// Let the server's key in, reach the SSH service, dial the server, and
@@ -2881,7 +2979,8 @@ impl WsHost for DesktopWsHost {
             .lending
             .clone()
             .ok_or_else(|| "this app lends no shell".to_string())?;
-        let port = lending.admit(&self.server, &client_key).await?;
+        let server = self.server();
+        let port = lending.admit(&server, &client_key).await?;
         let service = TcpStream::connect(("127.0.0.1", port))
             .await
             .map_err(|e| format!("could not reach the SSH service on this computer: {e}"))?;
@@ -2894,8 +2993,12 @@ impl WsHost for DesktopWsHost {
         let (socket, _) = tokio::time::timeout(WS_CONNECT_TIMEOUT, connect_remote_ws(request))
             .await
             .map_err(|_| "dialing the server back timed out".to_string())?
-            .map_err(|e| format!("could not dial the server back: {}", WsConnectError::from(e)))?;
-        let server = self.server.clone();
+            .map_err(|e| {
+                format!(
+                    "could not dial the server back: {}",
+                    WsConnectError::from(e)
+                )
+            })?;
         // Cowork fork: 开着的隧道算借出设备在用（`host_bridge::lent`），
         // 空闲时不自动重启。
         let open = crate::host_bridge::lent::LentTunnel::open();
@@ -2996,6 +3099,7 @@ mod tests {
             outbound_tx,
             lends_host: Default::default(),
             connection_seq: Default::default(),
+            redial: watch::channel(0).0,
         })
     }
 
@@ -3486,6 +3590,7 @@ mod tests {
             outbound_tx,
             lends_host: Default::default(),
             connection_seq: Default::default(),
+            redial: watch::channel(0).0,
         });
         proxy.tasks.lock().await.insert(1, entry);
 
@@ -3522,6 +3627,7 @@ mod tests {
             outbound_tx,
             lends_host: Default::default(),
             connection_seq: Default::default(),
+            redial: watch::channel(0).0,
         });
         (entry, outbound_rx)
     }
@@ -3608,10 +3714,12 @@ mod tests {
         task: tokio::task::JoinHandle<()>,
         shutdown: watch::Sender<bool>,
         outbound: mpsc::Sender<String>,
+        entry: Arc<WsTaskEntry>,
     }
 
     fn test_ws_target(url: String) -> WsTarget {
         WsTarget {
+            server: url.clone(),
             url,
             token: "private-token-sentinel".into(),
             headers: HeaderMap::new(),
@@ -3655,9 +3763,11 @@ mod tests {
     {
         let (entry, mut outbound_rx) = entry_with_outbound(8);
         let outbound = entry.outbound_tx.clone();
+        let loop_entry = entry.clone();
         let (shutdown, mut shutdown_rx) = watch::channel(false);
         let (tx, frames) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
+            let entry = loop_entry;
             run_ws_connection(
                 target,
                 refresh_target,
@@ -3678,6 +3788,7 @@ mod tests {
             task,
             shutdown,
             outbound,
+            entry,
         }
     }
 
@@ -4236,6 +4347,7 @@ mod tests {
             let mut headers = HeaderMap::new();
             headers.insert("x-codeg-target", HeaderValue::from_static(target));
             WsTarget {
+                server: url.clone(),
                 url,
                 token: token.into(),
                 headers,
@@ -4293,6 +4405,141 @@ mod tests {
         assert!(client.frames.recv().await.is_none());
         old_server.await.unwrap();
         new_server.await.unwrap();
+    }
+
+    /// #3448：窗口开着、事件连接好好连着时，连接在「管理服务器」里改了地址。
+    /// 不能等旧连接自己断：redial 一来就断开旧的，马上连到存着的新地址。
+    #[tokio::test]
+    async fn redial_moves_a_live_socket_to_the_edited_address() {
+        /// 接一条连接、说已连上，然后一直挂着，直到对面断开。
+        async fn serve_and_hold(listener: tokio::net::TcpListener) {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_test_socket(stream).await;
+            socket
+                .send(Message::Text(
+                    lifecycle_frame(WS_READY_CHANNEL).to_string().into(),
+                ))
+                .await
+                .unwrap();
+            while let Some(Ok(_)) = socket.next().await {}
+        }
+
+        let old = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let new = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old_url = format!("ws://{}/ws/events", old.local_addr().unwrap());
+        let new_url = format!("ws://{}/ws/events", new.local_addr().unwrap());
+        let old_server = tokio::spawn(serve_and_hold(old));
+        let new_server = tokio::spawn(serve_and_hold(new));
+
+        let stored = Arc::new(std::sync::Mutex::new(test_ws_target(old_url.clone())));
+        let lookup = stored.clone();
+        let mut client = start_test_socket_loop_with(test_ws_target(old_url), move |_| {
+            std::future::ready(Some(lookup.lock().unwrap().clone()))
+        });
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_READY_CHANNEL
+        );
+
+        // 用户把连接改到新地址、保存
+        *stored.lock().unwrap() = test_ws_target(new_url);
+        let proxy = RemoteProxyState::new();
+        proxy.tasks.lock().await.insert(5, client.entry.clone());
+        proxy.redial(5).await;
+
+        let disconnected = next_test_frame(&mut client.frames).await;
+        assert_eq!(disconnected["channel"], WS_DISCONNECTED_CHANNEL);
+        let ready = next_test_frame(&mut client.frames).await;
+        assert_eq!(ready["channel"], WS_READY_CHANNEL);
+        assert_eq!(ready[WS_CONNECTION_SEQ_KEY], 2);
+        // 旧服务器那条已经断了，新服务器接到了重连
+        tokio::time::timeout(Duration::from_secs(5), old_server)
+            .await
+            .expect("the old socket is closed")
+            .unwrap();
+        assert!(!new_server.is_finished());
+
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        new_server.abort();
+    }
+
+    /// #3448：借出本机命令行是按服务器地址算的。连接改了地址、socket 重拨到
+    /// 新服务器后，借出这边也要跟着换到新地址，不然新服务器拿到的是借给旧
+    /// 服务器的命令行，它发来的「停止」也会停掉旧服务器的借出。
+    #[tokio::test]
+    async fn redial_moves_what_is_lent_to_the_edited_address() {
+        /// 记下每次 `follow` 给的地址。
+        struct FollowingHost(std::sync::Mutex<Vec<String>>);
+
+        #[async_trait::async_trait]
+        impl WsHost for FollowingHost {
+            async fn capabilities(&self) -> Vec<String> {
+                Vec::new()
+            }
+            fn window(&self) -> String {
+                "remote-workspace-5".to_string()
+            }
+            async fn dispatch(&self, _call: crate::host_bridge::BridgeCall) -> Value {
+                Value::Null
+            }
+            async fn follow(&self, server: &str) {
+                self.0.lock().unwrap().push(server.to_string());
+            }
+        }
+
+        async fn serve_and_hold(listener: tokio::net::TcpListener) {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_test_socket(stream).await;
+            socket
+                .send(Message::Text(
+                    lifecycle_frame(WS_READY_CHANNEL).to_string().into(),
+                ))
+                .await
+                .unwrap();
+            while let Some(Ok(_)) = socket.next().await {}
+        }
+
+        let old = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let new = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old_url = format!("ws://{}/ws/events", old.local_addr().unwrap());
+        let new_url = format!("ws://{}/ws/events", new.local_addr().unwrap());
+        let old_server = tokio::spawn(serve_and_hold(old));
+        let new_server = tokio::spawn(serve_and_hold(new));
+
+        let stored = Arc::new(std::sync::Mutex::new(test_ws_target(old_url.clone())));
+        let lookup = stored.clone();
+        let host = Arc::new(FollowingHost(Default::default()));
+        let mut client = start_test_socket_loop_hosting(
+            test_ws_target(old_url),
+            move |_| std::future::ready(Some(lookup.lock().unwrap().clone())),
+            Some(host.clone() as Arc<dyn WsHost>),
+        );
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_READY_CHANNEL
+        );
+        assert!(host.0.lock().unwrap().is_empty());
+
+        *stored.lock().unwrap() = test_ws_target(new_url.clone());
+        let proxy = RemoteProxyState::new();
+        proxy.tasks.lock().await.insert(5, client.entry.clone());
+        proxy.redial(5).await;
+
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_DISCONNECTED_CHANNEL
+        );
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_READY_CHANNEL
+        );
+        assert_eq!(*host.0.lock().unwrap(), vec![new_url]);
+
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        old_server.abort();
+        new_server.abort();
     }
 
     #[tokio::test]

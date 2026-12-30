@@ -11,7 +11,12 @@ import {
   type ServerCompat,
 } from "@/lib/cowork/compat"
 import { useCoworkText } from "@/lib/cowork/i18n"
-import { getTransport, isRemoteDesktopMode } from "@/lib/transport"
+import { listenRemoteConnectionChanged } from "@/lib/remote-workspace"
+import {
+  getActiveRemoteConnectionId,
+  getTransport,
+  isRemoteDesktopMode,
+} from "@/lib/transport"
 
 /** Re-checked when the window comes back after this long: Cowork may have
  * upgraded the server (and its minimum desktop version) meanwhile. */
@@ -64,6 +69,11 @@ function setVerdict(verdict: CompatVerdict) {
 
 function dismissCurrent() {
   setState({ ...state, dismissedKey: verdictKey(state.verdict) })
+}
+
+/** #3448：连接改到了另一台服务器，旧服务器的判断和关闭记录都不算数了。 */
+function forgetServer() {
+  setState({ verdict: { kind: "ok" }, dismissedKey: null })
 }
 
 /** 测试用：每个用例从「没有提示」开始。 */
@@ -129,11 +139,28 @@ export function RemoteCompatNotice() {
       if (Date.now() - lastCheck >= RECHECK_AFTER_MS) void check()
     }
 
+    // #3448：「管理服务器」里把这个窗口的连接改到了别的地址：窗口不重载，
+    // 这里重新问一次新服务器。老服务器不在 WS 上说 server_info，只能靠这次。
+    // 事件是全局 listen 收的，别的远端窗口的连接改了也会收到，只认这个窗口的。
+    let unlistenChanged: (() => void) | null = null
+    listenRemoteConnectionChanged(({ id, moved }) => {
+      if (!moved || cancelled) return
+      if (id !== getActiveRemoteConnectionId()) return
+      forgetServer()
+      void check()
+    })
+      .then((fn) => {
+        if (cancelled) fn()
+        else unlistenChanged = fn
+      })
+      .catch((err) => console.warn("[RemoteCompatNotice] listen failed:", err))
+
     void check()
     document.addEventListener("visibilitychange", onVisible)
     return () => {
       cancelled = true
       unsubscribe?.()
+      unlistenChanged?.()
       document.removeEventListener("visibilitychange", onVisible)
     }
   }, [])

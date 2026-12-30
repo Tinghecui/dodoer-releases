@@ -354,17 +354,32 @@ pub fn start_delegation_service(
     );
     // 调度员巡检（#1910）：盯着「调度」标签里的会话，有事或到了汇总的时候往调度员
     // 当前对话里发一条「〔巡检〕」消息。名单在标签里，待发的只在内存。
-    Arc::new(crate::commands::dispatch_watch::DispatchWatch::new(
+    let dispatch_watch = Arc::new(crate::commands::dispatch_watch::DispatchWatch::new(
         daemon.db(),
         daemon.data_dir.to_path_buf(),
         Arc::new(crate::commands::dispatch_watch::ManagerWatchEyes {
             db: daemon.db(),
             manager: daemon.connection_manager.clone_ref(),
         }),
-        dispatch_sessions,
+        dispatch_sessions.clone(),
         Arc::new(crate::commands::dispatch_watch::SystemClock),
-    ))
-    .spawn(crate::commands::dispatch_watch::WATCH_TICK);
+    ));
+    dispatch_watch
+        .clone()
+        .spawn(crate::commands::dispatch_watch::WATCH_TICK);
+    // 定时消息：到点照 `send_to_session` 的路发，没发出去的经巡检告诉调度员；空闲回收
+    // 停掉还挂着后台任务的连接时，名单里的会话也经巡检报。这里只接上（工具马上能用），
+    // 到点发送的任务在 `spawn_daemon_services` 里、生命周期订阅之后才起。
+    crate::commands::dispatch_schedule::install(Arc::new(
+        crate::commands::dispatch_schedule::DispatchScheduler::new(
+            daemon.db(),
+            Arc::new(crate::commands::dispatch_schedule::SessionsSender(
+                dispatch_sessions,
+            )),
+            dispatch_watch.clone(),
+        ),
+    ));
+    crate::commands::dispatch_schedule::spawn_reap_reporter(daemon.db(), dispatch_watch);
     // `get_pending_prompt` / `answer_session_prompt`：回答走界面按钮的同一组方法。
     let dispatch = dispatch.with_answers(Arc::new(
         crate::commands::dispatch_answer::DispatchAnswers::new(
@@ -475,6 +490,13 @@ pub fn spawn_daemon_services(daemon: &Daemon<'_>, options: &DaemonOptions) -> Da
         ))
         .start(),
     );
+
+    // 调度员的定时消息（`commands::dispatch_schedule`）：和上面的用户排队一样放在生命周期
+    // 订阅之后、热升级交过来的连接认领完以后，重启后补发的那几条才不会另起一个进程、
+    // 也不会漏掉这一轮的事件。没接上（`start_delegation_service` 没跑）就不起。
+    if let Some(schedule) = crate::commands::dispatch_schedule::installed() {
+        Arc::clone(schedule).spawn(crate::commands::dispatch_schedule::SCHEDULE_TICK);
+    }
 
     // Cowork fork (dodoer #1294): a finished turn re-saves its conversation
     // into the local history (`history_store`), and the first start saves the

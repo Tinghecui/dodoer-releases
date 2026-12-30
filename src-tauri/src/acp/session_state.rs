@@ -785,6 +785,13 @@ pub struct SessionState {
     /// [`Self::has_live_async_task`].
     pub async_task_activity_at: Option<DateTime<Utc>>,
 
+    /// 进程观察（15 秒一次，`ConnectionManager::refresh_process_watch`）最近一次看到
+    /// 某个还没结束的后台任务自己的进程（写它输出文件的那个）还活着的时间。
+    /// [`Self::has_live_async_task`] 按它续期：不出声的后台 shell（比如拿
+    /// `until …; sleep 30` 当闹钟）只要进程还在，就不会因为一小时没有任何事件被空闲回收
+    /// 连同智能体进程一起杀掉。只在后端用，不序列化。
+    pub background_process_alive_at: Option<DateTime<Utc>>,
+
     /// Concatenated text content of the just-completed turn's assistant
     /// message. Captured at TurnComplete (just before live_message is
     /// cleared) so the lifecycle subscriber can surface it as the
@@ -1091,6 +1098,7 @@ impl SessionState {
             session_failures: BTreeMap::new(),
             async_tasks: BTreeMap::new(),
             async_task_activity_at: None,
+            background_process_alive_at: None,
             last_assistant_text: None,
             last_turn_progress: None,
             pending_user_message: None,
@@ -1356,6 +1364,7 @@ impl SessionState {
                     // accepted between turns.
                     self.async_tasks.clear();
                     self.async_task_activity_at = None;
+                    self.background_process_alive_at = None;
                     // A prediction follows the last turn of the session it was
                     // made in; a fork starts from an earlier point of it.
                     self.prompt_suggestion = None;
@@ -2522,10 +2531,21 @@ impl SessionState {
         }) {
             return false;
         }
-        match self.async_task_activity_at {
-            Some(at) => now.signed_duration_since(at) < background_keepalive_max_age(),
-            None => false,
+        let max_age = background_keepalive_max_age();
+        if self
+            .async_task_activity_at
+            .is_some_and(|at| now.signed_duration_since(at) < max_age)
+        {
+            return true;
         }
+        // 一个不出声的后台任务（`sleep` 当闹钟、长时间编译）没有任何进度事件，上面的
+        // 时间窗从它启动算起就会过期。进程观察刚看到它自己的进程还活着，就还算在跑：
+        // 「还活着」是重新核实过的，不是一句没人再查的说法。保活上限设成 0（整个豁免
+        // 关掉）时照旧不算。
+        max_age > chrono::Duration::zero()
+            && self
+                .background_process_alive_at
+                .is_some_and(|at| now.signed_duration_since(at) < background_process_alive_window())
     }
 
     /// Claim the next turn for one the agent is starting on its own, unless a
@@ -3346,6 +3366,13 @@ pub(crate) fn owner_composes_prompts(owner_window_label: &str) -> bool {
         && owner_window_label != crate::cli_run::service::CLI_OWNER_LABEL
         && !crate::acp::one_shot::is_one_shot_owner(owner_window_label)
         && !owner_window_label.starts_with("chat_channel:")
+}
+
+/// 进程观察看到后台任务的进程还活着以后，这么久之内空闲回收不动这条连接。
+/// 进程观察 15 秒一次、空闲回收 60 秒一次，留够几次观察的余量；进程真的没了，
+/// 最多过这么久就照常回收。
+pub(crate) fn background_process_alive_window() -> chrono::Duration {
+    chrono::Duration::seconds(120)
 }
 
 /// Max age of the background keep-alive: how long a connection with

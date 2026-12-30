@@ -213,6 +213,10 @@ pub enum WatchEventKind {
         /// #2705：用户亲自接手，还是用户在会话里取消了。
         why: QueueDropWhy,
     },
+    /// 别的模块交给巡检转告的一件事（定时消息没发出去、后台任务被空闲回收停掉，
+    /// `commands::dispatch_schedule`），说明已经写好。不受名单限制：定时消息的目标
+    /// 不一定在名单里。`key` 去重用。
+    Notice { key: String, text: String },
     /// 在跑，但从 `last_progress_at` 起安静了至少卡住分钟数。
     SuspectedStall {
         last_progress_at: DateTime<Utc>,
@@ -241,6 +245,8 @@ pub enum WatchFact {
     Stall(DateTime<Utc>),
     /// #1993：按排队编号。
     QueueDropped(String),
+    /// 别的模块交来的事，按它的 `key`。
+    Notice(String),
 }
 
 impl WatchFact {
@@ -263,6 +269,7 @@ impl WatchEvent {
             WatchEventKind::QueuedDropped { queue_id, .. } => {
                 WatchFact::QueueDropped(queue_id.clone())
             }
+            WatchEventKind::Notice { key, .. } => WatchFact::Notice(key.clone()),
         }
     }
 
@@ -315,6 +322,7 @@ impl WatchEvent {
                 };
                 format!("排着的那条没发：{what}（原文：「{}」）", text_excerpt.trim())
             }
+            WatchEventKind::Notice { text, .. } => text.clone(),
             WatchEventKind::AwaitingUser {
                 reason, via_child, ..
             } => {
@@ -902,6 +910,38 @@ impl DispatchWatch {
         })
     }
 
+    /// 别的模块交给巡检转告一件事（`commands::dispatch_schedule`）：放进待发列表，
+    /// 下一次看的时候按合并窗口和调度员忙不忙发出去。同一个 `key` 还在待发列表里时
+    /// 不重复放。总开关关着时下一次看会连同别的待发一起清掉。
+    pub async fn push_notice(
+        &self,
+        conversation_id: i32,
+        title: String,
+        key: String,
+        text: String,
+    ) {
+        let now = self.clock.now();
+        let mut state = self.state.lock().await;
+        let event = WatchEvent {
+            conversation_id,
+            title,
+            kind: WatchEventKind::Notice { key, text },
+            direct_user: None,
+        };
+        let fact = event.fact();
+        if state
+            .pending
+            .iter()
+            .any(|p| p.conversation_id == conversation_id && p.fact() == fact)
+        {
+            return;
+        }
+        state.pending.push(event);
+        if state.first_pending_at.is_none() {
+            state.first_pending_at = Some(now);
+        }
+    }
+
     /// 待发的事（测试和检查用）。
     pub async fn pending_events(&self) -> Vec<WatchEvent> {
         self.state.lock().await.pending.clone()
@@ -979,7 +1019,10 @@ impl DispatchWatch {
             }
         }
         // 离开名单的会话（用户去掉了标签）不再报，待发的汇总里也去掉；一个都不剩就整条丢掉。
-        state.pending.retain(|e| roster.includes(e.conversation_id));
+        // 别的模块交来的事（`Notice`）不看名单。
+        state.pending.retain(|e| {
+            matches!(e.kind, WatchEventKind::Notice { .. }) || roster.includes(e.conversation_id)
+        });
         if let Some(entries) = state.heartbeat.as_mut() {
             entries.retain(|e| roster.includes(e.conversation_id));
             if entries.is_empty() {
@@ -2284,6 +2327,38 @@ mod task_tests {
     }
 
     /// 完成标准 7：调度员在跑时不发；它这一轮结束 10 秒后才发。
+    /// 别的模块交来的事（`push_notice`，定时消息没发出去这类）：目标不在名单里也报；
+    /// 同一个 `key` 只放一次；照合并窗口发，消息里带会话链接和写好的说明。
+    #[tokio::test]
+    async fn a_notice_is_reported_even_off_the_roster_and_only_once() {
+        let w = w().await;
+        let off_roster = seed_conversation(&w.db, w.folder_id, AgentType::ClaudeCode).await;
+        let d = w.dispatcher().await;
+        for _ in 0..2 {
+            w.watch
+                .push_notice(
+                    off_roster,
+                    "整理日志".into(),
+                    "scheduled:7".into(),
+                    "定时消息 7 没有发出去：会话被用户接手".into(),
+                )
+                .await;
+        }
+        w.at(0).await;
+        let pending = w.watch.pending_events().await;
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].fact(), WatchFact::Notice("scheduled:7".into()));
+        w.at(119).await;
+        assert!(w.driver.sends().is_empty());
+        w.at(120).await;
+        let sends = w.driver.sends();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert!(sends[0].starts_with(&format!("send conn-{d} {d} ")));
+        assert!(sends[0].contains(&format!("codeg://session/{off_roster}")));
+        assert!(sends[0].contains("定时消息 7 没有发出去：会话被用户接手"));
+        assert!(w.watch.pending_events().await.is_empty());
+    }
+
     #[tokio::test]
     async fn held_while_the_dispatcher_runs_and_sent_ten_seconds_after_its_turn() {
         let w = w().await;

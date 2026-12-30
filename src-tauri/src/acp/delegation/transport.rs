@@ -664,6 +664,24 @@ pub enum DispatchOp {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         handback: Vec<i32>,
     },
+    /// `schedule_message`：到 `at`（带时区的 ISO 8601）或 `delay_seconds` 秒以后，照
+    /// `send_to_session` 的路给会话 `session_id` 发 `text`（`commands::dispatch_schedule`）。
+    ScheduleMessage {
+        session_id: i32,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delay_seconds: Option<u64>,
+        mode: DispatchSendMode,
+    },
+    /// `list_scheduled_messages`：还在等的定时消息和最近结束的几条，可以只看一个会话的。
+    ListScheduledMessages {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<i32>,
+    },
+    /// `cancel_scheduled_message`：取消一条还在等的定时消息。
+    CancelScheduledMessage { schedule_id: i32 },
 }
 
 /// `send_to_session` 的 `mode`：目标在忙时怎么办。

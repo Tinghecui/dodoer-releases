@@ -53,6 +53,7 @@ pub mod custom_skills;
 pub mod deepseek_settings;
 pub mod delegation;
 pub mod dispatch_answer;
+pub mod dispatch_schedule;
 pub mod dispatch_send;
 pub mod dispatch_tools;
 pub mod dispatch_watch;

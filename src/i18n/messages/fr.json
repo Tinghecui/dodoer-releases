@@ -3905,6 +3905,8 @@
       "messageQueue": {
         "steer": "Guider",
         "hint": "Les messages en attente sont envoyés dans l’ordre après ce tour ; cliquez sur « Guider » pour passer devant la file et envoyer immédiatement.",
+        "hintNoSteer": "Les messages en attente sont envoyés dans l’ordre après ce tour.",
+        "hintPull": "Les messages en attente sont envoyés dans l’ordre après ce tour ; cliquez sur « Guider » pour le laisser comme note que l’agent lira à sa prochaine vérification.",
         "addToQueue": "Mettre en file",
         "saveEdit": "Enregistrer",
         "cancelEdit": "Annuler la modification",
@@ -3912,6 +3914,7 @@
         "deleteItem": "Supprimer",
         "steerItemNow": "Insérer dans le tour en cours",
         "steerItemAsNote": "Envoyer comme note pour la prochaine vérification",
+        "steerItemBlocked": "Les messages avec pièces jointes ne peuvent être envoyés qu’après ce tour",
         "sendFailed": "Échec de l’envoi",
         "sending": "Envoi en cours",
         "waitingConnection": "En attente de connexion",

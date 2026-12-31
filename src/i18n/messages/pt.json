@@ -3905,6 +3905,8 @@
       "messageQueue": {
         "steer": "Orientar",
         "hint": "As mensagens na fila são enviadas em ordem após este turno; clique em «Orientar» para pular a fila e enviar imediatamente.",
+        "hintNoSteer": "As mensagens na fila são enviadas em ordem após este turno.",
+        "hintPull": "As mensagens na fila são enviadas em ordem após este turno; clique em «Orientar» para deixá-la como nota que o agente lerá na próxima verificação.",
         "addToQueue": "Adicionar à fila",
         "saveEdit": "Salvar",
         "cancelEdit": "Cancelar edição",
@@ -3912,6 +3914,7 @@
         "deleteItem": "Remover",
         "steerItemNow": "Inserir na vez atual",
         "steerItemAsNote": "Enviar como nota para a próxima verificação",
+        "steerItemBlocked": "Mensagens com anexos só podem ser enviadas após este turno",
         "sendFailed": "Falha no envio",
         "sending": "Enviando",
         "waitingConnection": "Aguardando conexão",

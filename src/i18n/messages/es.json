@@ -3905,6 +3905,8 @@
       "messageQueue": {
         "steer": "Guiar",
         "hint": "Los mensajes en cola se envían en orden al terminar este turno; pulsa «Guiar» para saltarte la cola y enviar de inmediato.",
+        "hintNoSteer": "Los mensajes en cola se envían en orden al terminar este turno.",
+        "hintPull": "Los mensajes en cola se envían en orden al terminar este turno; pulsa «Guiar» para dejarlo como nota que el agente leerá en su próxima comprobación.",
         "addToQueue": "Agregar a la cola",
         "saveEdit": "Guardar",
         "cancelEdit": "Cancelar edición",
@@ -3912,6 +3914,7 @@
         "deleteItem": "Eliminar",
         "steerItemNow": "Insertar en el turno actual",
         "steerItemAsNote": "Enviar como nota para la próxima comprobación",
+        "steerItemBlocked": "Los mensajes con adjuntos solo se pueden enviar al terminar este turno",
         "sendFailed": "Error al enviar",
         "sending": "Enviando",
         "waitingConnection": "Esperando conexión",

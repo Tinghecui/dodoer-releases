@@ -3905,6 +3905,8 @@
       "messageQueue": {
         "steer": "引導",
         "hint": "佇列中的訊息會在這一輪結束後依序傳送，點「引導」可以插隊立即傳送。",
+        "hintNoSteer": "佇列中的訊息會在這一輪結束後依序傳送。",
+        "hintPull": "佇列中的訊息會在這一輪結束後依序傳送，點「引導」會作為留言，智慧體下次檢查時讀取。",
         "addToQueue": "加入佇列",
         "saveEdit": "儲存",
         "cancelEdit": "取消編輯",
@@ -3912,6 +3914,7 @@
         "deleteItem": "刪除",
         "steerItemNow": "插入目前回合",
         "steerItemAsNote": "作為留言，供下次檢查時讀取",
+        "steerItemBlocked": "帶附件的訊息只能等這一輪結束後傳送",
         "sendFailed": "傳送失敗",
         "sending": "正在傳送",
         "waitingConnection": "等待連線",

@@ -3905,6 +3905,8 @@
       "messageQueue": {
         "steer": "방향 조정",
         "hint": "대기 중인 메시지는 이번 턴이 끝나면 순서대로 전송됩니다. ‘방향 조정’을 누르면 대기열을 건너뛰고 즉시 전송합니다.",
+        "hintNoSteer": "대기 중인 메시지는 이번 턴이 끝나면 순서대로 전송됩니다.",
+        "hintPull": "대기 중인 메시지는 이번 턴이 끝나면 순서대로 전송됩니다. ‘방향 조정’을 누르면 메모로 보내져 에이전트가 다음 점검 때 읽습니다.",
         "addToQueue": "대기열에 추가",
         "saveEdit": "저장",
         "cancelEdit": "편집 취소",
@@ -3912,6 +3914,7 @@
         "deleteItem": "삭제",
         "steerItemNow": "현재 턴에 삽입",
         "steerItemAsNote": "메모로 보내 다음 점검 때 읽도록 함",
+        "steerItemBlocked": "첨부 파일이 있는 메시지는 이번 턴이 끝난 뒤에만 보낼 수 있습니다",
         "sendFailed": "전송 실패",
         "sending": "전송 중",
         "waitingConnection": "연결 대기 중",

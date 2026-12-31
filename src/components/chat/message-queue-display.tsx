@@ -140,7 +140,8 @@ function QueueItem({
   // 会自己重发的那条不算失败：不标红、不写「发送失败」
   const failed = item.failed === true && !pending
 
-  // Keep the action visible, but disable a row that cannot be sent safely:
+  // With a channel, keep the action visible but disable a row that cannot be
+  // sent safely:
   // a draft carrying attachments on a pull-tool session. The pull channel
   // delivers text, so the backend rejects blocks there — every click would
   // land on the turn-end fallback, which only moves the row to the front and
@@ -237,20 +238,30 @@ function QueueItem({
           <span>{t("retry")}</span>
         </button>
       )}
-      <button
-        type="button"
-        onClick={() => void onSteerStart(item.id)}
-        disabled={steering || !canSteer}
-        className={`relative inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-1 text-primary hover:bg-primary/10 disabled:opacity-50 ${COARSE_HIT_32}`}
-        title={t(steerChannel === "pull" ? "steerItemAsNote" : "steerItemNow")}
-      >
-        {steerChannel === "pull" ? (
-          <Clock className="h-2.5 w-2.5" />
-        ) : (
-          <Zap className="h-2.5 w-2.5" />
-        )}
-        <span>{t("steer")}</span>
-      </button>
+      {/* #3519：没有中途送达通道时「引导」点不了，干脆不画，免得一个灰按钮
+          看着能插队；有通道但这一条送不了（pull 带附件）才灰着并写明原因。 */}
+      {onSteerItem && (
+        <button
+          type="button"
+          onClick={() => void onSteerStart(item.id)}
+          disabled={steering || !canSteer}
+          className={`relative inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-1 text-primary hover:bg-primary/10 disabled:opacity-50 ${COARSE_HIT_32}`}
+          title={t(
+            !canSteer
+              ? "steerItemBlocked"
+              : steerChannel === "pull"
+                ? "steerItemAsNote"
+                : "steerItemNow"
+          )}
+        >
+          {steerChannel === "pull" ? (
+            <Clock className="h-2.5 w-2.5" />
+          ) : (
+            <Zap className="h-2.5 w-2.5" />
+          )}
+          <span>{t("steer")}</span>
+        </button>
+      )}
       {/* 编辑、删除挨在一起：触屏上按钮本身撑到 32px，不用居中的 ::after，
           免得删除的点按区域盖住编辑的右半边。 */}
       <button
@@ -430,7 +441,14 @@ export function MessageQueueDisplay({
           className="mb-1 text-xs leading-relaxed text-muted-foreground"
         >
           {retryAllButton}
-          {t("hint")}
+          {/* #3519：说明跟着真实能力走，和每行「引导」的悬停说明同一种说法 */}
+          {t(
+            !onSteerItem
+              ? "hintNoSteer"
+              : steerChannel === "pull"
+                ? "hintPull"
+                : "hint"
+          )}
         </p>
       )}
       <Reorder.Group

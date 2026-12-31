@@ -3905,6 +3905,8 @@
       "messageQueue": {
         "steer": "Steer",
         "hint": "Queued messages are sent in order after this turn ends; click Steer to skip the queue and send immediately.",
+        "hintNoSteer": "Queued messages are sent in order after this turn ends.",
+        "hintPull": "Queued messages are sent in order after this turn ends; click Steer to leave one as a note the agent reads on its next check.",
         "addToQueue": "Queue message",
         "saveEdit": "Save",
         "cancelEdit": "Cancel edit",
@@ -3912,6 +3914,7 @@
         "deleteItem": "Remove",
         "steerItemNow": "Insert into current turn",
         "steerItemAsNote": "Send as note for next check",
+        "steerItemBlocked": "Messages with attachments can only be sent after this turn ends",
         "sendFailed": "Send failed",
         "sending": "Sending",
         "waitingConnection": "Waiting for connection",

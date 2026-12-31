@@ -3905,6 +3905,8 @@
       "messageQueue": {
         "steer": "Lenken",
         "hint": "Nach diesem Turn werden Nachrichten der Reihe nach gesendet; mit „Lenken“ wird die Warteschlange übersprungen und sofort gesendet.",
+        "hintNoSteer": "Nach diesem Turn werden Nachrichten der Reihe nach gesendet.",
+        "hintPull": "Nach diesem Turn werden Nachrichten der Reihe nach gesendet; mit „Lenken“ wird sie als Notiz hinterlegt, die der Agent bei der nächsten Abfrage liest.",
         "addToQueue": "Zur Warteschlange",
         "saveEdit": "Speichern",
         "cancelEdit": "Bearbeitung abbrechen",
@@ -3912,6 +3914,7 @@
         "deleteItem": "Entfernen",
         "steerItemNow": "In aktuellen Turn einfügen",
         "steerItemAsNote": "Als Notiz für die nächste Abfrage senden",
+        "steerItemBlocked": "Nachrichten mit Anhängen können erst nach diesem Turn gesendet werden",
         "sendFailed": "Senden fehlgeschlagen",
         "sending": "Wird gesendet",
         "waitingConnection": "Wartet auf Verbindung",

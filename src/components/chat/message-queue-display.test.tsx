@@ -93,16 +93,69 @@ function renderDisplay(
 afterEach(cleanup)
 
 describe("MessageQueueDisplay click-to-insert", () => {
-  it("keeps a visible disabled Steer button without a steering handler", () => {
-    renderDisplay()
+  // #3519：没有中途送达通道（实时反馈没开、智能体不支持、不在回合中）时，
+  // 「引导」点不了，就不画出来，上方说明也不再提「引导」。
+  it("hides the Steer button and its promise without a steering handler", () => {
+    const { container } = renderDisplay()
+    expect(screen.queryAllByRole("button", { name: "Steer" })).toHaveLength(0)
+    const hint = container.querySelector("[data-queue-hint]")
+    expect(hint).toHaveTextContent(TQ.hintNoSteer)
+    expect(hint).not.toHaveTextContent(TQ.steer)
+  })
+
+  it("says the same thing in the hint and the button title (native)", () => {
+    const { container } = renderDisplay({
+      onSteerItem: vi.fn(async () => {}),
+      steerChannel: "native",
+    })
+    expect(container.querySelector("[data-queue-hint]")).toHaveTextContent(
+      TQ.hint
+    )
     const buttons = screen.getAllByRole("button", { name: "Steer" })
-    expect(buttons).toHaveLength(2)
-    buttons.forEach((button) => expect(button).toBeDisabled())
+    buttons.forEach((button) => {
+      expect(button).toBeEnabled()
+      expect(button).toHaveAttribute("title", TQ.steerItemNow)
+    })
+  })
+
+  it("says the same thing in the hint and the button title (pull)", () => {
+    const { container } = renderDisplay({
+      onSteerItem: vi.fn(async () => {}),
+      steerChannel: "pull",
+    })
+    const hint = container.querySelector("[data-queue-hint]")
+    expect(hint).toHaveTextContent(TQ.hintPull)
+    expect(hint).not.toHaveTextContent(TQ.hint)
+    const buttons = screen.getAllByRole("button", { name: "Steer" })
+    buttons.forEach((button) =>
+      expect(button).toHaveAttribute("title", TQ.steerItemAsNote)
+    )
+  })
+
+  it("keeps the Chinese hint free of the steer promise without a channel", () => {
+    const { container } = render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <MessageQueueDisplay
+          queue={[item("q1", "use pnpm")]}
+          onReorder={vi.fn()}
+          onEdit={vi.fn()}
+          onDelete={vi.fn()}
+          editingItemId={null}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.queryByRole("button", { name: "引导" })).toBeNull()
+    expect(container.querySelector("[data-queue-hint]")).not.toHaveTextContent(
+      "引导"
+    )
   })
 
   it("shows the rule above numbered rows and renumbers the remaining queue", () => {
     const onSteerItem = vi.fn()
-    const { container, rerender } = renderDisplay({ onSteerItem })
+    const { container, rerender } = renderDisplay({
+      onSteerItem,
+      steerChannel: "native",
+    })
     expect(container.querySelector("[data-queue-hint]")).toHaveTextContent(
       TQ.hint
     )
@@ -227,6 +280,8 @@ describe("MessageQueueDisplay click-to-insert", () => {
     const buttons = screen.getAllByRole("button", { name: "Steer" })
     expect(buttons[0]).toBeEnabled()
     expect(buttons[1]).toBeDisabled()
+    // #3519：点不了的那条写明为什么
+    expect(buttons[1]).toHaveAttribute("title", TQ.steerItemBlocked)
   })
 
   it("keeps the attachment row insertable on the native wire", () => {
@@ -269,7 +324,7 @@ describe("MessageQueueDisplay with a failed head", () => {
     const hints = container.querySelectorAll("[data-queue-hint]")
     expect(hints).toHaveLength(1)
     expect(hints[0]).toHaveTextContent(TQ.failedHeadHint)
-    expect(hints[0]).not.toHaveTextContent(TQ.hint)
+    expect(hints[0]).not.toHaveTextContent(TQ.hintNoSteer)
     expect(hints[0]).toHaveAttribute("data-queue-blocked")
     // Nothing more to offer without a notice from the host.
     expect(container.querySelector("[data-queue-blocked-reason]")).toBeNull()
@@ -434,7 +489,8 @@ describe("MessageQueueDisplay with a failed head", () => {
       failedHeadNotice: { reason: "should not show" },
     })
     const hint = container.querySelector("[data-queue-hint]")
-    expect(hint).toHaveTextContent(TQ.hint)
+    // 没有中途送达通道：通用说明是不提「引导」的那句（#3519）
+    expect(hint).toHaveTextContent(TQ.hintNoSteer)
     expect(hint).not.toHaveAttribute("data-queue-blocked")
     expect(hint).not.toHaveTextContent("should not show")
   })
@@ -458,7 +514,7 @@ describe("MessageQueueDisplay with a failed head", () => {
       </NextIntlClientProvider>
     )
     expect(container.querySelector("[data-queue-hint]")).toHaveTextContent(
-      TQ.hint
+      TQ.hintNoSteer
     )
   })
 

@@ -3905,6 +3905,8 @@
       "messageQueue": {
         "steer": "引导",
         "hint": "排队的消息会在这一轮结束后依次发送，点“引导”可以插队立即发送。",
+        "hintNoSteer": "排队的消息会在这一轮结束后依次发送。",
+        "hintPull": "排队的消息会在这一轮结束后依次发送，点“引导”会作为留言，智能体下次检查时读取。",
         "addToQueue": "加入队列",
         "saveEdit": "保存",
         "cancelEdit": "取消编辑",
@@ -3912,6 +3914,7 @@
         "deleteItem": "删除",
         "steerItemNow": "插入当前回合",
         "steerItemAsNote": "作为留言，供下次检查时读取",
+        "steerItemBlocked": "带附件的消息只能等这一轮结束后发送",
         "sendFailed": "发送失败",
         "sending": "正在发送",
         "waitingConnection": "等待联网",

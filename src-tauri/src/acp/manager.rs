@@ -755,6 +755,9 @@ pub struct ConnectionManager {
     /// to-do task's retry still resumes its session wherever the task put it.
     /// Bounded by the number of conversations moved in one process lifetime.
     relocated: Arc<std::sync::Mutex<std::collections::HashSet<i32>>>,
+    /// 正在维护（`codeg-cli sessions slim`）的会话：对话 id → 智能体和会话 id。
+    /// 在这里的会话不能开新连接、不能开始新一轮（见 [`ConnectionManager::begin_maintenance`]）。
+    maintenance: Arc<std::sync::Mutex<HashMap<i32, (AgentType, String)>>>,
     /// 交接期间新发来的消息排着等（#1982，见 `prompt_gate`）。`clone_ref` 共用同一个。
     prompt_gate: crate::acp::prompt_gate::PromptGate,
     /// #2101：按会话串行的重启锁（[`ConnectionManager::restart_agent`]）。
@@ -927,6 +930,28 @@ pub(crate) fn launch_dir_matches(launch: Option<&std::path::Path>, current: &str
     }
 }
 
+/// [`ConnectionManager::begin_maintenance`] 的守卫：放掉就结束维护。
+pub struct MaintenanceGuard {
+    map: Arc<std::sync::Mutex<HashMap<i32, (AgentType, String)>>>,
+    conversation_id: i32,
+}
+
+impl Drop for MaintenanceGuard {
+    fn drop(&mut self) {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.conversation_id);
+    }
+}
+
+/// 会话在维护时，开连接、发消息得到的错误。
+fn maintenance_refusal() -> AcpError {
+    AcpError::invalid_input(
+        "这个会话正在做瘦身维护（codeg-cli sessions slim），一般一两分钟就好，稍后再试",
+    )
+}
+
 /// A conversation "move to project" is about to relocate: what identifies the
 /// connections working on it.
 #[derive(Debug, Clone)]
@@ -1051,6 +1076,7 @@ impl ConnectionManager {
             question_registration: Arc::new(Mutex::new(())),
             pending_plan_approvals: Arc::new(Mutex::new(HashMap::new())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
+            maintenance: Arc::new(std::sync::Mutex::new(HashMap::new())),
             prompt_gate: Default::default(),
             restart_locks: Arc::new(Mutex::new(HashMap::new())),
             restarted_to: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -1073,6 +1099,7 @@ impl ConnectionManager {
             question_registration: self.question_registration.clone(),
             pending_plan_approvals: self.pending_plan_approvals.clone(),
             relocated: self.relocated.clone(),
+            maintenance: self.maintenance.clone(),
             prompt_gate: self.prompt_gate.clone(),
             restart_locks: self.restart_locks.clone(),
             restarted_to: self.restarted_to.clone(),
@@ -1131,6 +1158,7 @@ impl ConnectionManager {
             question_registration: Arc::new(Mutex::new(())),
             pending_plan_approvals: Arc::new(Mutex::new(HashMap::new())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
+            maintenance: Arc::new(std::sync::Mutex::new(HashMap::new())),
             prompt_gate: Default::default(),
             restart_locks: Arc::new(Mutex::new(HashMap::new())),
             restarted_to: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -1331,6 +1359,12 @@ impl ConnectionManager {
         // empty connection list and then have one appear underneath it. Not
         // re-entrant: nothing reachable from here calls `spawn_agent` again.
         let _restore_guard = self.external_restore_lock.read().await;
+        // 正在瘦身维护的会话不开新连接（`session_slim`）。
+        if let Some(sid) = session_id.as_deref() {
+            if self.session_under_maintenance(agent_type, sid) {
+                return Err(maintenance_refusal());
+            }
+        }
 
         // Connection dedup: when resuming an agent session (session_id is
         // Some), look for a live AgentConnection that already represents
@@ -2218,6 +2252,10 @@ impl ConnectionManager {
         // move waits for it, then sees the turn and skips) or after it. Before
         // any side effect: a refusal changes no row and broadcasts nothing.
         if let Some(cid) = bound_conversation_id.or(conversation_id) {
+            // 正在瘦身维护的会话不开始新一轮（`session_slim`）。
+            if self.conversation_under_maintenance(cid) {
+                return Err(maintenance_refusal());
+            }
             self.admit_relocated(&db.conn, cid, launch_dir.as_deref())
                 .await?;
         }
@@ -6034,6 +6072,47 @@ impl ConnectionManager {
     pub fn mark_relocated(&self, conversation_ids: &[i32]) {
         let mut set = self.relocated.lock().unwrap_or_else(|e| e.into_inner());
         set.extend(conversation_ids.iter().copied());
+    }
+
+    /// 开始维护会话 `conversation_id`（智能体 `agent_type` 的会话 `session_id`）：
+    /// 从现在起到返回的守卫放掉为止，这个会话不能开新连接（`spawn_agent` 按会话 id 拒），
+    /// 也不能开始新一轮（发消息按对话 id 拒）。已经在维护的返回 `None`。
+    ///
+    /// 先拿这个，再 [`Self::lock_conversation_connections`]：之后才出现的连接也被挡住。
+    pub fn begin_maintenance(
+        &self,
+        conversation_id: i32,
+        agent_type: AgentType,
+        session_id: &str,
+    ) -> Option<MaintenanceGuard> {
+        let mut map = self.maintenance.lock().unwrap_or_else(|e| e.into_inner());
+        if map.contains_key(&conversation_id)
+            || map
+                .values()
+                .any(|(a, s)| *a == agent_type && s == session_id)
+        {
+            return None;
+        }
+        map.insert(conversation_id, (agent_type, session_id.to_owned()));
+        Some(MaintenanceGuard {
+            map: self.maintenance.clone(),
+            conversation_id,
+        })
+    }
+
+    pub fn conversation_under_maintenance(&self, conversation_id: i32) -> bool {
+        self.maintenance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&conversation_id)
+    }
+
+    pub fn session_under_maintenance(&self, agent_type: AgentType, session_id: &str) -> bool {
+        self.maintenance
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|(a, s)| *a == agent_type && s == session_id)
     }
 
     /// For a conversation moved during this process's life, the folder it is in

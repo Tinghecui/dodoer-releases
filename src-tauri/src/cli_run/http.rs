@@ -69,6 +69,9 @@ pub fn routes(service: Arc<CliRunService>) -> Router {
             "/cli_taxonomy_apply",
             post(taxonomy_apply).layer(DefaultBodyLimit::max(TAXONOMY_PLAN_BODY_LIMIT)),
         )
+        // Cowork fork: `codeg-cli sessions slim` (`session_slim`).
+        .route("/cli_session_slim", post(session_slim))
+        .route("/cli_session_slim_restore", post(session_slim_restore))
         // Cowork fork: `ssh desktop`'s proxy (a WebSocket; `web::host_tunnel`).
         // `/` + `host_ssh::tunnel::CLI_TUNNEL_ROUTE` (held to it by the test
         // in `web::host_tunnel`).
@@ -235,4 +238,18 @@ async fn taxonomy_apply(
     Json(req): Json<wire::TaxonomyApplyRequest>,
 ) -> Result<Json<crate::taxonomy::service::ApplyOutcome>, CliError> {
     service.taxonomy_apply(req).await.map(Json)
+}
+
+async fn session_slim(
+    Extension(service): Extension<Arc<CliRunService>>,
+    Json(req): Json<wire::SessionSlimRequest>,
+) -> Result<Json<crate::session_slim::SlimReport>, CliError> {
+    service.session_slim(&req).await.map(Json)
+}
+
+async fn session_slim_restore(
+    Extension(service): Extension<Arc<CliRunService>>,
+    Json(req): Json<wire::SessionSlimRestoreRequest>,
+) -> Result<Json<crate::session_slim::RestoreReport>, CliError> {
+    service.session_slim_restore(&req).await.map(Json)
 }

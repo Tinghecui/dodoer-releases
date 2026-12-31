@@ -7,7 +7,7 @@ use std::io::{self, Write};
 /// gains a tool result, an image, usage or a completion time no longer matches
 /// its stored copy and is kept as a new version instead of being dropped.
 /// Synthesized clocks say nothing about a turn, so they are left out.
-fn fingerprint(turn: &MessageTurn, source: TimestampSource) -> io::Result<[u8; 32]> {
+pub(super) fn fingerprint(turn: &MessageTurn, source: TimestampSource) -> io::Result<[u8; 32]> {
     let mut value = serde_json::to_value(turn)?;
     let fields = value
         .as_object_mut()
@@ -22,6 +22,7 @@ fn fingerprint(turn: &MessageTurn, source: TimestampSource) -> io::Result<[u8; 3
     Ok(digest.finalize().into())
 }
 
+#[derive(Clone)]
 pub(super) struct History {
     timestamps: TimestampSource,
     prints: Vec<[u8; 32]>,
@@ -30,10 +31,12 @@ pub(super) struct History {
 }
 
 /// What one save did: how many unmatched stored turns count as messages, and
-/// the stored position of every source turn in source order.
+/// the stored position of every source turn in source order, and which source
+/// turns were written (their positions in the source, in order).
 pub(super) struct Appended {
     pub(super) kept_messages: usize,
     pub(super) order: Vec<usize>,
+    pub(super) written: Vec<usize>,
 }
 
 impl History {
@@ -97,8 +100,9 @@ impl History {
         let mut result = Appended {
             kept_messages: 0,
             order: Vec::with_capacity(turns.len()),
+            written: Vec::new(),
         };
-        for turn in turns {
+        for (position, turn) in turns.iter().enumerate() {
             let index = positions
                 .get_mut(&fingerprint(turn, self.timestamps)?)
                 .and_then(|queue| {
@@ -124,6 +128,7 @@ impl History {
                 )?;
             }
             write_line(writer, turn)?;
+            result.written.push(position);
             in_new_run = true;
             result.order.push(next);
             next += 1;

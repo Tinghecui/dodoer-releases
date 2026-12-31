@@ -1639,7 +1639,9 @@ pub(crate) async fn get_folder_conversation_with_text(
         let agent_env = agent_setting_service::load_agent_env(conn, at).await;
         tokio::task::spawn_blocking(move || -> Result<_, AppCommandError> {
             let parser = crate::parsers::build_agent_parser_with_text(at, &agent_env, text);
-            match parser.get_conversation(&eid) {
+            // A long Claude transcript is parsed from its last compaction on;
+            // the turns before it come from the saved history.
+            match crate::history_capture::fallback::open_detail(&*parser, at, &eid) {
                 Ok(d) => {
                     // Claude `/clear` (and similar on-disk id changes) make
                     // the parser resolve a different uuid than we asked for.

@@ -17,6 +17,7 @@ pub mod listener;
 pub mod output_schema;
 pub mod policy;
 pub mod service;
+pub mod session_slim;
 pub mod shim;
 pub mod taxonomy;
 pub mod wire;

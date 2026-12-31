@@ -112,6 +112,8 @@ mod relaunch;
 // Cowork fork: planned restarts pick up the turns they interrupted.
 pub mod restart_resume;
 pub mod runtime_lock;
+// Cowork fork: `codeg-cli sessions slim`，裁短很长的 Claude Code 会话记录。
+pub mod session_slim;
 pub mod supervise;
 // Cowork fork: CPU / memory / disk of this machine, for the resource meter.
 pub mod system_resources;

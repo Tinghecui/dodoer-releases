@@ -52,6 +52,9 @@ pub mod capability {
     /// Cowork fork: `cli_host_tunnel`, the server's end of `ssh desktop`
     /// (`codeg-cli desktop proxy`, `docs/host-ssh.md`).
     pub const HOST_TUNNEL: &str = "host_tunnel";
+    /// Cowork fork: `cli_session_slim`, `cli_session_slim_restore` —
+    /// `codeg-cli sessions slim` (`session_slim`).
+    pub const SESSION_SLIM: &str = "session_slim";
 }
 
 /// The exit code of `codeg-cli result` for a run that has not settled within
@@ -435,6 +438,30 @@ pub struct TaxonomyExportRequest {
 pub struct TaxonomyApplyRequest {
     pub folder: String,
     pub plan: serde_json::Value,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Cowork fork: `POST /api/cli_session_slim` — slim a Claude Code
+/// conversation's transcript (`session_slim`), or with `dryRun` only say what
+/// it would do. Answers a `session_slim::SlimReport`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSlimRequest {
+    pub conversation_id: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_compactions: Option<u32>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Cowork fork: `POST /api/cli_session_slim_restore` — put a transcript back
+/// from a backup `cli_session_slim` made (a path on the runtime's machine), or
+/// with `dryRun` only check the backup. Answers a `session_slim::RestoreReport`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSlimRestoreRequest {
+    pub backup: String,
     #[serde(default)]
     pub dry_run: bool,
 }

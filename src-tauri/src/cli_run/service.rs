@@ -453,6 +453,10 @@ pub struct CliRunService {
     host_tunnels: OnceLock<Arc<crate::web::host_tunnel::HostTunnels>>,
     registry: StdMutex<Registry>,
     installs: Arc<super::agent_install::AgentInstalls>,
+    /// Cowork fork: the data directory, for `cli_session_slim` (the history it
+    /// saves into and the backups it makes). Unset in tests built with
+    /// [`Self::with_launcher`].
+    data_dir: OnceLock<PathBuf>,
 }
 
 impl CliRunService {
@@ -469,9 +473,9 @@ impl CliRunService {
                 conn: db.conn.clone(),
             },
             manager: manager.clone_ref(),
-            data_dir,
+            data_dir: data_dir.clone(),
         });
-        Self::with_launcher(
+        let service = Self::with_launcher(
             db,
             manager,
             emitter,
@@ -479,7 +483,9 @@ impl CliRunService {
             runtime,
             launcher,
             Timings::default(),
-        )
+        );
+        let _ = service.data_dir.set(data_dir);
+        service
     }
 
     /// [`Self::new`] with the agent launch and the waits replaced — for tests.
@@ -506,6 +512,7 @@ impl CliRunService {
             host_tunnels: OnceLock::new(),
             registry: StdMutex::new(Registry::default()),
             installs: Arc::default(),
+            data_dir: OnceLock::new(),
         })
     }
 
@@ -538,6 +545,9 @@ impl CliRunService {
             capability::OUTPUT_SCHEMA.to_string(),
             capability::TAXONOMY.to_string(),
         ];
+        if self.data_dir.get().is_some() {
+            caps.push(capability::SESSION_SLIM.to_string());
+        }
         if self.opener.get().is_some() {
             caps.push(capability::OPEN_SESSION.to_string());
         }
@@ -2763,6 +2773,33 @@ impl CliRunService {
         req: wire::TaxonomyApplyRequest,
     ) -> Result<crate::taxonomy::service::ApplyOutcome, CliError> {
         super::taxonomy::apply(&self.db, &self.emitter, req).await
+    }
+
+    /// Cowork fork: `codeg-cli sessions slim`.
+    pub async fn session_slim(
+        &self,
+        req: &wire::SessionSlimRequest,
+    ) -> Result<crate::session_slim::SlimReport, CliError> {
+        let data_dir = self.slim_data_dir()?;
+        super::session_slim::slim(&self.db, &self.manager, data_dir, req).await
+    }
+
+    /// Cowork fork: `codeg-cli sessions slim --restore`.
+    pub async fn session_slim_restore(
+        &self,
+        req: &wire::SessionSlimRestoreRequest,
+    ) -> Result<crate::session_slim::RestoreReport, CliError> {
+        let data_dir = self.slim_data_dir()?;
+        super::session_slim::restore(&self.db, &self.manager, data_dir, req).await
+    }
+
+    fn slim_data_dir(&self) -> Result<&std::path::Path, CliError> {
+        self.data_dir.get().map(PathBuf::as_path).ok_or_else(|| {
+            CliError::incompatible(
+                "runtime_incompatible",
+                "this codeg cannot slim conversations",
+            )
+        })
     }
 
     pub async fn automations(&self) -> Result<Vec<wire::AutomationEntry>, CliError> {

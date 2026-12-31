@@ -180,6 +180,8 @@
     "POST /api/cli_run_get": "codeg-cli（cli_run/http.rs）",
     "POST /api/cli_run_reserve": "codeg-cli（cli_run/http.rs）",
     "POST /api/cli_run_start": "codeg-cli（cli_run/http.rs）",
+    "POST /api/cli_session_slim": "codeg-cli sessions slim（cli_run/http.rs）",
+    "POST /api/cli_session_slim_restore": "codeg-cli sessions slim --restore（cli_run/http.rs）",
     "POST /api/cli_taxonomy_apply": "codeg-cli（cli_run/http.rs）",
     "POST /api/cli_taxonomy_export": "codeg-cli（cli_run/http.rs）",
     "POST /api/cli_taxonomy_projects": "codeg-cli（cli_run/http.rs）",

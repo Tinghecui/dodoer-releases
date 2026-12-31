@@ -10,9 +10,11 @@
 //! - 解析前后指纹一致才放进缓存：边写边读（正在跑的会话）的结果不缓存，
 //!   下次照常重新解析。解析失败不缓存。
 //!
-//! 内存：按条目对应的源文件总字节数记预算（解析后的结构大约是源文件的两到三倍），
-//! 超过预算或条目数上限时先淘汰最久没用的；单个会话的源文件比整个预算还大就不缓存；
-//! 闲置超过期限的条目在下一次访问时清掉。
+//! 内存：按条目实际解析的源文件字节数记预算（解析后的结构大约是源文件的两到三倍）：
+//! 整份解析记主记录文件加 subagents；只解析最后一次压缩之后的部分时
+//! （`parsers::claude_tail`），主记录文件只记切点之后那段，所以几百 MB 的长会话
+//! 也能进缓存。超过预算或条目数上限时先淘汰最久没用的；单个条目比整个预算还大就
+//! 不缓存；闲置超过期限的条目在下一次访问时清掉。
 //! `CODEG_TRANSCRIPT_CACHE_MAX_BYTES` 调预算，`0` 为完全不走缓存。
 //!
 //! 缓存里的那份永远不被改：调用方拿到的是克隆，后处理（委托信息注入、
@@ -83,12 +85,14 @@ pub(crate) fn fingerprint(session_path: &Path) -> Option<Fingerprint> {
 }
 
 /// 缓存键：记录文件路径，加上会影响解析结果的那几样
-/// （请求的会话 id 写进 `summary.id`，上下文窗口上限写进统计）。
+/// （请求的会话 id 写进 `summary.id`，上下文窗口上限写进统计，从哪个字节开始解析）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CacheKey {
     pub path: PathBuf,
     pub conversation_id: String,
     pub context_window_cap: Option<u64>,
+    /// 从主记录文件的这个字节开始解析；0 为整份。
+    pub start: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -175,7 +179,8 @@ impl TranscriptCache {
         None
     }
 
-    /// 放进缓存；单个会话的源文件超过预算时不放。超过预算或条目数时先淘汰最久没用的。
+    /// 放进缓存；单个条目实际解析的字节数（主记录文件从 `key.start` 起，加 subagents）
+    /// 超过预算时不放。超过预算或条目数时先淘汰最久没用的。
     pub(crate) fn insert(
         &mut self,
         key: CacheKey,
@@ -187,7 +192,7 @@ impl TranscriptCache {
             return;
         }
         self.purge_idle(now);
-        let bytes = fp.source_bytes();
+        let bytes = fp.source_bytes().saturating_sub(key.start);
         if bytes > self.limits.max_bytes {
             return;
         }
@@ -222,6 +227,18 @@ impl TranscriptCache {
         );
     }
 
+    fn forget(&mut self, path: &Path) {
+        let mut freed = 0u64;
+        self.entries.retain(|key, entry| {
+            let keep = key.path != path;
+            if !keep {
+                freed += entry.bytes;
+            }
+            keep
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(freed);
+    }
+
     #[cfg(test)]
     fn contains(&self, key: &CacheKey) -> bool {
         self.entries.contains_key(key)
@@ -238,12 +255,40 @@ fn global() -> &'static Mutex<TranscriptCache> {
     CACHE.get_or_init(|| Mutex::new(TranscriptCache::new(Limits::from_env())))
 }
 
+/// 去掉全局缓存里记录文件 `path` 的所有条目（`codeg-cli sessions slim` 换了文件以后）。
+/// 指纹本来也对不上了，这里是马上把内存还回去。
+pub(crate) fn forget(path: &Path) {
+    if let Ok(mut cache) = global().lock() {
+        cache.forget(path);
+    }
+}
+
 /// 用进程内全局的缓存：指纹没变就返回缓存的克隆，否则调 `parse`。
 pub(crate) fn get_or_parse<F>(key: CacheKey, parse: F) -> Result<ConversationDetail, ParseError>
 where
     F: FnOnce() -> Result<ConversationDetail, ParseError>,
 {
+    #[cfg(test)]
+    if let Some(cache) = THREAD_CACHE.with(|c| *c.borrow()) {
+        return get_or_parse_in(cache, key, parse);
+    }
     get_or_parse_in(global(), key, parse)
+}
+
+#[cfg(test)]
+thread_local! {
+    static THREAD_CACHE: std::cell::RefCell<Option<&'static Mutex<TranscriptCache>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 测试用：这个线程上的解析改用自己的一份缓存（默认限额），不和并行跑的别的测试
+/// 抢全局那份的条目数。
+#[cfg(test)]
+pub(crate) fn use_thread_cache() {
+    let cache: &'static Mutex<TranscriptCache> = Box::leak(Box::new(Mutex::new(
+        TranscriptCache::new(Limits::from_env_value(None)),
+    )));
+    THREAD_CACHE.with(|c| *c.borrow_mut() = Some(cache));
 }
 
 /// [`get_or_parse`] 的本体，缓存可以换成测试自己的那份。
@@ -330,6 +375,7 @@ mod tests {
             path: path.to_path_buf(),
             conversation_id: "sess".to_string(),
             context_window_cap: None,
+            start: 0,
         }
     }
 
@@ -477,6 +523,7 @@ mod tests {
             path: PathBuf::from(name),
             conversation_id: name.to_string(),
             context_window_cap: None,
+            start: 0,
         }
     }
 
@@ -548,6 +595,36 @@ mod tests {
         );
         assert!(cache.contains(&k("small")), "不缓存大的，也不为它淘汰别的");
         assert_eq!(cache.total_bytes(), 10);
+    }
+
+    #[test]
+    fn a_parse_from_the_last_compaction_counts_only_the_bytes_it_read() {
+        let mut cache = TranscriptCache::new(limits(150));
+        let t0 = Instant::now();
+        // 主记录文件 1000 字节，只解析了最后 60 字节：记 60，放得进 150 的预算。
+        let tail = CacheKey {
+            start: 940,
+            ..k("long")
+        };
+        cache.insert(tail.clone(), fp_of(1000), Arc::new(detail("tail")), t0);
+        assert!(cache.contains(&tail));
+        assert_eq!(cache.total_bytes(), 60);
+        assert!(cache.get(&tail, &fp_of(1000), t0).is_some());
+        // 同一个文件整份解析是另一个条目，记整份，放不进。
+        cache.insert(k("long"), fp_of(1000), Arc::new(detail("whole")), t0);
+        assert!(!cache.contains(&k("long")));
+        // subagents 也是实际解析的，照记。
+        let with_sub = Fingerprint {
+            primary: (None, 1000),
+            subagents: vec![("agent-1.jsonl".into(), (None, 50))],
+        };
+        cache.insert(tail.clone(), with_sub, Arc::new(detail("tail2")), t0);
+        assert!(cache.contains(&tail));
+        assert_eq!(
+            cache.total_bytes(),
+            110,
+            "换成新的那份：切点之后 60 加 subagents 50"
+        );
     }
 
     #[test]

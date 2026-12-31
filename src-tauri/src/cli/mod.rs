@@ -18,6 +18,7 @@ mod manage;
 mod render;
 mod run;
 mod runs;
+mod sessions;
 mod standalone;
 mod stdin;
 mod taxonomy;
@@ -194,6 +195,9 @@ fn output_format(cli: &Cli) -> args::OutputFormat {
         Some(Command::Open(o)) => json(o.json),
         Some(Command::Cancel(c)) => json(c.json),
         Some(Command::Taxonomy(t)) => taxonomy::output_format(t),
+        Some(Command::Sessions(args::SessionsArgs {
+            action: args::SessionsAction::Slim(s),
+        })) => json(s.json),
         // Its stdout is an SSH connection: a failure is told on stderr.
         Some(Command::Desktop(_)) => OutputFormat::Text,
     }
@@ -223,6 +227,9 @@ async fn dispatch(cli: Cli, env: connect::Env) -> i32 {
             manage::automations(&cli.global, &automations, &env).await
         }
         Some(args::Command::Taxonomy(t)) => taxonomy::taxonomy(&cli.global, &t, &env).await,
+        Some(args::Command::Sessions(cmd)) => match &cmd.action {
+            args::SessionsAction::Slim(slim) => sessions::slim(&cli.global, slim, &env).await,
+        },
         Some(args::Command::Desktop(desktop)) => match desktop.action {
             args::DesktopAction::Proxy { device } => {
                 desktop::proxy(&cli.global, &env, device.as_deref()).await

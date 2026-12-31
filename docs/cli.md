@@ -184,6 +184,8 @@ codeg-cli automations run ID [--wait DUR] [--json]
 codeg-cli taxonomy projects [--all] [--json]
 codeg-cli taxonomy export   PROJECT [-o FILE]
 codeg-cli taxonomy apply    PROJECT PLAN [--dry-run] [--json]
+codeg-cli sessions slim ID [--keep-compactions K] [--dry-run] [--json]
+codeg-cli sessions slim --restore BACKUP [--dry-run] [--json]
 ```
 
 No command means `run`: `codeg-cli "review it"` and `codeg-cli run "review it"`
@@ -204,6 +206,7 @@ or with another command, they are a usage error rather than quietly dropped.
 | `cancel` | Cancel a run |
 | `automations` | The automations saved in Codeg; `automations run ID` runs one now. See [Automations](#automations) |
 | `taxonomy` | The conversation mind map's categories: list the projects, export one, apply a new plan. See [Conversation mind map](#conversation-mind-map) |
+| `sessions slim` | Cut a long Claude Code conversation's transcript down to its last compactions, with a backup; `--restore` puts a backup back. See [Slimming a conversation](#slimming-a-conversation) |
 
 Global options:
 
@@ -333,6 +336,97 @@ A Codeg without the mind map does not have the `taxonomy` capability in
 `codeg-cli status --json`, and the commands fail there with
 `runtime_incompatible`. Check before calling them with an older `codeg-cli`:
 one that does not know the command takes `taxonomy …` for a prompt.
+
+## Slimming a conversation
+
+Cowork fork. Claude Code appends to a conversation's transcript
+(`~/.claude/projects/<project>/<session>.jsonl`) forever. A conversation that
+has been going for a month can reach hundreds of MB, nearly all of it before
+compactions Claude no longer reads: resuming it reads the whole file and keeps
+only what follows the last compaction, and every save and every open in Codeg
+parses it whole. Codeg keeps its own copy of every turn (the saved history),
+and shows the early turns from there once the transcript has lost them.
+
+`codeg-cli sessions slim ID` cuts the transcript down to what Claude still
+uses, and Codeg does it itself, so nobody has to catch the conversation idle by
+hand. ID is the conversation's id (`207`, or `codeg://session/207`).
+
+```sh
+codeg-cli sessions slim 207 --dry-run   # what it would do; changes nothing
+codeg-cli sessions slim 207             # do it
+codeg-cli sessions slim --restore /data/codeg/backups/slim/207/20261230T120000Z
+```
+
+**What is kept.** The transcript is kept from the K-th last compaction
+(`--keep-compactions K`, default 2): from the start of the messages that
+compaction preserved (`preservedSegment`), back to the user's prompt before
+them, to the end of the file. Before that cut the command carries over, at the
+top of the new file and in their order, the last record of each kind Claude
+reads the last of (titles, mode, …), every record it accumulates
+(`content-replacement`, …), and the `api-request-shape` / `api-request-blob`
+records an `api-request` after the cut still refers to. Everything else before
+the cut goes. The conversation keeps its row, its id and its file name.
+
+**`--dry-run`** reads the transcript and prints: its size, lines and
+compactions; the cut (which compaction, at which line and time, and the prompt
+line it starts from); the size after; the records carried over; and the checks
+below run on a scratch copy. It does not touch the conversation, and works on
+a conversation that is running.
+
+**A real run**, done by Codeg (the CLI only asks):
+
+1. refuses a conversation that is running a turn, waits for an answer to a
+   permission, question or plan, or has background work, a delegated agent, a
+   goal loop, Remote Control or a schedule of its own (`session_busy`, with the
+   reason); otherwise holds it: until the end, no connection can be opened
+   for it and no turn started in it (they fail with a message to try again in
+   a minute). Idle connections are closed; it then waits up to 20 s for no
+   process to have the file open and none to name the session on its command
+   line (Linux; elsewhere only the connections are checked);
+2. saves the conversation's history once and checks the saved history holds
+   every turn of the transcript;
+3. backs the whole transcript up to
+   `<data dir>/backups/slim/<conversation id>/<UTC time>/`: the file
+   compressed with zstd (`<session>.jsonl.zst`), `manifest.json` (the
+   conversation, the transcript's path, size and sha256, and the cut) and
+   `SHA256SUMS` (`sha256sum -c SHA256SUMS` checks the archive). The archive is
+   decompressed and checked before the run goes on;
+4. writes the slimmed file next to the transcript and checks it: every line is
+   JSON; the chosen compaction and every later one are there, with the
+   messages they preserved; the last line is the original's byte for byte; no
+   parent link is broken but the cut prompt's; every shape and blob an
+   `api-request` refers to is there; the size is what the plan said. Then
+   Codeg opens a copy of it as it would open the conversation: it must show
+   the same turns as before, and a history save must add none;
+5. holds the saved history's write lock, checks again that nothing has the file
+   open and that it is still the file it backed up, and swaps the slimmed file
+   in (a rename in the same directory);
+6. drops the parse caches of the file and lets the conversation go.
+
+Any failure stops the run with the file as it was (the backup made for it is
+removed) and says which step failed. The text output ends with the command
+that undoes the run.
+
+**Undo.** `codeg-cli sessions slim --restore BACKUP` puts the transcript back
+from a backup directory a run made (a path on the machine Codeg runs on). It
+holds the conversation as a run does, saves its history (so turns written
+since the slim are kept in Codeg's saved history), backs the transcript as it
+is then up to a backup of its own, checks the archive's sha256, swaps the
+original in, and has the saved history line its turns up afresh, so the
+restored early turns are not saved a second time. `--dry-run` only checks the
+backup. What Claude wrote after the slim is not in the restored file: Claude
+resumes from the original, and once the conversation is saved again Codeg
+shows the restored transcript too. By hand, with Codeg's
+agent for that conversation stopped:
+`zstd -dc <session>.jsonl.zst > <transcript>.tmp && sha256sum <transcript>.tmp`
+(compare with `manifest.json`), then `mv` it over the transcript.
+
+**Backups** of a conversation are kept 30 days, and the newest two whatever
+their age; a run removes that conversation's older ones after it succeeds.
+
+Only Claude Code conversations can be slimmed (`slim_unsupported_agent`). A
+Codeg without the command does not list `session_slim` in
+`codeg-cli status --json`'s capabilities.
 
 ## Several agents at once
 
@@ -625,6 +719,10 @@ change. `next_steps` are commands or actions to try, when there are any.
 | `too_many_reservations` | `error_during_execution` | Too many runs are being set up on that Codeg at once. Try again shortly |
 | `agents_unavailable`, `assistants_unavailable` | `error_during_execution` | Codeg could not list them |
 | `taxonomy_unavailable` | `error_during_execution` | Codeg could not read or store a mind map |
+| `session_not_found`, `slim_unsupported_agent`, `nothing_to_slim`, `bad_backup` | `error_usage` | `sessions slim`: no such conversation; not a Claude Code one; no cut to make (fewer than K compactions, or nothing before the cut); a `--restore` path that is not a backup of this conversation (no manifest, another agent or session, the transcript moved). A backup whose archive turns out damaged while it is checked or extracted also answers `bad_backup`, but as `error_during_execution`; nothing was changed |
+| `session_busy`, `slim_in_progress`, `process_still_running` | `error_during_execution` | `sessions slim`: the conversation is working or waiting for the user; a slim or restore is already running in that Codeg; something still has the transcript open. Nothing was changed |
+| `transcript_not_found`, `transcript_being_written`, `transcript_damaged`, `transcript_changed` | `error_during_execution` | `sessions slim`: the transcript is not there, ends in a half-written line, has lines after the cut that are not JSON, or changed during the run. Nothing was changed |
+| `history_save_failed`, `history_incomplete`, `backup_failed`, `slim_check_failed`, `slim_failed`, `restore_failed` | `error_during_execution` | `sessions slim`: the step named failed; the message says how. Nothing was changed |
 | `http_error` | `error_during_execution` | An unexpected HTTP answer |
 | `timeout` | `error_timeout` | `--timeout` ran out |
 | `runtime_unavailable` | `error_runtime_unavailable` | No Codeg is running where `codeg-cli` looked, or the one there does not answer |

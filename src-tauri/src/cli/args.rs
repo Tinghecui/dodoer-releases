@@ -276,6 +276,9 @@ pub enum Command {
     /// The conversation mind map's nightly reorganization: `projects`,
     /// `export PROJECT`, `apply PROJECT PLAN`.
     Taxonomy(TaxonomyArgs),
+    /// Maintenance of saved conversations: `sessions slim ID` cuts a long
+    /// Claude Code transcript down to its last compactions, with a backup.
+    Sessions(SessionsArgs),
     /// The computer a CoTeam desktop app lends this workspace: `desktop
     /// proxy` is what `ssh desktop` runs to reach it.
     Desktop(DesktopArgs),
@@ -309,6 +312,65 @@ pub enum DesktopAction {
         #[arg(long)]
         device: Option<String>,
     },
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct SessionsArgs {
+    #[command(subcommand)]
+    pub action: SessionsAction,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum SessionsAction {
+    /// Cut a Claude Code conversation's transcript down to what follows its
+    /// last compactions (the start kept in Codeg's saved history), after a
+    /// full backup; `--restore BACKUP` puts a backup back.
+    Slim(SessionsSlimArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct SessionsSlimArgs {
+    /// The conversation: its id, or its `codeg://session/ID` link.
+    #[arg(
+        value_name = "ID",
+        required_unless_present = "restore",
+        conflicts_with = "restore",
+        value_parser = parse_conversation_id
+    )]
+    pub conversation: Option<i32>,
+
+    /// Keep from the prompt before the K-th last compaction (and the messages
+    /// it preserved).
+    #[arg(
+        long,
+        value_name = "K",
+        default_value_t = 2,
+        conflicts_with = "restore"
+    )]
+    pub keep_compactions: u32,
+
+    /// Put the transcript back from BACKUP, a directory a slim made (a path on
+    /// the machine Codeg runs on). The transcript as it is then is backed up
+    /// first.
+    #[arg(long, value_name = "BACKUP")]
+    pub restore: Option<PathBuf>,
+
+    /// Say what would be done and check the result, changing nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Print JSON instead of a summary.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `207` or `codeg://session/207`.
+fn parse_conversation_id(value: &str) -> Result<i32, String> {
+    let id = value.trim().trim_start_matches("codeg://session/");
+    id.parse::<i32>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("{value:?} is not a conversation id"))
 }
 
 #[derive(Args, Debug, Clone)]
@@ -715,6 +777,40 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::parse_from(std::iter::once("codeg-cli").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn sessions_slim_takes_an_id_or_a_backup() {
+        let slim = |args: &[&str]| match parse(args).map(|cli| cli.command) {
+            Ok(Some(Command::Sessions(SessionsArgs {
+                action: SessionsAction::Slim(slim),
+            }))) => Ok(slim),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e),
+        };
+        let s = slim(&["sessions", "slim", "207"]).unwrap();
+        assert_eq!(s.conversation, Some(207));
+        assert_eq!(s.keep_compactions, 2);
+        assert!(!s.dry_run && !s.json && s.restore.is_none());
+        let s = slim(&[
+            "sessions",
+            "slim",
+            "codeg://session/9",
+            "--keep-compactions",
+            "1",
+            "--dry-run",
+            "--json",
+        ])
+        .unwrap();
+        assert_eq!(s.conversation, Some(9));
+        assert_eq!(s.keep_compactions, 1);
+        assert!(s.dry_run && s.json);
+        let s = slim(&["sessions", "slim", "--restore", "/data/backups/slim/9/x"]).unwrap();
+        assert_eq!(s.conversation, None);
+        assert!(s.restore.is_some());
+        assert!(slim(&["sessions", "slim"]).is_err());
+        assert!(slim(&["sessions", "slim", "abc"]).is_err());
+        assert!(slim(&["sessions", "slim", "3", "--restore", "/x"]).is_err());
     }
 
     #[test]

@@ -180,6 +180,79 @@ describe("watermark hand-off on FETCH_DETAIL_SUCCESS", () => {
   })
 })
 
+// The transcript can be replaced by a shorter file (its beginning cut off,
+// the saved history standing in for it) while the session is disconnected.
+// Offsets measured on the old, longer file then say nothing about the new one.
+describe("watermark hand-off after the transcript was cut short", () => {
+  async function loadDetail(watermark: number) {
+    mockGetFolderConversation.mockResolvedValueOnce(
+      detail({
+        transcript_watermark: watermark,
+        turns: [turn("turn-0", "x")],
+      })
+    )
+    actions().refetchDetail(7)
+    await flushMicrotasks()
+  }
+
+  it("retires entries measured on the longer file", async () => {
+    await loadDetail(1000)
+    // Ahead of that detail on the old file: not covered yet.
+    actions().applyBackgroundActivity(7, [turn("bg-1-0", "old reply")], 1500)
+    await loadDetail(1200)
+    expect(session(7)!.backgroundTurns).toHaveLength(1)
+
+    // Cut short: the new detail carries that reply, and the entry must go
+    // rather than linger forever above every watermark the short file reaches.
+    await loadDetail(300)
+    expect(session(7)!.backgroundTurns).toHaveLength(0)
+  })
+
+  it("keeps an entry measured on the shortened file", async () => {
+    await loadDetail(1000)
+    actions().applyBackgroundActivity(7, [turn("bg-1-0", "old reply")], 1100)
+    // Pushed after the cut, ahead of the next detail on the short file.
+    actions().applyBackgroundActivity(7, [turn("bg-2-0", "new reply")], 400)
+    await loadDetail(300)
+    expect(session(7)!.backgroundTurns.map((e) => e.turn.id)).toEqual([
+      "bg-2-0",
+    ])
+    // Growing again is ordinary: covered once the detail reaches it.
+    await loadDetail(450)
+    expect(session(7)!.backgroundTurns).toHaveLength(0)
+  })
+
+  it("re-measures an entry the window keeps, so a later load retires it", async () => {
+    await loadDetail(1000)
+    actions().applyBackgroundActivity(
+      7,
+      [turn("bg-1-0", "old reply", "2026-07-07T03:41:00.000Z")],
+      1500
+    )
+    // Windowed: the reply's twin may sit before the returned window.
+    mockGetFolderConversation.mockResolvedValueOnce(
+      detail({
+        transcript_watermark: 300,
+        turns: [turn("turn-9", "x")],
+        uncovered_prefix_max_ts: "2026-07-07T03:45:00.000Z",
+      })
+    )
+    actions().refetchDetail(7)
+    await flushMicrotasks()
+    expect(session(7)!.backgroundTurns.map((e) => e.watermark)).toEqual([0])
+    // A whole load of the short file covers it now.
+    await loadDetail(300)
+    expect(session(7)!.backgroundTurns).toHaveLength(0)
+  })
+
+  it("leaves a growing transcript to the plain rule", async () => {
+    await loadDetail(1000)
+    actions().applyBackgroundActivity(7, [turn("bg-1-0", "reply")], 1500)
+    await loadDetail(1400)
+    expect(session(7)!.backgroundTurns).toHaveLength(1)
+  })
+})
+
 describe("timeline assembly", () => {
   it("renders overlay turns as persisted-phase entries after detail turns", async () => {
     mockGetFolderConversation.mockResolvedValueOnce(

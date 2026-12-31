@@ -1446,6 +1446,15 @@ impl ClaudeParser {
         }
     }
 
+    /// [`Self::for_env`]，但记录从 `base_dir` 找（`session_slim` 解析裁剪后的副本用，
+    /// 副本放在另一个目录里，解析的设置和真的一样）。
+    pub(crate) fn for_env_at(env: &AgentEnv, base_dir: PathBuf) -> Self {
+        Self {
+            base_dirs: vec![base_dir],
+            context_window_cap: claude_auto_compact_window(env),
+        }
+    }
+
     /// Test-only constructor that lets callers point the parser at a fixture
     /// directory instead of `~/.claude/projects`.
     #[cfg(any(test, feature = "test-utils"))]
@@ -2036,10 +2045,37 @@ impl AgentParser for ClaudeParser {
             path: file_path.clone(),
             conversation_id: conversation_id.to_string(),
             context_window_cap: self.context_window_cap,
+            start: 0,
         };
         super::transcript_cache::get_or_parse(key, || {
             self.parse_conversation_detail(&file_path, conversation_id)
         })
+    }
+
+    /// 只解析最后一次压缩（带保留段）之后的部分，切点见 [`super::claude_tail`]。
+    /// 结果的轮次只有切点之后的；摘要（标题、目录、开始时间、模型、分支）和整份解析
+    /// 一样；`transcript_watermark` 照旧是读到的文件末尾。解析缓存按切点之后的字节记。
+    fn get_conversation_after_compaction(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<ConversationDetail>, ParseError> {
+        let Some(file_path) = find_session_file_in_roots(&self.base_dirs, conversation_id) else {
+            return Ok(None);
+        };
+        let Some(start) = super::claude_tail::locate(&file_path, super::claude_tail::min_skip())?
+        else {
+            return Ok(None);
+        };
+        let key = super::transcript_cache::CacheKey {
+            path: file_path.clone(),
+            conversation_id: conversation_id.to_string(),
+            context_window_cap: self.context_window_cap,
+            start,
+        };
+        super::transcript_cache::get_or_parse(key, || {
+            self.parse_conversation_detail_from(&file_path, conversation_id, start)
+        })
+        .map(Some)
     }
 }
 
@@ -2129,6 +2165,10 @@ pub(crate) struct ClaudeRecordAccumulator {
     /// only one still carrying the call's usage. Claude Code reads its session
     /// the same way, as a tree keyed by uuid.
     seen_record_uuids: std::collections::HashSet<String>,
+    /// 从切点读起时（`parsers::claude_tail`），切点之前出现过的 uuid（存的是
+    /// [`claude_tail::uuid_print`](super::claude_tail::uuid_print)）：和
+    /// `seen_record_uuids` 一样，切点之后再出现的副本跳过，结果和从头读一样。
+    pub(crate) seen_before_start: Option<std::sync::Arc<std::collections::HashSet<u64>>>,
     /// Where the `/compact` prompt belongs, once its local-command echo shows
     /// up: the index of the divider it produced. See the insert in `feed_value`
     /// for why the prompt can't simply be emitted where the CLI wrote it.
@@ -2170,6 +2210,7 @@ impl ClaudeRecordAccumulator {
             usage_owner_by_message_id: std::collections::HashMap::new(),
             pending_assistant_message_id: None,
             seen_record_uuids: std::collections::HashSet::new(),
+            seen_before_start: None,
             compaction_prompt_slot: None,
             compaction_summary_slot: None,
             current_prompt_id: None,
@@ -2293,6 +2334,7 @@ impl ClaudeRecordAccumulator {
             usage_owner_by_message_id,
             pending_assistant_message_id,
             seen_record_uuids,
+            seen_before_start,
             compaction_prompt_slot,
             compaction_summary_slot,
             current_prompt_id,
@@ -2305,6 +2347,12 @@ impl ClaudeRecordAccumulator {
             .and_then(|u| u.as_str())
             .filter(|u| !u.is_empty())
         {
+            if seen_before_start
+                .as_ref()
+                .is_some_and(|seen| seen.contains(&super::claude_tail::uuid_print(uuid)))
+            {
+                return;
+            }
             if !seen_record_uuids.insert(uuid.to_string()) {
                 return;
             }
@@ -3180,6 +3228,18 @@ impl ClaudeParser {
         path: &PathBuf,
         conversation_id: &str,
     ) -> Result<ConversationDetail, ParseError> {
+        self.parse_conversation_detail_from(path, conversation_id, 0)
+    }
+
+    /// `start > 0`：从这个字节（[`super::claude_tail::locate`] 找的切点）起解析，
+    /// 切点之前的元数据由 [`super::claude_tail::head_meta`] 补上；拿不到时报错，
+    /// 调用方改用整份解析。
+    fn parse_conversation_detail_from(
+        &self,
+        path: &PathBuf,
+        conversation_id: &str,
+        start: u64,
+    ) -> Result<ConversationDetail, ParseError> {
         // Read the file fully up front: `transcript_watermark` must be EXACTLY
         // the byte length this parse consumed. Stat-ing around a streaming read
         // could over-claim (bytes appended mid-parse get counted but not read),
@@ -3188,10 +3248,30 @@ impl ClaudeParser {
         // loss. An exact length risks at most a transient duplicate.
         #[cfg(test)]
         tests::DETAIL_PARSES.with(|n| n.set(n.get() + 1));
-        let bytes = fs::read(path)?;
-        let transcript_watermark = bytes.len() as u64;
+        let head = if start > 0 {
+            Some(super::claude_tail::head_meta(path, start)?.ok_or_else(|| {
+                ParseError::InvalidData("transcript head metadata out of reach".into())
+            })?)
+        } else {
+            None
+        };
+        let bytes = if start > 0 {
+            let mut file = fs::File::open(path)?;
+            file.seek(SeekFrom::Start(start))?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            bytes
+        } else {
+            fs::read(path)?
+        };
+        let transcript_watermark = start + bytes.len() as u64;
+        #[cfg(test)]
+        super::claude_tail::PARSED_BYTES.with(|n| n.set(n.get() + bytes.len() as u64));
 
         let mut acc = ClaudeRecordAccumulator::new(path.clone());
+        if let Some(head) = &head {
+            head.seed(&mut acc);
+        }
         for chunk in bytes.split(|b| *b == b'\n') {
             // Mirror `BufReader::lines()`: a line that isn't valid UTF-8 is
             // skipped (the old loop's per-line `Err(_) => continue`).
@@ -3216,6 +3296,13 @@ impl ClaudeParser {
             ..
         } = acc;
 
+        // 切点之后一条带分支的记录都没有，切点之前又说不准是哪个分支：整份解析。
+        if head.as_ref().is_some_and(|h| !h.git_branch_known) && git_branch.is_none() {
+            return Err(ParseError::InvalidData(
+                "transcript head git branch out of reach".into(),
+            ));
+        }
+
         let folder_path = cwd.clone();
         let folder_name = folder_path.as_ref().map(|p| folder_name_from_path(p));
 
@@ -3235,7 +3322,7 @@ impl ClaudeParser {
         // sub-agent's context is its own, not this one's.
         let context_window_used_tokens = latest_claude_context_window_used_tokens(&turns);
         let context_window_max_tokens = self.context_window_max_tokens(model.as_deref());
-        attribute_subagent_usage(path, &mut turns);
+        attribute_subagent_usage(path, &mut turns, start > 0);
         let session_stats = merge_claude_context_window_stats(
             super::compute_session_stats(&turns),
             context_window_used_tokens,
@@ -3982,7 +4069,11 @@ fn extract_agent_execution_stats(tur: &serde_json::Value) -> AgentExecutionStats
 /// Runs on turns rather than messages, and deliberately after the context
 /// window has been read: delegated tokens are this session's *spend*, but they
 /// never occupied this session's prompt.
-fn attribute_subagent_usage(session_path: &Path, turns: &mut [MessageTurn]) {
+///
+/// `head_skipped`：`turns` 只是最后一次压缩之后的那部分。这时整份解析会记到切点
+/// 之前某一轮上的子智能体（开始时间早于这里每一个回复）跳过：那一轮在存档里，
+/// 已经带着这份用量。
+fn attribute_subagent_usage(session_path: &Path, turns: &mut [MessageTurn], head_skipped: bool) {
     let subagent_dir = session_path.with_extension("").join("subagents");
     let Ok(entries) = fs::read_dir(&subagent_dir) else {
         return;
@@ -4011,6 +4102,23 @@ fn attribute_subagent_usage(session_path: &Path, turns: &mut [MessageTurn]) {
                     .rposition(|t| matches!(t.role, TurnRole::Assistant) && t.timestamp <= start)
             })
             .or_else(|| {
+                if head_skipped && started_at.is_some() {
+                    return None;
+                }
+                // 比记录里第一条助手回复还早开始的子智能体不属于这份记录里的任何一轮：
+                // 记录的开头被裁掉了（`codeg-cli sessions slim`），它的用量在存档里的
+                // 早期轮次上，不能堆到最后一轮。完整的记录里子智能体都是某条助手回复
+                // 发起的，不会比第一条助手回复早。
+                let first_reply = turns
+                    .iter()
+                    .find(|t| matches!(t.role, TurnRole::Assistant))
+                    .map(|t| t.timestamp);
+                if started_at
+                    .zip(first_reply)
+                    .is_some_and(|(start, first)| start < first)
+                {
+                    return None;
+                }
                 turns
                     .iter()
                     .rposition(|t| matches!(t.role, TurnRole::Assistant))

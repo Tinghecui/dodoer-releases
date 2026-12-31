@@ -5721,6 +5721,78 @@ mod tests {
         assert!(tick_now(&mut ws, &ledger).is_none());
     }
 
+    /// The transcript is replaced by a shorter one that keeps its tail (the
+    /// beginning cut off while the session was idle) and then grows again:
+    /// re-baselined at the new end, nothing re-emitted from the kept tail, a
+    /// task launched before the cut still settles from the appended lines.
+    #[test]
+    fn a_transcript_cut_short_keeps_watching_from_its_new_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        let early: Vec<String> = (0..20)
+            .map(|i| assistant_text(&format!("early{i}"), "long gone history"))
+            .collect();
+        let early: Vec<&str> = early.iter().map(String::as_str).collect();
+        write_lines(&path, &early);
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::with_file_for_test("s1", path.clone());
+        let _ = tick_now(&mut ws, &ledger);
+        let tail = [agent_ack("agent1"), assistant_text("a1", "launched it")];
+        write_lines(&path, &[&tail[0], &tail[1]]);
+        let _ = tick_now(&mut ws, &ledger);
+        let long_len = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(ws.committed, long_len);
+
+        // Cut short: only the tail stays, the file is replaced as a whole.
+        let short = format!("{}\n{}\n", tail[0], tail[1]);
+        let replaced = dir.path().join("replacement.jsonl");
+        std::fs::write(&replaced, &short).unwrap();
+        std::fs::rename(&replaced, &path).unwrap();
+        if let Some(event) = tick_now(&mut ws, &ledger) {
+            let (turns, _, settled, watermark) = unpack(event);
+            assert!(turns.is_empty(), "the kept tail is not new: {turns:#?}");
+            assert!(settled.is_empty());
+            assert_eq!(watermark, short.len() as u64);
+        }
+        assert_eq!(ws.committed, short.len() as u64);
+        assert!(tick_now(&mut ws, &ledger).is_none(), "nothing new to read");
+
+        write_lines(
+            &path,
+            &[
+                &notification("agent1", "completed"),
+                &assistant_text("a2", "Build finished cleanly."),
+            ],
+        );
+        let (turns, outstanding, settled, watermark) =
+            unpack(tick_now(&mut ws, &ledger).expect("settle event"));
+        assert_eq!(outstanding, 0);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].task_id, "agent1");
+        assert_eq!(turns.len(), 1, "only the reply written after the cut");
+        assert_eq!(watermark, std::fs::metadata(&path).unwrap().len());
+    }
+
+    /// A connection opened on an already shortened transcript starts at its
+    /// end: the history it kept renders through the detail fetch.
+    #[test]
+    fn a_new_connection_on_a_cut_short_transcript_starts_at_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        write_lines(
+            &path,
+            &[&agent_ack("stale-old"), &assistant_text("a1", "kept tail")],
+        );
+        let len = std::fs::metadata(&path).unwrap().len();
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::new();
+        ws.session_id = Some("s1".into());
+        ws.epoch = Some(epoch("2030-01-01T00:00:00Z"));
+        ws.adopt_file(path.clone());
+        assert_eq!(ws.committed, len);
+        assert!(tick_now(&mut ws, &ledger).is_none());
+    }
+
     #[test]
     fn send_message_rearms_settled_task() {
         let dir = tempfile::tempdir().unwrap();

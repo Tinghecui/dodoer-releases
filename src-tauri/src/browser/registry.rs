@@ -358,6 +358,17 @@ impl BrowserRegistry {
         removed
     }
 
+    /// 远端连接的地址改了：`profile` 里每个标签记着的远端主机换成 `host`，
+    /// 交回真的变了的那些标签的新状态（调用方逐个发状态事件）。
+    pub fn retarget_remote_host(&self, profile: &str, host: &str) -> Vec<BrowserTabState> {
+        self.lock()
+            .values_mut()
+            .filter_map(|t| {
+                retarget_state_remote_host(&mut t.state, profile, host).then(|| t.state.clone())
+            })
+            .collect()
+    }
+
     /// Ids of the tabs living in `profile`, at this moment.
     pub fn tabs_in_profile(&self, profile: &str) -> Vec<String> {
         self.lock()
@@ -598,6 +609,16 @@ fn gesture_is_modifier_click(payload: &Value, wanted: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 一个标签的状态：在 `profile` 里、记着的远端主机不是 `host` 时换成 `host`，
+/// 返回换了没有。
+fn retarget_state_remote_host(state: &mut BrowserTabState, profile: &str, host: &str) -> bool {
+    if state.profile.as_deref() != Some(profile) || state.remote_host.as_deref() == Some(host) {
+        return false;
+    }
+    state.remote_host = Some(host.to_string());
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,6 +686,50 @@ mod tests {
         assert!(registry.arm_pick("ghost", 1).is_none());
         assert_eq!(registry.cancel_pick("ghost", None), PickSlot::Empty);
         assert!(!registry.contains("ghost"));
+    }
+
+    #[test]
+    fn an_edited_address_renames_the_remote_host_of_that_profile_s_tabs_only() {
+        let tab = |id: &str, profile: Option<&str>, host: Option<&str>| {
+            use crate::browser::types::{ChannelKind, SurfaceKind, TabKind};
+            BrowserTabState {
+                tab_id: id.into(),
+                owner_window: "main".into(),
+                kind: TabKind::Page,
+                surface: SurfaceKind::Child,
+                channel: ChannelKind::Native,
+                channel_error: None,
+                url: "http://remote.localhost:8080/".into(),
+                requested_url: "http://localhost:8080/".into(),
+                title: String::new(),
+                favicon: None,
+                loading: false,
+                can_go_back: false,
+                can_go_forward: false,
+                origin: None,
+                zoom: 1.0,
+                error: None,
+                remote_host: host.map(str::to_string),
+                opener_tab_id: None,
+                profile: profile.map(str::to_string),
+                agent_grant: None,
+            }
+        };
+        let mut a = tab("a", Some("remote-7"), Some("old.example.com"));
+        let mut b = tab("b", Some("remote-7"), Some("old.example.com"));
+        let mut other = tab("c", Some("remote-8"), Some("other.example.com"));
+        let mut local = tab("d", None, None);
+        let host = "localhost:18443";
+        assert!(retarget_state_remote_host(&mut a, "remote-7", host));
+        assert!(retarget_state_remote_host(&mut b, "remote-7", host));
+        assert!(!retarget_state_remote_host(&mut other, "remote-7", host));
+        assert!(!retarget_state_remote_host(&mut local, "remote-7", host));
+        assert_eq!(a.remote_host.as_deref(), Some(host));
+        assert_eq!(b.remote_host.as_deref(), Some(host));
+        assert_eq!(other.remote_host.as_deref(), Some("other.example.com"));
+        assert_eq!(local.remote_host, None);
+        // 已经是新地址的不算变了（不重复发事件）。
+        assert!(!retarget_state_remote_host(&mut a, "remote-7", host));
     }
 
     #[test]

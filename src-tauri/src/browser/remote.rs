@@ -145,6 +145,7 @@ pub async fn forget_connection(app: &AppHandle, connection_id: i32) {
 /// follows without waiting for a page's next request. The reconnect runs on
 /// its own: whoever changed the connection does not wait for the remote host.
 pub async fn connection_changed(app: &AppHandle, connection_id: i32) {
+    retarget_tabs(app, connection_id).await;
     if let Some(egress) = app
         .try_state::<EgressRegistry>()
         .and_then(|egresses| egresses.get(connection_id))
@@ -152,6 +153,28 @@ pub async fn connection_changed(app: &AppHandle, connection_id: i32) {
         tauri::async_runtime::spawn(async move {
             egress.renew().await;
         });
+    }
+}
+
+/// 连接改了地址：已开标签顶部写的「通过哪台打开」换成新地址（新开的标签
+/// 本来就在 `prepare` 里读新地址）。出口记着的主机名也换掉；没开过标签的
+/// 连接没有出口，也就没有要改的。
+async fn retarget_tabs(app: &AppHandle, connection_id: i32) {
+    let Some(db) = app.try_state::<AppDatabase>() else {
+        return;
+    };
+    let Ok(Some(connection)) =
+        remote_workspace_connection_service::get(&db.conn, connection_id).await
+    else {
+        return;
+    };
+    let host = display_host(&connection.base_url);
+    let profile_id = profile::remote_profile_id(connection_id);
+    profile::retarget_remote_host(&profile_id, &host);
+    if let Some(registry) = app.try_state::<crate::browser::BrowserRegistry>() {
+        for state in registry.retarget_remote_host(&profile_id, &host) {
+            crate::browser::events::emit_state(app, &state);
+        }
     }
 }
 

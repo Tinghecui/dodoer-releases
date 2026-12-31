@@ -99,6 +99,20 @@ pub fn set_remote_egress(profile_id: &str, socks: std::net::SocketAddr, host: &s
         .insert(profile_id.to_string(), RemoteEgress { socks, host: host.to_string() });
 }
 
+/// 连接的地址改了：已有出口的远端配置只换它记着的主机名（监听地址不变），
+/// 已开标签顶部写的「通过哪台打开」跟着换。还没有出口的配置不新建——
+/// 出口只能由打开标签的准备流程建立。主机名真的变了才返回 `true`。
+pub fn retarget_remote_host(profile_id: &str, host: &str) -> bool {
+    let mut guard = REMOTE_EGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_mut().and_then(|map| map.get_mut(profile_id)) {
+        Some(egress) if egress.host != host => {
+            egress.host = host.to_string();
+            true
+        }
+        _ => false,
+    }
+}
+
 /// The remote profile's connection is gone: nothing may be built in the
 /// profile any more (`prepare` refuses a remote profile without an egress).
 pub fn forget_remote_egress(profile_id: &str) {
@@ -1073,6 +1087,26 @@ mod tests {
         set_remote_egress("p-abc", "127.0.0.1:1".parse().unwrap(), "elsewhere");
         assert_eq!(remote_host("p-abc"), None);
         assert!(!windows_args_for(DEFAULT_PROFILE_ID).unwrap().contains("<-loopback>"));
+    }
+
+    #[test]
+    fn an_edited_address_renames_the_remote_host_of_an_existing_egress_only() {
+        let id = remote_profile_id(9002);
+        // 没有出口：不建，什么都不变。
+        assert!(!retarget_remote_host(&id, "new.example.com:18443"));
+        assert_eq!(remote_host(&id), None);
+        assert!(proxy_for(&id).is_err());
+
+        set_remote_egress(&id, "127.0.0.1:45679".parse().unwrap(), "old.example.com");
+        assert!(retarget_remote_host(&id, "new.example.com:18443"));
+        assert_eq!(remote_host(&id).as_deref(), Some("new.example.com:18443"));
+        // 监听地址不变。
+        assert_eq!(
+            proxy_for(&id).unwrap().unwrap().to_url_string(),
+            "socks5://127.0.0.1:45679"
+        );
+        // 同一个主机名再来一次：没变。
+        assert!(!retarget_remote_host(&id, "new.example.com:18443"));
     }
 
     #[test]

@@ -451,6 +451,18 @@ function useLocalMessageQueue(
   // #3493：只存、不在排队区里的（服务端排队区编辑中、已经从服务端撤回的那条）。
   // 跟着排队区一起存在最后，刷新回来读回成失败、交回服务端，不丢。
   const parkedRef = useRef<QueuedMessage[]>([])
+  // #3518：要写进存储的那份：前端排着、正在编辑的那条换成「编辑时刷新、
+  // 没发出」的样子（见 `editingStoredCopy`），编辑中刷新回来不会被自动发出。
+  const storedView = useCallback(
+    (queue: QueuedMessage[]): QueuedMessage[] => [
+      ...inFlightRef.current,
+      ...queue.map((item) =>
+        item.id === editingItemIdRef.current ? editingStoredCopy(item) : item
+      ),
+      ...parkedRef.current,
+    ],
+    []
+  )
 
   // Update the authoritative ref first, then schedule the render. A plain value
   // (not a functional updater) is correct because `queueRef.current` is always
@@ -467,17 +479,20 @@ function useLocalMessageQueue(
     key: null,
     ids: new Set(),
   })
-  const commit = useCallback((next: QueuedMessage[]) => {
-    queueRef.current = next
-    // 认领丢了的情况留给下面的 effect 处理（它会 loseClaim）
-    persistQueue(
-      storageKeyRef.current,
-      [...inFlightRef.current, ...next, ...parkedRef.current],
-      ownedKeyRef.current,
-      earlyWrittenRef
-    )
-    setQueue(next)
-  }, [])
+  const commit = useCallback(
+    (next: QueuedMessage[]) => {
+      queueRef.current = next
+      // 认领丢了的情况留给下面的 effect 处理（它会 loseClaim）
+      persistQueue(
+        storageKeyRef.current,
+        storedView(next),
+        ownedKeyRef.current,
+        earlyWrittenRef
+      )
+      setQueue(next)
+    },
+    [storedView]
+  )
 
   // Hold the claim on `storageKey` while mounted (refreshed so it does not
   // lapse), and let it go on unmount (dodoer #416). Once the first claim of
@@ -542,12 +557,7 @@ function useLocalMessageQueue(
       readBackRef.current = false
       restoredIdsRef.current = new Set(back.map((item) => item.id))
       if (back.length > 0) commit([...back, ...queueRef.current])
-      else
-        writeStoredQueue(storageKey, [
-          ...inFlightRef.current,
-          ...queueRef.current,
-          ...parkedRef.current,
-        ])
+      else writeStoredQueue(storageKey, storedView(queueRef.current))
       const stale = new Set([lastOwnedKeyRef.current, ...sources])
       lastOwnedKeyRef.current = storageKey
       for (const key of stale) {
@@ -630,13 +640,13 @@ function useLocalMessageQueue(
     if (
       !persistQueue(
         storageKey,
-        [...inFlightRef.current, ...queue, ...parkedRef.current],
+        storedView(queue),
         ownedKeyRef.current,
         earlyWrittenRef
       )
     )
       loseClaim()
-  }, [storageKey, queue, loseClaim])
+  }, [storageKey, queue, loseClaim, storedView])
 
   const moveStorageTo = useCallback((key: string) => {
     const from = storageKeyRef.current
@@ -896,31 +906,30 @@ function useLocalMessageQueue(
     []
   )
 
-  const settle = useCallback((id: string) => {
-    const before = inFlightRef.current
-    if (!before.some((item) => item.id === id)) return
-    inFlightRef.current = before.filter((item) => item.id !== id)
-    setInFlightVersion((v) => v + 1)
-    const key = storageKeyRef.current
-    if (!key) return
-    if (ownedKeyRef.current === key) {
-      if (claimStoredQueue(key))
-        writeStoredQueue(key, [
-          ...inFlightRef.current,
-          ...queueRef.current,
-          ...parkedRef.current,
-        ])
-      return
-    }
-    // 认领还没确认、或者已经卸载：只拿掉这一条，别的原样留着
-    if (!canClaimStoredQueue(key)) return
-    const stored = readStoredQueue(key)
-    if (stored.some((item) => item.id === id))
-      writeStoredQueue(
-        key,
-        stored.filter((item) => item.id !== id)
-      )
-  }, [])
+  const settle = useCallback(
+    (id: string) => {
+      const before = inFlightRef.current
+      if (!before.some((item) => item.id === id)) return
+      inFlightRef.current = before.filter((item) => item.id !== id)
+      setInFlightVersion((v) => v + 1)
+      const key = storageKeyRef.current
+      if (!key) return
+      if (ownedKeyRef.current === key) {
+        if (claimStoredQueue(key))
+          writeStoredQueue(key, storedView(queueRef.current))
+        return
+      }
+      // 认领还没确认、或者已经卸载：只拿掉这一条，别的原样留着
+      if (!canClaimStoredQueue(key)) return
+      const stored = readStoredQueue(key)
+      if (stored.some((item) => item.id === id))
+        writeStoredQueue(
+          key,
+          stored.filter((item) => item.id !== id)
+        )
+    },
+    [storedView]
+  )
 
   const remove = useCallback(
     (id: string) => {
@@ -972,12 +981,13 @@ function useLocalMessageQueue(
 
   const updateItem = useCallback(
     (id: string, draft: PromptDraft) => {
+      // #3518：先退出编辑，存储写的是保存后原来的样子，不再是「编辑中」那份
+      setEditingItemId(null)
       commit(
         queueRef.current.map((item) =>
           item.id === id ? { ...item, draft } : item
         )
       )
-      setEditingItemId(null)
     },
     [commit, setEditingItemId]
   )
@@ -1032,16 +1042,23 @@ function useLocalMessageQueue(
   )
   const inFlightCount = useCallback(() => inFlightRef.current.length, [])
 
+  // #3518：开始、退出编辑都当场重写存储（见 `storedView`）：前端排着的那条
+  // 编辑中刷新，读回来是「编辑时刷新、没发出」的失败，不会被自动发出
   const startEditing = useCallback(
     (id: string) => {
       setEditingItemId(id)
+      if (queueRef.current.some((item) => item.id === id))
+        commit(queueRef.current)
     },
-    [setEditingItemId]
+    [commit, setEditingItemId]
   )
 
   const cancelEditing = useCallback(() => {
+    const was = editingItemIdRef.current
     setEditingItemId(null)
-  }, [setEditingItemId])
+    if (was != null && queueRef.current.some((item) => item.id === was))
+      commit(queueRef.current)
+  }, [commit, setEditingItemId])
 
   return {
     queue,
@@ -1197,6 +1214,19 @@ function parkedCopy(item: QueuedMessage): QueuedMessage {
     failed: true,
     failure: item.failed ? (item.failure ?? "send_failed") : "send_failed",
     ...(failureMessage ? { failureMessage } : {}),
+  }
+}
+
+/** #3518：前端排着、正在编辑的那条存进浏览器的样子。还排着的、断网没发出去
+ *  的（offline）都存成「编辑时刷新、没发出」的失败：刷新回来留在排队区等
+ *  用户点重试，不自动发，原因写编辑时刷新。原来就是别的失败的原样存。 */
+function editingStoredCopy(item: QueuedMessage): QueuedMessage {
+  if (item.failed && item.failure !== "offline") return item
+  return {
+    ...parkedCopy({ ...item, failed: undefined, failureMessage: undefined }),
+    ...(item.adoptSendTimeMode ? { adoptSendTimeMode: true } : {}),
+    ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+    ...(item.firstOfConversation ? { firstOfConversation: true } : {}),
   }
 }
 

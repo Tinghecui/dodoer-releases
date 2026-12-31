@@ -156,3 +156,34 @@ describe("useOfflineSendAutoRetry", () => {
     expect(result.current.wasAutoRetried(undefined)).toBe(false)
   })
 })
+
+describe("useOfflineSendAutoRetry（#3518 编辑中的队首）", () => {
+  it("队首正在编辑时联网不自动重发、不算在等；编辑结束后再重发", () => {
+    const retry = vi.fn()
+    const failed = item({ failed: true, failure: "offline" })
+    type EP = Props & { editingId: string | null }
+    const { rerender, result } = renderHook(
+      (p: EP) =>
+        useOfflineSendAutoRetry({
+          head: p.head,
+          linkUp: p.linkUp,
+          ready: p.ready,
+          editingId: p.editingId,
+          retry,
+        }),
+      {
+        initialProps: {
+          head: failed,
+          linkUp: false,
+          ready: true,
+          editingId: "q-1",
+        } as EP,
+      }
+    )
+    rerender({ head: failed, linkUp: true, ready: true, editingId: "q-1" })
+    expect(retry).not.toHaveBeenCalled()
+    expect(result.current.awaitingRetry("q-1")).toBe(false)
+    rerender({ head: failed, linkUp: true, ready: true, editingId: null })
+    expect(retry).toHaveBeenCalledTimes(1)
+  })
+})

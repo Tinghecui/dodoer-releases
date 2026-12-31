@@ -1757,6 +1757,8 @@ const ConversationTabView = memo(function ConversationTabView({
     head: msgQueue[0] ?? null,
     linkUp: webLinkUp,
     ready: connectionReady && !selectorsLoading,
+    // #3518：正在编辑的队首联网后不自动重发
+    editingId: mqEditingItemId,
     retry: mqRetry,
   })
   useLayoutEffect(() => {

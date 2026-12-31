@@ -1184,3 +1184,81 @@ describe("编辑中刷新，撤回的那条不丢（#3493）", () => {
     expect(calls[0][0].failure).toBeUndefined()
   })
 })
+
+// #3518：断网时排在前端的那条（offline 失败，还没交给服务端）点了「编辑」，
+// 联网后刷新：存储里要是「编辑时刷新、没发出」的失败，刷新回来不能自动发，
+// 原因也要写编辑时刷新，不是「不确定发出去没有」。
+describe("断网时编辑的排队消息联网后刷新（#3518）", () => {
+  const KEY = () => messageQueueStorageKey(CONV)
+
+  async function editOfflineThenRefresh(autoRetried: boolean) {
+    fakeServer()
+    setWebConn("reconnecting")
+    const first = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    let id = ""
+    act(() => {
+      id = first.result.current.requeueFailed(
+        draft("离线编辑测试"),
+        null,
+        "offline"
+      )
+    })
+    act(() => {
+      first.result.current.startEditing(id)
+    })
+    setWebConn("connected")
+    // 联网后离线自动重发清掉了失败（编辑中这条本该不动，这里模拟清掉了的情况）
+    if (autoRetried) {
+      act(() => {
+        first.result.current.retry(id)
+      })
+    }
+    await flush()
+    expect(mockEnqueue).not.toHaveBeenCalled()
+    // 刷新
+    first.unmount()
+    const second = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    await waitFor(() => expect(mockEnqueue).toHaveBeenCalledTimes(1))
+    expect(mockEnqueue.mock.calls[0][0]).toMatchObject({
+      id,
+      failure: { kind: "send_failed", message: EDIT_REFRESH_UNSENT_MESSAGE },
+    })
+    second.unmount()
+  }
+
+  it("联网后还没自动重发就刷新：交回服务端时原因是编辑时刷新", async () => {
+    await editOfflineThenRefresh(false)
+  })
+
+  it("联网后失败被清掉了再刷新：仍以失败交回，不自动发", async () => {
+    await editOfflineThenRefresh(true)
+  })
+
+  it("取消编辑后存储恢复原样（offline 失败）", async () => {
+    setWebConn("reconnecting")
+    const { result } = renderHook(() =>
+      useMessageQueue(KEY(), { serverConversationId: CONV })
+    )
+    await settleClaim()
+    let id = ""
+    act(() => {
+      id = result.current.requeueFailed(draft("取消编辑"), null, "offline")
+    })
+    act(() => {
+      result.current.startEditing(id)
+    })
+    expect(localStorage.getItem(KEY())).toContain(EDIT_REFRESH_UNSENT_MESSAGE)
+    act(() => {
+      result.current.cancelEditing()
+    })
+    const stored = localStorage.getItem(KEY())!
+    expect(stored).not.toContain(EDIT_REFRESH_UNSENT_MESSAGE)
+    expect(stored).toContain('"failure":"offline"')
+  })
+})

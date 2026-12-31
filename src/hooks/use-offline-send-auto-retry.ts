@@ -17,6 +17,7 @@ export function useOfflineSendAutoRetry({
   head,
   linkUp,
   ready,
+  editingId = null,
   retry,
 }: {
   /** 排队区的第一条，空的给 null。 */
@@ -25,6 +26,11 @@ export function useOfflineSendAutoRetry({
   linkUp: boolean
   /** 连接就绪、会话初始化完，自动发送能发了。 */
   ready: boolean
+  /**
+   * #3518：排队区里正在编辑的那条。队首正在编辑时不自动重发、也不算在等：
+   * 用户还在改，联网了也不能把旧内容发出去。编辑结束后再照常处理。
+   */
+  editingId?: string | null
   retry: (id: string) => void
 }): {
   wasAutoRetried: (queueItemId: string | null | undefined) => boolean
@@ -40,14 +46,16 @@ export function useOfflineSendAutoRetry({
   const sawDownRef = useRef<string | null>(null)
   const headId = head?.id ?? null
   const offline = head?.failed === true && head.failure === "offline"
+  // #3518：队首正在编辑（断开、恢复照样记着，编辑结束后再重发）
+  const editingHead = headId != null && headId === editingId
   // 现在排在队首、还标着 offline 失败的那条。这里只盯队首：别的条目排到它
   // 前面（断连轮次的「重试」、拖动排序）或者它的失败被清掉了，就不会由这里
   // 重发，awaitingRetry 也不能再说它在等，不然排队区不交前面那条，两边互相
   // 等、整排卡死。layout effect 里更新，排队区交接的 effect 读到的是这一次的。
   const offlineHeadRef = useRef<string | null>(null)
   useLayoutEffect(() => {
-    offlineHeadRef.current = offline ? headId : null
-  }, [offline, headId])
+    offlineHeadRef.current = offline && !editingHead ? headId : null
+  }, [offline, editingHead, headId])
   useEffect(() => {
     if (!offline || headId == null) return
     if (!linkUp) {
@@ -55,12 +63,12 @@ export function useOfflineSendAutoRetry({
       return
     }
     if (sawDownRef.current !== headId) return
-    if (!ready) return
+    if (editingHead || !ready) return
     if (retriedRef.current.has(headId)) return
     retriedRef.current.add(headId)
     sawDownRef.current = null
     retry(headId)
-  }, [offline, headId, linkUp, ready, retry])
+  }, [offline, editingHead, headId, linkUp, ready, retry])
   const wasAutoRetried = useCallback(
     (queueItemId: string | null | undefined) =>
       queueItemId != null && retriedRef.current.has(queueItemId),

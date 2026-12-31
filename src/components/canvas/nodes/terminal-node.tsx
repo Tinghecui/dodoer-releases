@@ -106,6 +106,8 @@ export const TerminalNode = memo(function TerminalNode({
             // inside a box that isn't scaling with them.
             ignoreAppZoom
             onProcessExited={handleExited}
+            // 起不来时卡片自己的「重启终端」就是重试，不再叠一个。
+            launchRetry={false}
           />
         ) : (
           <div className="flex h-full items-center justify-center px-6 text-center text-xs text-muted-foreground">

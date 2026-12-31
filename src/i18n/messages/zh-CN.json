@@ -2901,6 +2901,7 @@
       "processExited": "进程已退出",
       "processExitedWithCode": "进程已退出（代码 {code}）",
       "unavailable": "终端会话不可用；它可能已结束，或后端已重启。",
+      "retryLaunch": "重试",
       "sendToChat": "发到聊天",
       "copySelection": "复制",
       "sendToChatDone": "已把终端选区加到输入框",

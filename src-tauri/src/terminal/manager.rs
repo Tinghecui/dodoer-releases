@@ -547,6 +547,7 @@ impl TerminalManager {
 
         let terminal_id = opts.terminal_id;
         let generation = uuid::Uuid::new_v4().to_string();
+        let spawn_generation = generation.clone();
         // Boundary-, length-, and NUL-safe prefix for the PTY thread names; see
         // `thread_name_prefix`. `terminal_id` is caller-supplied.
         let short_id = thread_name_prefix(&terminal_id);
@@ -592,13 +593,30 @@ impl TerminalManager {
             terminals.insert(terminal_id.clone(), instance);
         }
 
+        // #3517：起读写线程失败（员工的进程/线程数用满时回 EAGAIN）要把刚登记
+        // 的终端撤掉、结束外壳。不撤的话快照里它还活着，页面当它起来了，只剩
+        // 一块空白，写入次次失败，报错和进程数提示都出不来。
+        let undo_spawn = |e: std::io::Error| {
+            let removed = {
+                let mut terminals = lock_terminals(&self.terminals);
+                match terminals.get(&terminal_id) {
+                    Some(instance) if instance.generation == spawn_generation => {
+                        terminals.remove(&terminal_id)
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(mut instance) = removed {
+                terminate_terminal(&mut instance);
+            }
+            TerminalError::SpawnFailed(e.to_string())
+        };
+
         // Named writer thread
-        std::thread::Builder::new()
-            .name(format!("pty-writer-{short_id}"))
-            .spawn(move || {
-                write_loop(writer, write_rx);
-            })
-            .map_err(|e| TerminalError::SpawnFailed(e.to_string()))?;
+        spawn_pty_thread(format!("pty-writer-{short_id}"), move || {
+            write_loop(writer, write_rx);
+        })
+        .map_err(undo_spawn)?;
 
         // Named reader thread — emits per-terminal events
         let id_for_reader = terminal_id.clone();
@@ -609,21 +627,19 @@ impl TerminalManager {
         // window is known; it probes and emits on threads of its own, so the
         // reader below never waits on a socket.
         let watch = ServiceWatch::new(emitter.clone(), owner_window, ServiceSource::Terminal);
-        std::thread::Builder::new()
-            .name(format!("pty-reader-{short_id}"))
-            .spawn(move || {
-                read_loop(
-                    reader,
-                    id_for_reader,
-                    generation,
-                    &emitter,
-                    &terminals_ref,
-                    &completed_ref,
-                    &scrollback,
-                    &watch,
-                );
-            })
-            .map_err(|e| TerminalError::SpawnFailed(e.to_string()))?;
+        spawn_pty_thread(format!("pty-reader-{short_id}"), move || {
+            read_loop(
+                reader,
+                id_for_reader,
+                generation,
+                &emitter,
+                &terminals_ref,
+                &completed_ref,
+                &scrollback,
+                &watch,
+            );
+        })
+        .map_err(undo_spawn)?;
 
         Ok(terminal_id)
     }
@@ -1021,6 +1037,30 @@ impl TerminalManager {
         tracing::info!("[TERM] kill_all killed_terminals={}", killed);
         killed
     }
+}
+
+/// 起一个带名字的终端读写线程。测试里可以让它按名字前缀失败，模拟员工的
+/// 进程/线程数用满时系统回 EAGAIN（#3517）。
+fn spawn_pty_thread<F>(name: String, f: F) -> std::io::Result<()>
+where
+    F: FnOnce() + Send + 'static,
+{
+    #[cfg(test)]
+    if FAIL_PTY_THREAD.with(|fail| {
+        fail.borrow()
+            .as_ref()
+            .is_some_and(|p| name.starts_with(p.as_str()))
+    }) {
+        // 11 是 Linux 和 macOS 上的 EAGAIN（「Resource temporarily unavailable」）。
+        return Err(std::io::Error::from_raw_os_error(11));
+    }
+    std::thread::Builder::new().name(name).spawn(f).map(|_| ())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 名字以它开头的终端线程起不来（只在测试里用，只管当前线程发起的 spawn）。
+    static FAIL_PTY_THREAD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 fn terminate_terminal(instance: &mut TerminalInstance) {
@@ -1791,6 +1831,35 @@ mod tests {
             err.to_string(),
             format!("failed to spawn terminal: terminal id '{id}' already exists")
         );
+    }
+
+    /// #3517：读写线程起不来（EAGAIN）时，这次 spawn 报错、终端不留在表里、
+    /// 外壳被结束，同一个 id 之后能再起。
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn a_terminal_whose_io_threads_cannot_start_is_not_left_behind() {
+        for failing in ["pty-reader-", "pty-writer-"] {
+            let manager = TerminalManager::new();
+            let id = uuid::Uuid::new_v4().to_string();
+            super::FAIL_PTY_THREAD.with(|f| *f.borrow_mut() = Some(failing.to_string()));
+            let result = manager.spawn_with_id(sleeping_shell(&id, "sleep 30"), EventEmitter::Noop);
+            super::FAIL_PTY_THREAD.with(|f| *f.borrow_mut() = None);
+            let err = result.expect_err("spawn must fail when a thread cannot start");
+            assert!(
+                err.to_string().contains("os error 11"),
+                "{failing}: the OS error must reach the page: {err}"
+            );
+            let snap = manager.snapshot(&id);
+            assert!(
+                !snap.exists && !snap.alive,
+                "{failing}: a half-started terminal must not look alive"
+            );
+            manager
+                .spawn_with_id(sleeping_shell(&id, "sleep 30"), EventEmitter::Noop)
+                .expect("the same id can be launched again");
+            assert!(manager.snapshot(&id).alive);
+            manager.kill(&id).expect("close");
+        }
     }
 
     /// 测试里起的子进程：不管测试成败，结束时都强制结束它，不在机器上留进程。

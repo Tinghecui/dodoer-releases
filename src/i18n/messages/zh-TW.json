@@ -2901,6 +2901,7 @@
       "processExited": "程序已結束",
       "processExitedWithCode": "程序已結束（代碼 {code}）",
       "unavailable": "終端工作階段無法使用。它可能已結束，或後端已重新啟動。",
+      "retryLaunch": "重試",
       "sendToChat": "發到聊天",
       "copySelection": "複製",
       "sendToChatDone": "已把終端機選取內容加到輸入框",

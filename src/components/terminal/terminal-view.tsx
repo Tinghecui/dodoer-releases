@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { MessageSquarePlus } from "lucide-react"
+import { MessageSquarePlus, RotateCw } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { onTransportReady, subscribe } from "@/lib/platform"
 import {
   terminalSpawn,
@@ -145,6 +146,11 @@ interface TerminalViewProps {
    */
   ignoreAppZoom?: boolean
   onProcessExited?: (terminalId: string) => void
+  /**
+   * 终端没起来时在右下角给「重试」（#3517）。画布卡片有自己的「重启终端」，
+   * 传 false 免得两个按钮叠在一起。
+   */
+  launchRetry?: boolean
 }
 
 /**
@@ -182,6 +188,7 @@ export function TerminalView({
   onProcessRestored,
   ignoreAppZoom = false,
   onProcessExited,
+  launchRetry = true,
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const fitAddonRef = useRef<{ fit: () => void } | null>(null)
@@ -220,6 +227,10 @@ export function TerminalView({
   const terminalLigaturesRef = useRef(terminalLigatures)
   const ligaturesAddonRef = useRef<DisposableAddon | null>(null)
   const [loading, setLoading] = useState(true)
+  // #3517：终端没起来（比如服务器进程数用满）时显示「重试」。按一次 attempt
+  // 加一，下面的挂载重跑一遍：读快照、起同一个 id 的终端。
+  const [launchFailed, setLaunchFailed] = useState(false)
+  const [launchAttempt, setLaunchAttempt] = useState(0)
   const t = useTranslations("Folder.terminal")
   // Locale changes affect future status text, not ownership of the live PTY.
   const tRef = useRef(t)
@@ -354,6 +365,12 @@ export function TerminalView({
       const { WebLinksAddon } = await import("@xterm/addon-web-links")
 
       if (cancelled || !containerRef.current) return
+      // 换了终端或重新挂载：上一次没起来的「重试」不再算数。
+      setLaunchFailed(false)
+      // 重试：先撤掉标签上「已退出」的标记。要在读快照、起终端之前撤，这样
+      // 重试起来的进程马上退了、或者又没起来时，后面的「已退出」会盖在它
+      // 后面，不会反过来被它清掉。
+      if (launchAttempt > 0) onProcessRestoredRef.current?.(terminalId)
 
       const fitAddon = new FitAddon()
       const webLinksAddon = new WebLinksAddon((event, uri) => {
@@ -905,6 +922,7 @@ export function TerminalView({
                 `\x1b[33m${coworkText(locale, "terminalProcessLimit")}\x1b[0m\r\n`
               )
             }
+            setLaunchFailed(true)
           }
         } finally {
           if (!cancelled) setLoading(false)
@@ -950,6 +968,7 @@ export function TerminalView({
     initialCommand,
     attach,
     sendSelectionToChat,
+    launchAttempt,
   ])
 
   // Refit and focus when becoming active or panel becomes visible
@@ -1154,6 +1173,23 @@ export function TerminalView({
           termRef.current?.focus()
         }}
       />
+      {launchRetry && launchFailed && isActive && !loading && (
+        <div className="absolute right-4 bottom-4 z-10">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setLaunchFailed(false)
+              setLoading(true)
+              setLaunchAttempt((n) => n + 1)
+            }}
+          >
+            <RotateCw className="h-3 w-3" aria-hidden />
+            {t("retryLaunch")}
+          </Button>
+        </div>
+      )}
       {loading && isActive && (
         <div className="absolute inset-0 flex items-center justify-center bg-background/80">
           <div className="flex items-center gap-2 text-sm text-muted-foreground">

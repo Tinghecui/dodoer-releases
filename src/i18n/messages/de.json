@@ -2901,6 +2901,7 @@
       "processExited": "Prozess beendet",
       "processExitedWithCode": "Prozess beendet (Code {code})",
       "unavailable": "Terminalsitzung nicht verfügbar. Sie wurde möglicherweise beendet oder das Backend neu gestartet.",
+      "retryLaunch": "Erneut versuchen",
       "sendToChat": "An Chat senden",
       "copySelection": "Kopieren",
       "sendToChatDone": "Terminal-Auswahl zum Eingabefeld hinzugefügt",

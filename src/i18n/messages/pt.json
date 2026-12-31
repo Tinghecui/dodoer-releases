@@ -2901,6 +2901,7 @@
       "processExited": "Processo encerrado",
       "processExitedWithCode": "Processo encerrado (código {code})",
       "unavailable": "Sessão do terminal indisponível. Ela pode ter terminado ou o servidor pode ter reiniciado.",
+      "retryLaunch": "Tentar novamente",
       "sendToChat": "Enviar para o chat",
       "copySelection": "Copiar",
       "sendToChatDone": "Seleção do terminal adicionada à caixa de entrada",

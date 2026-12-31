@@ -533,6 +533,113 @@ describe("TerminalView recovery", () => {
     view.unmount()
   })
 
+  // #3517：读写线程起不来时后端已经把半个终端撤了（快照里不存在），终端里
+  // 要写出原因和进程数提示，旁边给「重试」，按下去重新起同一个终端。
+  it("offers a retry after a launch the server could not finish", async () => {
+    const onRestored = vi.fn()
+    h.spawn.mockRejectedValueOnce({
+      code: "task_execution_failed",
+      message:
+        "failed to spawn terminal: Resource temporarily unavailable (os error 11)",
+    })
+    const view = render(
+      <TerminalView {...props} attach onProcessRestored={onRestored} />
+    )
+    const retry = await view.findByRole("button", { name: "retryLaunch" })
+    const out = h.writes.join("")
+    expect(out).toContain("Failed to start terminal")
+    expect(out).toContain("run out of processes for this account")
+    h.spawn.mockResolvedValueOnce("terminal-1")
+    // 重试起好之前读到的都是「不存在」，起好以后才读到活着的终端。
+    h.snapshot.mockImplementation(async () =>
+      h.spawn.mock.calls.length >= 2
+        ? snapshot("$ ", 1)
+        : {
+            exists: false,
+            alive: false,
+            data: "",
+            seq: 0,
+            exit_code: null,
+            generation: null,
+          }
+    )
+    await act(async () => {
+      retry.click()
+    })
+    await waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2))
+    expect(h.spawn.mock.calls[1][3]).toBe("terminal-1")
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: "retryLaunch" })).toBeNull()
+    )
+    await waitFor(() => expect(onRestored).toHaveBeenCalledWith("terminal-1"))
+    view.unmount()
+  })
+
+  // 审查意见：重试起来的进程马上就退了，最后留下的必须是「已退出」，不能被
+  // 「已恢复」盖掉。
+  it("keeps a retried process that exits at once marked as exited", async () => {
+    const calls: string[] = []
+    h.spawn.mockRejectedValueOnce({
+      code: "task_execution_failed",
+      message:
+        "failed to spawn terminal: Resource temporarily unavailable (os error 11)",
+    })
+    const view = render(
+      <TerminalView
+        {...props}
+        attach
+        onProcessRestored={() => calls.push("restored")}
+        onProcessExited={() => calls.push("exited")}
+      />
+    )
+    const retry = await view.findByRole("button", { name: "retryLaunch" })
+    h.spawn.mockResolvedValueOnce("terminal-1")
+    h.snapshot.mockImplementation(async () =>
+      h.spawn.mock.calls.length >= 2
+        ? { ...snapshot("done", 1, false), exit_code: 0 }
+        : {
+            exists: false,
+            alive: false,
+            data: "",
+            seq: 0,
+            exit_code: null,
+            generation: null,
+          }
+    )
+    calls.length = 0
+    await act(async () => {
+      retry.click()
+    })
+    await waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(calls).toContain("exited"))
+    expect(calls[calls.length - 1]).toBe("exited")
+    view.unmount()
+  })
+
+  // 审查意见：画布终端卡片有自己的「重启终端」，不再叠一个「重试」。
+  it("leaves the retry to the host when launchRetry is off", async () => {
+    const onExited = vi.fn()
+    h.spawn.mockRejectedValueOnce({
+      code: "task_execution_failed",
+      message:
+        "failed to spawn terminal: Resource temporarily unavailable (os error 11)",
+    })
+    const view = render(
+      <TerminalView
+        {...props}
+        attach
+        launchRetry={false}
+        onProcessExited={onExited}
+      />
+    )
+    await waitFor(() => expect(onExited).toHaveBeenCalledWith("terminal-1"))
+    await waitFor(() =>
+      expect(h.writes.join("")).toContain("Failed to start terminal")
+    )
+    expect(view.queryByRole("button", { name: "retryLaunch" })).toBeNull()
+    view.unmount()
+  })
+
   it("takes the duplicate-retry path for a web-mode already-exists error", async () => {
     h.snapshot.mockResolvedValueOnce({
       exists: false,

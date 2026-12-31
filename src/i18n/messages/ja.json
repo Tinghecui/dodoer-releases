@@ -2901,6 +2901,7 @@
       "processExited": "プロセスが終了しました",
       "processExitedWithCode": "プロセスが終了しました（コード {code}）",
       "unavailable": "ターミナルセッションを利用できません。終了したか、バックエンドが再起動した可能性があります。",
+      "retryLaunch": "再試行",
       "sendToChat": "チャットに送る",
       "copySelection": "コピー",
       "sendToChatDone": "ターミナルの選択内容を入力欄に追加しました",

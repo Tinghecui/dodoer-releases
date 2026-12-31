@@ -2901,6 +2901,7 @@
       "processExited": "انتهت العملية",
       "processExitedWithCode": "انتهت العملية (الرمز {code})",
       "unavailable": "جلسة الطرفية غير متاحة. ربما انتهت أو أُعيد تشغيل الخادم.",
+      "retryLaunch": "إعادة المحاولة",
       "sendToChat": "إرسال إلى الدردشة",
       "copySelection": "نسخ",
       "sendToChatDone": "تمت إضافة تحديد الطرفية إلى مربع الإدخال",

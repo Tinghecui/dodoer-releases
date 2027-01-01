@@ -1068,4 +1068,51 @@ describe("AgentToolsSettingsSection", () => {
     await waitFor(() => expect(row).not.toBeDisabled())
     expect(row).toBeChecked()
   })
+
+  /** #3541：读回来之前不画开关的开关状态，免得存成关的先闪成开。 */
+  it.each([
+    ["dispatchAnswer", { dispatchAnswer: false }],
+    ["question", { question: false }],
+    ["sessionInfo", { sessionInfo: false }],
+  ] as const)(
+    "shows no default-on %s switch before the stored value lands",
+    async (key, stored) => {
+      let release: () => void = () => {}
+      primeBackend(stored)
+      const held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      mockGetDispatch.mockImplementation(async () => {
+        await held
+        return {
+          allow_answer: key !== "dispatchAnswer",
+          watch_enabled: false,
+          watch_stall_minutes: 20,
+          watch_heartbeat_minutes: 60,
+        }
+      })
+
+      renderWithIntl()
+      // 其它接口都回来了，只差调度员这一份：整页还在读。
+      await act(async () => {})
+      expect(
+        screen.queryByRole("switch", { name: LABELS[key] })
+      ).not.toBeInTheDocument()
+      // 巡检开关默认也是开，读回来之前同样不画。
+      expect(
+        screen.queryByRole("switch", { name: LABELS.watchEnabled })
+      ).not.toBeInTheDocument()
+      expect(screen.queryByLabelText(LABELS.watchStall)).not.toBeInTheDocument()
+
+      await act(async () => release())
+      await loaded()
+      expect(screen.getByRole("switch", { name: LABELS[key] })).toHaveAttribute(
+        "data-state",
+        "unchecked"
+      )
+      expect(
+        screen.getByRole("switch", { name: LABELS.watchEnabled })
+      ).toHaveAttribute("data-state", "unchecked")
+    }
+  )
 })

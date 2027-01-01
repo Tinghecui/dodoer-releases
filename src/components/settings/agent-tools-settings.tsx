@@ -41,6 +41,7 @@ import {
   SettingsSection,
 } from "@/components/shared/settings-section"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import {
   AGENT_TOOLS_NAMESPACE,
@@ -750,19 +751,25 @@ export function AgentToolsSettingsSection() {
                 }
                 htmlFor={row.id}
                 control={
-                  <Switch
-                    id={row.id}
-                    checked={values[row.key] && available}
-                    onCheckedChange={(next) =>
-                      setValues((prev) => ({ ...prev, [row.key]: next }))
-                    }
-                    // Not while a save is on its way: its answer replaces the
-                    // switches it wrote, and a flip made meanwhile would be
-                    // overwritten without a trace.
-                    disabled={
-                      loading || saving || !available || unread.has(row.key)
-                    }
-                  />
+                  // 读回来之前不画开关的开或关（#3541）：默认是开的几项存成关时，
+                  // 刷新后会先闪成开再变关，看着像没存上。
+                  loading ? (
+                    <SwitchPlaceholder />
+                  ) : (
+                    <Switch
+                      id={row.id}
+                      checked={values[row.key] && available}
+                      onCheckedChange={(next) =>
+                        setValues((prev) => ({ ...prev, [row.key]: next }))
+                      }
+                      // Not while a save is on its way: its answer replaces the
+                      // switches it wrote, and a flip made meanwhile would be
+                      // overwritten without a trace.
+                      disabled={
+                        loading || saving || !available || unread.has(row.key)
+                      }
+                    />
+                  )
                 }
               />
               {/* 巡检三项挂在「允许调度员代答」下面（#1910）。 */}
@@ -774,18 +781,23 @@ export function AgentToolsSettingsSection() {
                     description={t("watch.hint")}
                     htmlFor="agent-tools-dispatch-watch"
                     control={
-                      <Switch
-                        id="agent-tools-dispatch-watch"
-                        checked={watch.enabled}
-                        onCheckedChange={(next) =>
-                          setWatch((prev) => ({ ...prev, enabled: next }))
-                        }
-                        disabled={loading || saving}
-                      />
+                      loading ? (
+                        <SwitchPlaceholder />
+                      ) : (
+                        <Switch
+                          id="agent-tools-dispatch-watch"
+                          checked={watch.enabled}
+                          onCheckedChange={(next) =>
+                            setWatch((prev) => ({ ...prev, enabled: next }))
+                          }
+                          disabled={loading || saving}
+                        />
+                      )
                     }
                   />
                   <WatchMinutesRow
                     id="agent-tools-dispatch-watch-stall"
+                    loading={loading}
                     icon={Hourglass}
                     title={t("watchStall.label")}
                     description={t("watchStall.hint")}
@@ -799,6 +811,7 @@ export function AgentToolsSettingsSection() {
                   />
                   <WatchMinutesRow
                     id="agent-tools-dispatch-watch-heartbeat"
+                    loading={loading}
                     icon={Clock}
                     title={t("watchHeartbeat.label")}
                     description={t("watchHeartbeat.hint")}
@@ -838,6 +851,7 @@ function WatchMinutesRow({
   invalid,
   error,
   disabled,
+  loading,
   onChange,
 }: {
   id: string
@@ -848,6 +862,8 @@ function WatchMinutesRow({
   invalid: boolean
   error: string
   disabled: boolean
+  /** 还没读回来：数字框换成同尺寸的占位，不先显示默认分钟数。 */
+  loading: boolean
   onChange: (value: string) => void
 }) {
   const errorId = `${id}-error`
@@ -858,19 +874,23 @@ function WatchMinutesRow({
       description={description}
       htmlFor={id}
       control={
-        <Input
-          id={id}
-          type="number"
-          inputMode="numeric"
-          min={0}
-          step={1}
-          className="w-24"
-          value={value}
-          aria-invalid={invalid || undefined}
-          aria-describedby={invalid ? errorId : undefined}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
-        />
+        loading ? (
+          <Skeleton aria-hidden className="h-9 w-24 rounded-4xl" />
+        ) : (
+          <Input
+            id={id}
+            type="number"
+            inputMode="numeric"
+            min={0}
+            step={1}
+            className="w-24"
+            value={value}
+            aria-invalid={invalid || undefined}
+            aria-describedby={invalid ? errorId : undefined}
+            disabled={disabled}
+            onChange={(event) => onChange(event.target.value)}
+          />
+        )
       }
     >
       {invalid && (
@@ -880,4 +900,9 @@ function WatchMinutesRow({
       )}
     </SettingRow>
   )
+}
+
+/** 开关读回来之前的占位：和开关一样大，不带开或关。 */
+function SwitchPlaceholder() {
+  return <Skeleton aria-hidden className="h-5 w-9 rounded-full" />
 }

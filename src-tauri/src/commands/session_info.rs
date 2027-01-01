@@ -2227,6 +2227,7 @@ mod tests {
                 kind: Some(crate::acp::turn_failure::KIND_CONNECTION_LOST.to_string()),
                 at: Utc::now(),
                 prompt_started_at: None,
+                prompt: None,
             },
         )
         .await
@@ -2293,6 +2294,7 @@ mod tests {
                     kind: Some(crate::acp::turn_failure::KIND_CONNECTION_LOST.to_string()),
                     at: Utc::now(),
                     prompt_started_at: None,
+                    prompt: None,
                 },
             )
             .await

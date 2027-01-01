@@ -843,6 +843,11 @@ pub struct SessionState {
     /// prompt：空闲时进程被杀、后台醒来的那种不存成「本轮失败」。
     pub last_turn_prompt_started_at: Option<DateTime<Utc>>,
 
+    /// #3537：和 [`Self::last_turn_prompt_started_at`] 同时记下的那一轮发出去的
+    /// 文字（`pending_user_message` 里的文字块；回合结束时它被清掉，lifecycle
+    /// 存失败时要用）。不序列化。
+    pub last_turn_prompt_text: Option<String>,
+
     /// #1993：用户最近一次亲自在这个会话里发话（发 prompt 或插话）被接下的时间。
     /// 第一个文字块不以「〔来自调度员〕」或「〔巡检〕」开头才算；委托子会话的
     /// prompt、自动续跑不算。由 manager 设，发 prompt 时和
@@ -1099,6 +1104,7 @@ impl SessionState {
             fork_persisting: false,
             prompt_started_at: None,
             last_turn_prompt_started_at: None,
+            last_turn_prompt_text: None,
             last_direct_user_at: None,
             last_direct_user_excerpt: None,
             agent_initiated_turn: false,
@@ -1794,7 +1800,11 @@ impl SessionState {
                 // assistant reply is done and the transcript is the source of
                 // truth. Clear it so a post-turn snapshot doesn't carry a stale
                 // pending user message into a fresh attach.
-                self.pending_user_message = None;
+                // #3537：清掉之前先留下这一轮发出去的文字，下面和开始时间一起挪。
+                let prompt_text = self
+                    .pending_user_message
+                    .take()
+                    .and_then(|m| crate::acp::turn_failure::prompt_text(&m.blocks));
                 self.pending_user_message_started_at = None;
                 // Turn finished: release the concurrency gate so the next prompt
                 // is accepted. (All connection-alive turn endings — normal,
@@ -1807,8 +1817,10 @@ impl SessionState {
                 // 智能体自己开的一轮里被接下的 prompt 是下一轮的，它的时间留着。
                 if self.agent_initiated_turn {
                     self.last_turn_prompt_started_at = None;
+                    self.last_turn_prompt_text = None;
                 } else if self.turn_in_flight {
                     self.last_turn_prompt_started_at = self.prompt_started_at.take();
+                    self.last_turn_prompt_text = prompt_text;
                 }
                 if !self.agent_initiated_turn {
                     self.turn_in_flight = false;
@@ -4853,6 +4865,30 @@ mod tests {
         assert!(s.begin_agent_initiated_turn());
         end(&mut s);
         assert_eq!(s.last_turn_prompt_started_at, None);
+    }
+
+    /// #3537：回合结束清掉 pending 的用户消息之前，把发出去的文字留给
+    /// lifecycle（智能体没记下这条消息时存进失败记录）；重复的 TurnComplete
+    /// 不冲掉，智能体自己开的一轮没有。
+    #[test]
+    fn turn_complete_hands_the_prompt_text_to_the_lifecycle() {
+        let end = |s: &mut SessionState| {
+            s.apply_event(&AcpEvent::TurnComplete {
+                session_id: "sess".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "claude_code".into(),
+            })
+        };
+        let mut s = fresh_state();
+        s.turn_in_flight = true;
+        s.apply_event(&text_user_message("user-1", "只回复：R"));
+        end(&mut s);
+        assert_eq!(s.last_turn_prompt_text.as_deref(), Some("只回复：R"));
+        end(&mut s);
+        assert_eq!(s.last_turn_prompt_text.as_deref(), Some("只回复：R"));
+        assert!(s.begin_agent_initiated_turn());
+        end(&mut s);
+        assert_eq!(s.last_turn_prompt_text, None);
     }
 
     #[test]

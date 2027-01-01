@@ -524,6 +524,7 @@ async fn handle_event(
                 next_turn_started,
                 terminal_failure,
                 prompt_started_at,
+                prompt_text,
             ) = {
                 let mut snap = state_arc.write().await;
                 // Re-entrant for this worker: a retry of this same envelope
@@ -546,6 +547,8 @@ async fn handle_event(
                         .cloned(),
                     // #1645：这一轮是用户的 prompt 时它开始的时间。
                     snap.last_turn_prompt_started_at,
+                    // #3537：这一轮发出去的文字，记录里没有这条消息时刷新后靠它补回。
+                    snap.last_turn_prompt_text.clone(),
                 )
             };
             let terminal_failed = terminal_failure.is_some();
@@ -572,6 +575,7 @@ async fn handle_event(
                             record,
                             chrono::Utc::now(),
                             Some(started),
+                            prompt_text,
                         );
                         crate::acp::turn_failure::save(db_conn, cid, &failure).await
                     }
@@ -950,9 +954,15 @@ async fn handle_terminal_event(
     // 这里 CAS 落空，不会误存。存不下只少一行说明，不挡状态。
     // #1645：只存断在一轮用户 prompt 中间的。后台活动把会话写成进行中、空闲时
     // 进程被杀的，没有 prompt 在跑，存下来刷新时会挂到已经回完的那一轮下面。
-    let prompt_started_at = {
+    // #3537：这一轮发出去的文字一起存，记录里没有这条消息时刷新后靠它补回。
+    let (prompt_started_at, prompt) = {
         let s = entry.state.read().await;
-        s.prompt_started_at.filter(|_| s.turn_in_flight)
+        (
+            s.prompt_started_at.filter(|_| s.turn_in_flight),
+            s.pending_user_message
+                .as_ref()
+                .and_then(|m| crate::acp::turn_failure::prompt_text(&m.blocks)),
+        )
     };
     if let (Some(message), Some(started)) = (terminal_error, prompt_started_at) {
         let failure = crate::acp::turn_failure::PersistedTurnFailure {
@@ -960,6 +970,7 @@ async fn handle_terminal_event(
             kind: Some(crate::acp::turn_failure::KIND_CONNECTION_LOST.to_string()),
             at: chrono::Utc::now(),
             prompt_started_at: Some(started),
+            prompt,
         };
         if let Err(e) = crate::acp::turn_failure::save(db_conn, cid, &failure).await {
             tracing::warn!(conversation_id = cid, error = %e, "[lifecycle] turn failure not kept");

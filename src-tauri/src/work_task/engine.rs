@@ -11217,6 +11217,7 @@ mod tests {
                 kind: Some(crate::acp::turn_failure::KIND_CONNECTION_LOST.into()),
                 at: chrono::Utc::now() + chrono::Duration::seconds(1),
                 prompt_started_at: None,
+                prompt: None,
             },
         )
         .await
@@ -11260,6 +11261,7 @@ mod tests {
                 kind: None,
                 at: chrono::Utc::now() - chrono::Duration::hours(1),
                 prompt_started_at: None,
+                prompt: None,
             },
         )
         .await

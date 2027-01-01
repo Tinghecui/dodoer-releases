@@ -372,6 +372,7 @@ impl TaskEngine {
             at: chrono::Utc::now(),
             // 这一代开跑的时间：这一轮的用户消息不会比它早，补说明时不会挂到之前的轮次下面。
             prompt_started_at: started_at,
+            prompt: None,
         };
         if let Err(e) = crate::acp::turn_failure::save(&self.db.conn, conv_id, &failure).await {
             tracing::warn!(conversation_id = conv_id, error = %e, "[work_task] turn failure not kept");

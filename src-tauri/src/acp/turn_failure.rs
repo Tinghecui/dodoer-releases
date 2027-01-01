@@ -35,6 +35,11 @@ pub struct PersistedTurnFailure {
     /// 刷新时只补到这条消息开头的那一轮；这版以前存的没有，照旧按时间补。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_started_at: Option<DateTime<Utc>>,
+    /// #3537：这一轮发出去的文字（图片不记）。智能体刚收下 prompt 就崩了、
+    /// 记录里没有这条用户消息时，刷新后靠它把这句话和失败行一起补回对话，
+    /// 「重试」从它还原文字重发。这版以前存的没有，照旧不补。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 fn key(conversation_id: i32) -> String {
@@ -52,6 +57,7 @@ pub fn from_record(
     record: &SessionFailureRecord,
     at: DateTime<Utc>,
     prompt_started_at: Option<DateTime<Utc>>,
+    prompt: Option<String>,
 ) -> PersistedTurnFailure {
     let title = record.title.trim();
     PersistedTurnFailure {
@@ -63,7 +69,22 @@ pub fn from_record(
         kind: kind_of(record),
         at,
         prompt_started_at,
+        prompt,
     }
+}
+
+/// #3537：一轮 prompt 里用户打的字（各个文字块用换行连起来），存进失败记录。
+/// 图片不记（太大，也还原不了）；没有文字的给 `None`。
+pub fn prompt_text(blocks: &[crate::acp::types::UserMessageBlock]) -> Option<String> {
+    let text = blocks
+        .iter()
+        .filter_map(|block| match block {
+            crate::acp::types::UserMessageBlock::Text { text } => Some(text.as_str()),
+            crate::acp::types::UserMessageBlock::Image { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// #1555：每一轮的失败另记一份历史。「最近一轮」那条下一轮正常结束、被停止就
@@ -196,24 +217,28 @@ const PROMPT_CLOCK_SLACK_SECS: i64 = 5;
 /// 按存下来的失败给它那一轮补一行失败说明，放在那一轮最后；返回补长的时长。
 ///
 /// 那一轮是失败之前最后一条用户消息到下一条用户消息之间（#1555：被杀的那一轮
-/// 点了「重试」以后，它已经不是最后一轮了）。不补的：失败之前没有用户消息；
-/// 那条用户消息比这一轮 prompt 开始得早（#1645）；那一轮已经有失败行（智能体
+/// 点了「重试」以后，它已经不是最后一轮了）。失败之前没有用户消息、或那条用户
+/// 消息比这一轮 prompt 开始得早（#1645）的，是这一轮的消息没进记录：存了文字的
+/// 连消息带失败行一起补（#3537），没存的不补。也不补的：那一轮已经有失败行（智能体
 /// 自己记下了，解析器拼得出来）。
 pub fn inject(turns: &mut Vec<MessageTurn>, failure: &PersistedTurnFailure) -> u64 {
-    let Some(start) = turns
+    let start = turns
         .iter()
-        .rposition(|turn| matches!(turn.role, TurnRole::User) && turn.timestamp <= failure.at)
-    else {
-        return 0;
-    };
+        .rposition(|turn| matches!(turn.role, TurnRole::User) && turn.timestamp <= failure.at);
     // #1645：知道这一轮 prompt 什么时候开始的，那一轮的用户消息就不会比它早
     // （智能体在收到 prompt 以后才记下它）。早的是之前已经回完的一轮：这一轮
     // 的消息没进记录，不往别的轮次下面挂失败、也不拉长它的时长。
-    if let Some(started) = failure.prompt_started_at {
-        if turns[start].timestamp < started - chrono::Duration::seconds(PROMPT_CLOCK_SLACK_SECS) {
-            return 0;
-        }
-    }
+    let start = start.filter(|&start| {
+        failure.prompt_started_at.is_none_or(|started| {
+            turns[start].timestamp >= started - chrono::Duration::seconds(PROMPT_CLOCK_SLACK_SECS)
+        })
+    });
+    let Some(start) = start else {
+        // #3537：这一轮的消息没进记录（智能体刚收下 prompt 就崩了）。存了发出去
+        // 的文字的，把这句话和失败行一起补回去，用户看得到、能重试，不会悄悄没了。
+        inject_unrecorded_prompt(turns, failure);
+        return 0;
+    };
     let end = turns[start + 1..]
         .iter()
         .position(|turn| matches!(turn.role, TurnRole::User))
@@ -224,26 +249,58 @@ pub fn inject(turns: &mut Vec<MessageTurn>, failure: &PersistedTurnFailure) -> u
     }
     mark_cut_off_calls(round);
     let extra = extend_to_failure(round, failure.at);
-    turns.insert(
-        end,
-        MessageTurn {
-            // 每一轮一个 id：同一个对话里可能补好几行，前端按最后那一行的 id
-            // 决定给不给「重试」。
-            id: format!("cowork-turn-failure-{}", failure.at.timestamp_millis()),
-            role: TurnRole::System,
-            blocks: vec![ContentBlock::TurnError {
-                message: failure.message.clone(),
-                kind: failure.kind.clone(),
-            }],
-            timestamp: failure.at,
-            usage: None,
-            duration_ms: None,
-            model: None,
-            completed_at: Some(failure.at),
-            agent_message_id: None,
-        },
-    );
+    turns.insert(end, failure_line(failure));
     extra
+}
+
+fn failure_line(failure: &PersistedTurnFailure) -> MessageTurn {
+    MessageTurn {
+        // 每一轮一个 id：同一个对话里可能补好几行，前端按最后那一行的 id
+        // 决定给不给「重试」。
+        id: format!("cowork-turn-failure-{}", failure.at.timestamp_millis()),
+        role: TurnRole::System,
+        blocks: vec![ContentBlock::TurnError {
+            message: failure.message.clone(),
+            kind: failure.kind.clone(),
+        }],
+        timestamp: failure.at,
+        usage: None,
+        duration_ms: None,
+        model: None,
+        completed_at: Some(failure.at),
+        agent_message_id: None,
+    }
+}
+
+/// #3537：记录里没有这一轮用户消息时，按存下来的文字补一条用户消息（时间是
+/// prompt 开始的时间）和失败行，放在失败之后的第一条用户消息前面（点了「重试」
+/// 又发的那一轮在后面），没有就放在最后。没存文字、不知道 prompt 什么时候开始
+/// 的（这版以前存的）不补。
+fn inject_unrecorded_prompt(turns: &mut Vec<MessageTurn>, failure: &PersistedTurnFailure) {
+    let (Some(prompt), Some(started)) = (failure.prompt.as_ref(), failure.prompt_started_at) else {
+        return;
+    };
+    let at = turns
+        .iter()
+        .position(|turn| matches!(turn.role, TurnRole::User) && turn.timestamp > failure.at)
+        .unwrap_or(turns.len());
+    let user = MessageTurn {
+        id: format!(
+            "cowork-turn-failure-prompt-{}",
+            failure.at.timestamp_millis()
+        ),
+        role: TurnRole::User,
+        blocks: vec![ContentBlock::Text {
+            text: prompt.clone(),
+        }],
+        timestamp: started,
+        usage: None,
+        duration_ms: None,
+        model: None,
+        completed_at: None,
+        agent_message_id: None,
+    };
+    turns.splice(at..at, [user, failure_line(failure)]);
 }
 
 /// 存下来的每一轮失败都补回它自己那一轮（按时间先后），返回一共补长的时长
@@ -302,6 +359,7 @@ mod tests {
             kind: Some(KIND_CONNECTION_LOST.into()),
             at: at(ts),
             prompt_started_at: None,
+            prompt: None,
         }
     }
 
@@ -320,10 +378,10 @@ mod tests {
 
     #[test]
     fn a_lost_connection_record_is_kept_with_its_kind() {
-        let saved = from_record(&record("connection", &["new_session"]), at(5), None);
+        let saved = from_record(&record("connection", &["new_session"]), at(5), None, None);
         assert_eq!(saved, lost(5));
         assert_eq!(
-            from_record(&record("limit", &["retry"]), at(5), None).kind,
+            from_record(&record("limit", &["retry"]), at(5), None, None).kind,
             None
         );
     }
@@ -540,6 +598,92 @@ mod tests {
         assert!(matches!(turns[3].role, TurnRole::User));
         assert_eq!(turns[4].duration_ms, Some(1_000));
         assert_eq!(turns.len(), 5);
+    }
+
+    fn lost_with_prompt(ts: i64, started: i64, prompt: &str) -> PersistedTurnFailure {
+        PersistedTurnFailure {
+            prompt_started_at: Some(at(started)),
+            prompt: Some(prompt.into()),
+            ..lost(ts)
+        }
+    }
+
+    fn user_text(turn: &MessageTurn) -> Option<&str> {
+        match (&turn.role, &turn.blocks[..]) {
+            (TurnRole::User, [ContentBlock::Text { text }]) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// #3537：新会话第一句发出去，智能体刚收下就崩了，记录里一条都没有。刷新后
+    /// 这句话和失败行一起补回来（「重试」从这句话还原文字重发），不再是空会话。
+    #[test]
+    fn a_prompt_the_agent_never_recorded_comes_back_with_its_failure() {
+        let mut turns = Vec::new();
+        assert_eq!(inject(&mut turns, &lost_with_prompt(3, 1, "只回复：R")), 0);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(user_text(&turns[0]), Some("只回复：R"));
+        assert_eq!(turns[0].timestamp, at(1));
+        assert!(is_turn_error_turn(&turns[1]));
+
+        // 前面有一轮已经回完，这一轮的消息没进记录：补在最后，回完那一轮不动。
+        let mut done = turn("turn-1", TurnRole::Assistant, text("好"), 1);
+        done.duration_ms = Some(1_000);
+        done.completed_at = Some(at(1));
+        let mut turns = vec![turn("turn-0", TurnRole::User, text("你好"), 0), done];
+        assert_eq!(inject(&mut turns, &lost_with_prompt(143, 130, "还在吗")), 0);
+        assert_eq!(turns.len(), 4);
+        assert_eq!(turns[1].duration_ms, Some(1_000));
+        assert_eq!(user_text(&turns[2]), Some("还在吗"));
+        assert!(is_turn_error_turn(&turns[3]));
+
+        // 点了「重试」以后又发的那一条在失败之后：补的两行放在它前面。
+        let mut turns = vec![turn("turn-0", TurnRole::User, text("只回复：R"), 70)];
+        inject(&mut turns, &lost_with_prompt(3, 1, "只回复：R"));
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[0].timestamp, at(1));
+        assert!(is_turn_error_turn(&turns[1]));
+        assert_eq!(turns[2].id, "turn-0");
+    }
+
+    /// 记录里有这条消息的照旧只补失败行，不重复补消息；没存文字的（这版以前
+    /// 存的）照旧不补。
+    #[test]
+    fn a_recorded_prompt_or_an_old_record_is_not_duplicated() {
+        let mut turns = vec![turn("turn-0", TurnRole::User, text("只回复：R"), 1)];
+        inject(&mut turns, &lost_with_prompt(3, 1, "只回复：R"));
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].id, "turn-0");
+        assert!(is_turn_error_turn(&turns[1]));
+
+        let mut old = lost(3);
+        old.prompt_started_at = Some(at(1));
+        let mut empty = Vec::new();
+        inject(&mut empty, &old);
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn only_the_typed_text_is_kept() {
+        use crate::acp::types::UserMessageBlock;
+        let blocks = vec![
+            UserMessageBlock::Text {
+                text: "第一行".into(),
+            },
+            UserMessageBlock::Image {
+                data: "AAAA".into(),
+                mime_type: "image/png".into(),
+            },
+            UserMessageBlock::Text {
+                text: "第二行".into(),
+            },
+        ];
+        assert_eq!(prompt_text(&blocks).as_deref(), Some("第一行\n第二行"));
+        let only_image = vec![UserMessageBlock::Image {
+            data: "AAAA".into(),
+            mime_type: "image/png".into(),
+        }];
+        assert_eq!(prompt_text(&only_image), None);
     }
 
     /// 存了两轮失败（同一轮存了两遍只算一次），下一轮正常结束清掉的只是「最近

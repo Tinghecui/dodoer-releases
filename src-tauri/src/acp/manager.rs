@@ -2286,6 +2286,7 @@ impl ConnectionManager {
             let task_emitter = emitter.clone();
             let task_conn_id = conn_id.to_string();
             let task_delegation = delegation.clone();
+            let task_manager = self.clone_ref();
             let handle = tokio::spawn(async move {
                 // Holding the owned guard for the whole task is what shields the
                 // bind + publication from caller cancellation.
@@ -2357,7 +2358,7 @@ impl ConnectionManager {
                     // before SessionStarted) is unaffected and continues to be
                     // handled by the lifecycle subscriber.
                     let eid_opt = task_state.read().await.external_id.clone();
-                    let preserved = if let Some(eid) = eid_opt {
+                    let preserved = if let Some(eid) = eid_opt.clone() {
                         // THE codeg#500 write. Branch A above adopts a row the
                         // caller supplied, which may still be bound to an older
                         // session — a connection spawned with `session_id = None`
@@ -2468,6 +2469,19 @@ impl ConnectionManager {
                         preserved,
                     )
                     .await;
+                    // #3535：拆分以后，旧会话归拆出的那一行了。还挂在这条对话上、
+                    // 拿着旧会话的别的连接（刷新、重试留下的）已经不是这条对话的：
+                    // 界面接着往它上面发、或按对话找连接找到它，消息都会跑进拆出的
+                    // 那一行，眼前这条看不到。断掉它，下次按对话找连接只剩这一条。
+                    if let (Some(_), Some(eid)) = (preserved, eid_opt.as_deref()) {
+                        task_manager
+                            .drop_connections_left_on_a_released_session(
+                                linked_conversation_id,
+                                &task_conn_id,
+                                eid,
+                            )
+                            .await;
+                    }
                     Ok(())
                 }
                 .await;
@@ -4061,6 +4075,61 @@ impl ConnectionManager {
     /// had work in flight (a background task, Remote Control), which nothing
     /// could otherwise reach again. Covers every client, not only the one that
     /// deleted it.
+    /// #3535：对话 `conversation_id` 刚被 `keep` 这条连接拆分过、现在绑的是
+    /// `session`。断掉还挂在这条对话上、会话不是 `session` 的别的连接：它们拿着的
+    /// 旧会话已经归拆出的那一行，再往上面发消息会落进那一行的记录。
+    /// 正在跑一轮的不断（断了会杀掉那一轮），只记一条日志。返回断掉了几条。
+    pub(crate) async fn drop_connections_left_on_a_released_session(
+        &self,
+        conversation_id: i32,
+        keep: &str,
+        session: &str,
+    ) -> usize {
+        // 和 `disconnect_by_conversation_id` 一样：先放掉表锁再读各连接的 state。
+        let others: Vec<_> = {
+            let conns = self.connections.lock().await;
+            conns
+                .iter()
+                .filter(|(id, _)| id.as_str() != keep)
+                .map(|(id, conn)| (id.clone(), conn.state.clone()))
+                .collect()
+        };
+        let mut dropped = 0;
+        for (id, state) in others {
+            let (stale, running) = {
+                let s = state.read().await;
+                (
+                    s.conversation_id == Some(conversation_id)
+                        && s.external_id.as_deref() != Some(session),
+                    s.turn_in_flight || s.status == ConnectionStatus::Prompting,
+                )
+            };
+            if !stale {
+                continue;
+            }
+            if running {
+                tracing::warn!(
+                    conversation_id,
+                    connection_id = %id,
+                    "[ACP] a connection on the released session is still running a turn; kept"
+                );
+                continue;
+            }
+            if self.disconnect(&id).await.is_ok() {
+                dropped += 1;
+            }
+        }
+        if dropped > 0 {
+            tracing::warn!(
+                conversation_id,
+                kept_connection = %keep,
+                count = dropped,
+                "[ACP] dropped connections left on a session the split released"
+            );
+        }
+        dropped
+    }
+
     pub async fn disconnect_by_conversation_id(&self, conversation_id: i32) -> usize {
         // Read each state after letting go of the map, as `connections_of_cli_run`
         // does: never wait on a state lock while holding the map lock.
@@ -9762,6 +9831,104 @@ mod tests {
             "the preserved history lives on its own row"
         );
         assert_eq!(listed.len(), 2, "exactly two conversations, got {listed:?}");
+    }
+
+    /// 造一条已绑 S1 的对话、一条还挂在这条对话上的旧连接（会话 S1，空闲或在跑一轮），
+    /// 再用拿到新会话 S2 的连接发第一句，触发拆分。返回 (对话 id, 管理器)。
+    async fn split_with_a_second_connection_on_the_old_session(
+        old_turn_in_flight: bool,
+    ) -> (
+        i32,
+        ConnectionManager,
+        Vec<mpsc::Receiver<ConnectionCommand>>,
+    ) {
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/split-stale").await;
+        let existing = conversation_service::create(
+            &db.conn,
+            folder_id,
+            AgentType::Codex,
+            Some("草稿测试".into()),
+            None,
+        )
+        .await
+        .unwrap();
+        conversation_service::bind_external_id(&db.conn, existing.id, "S1", &[])
+            .await
+            .unwrap();
+
+        let mgr = ConnectionManager::new();
+        let old_rx = insert_live_connection(
+            &mgr,
+            "conn-old",
+            AgentType::Codex,
+            Some(PathBuf::from("/tmp/split-stale")),
+        )
+        .await;
+        {
+            let state = mgr.get_state("conn-old").await.unwrap();
+            let mut s = state.write().await;
+            s.external_id = Some("S1".into());
+            s.conversation_id = Some(existing.id);
+            s.turn_in_flight = old_turn_in_flight;
+        }
+        let new_rx = insert_live_connection(
+            &mgr,
+            "conn-new",
+            AgentType::Codex,
+            Some(PathBuf::from("/tmp/split-stale")),
+        )
+        .await;
+        mgr.get_state("conn-new")
+            .await
+            .unwrap()
+            .write()
+            .await
+            .external_id = Some("S2".into());
+
+        mgr.send_prompt_linked(
+            &db,
+            "conn-new",
+            vec![PromptInputBlock::Text {
+                text: "跑一个前台循环".into(),
+            }],
+            Some(folder_id),
+            Some(existing.id),
+            None,
+        )
+        .await
+        .expect("the prompt itself must still go through");
+        let current = conversation_service::get_by_id(&db.conn, existing.id)
+            .await
+            .expect("current row");
+        assert_eq!(current.external_id.as_deref(), Some("S2"), "split happened");
+        (existing.id, mgr, vec![old_rx, new_rx])
+    }
+
+    #[tokio::test]
+    async fn split_drops_an_idle_connection_still_on_the_old_session() {
+        // #3535：拆分以后旧会话 S1 归拆出的那一行了，可还挂在这条对话上的旧连接
+        // 仍然说自己是这条对话的。界面再发消息、或刷新后按对话找连接找到它，
+        // 消息就跑进了 S1（拆出的那一行），眼前这条看不到。
+        let (cid, mgr, _rx) = split_with_a_second_connection_on_the_old_session(false).await;
+        assert!(
+            mgr.get_state("conn-old").await.is_none(),
+            "the idle connection on the released session must be gone after the split"
+        );
+        assert_eq!(
+            mgr.find_connection_by_conversation_id(cid).await.as_deref(),
+            Some("conn-new"),
+            "the conversation must resolve to the connection that now owns it"
+        );
+    }
+
+    #[tokio::test]
+    async fn split_keeps_an_old_connection_whose_turn_is_still_running() {
+        // 旧连接正在跑一轮的不断：断了会把那一轮杀掉。
+        let (_cid, mgr, _rx) = split_with_a_second_connection_on_the_old_session(true).await;
+        assert!(mgr.get_state("conn-old").await.is_some());
+        assert!(mgr.get_state("conn-new").await.is_some());
     }
 
     #[tokio::test]

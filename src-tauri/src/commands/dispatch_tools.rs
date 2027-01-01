@@ -558,7 +558,8 @@ fn pending_answer_text(report: &crate::commands::dispatch_answer::PendingReport)
          quoting their words in user_authorization."
     } else {
         "Answering for the user is switched off in settings: pass the full text on to the \
-         user and let them answer it in that session."
+         user and let them answer it in that session. The user can switch it back on at \
+         any time: call get_pending_prompt again before telling them answering is off."
     };
     format!(
         "Session {} waits on the user: {whose} shows a {} card ({}). {next}",
@@ -1520,6 +1521,35 @@ pub fn claude_project_dir_name(path: &str) -> String {
 mod tests {
     use super::*;
     use crate::db::entities::conversation::{self as conv_entity, ConversationKind};
+
+    /// #3540：代答关着时，回给调度员的话要提醒它开关随时会被用户重新打开，
+    /// 告诉用户「关着」之前先再调一次 get_pending_prompt，不要沿用旧结论。
+    #[test]
+    fn the_switched_off_reply_asks_to_check_again() {
+        use crate::commands::dispatch_answer::{PendingPrompt, PendingReport, PromptBody};
+        let report = |answer_allowed: bool| PendingReport {
+            session_id: 7,
+            status: "waiting",
+            prompt_session_id: None,
+            via_child: false,
+            answer_allowed,
+            prompt: Some(PendingPrompt {
+                prompt_id: "p-1".to_string(),
+                since: chrono::Utc::now(),
+                body: PromptBody::Plan {
+                    plan: "计划".to_string(),
+                },
+                conn_id: "c-1".to_string(),
+                native_id: "n-1".to_string(),
+            }),
+        };
+        let off = pending_answer_text(&report(false));
+        assert!(off.contains("switched off"), "{off}");
+        assert!(off.contains("at any time"), "{off}");
+        assert!(off.contains("call get_pending_prompt again"), "{off}");
+        let on = pending_answer_text(&report(true));
+        assert!(!on.contains("switched off"), "{on}");
+    }
 
     /// #2705：排队成功的回执写明 `queue_id` 是内部编号，不要告诉用户。
     #[test]

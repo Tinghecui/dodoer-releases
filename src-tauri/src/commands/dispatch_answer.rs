@@ -41,6 +41,9 @@ use crate::web::event_bridge::{emit_event, EventEmitter};
 
 /// `app_metadata` 里「允许调度员代答」的键，默认开。
 pub const KEY_ALLOW_ANSWER: &str = "dispatch.allow_answer";
+/// #3540：用户改了 [`KEY_ALLOW_ANSWER`] 以后、巡检还没告诉调度员之前，这里存着改成的
+/// 值（`true` / `false`）。巡检把这句真的发给调度员（或巡检关着丢掉）以后才删。
+pub const KEY_ANSWER_SWITCH_NOTICE: &str = "dispatch.answer_switch_notice";
 /// 开关改了以后发给界面的事件。
 pub const DISPATCH_SETTINGS_CHANGED_EVENT: &str = "dispatch-settings://changed";
 /// 调度员代答了一张卡以后发给界面的事件（带一条 [`AnswerRecord`]）。
@@ -527,7 +530,9 @@ impl DispatchAnswers {
             return Err(AnswerFailure::new(
                 "not_allowed",
                 "Answering for the user is switched off in settings (\"允许调度员代答\"). \
-                 Pass the prompt on to the user and let them answer it themselves.",
+                 Pass the prompt on to the user and let them answer it themselves. \
+                 The user can switch it back on at any time: call get_pending_prompt \
+                 again before telling them answering is off.",
             ));
         }
         // 只去掉首尾空白；超长直接拒绝，不截断，免得记下来的授权原话缺一截。
@@ -948,6 +953,33 @@ pub async fn load_dispatch_settings(conn: &DatabaseConnection) -> DispatchSettin
     settings
 }
 
+/// #3540：巡检读「用户刚改了代答开关」这一句：改成了开是 `Some(true)`，关是
+/// `Some(false)`，没改过是 `None`。只读不删：真的发给调度员以后再用
+/// [`clear_answer_switch_notice`] 删，中间服务重启了也不会丢。
+pub async fn peek_answer_switch_notice(conn: &DatabaseConnection) -> Option<bool> {
+    app_metadata_service::get_value(conn, KEY_ANSWER_SWITCH_NOTICE)
+        .await
+        .ok()??
+        .trim()
+        .parse::<bool>()
+        .ok()
+}
+
+/// #3540：这一句已经说过（或巡检关着要丢掉）：只删值等于 `said` 的那条，
+/// 这期间用户又改成别的值的留给下一次。
+pub async fn clear_answer_switch_notice(conn: &DatabaseConnection, said: bool) {
+    use crate::db::entities::app_metadata;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    if let Err(e) = app_metadata::Entity::delete_many()
+        .filter(app_metadata::Column::Key.eq(KEY_ANSWER_SWITCH_NOTICE))
+        .filter(app_metadata::Column::Value.eq(said.to_string()))
+        .exec(conn)
+        .await
+    {
+        tracing::warn!("[dispatch-watch] clear the answer switch notice: {e}");
+    }
+}
+
 /// 存设置并通知界面，返回存完以后的整份设置。桌面命令和 HTTP 接口共用。
 /// 只改 `patch` 里给了的项；有一项超出范围就报错，什么都不存。
 pub async fn set_dispatch_settings_core(
@@ -978,6 +1010,10 @@ pub async fn set_dispatch_settings_core(
     let mut writes: Vec<(&str, String)> = Vec::new();
     if let Some(v) = patch.allow_answer {
         writes.push((KEY_ALLOW_ANSWER, v.to_string()));
+        // #3540：真的改了，留一句给巡检，下一条巡检消息里告诉调度员。
+        if load_dispatch_settings(conn).await.allow_answer != v {
+            writes.push((KEY_ANSWER_SWITCH_NOTICE, v.to_string()));
+        }
     }
     if let Some(v) = patch.watch_enabled {
         writes.push((KEY_WATCH_ENABLED, v.to_string()));
@@ -1581,6 +1617,12 @@ mod tests {
         assert!(!load_dispatch_settings(&f.db.conn).await.allow_answer);
         let err = f.answer(id, &prompt_id, json!("allow")).await.unwrap_err();
         assert_eq!(err.status, "not_allowed");
+        // #3540：提醒调度员开关随时会重新打开，说关着之前先再查一次。
+        assert!(
+            err.message.contains("call get_pending_prompt again"),
+            "{}",
+            err.message
+        );
         assert!(f.driver.calls().is_empty());
         // 关着时查照样能查，并说明不能代答。
         let report = f.answers.pending_prompt(f.caller, id).await.unwrap();

@@ -654,6 +654,13 @@ pub const WATCH_FOOTER: &str =
     "按内置规矩处理：看清楚、写结论、告诉用户；跑完的先把结果和会话链接告诉用户再移出名单，只说「已移出」不算汇报；等人回答的把原话转告用户；插话、打断、代答照旧要用户授权。";
 /// 汇总那一段的标题。
 pub const WATCH_HEARTBEAT_HEADER: &str = "每小时汇总（名单里还在跑的会话）：";
+/// #3540：用户改了「允许调度员代答」以后，下一条巡检消息里带的那一句。
+pub const ANSWER_SWITCHED_ON_NOTE: &str = "用户刚在设置里把「允许调度员代答」打开了：\
+     有用户授权时可以用 answer_session_prompt 代答，之前说它关着的结论作废。\
+     这个开关随时会变，要说能不能代答之前先调 get_pending_prompt 看 answer_allowed。";
+pub const ANSWER_SWITCHED_OFF_NOTE: &str = "用户刚在设置里把「允许调度员代答」关掉了：\
+     现在不能代答，卡要交给用户自己在会话里回答。\
+     这个开关随时会变，要说能不能代答之前先调 get_pending_prompt 看 answer_allowed。";
 
 /// 巡检用的时钟：生产上是真时钟，测试里换成手动拨的。
 pub trait WatchClock: Send + Sync {
@@ -801,6 +808,9 @@ struct WatchState {
     retry_at: Option<DateTime<Utc>>,
     /// 上一次发送失败（不是忙），这之前不再试。
     blocked_until: Option<DateTime<Utc>>,
+    /// #3540：用户改了「允许调度员代答」、还没告诉调度员：改成了开还是关。不单独发，
+    /// 跟着下一条巡检消息一起说。
+    answer_switched: Option<bool>,
 }
 
 /// 调度员巡检：盯着名单（「调度」标签）里的会话，有事或到了汇总的时候往调度员当前
@@ -837,6 +847,7 @@ impl DispatchWatch {
                 last_heartbeat_at: started,
                 retry_at: None,
                 blocked_until: None,
+                answer_switched: None,
             }),
         }
     }
@@ -935,7 +946,10 @@ impl DispatchWatch {
             .collect();
         ids.sort_unstable();
         let sights = self.eyes.sights(&ids).await;
+        // #3540：只读不删，发出去以后才删（服务重启也不丢）；库里的就是最新的一次。
+        let switched = super::dispatch_answer::peek_answer_switch_notice(&self.db.conn).await;
         let mut state = self.state.lock().await;
+        state.answer_switched = switched;
         let mut events = state.judge.observe(&roster, &sights, now, &settings, false);
         // #1993：因为用户接手丢掉的排队消息，作为那个会话的一件事报（总开关关着时也取走）；
         // #2705：用户在会话里取消的也一样。
@@ -966,6 +980,10 @@ impl DispatchWatch {
             state.heartbeat = None;
             state.last_heartbeat_at = now;
             state.retry_at = None;
+            // #3540：关着时改的代答开关不攒着，丢掉。
+            if let Some(v) = state.answer_switched.take() {
+                super::dispatch_answer::clear_answer_switch_notice(&self.db.conn, v).await;
+            }
             return;
         }
         for event in events {
@@ -1056,13 +1074,21 @@ impl DispatchWatch {
                 return;
             }
         }
-        let text = compose_watch_message(&state.pending, state.heartbeat.as_deref());
+        let text = compose_watch_message(
+            &state.pending,
+            state.heartbeat.as_deref(),
+            state.answer_switched,
+        );
         match self.sessions.deliver(&row, &target, text).await {
             Ok(_) => {
                 state.pending.clear();
                 state.first_pending_at = None;
                 state.heartbeat = None;
                 state.blocked_until = None;
+                // #3540：说过了才删库里那条（期间又改了的留给下一次）。
+                if let Some(v) = state.answer_switched.take() {
+                    super::dispatch_answer::clear_answer_switch_notice(&self.db.conn, v).await;
+                }
             }
             // 后端说忙（用户刚好发了一条）：留着，下一次动静再发。
             Err(DriverError::Busy) => {}
@@ -1148,10 +1174,11 @@ fn one_line(text: &str) -> String {
 }
 
 /// 拼巡检消息：第一行写明是后端发的，每个会话一行（同一个会话的几件事合在一行），
-/// 有汇总时接着汇总那一段，最后一行提醒按内置规矩处理。
+/// 有汇总时接着汇总那一段，用户刚改了代答开关时（#3540）接一句，最后一行提醒按内置规矩处理。
 pub fn compose_watch_message(
     events: &[WatchEvent],
     heartbeat: Option<&[HeartbeatEntry]>,
+    answer_switched: Option<bool>,
 ) -> String {
     let mut lines = vec![WATCH_HEADER.to_string()];
     let mut order: Vec<i32> = Vec::new();
@@ -1182,6 +1209,11 @@ pub fn compose_watch_message(
                 entry.describe()
             ));
         }
+    }
+    match answer_switched {
+        Some(true) => lines.push(ANSWER_SWITCHED_ON_NOTE.to_string()),
+        Some(false) => lines.push(ANSWER_SWITCHED_OFF_NOTE.to_string()),
+        None => {}
     }
     lines.push(WATCH_FOOTER.to_string());
     lines.join("\n")
@@ -1839,7 +1871,7 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("这一轮是用户亲自发的"), "{text}");
-        let message = compose_watch_message(&events, None);
+        let message = compose_watch_message(&events, None, None);
         assert!(message.contains("用户 29 分钟前亲自"), "{message}");
 
         // 正好 30 分钟：不带。
@@ -1945,7 +1977,7 @@ mod tests {
         );
         assert!(!entries[1].user_took_over);
         assert!(!entries[1].describe().contains("接手"));
-        let message = compose_watch_message(&[], Some(&entries));
+        let message = compose_watch_message(&[], Some(&entries), None);
         assert!(message.contains("用户亲自接手中"), "{message}");
     }
 
@@ -2311,6 +2343,154 @@ mod task_tests {
         assert!(sends[0].starts_with(&format!("send conn-{d} {d} ")));
         assert!(sends[0].contains(&format!("codeg://session/{s}")));
         assert!(w.watch.pending_events().await.is_empty());
+    }
+
+    /// #3540：用户改了「允许调度员代答」，下一条巡检消息里带一句现在是开还是关；
+    /// 光改开关不单独叫醒调度员，值没变不带，说过一次不再说。
+    #[tokio::test]
+    async fn the_next_watch_message_says_answering_was_switched() {
+        let w = w().await;
+        let s = w.watched().await;
+        let d = w.dispatcher().await;
+        w.see(running(s, t0()));
+        w.at(0).await;
+        // 关掉再打开：最后是开。
+        w.settings(DispatchSettingsPatch {
+            allow_answer: Some(false),
+            ..Default::default()
+        })
+        .await;
+        w.settings(DispatchSettingsPatch {
+            allow_answer: Some(true),
+            ..Default::default()
+        })
+        .await;
+        w.at(300).await;
+        assert!(w.driver.sends().is_empty(), "the note alone sends nothing");
+        w.see(finished(s, t0() + secs(310)));
+        w.at(310).await;
+        w.at(430).await;
+        let sends = w.driver.sends();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        let text = sends[0]
+            .strip_prefix(&format!("send conn-{d} {d} "))
+            .unwrap();
+        assert!(text.contains(ANSWER_SWITCHED_ON_NOTE), "{text}");
+        assert!(!text.contains(ANSWER_SWITCHED_OFF_NOTE), "{text}");
+        // 说过一次；再存一次同样的值（开）不算改了。
+        w.settings(DispatchSettingsPatch {
+            allow_answer: Some(true),
+            ..Default::default()
+        })
+        .await;
+        w.driver.set(d, |n| {
+            n.running = false;
+            n.turn_ended_at = Some(t0() + secs(440));
+        });
+        w.see(running(s, t0() + secs(500)));
+        w.at(500).await;
+        w.see(finished(s, t0() + secs(510)));
+        w.at(510).await;
+        w.at(640).await;
+        let sends = w.driver.sends();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert!(!sends[1].contains(ANSWER_SWITCHED_ON_NOTE), "{}", sends[1]);
+        // 关掉：下一条说关了。
+        w.settings(DispatchSettingsPatch {
+            allow_answer: Some(false),
+            ..Default::default()
+        })
+        .await;
+        w.driver.set(d, |n| {
+            n.running = false;
+            n.turn_ended_at = Some(t0() + secs(650));
+        });
+        w.see(running(s, t0() + secs(700)));
+        w.at(700).await;
+        w.see(finished(s, t0() + secs(710)));
+        w.at(710).await;
+        w.at(840).await;
+        let sends = w.driver.sends();
+        assert_eq!(sends.len(), 3, "{sends:?}");
+        assert!(sends[2].contains(ANSWER_SWITCHED_OFF_NOTE), "{}", sends[2]);
+    }
+
+    /// #3540 返工：巡检看过、还没发出去时服务重启，这句提醒不能丢，重启后的下一条照样带上。
+    #[tokio::test]
+    async fn the_answer_switch_note_survives_a_restart_before_it_is_sent() {
+        let mut w = w().await;
+        let s = w.watched().await;
+        let _d = w.dispatcher().await;
+        w.see(running(s, t0()));
+        w.at(0).await;
+        w.settings(DispatchSettingsPatch {
+            allow_answer: Some(false),
+            ..Default::default()
+        })
+        .await;
+        // 巡检看过一次（还没有要发的事，不发）。
+        w.at(60).await;
+        assert!(w.driver.sends().is_empty());
+        // 服务重启：换一个新的巡检，内存里的东西都没了。
+        w.watch = Arc::new(DispatchWatch::new(
+            AppDatabase {
+                conn: w.db.conn.clone(),
+            },
+            w.data.path().to_path_buf(),
+            w.eyes.clone(),
+            w.sessions.clone(),
+            w.clock.clone(),
+        ));
+        w.see(running(s, t0() + secs(300)));
+        w.at(300).await;
+        w.see(finished(s, t0() + secs(310)));
+        w.at(310).await;
+        w.at(430).await;
+        let sends = w.driver.sends();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert!(sends[0].contains(ANSWER_SWITCHED_OFF_NOTE), "{}", sends[0]);
+        let left = crate::db::service::app_metadata_service::get_value(
+            &w.db.conn,
+            crate::commands::dispatch_answer::KEY_ANSWER_SWITCH_NOTICE,
+        )
+        .await
+        .unwrap();
+        assert_eq!(left, None, "sent, so the stored note is cleared");
+    }
+
+    /// #3540：巡检总开关关着时改了代答开关，这句提醒直接丢掉，重新打开巡检后不再说。
+    #[tokio::test]
+    async fn the_answer_switch_note_is_dropped_while_watch_is_off() {
+        let w = w().await;
+        let s = w.watched().await;
+        let _d = w.dispatcher().await;
+        w.see(running(s, t0()));
+        w.at(0).await;
+        w.settings(DispatchSettingsPatch {
+            watch_enabled: Some(false),
+            ..Default::default()
+        })
+        .await;
+        w.settings(DispatchSettingsPatch {
+            allow_answer: Some(false),
+            ..Default::default()
+        })
+        .await;
+        w.at(60).await;
+        w.settings(DispatchSettingsPatch {
+            watch_enabled: Some(true),
+            ..Default::default()
+        })
+        .await;
+        w.see(running(s, t0() + secs(300)));
+        w.at(300).await;
+        w.see(finished(s, t0() + secs(310)));
+        w.at(310).await;
+        w.at(430).await;
+        let sends = w.driver.sends();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert!(!sends[0].contains(ANSWER_SWITCHED_OFF_NOTE), "{}", sends[0]);
+        assert!(!sends[0].contains(ANSWER_SWITCHED_ON_NOTE), "{}", sends[0]);
     }
 
     /// 完成标准 7：2 分钟内的三件事合成一条；消息有「〔巡检〕」开头、每个会话的链接、
@@ -2911,7 +3091,7 @@ mod task_tests {
                 direct_user: None,
             },
         ];
-        let text = compose_watch_message(&events, None);
+        let text = compose_watch_message(&events, None, None);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 3, "{text}");
         assert!(lines[1].contains("会话 4「修 测试」 codeg://session/4"));

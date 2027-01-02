@@ -228,6 +228,30 @@ impl AcpError {
     }
 }
 
+/// Cowork 加的（#3536）：报错原文是不是「起不了新进程/线程」——系统回 EAGAIN
+/// （os error 11，「Resource temporarily unavailable」），或者智能体刚起来就因为
+/// 起不了线程 abort（signal 6 / SIGABRT）。在服务器上多半是这个员工能开的进程数
+/// （TasksMax）用满了。前端 `agentHitProcessLimit` 认的是同一组原文。
+pub fn hit_process_limit(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    text.contains("EAGAIN")
+        || text.contains("SIGABRT")
+        || lower.contains("resource temporarily unavailable")
+        || followed_by_non_digit(&lower, "os error 11")
+        || followed_by_non_digit(&lower, "signal: 6")
+        || followed_by_non_digit(&lower, "signal 6")
+}
+
+/// `text` 里有 `needle`，而且后面紧跟的不是数字（「os error 11」不算「os error 110」）。
+fn followed_by_non_digit(text: &str, needle: &str) -> bool {
+    text.match_indices(needle).any(|(i, _)| {
+        !text[i + needle.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
 /// 网页接口按种类回状态码。`match` 写全、不用 `_`：以后加了变体，编译器逼着选。
 /// `message` 一律是 Display 原文，前端有几处按文字认错误。
 impl From<AcpError> for AppCommandError {
@@ -310,6 +334,27 @@ fn is_executable_format_error(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3536：认出进程数用满的几种原文，相近的别的错误不算。
+    #[test]
+    fn recognizes_process_limit_errors() {
+        assert!(hit_process_limit("spawn /opt/agents/claude EAGAIN"));
+        assert!(hit_process_limit(
+            "Resource temporarily unavailable (os error 11)"
+        ));
+        assert!(hit_process_limit(
+            "Process exited with signal: 6 (SIGABRT) (core dumped)"
+        ));
+        assert!(!hit_process_limit("Connection timed out (os error 110)"));
+        assert!(!hit_process_limit(
+            "Process exited with signal: 9 (SIGKILL)"
+        ));
+        assert!(!hit_process_limit("Process exited with signal: 64"));
+        // 没有冒号的写法（和前端 `agentHitProcessLimit` 一样认）。
+        assert!(hit_process_limit("killed by signal 6"));
+        assert!(!hit_process_limit("killed by signal 64"));
+        assert!(!hit_process_limit("boom"));
+    }
 
     /// Claude Code 2.1.318 refusing to start over a broken settings file
     /// (claude-agent-acp 0.101.0, `startupFailureReason: config_file_invalid`).

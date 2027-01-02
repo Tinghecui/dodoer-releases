@@ -148,7 +148,9 @@ import {
   isFailedTurnVerdict,
   isTurnFailureCode,
   agentErrorIsLog,
+  agentHitProcessLimit,
   agentProcessExited,
+  processLimitLine,
   rejectedPromptHeadline,
   routeAcpError,
   type AcpErrorLevel,
@@ -1077,6 +1079,10 @@ type StreamingAction =
 /** Cowork (#872): 门户限流（429）导致连接失败时，不弹「连接失败」，过这么久
  *  自己再连一次（和项目列表、会话列表的限流重试同一个间隔）。 */
 export const RATE_LIMITED_CONNECT_RETRY_MS = 5_000
+/** Cowork（#3536）：进程数用满起不来以后，等后端腾出一个空闲会话再自动连一次。 */
+export const PROCESS_LIMIT_RETRY_MS = 3_000
+/** 同一个界面多久之内只自动再连一次（再失败就等用户点「重试」）。 */
+const PROCESS_LIMIT_RETRY_WINDOW_MS = 60_000
 
 /** #1501：打开着的已保存对话，连接没了以后每隔这么久问一次后端「这个对话
  *  现在有没有别的活连接」（计划内重启后，后端会用新连接把对话接上），
@@ -3807,6 +3813,8 @@ export interface ConnectErrorInfo {
    *  state (disabled, not installed…): a change in Agents settings can lift
    *  it, and the failure is then retired with no new attempt (#141). */
   blockKind?: ConnectBlockKind
+  /** Cowork 加的（#3536）：标题已经是本地化的说明时，收进告警「详情」的原文。 */
+  evidence?: string
 }
 
 /** Why the preflight refuses to connect an agent (see
@@ -4692,6 +4700,55 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // `reconnect` for callbacks created before it is (a connect failure's
   // "Retry").
   const reconnectRef = useRef<AcpActionsValue["reconnect"] | null>(null)
+  // Cowork（#3536）：智能体因为进程数用满起不来时自动再连的计时器、上一次自动
+  // 再连的时间，按界面记。
+  const processLimitRetryRef = useRef(
+    new Map<string, { at: number; timer?: ReturnType<typeof setTimeout> }>()
+  )
+  // 取消还没到点的自动再连（界面关了、用户自己连了或换了智能体）。上一次的
+  // 时间留着，一分钟内照样不再自动试。
+  const cancelProcessLimitRetry = useCallback((contextKey: string) => {
+    const entry = processLimitRetryRef.current.get(contextKey)
+    if (entry?.timer === undefined) return
+    clearTimeout(entry.timer)
+    entry.timer = undefined
+  }, [])
+  const scheduleProcessLimitRetry = useCallback(
+    (contextKey: string) => {
+      const now = Date.now()
+      const last = processLimitRetryRef.current.get(contextKey)
+      if (last && now - last.at < PROCESS_LIMIT_RETRY_WINDOW_MS) return
+      const timer = setTimeout(() => {
+        const entry = processLimitRetryRef.current.get(contextKey)
+        if (entry) entry.timer = undefined
+        // 到点时界面已经关了、正在连、或已经连上了，就不再连：不给关掉的
+        // 标签起孤儿进程，也不拆掉用户刚连上的会话。
+        if (
+          !heldOpenKeys().has(contextKey) &&
+          storeRef.current.activeKey !== contextKey
+        )
+          return
+        if (connectingKeysRef.current.has(contextKey)) return
+        const conn = storeRef.current.connections.get(contextKey)
+        if (conn && conn.status !== "disconnected" && conn.status !== "error")
+          return
+        void reconnectRef.current?.(contextKey).catch(() => {
+          // 重连失败会自己报。
+        })
+      }, PROCESS_LIMIT_RETRY_MS)
+      processLimitRetryRef.current.set(contextKey, { at: now, timer })
+    },
+    [heldOpenKeys]
+  )
+  useEffect(() => {
+    const retries = processLimitRetryRef.current
+    return () => {
+      for (const { timer } of retries.values()) {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+      retries.clear()
+    }
+  }, [])
 
   /**
    * Fold backend-resolved identity into the remembered connect params.
@@ -4961,6 +5018,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         key,
         title: info.title,
         description: info.detail,
+        evidence: info.evidence,
         actions,
       })
     },
@@ -5948,12 +6006,19 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // 那是英文加几十行日志，别的日志一类的原文也一样：弹窗只说一句本地化的话，
       // 原文收进警报列表那条的折叠区。一行的短句照旧原样显示。
       const processExited = !code && agentProcessExited(message)
-      const foldRaw = !code && (processExited || agentErrorIsLog(message))
-      const text = processExited
-        ? coworkT("agentConnectionLost", { agent: agentLabel })
-        : foldRaw
-          ? coworkT("agentErrorGeneric", { agent: agentLabel })
-          : localizeBackendError(code, message, agentLabel, agentType)
+      // #3536：进程数用满（EAGAIN / SIGABRT）起不来的，不管带不带 code 都说清楚
+      // 原因和怎么办，原文照样收进折叠区。
+      const processLimit =
+        agentHitProcessLimit(message) || agentHitProcessLimit(details)
+      const foldRaw =
+        processLimit || (!code && (processExited || agentErrorIsLog(message)))
+      const text = processLimit
+        ? coworkT("agentProcessLimit", { agent: agentLabel })
+        : processExited
+          ? coworkT("agentConnectionLost", { agent: agentLabel })
+          : foldRaw
+            ? coworkT("agentErrorGeneric", { agent: agentLabel })
+            : localizeBackendError(code, message, agentLabel, agentType)
       const raw = message.trim()
       const extra = raw && raw !== text ? raw : undefined
       // 原文要折叠的（#1111），放在后端给的证据前面，一起收进折叠区。
@@ -5962,7 +6027,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         route,
         text,
         processExited,
-        reason: route.rawAsDetail ? extra : undefined,
+        processLimit,
+        reason: route.rawAsDetail && !processLimit ? extra : undefined,
         evidence:
           [folded, details?.trim()].filter(Boolean).join("\n\n") || undefined,
       }
@@ -6963,7 +7029,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             agentLabel,
             nc?.agentType
           )
-          const { route, reason, evidence, processExited } = presented
+          const { route, reason, evidence, processExited, processLimit } =
+            presented
           // 报错时这一轮还在跑没有（下面的 TURN_FAILED 不改状态，先记下）。
           const wasPrompting = nc?.status === "prompting"
           // Cowork（#1510）：`session_lost` 的说法（「这条消息没有执行」）是给发出去
@@ -6991,9 +7058,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             dispatch({
               type: "TURN_FAILED",
               contextKey,
-              message: processExited ? text : rejectedPromptHeadline(e.message),
+              // #3536：进程数用满起不来的，给认得出的那行原文（失败行按它换成
+              // 中文说明、原文进悬停提示），和进程被杀一样带「重试」。
+              message: processLimit
+                ? processLimitLine(e.message, e.details)
+                : processExited
+                  ? text
+                  : rejectedPromptHeadline(e.message),
               fromAgent: true,
-              ...(processExited ? { kind: "connection_lost" as const } : {}),
+              ...(processExited || processLimit
+                ? { kind: "connection_lost" as const }
+                : {}),
             })
           }
 
@@ -7120,7 +7195,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // Cowork（#1393）：进程被杀、这时没有在跑的一轮：「重试」就是重新连上。
           // 回合中途被杀的，重发这一轮的「重试」在对话里那一行上，这里不放只
           // 重连的按钮（只接上连接、不重发不算重试）。
-          if (processExited && !wasPrompting) {
+          if ((processExited || processLimit) && !wasPrompting) {
             actions.push({
               label: t("actions.retry"),
               onClick: () => {
@@ -7130,6 +7205,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               },
               toastOnly: true,
             })
+          }
+          // #3536：进程数用满、智能体没起来：后端已经在腾最久没用的空闲会话，
+          // 过几秒自己再连一次（每个界面一分钟内只自动试一次，再失败就等用户
+          // 点「重试」）。
+          if (processLimit && !wasPrompting && !nc?.isDelegationChild) {
+            scheduleProcessLimitRetry(contextKey)
           }
           notify({
             level: route.level,
@@ -7307,6 +7388,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       notifyTurnFailure,
       rememberResolvedIdentity,
       reportConfigOptionVerdict,
+      scheduleProcessLimitRetry,
       scheduleToolCallUpdateFlush,
       presentBackendError,
       retireTurnFailures,
@@ -8233,6 +8315,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       clearRateLimitedConnectRetry(contextKey)
       // 也替代了连接没了以后在等着的找连接（#1501）。
       clearConnectionRediscovery(contextKey)
+      // 也替代了进程数用满后等着的自动再连（#3536）。
+      cancelProcessLimitRetry(contextKey)
       if (connectingKeysRef.current.has(contextKey)) {
         // Parked: the call in flight runs this next, unless a newer request
         // replaces it first. The surface is waiting on THIS request from now
@@ -8815,6 +8899,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               // No `blockKind`: the preflight let this agent through, so a
               // re-read status cannot tell that the binary is back.
             })
+          } else if (agentHitProcessLimit(message)) {
+            // #3536：进程数用满、当场就起不来的：标题说清楚原因和怎么办，
+            // 英文原文收进「详情」，草稿页的红条也就不露原文。
+            publishConnectError({
+              agentType,
+              title: coworkT("agentProcessLimit", { agent: agentLabel }),
+              detail: null,
+              opensAgentSettings: false,
+              evidence: message,
+            })
           } else {
             publishConnectError({
               agentType,
@@ -8869,9 +8963,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       applyMappedEnvelope,
       bindConnectionRoute,
       captureIdentityBeforeRemoval,
+      cancelProcessLimitRetry,
       clearConnectionRediscovery,
       clearRateLimitedConnectRetry,
       connectAsViewer,
+      coworkT,
       consumeBufferedEvents,
       dispatch,
       flushStreamingQueue,
@@ -8963,6 +9059,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       pendingConnectRequestsRef.current.delete(contextKey)
       clearRateLimitedConnectRetry(contextKey)
       clearConnectionRediscovery(contextKey)
+      cancelProcessLimitRetry(contextKey)
       // Whatever the surface does next — close, switch agent, reconnect — the
       // last attempt's failure no longer describes it.
       setConnectError(contextKey, null)
@@ -9041,6 +9138,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     },
     [
       captureIdentityBeforeRemoval,
+      cancelProcessLimitRetry,
       clearConnectionRediscovery,
       clearRateLimitedConnectRetry,
       dispatch,
@@ -9434,6 +9532,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     const promises: Promise<void>[] = []
     cancelAllHydrationEchoes()
     pendingConnectRequestsRef.current.clear()
+    // #3536：等着的自动再连一起取消。
+    for (const { timer } of processLimitRetryRef.current.values()) {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+    processLimitRetryRef.current.clear()
     for (const [contextKey, conn] of storeRef.current.connections) {
       // Viewers attach to a connection another client owns — detach our
       // read-only subscription but never acpDisconnect (that would kill the

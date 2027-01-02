@@ -57,6 +57,9 @@ const USER_PROMPT_PREVIEW_MAX_CHARS: usize = 500;
 /// `kill_tree`.
 const DISCONNECT_ALL_GRACE: Duration = Duration::from_millis(500);
 
+/// #3536：新连接握手期间多久看一眼它是不是因为进程数用满起不来了。
+const FAILED_START_POLL: Duration = Duration::from_millis(200);
+
 /// How long the polite signal gets before [`kill_tree_and_wait`] escalates to
 /// `SIGKILL`. Counted from the first signal, which itself only lands after
 /// [`DISCONNECT_ALL_GRACE`] of graceful shutdown, so anything still here has
@@ -765,7 +768,26 @@ pub struct ConnectionManager {
     /// 重启请求靠它直接拿到新连接，不再起第二个进程。每次记新的时，把新连接
     /// 已经不在的条目删掉。
     restarted_to: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    /// #3536：握手里盯着的新连接 → 盯的结果（`None` 还在盯，`Some(true)` 因为
+    /// 进程数用满腾出了一个空闲连接）。排队区靠它知道后端腾过地方，自己不再腾。
+    failed_starts: FailedStarts,
 }
+
+/// 见 [`ConnectionManager::failed_starts`]：记下的时间用来清掉没人来取的旧条目。
+type FailedStarts = Arc<
+    std::sync::Mutex<
+        HashMap<
+            String,
+            (
+                std::time::Instant,
+                tokio::sync::watch::Receiver<Option<bool>>,
+            ),
+        >,
+    >,
+>;
+
+/// #3536：腾过地方、没人来取的记录留多久。
+const FAILED_START_KEEP: Duration = Duration::from_secs(600);
 
 /// A parked `ask_user_question` awaiting its answer. The `sender` resolves the
 /// blocked listener round-trip; `questions` is retained so `answer_question` can
@@ -1054,6 +1076,7 @@ impl ConnectionManager {
             prompt_gate: Default::default(),
             restart_locks: Arc::new(Mutex::new(HashMap::new())),
             restarted_to: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            failed_starts: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -1076,6 +1099,7 @@ impl ConnectionManager {
             prompt_gate: self.prompt_gate.clone(),
             restart_locks: self.restart_locks.clone(),
             restarted_to: self.restarted_to.clone(),
+            failed_starts: self.failed_starts.clone(),
         }
     }
 
@@ -1134,6 +1158,7 @@ impl ConnectionManager {
             prompt_gate: Default::default(),
             restart_locks: Arc::new(Mutex::new(HashMap::new())),
             restarted_to: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            failed_starts: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -1390,40 +1415,62 @@ impl ConnectionManager {
             });
         }
 
-        let connection_id = uuid::Uuid::new_v4().to_string();
-        tracing::info!(
-            "[ACP] spawning connection id={} owner_window={} agent={:?}",
-            connection_id, owner_window_label, agent_type
-        );
-        // Every connection's processes know which connection they belong to,
-        // whoever started it (UI, automation, delegation, CLI), so a nested
-        // `codeg-cli` call can be traced back to it. Kept out of the config
-        // fingerprint (`is_volatile_fingerprint_key`).
-        runtime_env.insert(
-            crate::cli_run::CLI_CALLER_ENV.to_string(),
-            connection_id.clone(),
-        );
+        // #3536：员工的进程数用满、当场就起不来的（起进程、起线程回 EAGAIN），
+        // 腾出一个空闲连接再起一次。只再起一次，换个新编号：旧编号的收尾
+        // （把它从表里摘掉）可能还没做完。
+        let mut reclaimed = false;
+        let (connection_id, session_started_rx) = loop {
+            let connection_id = uuid::Uuid::new_v4().to_string();
+            tracing::info!(
+                "[ACP] spawning connection id={} owner_window={} agent={:?}",
+                connection_id,
+                owner_window_label,
+                agent_type
+            );
+            // Every connection's processes know which connection they belong to,
+            // whoever started it (UI, automation, delegation, CLI), so a nested
+            // `codeg-cli` call can be traced back to it. Kept out of the config
+            // fingerprint (`is_volatile_fingerprint_key`).
+            runtime_env.insert(
+                crate::cli_run::CLI_CALLER_ENV.to_string(),
+                connection_id.clone(),
+            );
 
-        // `spawn_agent_connection` inserts the entry into `self.connections`,
-        // installs the SessionStarted dedup signal on the state, registers
-        // a cleanup hook, and returns the rx half of the signal. Any spawn
-        // failure short-circuits before we touch the rx wait.
-        let session_started_rx = spawn_agent_connection(
-            connection_id.clone(),
-            agent_type,
-            working_dir,
-            session_id,
-            runtime_env,
-            owner_window_label,
-            emitter,
-            self.connections.clone(),
-            preferred_mode_id,
-            preferred_config_values,
-            self.delegation_snapshot(),
-            self.terminal_shell_config.clone(),
-            cli_root,
-        )
-        .await?;
+            // `spawn_agent_connection` inserts the entry into `self.connections`,
+            // installs the SessionStarted dedup signal on the state, registers
+            // a cleanup hook, and returns the rx half of the signal. Any spawn
+            // failure short-circuits before we touch the rx wait.
+            let spawned = spawn_agent_connection(
+                connection_id.clone(),
+                agent_type,
+                working_dir.clone(),
+                session_id.clone(),
+                runtime_env.clone(),
+                owner_window_label.clone(),
+                emitter.clone(),
+                self.connections.clone(),
+                preferred_mode_id.clone(),
+                preferred_config_values.clone(),
+                self.delegation_snapshot(),
+                self.terminal_shell_config.clone(),
+                cli_root.clone(),
+            )
+            .await;
+            match spawned {
+                Ok(rx) => break (connection_id, rx),
+                Err(e) if !reclaimed && crate::acp::error::hit_process_limit(&e.to_string()) => {
+                    reclaimed = true;
+                    tracing::warn!("[ACP] spawn hit the process limit: {e}");
+                    if self.reclaim_oldest_idle(None).await.is_none() {
+                        return Err(e);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        // 握手里才起不来的（适配器起智能体回 EAGAIN、智能体 SIGABRT），这时还不知道，
+        // 在后台盯着。
+        self.reclaim_on_failed_start(&connection_id).await;
         // 记下这次启动的连接：等待超时后它还在加载，下一个请求靠它去重。
         if let Some(started) = dedup_lock.as_mut() {
             **started = Some(connection_id.clone());
@@ -1457,6 +1504,96 @@ impl ConnectionManager {
             connection_id,
             reused: false,
         })
+    }
+
+    /// #3536：新连接在握手里起不来、报的是进程数用满（适配器起智能体回 EAGAIN、
+    /// 智能体起不了线程 SIGABRT）时，马上腾出一个空闲连接，页面的自动重试、用户点的
+    /// 「重试」再来就有地方了。握手做完了、连接没了、等到握手上限了都不再管。
+    /// 这是唯一替起不来的新连接腾地方的地方：排队区不自己腾，用
+    /// [`Self::reclaimed_for_failed_start`] 等这里的结果。
+    async fn reclaim_on_failed_start(&self, connection_id: &str) {
+        let Some(state) = self.get_state(connection_id).await else {
+            return;
+        };
+        let (done_tx, done_rx) = tokio::sync::watch::channel(None);
+        {
+            let mut starts = self.failed_starts.lock().unwrap_or_else(|e| e.into_inner());
+            starts.retain(|_, (at, rx)| rx.borrow().is_none() || at.elapsed() < FAILED_START_KEEP);
+            starts.insert(
+                connection_id.to_string(),
+                (std::time::Instant::now(), done_rx),
+            );
+        }
+        let mgr = self.clone_ref();
+        let id = connection_id.to_string();
+        let deadline = tokio::time::Instant::now() + self.spawn_handshake_timeout;
+        tokio::spawn(async move {
+            let reclaimed = mgr.watch_failed_start(&id, &state, deadline).await;
+            if !reclaimed {
+                // 没腾地方的没人要问，直接删掉；问的人查不到也当作没腾。
+                mgr.failed_starts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+            }
+            let _ = done_tx.send(Some(reclaimed));
+        });
+    }
+
+    /// #3536：`connection_id` 握手失败以后调：后端为它腾出了空闲连接就返回 true
+    /// （还在腾的等它腾完，旧进程退干净了才返回）。不是这里起的、没腾的都是 false。
+    pub async fn reclaimed_for_failed_start(&self, connection_id: &str) -> bool {
+        let rx = self
+            .failed_starts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(connection_id)
+            .map(|(_, rx)| rx.clone());
+        let Some(mut rx) = rx else {
+            return false;
+        };
+        let reclaimed = match rx.wait_for(Option::is_some).await {
+            Ok(v) => v.unwrap_or(false),
+            Err(_) => false,
+        };
+        self.failed_starts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(connection_id);
+        reclaimed
+    }
+
+    /// [`Self::reclaim_on_failed_start`] 在后台跑的那一段：腾出了地方返回 true。
+    async fn watch_failed_start(
+        &self,
+        id: &str,
+        state: &Arc<tokio::sync::RwLock<crate::acp::session_state::SessionState>>,
+        deadline: tokio::time::Instant,
+    ) -> bool {
+        loop {
+            // 先看表、再读状态：终止的错误在连接从表里摘掉之前就记进状态了。
+            let gone = !self.connections.lock().await.contains_key(id);
+            let (started, hit) = {
+                let s = state.read().await;
+                (
+                    s.session_started_tx.is_none(),
+                    s.last_error.as_ref().is_some_and(|e| {
+                        crate::acp::error::hit_process_limit(&e.message)
+                            || e.details
+                                .as_deref()
+                                .is_some_and(crate::acp::error::hit_process_limit)
+                    }),
+                )
+            };
+            if hit {
+                tracing::warn!("[ACP] connection={id} could not start: process limit reached");
+                return self.reclaim_oldest_idle(Some(id)).await.is_some();
+            }
+            if started || gone || tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(FAILED_START_POLL).await;
+        }
     }
 
     /// #2101：重启一个会话的智能体，按会话串行。

@@ -187,6 +187,10 @@ const en = {
   // raw text is kept behind the alert's disclosure.
   agentConnectionLost: "The connection to {agent} was lost.",
   agentErrorGeneric: "{agent} reported an error.",
+  // #3536：起智能体时服务器起不了新进程（EAGAIN / SIGABRT），多半是这个员工的
+  // 进程/线程数用满了。当弹窗标题、排队区和对话里的失败说明，原文收进「详情」。
+  agentProcessLimit:
+    "{agent} couldn't start: the server has run out of processes for this account (too many sessions open at once). Close some sessions you aren't using and try again; if it keeps happening, ask your team admin to restart your service.",
   turnFailedRetry: "Retry",
   // A sent message whose turn failed before the agent answered (#424).
   queueTurnFailedReason:
@@ -565,6 +569,8 @@ const zhCN: Record<CoworkTextKey, string> = {
   turnFailedTheAgent: "智能体",
   agentConnectionLost: "和 {agent} 的连接断开了。",
   agentErrorGeneric: "{agent} 报错了。",
+  agentProcessLimit:
+    "{agent} 起不来：服务器上这个账户能开的进程已经用满了（同时开的会话太多）。先关掉一些不用的会话再重试；一直这样请找团队管理员重启你的服务。",
   turnFailedRetry: "重试",
   queueTurnFailedReason: "这条已经发出，本轮中途失败；重试会再发一次。",
   queueNotReadyReason:
@@ -899,6 +905,8 @@ const zhTW: Record<CoworkTextKey, string> = {
   turnFailedTheAgent: "智慧體",
   agentConnectionLost: "和 {agent} 的連線斷開了。",
   agentErrorGeneric: "{agent} 回報了錯誤。",
+  agentProcessLimit:
+    "{agent} 起不來：伺服器上這個帳戶能開的行程已經用滿了（同時開的工作階段太多）。先關掉一些不用的工作階段再重試；一直這樣請找團隊管理員重新啟動你的服務。",
   turnFailedRetry: "重試",
   queueTurnFailedReason: "這則已經送出，本輪中途失敗；重試會再送一次。",
   queueNotReadyReason:

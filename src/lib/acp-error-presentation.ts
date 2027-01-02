@@ -220,6 +220,39 @@ export function agentProcessExited(message: string): boolean {
   return PROCESS_EXITED.test(message)
 }
 
+/**
+ * Cowork 加的（#3536）：起智能体时系统回 EAGAIN（os error 11，「Resource
+ * temporarily unavailable」），或者智能体刚起来就因为起不了线程 abort
+ * （signal 6 / SIGABRT）。在服务器上多半是这个员工能开的进程/线程数用满了。
+ * 和终端那边（#3358）认的是同一类原文，多认了 `EAGAIN` 字样和 SIGABRT。
+ */
+const PROCESS_LIMIT =
+  /\bEAGAIN\b|os error 11\b|Resource temporarily unavailable|\bsignal:? 6\b|\bSIGABRT\b/i
+
+export function agentHitProcessLimit(
+  message: string | null | undefined
+): boolean {
+  return !!message && PROCESS_LIMIT.test(message)
+}
+
+/**
+ * #3536：进程数用满的那一行原文（对话失败行的悬停提示用）：先在报错本身里找，
+ * 再到后端带的 stderr 尾巴（`details`）里找；都没有就用报错的第一行。
+ */
+export function processLimitLine(
+  message: string,
+  details: string | null | undefined
+): string {
+  for (const text of [message, details]) {
+    const line = text
+      ?.split("\n")
+      .map((l) => l.trim())
+      .find((l) => PROCESS_LIMIT.test(l))
+    if (line) return line
+  }
+  return message.split("\n")[0].trim()
+}
+
 /** 原文超过这么长，就算机器输出，不进弹窗（#1393）。 */
 const MAX_INLINE_AGENT_ERROR = 200
 

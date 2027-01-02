@@ -201,3 +201,37 @@ describe("a lost connection's failure line", () => {
     expect(screen.queryAllByRole("button", { name: "重试" })).toHaveLength(0)
   })
 })
+
+// #3536：智能体因为员工的进程数用满起不来（EAGAIN / SIGABRT）的那一行：说清楚
+// 原因和怎么办（不是笼统的「连接断了」），原话放进悬停提示，照样带「重试」。
+describe("a failure line for an agent that hit the process limit", () => {
+  const limit: AdaptedContentPart = {
+    type: "turn-error",
+    message: "Process exited with signal: 6 (SIGABRT) (core dumped)",
+    kind: "connection_lost",
+  }
+
+  it("explains the process limit in Chinese and keeps the retry", () => {
+    const onRetry = vi.fn()
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <TurnErrorAgentProvider value="claude_code">
+          <TurnErrorRetryProvider value={{ lineId: "f1", retry: onRetry }}>
+            <TurnErrorLineProvider value="f1">
+              <ContentPartsRenderer parts={[limit]} role="system" />
+            </TurnErrorLineProvider>
+          </TurnErrorRetryProvider>
+        </TurnErrorAgentProvider>
+      </NextIntlClientProvider>
+    )
+    const note = screen.getByRole("note")
+    expect(note).toHaveTextContent("能开的进程已经用满了")
+    expect(note).not.toHaveTextContent("连接断了")
+    expect(note).not.toHaveTextContent("SIGABRT")
+    expect(note.querySelector("[title]")?.getAttribute("title")).toBe(
+      "Process exited with signal: 6 (SIGABRT) (core dumped)"
+    )
+    fireEvent.click(screen.getByRole("button", { name: "重试" }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+})

@@ -241,6 +241,47 @@ describe("useConnectionLifecycle autoConnectError", () => {
     expect(sendToast?.title).not.toContain("[object Object]")
   })
 
+  // #3536：员工的进程数用满、智能体起不来时，草稿页红条和发送失败的提示说清楚
+  // 原因（中文说明），不露 EAGAIN、os error 11 这些英文原文。
+  it("explains a process-limit connect failure instead of the raw text", async () => {
+    conn.connectRejection = {
+      code: "internal",
+      message:
+        "agent process failed to spawn: Resource temporarily unavailable (os error 11)",
+    }
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { result } = renderDraft()
+    await vi.waitFor(() => {
+      expect(result.current.autoConnectError).toContain("run out of processes")
+    })
+    expect(result.current.autoConnectError).not.toContain("os error 11")
+  })
+
+  it("explains a process-limit send failure instead of the raw text", async () => {
+    conn.status = "connected"
+    conn.sendRejection = {
+      code: "internal",
+      message:
+        'ACP protocol error: Internal error: "Failed to spawn Claude Code process: spawn /opt/agents/claude EAGAIN"',
+    }
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const onSendFailed = vi.fn()
+    const { result } = renderDraft()
+    result.current.handleSend(
+      { blocks: [{ type: "text", text: "你好" }], displayText: "你好" },
+      null,
+      { onSendFailed }
+    )
+    await vi.waitFor(() => {
+      expect(onSendFailed).toHaveBeenCalled()
+    })
+    const sendToast = notifyMock.mock.calls
+      .map(([arg]) => arg as { key?: string; title?: string })
+      .find((arg) => arg.key?.startsWith("send-failed:"))
+    expect(sendToast?.title).toContain("run out of processes")
+    expect(sendToast?.title).not.toContain("EAGAIN")
+  })
+
   it("stays quiet once the session is up", () => {
     conn.status = "connected"
     conn.connectError = {

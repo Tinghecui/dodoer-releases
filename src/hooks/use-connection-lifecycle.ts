@@ -27,6 +27,18 @@ import { asPromptImagesTooLarge } from "@/lib/prompt-images-too-large"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { type AgentType, type PromptDraft } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { agentHitProcessLimit } from "@/lib/acp-error-presentation"
+
+/** #3536：员工的进程数用满、智能体起不来的报错换成中文说明（英文原文在告警的
+ *  「详情」里），别的原样返回。 */
+function explainProcessLimit(message: string, agentType: AgentType): string {
+  if (!agentHitProcessLimit(message)) return message
+  return coworkText(
+    typeof document === "undefined" ? "en" : document.documentElement.lang,
+    "agentProcessLimit",
+    { agent: getAgentLabel(agentType) }
+  )
+}
 
 /**
  * 发送失败时叫调用方。Cowork fork (#984)：`info.uncertain` 是没等到回应、
@@ -388,7 +400,7 @@ export function useConnectionLifecycle({
           setLastAutoConnectError({
             contextKey: contextKeyRef.current,
             agentType,
-            message: toErrorMessage(e),
+            message: explainProcessLimit(toErrorMessage(e), agentType),
             rateLimited: isRateLimitedError(e),
           })
         }
@@ -878,9 +890,13 @@ export function useConnectionLifecycle({
           return
         }
         const appError = extractAppCommandError(e)
-        const message =
+        const message = explainProcessLimit(
           appError?.message ??
-          (e == null ? "unknown error" : toErrorMessage(e) || "unknown error")
+            (e == null
+              ? "unknown error"
+              : toErrorMessage(e) || "unknown error"),
+          agentType
+        )
         if (verdict === "auto_resend") willResendAlerts.add(contextKey)
         else willResendAlerts.delete(contextKey)
         notify({
@@ -904,7 +920,7 @@ export function useConnectionLifecycle({
         if (!uncertain && !unreachable) onSendFailed?.(e)
       })
     },
-    [connSetMode, sendPrompt, contextKey, touchActivity, t]
+    [connSetMode, sendPrompt, contextKey, touchActivity, t, agentType]
   )
 
   const handleCancel = useCallback(() => {

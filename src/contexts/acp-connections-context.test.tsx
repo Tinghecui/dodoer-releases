@@ -14,6 +14,7 @@ import {
   AcpConnectionsProvider,
   CONNECTION_REDISCOVERY_ATTEMPTS,
   CONNECTION_REDISCOVERY_INTERVAL_MS,
+  PROCESS_LIMIT_RETRY_MS,
   RATE_LIMITED_CONNECT_RETRY_MS,
   STREAM_FLUSH_FRAME_MS,
   STREAM_FLUSH_MAX_MS,
@@ -12833,6 +12834,95 @@ describe("re-discovering a conversation's connection after the old one is gone",
       })
       expect(h.acpFindConnectionForConversation).not.toHaveBeenCalled()
       expect(h.store!.getConnection(TAB)).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+// #3536：智能体因为进程数用满起不来时，3 秒后自动再连一次。到点之前界面关了、
+// 或用户自己已经连上了，就不能再连：不给关掉的标签起孤儿进程，也不拆掉刚连上的会话。
+describe("process-limit auto retry (#3536)", () => {
+  async function hitProcessLimit(): Promise<void> {
+    await mountProvider()
+    await act(async () => {
+      h.actions!.setActiveKey(TAB)
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+    })
+    const handlers = latestAttachHandlers()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "error",
+      message:
+        'ACP protocol error: Internal error: "Process exited with signal: 6 (SIGABRT)"',
+      agent_type: "claude_code",
+      code: null,
+    })
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "disconnected",
+    })
+  }
+
+  it("retries on its own a few seconds later", async () => {
+    vi.useFakeTimers()
+    try {
+      await hitProcessLimit()
+      expect(h.acpConnect).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PROCESS_LIMIT_RETRY_MS + 100)
+      })
+      expect(
+        h.acpConnect.mock.calls.length +
+          h.acpRestartConnection.mock.calls.length
+      ).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("does not start an agent for a surface closed before the retry", async () => {
+    vi.useFakeTimers()
+    try {
+      await hitProcessLimit()
+      await act(async () => {
+        h.actions!.setActiveKey("some-other-surface")
+        await h.actions!.disconnect(TAB)
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PROCESS_LIMIT_RETRY_MS + 100)
+      })
+      expect(h.acpConnect).toHaveBeenCalledTimes(1)
+      expect(h.acpRestartConnection).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("leaves a connection the user made meanwhile alone", async () => {
+    vi.useFakeTimers()
+    try {
+      await hitProcessLimit()
+      h.acpConnect.mockResolvedValue("manual-conn")
+      await act(async () => {
+        await h.actions!.connect(TAB, "codex", "/tmp/x")
+      })
+      const connectsAfterManual = h.acpConnect.mock.calls.length
+      emitAcpEvent(latestAttachHandlers(), {
+        seq: 1,
+        connection_id: "manual-conn",
+        type: "status_changed",
+        status: "connected",
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PROCESS_LIMIT_RETRY_MS + 100)
+      })
+      expect(h.acpConnect).toHaveBeenCalledTimes(connectsAfterManual)
+      expect(h.acpRestartConnection).not.toHaveBeenCalled()
+      expect(h.store!.getConnection(TAB)?.connectionId).toBe("manual-conn")
     } finally {
       vi.useRealTimers()
     }

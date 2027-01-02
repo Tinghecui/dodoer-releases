@@ -4,7 +4,9 @@ import {
   acpErrorNotificationKey,
   acpErrorNotifiesDesktop,
   agentErrorIsLog,
+  agentHitProcessLimit,
   agentProcessExited,
+  processLimitLine,
   isFailedTurnVerdict,
   isTurnFailureCode,
   rejectedPromptHeadline,
@@ -233,6 +235,56 @@ describe("agent errors without a code", () => {
     expect(rejectedPromptHeadline("ACP protocol error: boom\nat a")).toBe(
       "boom"
     )
+  })
+})
+
+// #3536：员工的进程数用满时起智能体失败的几种原文。
+describe("agentHitProcessLimit", () => {
+  it("recognizes EAGAIN, os error 11 and a SIGABRT exit", () => {
+    expect(
+      agentHitProcessLimit(
+        'ACP protocol error: Internal error: "Failed to spawn Claude Code process: spawn /opt/agents/claude EAGAIN"'
+      )
+    ).toBe(true)
+    expect(
+      agentHitProcessLimit(
+        "agent process failed to spawn: Resource temporarily unavailable (os error 11)"
+      )
+    ).toBe(true)
+    expect(
+      agentHitProcessLimit(
+        'ACP protocol error: Internal error: "Process exited with signal: 6 (SIGABRT) (core dumped)"'
+      )
+    ).toBe(true)
+  })
+
+  it("leaves ordinary errors alone", () => {
+    expect(agentHitProcessLimit("API key expired.")).toBe(false)
+    expect(
+      agentHitProcessLimit("Process exited with signal: 9 (SIGKILL): …")
+    ).toBe(false)
+    expect(agentHitProcessLimit("")).toBe(false)
+    expect(agentHitProcessLimit(null)).toBe(false)
+  })
+})
+
+// #3536（返工）：对话失败行的悬停提示里放哪一行原文：报错本身认得出就用它的第一行，
+// 认不出（「Agent process exited」）就到后端带的 stderr 尾巴里找那一行。
+describe("processLimitLine", () => {
+  it("takes the matching line from the message or from the details", () => {
+    expect(
+      processLimitLine(
+        "Process exited with signal: 6 (SIGABRT) (core dumped)\nmore",
+        null
+      )
+    ).toBe("Process exited with signal: 6 (SIGABRT) (core dumped)")
+    expect(
+      processLimitLine(
+        "Agent process exited",
+        "node:internal\nError: spawn /opt/agents/claude EAGAIN\n  at x"
+      )
+    ).toBe("Error: spawn /opt/agents/claude EAGAIN")
+    expect(agentHitProcessLimit("killed by signal 6")).toBe(true)
   })
 })
 

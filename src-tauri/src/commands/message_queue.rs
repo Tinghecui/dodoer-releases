@@ -762,6 +762,71 @@ pub const AGENT_STUCK_FAILURE_KIND: &str = "agent_stuck";
 /// [`AGENT_STUCK_FAILURE_KIND`] 的原因。
 const AGENT_STUCK_MESSAGE: &str =
     "这个会话的智能体一直没有就绪，可能起不来了。可以再连一次，或者在新会话里发出这条。";
+/// #3536：员工的进程数用满、智能体起不来时排队区写的原因（英文原文只进日志）。
+pub(crate) const PROCESS_LIMIT_MESSAGE: &str =
+    "服务器上这个账户能开的进程已经用满了（同时开的会话太多），先关掉一些不用的会话再重试";
+
+/// 失败的原因：进程数用满的换成 [`PROCESS_LIMIT_MESSAGE`]，别的照旧用原文。
+/// `details` 是连接终止时带的 stderr 尾巴：进程退出的报错（「Agent process exited」）
+/// 只在这里面才看得到 EAGAIN、SIGABRT。
+fn failure_reason(raw: &str, details: Option<&str>) -> String {
+    if crate::acp::error::hit_process_limit(raw)
+        || details.is_some_and(crate::acp::error::hit_process_limit)
+    {
+        tracing::warn!("[QUEUE] agent could not start, process limit reached: {raw}");
+        PROCESS_LIMIT_MESSAGE.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+/// #3536：接会话的一次尝试失败了：失败原因，和这次新起、握手里没起来的连接
+/// （当场就起不来的、接到已有连接上的是 `None`）。
+#[derive(Debug)]
+struct ResumeFailure {
+    failure: QueueFailure,
+    started: Option<String>,
+}
+
+impl From<QueueFailure> for ResumeFailure {
+    fn from(failure: QueueFailure) -> Self {
+        Self {
+            failure,
+            started: None,
+        }
+    }
+}
+
+/// #3536：接会话 `attempt`；新起的连接因为进程数用满在握手里没起来时，问
+/// `reclaimed` 后端有没有为它腾出空闲连接（腾地方只在连接管理器里做一次，这里不
+/// 自己腾），腾出来了就再试一次（只试一次）。当场就起不来的，连接管理器已经腾过、
+/// 再起过一次了，这里不再试。
+async fn resume_with_reclaim<A, AF, R, RF>(
+    mut attempt: A,
+    reclaimed: R,
+) -> Result<String, QueueFailure>
+where
+    A: FnMut() -> AF,
+    AF: std::future::Future<Output = Result<String, ResumeFailure>>,
+    R: FnOnce(String) -> RF,
+    RF: std::future::Future<Output = bool>,
+{
+    match attempt().await {
+        Ok(conn_id) => Ok(conn_id),
+        Err(ResumeFailure {
+            failure,
+            started: Some(conn_id),
+        }) if failure.message.ends_with(PROCESS_LIMIT_MESSAGE) => {
+            if reclaimed(conn_id).await {
+                attempt().await.map_err(|f| f.failure)
+            } else {
+                Err(failure)
+            }
+        }
+        Err(f) => Err(f.failure),
+    }
+}
+
 /// 以失败入队、没给原文时用的原因。
 const ENQUEUED_FAILED_MESSAGE: &str = "这条之前没有发出去，请确认后再点重试。";
 
@@ -787,7 +852,10 @@ impl QueueFailure {
                 kind: AUTH_FAILURE_KIND,
                 message: m.clone(),
             },
-            other => Self::send(format!("{prefix}：{other}")),
+            other => Self::send(format!(
+                "{prefix}：{}",
+                failure_reason(&other.to_string(), None)
+            )),
         }
     }
 }
@@ -837,14 +905,14 @@ const AUTH_ERROR_CODES: [&str; 2] = ["agent_auth_required", "turn_failed_auth_re
 
 /// 连接终止时报的错（`AcpEvent::Error` 或者状态里留下的 `last_error`）换成失败原因：
 /// 没登录的单独一类，别的都是「接不上会话」。
-fn handshake_failure(code: Option<&str>, message: &str) -> QueueFailure {
+fn handshake_failure(code: Option<&str>, message: &str, details: Option<&str>) -> QueueFailure {
     if code.is_some_and(|c| AUTH_ERROR_CODES.contains(&c)) {
         QueueFailure {
             kind: AUTH_FAILURE_KIND,
             message: message.to_string(),
         }
     } else {
-        QueueFailure::send(format!("接不上会话：{message}"))
+        QueueFailure::send(format!("接不上会话：{}", failure_reason(message, details)))
     }
 }
 
@@ -883,11 +951,16 @@ pub(crate) async fn wait_session_ready(
                     if let AcpEvent::Error {
                         message,
                         code,
+                        details,
                         terminal: true,
                         ..
                     } = &envelope.payload
                     {
-                        return Err(handshake_failure(code.as_deref(), message));
+                        return Err(handshake_failure(
+                            code.as_deref(),
+                            message,
+                            details.as_deref(),
+                        ));
                     }
                 }
                 Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {}
@@ -907,7 +980,9 @@ pub(crate) async fn wait_session_ready(
                 ConnectionStatus::Error | ConnectionStatus::Disconnected
             ) {
                 return Err(match s.last_error.as_ref() {
-                    Some(e) => handshake_failure(e.code.as_deref(), &e.message),
+                    Some(e) => {
+                        handshake_failure(e.code.as_deref(), &e.message, e.details.as_deref())
+                    }
                     None => QueueFailure::send("接不上会话：连接在握手时断开"),
                 });
             }
@@ -965,6 +1040,34 @@ impl QueueSessionDriver {
         }
         Some(found.connection_id)
     }
+
+    /// 接一次会话、等握手做完（[`UserQueueDriver::resume`] 的一次尝试）。
+    async fn resume_once(
+        &self,
+        conversation: &DbConversationSummary,
+    ) -> Result<String, ResumeFailure> {
+        // 起连接之前订阅：握手失败的那条错误事件不能错过。
+        let mut events = self.bus.subscribe();
+        // #3188：页面自己连着这个智能体会话（刷新后接上、还没发过消息）就发到它上面：
+        // 页面收得到这一轮的事件（要批准、停止按钮），也不会同一个会话起两个智能体。
+        let (conn_id, started) = match self.same_session_connection(conversation).await {
+            Some(conn_id) => (conn_id, false),
+            None => (
+                self.inner
+                    .resume_as(conversation, PUMP_OWNER_LABEL)
+                    .await
+                    .map_err(|e| QueueFailure::from_acp("接不上会话", &e))?,
+                true,
+            ),
+        };
+        wait_session_ready(self.inner.manager(), &mut events, &conn_id, READY_TIMEOUT)
+            .await
+            .map_err(|failure| ResumeFailure {
+                failure,
+                started: started.then(|| conn_id.clone()),
+            })?;
+        Ok(conn_id)
+    }
 }
 
 #[async_trait]
@@ -981,20 +1084,18 @@ impl UserQueueDriver for QueueSessionDriver {
     }
 
     async fn resume(&self, conversation: &DbConversationSummary) -> Result<String, QueueFailure> {
-        // 起连接之前订阅：握手失败的那条错误事件不能错过。
-        let mut events = self.bus.subscribe();
-        // #3188：页面自己连着这个智能体会话（刷新后接上、还没发过消息）就发到它上面：
-        // 页面收得到这一轮的事件（要批准、停止按钮），也不会同一个会话起两个智能体。
-        let conn_id = match self.same_session_connection(conversation).await {
-            Some(conn_id) => conn_id,
-            None => self
-                .inner
-                .resume_as(conversation, PUMP_OWNER_LABEL)
-                .await
-                .map_err(|e| QueueFailure::from_acp("接不上会话", &e))?,
-        };
-        wait_session_ready(self.inner.manager(), &mut events, &conn_id, READY_TIMEOUT).await?;
-        Ok(conn_id)
+        // #3536：进程数用满起不来时，连接管理器会断开最久没动静、没在干活的连接；
+        // 腾出来了再试一次。
+        resume_with_reclaim(
+            || self.resume_once(conversation),
+            |conn_id| async move {
+                self.inner
+                    .manager()
+                    .reclaimed_for_failed_start(&conn_id)
+                    .await
+            },
+        )
+        .await
     }
 
     async fn set_mode(&self, conn_id: &str, mode_id: &str) -> Result<(), QueueFailure> {
@@ -2968,6 +3069,152 @@ mod tests {
         let other = QueueFailure::from_acp("发送失败", &AcpError::ProcessExited);
         assert_eq!(other.kind, SEND_FAILURE_KIND);
         assert!(other.message.starts_with("发送失败："), "{}", other.message);
+    }
+
+    /// #3536：员工的进程数用满、智能体起不来（EAGAIN / SIGABRT）时，排队区写中文
+    /// 说明，不把英文原文放进主文字。
+    #[test]
+    fn process_limit_failures_are_explained_in_chinese() {
+        let spawn = QueueFailure::from_acp(
+            "接不上会话",
+            &AcpError::Protocol(
+                "Internal error: \"Failed to spawn Claude Code process: spawn /opt/agents/claude EAGAIN\""
+                    .into(),
+            ),
+        );
+        assert_eq!(spawn.kind, SEND_FAILURE_KIND);
+        assert_eq!(
+            spawn.message,
+            format!("接不上会话：{PROCESS_LIMIT_MESSAGE}")
+        );
+        let abort = handshake_failure(
+            None,
+            "ACP protocol error: Internal error: \"Process exited with signal: 6 (SIGABRT) (core dumped)\"",
+            None,
+        );
+        assert_eq!(
+            abort.message,
+            format!("接不上会话：{PROCESS_LIMIT_MESSAGE}")
+        );
+        let send = QueueFailure::from_acp(
+            "发送失败",
+            &AcpError::SpawnFailed("Resource temporarily unavailable (os error 11)".into()),
+        );
+        assert_eq!(send.message, format!("发送失败：{PROCESS_LIMIT_MESSAGE}"));
+        // 别的错误照旧带原文。
+        let other = handshake_failure(None, "boom", None);
+        assert_eq!(other.message, "接不上会话：boom");
+    }
+
+    /// #3536（返工）：进程退出的报错本身只有「Agent process exited」，EAGAIN、
+    /// SIGABRT 在连接终止时带的 stderr 尾巴（`details`）里，也要认出来。
+    #[test]
+    fn process_limit_in_details_is_explained_in_chinese() {
+        let exited = handshake_failure(
+            None,
+            "Agent process exited",
+            Some("node:internal/child_process: Error: spawn /opt/agents/claude EAGAIN"),
+        );
+        assert_eq!(
+            exited.message,
+            format!("接不上会话：{PROCESS_LIMIT_MESSAGE}")
+        );
+        let plain = handshake_failure(None, "Agent process exited", Some("bye"));
+        assert_eq!(plain.message, "接不上会话：Agent process exited");
+    }
+
+    /// #3536：新起的连接握手里碰上进程数用满，后端腾出了空闲连接就再试一次；没腾出来、
+    /// 或者当场就起不来（连接管理器已经腾过、再起过了）都不再试，这里也不自己腾。
+    #[tokio::test]
+    async fn resume_retries_once_after_reclaiming_on_process_limit() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let limit = || QueueFailure::send(format!("接不上会话：{PROCESS_LIMIT_MESSAGE}"));
+        let failed_start = || ResumeFailure {
+            failure: limit(),
+            started: Some("conn-1".to_string()),
+        };
+        let attempts = AtomicUsize::new(0);
+        let asked = std::sync::Mutex::new(Vec::new());
+        let r = resume_with_reclaim(
+            || async {
+                if attempts.fetch_add(1, SeqCst) == 0 {
+                    Err(failed_start())
+                } else {
+                    Ok("conn-2".to_string())
+                }
+            },
+            |conn_id| {
+                asked.lock().unwrap().push(conn_id);
+                async { true }
+            },
+        )
+        .await;
+        assert_eq!(r, Ok("conn-2".to_string()));
+        assert_eq!(attempts.load(SeqCst), 2);
+        // 问的是握手里没起来的那条连接。
+        assert_eq!(*asked.lock().unwrap(), vec!["conn-1".to_string()]);
+
+        // 再试还是失败：只试这一次。
+        let attempts = AtomicUsize::new(0);
+        let r = resume_with_reclaim(
+            || async {
+                attempts.fetch_add(1, SeqCst);
+                Err::<String, _>(failed_start())
+            },
+            |_| async { true },
+        )
+        .await;
+        assert_eq!(r, Err(limit()));
+        assert_eq!(attempts.load(SeqCst), 2);
+
+        // 后端没腾出地方：不再试，原样报进程数用满。
+        let attempts = AtomicUsize::new(0);
+        let r = resume_with_reclaim(
+            || async {
+                attempts.fetch_add(1, SeqCst);
+                Err::<String, _>(failed_start())
+            },
+            |_| async { false },
+        )
+        .await;
+        assert_eq!(r, Err(limit()));
+        assert_eq!(attempts.load(SeqCst), 1);
+
+        // 当场就起不来（没有新起的连接）：连接管理器已经腾过、再起过，这里不问、不再试。
+        let attempts = AtomicUsize::new(0);
+        let asked = AtomicUsize::new(0);
+        let r = resume_with_reclaim(
+            || async {
+                attempts.fetch_add(1, SeqCst);
+                Err::<String, _>(ResumeFailure::from(limit()))
+            },
+            |_| {
+                asked.fetch_add(1, SeqCst);
+                async { true }
+            },
+        )
+        .await;
+        assert_eq!(r, Err(limit()));
+        assert_eq!(attempts.load(SeqCst), 1);
+        assert_eq!(asked.load(SeqCst), 0);
+
+        // 别的失败不问、不重试。
+        let asked = AtomicUsize::new(0);
+        let r = resume_with_reclaim(
+            || async {
+                Err::<String, _>(ResumeFailure {
+                    failure: QueueFailure::send("接不上会话：boom"),
+                    started: Some("conn-1".to_string()),
+                })
+            },
+            |_| {
+                asked.fetch_add(1, SeqCst);
+                async { true }
+            },
+        )
+        .await;
+        assert_eq!(r, Err(QueueFailure::send("接不上会话：boom")));
+        assert_eq!(asked.load(SeqCst), 0);
     }
 
     /// 完成标准 9：不套调度员的「用户插话后丢弃」：排队以后用户亲自在会话里说了话，

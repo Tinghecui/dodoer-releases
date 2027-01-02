@@ -10,6 +10,7 @@ import {
 } from "react"
 import { CircleAlert } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { agentHitProcessLimit } from "@/lib/acp-error-presentation"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { useCoworkText } from "@/lib/cowork/i18n"
 import { useCachedCoworkInfo } from "@/lib/cowork/info"
@@ -126,15 +127,21 @@ export function TurnErrorPart({
   const lost = kind === "connection_lost"
   const signIn = !lost && agent != null && isSignInFailureText(message)
   const portal = signIn && signInViaPortal(agentType, coworkInfo)
-  const shown = lost
-    ? coworkT("turnFailedConnectionLost", {
+  // #3536：进程数用满起不来的（原话里有 EAGAIN / SIGABRT），说清楚原因和怎么办。
+  const processLimit = lost && agentHitProcessLimit(message)
+  const shown = processLimit
+    ? coworkT("agentProcessLimit", {
         agent: agent ?? coworkT("turnFailedTheAgent"),
       })
-    : agent == null || !signIn
-      ? message
-      : portal
-        ? coworkT("turnFailedAuthRequiredPortal", { agent })
-        : tErrors("backendErrors.turnFailedAuthRequired", { agent })
+    : lost
+      ? coworkT("turnFailedConnectionLost", {
+          agent: agent ?? coworkT("turnFailedTheAgent"),
+        })
+      : agent == null || !signIn
+        ? message
+        : portal
+          ? coworkT("turnFailedAuthRequiredPortal", { agent })
+          : tErrors("backendErrors.turnFailedAuthRequired", { agent })
   return (
     <div
       role="note"
